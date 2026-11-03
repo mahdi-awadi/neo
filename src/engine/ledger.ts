@@ -714,7 +714,7 @@ export interface Ledger {
   todoByOrder(orderId: string): TodoRow | undefined;
   /** Todos filtered by folder and/or status. Queued ones come in queue order; others newest first.
    *  `limit` caps the result. */
-  listTodos(opts: { folder?: string; statuses?: TodoStatus[]; limit?: number; lane?: "main" | "side" }): TodoRow[];
+  listTodos(opts: { folder?: string; statuses?: TodoStatus[]; failure?: string; limit?: number; lane?: "main" | "side" }): TodoRow[];
   /** The start (≤ `maxChars`) and creation time of every todo brief created at or after `since` that the
    *  operator gave, not the engine: no plan step (`plan_id`), no todo opened from an attention item, none
    *  cancelled (ADR-0044 skillify). */
@@ -722,8 +722,10 @@ export interface Ledger {
   /** `retryAt: null` clears it. */
   updateTodo(
     id: number,
-    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "failure" | "brief" | "lane" | "summary" | "size" | "sizeBy">> & {
+    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "brief" | "lane" | "summary" | "size" | "sizeBy">> & {
       retryAt?: number | null;
+      /** `null` clears the previous attempt's failure classification. */
+      failure?: string | null;
       /** The latest move up (ADR-0072), stored as JSON; `null` clears it. */
       sizeUp?: SizeUp | null;
       waitingOn?: string | null;
@@ -2239,6 +2241,10 @@ export function openLedger(
       if (opts.lane) {
         where.push("lane = ?");
         params.push(opts.lane);
+      }
+      if (opts.failure !== undefined) {
+        where.push("failure = ?");
+        params.push(opts.failure);
       }
       params.push(opts.limit ?? -1);
       const rows = db

@@ -4,6 +4,7 @@
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
+import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
@@ -1321,7 +1322,7 @@ export async function dispatchToProject(
           if (spinMark === "tool_loop") clearSpin(); // a tool loop is one turn's
           if (result.sessionId) lastSessionId = result.sessionId;
           lastTurn = result;
-          const kind = result.apiError;
+          const kind = result.sessionConflict ? undefined : result.apiError;
           if (kind) {
             deps.cooldown?.note(kind, now()); // sibling dispatches/loops back off too
             const attempt = apiRetries + 1;
@@ -1571,13 +1572,13 @@ export async function dispatchToProject(
     // Armed, but the checkpoint could not complete (work appeared after it): the worker was told to
     // stop part-way, so this is NOT a finished task — it ends as a failure that says why.
     const checkpointLost = !!armed && !atCheckpoint && result.ok && !timedOut && !reloading;
-    const ok = result.ok && !checkpointLost;
+    const ok = result.ok && !checkpointLost && !result.sessionConflict;
     const stop = timedOut || !ok || reloading ? stopPoint() : undefined;
     // Why it ended badly, from facts only (ADR-0027) — the todo queue decides retry vs failed from this.
     const good = ok && !timedOut && !reloading;
     const failure = good
       ? undefined
-      : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : undefined;
+      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : undefined;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
     const summary = atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
@@ -1736,6 +1737,7 @@ export async function dispatchToProject(
     // "running", so the project — and its whole queue — is wedged until a restart. Close it out as a
     // failed run through the same exits a normal end uses.
     const summary = `failed to start: ${e instanceof Error ? e.message : String(e)}`;
+    const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
       deps.ledger.recordOutcome(order.id, "error", summary);
       event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
@@ -1759,7 +1761,7 @@ export async function dispatchToProject(
     for (const threadId of answered) refreshThread(deps, threadId);
     const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
     try {
-      await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure: "launch", ...(laneEnd ? { lane: laneEnd } : {}) });
+      await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
     } catch {
       // observer only
     }

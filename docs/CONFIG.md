@@ -132,6 +132,16 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 > **Note:** if you raise `drainWindowMs` past ~90s, also raise `TimeoutStopSec` in your service unit
 > (systemd's default stop timeout is 90s and would kill the process mid-drain).
 
+## Codex session ownership conflicts
+
+`session_conflict` is an exception to `todoOnFailure: "continue"` and is not an automatic
+`todoRetryBackoffMs` retry. A thread reporting an active writer fails the same todo and holds
+that project's main/side queue, preserving any manual hold. Inspect the owner through supported
+session controls; only after it clears, use `/todo retry <same-id>`. Generic project resume
+cannot bypass an unresolved conflict. Never delete writer locks or create a replacement brief.
+See ADR-0082 and the 2026-11-03 Codex writer-conflict spec. Applying source changes to the daemon
+requires fresh operator restart permission; this configuration does not authorize a restart.
+
 ## Worker models (`models`)
 
 `models` is the one place Neo says which model a worker runs.

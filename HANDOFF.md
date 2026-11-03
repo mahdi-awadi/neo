@@ -6,6 +6,20 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-03: Codex writer conflict queue hold (ADR-0082, local source only)
+
+Ownership errors now have a separate non-retryable `session_conflict` outcome. The same todo is
+failed and its project queue held atomically; manual holds survive, side jobs cannot bypass it,
+and targeted retry preserves the ID and resumes at the head after ownership has been checked.
+No live recovery, lock removal, eTicket mutation or daemon restart was performed. #1125/#1146/#1147
+remain failed; the final read-only check found #1149 done and no running/queued/retry/waiting
+eTicket todos or project pause. This does not prove SDK writer ownership cleared. Request #803
+is coordination, not proof of a pause.
+Supported owner/session controls are unavailable here. Let the real owner finish, then recover
+the original failed work through supported controls. Applying this source fix requires fresh
+restart permission and a safe drain; the checkout also contains other unapplied changes, so
+review the complete apply set rather than blindly restarting the current checkout.
+
 # HANDOFF — 2026-10-30: a pin's Open lands on the item; plans are read before approval (ADR-0071, on dev, restart-gated)
 
 Open on a pinned item now opens the item itself in one sheet: a decision with its options, picks and a reply

@@ -1,7 +1,7 @@
 // ADR-0027: a todo that ends for a passing reason is kept as `retry` and re-run with backoff; a failed
 // todo is never dropped, can be retried, and is closed by a later finished run in its thread.
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openLedger, TODOS_KEEP } from "../src/engine/ledger";
@@ -16,11 +16,12 @@ import { handleCommand } from "../src/engine/commands";
 import { dashboardSnapshot } from "../src/engine/dashboard";
 import { neoMcpServers } from "../src/engine/dispatch";
 import { recoverInterruptedDispatches } from "../src/engine/dispatch-report";
+import { DEFAULT_LANES_CFG } from "../src/engine/lanes";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 const LADDER = [60_000, 600_000];
 
-function setup(opts: { onFailure?: "continue" | "pause" } = {}) {
+function setup(opts: { onFailure?: "continue" | "pause"; lanes?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "neo-retry-"));
   mkdirSync(join(root, "eticket-v3"));
   mkdirSync(join(root, "waselni"));
@@ -49,6 +50,7 @@ function setup(opts: { onFailure?: "continue" | "pause" } = {}) {
     registry,
     onFailure: () => opts.onFailure ?? "continue",
     retryBackoffMs: () => LADDER,
+    ...(opts.lanes ? { lanes: () => ({ ...DEFAULT_LANES_CFG, enabled: true }) } : {}),
     dispatchOpts: { start: start as never, now: () => clock.t },
   });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
@@ -59,6 +61,161 @@ function setup(opts: { onFailure?: "continue" | "pause" } = {}) {
 const ok = (summary = "all green"): RunResult => ({ ok: true, sessionId: "s1", summary, costUsd: 0 });
 const bad = (summary = "boom"): RunResult => ({ ok: false, sessionId: "", summary, costUsd: 0 });
 const apiErr = (kind: string): RunResult => ({ ok: false, sessionId: "", summary: "Your organization has disabled Claude subscription access", costUsd: 0, apiError: kind as never });
+
+const writerConflict = () => ({ ...bad("thread writer-thread already has an active writer"), sessionId: "writer-thread", sessionConflict: true });
+const waitFailed = async (ledger: ReturnType<typeof openLedger>, id: number) => {
+  for (let i = 0; i < 100 && ledger.todoById(id)?.status === "running"; i++) await settle();
+};
+
+test("writer conflict remains held beyond a page of newer ordinary failures", () => {
+  const { queue, ledger, folder } = setup();
+  const conflict = ledger.addTodo({ project: "eticket-v3", folder, brief: "held", workClass: "interactive", createdBy: "operator" }, 1);
+  ledger.updateTodo(conflict.id, { status: "failed", failure: "session_conflict", endedAt: 2 });
+  ledger.transaction(() => {
+    for (let i = 0; i < 101; i++) {
+      const t = ledger.addTodo({ project: "eticket-v3", folder, brief: "ordinary", workClass: "interactive", createdBy: "operator" }, i + 3);
+      ledger.updateTodo(t.id, { status: "failed", endedAt: i + 4 });
+    }
+  });
+  ledger.setTodoPaused(folder, "operator hold", 200);
+  expect(queue.resume("eticket-v3")).toContain(`/todo retry ${conflict.id}`);
+  expect(ledger.todoPaused(folder)?.reason).toBe("operator hold");
+});
+
+test("writer conflict fails the same todo and pauses even a continue-policy queue before its successor", async () => {
+  const { queue, ledger, runs, folder, deps } = setup({ onFailure: "continue" });
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "next work", workClass: "interactive" }, deps, 1);
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  expect(ledger.todoById(1)).toMatchObject({ status: "failed", failure: "session_conflict", brief: "original work", attempts: 0 });
+  expect(ledger.todoPaused(folder)?.reason).toContain("#1");
+  expect(ledger.todoById(2)?.status).toBe("queued");
+  expect(runs).toHaveLength(1);
+  await queue.pump();
+  expect(runs).toHaveLength(1);
+  expect(queue.resume("eticket-v3")).toContain("/todo retry 1");
+  expect(ledger.todoPaused(folder)).toBeDefined();
+  await queue.submit({ project: "waselni", brief: "independent work", workClass: "interactive" }, deps, 1);
+  expect(runs).toHaveLength(2);
+});
+
+test("a conflict pause also protects future submissions when no successor existed", async () => {
+  const { queue, ledger, runs, folder, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  expect(ledger.todoPaused(folder)).toBeDefined();
+  await queue.submit({ project: "eticket-v3", brief: "later work", workClass: "interactive" }, deps, 1);
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(2)?.status).toBe("queued");
+});
+
+test("targeted conflict retry reuses the same todo at the head and a repeat conflict holds again", async () => {
+  const { queue, ledger, runs, folder, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "next work", workClass: "interactive" }, deps, 1);
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  queue.retry(1);
+  for (let i = 0; i < 100 && runs.length < 2; i++) await settle();
+  expect(ledger.todoPaused(folder)).toBeUndefined();
+  expect(ledger.todoById(1)?.status).toBe("running");
+  expect(ledger.todoById(1)?.failure).toBeUndefined();
+  expect(ledger.todoById(2)?.status).toBe("queued");
+  expect(ledger.listTodos({ folder })).toHaveLength(2);
+  runs[1].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  expect(ledger.todoPaused(folder)).toBeDefined();
+  expect(ledger.todoById(1)?.failure).toBe("session_conflict");
+  expect(runs).toHaveLength(2);
+});
+
+test("retrying a conflict never clears a manual project pause", async () => {
+  const { queue, ledger, runs, folder, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  queue.pause("eticket-v3");
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  expect(ledger.todoPaused(folder)?.reason).toBe("paused by request");
+  queue.retry(1);
+  await settle();
+  expect(ledger.todoPaused(folder)?.reason).toBe("paused by request");
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(1)?.status).toBe("queued");
+});
+
+test("a manual pause cannot mask a writer conflict from generic resume", async () => {
+  const { queue, ledger, runs, folder, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "next work", workClass: "interactive" }, deps, 1);
+  queue.pause("eticket-v3");
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  expect(queue.resume("eticket-v3")).toContain("/todo retry 1");
+  expect(ledger.todoPaused(folder)?.reason).toBe("paused by request");
+  await queue.pump();
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(2)?.status).toBe("queued");
+});
+
+test("a manual pause cannot mask a writer conflict from side submissions", async () => {
+  const { queue, ledger, runs, deps } = setup({ lanes: true });
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  queue.pause("eticket-v3");
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  await queue.submit({ project: "eticket-v3", brief: "inspect only", workClass: "interactive", lane: "side", kind: "read-only", size: "quick" }, deps, 1);
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(2)?.status).toBe("queued");
+});
+
+test("a conflict holds side submissions too and does not disturb local dirty work", async () => {
+  const { queue, ledger, runs, folder, deps } = setup({ lanes: true });
+  const dirty = join(folder, "local-work.txt");
+  writeFileSync(dirty, "unfinished local work\n");
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  await queue.submit({ project: "eticket-v3", brief: "inspect only", workClass: "interactive", lane: "side", kind: "read-only", size: "quick" }, deps, 1);
+  await queue.pump();
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(2)).toMatchObject({ status: "queued", lane: "side" });
+  expect(readFileSync(dirty, "utf8")).toBe("unfinished local work\n");
+});
+
+test("retrying another failed todo cannot release the conflict owner's pause", async () => {
+  const { queue, ledger, runs, folder, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  runs[0].finish(writerConflict());
+  await waitFailed(ledger, 1);
+  const other = ledger.addTodo({ project: "eticket-v3", folder, brief: "different work", workClass: "interactive", createdBy: "operator" }, 2_000);
+  ledger.updateTodo(other.id, { status: "failed" });
+  queue.retry(other.id);
+  await settle();
+  expect(ledger.todoPaused(folder)?.reason).toBe("session writer conflict on todo #1");
+  expect(runs).toHaveLength(1);
+  expect(ledger.todoById(1)?.status).toBe("failed");
+});
+
+test("a pause write failure rolls back the todo failure instead of exposing its successor", async () => {
+  const { queue, ledger, runs, deps } = setup();
+  await queue.submit({ project: "eticket-v3", brief: "original work", workClass: "interactive" }, deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "next work", workClass: "interactive" }, deps, 1);
+  const original = ledger.setTodoPaused;
+  ledger.setTodoPaused = () => { throw new Error("simulated pause write failure"); };
+  try {
+    runs[0].finish(writerConflict());
+    await settle();
+    await settle();
+    expect(ledger.todoById(1)?.status).toBe("running");
+    await queue.pump();
+    expect(runs).toHaveLength(1);
+    expect(ledger.todoById(2)?.status).toBe("queued");
+  } finally {
+    ledger.setTodoPaused = original;
+  }
+});
 
 // --- the pure rule -------------------------------------------------------------------------------
 

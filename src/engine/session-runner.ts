@@ -22,6 +22,7 @@
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
 import { createCodexPlannerRole } from "./codex-planner";
+import { isCodexWriterConflict } from "./codex-session-conflict";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
@@ -334,6 +335,8 @@ export interface RunResult {
   /** The resume id was rejected as unknown by this SDK (see RESUME_MISSING_RE). The engine retries
    *  once from scratch; the flag stays on the result so callers never treat it as an API failure. */
   resumeMissing?: boolean;
+  /** Another writer owns this saved Codex thread. Never retry as an API outage or start fresh. */
+  sessionConflict?: boolean;
 }
 
 /** A live, long-running session: push follow-ups, interrupt, await the final result. */
@@ -1015,6 +1018,7 @@ async function consumeCodexTurn(
   let sessionId = thread.id ?? "";
   let summary = "";
   let apiError: ApiErrorKind | undefined;
+  let sessionConflict = false;
 
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
@@ -1025,12 +1029,15 @@ async function consumeCodexTurn(
       } else if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
         const item = event.item as { type?: string; text?: string; message?: string; [k: string]: unknown };
         if (event.type === "item.completed" && item.type === "agent_message" && typeof item.text === "string" && item.text.trim()) {
-          summary = item.text.trim();
-          handlers.onActivity?.("replying");
-          handlers.onMessage(summary, "text");
+          if (!sessionConflict) {
+            summary = item.text.trim();
+            handlers.onActivity?.("replying");
+            handlers.onMessage(summary, "text");
+          }
         } else if (event.type === "item.completed" && item.type === "error" && typeof item.message === "string") {
-          summary = item.message;
-          apiError = apiErrorFromCodexMessage(summary);
+          if (!sessionConflict) summary = item.message;
+          sessionConflict ||= isCodexWriterConflict(item.message);
+          apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
         } else {
           const label = codexItemActivity(item);
           if (label) handlers.onActivity?.(label);
@@ -1040,33 +1047,37 @@ async function consumeCodexTurn(
           }
         }
       } else if (event.type === "turn.completed") {
-        ok = true;
+        ok = !sessionConflict;
         handlers.onActivity?.("waiting");
-        const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError };
+        const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
         handlers.onTurnComplete?.(result);
-        handlers.onSettled?.(); // a Codex turn has no background work after it — settled here
+        if (!sessionConflict) handlers.onSettled?.(); // no context handoff against another writer
       } else if (event.type === "turn.failed") {
         ok = false;
-        summary = event.error.message;
-        apiError = apiErrorFromCodexMessage(summary) ?? "unknown";
-        const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError };
+        if (!sessionConflict) summary = event.error.message;
+        sessionConflict ||= isCodexWriterConflict(event.error.message);
+        apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary) ?? "unknown";
+        const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
         handlers.onTurnComplete?.(result);
-        handlers.onSettled?.();
+        if (!sessionConflict) handlers.onSettled?.();
       } else if (event.type === "error") {
         ok = false;
-        summary = event.message;
-        apiError = apiErrorFromCodexMessage(summary) ?? "unknown";
+        if (!sessionConflict) summary = event.message;
+        sessionConflict ||= isCodexWriterConflict(event.message);
+        apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary) ?? "unknown";
       }
     }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    summary = summary || reason || "interrupted";
-    apiError = apiErrorFromCodexMessage(summary);
+    const conflict = isCodexWriterConflict(reason);
+    summary = conflict && !sessionConflict ? reason : summary || reason || "interrupted";
+    sessionConflict ||= conflict;
+    apiError = sessionConflict ? undefined : apiErrorFromCodexMessage(summary);
     if (signal?.aborted) handlers.onEvent?.("session_interrupted");
     else handlers.onEvent?.("worker_error", { provider: "codex", error: reason });
   }
 
-  return { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError };
+  return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
 }
 
 function createTextTurnQueue(first: string) {
@@ -1203,6 +1214,10 @@ async function runCodexOrder(
     } finally {
       await Promise.all(bridges.map((bridge) => bridge.close()));
     }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (!isCodexWriterConflict(reason)) throw error;
+    return { ok: false, sessionId: deps.resume ?? "", summary: reason, costUsd: 0, sessionConflict: true };
   } finally {
     await turn.close();
   }
@@ -1435,7 +1450,11 @@ function startCodexOrder(
       if (turnActive) observe(() => handlers.onTurnEnd?.());
       turnActive = false;
       const reason = err instanceof Error ? err.message : String(err);
-      final = { ok: false, sessionId: final.sessionId, summary: reason, costUsd: 0, apiError: apiErrorFromCodexMessage(reason) };
+      const sessionConflict = isCodexWriterConflict(reason);
+      final = { ok: false, sessionId: final.sessionId, summary: reason, costUsd: 0,
+        apiError: sessionConflict ? undefined : apiErrorFromCodexMessage(reason),
+        ...(sessionConflict ? { sessionConflict: true } : {}),
+      };
     }
     if (interruptRequested && !final.summary) {
       handlers.onEvent?.("session_interrupted");

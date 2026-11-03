@@ -22,6 +22,7 @@ import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
 import { faults } from "./fault";
 import { classifyEnd, nextRetry, retryBrief } from "./todo-retry";
 import { apiWait } from "./api-retry";
+import { conflictPausedTodo, SESSION_CONFLICT_FAILURE, writerConflictPause } from "./codex-session-conflict";
 import { heldText, resumeClock, type ApiWaits } from "./api-wait";
 import { awaitHandoff, continuationBrief, handoffInFlight, type HandoffNext } from "./context-policy";
 import { awaitCommitFinish, commitFinishInFlight } from "./commit-finish";
@@ -227,10 +228,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const queued = (folder: string) => ledger.listTodos({ folder, statuses: ["queued"], lane: "main" });
   const runningTodo = (folder: string) => ledger.listTodos({ folder, statuses: ["running"], lane: "main", limit: 1 })[0];
   const queuedSide = (folder: string) => ledger.listTodos({ folder, statuses: ["queued"], lane: "side" });
+  const failedConflictTodo = (folder: string): number | undefined =>
+    ledger.listTodos({ folder, statuses: ["failed"], failure: SESSION_CONFLICT_FAILURE, limit: 1 })[0]?.id;
+  const heldConflictTodo = (folder: string): number | undefined =>
+    conflictPausedTodo(ledger.todoPaused(folder)?.reason) ?? failedConflictTodo(folder);
   const lanesCfg = (): LanesCfg => q.lanes?.() ?? DEFAULT_LANES_CFG;
   /** May a side todo of `folder` start now (the caps, the provider, a hold)? */
   const sideCheck = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind?: LaneKind) =>
-    canStartSide(
+    heldConflictTodo(folder) !== undefined
+      ? { wait: "session writer conflict" }
+      : canStartSide(
       {
         sideRunning: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).length,
         hostRunning: ledger.listTodos({ statuses: ["running"] }).length,
@@ -286,6 +293,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  the dispatcher's result. Built before the queue acts on the end, so it says what WILL happen. */
   const nextNote = (t: TodoRow, ok: boolean, failure?: string, size?: SizeEnd): string | undefined => {
     const folder = t.folder;
+    if (!ok && failure === SESSION_CONFLICT_FAILURE) {
+      return `[todo] #${t.id} has a session writer conflict — its project queue is paused. Verify the existing writer has finished, then /todo retry ${t.id}; do NOT dispatch a replacement brief.`;
+    }
     if (requeuesBig(t, { ok, failure, size })) {
       const up = movedThisRun(t);
       return [
@@ -394,7 +404,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     if (commitHeld(folder)) return { waits: "finishing a commit" };
     for (;;) {
-      if (ledger.todoPaused(folder)) return { waits: "paused" };
+      if (ledger.todoPaused(folder) || heldConflictTodo(folder) !== undefined) return { waits: "paused" };
       if (busy(folder)) return { waits: "busy" };
       const next = queued(folder)[0];
       if (!next) return {};
@@ -466,13 +476,19 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.recordEvent("todo_retry", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, attempt: t.attempts + 1, retryAt: again.retryAt, failure: end.failure }, cause: t.cause });
     } else {
       const gaveUp = cls?.transient ? `gave up after ${t.attempts + 1} attempts: ` : "";
-      ledger.updateTodo(t.id, { status: "failed", result: `${gaveUp}${end.summary}`, endedAt: now(), retryAt: null, ...failure });
+      // One durable change: a crash cannot leave the failure recorded but release successors on boot.
+      ledger.transaction(() => {
+        ledger.updateTodo(t.id, { status: "failed", result: `${gaveUp}${end.summary}`, endedAt: now(), retryAt: null, ...failure });
+        if (end.failure === SESSION_CONFLICT_FAILURE && !ledger.todoPaused(t.folder)) {
+          ledger.setTodoPaused(t.folder, writerConflictPause(t.id), now());
+        }
+      });
     }
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
     const closed = end.ok && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
     refresh(launcher()?.deps ?? l.deps, t.cause);
-    if (t.lane === "main" && !end.ok && !again && q.onFailure() === "pause" && queued(t.folder).length > 0) {
+    if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
       ledger.setTodoPaused(t.folder, `#${t.id} failed`, now());
     }
     // A side lane never reports the folder's uncommitted files: they are the main task's work. A code
@@ -1026,14 +1042,26 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         return `#${id} is running and working (not held in a limit wait) — nothing to retry; it reports when it ends.`;
       }
       if (t.status !== "failed" && t.status !== "retry") return `#${id} is ${t.status} — only a failed, waiting-retry or limit-held todo can be retried.`;
-      if (t.status === "failed") {
-        // The operator's (or the company's) call: a fresh retry budget, at the end of the queue.
-        ledger.updateTodo(id, { status: "queued", attempts: 0, retryAt: null });
-        ledger.moveTodo(id, Number.MAX_SAFE_INTEGER);
-      } else {
-        ledger.updateTodo(id, { status: "queued", retryAt: null });
-        ledger.moveTodo(id, 1);
-      }
+      const conflict = t.status === "failed" && t.failure === SESSION_CONFLICT_FAILURE;
+      ledger.transaction(() => {
+        if (conflict && ledger.todoPaused(t.folder)?.reason === writerConflictPause(id)) {
+          ledger.setTodoPaused(t.folder, null);
+        }
+        if (t.status === "failed") {
+          // Ordinary retries join the end; ownership recovery reuses the exact failed item at head.
+          ledger.updateTodo(id, { status: "queued", attempts: 0, retryAt: null, ...(conflict ? { failure: null } : {}) });
+          ledger.moveTodo(id, conflict ? 1 : Number.MAX_SAFE_INTEGER);
+        } else {
+          ledger.updateTodo(id, { status: "queued", retryAt: null });
+          ledger.moveTodo(id, 1);
+        }
+        // A second already-running contender may also have failed before the first hold landed.
+        // Retrying one must not release a different unresolved ownership conflict.
+        const remaining = failedConflictTodo(t.folder);
+        if (conflict && remaining !== undefined && !ledger.todoPaused(t.folder)) {
+          ledger.setTodoPaused(t.folder, writerConflictPause(remaining), now());
+        }
+      });
       ledger.recordEvent("todo_retried", { folder: t.folder, data: { project: t.project, id, from: t.status }, cause: t.cause });
       refresh(launcher()?.deps, t.cause);
       const position = describePosition(t); // before the pump: it may start the todo at once
@@ -1066,6 +1094,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     resume(project) {
       const folder = findFolder(project);
       if (!folder) return `No project named "${project}".`;
+      const conflict = heldConflictTodo(folder);
+      if (conflict !== undefined && ledger.todoById(conflict)?.status === "failed") {
+        return `${project}: session writer conflict — verify the writer has finished, then /todo retry ${conflict}. The project queue remains paused.`;
+      }
       ledger.setTodoPaused(folder, null);
       void this.pump();
       const n = queued(folder).length;

@@ -56,6 +56,31 @@ function makeDeps() {
   return { d, replies };
 }
 
+for (const thrown of [false, true]) {
+  test(`Codex writer conflict ${thrown ? "before launch" : "in a run result"} ends without API retry`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "neo-writer-dispatch-"));
+    mkdirSync(join(root, "eticket-v3"));
+    const { d } = makeDeps();
+    d.providers = { ownWork: "codex", customerWork: "gemini" };
+    const ends: Array<{ failure?: string }> = [];
+    let followUps = 0;
+    const message = "thread/resume: thread writer-thread already has an active writer (code -32600)";
+    const result = { ok: false, sessionId: "writer-thread", summary: message, costUsd: 0, sessionConflict: true };
+    const start = () => {
+      if (thrown) throw new Error(message);
+      return { followUp: () => { followUps++; }, queued: () => 0, active: () => false, close() {}, interrupt: async () => {}, done: Promise.resolve(result) };
+    };
+    await dispatchToProject("eticket-v3", "original work", d, 1, {
+      root, start: start as never, hooks: { onEnd: (end) => { ends.push(end); } },
+    });
+    for (let i = 0; i < 100 && !ends.length; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(ends).toHaveLength(1);
+    expect(ends[0]?.failure).toBe("session_conflict");
+    expect(d.ledger.listEvents({ kind: "api_retry" })).toHaveLength(0);
+    expect(followUps).toBe(0);
+  });
+}
+
 test("dispatch returns immediately while the sub-run is still going", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
   mkdirSync(join(root, "eticket-v3"));

@@ -1,5 +1,9 @@
 # A todo that fails for a passing reason is retried, and a failed todo is never dropped
 
+**Amendment:** ADR-0082 distinguishes Codex thread writer ownership conflicts as
+`session_conflict`: hold the project queue and require targeted same-todo recovery after
+ownership inspection, rather than automatic transient backoff or default continuation.
+
 **Status:** accepted (2026-10-08) · amends ADR-0008 (the todo queue): its "re-run the interrupted
 todo at boot — rejected" option and its failure policy.
 

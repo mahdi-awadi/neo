@@ -116,6 +116,68 @@ function fakeCodexFactory(opts: {
   return { prompts, starts, resumes, factory: async () => client as never };
 }
 
+const WRITER_CONFLICT = "thread/resume failed: thread writer-thread already has an active writer (code -32600)";
+
+for (const [label, events] of [
+  ["failed turn", [{ type: "turn.failed", error: { message: WRITER_CONFLICT } }]],
+  ["error event", [{ type: "error", message: WRITER_CONFLICT }]],
+  ["error item then completion", [{ type: "item.completed", item: { type: "error", message: WRITER_CONFLICT } }, { type: "turn.completed" }]],
+  ["conflict then late reply", [{ type: "item.completed", item: { type: "error", message: WRITER_CONFLICT } }, { type: "item.completed", item: { type: "agent_message", text: "late reply must not hide conflict" } }, { type: "turn.completed" }]],
+] as const) {
+  test(`Codex ${label} preserves the owner and reports a non-API writer conflict`, async () => {
+    const f = fakeCodexFactory({ turns: () => [...events] });
+    let settled = 0;
+    const result = await runOrder(order(), { onMessage() {}, onEscalation: async () => "deny", onSettled: () => { settled++; } }, {
+      provider: "codex", resume: "writer-thread", codexFactory: f.factory,
+    });
+    expect(result).toMatchObject({ ok: false, sessionId: "writer-thread", sessionConflict: true });
+    expect(result.apiError).toBeUndefined();
+    expect(result.summary).toBe(WRITER_CONFLICT);
+    expect(f.starts).toHaveLength(0);
+    expect(f.resumes).toHaveLength(1);
+    expect(settled).toBe(0); // ownership failure is not a safe context-handoff boundary
+  });
+}
+
+test("a thrown Codex stream conflict is not hidden by an earlier agent message", async () => {
+  const factory = async () => ({
+    startThread() { throw new Error("must not start fresh"); },
+    resumeThread(id: string) {
+      return { id, async runStreamed() { return { events: (async function* () {
+        yield { type: "item.completed", item: { type: "agent_message", text: "earlier reply" } };
+        throw new Error(WRITER_CONFLICT);
+      })() }; } };
+    },
+  });
+  const result = await runOrder(order(), { onMessage() {}, onEscalation: async () => "deny" }, {
+    provider: "codex", resume: "writer-thread", codexFactory: factory as never,
+  });
+  expect(result).toMatchObject({ ok: false, sessionId: "writer-thread", sessionConflict: true, summary: WRITER_CONFLICT });
+  expect(result.apiError).toBeUndefined();
+});
+
+for (const live of [false, true]) {
+  test(`Codex ${live ? "live" : "one-shot"} resume creation conflict preserves the same thread`, async () => {
+    let resumes = 0;
+    const factory = async () => ({
+      startThread() { throw new Error("must not start fresh"); },
+      resumeThread() { resumes++; throw new Error(WRITER_CONFLICT); },
+    });
+    const deps = { provider: "codex" as const, resume: "writer-thread", codexFactory: factory as never };
+    const handlers = { onMessage() {}, onEscalation: async () => "deny" as const };
+    const promise = live ? startOrder(order(), handlers, deps).done : runOrder(order(), handlers, deps);
+    await expect(promise).resolves.toMatchObject({ ok: false, sessionId: "writer-thread", sessionConflict: true });
+    expect(resumes).toBe(1);
+  });
+}
+
+test("generic Codex -32600 is not a writer conflict", async () => {
+  const f = fakeCodexFactory({ turns: () => [{ type: "turn.failed", error: { message: "invalid parameters (code -32600)" } }] });
+  const result = await runOrder(order(), { onMessage() {}, onEscalation: async () => "deny" }, { provider: "codex", codexFactory: f.factory });
+  expect(result).not.toHaveProperty("sessionConflict", true);
+  expect(result.apiError).toBe("unknown");
+});
+
 test("runOrder auto-allows a safe tool (echoing updatedInput), forwards text, returns result", async () => {
   const { q, decisions } = fakeQuery([{ tool: "Write", input: { file_path: "/tmp/x", content: "y" } }]);
   const messages: string[] = [];

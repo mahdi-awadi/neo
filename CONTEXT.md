@@ -1523,6 +1523,16 @@ _Avoid_: imported, recovered
 
 ## Delivery policy
 
+**Session writer conflict**:
+A worker cannot resume a saved thread because another writer already owns it. It is neither a
+missing thread nor an API availability failure, and does not establish that the owner is stale.
+_Avoid_: dead lock, API outage, missing resume
+
+**Conflict-held todo**:
+The original failed work item whose project waits for writer ownership to clear and a targeted
+retry of that same item; not a replacement brief or permission to interrupt the current writer.
+_Avoid_: duplicate task, automatic recovery
+
 **Publication action**:
 An action under the current delivery approval hold: Git push/merge/pull, workflow execution,
 image/artifact publication or deployment; not a local edit, test, build, fetch or commit.
