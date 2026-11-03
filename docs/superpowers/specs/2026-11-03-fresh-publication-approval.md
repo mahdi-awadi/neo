@@ -19,11 +19,12 @@ No approval registry, new dependency, secret, UI or runtime migration.
 ## Acceptance criteria
 
 - Fresh explicit operator approval is needed for a specific publication/CI-CD action and its
-  downstream effects: Git push (including tags/subtree), remote PR merge, workflow launch/retry,
+  downstream effects: Git push (including tags/subtree), Git merge/pull (including local merges),
+  remote PR merge, workflow launch/retry,
   release/package/image/artifact publication, deployment and remote CI/release configuration writes.
 - Old blanket approvals, #1113, WIP/branch-cleanup/policy-publication permissions and automatic
   main-release workflows are not authority. A push must not be used to trigger CI without approval.
-- Local commits, local merges, local tests/builds and read-only status/log checks are preserved.
+- Local commits, fetch, local tests/builds and read-only status/log checks are preserved.
   Shell quoting/nesting/env/absolute binaries do not defeat recognized-action fencing.
 - Optional GitHub protection and required independent security/release safeguards are unchanged.
 - Update tracked authoritative instructions, local ignored company instructions and reusable release

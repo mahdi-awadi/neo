@@ -1524,8 +1524,8 @@ _Avoid_: imported, recovered
 ## Delivery policy
 
 **Publication action**:
-An action that publishes source, a remote merge, workflow execution, image, artifact or deployment;
-not a local edit, test, build, merge or commit.
+An action under the current delivery approval hold: Git push/merge/pull, workflow execution,
+image/artifact publication or deployment; not a local edit, test, build, fetch or commit.
 _Avoid_: local checkpoint, automatic permission
 
 **Fresh publication approval**:

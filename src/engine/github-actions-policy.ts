@@ -4,7 +4,7 @@
 import { basename } from "node:path";
 import { gitCall, walkBash } from "./bash-walk";
 
-export type PublicationAction = "git push" | "remote merge" | "GitHub Actions launch/rerun" |
+export type PublicationAction = "git push" | "git merge" | "remote merge" | "GitHub Actions launch/rerun" |
   "image/artifact publication" | "deployment/CI-CD" | "remote release configuration";
 
 /** gh global options may precede its command; keep one reader for Actions and publication. */
@@ -52,6 +52,7 @@ export function publicationAction(command: string, folder: string): PublicationA
   return walkBash<PublicationAction>(command, folder, (seg) => {
     const git = gitCall(seg);
     if (git && (git.sub === "push" || (git.sub === "subtree" && git.args[0] === "push"))) return "git push";
+    if (git && (git.sub === "merge" || git.sub === "pull")) return "git merge";
     let words = seg.words;
     let tool = basename(words[0] ?? "");
     // Direct package launchers and workspace selectors; opaque scripts remain outside the guarantee.

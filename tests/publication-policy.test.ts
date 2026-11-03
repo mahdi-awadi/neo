@@ -6,6 +6,8 @@ const ctx = { folder: "/p" };
 // The real governor's fenced verdict is consumed before trust; do not execute these commands.
 for (const command of [
   "git push origin dev", "git subtree push --prefix=web origin main",
+  "git merge --ff-only feature", "git pull origin dev", "git -C /p merge feature",
+  "env MODE=dev git pull", "bash -lc 'git merge feature'", "bash -lc 'git -C /p pull'",
   "gh -R owner/repo pr merge 42 --merge", "bash -lc 'gh pr merge 42 --auto'",
   "gh workflow run ci.yml", "gh run rerun 123 --failed",
   "gh workflow enable release.yml", "gh workflow disable release.yml",
@@ -39,7 +41,7 @@ for (const command of [
 }
 
 for (const command of [
-  "git commit -m checkpoint", "git merge --ff-only feature", "git status",
+  "git commit -m checkpoint", "git status", "git fetch origin",
   "bun test", "bunx tsc --noEmit", "docker build -t local-test .",
   "docker buildx build --load .", "docker image inspect local-test",
   "npm pack", "npm publish --dry-run", "cargo publish --dry-run",

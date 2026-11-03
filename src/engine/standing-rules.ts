@@ -31,7 +31,7 @@ export const GITHUB_PROTECTION_RULE =
 
 /** Immediate operator revocation, 2026-11-03 (ADR-0081), shared by all brief/advice paths. */
 export const PUBLICATION_REVOCATION_RULE =
-  "Fresh explicit operator approval is required for Git push/remote merge, workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions, including #1113 and WIP/branch-cleanup/policy pushes. Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; do not push policy edits, trigger CI or change remote CI config without fresh approval. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
+  "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions, including #1113 and WIP/branch-cleanup/policy pushes. Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; do not push policy edits, trigger CI or change remote CI config without fresh approval. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
 
 /** When a worker may stop (merged into "challenge yourself": the same list of what the operator decides). */
 export const STOP_RULE = "Stop only for such a decision or a hard blocker, and say what remains.";

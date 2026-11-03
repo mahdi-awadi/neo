@@ -19,7 +19,7 @@ test("all briefs require fresh publication approval despite old permissions and 
   for (const brief of briefs) {
     expect(brief.split(PUBLICATION_REVOCATION_RULE)).toHaveLength(2);
     expect(brief.split("Fresh explicit operator approval is required")).toHaveLength(2);
-    for (const requirement of ["Git push/remote merge", "workflow launch/retry", "image/artifact publication", "deployment/CI-CD", "supersedes ALL prior standing", "including eticket-v3", "Automatic main-release", "Local edits/tests/commits are allowed"]) {
+    for (const requirement of ["Git push/merge", "workflow launch/retry", "image/artifact publication", "deployment/CI-CD", "supersedes ALL prior standing", "including eticket-v3", "Automatic main-release", "Local edits/tests/commits are allowed"]) {
       expect(brief).toContain(requirement);
     }
   }

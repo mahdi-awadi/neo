@@ -48,6 +48,28 @@ Files: `src/engine/{standing-rules,dispatch,consult,github-actions-policy,govern
 
 ## Evidence and remaining authority boundary
 
+Urgent #1142 follow-up: fresh permission covers all Git merges, including local merge and `git pull`.
+The small correction was planned/reviewed with the planner; fetch, edits/tests/builds/commits remain
+allowed. Six merge/pull variants and the brief regression failed first (96 pass, seven expected fails).
+Current instructions no longer list local merges as allowed.
+Follow-up verification: 135 pass, 0 fail across five policy/governor/brief files
+(`/tmp/neo-1142-final-tests.log`), final planner review approved, diff check clean. Typecheck still
+reports only the existing missing `../src/engine/file-kind` import (`/tmp/neo-1142-typecheck.log`).
+No new full-suite success claim is made; the earlier failed full run remains recorded below.
+
+Fresh GitHub reads show no in-progress/queued runs in Neo, eticket-v3, Mirshad or waselni. Mirshad
+run 41601103213 attempt 2 is now confirmed completed/cancelled, updated 2026-11-03T08:52:33Z;
+all nine jobs are complete. This supersedes the earlier queued snapshot below. The old operator
+decision #e0072ab9 is obsolete, not permission for a retry; its runtime card cannot be closed here.
+There are currently no Neo project-notes/session/command-control tools in this session's registry,
+so no new notification or global runtime-stop acknowledgement is claimed. Earlier #788–792 notices
+remain the delivery record. No cancellation by Neo was needed for the verified runs.
+
+Docker shows Mirshad's build/release/deploy runner containers absent; DB/BuildKit/egress support
+containers remain up and were not stopped. Some other project runner containers are restarting;
+the generic gh-runner has a Runner.Listener but no Runner.Worker in its inspected process list.
+This is not proof of global CI inactivity. No database or service was interrupted.
+
 - Initial consumer/governor red: 33 pass, 36 fail. Review regressions caught Compose, workflow-config,
   local `act`, wrapper/workspace options and read-only false positives before their fixes.
 - Final policy-focused suite: 143 pass, 0 fail (six files); reviewer independently ran 86 publication

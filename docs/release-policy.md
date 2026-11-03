@@ -8,7 +8,7 @@ Applies to Neo and all operator-owned projects, including private repositories.
 
 Effective immediately: "dont ci/cd or publish anything without my permission everywhere including
 eticket-v3". Require fresh explicit operator approval for the specific action, target/ref/environment
-and downstream effects before Git push or remote merge, workflow launch/retry, image/artifact/store
+and downstream effects before Git push or merge (including local merges and `git pull`), workflow launch/retry, image/artifact/store
 publication, deployment or CI/CD execution. An approval may cover an explicitly described compound
 action and its automatic workflow effects; do not infer those effects from an old blanket permission.
 
@@ -18,7 +18,8 @@ and permission to publish earlier policy edits. Old plans, grant proposals, proj
 checks, installed workflows and automatic main-release automation are not fresh authority. Do not
 push merely to trigger that automation. Do not mutate remote CI settings to implement this policy.
 
-Local edits, tests, builds, local merges and commits remain allowed unless separately restricted.
+Local edits, tests, builds and commits remain allowed unless separately restricted. Under the urgent
+#1142 hold, merges and pulls also wait for fresh permission; fetch alone is not a merge.
 Preparing locally is not publishing. This policy task itself must remain local: no push, workflow
 trigger/retry, image/artifact publication, deployment, daemon restart or remote CI configuration write.
 
@@ -40,9 +41,12 @@ Urgent revocation requests were delivered through project tools: company **#788*
 prod-ops **#790**, mirshad **#791**, waselni **#792**. Mirshad acknowledged in **#795** at 08:18 UTC,
 reporting local-only work and no abrupt database interruption. Its later receipt names local commit
 `ce65f18368341d1de7edb3b0b7ea41549c7a30a6` and two cancelled CI runs. Independent API checks confirm
-`41600893539` cancelled, but show `41601103213` **attempt 2 still queued**, with no conclusion and
-`updated_at` 2026-11-03T08:41:59Z. This supersedes the earlier all-cancelled claim for that run;
-fresh permission for that attempt is unverified. Owner finding **#798** requests reconciliation.
+`41600893539` cancelled. A subsequent snapshot showed `41601103213` attempt 2 queued, but the
+urgent follow-up now independently confirms it **completed/cancelled**, updated 2026-11-03T08:52:33Z,
+with all nine jobs completed and none active. The previous queued-run decision #e0072ab9 is obsolete;
+do not reinterpret an answer to it as permission for a new retry. No workflow was cancelled by Neo.
+The follow-up found zero in-progress/queued runs in Neo, eticket-v3, Mirshad and waselni at that
+snapshot. Company controls are currently absent from this tool registry; broader state is unverified.
 Old open publication requests #714/#717/#718 were withdrawn; #719/#720 were already fixed and
 their historical permissions remain superseded. Delivery to other owners is not an execution
 acknowledgement. This project's tool registry lacks company `sessions`, `project_message`
