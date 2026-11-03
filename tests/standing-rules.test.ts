@@ -4,11 +4,26 @@
 import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { consultPrompt } from "../src/engine/consult";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
+import { FINISH_RULE, GITHUB_PROTECTION_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
 import { profileDeps } from "../src/engine/worker-profile";
 import { DEFAULT_MODELS, DEFAULT_PLANNER } from "../src/config";
 
 const cfg = (over: Record<string, unknown> = {}) => ({ workers: {} as never, workerEnv: {}, models: DEFAULT_MODELS, ...over });
+
+test("all briefs require fresh publication approval despite old permissions and main automation", () => {
+  const briefs = [
+    ...(["quick", "standard", "big"] as const).map((size) => briefForSize(size, "TASK")),
+    loopBrief("TASK"), plannerPrompt(),
+    consultPrompt({ asker: "eticket-v3", need: "info", question: "Can I reuse launch permission?", matches: [], answerMaxChars: 2000 }),
+  ];
+  for (const brief of briefs) {
+    expect(brief.split(PUBLICATION_REVOCATION_RULE)).toHaveLength(2);
+    expect(brief.split("Fresh explicit operator approval is required")).toHaveLength(2);
+    for (const requirement of ["Git push/remote merge", "workflow launch/retry", "image/artifact publication", "deployment/CI-CD", "supersedes ALL prior standing", "including eticket-v3", "Automatic main-release", "Local edits/tests/commits are allowed"]) {
+      expect(brief).toContain(requirement);
+    }
+  }
+});
 
 test("all worker and advisory briefs treat native GitHub protection as optional while retaining delivery safeguards", () => {
   const briefs = [
@@ -48,7 +63,7 @@ test("the dispatch preamble carries all five standing rules once, merged into it
 test("the dispatch preamble carries the push rule once, in BUILD, beside the checkpoint rule", () => {
   const pre = briefWithProjectDocs("TASK");
   expect(PUSH_RULE).toBe(
-    "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).",
+    "Commit locally in checkpoints. Do NOT publish or execute CI/CD without fresh explicit operator approval (ask_operator) for the specific action and its downstream effects.",
   );
   expect(pre.split(PUSH_RULE).length).toBe(2);
   expect(pre.indexOf(PUSH_RULE)).toBeGreaterThan(pre.indexOf("  BUILD —"));
@@ -62,8 +77,8 @@ test("a loop iteration is told it never pushes (a loop cannot ask the operator)"
 
 test("the preamble stays under the ceiling with a long codebase-memory line", () => {
   const pre = briefWithProjectDocs("");
-  // ADR-0079 explicitly budgets the new delivery policy, retaining all existing safeguards.
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(5950);
+  // ADR-0081 budgets explicit revocation without removing independent safeguards.
+  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(6500);
 });
 
 test("a loop iteration's brief starts with the standing rules, then the loop's own prompt", () => {

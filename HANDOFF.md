@@ -1,3 +1,11 @@
+# Current publication authority — 2026-11-03
+
+All earlier publication/deploy permissions and release instructions below are historical, not current
+authority. Fresh explicit operator approval is required for publication and CI/CD everywhere, including
+eticket-v3; local edits/tests/commits only in this task. See `docs/release-policy.md` and ADR-0081.
+Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
+strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
+
 # HANDOFF — 2026-10-30: a pin's Open lands on the item; plans are read before approval (ADR-0071, on dev, restart-gated)
 
 Open on a pinned item now opens the item itself in one sheet: a decision with its options, picks and a reply

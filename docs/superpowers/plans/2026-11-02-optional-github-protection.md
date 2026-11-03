@@ -1,5 +1,9 @@
 # Optional GitHub protection implementation plan
 
+> Publication authority SUPERSEDED, 2026-11-03 (ADR-0081): the historical commit/push permissions
+> below are no longer valid. Local edits/tests/commits only; any publication/CI-CD needs fresh
+> explicit operator approval. Do not retry a previously blocked push on this plan's authority.
+
 > For agentic workers: use the existing execution workflow task by task; the operator already
 > explicitly authorized these policy edits, necessary fixes and commit/push publication.
 

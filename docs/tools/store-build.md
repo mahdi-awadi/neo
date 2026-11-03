@@ -7,7 +7,7 @@ when: "Use in a mobile project before a store build: find the build profile for 
 scope: [waselni]
 env: []
 cost: "free (host); the cloud build itself uses the project's CI and build quota"
-limits: "store submit and production release are operator-gated"
+limits: "cloud CI/build execution, publication and deployment require fresh explicit operator approval; local preparation/tests are allowed"
 dataLeavesHost: false
 tags: [store, build, mobile, app, ios, android, release, expo, eas, testflight, play]
 examples:
@@ -27,10 +27,13 @@ steps:
 ---
 ## How to call
 
-1. Build through the project's own CI workflow or build profile, as its docs say. Never change a profile's
-   backend URL to make a build work.
+1. Prepare and verify locally. Before any cloud build/CI workflow, workflow retry, artifact/store
+   publication or deployment, obtain fresh explicit operator approval for that action and its effects
+   (`docs/release-policy.md`, ADR-0081). Old release permissions and automatic main workflows are not
+   approval. Never push to trigger them. Do not change a profile's backend URL to make a build work.
 2. A test build uses the test variant and the dev backend; a store build uses the production variant.
-3. Store submit and production release wait for the operator. Raise them with `ask_operator`.
+3. Store submit, test-artifact publication and production release wait for fresh operator permission.
+   Raise them with `ask_operator`. A local test/build/commit does not authorize the next external step.
 
 ## When NOT to use
 

@@ -1523,6 +1523,16 @@ _Avoid_: imported, recovered
 
 ## Delivery policy
 
+**Publication action**:
+An action that publishes source, a remote merge, workflow execution, image, artifact or deployment;
+not a local edit, test, build, merge or commit.
+_Avoid_: local checkpoint, automatic permission
+
+**Fresh publication approval**:
+Explicit operator permission for a specific publication/CI-CD action and its downstream effects,
+given after the current revocation; never an earlier blanket authorization or a successful check.
+_Avoid_: standing release permission, inferred approval
+
 **GitHub repository protection**:
 Optional host-enforced hardening (branch protection and repository rulesets), including on private
 repositories. Existing configured protection remains applicable; its absence or paid availability

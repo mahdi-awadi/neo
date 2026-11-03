@@ -1,5 +1,9 @@
 # ADR-0076: One-use Codex production-launch grants
 
+Authority note, 2026-11-03 (ADR-0081): all earlier standing launch/publication permissions in this
+conversation are superseded. This design is not permission to create/use a grant or deploy; obtain
+fresh explicit operator approval for the specific action. This task changes no live grant records.
+
 ## Context
 
 Claude and Codex workers do not have equivalent authority boundaries. Claude's SDK path is governed

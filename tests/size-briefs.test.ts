@@ -4,13 +4,14 @@ import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { stripEngineBlocks, unwrapContinuation } from "../src/engine/history/extract";
 import { continuationBrief } from "../src/engine/context-policy";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
+import { FINISH_RULE, GITHUB_PROTECTION_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
 import { ORDER_SIZES } from "../src/engine/order-size";
 
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "3f991cd6c5c7302dae53bf92ddc9b8f2343cd933b530e00bca6f3fe453926a31";
-const BIG_SHA = "781c09e2714983c8d55be754e66a2a1d88da53bea4176955f6da170c349f7ada";
+const BIG_SHA = "bf471ce33dff1b50b7805309a0c772c698260a2f5ae6a47f87373f1999509035";
+const PRE_REVOCATION_PUSH_RULE = "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
 
@@ -25,7 +26,10 @@ const FENCE = paragraph("REQUIRED — stay in this project:");
 
 test("characterization: the big preamble adds only the shared delivery policy", () => {
   expect(sha256(briefWithProjectDocs("TASK"))).toBe(BIG_SHA);
-  const earlier = briefWithProjectDocs("TASK").replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "");
+  const earlier = briefWithProjectDocs("TASK")
+    .replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "")
+    .replace(`REQUIRED — publication permission: ${PUBLICATION_REVOCATION_RULE}\n\n`, "")
+    .replace(PUSH_RULE, PRE_REVOCATION_PUSH_RULE);
   expect(sha256(earlier)).toBe(PRE_POLICY_BIG_SHA);
 });
 
@@ -68,11 +72,11 @@ test("each rule sentence appears once in each size", () => {
 test("the ceilings hold, also with the long codebase-memory line", () => {
   const withLine = (b: string) => `${LONG_MEMORY_LINE}\n\n${b}`;
   const q = briefForSize("quick", ""), s = briefForSize("standard", "");
-  // ADR-0079 adds the shared optional-protection policy without dropping safeguards.
-  expect(q.length).toBeLessThan(3_500);
-  expect(withLine(q).length).toBeLessThan(4_200);
-  expect(s.length).toBeLessThan(4_950);
-  expect(withLine(s).length).toBeLessThan(5_600);
+  // ADR-0081 adds explicit revocation; unrelated safeguards remain characterized above.
+  expect(q.length).toBeLessThan(4_100);
+  expect(withLine(q).length).toBeLessThan(4_750);
+  expect(s.length).toBeLessThan(5_500);
+  expect(withLine(s).length).toBeLessThan(6_150);
   expect(q.length).toBeLessThan(s.length);
   expect(s.length).toBeLessThan(briefForSize("big", "").length);
 });

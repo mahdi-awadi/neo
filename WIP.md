@@ -1,3 +1,9 @@
+# Current authority — 2026-11-03
+
+The historical notes below are not publication/deploy permission. All prior standing permissions
+in this conversation are superseded: fresh explicit operator approval is required for publication
+and CI/CD everywhere. This policy task allows local edits/tests/commits only; see `docs/release-policy.md`.
+
 # WIP — resume after engine reload (2026-09-30)
 
 **Branch:** `fix/interactive-turns-bypass-budget-throttle` (off `fix/dispatch-stall-background-wait`,

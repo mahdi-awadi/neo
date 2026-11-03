@@ -1,7 +1,52 @@
 # Publication and deployment policy
 
-Operator policy, 2026-11-02; [ADR-0079](adr/0079-github-protection-is-optional-hardening.md).
+Operator policy, updated 2026-11-03; [ADR-0081](adr/0081-fresh-approval-for-publication-and-ci.md)
+and [ADR-0079](adr/0079-github-protection-is-optional-hardening.md).
 Applies to Neo and all operator-owned projects, including private repositories.
+
+## Fresh permission before publication or CI/CD
+
+Effective immediately: "dont ci/cd or publish anything without my permission everywhere including
+eticket-v3". Require fresh explicit operator approval for the specific action, target/ref/environment
+and downstream effects before Git push or remote merge, workflow launch/retry, image/artifact/store
+publication, deployment or CI/CD execution. An approval may cover an explicitly described compound
+action and its automatic workflow effects; do not infer those effects from an old blanket permission.
+
+ALL prior standing publication/deploy authorizations in this conversation are superseded: Mirshad
+**#1113**, WIP publication, branch consolidation/merge/push cleanup, production-launch permissions
+and permission to publish earlier policy edits. Old plans, grant proposals, project trust, green
+checks, installed workflows and automatic main-release automation are not fresh authority. Do not
+push merely to trigger that automation. Do not mutate remote CI settings to implement this policy.
+
+Local edits, tests, builds, local merges and commits remain allowed unless separately restricted.
+Preparing locally is not publishing. This policy task itself must remain local: no push, workflow
+trigger/retry, image/artifact publication, deployment, daemon restart or remote CI configuration write.
+
+Relay to live workers using supported tools; safely stop identifiable pending publication commands
+where permitted. Never abruptly interrupt an in-flight database migration. Report already-running
+workflows and ask the operator for the necessary next action rather than silently continuing.
+Preserve local work, independent release safeguards and existing configured protections.
+
+## Enforcement and coordination limits
+
+The existing Claude shell governor fences recognizable publication commands so project trust cannot
+auto-approve them. This is defense in depth, not a network firewall: arbitrary scripts/clients and
+Codex shell calls do not pass through that classifier. No configured Docker/local-test capability
+is removed by this task, and no active process/pending approval is retroactively revoked by editing
+source. Generated brief/governor changes require operator-authorized application to the running build.
+Do not claim a daemon restart, global runtime stop or worker acknowledgement from a source commit.
+
+Urgent revocation requests were delivered through project tools: company **#788**, eticket-v3 **#789**,
+prod-ops **#790**, mirshad **#791**, waselni **#792**. Mirshad acknowledged in **#795** at 08:18 UTC,
+reporting local-only work and no abrupt database interruption. Its later receipt names local commit
+`ce65f18368341d1de7edb3b0b7ea41549c7a30a6` and two cancelled CI runs. Independent API checks confirm
+`41600893539` cancelled, but show `41601103213` **attempt 2 still queued**, with no conclusion and
+`updated_at` 2026-11-03T08:41:59Z. This supersedes the earlier all-cancelled claim for that run;
+fresh permission for that attempt is unverified. Owner finding **#798** requests reconciliation.
+Old open publication requests #714/#717/#718 were withdrawn; #719/#720 were already fixed and
+their historical permissions remain superseded. Delivery to other owners is not an execution
+acknowledgement. This project's tool registry lacks company `sessions`, `project_message`
+and `tool_control`; use the owning company context, never forge an admin session or edit live ledgers.
 
 ## Optional GitHub hardening
 
@@ -42,14 +87,15 @@ not Neo release gates. In particular, the research notes `reliability_practices.
 `multi_server_and_cross_project.md` under `docs/research/research_notes/Neo world class coding agent/`
 must be read subject to this policy; paid feature availability there does not imply an upgrade gate.
 
-Mirshad's current publication authorization is operator order **#1113**. Owning-project records that
-deferred publication solely for missing native/paid GitHub protection are superseded by that order
-and this policy. Do not cancel, restart or otherwise interfere with an active release. Deferrals for
-unrelated controls remain valid until their actual cause is addressed.
+Mirshad's former publication authorization **#1113 is superseded** by the 2026-11-03 revocation.
+Missing native/paid GitHub protection remains an invalid readiness gate, but removing that gate
+does not restore publication permission. Owning-project records must reflect both facts. Do not
+abruptly interrupt a migration or dismiss unrelated release blockers.
 
 ## Cross-project application
 
-Project-owned instructions and enforcement must be edited and committed by project-scoped workers
-in prod-ops, mirshad, waselni and eticket-v3. A sent project note is not execution or verification.
-Report each owner's files, commit and publication evidence; mark inaccessible authoritative sources
+Project-owned instructions and enforcement must be edited and committed locally by project-scoped
+workers in prod-ops, mirshad, waselni and eticket-v3; no push without fresh operator approval.
+A sent project note is not execution or verification. Report each owner's files and local commit;
+mark inaccessible authoritative sources
 and unavailable dispatch routes explicitly instead of claiming all projects have been updated.

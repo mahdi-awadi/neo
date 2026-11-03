@@ -100,6 +100,19 @@ Every dispatched worker gets this automatically: the dispatch preamble (`briefWi
 `src/engine/dispatch.ts`) carries it, because a worker sent into another folder loads *that*
 project's CLAUDE.md, never this one. Don't re-type it into briefs.
 
+## Publication and CI/CD permission (operator, 2026-11-03)
+
+Effective immediately, everywhere including eticket-v3: no publication or CI/CD without **fresh
+explicit operator approval** for the specific action and its downstream effects. This covers Git
+push/remote merge, workflow launch/retry, image/artifact publication and deployment. All earlier
+standing publication/deploy permissions in this conversation are superseded, including Mirshad
+#1113, WIP pushes, branch cleanup and publication of policy edits. Automatic main-release automation
+is not permission; do not push to trigger it. Local edits/tests/builds/local merges/commits remain
+allowed. This task is local-only: no push, CI trigger, remote CI configuration change or restart.
+Relay to active workers through supported tools; safely stop pending publication where permitted,
+never abruptly interrupt an in-flight DB migration. Report running workflows and request the
+necessary next action. See [release policy](docs/release-policy.md) and ADR-0081.
+
 ## GitHub protection policy (operator, 2026-11-02)
 
 Native GitHub branch protection/rulesets and paid protection features are **optional hardening**,

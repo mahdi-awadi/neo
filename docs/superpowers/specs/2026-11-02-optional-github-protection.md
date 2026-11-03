@@ -1,5 +1,8 @@
 # Optional GitHub protection — specification
 
+> Publication authorization below is historical and SUPERSEDED by the 2026-11-03 revocation
+> (ADR-0081). Optional protection still applies; any publication/CI-CD requires fresh approval.
+
 The operator explicitly authorizes implementing and publishing this policy update. It does not
 authorize deployment or modification of existing GitHub protection.
 

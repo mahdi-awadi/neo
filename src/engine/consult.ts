@@ -17,7 +17,7 @@ import { neoMcpServers } from "./dispatch";
 import type { Catalogue, ToolMatch } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { DEFAULT_NOTES_CFG, type ConsultRunner, type Need } from "./project-notes";
-import { GITHUB_PROTECTION_RULE, QUALITY_RULE, TECH_RULE } from "./standing-rules";
+import { GITHUB_PROTECTION_RULE, PUBLICATION_REVOCATION_RULE, QUALITY_RULE, TECH_RULE } from "./standing-rules";
 
 export { CONSULT_DISALLOWED_TOOLS } from "./worker-profile";
 
@@ -44,6 +44,7 @@ export function consultPrompt(job: { asker: string; need: Need; question: string
     "- Work: if work is needed, say so: the asker sends a request note. Then stop.",
     `- Advice: ${QUALITY_RULE} ${TECH_RULE}`,
     `- Delivery policy: ${GITHUB_PROTECTION_RULE}`,
+    `- Publication permission: ${PUBLICATION_REVOCATION_RULE}`,
     `- At most ${job.answerMaxChars} characters.`,
   ].join("\n");
 }
