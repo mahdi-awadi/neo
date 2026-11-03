@@ -26,9 +26,9 @@ export const QUALITY_RULE = "Code is production-grade and well tested.";
 export const TECH_RULE =
   "Pick the best technology (a real queue, search or time-series store) for correctness, scale and quality, never the quickest hack; record it and the rejected alternatives in an ADR.";
 
-/** Operator policy, 2026-11-02 (ADR-0079): optional host hardening is not release authority. */
+/** Shared delivery policy: optional host hardening (ADR-0079) and Actions cost control (ADR-0080). */
 export const GITHUB_PROTECTION_RULE =
-  "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority.";
+  "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI. Reuse successful checks; rerun only failed jobs after fixing the cause. Launches/reruns need operator approval; loops must not launch them.";
 
 /** When a worker may stop (merged into "challenge yourself": the same list of what the operator decides). */
 export const STOP_RULE = "Stop only for such a decision or a hard blocker, and say what remains.";

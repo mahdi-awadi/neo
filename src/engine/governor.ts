@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
+import { startsGithubActions } from "./github-actions-policy";
 import { laneVerdict, type SessionLane } from "./lanes";
 
 /** `governor.outOfFolderWrites`: the operator's standing answer to an out-of-folder file write
@@ -210,6 +211,10 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
     if (other) return { escalate: CROSS(other), fenced: true };
     // A push starts paid CI/CD runs: always the operator's call, never trust's (ADR-0069).
     if (gitPushIn(command, ctx.folder)) return { escalate: PUSH(command), fenced: true };
+    if (startsGithubActions(command, ctx.folder)) return {
+      escalate: `GitHub Actions launch/rerun needs the operator's approval: inspect existing runs for this commit first, reuse successful checks, and rerun only failed jobs after fixing the cause. ${command}`,
+      fenced: true,
+    };
     if (RISKY_BASH.test(command)) return { escalate: `risky shell command: ${command}` };
     return { allow: true };
   }

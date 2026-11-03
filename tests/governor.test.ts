@@ -114,3 +114,28 @@ test("governor denies AskUserQuestion, steering the worker to ask in plain text"
   expect("deny" in v).toBe(true);
   if ("deny" in v) expect(v.deny.toLowerCase()).toContain("plain text");
 });
+
+
+test("Actions launches and reruns require operator approval", () => {
+  for (const command of [
+    "gh workflow run ci.yml", "gh run rerun 123 --failed", "env X=1 /usr/bin/gh workflow run ci.yml",
+    "bash -lc 'gh run rerun 123'", "gh --repo owner/repo workflow run ci.yml",
+    "gh api repos/o/r/actions/workflows/ci.yml/dispatches -f ref=main",
+    "gh api --method POST repos/o/r/actions/runs/123/rerun-failed-jobs",
+    "gh api -XPOST /repos/o/r/actions/jobs/456/rerun",
+    "gh api https://api.github.com/repos/o/r/dispatches -f event_type=build",
+  ]) {
+    const verdict = decide("Bash", { command }, CTX);
+    expect(verdict).toMatchObject({ fenced: true });
+    expect("escalate" in verdict && verdict.escalate).toContain("Actions");
+  }
+});
+
+test("Actions inspection and cancellation do not require operator approval", () => {
+  for (const command of [
+    "gh run list", "gh run view 123 --log-failed", "gh run watch 123", "gh run cancel 123",
+    "gh workflow view ci.yml", "gh api repos/o/r/actions/runs",
+    "gh api -X GET repos/o/r/actions/runs -f per_page=100",
+    "echo 'gh workflow run ci.yml'", "rg 'gh run rerun' docs/",
+  ]) expect(decide("Bash", { command }, CTX)).toEqual({ allow: true });
+});

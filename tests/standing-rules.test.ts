@@ -63,7 +63,7 @@ test("a loop iteration is told it never pushes (a loop cannot ask the operator)"
 test("the preamble stays under the ceiling with a long codebase-memory line", () => {
   const pre = briefWithProjectDocs("");
   // ADR-0079 explicitly budgets the new delivery policy, retaining all existing safeguards.
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(5650);
+  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(5950);
 });
 
 test("a loop iteration's brief starts with the standing rules, then the loop's own prompt", () => {
@@ -98,4 +98,13 @@ test("config picks the planner's model and effort; other agents stay; never on c
   expect(agents.planner).toMatchObject({ model: DEFAULT_MODELS.aliases.fable, effort: "xhigh" });
   for (const path of ["company", "consult", "judge", "ingress"] as const) expect((profileDeps(cfg(), path).agents as Record<string, unknown> | undefined)?.planner).toBeUndefined();
   expect(profileDeps(cfg({ providers: { ownWork: "codex", customerWork: "gemini" } }), "dispatch").agents).toBeUndefined();
+});
+
+
+test("all brief builders carry the Actions cost policy", () => {
+  for (const brief of [briefWithProjectDocs("x"), loopBrief("x"), plannerPrompt()]) {
+    expect(brief).toContain("inspect runs for the same commit");
+    expect(brief).toContain("rerun only failed jobs");
+    expect(brief).toContain("loops must not launch them");
+  }
 });

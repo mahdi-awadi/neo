@@ -10,7 +10,7 @@ import { ORDER_SIZES } from "../src/engine/order-size";
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "3f991cd6c5c7302dae53bf92ddc9b8f2343cd933b530e00bca6f3fe453926a31";
-const BIG_SHA = "79f85c6687ec6444c90a0025345963e26c4601f33fa4b90deb9b90665fee1680";
+const BIG_SHA = "781c09e2714983c8d55be754e66a2a1d88da53bea4176955f6da170c349f7ada";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
 
@@ -23,7 +23,7 @@ const paragraph = (head: string) => {
 const SECURITY = paragraph("REQUIRED — security:");
 const FENCE = paragraph("REQUIRED — stay in this project:");
 
-test("characterization: the big preamble adds only the ADR-0079 delivery policy", () => {
+test("characterization: the big preamble adds only the shared delivery policy", () => {
   expect(sha256(briefWithProjectDocs("TASK"))).toBe(BIG_SHA);
   const earlier = briefWithProjectDocs("TASK").replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "");
   expect(sha256(earlier)).toBe(PRE_POLICY_BIG_SHA);
@@ -69,10 +69,10 @@ test("the ceilings hold, also with the long codebase-memory line", () => {
   const withLine = (b: string) => `${LONG_MEMORY_LINE}\n\n${b}`;
   const q = briefForSize("quick", ""), s = briefForSize("standard", "");
   // ADR-0079 adds the shared optional-protection policy without dropping safeguards.
-  expect(q.length).toBeLessThan(3_200);
-  expect(withLine(q).length).toBeLessThan(3_900);
-  expect(s.length).toBeLessThan(4_650);
-  expect(withLine(s).length).toBeLessThan(5_300);
+  expect(q.length).toBeLessThan(3_500);
+  expect(withLine(q).length).toBeLessThan(4_200);
+  expect(s.length).toBeLessThan(4_950);
+  expect(withLine(s).length).toBeLessThan(5_600);
   expect(q.length).toBeLessThan(s.length);
   expect(s.length).toBeLessThan(briefForSize("big", "").length);
 });
