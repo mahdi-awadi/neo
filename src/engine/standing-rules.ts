@@ -30,13 +30,20 @@ export const TECH_RULE =
 export const GITHUB_PROTECTION_RULE =
   "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority.";
 
+/** ADR-0083 (operator, 2026-11-05: Neo used too many tokens): the main worker is the lead on the planning model
+ *  and keeps its own context small; each build step runs on the cheaper `implementer` subagent. */
+export const LEAD_RULE =
+  "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
+  "subagent as a small brief (files, change, tests to pass; paths, not pasted files), then check its diff and tests. " +
+  "Broad searches: `Explore`.";
+
 /** When a worker may stop (merged into "challenge yourself": the same list of what the operator decides). */
 export const STOP_RULE = "Stop only for such a decision or a hard blocker, and say what remains.";
 
 /** A loop iteration's brief: the standing rules, then the loop's own standing prompt (ADR-0004 amended by
  *  ADR-0063: the engine adds the rules, it still never rewrites the loop's prompt). */
 export function loopBrief(prompt: string): string {
-  return `Standing rules (Neo): plan the iteration fully. ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE}\n\n${prompt}`;
+  return `Standing rules (Neo): plan the iteration fully. ${LEAD_RULE} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE}\n\n${prompt}`;
 }
 
 /** The `planner` subagent's own instructions (its model and effort come from config `planner`). */
@@ -50,5 +57,17 @@ export function plannerPrompt(): string {
     "Follow the project's design discipline: CONTEXT.md terms, an ADR per real decision with the rejected alternatives, acceptance criteria and edge cases, one clean seam.",
     "Write a spec or plan under docs/superpowers/specs/ or docs/superpowers/plans/. For a review, check the change against its spec and report findings, most severe first, with file:line.",
     "Return a short summary of what you wrote or found.",
+  ].join("\n");
+}
+
+/** The `implementer` subagent's own instructions (ADR-0083; its model and effort come from config `implementer`). */
+export function implementerPrompt(): string {
+  return [
+    "You are the implementer: the lead hands you ONE small build step. Do exactly that step, nothing more.",
+    "Read only the files the step needs. Reuse the existing code and the project's conventions (its CLAUDE.md and rule files).",
+    "Test first: write the failing test, then the code, then run the typecheck and the tests near the change.",
+    QUALITY_RULE,
+    "Do not commit, push or publish; the lead verifies and commits. Do not widen the scope: if the step is wrong or blocked, stop and say why.",
+    "Return a short report: the files changed, the tests you ran and their result, anything left open.",
   ].join("\n");
 }

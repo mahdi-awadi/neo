@@ -96,7 +96,7 @@ import {
   type ApiCooldown,
 } from "./api-retry";
 import { heldLine, type ApiWaits, type WaitEndReason } from "./api-wait";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "./standing-rules";
+import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "./standing-rules";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT } from "./chats";
@@ -482,7 +482,7 @@ export function briefWithProjectDocs(task: string): string {
     "only for a trivial edit; say so.)\n" +
     "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
     "per acceptance criterion), then `superpowers:verification-before-completion`, a final `planner` " +
-    `review and \`requesting-code-review\` before claiming done. ${FINISH_RULE} ${PUSH_RULE}\n\n` +
+    `review and \`requesting-code-review\` before claiming done. ${LEAD_RULE} ${FINISH_RULE} ${PUSH_RULE}\n\n` +
     BASELINE_PARAGRAPH +
     SECURITY_PARAGRAPH +
     `REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n` +
@@ -539,7 +539,7 @@ function standardBrief(task: string): string {
     "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
     "real decision between sound options, with the rejected ones.\n" +
     "  BUILD — `superpowers:test-driven-development`: a failing test first for each behaviour you change, then the code; " +
-    `\`superpowers:verification-before-completion\` before you say done. ${FINISH_RULE} ${PUSH_RULE}\n` +
+    `\`superpowers:verification-before-completion\` before you say done. ${LEAD_RULE} ${FINISH_RULE} ${PUSH_RULE}\n` +
     "  SIZE — Neo moves this order up to big, and tells you, when it grows (many files, lines or services) or touches auth, " +
     "money, migrations, secrets, deploy/CI or prod: then it needs a plan the operator approves.\n" +
     "  RESULT — end with a short result: what changed (files), the tests, the commits.\n\n" +

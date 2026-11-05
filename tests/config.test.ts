@@ -500,6 +500,16 @@ test("ADR-0063: planner defaults to opus at max effort; config sets it; a bad va
   expect(loadConfig(e).planner).toEqual({ model: "opus", effort: "max" });
 });
 
+test("ADR-0083: implementer defaults to sonnet at medium effort; config sets it; a bad value keeps the default", () => {
+  expect(loadConfig(dir()).implementer).toEqual({ model: "sonnet", effort: "medium" });
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ implementer: { model: "haiku", effort: "low" } }));
+  expect(loadConfig(d).implementer).toEqual({ model: "haiku", effort: "low" });
+  const e = dir();
+  writeFileSync(join(e, "config.json"), JSON.stringify({ implementer: { model: "", effort: "ultra" } }));
+  expect(loadConfig(e).implementer).toEqual({ model: "sonnet", effort: "medium" });
+});
+
 test("ADR-0059: todoSummary defaults on, haiku at low effort, 30 s; bad values keep the defaults", () => {
   expect(loadConfig(dir()).todoSummary).toEqual({ ai: true, model: "haiku", effort: "low", timeoutMs: 30_000 });
   const d = dir();

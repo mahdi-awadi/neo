@@ -1373,9 +1373,9 @@ test("the dispatch preamble tells every worker to write decisions for a non-tech
 test("the dispatch preamble stays terse — every worker pays for it on every run", () => {
   // A ceiling, not a target: the preamble is engine-owned context charged to the operator on each
   // dispatch, so a new rule must be phrased tightly rather than appended as prose.
-  expect(briefWithProjectDocs("").length).toBeLessThan(5000); // plain brief; ADR-0079 adds the delivery policy
+  expect(briefWithProjectDocs("").length).toBeLessThan(5250); // plain brief; ADR-0079 adds the delivery policy, ADR-0083 the lead rule
   // ...including the codebase-memory line the engine adds once the index is known (a long name)
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + briefWithProjectDocs("")).length).toBeLessThan(5650);
+  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + briefWithProjectDocs("")).length).toBeLessThan(5900);
 });
 
 test("the preamble keeps the operator's standing wording: the planner on the highest effort, long checks in background Bash", () => {
@@ -1474,7 +1474,7 @@ test("dispatch with team:'frontend-backend' attaches the agents map to the run A
   // agents attached to the run
   const agents = seenDeps?.agents as Record<string, unknown> | undefined;
   expect(agents).toBeDefined();
-  expect(Object.keys(agents!).sort()).toEqual(["backend", "frontend", "planner"]); // + the planner subagent (ADR-0063)
+  expect(Object.keys(agents!).sort()).toEqual(["backend", "frontend", "implementer", "planner"]); // + the planner (ADR-0063) and implementer (ADR-0083) subagents
   // brief wrapped with the team-lead preamble (names both agents), original task still present
   expect(seenTask).toContain("backend");
   expect(seenTask).toContain("frontend");
@@ -1496,7 +1496,7 @@ test("dispatch WITHOUT team attaches no agents and leaves the brief byte-for-byt
   await dispatchToProject("eticket-v3", "build a dashboard", d, 1, { start: fakeStart as never, now: () => 0, root });
   await new Promise((r) => setTimeout(r, 0));
   expect(seenDeps).toBeDefined();
-  expect(Object.keys((seenDeps as { agents?: Record<string, unknown> }).agents ?? {})).toEqual(["planner"]); // no team → only the planner (ADR-0063)
+  expect(Object.keys((seenDeps as { agents?: Record<string, unknown> }).agents ?? {})).toEqual(["planner", "implementer"]); // no team → only the planner (ADR-0063) and implementer (ADR-0083)
   expect(seenTask).toBe(briefWithProjectDocs("build a dashboard")); // identical to today
 });
 

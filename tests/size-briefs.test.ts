@@ -4,13 +4,15 @@ import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { stripEngineBlocks, unwrapContinuation } from "../src/engine/history/extract";
 import { continuationBrief } from "../src/engine/context-policy";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
+import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
 import { ORDER_SIZES } from "../src/engine/order-size";
 
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "3f991cd6c5c7302dae53bf92ddc9b8f2343cd933b530e00bca6f3fe453926a31";
-const BIG_SHA = "79f85c6687ec6444c90a0025345963e26c4601f33fa4b90deb9b90665fee1680";
+// ADR-0083 adds only the lead rule (the `implementer` hand-off) on top of that.
+const PRE_LEAD_BIG_SHA = "79f85c6687ec6444c90a0025345963e26c4601f33fa4b90deb9b90665fee1680";
+const BIG_SHA = "aaea1b7f0f9efdf7f23645ee76e0338d548baed08ad3f3b80dd27fd04ce065ff";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
 
@@ -23,9 +25,11 @@ const paragraph = (head: string) => {
 const SECURITY = paragraph("REQUIRED — security:");
 const FENCE = paragraph("REQUIRED — stay in this project:");
 
-test("characterization: the big preamble adds only the ADR-0079 delivery policy", () => {
+test("characterization: the big preamble adds only the ADR-0079 delivery policy and the ADR-0083 lead rule", () => {
   expect(sha256(briefWithProjectDocs("TASK"))).toBe(BIG_SHA);
-  const earlier = briefWithProjectDocs("TASK").replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "");
+  const preLead = briefWithProjectDocs("TASK").replace(`${LEAD_RULE} `, "");
+  expect(sha256(preLead)).toBe(PRE_LEAD_BIG_SHA);
+  const earlier = preLead.replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "");
   expect(sha256(earlier)).toBe(PRE_POLICY_BIG_SHA);
 });
 
@@ -68,11 +72,11 @@ test("each rule sentence appears once in each size", () => {
 test("the ceilings hold, also with the long codebase-memory line", () => {
   const withLine = (b: string) => `${LONG_MEMORY_LINE}\n\n${b}`;
   const q = briefForSize("quick", ""), s = briefForSize("standard", "");
-  // ADR-0079 adds the shared optional-protection policy without dropping safeguards.
+  // ADR-0079 adds the shared optional-protection policy without dropping safeguards; ADR-0083 the lead rule (standard).
   expect(q.length).toBeLessThan(3_200);
   expect(withLine(q).length).toBeLessThan(3_900);
-  expect(s.length).toBeLessThan(4_650);
-  expect(withLine(s).length).toBeLessThan(5_300);
+  expect(s.length).toBeLessThan(4_900);
+  expect(withLine(s).length).toBeLessThan(5_550);
   expect(q.length).toBeLessThan(s.length);
   expect(s.length).toBeLessThan(briefForSize("big", "").length);
 });

@@ -27,10 +27,11 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
   expect(d.disallowedTools).toEqual(["Write"]);
 });
 
-test("empty profile + empty env adds only the planner subagent (ADR-0063); a path without one adds nothing", () => {
+test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
   expect(Object.keys(d)).toEqual(["agents"]);
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
+  expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
 });
 
