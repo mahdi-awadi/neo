@@ -1,0 +1,554 @@
+// verify-producers.ts (W1 T15, ADR-0085): the evidence producers, run through the real verify() on real temp git
+// repos, with a fake `run`, fake `review`, fake `securityScan` and a temp evidence store.
+import { afterEach, describe, expect, test } from "bun:test";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import type { AcceptanceItem } from "../src/engine/acceptance";
+import type { ReviewInput, ReviewResult, SecuritySignals } from "../src/engine/review";
+import type { RunCommandResult } from "../src/engine/run-command";
+import type { Claim, Verification, WorkKind } from "../src/engine/verdict";
+import { clearVerifyCache, createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyGit, type VerifyInput } from "../src/engine/verify";
+import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "../src/engine/verify-cfg";
+import { makeProducers, type HeldOutSuite } from "../src/engine/verify-producers";
+import { realPolicyGit, resolvePolicy, type Frozen } from "../src/engine/verify-policy";
+
+const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
+const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("png-body")]);
+const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("jpg-body")]);
+
+interface Repo { dir: string; base: string; head: string }
+function mkRepo(policy: Record<string, unknown>, change?: (dir: string) => void): Repo {
+  const dir = tmp("neo-prod-") + "/proj";
+  mkdirSync(join(dir, ".neo"), { recursive: true });
+  sh(dir, "init", "-q", "-b", "dev");
+  sh(dir, "config", "user.email", "t@t");
+  sh(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, ".neo/checks.json"), JSON.stringify({
+    version: 1, checks: [{ name: "unit", run: ["unit-test"] }], paths: { tests: ["tests/**"], docs: ["docs/**", "**/*.md"] }, ...policy,
+  }));
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "init");
+  const base = sh(dir, "rev-parse", "HEAD");
+  (change ?? ((d) => writeFileSync(join(d, "src.ts"), "export const x = 1;\n")))(dir);
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "change");
+  return { dir, base, head: sh(dir, "rev-parse", "HEAD") };
+}
+
+interface Call { argv: string[]; cwd: string; seen?: boolean }
+interface Rig {
+  cfg: VerifyCfg; deps: VerifyDeps; calls: Call[]; rows: Verification[]; reviewCalls: ReviewInput[];
+  scanCalls: Array<{ worktree: string; files: string[] }>; storeDir: string; heldRoot: string;
+}
+interface RigOpts {
+  failCmds?: string[]; review?: (i: ReviewInput) => ReviewResult; scan?: SecuritySignals | "throw";
+  suite?: HeldOutSuite; git?: Partial<VerifyGit>; cfg?: Partial<VerifyCfg>; noStore?: boolean; seeWhen?: (c: Call) => boolean;
+}
+function rig(o: RigOpts = {}): Rig {
+  const heldRoot = tmp("neo-held-");
+  const storeDir = tmp("neo-store-");
+  const cfg: VerifyCfg = { ...DEFAULT_VERIFY_CFG, worktreeRoot: tmp("neo-wt-"), heldOut: { root: heldRoot }, ...o.cfg };
+  const calls: Call[] = [];
+  const rows: Verification[] = [];
+  const reviewCalls: ReviewInput[] = [];
+  const scanCalls: Rig["scanCalls"] = [];
+  const git: VerifyGit = { ...realVerifyGit(cfg), ...o.git };
+  const run: VerifyDeps["run"] = async (argv, opts) => {
+    const call: Call = { argv, cwd: opts.cwd };
+    if (o.seeWhen) call.seen = o.seeWhen(call);
+    calls.push(call);
+    const r: RunCommandResult = { exit: (o.failCmds ?? []).includes(argv.join(" ")) ? 1 : 0, stdout: "out", stderr: (o.failCmds ?? []).includes(argv.join(" ")) ? "boom error" : "", timedOut: false, truncated: false, durationMs: 1 };
+    return r;
+  };
+  const deps: VerifyDeps = {
+    cfg, run, git,
+    policyAtHead: (f, sha) => resolvePolicy(f, sha, realPolicyGit, cfg),
+    heldOutAvailable: () => o.suite !== undefined,
+    producers: makeProducers({
+      git,
+      ...(o.noStore ? {} : {
+        evidenceStore: {
+          put(orderId: string, file: string) {
+            const dir = join(storeDir, orderId);
+            mkdirSync(dir, { recursive: true });
+            const to = join(dir, basename(file));
+            copyFileSync(file, to);
+            return { ref: to, sha256: createHash("sha256").update(Buffer.from(Bun.file(file).size + "")).digest("hex") };
+          },
+        },
+      }),
+      ...(o.suite ? { heldOut: () => o.suite } : {}),
+      ...(o.review ? { review: async (i: ReviewInput) => { reviewCalls.push(i); return o.review!(i); } } : {}),
+      ...(o.scan ? { securityScan: async (worktree: string, files: string[]) => { scanCalls.push({ worktree, files }); if (o.scan === "throw") throw new Error("scan broke"); return o.scan as SecuritySignals; } } : {}),
+    }),
+    record: (v) => { rows.push(v); return rows.length; },
+    slot: createVerifySlots(1), now: Date.now,
+  };
+  return { cfg, deps, calls, rows, reviewCalls, scanCalls, storeDir, heldRoot };
+}
+
+function frozenAt(r: Repo, cfg: VerifyCfg): Frozen {
+  const p = resolvePolicy(r.dir, r.base, realPolicyGit, cfg);
+  if (p.kind !== "ok") throw new Error(JSON.stringify(p));
+  return { kind: "frozen", hash: p.hash, policy: p.policy };
+}
+function input(r: Repo, g: Rig, over: Partial<VerifyInput> & { workKind?: WorkKind } = {}): VerifyInput {
+  return {
+    orderId: "ord-12345678", project: "proj", folder: r.dir, repoFolder: r.dir, workKind: "chore", size: "quick",
+    brief: "do it", baseSha: r.base, frozen: frozenAt(r, g.cfg), acceptance: [], trigger: "settle", ...over,
+  };
+}
+const claim = (over: Partial<Claim> = {}): Claim => ({ status: "ready", summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [], ...over });
+const okReview: ReviewResult = { called: true, deficiencies: [], costUsd: 0 };
+
+afterEach(() => clearVerifyCache());
+
+describe("acceptance (AC 1.9.2)", () => {
+  const items: AcceptanceItem[] = [
+    { id: "a1", text: "t1", kind: "required-auto", check: ["accept-one"] },
+    { id: "a2", text: "t2", kind: "required-auto", check: ["accept-two"] },
+    { id: "a3", text: "human", kind: "required-human" },
+  ];
+  test("a passing auto check is an engine pass; a failing one fails the verification and earns none", async () => {
+    const r = mkRepo({ checks: [{ name: "unit", run: ["unit-test"] }, { name: "accept-one", run: ["accept-one"] }, { name: "accept-two", run: ["accept-two"] }] });
+    const g = rig({ failCmds: ["accept-two"] });
+    const v = (await verify(input(r, g, { acceptance: items }), g.deps)) as Verification & { acceptancePasses?: string[] };
+    expect(v.required).toContain("acceptance");
+    expect(v.result).toBe("fail");
+    expect(v.acceptancePasses).toEqual(["a1"]);
+    expect(v.evidence.filter((e) => e.kind === "acceptance").map((e) => [e.name, e.ok])).toEqual([["a1", true], ["a2", false]]);
+    expect(g.calls.map((c) => c.argv.join(" "))).toContain("accept-two");
+  });
+  test("all auto items pass -> pass with every id", async () => {
+    const r = mkRepo({});
+    const g = rig();
+    const v = (await verify(input(r, g, { acceptance: items }), g.deps)) as Verification & { acceptancePasses?: string[] };
+    expect(v.result).toBe("pass");
+    expect(v.acceptancePasses).toEqual(["a1", "a2"]);
+  });
+});
+
+describe("migration (AC 1.5.4)", () => {
+  const withGroup = { groups: { migration: [{ name: "mig", run: ["mig-check"] }] } };
+  test("no claim.migration.compat -> blocked", async () => {
+    const r = mkRepo(withGroup);
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "migration", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("migration");
+    expect(v.reason).toContain("compat");
+    expect(g.reviewCalls).toHaveLength(0);
+  });
+  test("no migration group -> blocked", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "migration", size: "standard", claim: claim({ migration: { compat: "backward", reason: "additive" } }) }), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("migration checks not declared");
+  });
+  test("compat plus group -> runs the group and passes; the claim is worker evidence", async () => {
+    const r = mkRepo(withGroup);
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "migration", size: "standard", claim: claim({ migration: { compat: "forward_only", reason: "drops a column" } }) }), g.deps);
+    expect(v.result).toBe("pass");
+    expect(g.calls.map((c) => c.argv.join(" "))).toContain("mig-check");
+    const compat = v.evidence.find((e) => e.kind === "migration" && e.source === "worker");
+    expect(compat?.note).toContain("forward_only");
+    expect(v.evidence.find((e) => e.name === "mig" && e.source === "engine")?.ok).toBe(true);
+  });
+  test("a failing migration command fails", async () => {
+    const r = mkRepo(withGroup);
+    const g = rig({ failCmds: ["mig-check"], review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "migration", size: "standard", claim: claim({ migration: { compat: "backward", reason: "x" } }) }), g.deps);
+    expect(v.result).toBe("fail");
+  });
+});
+
+describe("contract (AC 1.5.5)", () => {
+  test("no contract group -> blocked", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "contract", size: "standard" }), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("contract checks not declared");
+  });
+  test("group declared -> exit codes decide", async () => {
+    const r = mkRepo({ groups: { contract: [{ name: "pact", run: ["pact-verify"] }] } });
+    const ok = rig({ review: () => okReview });
+    expect((await verify(input(r, ok, { workKind: "contract", size: "standard" }), ok.deps)).result).toBe("pass");
+    clearVerifyCache();
+    const bad = rig({ failCmds: ["pact-verify"], review: () => okReview });
+    const v = await verify(input(r, bad, { workKind: "contract", size: "standard" }), bad.deps);
+    expect(v.result).toBe("fail");
+    expect(bad.reviewCalls).toHaveLength(0);
+  });
+});
+
+describe("captures (AC 1.5.3, 1.5.7)", () => {
+  interface Cap { screen: string; phase: "before" | "after"; locale: string; dir: "rtl" | "ltr"; file: string; consoleErrors: number; failedRequests: number; new?: boolean }
+  const cap = (screen: string, phase: "before" | "after", locale: string, over: Partial<Cap> = {}): Cap => ({
+    screen, phase, locale, dir: locale === "ar" ? "rtl" : "ltr", file: `${screen}-${phase}-${locale}.png`, consoleErrors: 0, failedRequests: 0, ...over,
+  });
+  const full = (screen = "home"): Cap[] => [cap(screen, "before", "ar"), cap(screen, "before", "en"), cap(screen, "after", "ar"), cap(screen, "after", "en")];
+  /** Writes the inbox in the run folder and returns its path. */
+  function inbox(r: Repo, caps: Cap[], files: Record<string, Buffer> = {}): string {
+    const dir = join(r.dir, ".neo/evidence", "ord-1234");
+    mkdirSync(dir, { recursive: true });
+    for (const c of caps) writeFileSync(join(dir, c.file), files[c.file] ?? PNG);
+    writeFileSync(join(dir, "captures.json"), JSON.stringify({ captures: caps }));
+    return dir;
+  }
+  const ui = (r: Repo, g: Rig, evidenceInbox?: string) => input(r, g, { workKind: "ui", size: "quick", ...(evidenceInbox ? { evidenceInbox } : {}) });
+  const policy = { paths: { tests: ["tests/**"], docs: ["docs/**"], ui: ["src/**"] }, ui: { locales: ["ar", "en"] } };
+
+  test("complete valid captures pass: copied to the store with sha256, inbox deleted", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const dir = inbox(r, full());
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("pass");
+    const caps = v.evidence.filter((e) => e.kind === "capture");
+    expect(caps).toHaveLength(4);
+    expect(caps.every((e) => e.source === "worker" && e.ok && e.ref && /^[0-9a-f]{64}$/.test(e.sha256 ?? ""))).toBe(true);
+    expect(readdirSync(join(g.storeDir, "ord-12345678")).sort()).toHaveLength(4);
+    expect(existsSync(dir)).toBe(false);
+  });
+  test("a JPEG is accepted", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const caps = full().map((c) => ({ ...c, file: c.file.replace(".png", ".jpg") }));
+    const dir = inbox(r, caps, Object.fromEntries(caps.map((c) => [c.file, JPG])));
+    expect((await verify(ui(r, g, dir), g.deps)).result).toBe("pass");
+  });
+  test("no inbox or no manifest -> blocked", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const a = await verify(ui(r, g), g.deps);
+    expect(a.result).toBe("blocked");
+    expect(a.reason).toStartWith("missing evidence: captures");
+    clearVerifyCache();
+    const empty = join(r.dir, ".neo/evidence/ord-1234");
+    mkdirSync(empty, { recursive: true });
+    const b = await verify(ui(r, g, empty), g.deps);
+    expect(b.result).toBe("blocked");
+    expect(b.reason).toStartWith("missing evidence: captures");
+  });
+  test("an invalid manifest -> blocked", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const dir = join(r.dir, ".neo/evidence/ord-1234");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "captures.json"), "{not json");
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("captures");
+  });
+  test("no ar after -> blocked", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const dir = inbox(r, full().filter((c) => !(c.phase === "after" && c.locale === "ar")));
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("home");
+    expect(v.reason).toContain("ar");
+  });
+  test("no before (and not new) -> blocked; new:true needs none", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const afters = full().filter((c) => c.phase === "after");
+    const dir = inbox(r, afters);
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("before");
+    clearVerifyCache();
+    const dir2 = inbox(r, afters.map((c) => ({ ...c, new: true })));
+    expect((await verify(ui(r, g, dir2), g.deps)).result).toBe("pass");
+  });
+  test("an ar capture marked ltr -> blocked", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const dir = inbox(r, full().map((c) => (c.locale === "ar" ? { ...c, dir: "ltr" as const } : c)));
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("rtl");
+  });
+  test("a non-image file -> blocked and nothing is stored or deleted", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const caps = full();
+    const dir = inbox(r, caps, { [caps[0]!.file]: Buffer.from("<html>not an image</html>") });
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain(caps[0]!.file);
+    expect(existsSync(g.storeDir + "/ord-12345678")).toBe(false);
+    expect(existsSync(dir)).toBe(true);
+  });
+  test("an over-size file and too many files -> blocked", async () => {
+    const r = mkRepo(policy);
+    const small = rig({ cfg: { captures: { maxFiles: 24, maxBytes: 10 } } });
+    const v = await verify(ui(r, small, inbox(r, full())), small.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("bytes");
+    clearVerifyCache();
+    const few = rig({ cfg: { captures: { maxFiles: 2, maxBytes: 10_485_760 } } });
+    const w = await verify(ui(r, few, inbox(r, full())), few.deps);
+    expect(w.result).toBe("blocked");
+    expect(w.reason).toContain("at most 2");
+  });
+  test("a file path that leaves the inbox -> blocked", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    writeFileSync(join(r.dir, "outside.png"), PNG);
+    const caps = full().map((c, i) => (i === 0 ? { ...c, file: "../../../outside.png" } : c));
+    const dir = join(r.dir, ".neo/evidence/ord-1234");
+    mkdirSync(dir, { recursive: true });
+    for (const c of caps.slice(1)) writeFileSync(join(dir, c.file), PNG);
+    writeFileSync(join(dir, "captures.json"), JSON.stringify({ captures: caps }));
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("outside");
+  });
+  test("more console errors after than before -> fail, naming the screen", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const caps = full().map((c) => (c.phase === "after" && c.locale === "en" ? { ...c, consoleErrors: 3 } : c));
+    const v = await verify(ui(r, g, inbox(r, caps)), g.deps);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("the change adds 3 console errors on home");
+  });
+  test("more failed requests after than before -> fail; equal or fewer pass", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const worse = full().map((c) => (c.phase === "after" && c.locale === "ar" ? { ...c, failedRequests: 2 } : c));
+    const v = await verify(ui(r, g, inbox(r, worse)), g.deps);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("the change adds 2 failed requests on home");
+    clearVerifyCache();
+    const same = full().map((c) => ({ ...c, consoleErrors: 2 }));
+    expect((await verify(ui(r, g, inbox(r, same)), g.deps)).result).toBe("pass");
+  });
+  test("the default locales are ar and en when the policy lists none", async () => {
+    const r = mkRepo({ paths: { tests: ["tests/**"], docs: [], ui: ["src/**"] } });
+    const g = rig();
+    const dir = inbox(r, full().filter((c) => c.locale === "en"));
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("ar");
+  });
+  test("whole-number counts only", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const v = await verify(ui(r, g, inbox(r, full().map((c) => ({ ...c, consoleErrors: -1 })))), g.deps);
+    expect(v.result).toBe("blocked");
+  });
+});
+
+describe("held-out (AC 1.10.1, 1.10.2, 1.10.4)", () => {
+  const policy = { heldOut: true };
+  const mkSuite = (): HeldOutSuite => {
+    const overlay = tmp("neo-overlay-");
+    writeFileSync(join(overlay, "suite.test.ts"), "// held-out\n");
+    return { overlayDir: overlay, run: [["held-run", "one"], ["held-run", "two"]], timeoutMs: 5000 };
+  };
+  test("no suite -> no heldout evidence", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const v = await verify(input(r, g), g.deps);
+    expect(v.required).not.toContain("heldout");
+    expect(v.evidence.some((e) => e.kind === "heldout")).toBe(false);
+  });
+  test("a policy without heldOut: true -> none even with a suite", async () => {
+    const r = mkRepo({});
+    const g = rig({ suite: mkSuite() });
+    const v = await verify(input(r, g), g.deps);
+    expect(v.evidence.some((e) => e.kind === "heldout")).toBe(false);
+  });
+  test("runs at base + code-only patch + overlay under <root>/.work; private; worktree removed", async () => {
+    const r = mkRepo({ ...policy, checks: [{ name: "unit", run: ["unit-test"] }] }, (d) => {
+      mkdirSync(join(d, "tests"), { recursive: true });
+      writeFileSync(join(d, "tests/own.test.ts"), "// worker test\n");
+      writeFileSync(join(d, "src.ts"), "export const x = 1;\n");
+    });
+    const g = rig({
+      suite: mkSuite(),
+      seeWhen: (c) => c.argv[0] === "held-run" && existsSync(join(c.cwd, "src.ts")) && existsSync(join(c.cwd, "suite.test.ts")) && !existsSync(join(c.cwd, "tests/own.test.ts")),
+    });
+    const v = await verify(input(r, g), g.deps);
+    expect(v.result).toBe("pass");
+    expect(v.required).toContain("heldout");
+    const held = g.calls.filter((c) => c.argv[0] === "held-run");
+    expect(held).toHaveLength(2);
+    for (const c of held) {
+      expect(c.cwd.startsWith(join(g.heldRoot, ".work"))).toBe(true);
+      expect(c.seen).toBe(true);
+    }
+    const ev = v.evidence.filter((e) => e.kind === "heldout");
+    expect(ev).toHaveLength(2);
+    expect(ev.every((e) => e.private === true && e.source === "engine")).toBe(true);
+    expect(existsSync(held[0]!.cwd)).toBe(false);
+    expect(sh(r.dir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+  test("a failing suite -> fail; the follow-up says only how many", async () => {
+    const r = mkRepo(policy);
+    const g = rig({ suite: mkSuite(), failCmds: ["held-run two"] });
+    const v = await verify(input(r, g), g.deps);
+    expect(v.result).toBe("fail");
+    const { failureBrief } = await import("../src/engine/verify");
+    const brief = failureBrief(v, { n: 1, of: 2 });
+    expect(brief).toContain("1 private check failed");
+    expect(brief).not.toContain("held-run");
+    expect(brief).not.toContain("boom");
+  });
+  test("a code-only patch that does not apply -> unavailable, never pass", async () => {
+    const r = mkRepo(policy);
+    const g = rig({ suite: mkSuite(), git: { apply: () => false } });
+    const v = await verify(input(r, g), g.deps);
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("held-out");
+    expect(g.calls.some((c) => c.argv[0] === "held-run")).toBe(false);
+    expect(sh(r.dir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+  test("a second worktree that cannot be made -> unavailable", async () => {
+    const r = mkRepo(policy);
+    const g = rig({ suite: mkSuite() });
+    let n = 0;
+    const real = g.deps.git.worktreeAdd;
+    g.deps.git.worktreeAdd = (...a) => (++n === 2 ? { error: "no space" } : real(...a));
+    const v = await verify(input(r, g), g.deps);
+    expect(v.result).toBe("unavailable");
+  });
+});
+
+describe("review (AC 1.8.5, 1.8.6, 1.8.7, 1.8.9)", () => {
+  test("deficiencies -> fail with the count; the list is on the evidence", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => ({ called: true, costUsd: 0, deficiencies: [{ severity: "major", file: "src.ts", line: 1, text: "untested" }, { severity: "blocker", text: "unsafe" }] }) });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("review: 2 deficiencies");
+    const ev = v.evidence.find((e) => e.kind === "review");
+    expect(ev?.ok).toBe(false);
+    expect(ev?.excerpt).toContain("untested");
+    expect(ev?.excerpt).toContain("src.ts:1");
+  });
+  test("a clean review passes and its tokens are on the verification", async () => {
+    const r = mkRepo({});
+    const tokens = { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 } as unknown as NonNullable<Verification["tokens"]>;
+    const g = rig({ review: () => ({ called: true, deficiencies: [], costUsd: 0, tokens }) });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("pass");
+    expect(v.tokens).toEqual(tokens);
+    expect(g.reviewCalls).toHaveLength(1);
+  });
+  test("no review call -> blocked 'review missing'", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => ({ called: false, deficiencies: [], costUsd: 0 }) });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("review missing");
+  });
+  test("a review run error -> unavailable", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => ({ called: false, deficiencies: [], costUsd: 0, error: "budget reserve" }) });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("budget reserve");
+  });
+  test("no_change_needed + no deficiency passes; the reviewer is told", async () => {
+    const r = mkRepo({}, (d) => writeFileSync(join(d, "a.txt"), "a\n"));
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim({ status: "no_change_needed" }) }), g.deps);
+    expect(v.result).toBe("pass");
+    expect(g.reviewCalls[0]?.noChangeClaim).toBe(true);
+  });
+  test("a docs order and a quick feature never call the reviewer", async () => {
+    const docs = mkRepo({}, (d) => { mkdirSync(join(d, "docs"), { recursive: true }); writeFileSync(join(d, "docs/x.md"), "x\n"); });
+    const g = rig({ review: () => okReview });
+    expect((await verify(input(docs, g, { workKind: "docs", size: "standard" }), g.deps)).result).toBe("pass");
+    const feat = mkRepo({});
+    clearVerifyCache();
+    expect((await verify(input(feat, g, { workKind: "feature", size: "quick" }), g.deps)).result).toBe("pass");
+    expect(g.reviewCalls).toHaveLength(0);
+  });
+  test("a failed check means no reviewer and no scan", async () => {
+    const r = mkRepo({});
+    const g = rig({ failCmds: ["unit-test"], review: () => okReview, scan: { available: true, incomplete: false, findings: [] } });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("fail");
+    expect(g.reviewCalls).toHaveLength(0);
+    expect(g.scanCalls).toHaveLength(0);
+  });
+  test("the reviewer gets the worktree, a capped diff, signals, public evidence only, and the captures", async () => {
+    const big = "x".repeat(500);
+    const r = mkRepo({ heldOut: true }, (d) => writeFileSync(join(d, "src.ts"), `export const x = "${big}";\n`));
+    const suite: HeldOutSuite = { run: [["held-run"]] };
+    const signals: SecuritySignals = { available: true, incomplete: false, findings: [{ severity: "high", file: "src.ts", text: "bad" }] };
+    const g = rig({ suite, review: () => okReview, scan: signals, cfg: { review: { ...DEFAULT_VERIFY_CFG.review, diffMaxChars: 100 } } });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("pass");
+    const ri = g.reviewCalls[0]!;
+    expect(ri.worktree).toBe(g.scanCalls[0]!.worktree);
+    expect(g.scanCalls[0]!.files).toEqual(["src.ts"]);
+    expect(ri.diff.length).toBeLessThan(200);
+    expect(ri.diff).toContain("[diff cut]");
+    expect(ri.signals).toEqual(signals);
+    expect(ri.evidence.some((e) => e.private)).toBe(false);
+    expect(ri.evidence.some((e) => e.kind === "check")).toBe(true);
+    expect(v.evidence.find((e) => e.kind === "signals")?.ok).toBe(true);
+    expect(v.evidence.some((e) => e.kind === "heldout" && e.private)).toBe(true);
+  });
+  test("signals unavailable (no scanner, or it throws) never fail and never read as clean", async () => {
+    const r = mkRepo({});
+    const none = rig({ review: () => okReview });
+    const a = await verify(input(r, none, { workKind: "feature", size: "standard", claim: claim() }), none.deps);
+    expect(a.result).toBe("pass");
+    expect(none.reviewCalls[0]!.signals?.available ?? false).toBe(false);
+    clearVerifyCache();
+    const boom = rig({ review: () => okReview, scan: "throw" });
+    const b = await verify(input(r, boom, { workKind: "feature", size: "standard", claim: claim() }), boom.deps);
+    expect(b.result).toBe("pass");
+    expect(boom.reviewCalls[0]!.signals?.available ?? false).toBe(false);
+    expect(b.evidence.find((e) => e.kind === "signals")?.note).toContain("unavailable");
+  });
+  test("signals off in config -> no scan", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => okReview, scan: { available: true, incomplete: false, findings: [] }, cfg: { securitySignals: { ...DEFAULT_VERIFY_CFG.securitySignals, enabled: false } } });
+    await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(g.scanCalls).toHaveLength(0);
+    expect(g.reviewCalls).toHaveLength(1);
+  });
+  test("the reviewer reads the engine-store captures", async () => {
+    const r = mkRepo({ paths: { tests: ["tests/**"], docs: [], ui: ["src/**"] }, ui: { locales: ["ar", "en"] } });
+    const g = rig({ review: () => okReview });
+    const dir = join(r.dir, ".neo/evidence/ord-1234");
+    mkdirSync(dir, { recursive: true });
+    const caps = ["ar", "en"].flatMap((l) => (["before", "after"] as const).map((p) => ({ screen: "home", phase: p, locale: l, dir: l === "ar" ? "rtl" : "ltr", file: `${p}-${l}.png`, consoleErrors: 0, failedRequests: 0 })));
+    for (const c of caps) writeFileSync(join(dir, c.file), PNG);
+    writeFileSync(join(dir, "captures.json"), JSON.stringify({ captures: caps }));
+    const v = await verify(input(r, g, { workKind: "ui", size: "standard", claim: claim(), evidenceInbox: dir }), g.deps);
+    expect(v.result).toBe("pass");
+    expect(g.reviewCalls[0]!.captures).toHaveLength(4);
+    expect(g.reviewCalls[0]!.captures!.every((p) => p.startsWith(g.storeDir))).toBe(true);
+  });
+});
+
+describe("missing dependencies fail closed", () => {
+  test("no review dep -> blocked 'evidence producer missing: review'; no store -> captures missing", async () => {
+    const r = mkRepo({});
+    const g = rig();
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("evidence producer missing: review");
+    const ui = mkRepo({ paths: { tests: [], docs: [], ui: ["src/**"] } });
+    const h = rig({ noStore: true });
+    clearVerifyCache();
+    const w = await verify(input(ui, h, { workKind: "ui", size: "quick" }), h.deps);
+    expect(w.result).toBe("blocked");
+    expect(w.reason).toBe("evidence producer missing: captures");
+  });
+});

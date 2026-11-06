@@ -62,7 +62,8 @@ export interface ProducerCtx {
   policy?: ResolvedPolicy; touched: string[]; diff: string; findings: LintFinding[];
   /** Everything collected so far (the reviewer reads it). */
   evidence: readonly Evidence[];
-  exec(kind: EvidenceKind, name: string, argv: string[], timeoutMs?: number): Promise<Evidence>;
+  /** `cwd` defaults to the verification worktree (a held-out run passes its own). */
+  exec(kind: EvidenceKind, name: string, argv: string[], timeoutMs?: number, cwd?: string): Promise<Evidence>;
 }
 export interface ProducerOut {
   evidence: Evidence[];
@@ -71,6 +72,8 @@ export interface ProducerOut {
   /** An engine-side failure: the result is `unavailable` with this reason. */
   unavailable?: string;
   tokens?: Verification["tokens"];
+  /** Acceptance item ids whose auto check passed (the caller writes the engine passes). */
+  acceptancePasses?: string[];
 }
 export type EvidenceProducer = (ctx: ProducerCtx) => Promise<ProducerOut>;
 export type ProducerKind = Exclude<RequiredKind, "checks">;
@@ -241,7 +244,7 @@ export function clearVerifyCache(): void { cache.clear(); }
 // ---------------------------------------------------------------------------------------------------------
 // verify
 
-type Outcome = { result: VerificationResult; reason: string; cacheable?: true; tokens?: Verification["tokens"] };
+type Outcome = { result: VerificationResult; reason: string; cacheable?: true; tokens?: Verification["tokens"]; passes?: string[] };
 
 interface State {
   head?: string; required: RequiredKind[]; evidence: Evidence[]; findings: LintFinding[];
@@ -251,7 +254,10 @@ interface State {
 const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract"];
 const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout"];
 
-export async function verify(i: VerifyInput, d: VerifyDeps): Promise<Verification> {
+/** A verification plus the acceptance items it proved (§6.2 step 8). The ids are on the row's evidence too. */
+export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
+
+export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutcome> {
   const startedAt = d.now();
   const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId() };
   let out: Outcome;
@@ -269,12 +275,13 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<Verificatio
     release?.();
   }
   if (s.cached) return s.cached;
-  const v: Verification = {
+  const v: VerifyOutcome = {
     orderId: i.orderId, trigger: i.trigger, workKind: i.workKind, required: s.required,
     result: out.result, reason: out.reason, evidence: s.evidence, findings: s.findings,
     headSha: s.head ?? "", ...(i.baseSha ? { baseSha: i.baseSha } : {}),
     ...(s.policyHash ? { policyHash: s.policyHash } : {}), envId: s.envId,
     ...(out.tokens ? { tokens: out.tokens } : {}),
+    ...(out.passes?.length ? { acceptancePasses: out.passes } : {}),
     startedAt, endedAt: d.now(),
   };
   try {
@@ -361,15 +368,17 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
       if (restored.length > 0) s.evidence.push({ kind: "setup", name: "frozen-files", source: "engine", ok: true, note: `frozen policy files written over the worktree: ${restored.join(", ")}` });
     }
   }
-  const env = { ...cfg.env, PATH: `${wt ? join(wt, "node_modules", ".bin") : "node_modules/.bin"}:${runCommandBaseEnv().PATH ?? ""}` };
+  const envIn = (dir: string | undefined) => ({ ...cfg.env, PATH: `${dir ? join(dir, "node_modules", ".bin") : "node_modules/.bin"}:${runCommandBaseEnv().PATH ?? ""}` });
+  const env = envIn(wt);
   const t0 = d.now();
 
-  const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs) => {
+  const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs, cwd) => {
     const ev: Evidence = { kind, name, source: "engine", ok: false, cmd: argv };
-    if (!wt) return { ...ev, exit: null, note: "unavailable: no worktree" };
+    const dir = cwd ?? wt;
+    if (!dir) return { ...ev, exit: null, note: "unavailable: no worktree" };
     if (i.signal?.aborted) return { ...ev, exit: null, note: "unavailable: aborted" };
     if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ...ev, exit: null, note: "skipped: total time budget" };
-    const r = await d.run(argv, { cwd: wt, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env, ...(i.signal ? { signal: i.signal } : {}) });
+    const r = await d.run(argv, { cwd: dir, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env: cwd ? envIn(cwd) : env, ...(i.signal ? { signal: i.signal } : {}) });
     const text = r.stdout + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
     const done: Evidence = {
       ...ev, ok: r.exit === 0 && !r.timedOut && !r.spawnError, exit: r.exit, durationMs: r.durationMs,
@@ -412,11 +421,12 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     }
   }
 
-  // Producers (T15 supplies them): every required kind but review, then review when all else passed.
+  // Producers (verify-producers.ts): every required kind but review, then review when all else passed.
   const failedSoFar = (): boolean => s.evidence.some((e) => !e.ok);
   let tokens: Verification["tokens"];
   let missing: string | undefined;
   let producerBlocked: string | undefined;
+  const passes: string[] = [];
   const ctx = (): ProducerCtx => ({
     input: i, cfg, head, baseSha: base, ...(wt ? { worktree: wt } : {}), ...(policy ? { policy } : {}),
     touched, diff, findings: s.findings, evidence: s.evidence, exec,
@@ -427,6 +437,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const o = await p(ctx());
     s.evidence.push(...o.evidence);
     if (o.tokens) tokens = o.tokens;
+    if (o.acceptancePasses) passes.push(...o.acceptancePasses);
     if (o.blocked) producerBlocked ??= o.blocked;
     return o.unavailable;
   };
@@ -441,17 +452,20 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   }
 
   // 14. Result.
+  const withPasses = <T extends Outcome>(o: T): T => (passes.length ? { ...o, passes } : o);
   const engineSide = s.evidence.find(isEngineSide);
   if (engineSide) return { ...unavailable(`${engineSide.name}: ${engineSide.note?.replace(/^(unavailable|skipped): /, "") ?? "engine failure"}`), ...(tokens ? { tokens } : {}) };
   const blockReason = missing ?? producerBlocked;
-  if (blockReason) return { result: "blocked", reason: blockReason, cacheable: true, ...(tokens ? { tokens } : {}) };
+  if (blockReason) return withPasses({ result: "blocked", reason: blockReason, cacheable: true, ...(tokens ? { tokens } : {}) });
   const bad = s.evidence.find((e) => !e.ok);
   if (bad) {
+    // A worker artifact or review item has no command: its note is the reason.
+    if (!bad.cmd && bad.note) return withPasses({ result: "fail", reason: bad.note, cacheable: true, ...(tokens ? { tokens } : {}) });
     const why = bad.timedOut ? `timed out after ${bad.durationMs ?? 0} ms` : bad.exit == null ? "did not exit" : `failed (exit ${bad.exit})`;
-    return { result: "fail", reason: `${bad.name} ${why}`, cacheable: true, ...(tokens ? { tokens } : {}) };
+    return withPasses({ result: "fail", reason: `${bad.name} ${why}`, cacheable: true, ...(tokens ? { tokens } : {}) });
   }
   const checks = s.evidence.filter((e) => e.kind === "check" && e.ok).length;
-  return { result: "pass", reason: `${checks} checks passed`, cacheable: true, ...(tokens ? { tokens } : {}) };
+  return withPasses({ result: "pass", reason: `${checks} checks passed`, cacheable: true, ...(tokens ? { tokens } : {}) });
 }
 
 /** An engine-side failure: a spawn error, an abort or a skipped item (the verification could not be completed). */
@@ -500,8 +514,8 @@ export function failureBrief(v: Verification, attempt: { n: number; of: number }
   for (const e of failing(v)) {
     const dur = e.durationMs !== undefined ? ` after ${(e.durationMs / 1000).toFixed(1)}s` : "";
     const exit = e.timedOut ? "timed out" : `exit ${e.exit ?? "none"}`;
-    lines.push("", `- ${e.name}: ${exit}${dur}`);
-    const first = firstErrorLine(e.excerpt);
+    lines.push("", e.cmd ? `- ${e.name}: ${exit}${dur}` : `- ${e.name}: ${e.note ?? "failed"}`);
+    const first = e.cmd ? firstErrorLine(e.excerpt) : "";
     if (first) lines.push(`  first error: ${first}`);
     if (e.excerpt) lines.push(`  output (end):\n${e.excerpt.slice(-tail)}`);
   }

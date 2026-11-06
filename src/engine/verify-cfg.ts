@@ -40,6 +40,9 @@ export interface VerifyCfg {
   scratchGlobs: string[];
   evidenceDir: string;
   captures: { maxFiles: number; maxBytes: number };
+  /** Locales a UI order must capture when the policy lists none (`ui.locales`), and the locales whose captures must say `rtl`. */
+  captureLocales: string[];
+  rtlLocales: string[];
   review: {
     enabled: boolean; minSize: ReviewMinSize; maxDeficiencies: number; maxTurns: number;
     timeoutMs: number; diffMaxChars: number; attempts: number; loadProjectRules: boolean;
@@ -83,6 +86,8 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   scratchGlobs: [".neo/evidence/**", ".neo/scratch/**"],
   evidenceDir: RAW_DEFAULTS.evidenceDir,
   captures: { maxFiles: 24, maxBytes: 10_485_760 },
+  captureLocales: ["ar", "en"],
+  rtlLocales: ["ar"],
   review: {
     enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 40,
     timeoutMs: 900_000, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
@@ -158,6 +163,8 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     scratchGlobs: strList(r.scratchGlobs, d.scratchGlobs),
     evidenceDir: underNeo(nonEmpty(r.evidenceDir, RAW_DEFAULTS.evidenceDir), neoFolder),
     captures: { maxFiles: posInt(cap.maxFiles, d.captures.maxFiles), maxBytes: posNum(cap.maxBytes, d.captures.maxBytes) },
+    captureLocales: strList(r.captureLocales, d.captureLocales),
+    rtlLocales: strList(r.rtlLocales, d.rtlLocales),
     review: {
       enabled: bool(rv.enabled, d.review.enabled),
       minSize: MIN_SIZES.includes(rv.minSize as ReviewMinSize) ? (rv.minSize as ReviewMinSize) : d.review.minSize,
