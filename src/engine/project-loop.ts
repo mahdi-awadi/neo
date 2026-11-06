@@ -16,6 +16,12 @@ export interface Bounds {
   maxIterations: number;
   /** Optional cost ceiling (USD) summed across iterations (incl. judge runs). */
   budgetUsd?: number;
+  /** Per fire, worker + judge tokens; over it the loop ends "over-budget" before the next iteration. */
+  maxTokens?: number;
+  /** Scheduled fires allowed per server-local day. */
+  dailyFires?: number;
+  /** Tokens allowed per server-local day, summed from loop_runs. */
+  dailyTokens?: number;
 }
 
 export interface ProjectLoopOpts {

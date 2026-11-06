@@ -9,6 +9,7 @@ import { join, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { publicationAction } from "./github-actions-policy";
+import type { CauseGateCtx } from "./cause";
 import { laneVerdict, type SessionLane } from "./lanes";
 
 /** `governor.outOfFolderWrites`: the operator's standing answer to an out-of-folder file write
@@ -54,6 +55,8 @@ export interface GovernorCtx {
   /** Where an `mcp__*` tool's server came from (the SDK's `mcpServer.source`): `sdk` = an in-process
    *  server Neo registered. Absent on non-MCP tools and on CLIs that predate the field. */
   mcpSource?: string;
+  /** Set for a bug-flow dispatch (ADR-0086); the rule is T14's. */
+  causeGate?: CauseGateCtx;
 }
 
 /** The OTHER project root `target` lies in (e.g. "/home/eticket-v3"), or undefined when it is in the

@@ -158,3 +158,20 @@ describe("verdictLine (spec 7.1)", () => {
       .toBe("claimed nothing; Neo's check: unreported — no report");
   });
 });
+
+describe("row 13 with reproduction evidence (W2 T1)", () => {
+  const checkEv = { kind: "check", name: "t", source: "engine", ok: true } as const;
+  const repro = (ok: boolean) => ({ kind: "reproduction", name: "reproduced", source: "engine", ok }) as const;
+  test("a passing reproduced item names the reproduction", () => {
+    const r = assignVerdict({ end: settled, claim: claim("ready"), last: ver("pass", { evidence: [checkEv, repro(true)] }), headNow: A });
+    expect(r).toEqual({ verdict: "ready", reason: `1 checks passed at ${A.slice(0, 7)}; the regression test fails on the base commit and passes here` });
+  });
+  test("without it the reason is W1's text", () => {
+    const r = assignVerdict({ end: settled, claim: claim("ready"), last: ver("pass", { evidence: [checkEv] }), headNow: A });
+    expect(r).toEqual({ verdict: "ready", reason: `1 checks passed at ${A.slice(0, 7)}` });
+  });
+  test("a failing reproduced item does not change the text", () => {
+    const r = assignVerdict({ end: settled, claim: claim("ready"), last: ver("pass", { evidence: [checkEv, repro(false)] }), headNow: A });
+    expect(r?.reason).toBe(`1 checks passed at ${A.slice(0, 7)}`);
+  });
+});

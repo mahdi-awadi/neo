@@ -10,6 +10,7 @@ import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { runProjectLoop, type Bounds } from "./project-loop";
 import { makeGoalCheck, READONLY_DENY, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
+import type { LoopGate } from "./loop-types";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
@@ -68,6 +69,14 @@ export interface LoopDef extends SchedulableLoop {
    *  path pre-checks the queue so an empty queue no-ops instead of burning a worker run
    *  (secretaryGateOutcome). Runs on the `workers.secretary` profile (the latest model). */
   secretary?: boolean;
+  /** A gate that decides whether a fire wakes the worker (W2, spec 3.2). Absent = always fire. */
+  gate?: LoopGate;
+  /** Observe mode: effective value = loop_state override ?? this ?? false. */
+  observe?: boolean;
+  /** Use the big dispatch preamble with the loop push rule, instead of the loop standing rules. */
+  preamble?: boolean;
+  /** Decision 4: the worker may ask the operator; also needs loops.askOperator in config. */
+  askOperator?: boolean;
 }
 
 export interface LoopDeps {

@@ -31,8 +31,8 @@ export const WORK_KINDS = ["feature", "bug", "chore", "docs", "ui", "migration",
 export type WorkKind = (typeof WORK_KINDS)[number];
 
 /** What a verification profile can require (§4.2). */
-export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance";
-export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals";
+export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance" | "reproduction";
+export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals" | "cause" | "reproduction";
 
 export interface Binding { headSha: string; baseSha?: string; policyHash?: string; envId: string }
 
@@ -124,7 +124,12 @@ export function assignVerdict(i: VerdictInput): { verdict: OrderVerdict; reason:
     return { verdict: "no_change_needed", reason: "the reviewer agrees no change was needed" };
   }
   const n = last.evidence.filter((e) => e.kind === "check" && e.ok).length; // Row 13
-  return { verdict: "ready", reason: `${n} checks passed at ${sha7(last.headSha)}` };
+  const reproduced = last.evidence.some((e) => e.kind === "reproduction" && e.name === "reproduced" && e.ok);
+  const base = `${n} checks passed at ${sha7(last.headSha)}`;
+  return {
+    verdict: "ready",
+    reason: reproduced ? `${base}; the regression test fails on the base commit and passes here` : base,
+  };
 }
 
 export interface TodoVerdictEnd { verdict: OrderVerdict; reason: string; claim?: ClaimStatus; unavailable?: true; verificationId?: number }
