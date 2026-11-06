@@ -3,6 +3,7 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
+import type { TodoVerdictEnd } from "./verdict";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
@@ -314,6 +315,8 @@ export interface TodoEnd {
    *  passing end), any `late` move, and `planWaits`. A big run's guard only measures. Absent = no guard
    *  (Codex, sizes off, a guard that could not be made). */
   size?: SizeEnd;
+  /** The verdict (WCCA W1); set only in enforce mode. */
+  verdict?: TodoVerdictEnd;
 }
 
 /** Liveness stall limit (ms) — 5 minutes of NO activity aborts a sub-run. */
