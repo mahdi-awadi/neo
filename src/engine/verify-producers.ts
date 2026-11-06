@@ -10,6 +10,7 @@
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { reproduce } from "./reproduce";
 import type { ReviewInput, ReviewResult, SecuritySignals } from "./review";
 import type { Evidence } from "./verdict";
 import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
@@ -263,6 +264,7 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       ...(sig.signals ? { signals: sig.signals } : {}),
       captures: ctx.evidence.filter((e) => e.kind === "capture" && e.ref).map((e) => e.ref as string),
       acceptance: ctx.input.acceptance,
+      ...(ctx.input.cause ? { cause: ctx.input.cause } : {}),
     };
     let res: ReviewResult;
     try {
@@ -286,11 +288,28 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Reproduction (W2 §3.9, §3.10)
+
+function reproductionProducer(d: ProducerDeps): EvidenceProducer {
+  return async (ctx) => {
+    if (!ctx.worktree) return unavailable("reproduction: no worktree");
+    if (!ctx.policy) return blocked("reproduction command not declared (.neo/checks.json `reproduce`) — the operator adds and accepts it");
+    const testGlobs = ctx.policy.paths.tests.length > 0 ? ctx.policy.paths.tests : ctx.cfg.bug.testGlobs;
+    return reproduce({
+      input: ctx.input, cfg: ctx.cfg, head: ctx.head, baseSha: ctx.baseSha, worktree: ctx.worktree, policy: ctx.policy,
+      testGlobs, git: d.git,
+      execOut: (name, argv, timeoutMs, cwd) => ctx.execOut("reproduction", name, argv, timeoutMs, cwd),
+      prepare: ctx.prepare, release: ctx.release,
+    });
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------
 
 /** The producers `verify()` takes as `deps.producers`. A producer is present only when its dependencies are. */
 export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, EvidenceProducer>> {
   const out: Partial<Record<ProducerKind, EvidenceProducer>> = {
-    acceptance, migration: group("migration"), contract: group("contract"),
+    acceptance, migration: group("migration"), contract: group("contract"), reproduction: reproductionProducer(d),
   };
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore });

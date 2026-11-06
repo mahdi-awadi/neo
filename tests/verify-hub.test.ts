@@ -462,3 +462,107 @@ describe("T24: reverify (spec 7.4)", () => {
     expect(await h.hub.reverify("ord-nogit", "operator")).toMatchObject({ ok: false, text: expect.stringContaining("HEAD") });
   });
 });
+
+// ---- W2 T22 (ADR-0086, AC 2.4.1 supported half, 2.2.3 hub half): causes in the hub ----
+import { runCommand } from "../src/engine/run-command";
+import type { NewCause } from "../src/engine/ledger";
+
+describe("causes in the hub (T22)", () => {
+  const REPRO = { reproduce: { run: ["sh", "-c", 'for f in "$@"; do sh "$f" || exit 1; done', "sh", "{files}"] } };
+  const suspected = (over: Partial<NewCause> = {}): NewCause => ({
+    orderId: "ord-hub-0001", todoId: 3, project: "proj", folder: "/f", kind: "suspected", file: "src/lib.txt", line: 1,
+    body: { status: "suspected", file: "src/lib.txt", line: 1, condition: "reads buggy", firstWrongState: "buggy", whyUpstream: "source", observations: [], distinguishingExperiment: "cat", rejected: [] },
+    ...over,
+  });
+  const noDefect = (): NewCause => ({ orderId: "ord-hub-0001", todoId: 3, project: "proj", folder: "/f", kind: "no_defect", body: { noDefectFound: { summary: "works", observations: [] } } });
+
+  // A rig whose `run` really runs the reproduction runner (the fake `run` of rig() cannot).
+  function accept(h: Rig, r: Repo): void {
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+  }
+  function bugRig(bugOn: boolean) {
+    const h = rig({ cfg: { projects: bugOn ? { proj: { bug: true } } : {} } });
+    const reviews: ReviewInput[] = [];
+    const hub = createVerifyHub({
+      ledger: h.ledger, cfg: () => ({ verify: h.cfg } as unknown as NeoConfig),
+      run: async (argv, opts) => (argv[0] === "sh" ? runCommand(argv, { ...opts, timeoutMs: 20_000 }) : ok()),
+      review: (async (i: ReviewInput) => { reviews.push(i); return { called: true, deficiencies: [], costUsd: 0 }; }) as never,
+      runOrder: (async () => { throw new Error("no real runs"); }) as never,
+      neoFolder: h.neo, now: () => Date.now(),
+    });
+    return { ...h, hub, reviews };
+  }
+  function fixRepo(h: Rig): Repo {
+    const r = mkRepo("true", REPRO);
+    accept(h, r);
+    mkdirSync(join(r.dir, "src"), { recursive: true });
+    mkdirSync(join(r.dir, "tests"), { recursive: true });
+    writeFileSync(join(r.dir, "src/lib.txt"), "fixed\n");
+    writeFileSync(join(r.dir, "tests/bug.sh"), 'grep -q fixed src/lib.txt || { echo "AssertionError: expected fixed"; exit 1; }\n');
+    sh(r.dir, "add", "-A");
+    sh(r.dir, "commit", "-qm", "fix");
+    return r;
+  }
+
+  test("recordCause writes revisions and the cause_recorded event; latestCause and causeOpen read them", () => {
+    const h = rig();
+    const a = h.hub.recordCause(suspected());
+    const b = h.hub.recordCause(suspected());
+    expect([a.revision, b.revision]).toEqual([1, 2]);
+    expect(h.ledger.listEvents({ kind: "cause_recorded", orderId: "ord-hub-0001" }).length).toBe(2);
+    expect(h.hub.latestCause({ todoId: 3, orderId: "ord-hub-0001" })?.id).toBe(b.id);
+    expect(h.hub.causeOpen({ todoId: 3, orderId: "ord-hub-0001" })).toBe(true);
+    expect(h.hub.causeOpen({ orderId: "none" })).toBe(false);
+  });
+
+  test("causeOpen is false for a lone no-defect row", () => {
+    const h = rig();
+    h.hub.recordCause(noDefect());
+    expect(h.hub.causeOpen({ todoId: 3, orderId: "ord-hub-0001" })).toBe(false);
+  });
+
+  test("bugFor follows verify.bug.enabled and the project's own flag", () => {
+    expect(rig().hub.bugFor("proj")).toBe(false);
+    expect(rig({ cfg: { projects: { proj: { bug: true } } } }).hub.bugFor("proj")).toBe(true);
+    const on = rig({ cfg: { bug: { ...DEFAULT_VERIFY_CFG.bug, enabled: true } } });
+    expect(on.hub.bugFor("any")).toBe(true);
+  });
+
+  test("a passing reproduction marks the cause supported, bound to the verification, with an event; the hub fills bug and cause", async () => {
+    const h = bugRig(true);
+    const r = fixRepo(h);
+    const c = h.hub.recordCause(suspected());
+    const v = await h.hub.verify(vin(r, h, { workKind: "bug", size: "standard", todoId: 3, claim: claim() }));
+    expect(v.result).toBe("pass");
+    expect(v.evidence.find((e) => e.name === "reproduced")?.ok).toBe(true);
+    expect(h.reviews[0]?.cause?.id).toBe(c.id);
+    const row = h.ledger.causeById(c.id)!;
+    expect(row.status).toBe("supported");
+    expect(row.supportedBy).toBe(v.id);
+    expect(h.ledger.listEvents({ kind: "cause_supported", orderId: "ord-hub-0001" }).length).toBe(1);
+  }, 30_000);
+
+  test("a failed reproduction leaves the cause suspected", async () => {
+    const h = bugRig(true);
+    const r = mkRepo("true", REPRO);
+    accept(h, r);
+    const c = h.hub.recordCause(suspected());
+    const v = await h.hub.verify(vin(r, h, { workKind: "bug", size: "standard", todoId: 3, claim: claim() }));
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("no regression test");
+    expect(h.ledger.causeById(c.id)!.status).toBe("suspected");
+    expect(h.ledger.listEvents({ kind: "cause_supported" }).length).toBe(0);
+  }, 30_000);
+
+  test("with verify.bug off nothing changes: no reproduction required, the cause stays unread", async () => {
+    const h = bugRig(false);
+    const r = fixRepo(h);
+    const c = h.hub.recordCause(suspected());
+    const v = await h.hub.verify(vin(r, h, { workKind: "bug", size: "standard", todoId: 3, claim: claim() }));
+    expect(v.required).not.toContain("reproduction");
+    expect(v.result).toBe("pass");
+    expect(h.reviews[0]?.cause).toBeUndefined();
+    expect(h.ledger.causeById(c.id)!.status).toBe("suspected");
+  }, 30_000);
+});

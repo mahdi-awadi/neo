@@ -585,3 +585,104 @@ describe("missing dependencies fail closed", () => {
     expect(w.reason).toBe("evidence producer missing: captures");
   });
 });
+
+// ---- W2 T22 (ADR-0086, AC 2.4.1 supported half, 2.4.13, 2.4.14): the reproduction in the real verify() ----
+import type { CauseRow } from "../src/engine/cause";
+import { runCommand } from "../src/engine/run-command";
+
+describe("reproduction (T22)", () => {
+  const BUG_POLICY = {
+    checks: [{ name: "unit", run: ["true"] }],
+    reproduce: { run: ["sh", "-c", 'for f in "$@"; do sh "$f" || exit 1; done', "sh", "{files}"] },
+  };
+  // base: lib.txt says "buggy"; head: the fix plus a test that asserts "fixed".
+  function bugRepo(policy: Record<string, unknown> = BUG_POLICY): Repo {
+    return mkRepo(policy, (d) => {
+      mkdirSync(join(d, "src"), { recursive: true });
+      mkdirSync(join(d, "tests"), { recursive: true });
+      writeFileSync(join(d, "src/lib.txt"), "fixed\n");
+      writeFileSync(join(d, "tests/bug.sh"), 'grep -q fixed src/lib.txt || { echo "AssertionError: expected fixed"; exit 1; }\n');
+    });
+  }
+  const cause = (over: Partial<CauseRow> = {}): CauseRow => ({
+    id: 5, orderId: "ord-12345678", project: "proj", folder: "/f", revision: 1, kind: "suspected", status: "suspected", file: "src/lib.txt", line: 1,
+    body: { status: "suspected", file: "src/lib.txt", line: 1, condition: "reads buggy", firstWrongState: "buggy", whyUpstream: "source of truth", observations: [], distinguishingExperiment: "cat it", rejected: [] },
+    recordedAt: 1, ...over,
+  });
+  function realRig(o: RigOpts = {}): { g: Rig; runs: string[][] } {
+    const g = rig({ review: () => okReview, ...o, cfg: { bug: { ...DEFAULT_VERIFY_CFG.bug, enabled: true }, ...o.cfg } });
+    const runs: string[][] = [];
+    g.deps.run = async (argv, opts) => { runs.push(argv); return runCommand(argv, { ...opts, timeoutMs: 20_000 }); };
+    return { g, runs };
+  }
+  const bugInput = (r: Repo, g: Rig, over: Partial<VerifyInput> = {}): VerifyInput =>
+    input(r, g, { workKind: "bug", size: "standard", bug: true, claim: claim(), cause: cause(), ...over });
+
+  test("a fix with a regression test: pass with a reproduced item, before the review; the reviewer sees the cause; no worktree is left", async () => {
+    const r = bugRepo();
+    const { g } = realRig();
+    const v = await verify(bugInput(r, g), g.deps);
+    expect(v.result).toBe("pass");
+    expect(v.required).toContain("reproduction");
+    const names = v.evidence.map((e) => `${e.kind}:${e.name}`);
+    expect(names).toContain("cause:cause");
+    expect(v.evidence.find((e) => e.kind === "reproduction" && e.name === "reproduced")).toMatchObject({ ok: true });
+    expect(names.indexOf("reproduction:reproduced")).toBeLessThan(names.indexOf("review:review"));
+    expect(g.reviewCalls.length).toBe(1);
+    expect(g.reviewCalls[0].cause?.id).toBe(5);
+    expect(readdirSync(g.cfg.worktreeRoot)).toEqual([]);
+  }, 30_000);
+
+  test("a failing check skips the reproduction and the review", async () => {
+    const r = bugRepo({ ...BUG_POLICY, checks: [{ name: "unit", run: ["false"] }] });
+    const { g } = realRig();
+    const v = await verify(bugInput(r, g), g.deps);
+    expect(v.result).toBe("fail");
+    expect(v.evidence.some((e) => e.kind === "reproduction")).toBe(false);
+    expect(g.reviewCalls.length).toBe(0);
+  }, 30_000);
+
+  test("a regression test that already passes on the base is blocked; the review does not run", async () => {
+    const r = mkRepo(BUG_POLICY, (d) => {
+      mkdirSync(join(d, "tests"), { recursive: true });
+      writeFileSync(join(d, "tests/ok.sh"), "exit 0\n");
+    });
+    const { g } = realRig();
+    const v = await verify(bugInput(r, g), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toContain("passes on the base commit");
+    expect(g.reviewCalls.length).toBe(0);
+    expect(readdirSync(g.cfg.worktreeRoot)).toEqual([]);
+  }, 30_000);
+
+  test("without the bug input, a bug order needs no reproduction (W1 behaviour)", async () => {
+    const r = bugRepo();
+    const { g, runs } = realRig();
+    const v = await verify(input(r, g, { workKind: "bug", claim: claim() }), g.deps);
+    expect(v.required).not.toContain("reproduction");
+    expect(v.result).toBe("pass");
+    expect(runs.some((a) => a[0] === "sh")).toBe(false);
+  }, 30_000);
+
+  test("a second cause revision at the same head re-runs; the same revision is a cache hit", async () => {
+    const r = bugRepo();
+    const { g, runs } = realRig();
+    const shRuns = () => runs.filter((a) => a[0] === "sh").length;
+    await verify(bugInput(r, g), g.deps);
+    const first = shRuns();
+    expect(first).toBeGreaterThan(0);
+    await verify(bugInput(r, g), g.deps);
+    expect(shRuns()).toBe(first);
+    await verify(bugInput(r, g, { cause: cause({ id: 6, revision: 2 }) }), g.deps);
+    expect(shRuns()).toBe(first * 2);
+  }, 30_000);
+
+  test("a missing reproduction producer is blocked, never a pass", async () => {
+    const r = bugRepo();
+    const { g } = realRig();
+    delete g.deps.producers!.reproduction;
+    const v = await verify(bugInput(r, g), g.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("evidence producer missing: reproduction");
+  }, 30_000);
+});

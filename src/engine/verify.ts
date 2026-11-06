@@ -17,6 +17,7 @@ import { hostname } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { AcceptanceItem } from "./acceptance";
+import type { CauseRow } from "./cause";
 import { git, isAncestor, uncommittedFrom } from "./git-read";
 import { createDetachedWorktree, gitWrite, removeWorktree } from "./lane-worktree";
 import type { LaneKind } from "./lanes";
@@ -45,6 +46,10 @@ export interface VerifyInput {
   endHead?: string;
   /** Observe: was the tree free of own uncommitted changes at the run's end? When given, dirty files are never re-read. */
   endClean?: boolean;
+  /** W2: the find-the-bug flow is on for the project (`verify.bug`); a declared `bug` order then needs `reproduction`. */
+  bug?: boolean;
+  /** W2: the latest cause record of the brief; the reproduction and the reviewer read it. */
+  cause?: CauseRow;
 }
 
 export interface VerifyGit {
@@ -73,6 +78,13 @@ export interface ProducerCtx {
   evidence: readonly Evidence[];
   /** `cwd` defaults to the verification worktree (a held-out run passes its own). */
   exec(kind: EvidenceKind, name: string, argv: string[], timeoutMs?: number, cwd?: string): Promise<Evidence>;
+  /** `exec` returning the kept output (stdout + stderr) too. */
+  execOut(kind: EvidenceKind, name: string, argv: string[], timeoutMs?: number, cwd?: string): Promise<{ ev: Evidence; output: string }>;
+  /** A detached worktree at `sha` with the frozen policy files written over it and the frozen setup run there.
+   *  `verify` removes it at the end if the producer did not (`release`). */
+  prepare(sha: string, key: string): Promise<{ ok: true; path: string; evidence: Evidence[] } | { ok: false; reason: string; evidence: Evidence[] }>;
+  /** Force-remove a worktree made by `prepare`. */
+  release(path: string): void;
 }
 export interface ProducerOut {
   evidence: Evidence[];
@@ -261,19 +273,21 @@ type Outcome = { result: VerificationResult; reason: string; cacheable?: true; t
 interface State {
   head?: string; required: RequiredKind[]; evidence: Evidence[]; findings: LintFinding[];
   policyHash?: string; envId: string; probed?: true; wt?: string; cached?: Verification;
+  /** Extra worktrees made by `prepare`; removed in `verify`'s finally if still there. */
+  extraWts: Set<string>;
   /** The claim and the capture inbox at the start: part of the cache key (a fixed inbox must not replay a block). */
   inputSig: string; cleanups: Array<() => void>;
 }
 
 const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract"];
-const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout"];
+const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction"];
 
 /** A verification plus the acceptance items it proved (§6.2 step 8). The ids are on the row's evidence too. */
 export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
 
 export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutcome> {
   const startedAt = d.now();
-  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: inputSigOf(i), cleanups: [] };
+  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: inputSigOf(i), cleanups: [], extraWts: new Set() };
   let out: Outcome;
   let release: (() => void) | undefined;
   try {
@@ -285,6 +299,9 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   } finally {
     if (s.wt) {
       try { d.git.worktreeRemove(i.repoFolder, s.wt); } catch { /* the sweep at boot removes what is left */ }
+    }
+    for (const w of s.extraWts) {
+      try { d.git.worktreeRemove(i.repoFolder, w); } catch { /* the sweep at boot removes what is left */ }
     }
     release?.();
   }
@@ -338,7 +355,10 @@ function manifestOf(dir: string | undefined): string {
 }
 /** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
 function inputSigOf(i: VerifyInput): string {
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox)).slice(0, 24);
+  // W2: the bug flag and the cause (id and revision) join the signature only when set, so W1 inputs hash as before.
+  const bug = i.bug === true ? "\0bug" : "";
+  const cause = i.cause ? `\0cause:${i.cause.id}:${i.cause.revision}` : "";
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -373,6 +393,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     workKind: i.workKind, size: i.size, claim: i.claim?.status ?? "ready", ...(i.laneKind ? { laneKind: i.laneKind } : {}),
     touched, ...(policy ? { policy } : {}), heldOutAvailable: d.heldOutAvailable?.(i.project) ?? false,
     autoItems: i.acceptance.filter((a) => a.kind === "required-auto").length, cfg,
+    ...(i.bug !== undefined ? { bug: i.bug } : {}),
   });
   s.findings = collapsePolicyFindings(lintDiff({
     diff,
@@ -418,12 +439,12 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const env = envIn(wt);
   const t0 = d.now();
 
-  const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs, cwd) => {
+  const execOut: ProducerCtx["execOut"] = async (kind, name, argv, timeoutMs, cwd) => {
     const ev: Evidence = { kind, name, source: "engine", ok: false, cmd: argv };
     const dir = cwd ?? wt;
-    if (!dir) return { ...ev, exit: null, note: "unavailable: no worktree" };
-    if (i.signal?.aborted) return { ...ev, exit: null, note: "unavailable: aborted" };
-    if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ...ev, exit: null, note: "skipped: total time budget" };
+    if (!dir) return { ev: { ...ev, exit: null, note: "unavailable: no worktree" }, output: "" };
+    if (i.signal?.aborted) return { ev: { ...ev, exit: null, note: "unavailable: aborted" }, output: "" };
+    if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: "skipped: total time budget" }, output: "" };
     const r = await d.run(argv, { cwd: dir, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env: cwd ? envIn(cwd) : env, ...(i.signal ? { signal: i.signal } : {}) });
     const text = r.stdout + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
     const done: Evidence = {
@@ -433,7 +454,33 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     };
     if (r.spawnError) done.note = `unavailable: spawn error: ${r.spawnError}`;
     else if (i.signal?.aborted && r.exit === null && !r.timedOut) done.note = "unavailable: aborted";
-    return done;
+    return { ev: done, output: text };
+  };
+  const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs, cwd) => (await execOut(kind, name, argv, timeoutMs, cwd)).ev;
+
+  const release: ProducerCtx["release"] = (path) => {
+    s.extraWts.delete(path);
+    d.git.worktreeRemove(i.repoFolder, path);
+  };
+  const prepare: ProducerCtx["prepare"] = async (sha, key) => {
+    const evidence: Evidence[] = [];
+    const made = d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key);
+    if ("error" in made) return { ok: false, reason: `cannot make the worktree: ${made.error}`, evidence };
+    const path = made.path;
+    s.extraWts.add(path);
+    const fail = (reason: string): { ok: false; reason: string; evidence: Evidence[] } => { release(path); return { ok: false, reason, evidence }; };
+    if (policy) {
+      const restored = restoreFrozenFiles(path, policy, cfg.policyFiles);
+      if (typeof restored === "string") return fail(restored);
+      if (restored.length > 0) evidence.push({ kind: "setup", name: "frozen-files", source: "engine", ok: true, note: `frozen policy files written over the worktree: ${restored.join(", ")}` });
+      for (const c of policy.setup) {
+        d.onStep?.(`verifying: setup ${c.name}`);
+        const { ev } = await execOut("setup", c.name, c.argv, c.timeoutMs, path);
+        evidence.push(ev);
+        if (!ev.ok) return fail(`setup ${c.name} failed${ev.note ? `: ${ev.note}` : ""}`);
+      }
+    }
+    return { ok: true, path, evidence };
   };
 
   if (wt && policy && policy.envProbe.length > 0) {
@@ -476,7 +523,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const passes: string[] = [];
   const ctx = (): ProducerCtx => ({
     input: i, cfg, head, baseSha: base, ...(wt ? { worktree: wt } : {}), ...(policy ? { policy } : {}),
-    touched, diff, findings: s.findings, evidence: s.evidence, exec,
+    touched, diff, findings: s.findings, evidence: s.evidence, exec, execOut, prepare, release,
   });
   const runProducer = async (kind: ProducerKind): Promise<string | undefined> => {
     const p = d.producers?.[kind];
@@ -492,6 +539,11 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   for (const kind of PRODUCER_ORDER) {
     if (!s.required.includes(kind)) continue;
     const u = await runProducer(kind);
+    if (u) return unavailable(u);
+  }
+  // W2: the reproduction runs only when nothing failed so far, and before the review.
+  if (s.required.includes("reproduction") && !failedSoFar() && !missing && !producerBlocked) {
+    const u = await runProducer("reproduction");
     if (u) return unavailable(u);
   }
   if (s.required.includes("review") && !failedSoFar() && !missing && !producerBlocked) {

@@ -14,7 +14,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { liveDrafts, reconcile } from "./attention";
-import type { AttentionDraft, Ledger } from "./ledger";
+import type { CauseRow } from "./cause";
+import type { AttentionDraft, CauseRef, Ledger, NewCause } from "./ledger";
 import type { NeoConfig } from "../config";
 import { VERIFICATION_PRUNE_INTERVAL } from "./ledger";
 import { heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
@@ -24,7 +25,7 @@ import type { runOrder } from "./session-runner";
 import { assignVerdict, verdictLine, type Claim, type TodoVerdictEnd, type Verification } from "./verdict";
 import { dispatchWorkKind } from "./todo-queue";
 import { createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
-import { DEFAULT_VERIFY_CFG, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
+import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
 
@@ -37,6 +38,13 @@ export interface VerifyHub {
   freeze(projectFolder: string, sha: string, project: string): Frozen; // + reconciles policy_changed
   recordClaim(orderId: string, folder: string, claim: Claim, at: number): void; // event claim_recorded
   latestClaim(orderId: string): Claim | undefined;
+  /** W2: the find-the-bug flow is on for the project (`verify.bug`, live). */
+  bugFor(project: string): boolean;
+  /** W2: record a cause (a new revision) and the event `cause_recorded`. */
+  recordCause(c: NewCause): CauseRow;
+  latestCause(ref: CauseRef): CauseRow | undefined;
+  /** A suspected or supported cause exists for the brief (a lone no-defect row does not count). */
+  causeOpen(ref: CauseRef): boolean;
   verify(i: HubVerifyInput): Promise<VerifyOutcome>;
   /** §7.4: verify an ended order's claim again at its folder's current HEAD (T24). */
   reverify(orderId: string, by: "operator" | "company"):
@@ -230,8 +238,25 @@ export function createVerifyHub(d: {
     },
     latestClaim: (orderId) => d.ledger.latestClaim(orderId),
 
-    async verify(i) {
+    bugFor: (project) => cfgBugFor(live(), project),
+    recordCause(c) {
+      const row = d.ledger.recordCause(c, d.now());
+      d.ledger.recordEvent("cause_recorded", {
+        orderId: c.orderId, folder: c.folder,
+        data: { causeId: row.id, revision: row.revision, kind: row.kind, project: c.project, ...(c.todoId !== undefined ? { todo: c.todoId } : {}) },
+      });
+      return row;
+    },
+    latestCause: (ref) => d.ledger.latestCause(ref),
+    causeOpen: (ref) => d.ledger.hasSuspectedCause(ref),
+
+    async verify(input) {
       const cfg = live();
+      // W2: fill the bug flag and the cause when the caller did not. A project with the flow off reads no cause,
+      // so its verification (and its reviewer prompt) is exactly the W1 one.
+      const bug = input.bug ?? cfgBugFor(cfg, input.project);
+      const cause = bug ? (input.cause ?? hub.latestCause({ ...(input.todoId !== undefined ? { todoId: input.todoId } : {}), orderId: input.orderId })) : undefined;
+      const i: HubVerifyInput = { ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}) };
       const workClass = i.workClass ?? DEFAULT_WORK_CLASS;
       const git = realVerifyGit(cfg);
       const review = async (ri: ReviewInput): Promise<ReviewResult> => {
@@ -309,6 +334,14 @@ export function createVerifyHub(d: {
         const passes = { ...t.passes };
         for (const pid of passIds) passes[pid] = { by: "engine", at: d.now(), verificationId: id };
         d.ledger.updateTodo(t.id, { passes });
+      }
+    }
+    // W2 §3.10: a pass whose evidence holds the cause and a passing reproduction supports that cause.
+    if (v.result === "pass" && v.evidence.some((e) => e.kind === "reproduction" && e.name === "reproduced" && e.ok)) {
+      const ref = v.evidence.find((e) => e.kind === "cause" && e.ok && e.ref !== undefined && /^cause:\d+$/.test(e.ref))?.ref;
+      const causeId = ref ? Number(ref.slice("cause:".length)) : undefined;
+      if (causeId !== undefined && d.ledger.markCauseSupported(causeId, id, d.now())) {
+        d.ledger.recordEvent("cause_supported", { orderId: v.orderId, folder: meta.folder, data: { causeId, verificationId: id, project: meta.project } });
       }
     }
     d.ledger.recordEvent("verification_end", {

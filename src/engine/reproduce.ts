@@ -9,7 +9,7 @@
  */
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { causeLine, type CauseRow } from "./cause";
+import { causeLine } from "./cause";
 import { parseDiff } from "./diff-lint";
 import type { Evidence } from "./verdict";
 import type { ProducerOut, VerifyGit, VerifyInput } from "./verify";
@@ -161,8 +161,7 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
   let basePath: string | undefined;
   try {
     // 1. Cause.
-    // `VerifyInput.cause` arrives with T22; until then the field is read through this widening.
-    const c = (ctx.input as VerifyInput & { cause?: CauseRow }).cause;
+    const c = ctx.input.cause;
     const noChange = ctx.input.claim?.status === "no_change_needed";
     if (c) {
       evidence.push({ kind: "cause", name: "cause", source: "worker", ok: true, ref: `cause:${c.id}`, note: causeLine(c) });

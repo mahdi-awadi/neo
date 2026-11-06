@@ -215,3 +215,36 @@ test("the default server is a real in-process neo server", async () => {
   expect(s.type).toBe("sdk");
   expect(s.name).toBe("neo");
 });
+
+// ---- W2 T22 (ADR-0086): the reviewer sees the cause ----
+import type { CauseRow } from "../src/engine/cause";
+
+const causeRow = (over: Partial<CauseRow> = {}): CauseRow => ({
+  id: 9, orderId: "o1", project: "demo", folder: "/f", revision: 2, kind: "suspected", status: "suspected", file: "src/cart.ts", line: 41,
+  body: {
+    status: "suspected", file: "src/cart.ts", line: 41, condition: "total read before discount", firstWrongState: "total=100", whyUpstream: "the discount is applied later",
+    observations: [], distinguishingExperiment: "log the total", rejected: [],
+  },
+  recordedAt: 1, ...over,
+});
+
+test("T22: no cause -> the prompt is unchanged (no cause section, no bug rubric)", () => {
+  const p = reviewPrompt(input(), DEFAULT_VERIFY_CFG);
+  expect(p).not.toContain("## Cause record");
+  expect(p).not.toContain("For a bug:");
+});
+
+test("T22: a suspected cause is quoted as JSON data with the rubric line", () => {
+  const p = reviewPrompt(input({ workKind: "bug", cause: causeRow() }), DEFAULT_VERIFY_CFG);
+  expect(p).toContain("## Cause record");
+  expect(p).toContain(JSON.stringify(causeRow().body));
+  expect(p).toContain("For a bug: does the change fix the cause the record names, upstream, and not a symptom downstream of it? Does the regression test check the bug's condition?");
+  expect(p).not.toContain("judge its observations");
+});
+
+test("T22: a no-defect record asks the reviewer to judge its observations", () => {
+  const c = causeRow({ kind: "no_defect", status: "no_defect", body: { noDefectFound: { summary: "works", observations: [] } } });
+  const p = reviewPrompt(input({ workKind: "bug", noChangeClaim: true, cause: c }), DEFAULT_VERIFY_CFG);
+  expect(p).toContain("## Cause record");
+  expect(p).toContain("judge its observations");
+});
