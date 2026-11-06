@@ -1783,7 +1783,9 @@ test("ADR-0061: a dispatch made for a customer-driven run marks its session; an 
   await dispatchToProject("eticket-v3", "t", d, CUSTOMER_CHAT, { start: start as never, root });
   await dispatchToProject("gold", "t", d, 1, { start: start as never, root });
   await settle();
-  expect(d.registry.findByFolder(join(root, "eticket-v3"))?.customerDriven).toBe(true);
+  // ADR-0093: the customer brief runs in a customer session of its own, marked at birth; no operator session is marked.
+  expect(d.registry.findByFolder(join(root, "eticket-v3"))).toBeUndefined();
+  expect(d.registry.list().find((s) => s.lane?.customer)?.customerDriven).toBe(true);
   expect(d.registry.findByFolder(join(root, "gold"))?.customerDriven).toBeUndefined();
 });
 

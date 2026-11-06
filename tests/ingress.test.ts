@@ -6,7 +6,8 @@ import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { registerDefaultProject } from "../src/engine/default-project";
 import type { Order } from "../src/types";
-import type { RunHandlers, RunResult } from "../src/engine/session-runner";
+import type { RunHandlers, RunResult, RunDeps } from "../src/engine/session-runner";
+import { CUSTOMER_CHAT } from "../src/engine/dispatch";
 
 test("denyAllTrust never trusts any folder (customer-path dispatch cannot auto-approve)", () => {
   const t = denyAllTrust();
@@ -138,7 +139,8 @@ test("untainted brief keeps MCP servers and no disallowedTools (unchanged path)"
 
   expect(seenDeps?.mcpServers).toBeDefined();
   expect(seenDeps?.disallowedTools).toBeUndefined();
-  expect((seenDeps as { env?: Record<string, string> } | undefined)?.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBeUndefined();
+  // ADR-0093 (plan CF.5): every customer run now has auto-memory off.
+  expect((seenDeps as { env?: Record<string, string> } | undefined)?.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
 });
 
 test('a tainted brief fails closed on Codex before any worker starts', async () => {
@@ -228,4 +230,71 @@ test("TAINTED_ENV is the shared customer env", async () => {
   const { TAINTED_ENV } = await import("../src/engine/ingress");
   const { CUSTOMER_ENV } = await import("../src/engine/customer-session");
   expect(TAINTED_ENV).toBe(CUSTOMER_ENV as never);
+});
+
+function ingressDeps(registry: ReturnType<typeof createRegistry>, ledger: ReturnType<typeof openLedger>) {
+  return {
+    cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"),
+    reply: () => {},
+    askApproval: async () => "deny" as const,
+    now: () => 2,
+  };
+}
+
+test("CF.4 an ingress brief never resumes, saves into or changes the operator's company session", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const company = registry.getDefault()!;
+  registry.setSdkSessionId(company.id, "op-1"); registry.setStatus(company.id, "running");
+  let seen: RunDeps | undefined; let during: string[] = [];
+  const fakeRun = async (_o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => {
+    seen = d; during = registry.list().map((s) => s.name);
+    return { ok: true, sessionId: "cust-1", summary: "ok", costUsd: 0 };
+  };
+  await runCompanyBrief("A customer asks about order #7.", { ...ingressDeps(registry, ledger), run: fakeRun as never });
+  expect(seen?.resume).toBeUndefined();
+  expect(registry.getDefault()?.sdkSessionId).toBe("op-1");
+  expect(registry.getDefault()?.status).toBe("running");
+  expect(during).toContain(`${company.name}-customer`);
+  expect(registry.list().some((s) => s.lane?.customer)).toBe(false);
+});
+
+test("CF.5 the ingress run is a read-only customer lane with the env, the write block and the customer chat", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let seen: RunDeps | undefined;
+  const fakeRun = async (_o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => {
+    seen = d;
+    return { ok: true, sessionId: "", summary: "ok", costUsd: 0 };
+  };
+  const submits: number[] = [];
+  const todo = { submit: async (_p: unknown, _d: unknown, chat: number) => { submits.push(chat); return "queued"; } };
+  await runCompanyBrief("brief", { ...ingressDeps(registry, ledger), todo: todo as never, run: fakeRun as never });
+  expect(seen?.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+  expect(seen?.lane).toEqual({ kind: "read-only", projectFolder: registry.getDefault()!.order.folder, customer: true });
+  expect(seen?.blockOutsideWrites).toBe(true);
+  expect(seen?.outOfFolderWrites).toBeUndefined();
+  const tools = (seen?.mcpServers?.neo as { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<unknown> }> } }).instance._registeredTools;
+  await tools.dispatch!.handler({ project: "gold", task: "x" }, {});
+  expect(submits).toEqual([CUSTOMER_CHAT]);
+});
+
+test("CF.6 a tainted brief leaves the company running and its own entry is gone after the run, also on a throw", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const company = registry.getDefault()!;
+  registry.setStatus(company.id, "running");
+  let during = 0;
+  const ok = async (): Promise<RunResult> => { during = registry.list().filter((s) => s.lane?.customer).length; return { ok: true, sessionId: "t", summary: "s", costUsd: 0 }; };
+  await runCompanyBrief("tainted", { ...ingressDeps(registry, ledger), run: ok as never }, { tainted: true });
+  expect(during).toBe(1);
+  expect(registry.getDefault()?.status).toBe("running");
+  expect(registry.list().some((s) => s.lane?.customer)).toBe(false);
+  const boom = async (): Promise<RunResult> => { throw new Error("boom"); };
+  const out = await runCompanyBrief("tainted", { ...ingressDeps(registry, ledger), run: boom as never }, { tainted: true });
+  expect(out).toContain("boom");
+  expect(registry.getDefault()?.status).toBe("running");
+  expect(registry.list().some((s) => s.lane?.customer)).toBe(false);
 });

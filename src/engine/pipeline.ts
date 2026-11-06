@@ -3,6 +3,7 @@
 // Frontends (Telegram, later email/WhatsApp) supply `reply` and `askApproval`; the engine
 // owns the logic + the live-session registry + the budget meter, so it's all testable
 // without any channel.
+import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
@@ -408,6 +409,10 @@ export async function handleMessage(
         await deps.reply(chatId, `↩︎ resuming ${live.name}…`, undefined, undefined, { kind: "ack" });
       },
     });
+    if (out.kind === "refused") {
+      await deps.reply(chatId, out.text);
+      return null;
+    }
     if (out.kind === "closing") {
       await deps.reply(chatId, `⏳ ${addressed.name} is still closing — send that again in a moment`);
       return null;
@@ -490,7 +495,9 @@ export type DeliverOutcome =
   | { kind: "steered"; live: SessionInfo; midTurn: boolean }
   | { kind: "resumed"; live: SessionInfo; run: Promise<SessionRun> }
   | { kind: "closing" }
-  | { kind: "reopening"; live: SessionInfo };
+  | { kind: "reopening"; live: SessionInfo }
+  /** A customer session (ADR-0093): operator input never goes into it. Nothing was delivered, resumed or started. */
+  | { kind: "refused"; text: string };
 
 /** Deliver one message into an open session exactly as the operator's own message is (ADR-0061): the one
  *  path for `handleMessage` and the chief of staff's `project_message`. A live worker gets it as a steer
@@ -517,6 +524,8 @@ export async function deliverToSession(
 ): Promise<DeliverOutcome> {
   const { registry } = deps;
   const now = hooks.now;
+  // Before any follow-up, resume or wait (ADR-0093): a customer session takes no operator input.
+  if (addressed.customerDriven) return { kind: "refused", text: CUSTOMER_SESSION_REFUSAL(addressed.name) };
   if (registry.getControl(addressed.id)?.closed?.() === true) {
     const why = handoffInFlight(addressed.order.folder) ? "is handing off its context" : "is closing";
     await hooks.closingNotice?.(addressed.name, why);
@@ -691,6 +700,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     plans: deps.cfg.plans,
     commitFinish: deps.cfg.commitFinish,
     lanes: deps.cfg.lanes,
+    customerSessions: deps.cfg.customerSessions,
     sizes: deps.cfg.sizes,
     toolControl: deps.cfg.toolControl,
     verbatimOrder: deps.cfg.verbatimOrder, // W1 (ADR-0085): the operator's words after the brief; absent/off = today

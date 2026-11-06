@@ -1,9 +1,15 @@
 // ADR-0093: the placement seam, its config and the customer lane flag.
 import { test, expect } from "bun:test";
+import { deliverToSession } from "../src/engine/pipeline";
+import { handleCommand, selectProject } from "../src/engine/commands";
+import { deliverIntoFolder } from "../src/engine/reply-routing";
+import { openLedger } from "../src/engine/ledger";
+import { openTrustStore } from "../src/engine/trust";
 import { createRegistry } from "../src/engine/registry";
 import { createLaneWorktree } from "../src/engine/lane-worktree";
 import {
   CUSTOMER_ENV,
+  CUSTOMER_SESSION_REFUSAL,
   DEFAULT_CUSTOMER_SESSIONS_CFG,
   NO_DISPATCHER,
   customerMergeBrief,
@@ -104,4 +110,40 @@ test("constants: name, env and the dispatcher that delivers nowhere", async () =
   expect(customerSessionName("gold")).toBe("gold-customer");
   expect(CUSTOMER_ENV).toEqual({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
   expect(await NO_DISPATCHER.deliver("x", { wake: true })).toBe(true);
+});
+
+// ── Task 6: never the other way (CF.14-CF.16) ───────────────────────────────────────────────────
+function withCustomer() {
+  const registry = createRegistry();
+  const main = registry.add({ id: "m", source: "neo", folder: "/home/gold", task: "t", chatId: 1, createdAt: 0 }, 0);
+  const cust = registry.add({ id: "c", source: "neo", folder: "/home/gold", task: "t", chatId: -1, createdAt: 0 }, 0, { lane: { kind: "read-only", projectFolder: "/home/gold", customer: true } });
+  return { registry, main, cust };
+}
+
+test("CF.14 deliverToSession refuses a customer session before any follow-up or start", async () => {
+  const { registry, cust } = withCustomer();
+  const calls: string[] = [];
+  registry.attachControl(cust.id, { followUp: () => void calls.push("followUp"), interrupt: async () => {}, queued: () => 0, active: () => true } as never);
+  const out = await deliverToSession(cust, "hi", 7, { registry } as never, undefined, { now: () => 1, start: (() => { calls.push("start"); throw new Error("no"); }) as never });
+  expect(out).toEqual({ kind: "refused", text: CUSTOMER_SESSION_REFUSAL("gold-customer") });
+  expect(calls).toEqual([]);
+});
+
+test("CF.15 /use, /pin and a tapped project leave the focus unset and reply with the refusal", () => {
+  const { registry, cust } = withCustomer();
+  const d = { registry, ledger: openLedger(":memory:"), trust: openTrustStore(":memory:"), now: () => 1 } as never;
+  const refusal = CUSTOMER_SESSION_REFUSAL("gold-customer");
+  expect(handleCommand("/use gold-customer", 7, d)!.text).toBe(refusal);
+  expect(handleCommand("/pin gold-customer", 7, d)!.text).toBe(refusal);
+  expect(registry.getFocus(7)).toBeUndefined();
+  expect(selectProject(cust.id, 7, d).text).toBe(refusal);
+  expect(registry.getFocus(7)).toBeUndefined();
+});
+
+test("CF.16 a folder delivery focuses the main entry, never the customer one", () => {
+  const { registry, main } = withCustomer();
+  const ledger = openLedger(":memory:");
+  deliverIntoFolder({ registry, ledger } as never, "/home/gold", 7, "x");
+  expect(registry.getFocus(7)?.session.id).toBe(main.id);
+  expect(registry.findByFolder("/home/gold")?.id).toBe(main.id);
 });

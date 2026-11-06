@@ -114,3 +114,8 @@ export const CUSTOMER_ENV: Readonly<Record<string, string>> = Object.freeze({ CL
 
 /** A dispatcher link that delivers nowhere: a customer run has no dispatcher session. */
 export const NO_DISPATCHER: DispatcherLink = Object.freeze({ deliver: () => true });
+
+/** What the operator hears when a message, a focus or a pin would reach a customer session (ADR-0093). */
+export function CUSTOMER_SESSION_REFUSAL(name: string): string {
+  return `${name} runs customer-driven work; Neo keeps your messages out of it. /kill ${name} stops it.`;
+}

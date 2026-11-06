@@ -17,6 +17,7 @@ import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
+import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -276,6 +277,8 @@ export interface DispatchDeps {
   governor?: NeoConfig["governor"];
   /** Side lanes (ADR-0057): where a `code` lane's worktree goes. Absent = DEFAULT_LANES_CFG. */
   lanes?: LanesCfg;
+  /** Customer sessions (ADR-0093): where a customer brief runs. Absent = DEFAULT_CUSTOMER_SESSIONS_CFG. */
+  customerSessions?: CustomerSessionsCfg;
   /** Stop/background one running tool call (ADR-0058). Absent = DEFAULT_TOOL_CONTROL_CFG. */
   toolControl?: ToolControlCfg;
   /** Order sizes (ADR-0072): the preambles, the upgrade guard's rules and limits, the quick result's
@@ -685,7 +688,7 @@ export async function dispatchToProject(
     parentOrderId?: string;
     /** Run as a side lane beside the project's main task (ADR-0057): its own fresh session, governed
      *  by its kind; `todoId` names it (and a `code` lane's branch). Absent = the main lane. */
-    lane?: { kind: LaneKind; todoId?: number };
+    lane?: { kind: LaneKind; todoId?: number; customer?: true };
     /** The order's size (ADR-0072). Absent = big (today's flow). Codex own work, a team order and
      *  `sizes.enabled: false` always run big, with no guard. */
     size?: OrderSize;
@@ -758,6 +761,35 @@ export async function dispatchToProject(
     return budgetHoldMessage(deps.meter.spent(now()), deps.meter.allowance());
   }
 
+  // A customer brief (ADR-0093) always runs in a fresh, fenced customer session of its own, beside the
+  // project's main lane: it never reaches the reuse guard, the main session's resume id or its registry entry.
+  // The seam answers first; a start forces the lane, whatever the caller asked for.
+  const customer = replyChat === CUSTOMER_CHAT;
+  const customerCfg = deps.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG;
+  if (customer) {
+    const placed = placeCustomerBrief(
+      {
+        ...(opts.lane?.kind ? { kind: opts.lane.kind } : {}),
+        codex: ownWork === "codex",
+        gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
+        running: deps.registry.list().filter((s) => s.lane?.customer && s.lane.projectFolder === folder && (s.status === "running" || s.status === "idle")).length,
+        hostRunning: deps.ledger.listTodos({ statuses: ["running"] }).length,
+      },
+      customerCfg,
+      deps.lanes ?? DEFAULT_LANES_CFG,
+    );
+    if ("refuse" in placed) {
+      event("dispatch_refused", { data: { project, workClass, reason: "customer_fence", text: placed.refuse } });
+      hooks.onRefused?.("customer_fence");
+      return `Not started: ${placed.refuse}.`;
+    }
+    if ("wait" in placed) {
+      event("dispatch_refused", { data: { project, workClass, reason: "customer_wait", text: placed.wait } });
+      hooks.onRefused?.("customer_wait");
+      return `Not started now: ${placed.wait}. The brief was not kept.`;
+    }
+    opts = { ...opts, lane: { kind: placed.start.kind, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), customer: true } };
+  }
   // Codex can enforce the read-only side lane with its OS sandbox. Other lane kinds need the
   // Claude governor's per-command controls and must remain queued.
   const sideKind = opts.lane?.kind;
@@ -770,7 +802,7 @@ export async function dispatchToProject(
   // A `code` side lane works in its own temporary worktree on `side/<key>` — never in the main folder.
   let laneWt: LaneWorktree | undefined;
   if (sideKind === "code") {
-    const wt = createLaneWorktree(folder, String(opts.lane?.todoId ?? orderId.slice(0, 8)), (deps.lanes ?? DEFAULT_LANES_CFG).worktreeRoot);
+    const wt = createLaneWorktree(folder, String(opts.lane?.todoId ?? orderId.slice(0, 8)), (deps.lanes ?? DEFAULT_LANES_CFG).worktreeRoot, undefined, customer ? { branchPrefix: customerCfg.branchPrefix } : undefined);
     if ("error" in wt) {
       event("dispatch_refused", { data: { project, workClass, reason: "lane_worktree", error: wt.error } });
       hooks.onRefused?.("lane_worktree");
@@ -809,7 +841,7 @@ export async function dispatchToProject(
           : codexWorker
             ? "the worker SDK is Codex"
             : "a team order";
-  const sessionLane = sideKind ? { kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}) } : undefined;
+  const sessionLane = sideKind ? { kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}) } : undefined;
 
   // Build + record the order with its BASE task (project-docs preamble only — no memory snapshot
   // yet). This happens BEFORE the busy-guard check below (existing && wasRunning can still refuse
@@ -818,7 +850,7 @@ export async function dispatchToProject(
   // the background continuation, once the resume id that will actually be used for this run is
   // settled (see the comment down there) — never here, so a resumed sub-session never gets a
   // repeated "authoritative ground truth" block stacked mid-conversation.
-  const laneTask = sideKind ? `${lanePreamble(sideKind, project, laneWt)}\n\n${task}` : task;
+  const laneTask = sideKind ? `${customer ? customerPreamble(sideKind, project, laneWt) : lanePreamble(sideKind, project, laneWt)}\n\n${task}` : task;
   const workerTask = teamAgents ? teamLeadPreamble(laneTask) : laneTask;
   /** The brief at its size; the run swaps it for the big one if its guard cannot be made (fail closed). */
   const sizedBrief = briefForSize(size, workerTask);
@@ -827,7 +859,7 @@ export async function dispatchToProject(
     source: "neo",
     folder: laneWt?.path ?? folder,
     task: sizedBrief,
-    chatId: sideKind ? SIDE_CHAT : SUB_CHAT,
+    chatId: customer ? CUSTOMER_CHAT : sideKind ? SIDE_CHAT : SUB_CHAT,
     createdAt: now(),
   };
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
@@ -845,9 +877,8 @@ export async function dispatchToProject(
   // passes denyAllTrust, whose noteProject never trusts).
   noteProjectStart(deps, order);
   const session = existing ?? deps.registry.add(order, now(), sessionLane ? { lane: sessionLane } : undefined);
-  // A dispatch a customer-driven company run made (ingress) marks its session for good: it runs fenced,
-  // and the operator's own tools (project_message, ADR-0061) never speak into it.
-  if (replyChat === CUSTOMER_CHAT) deps.registry.markCustomerDriven(session.id);
+  // A customer session is marked customer-driven at birth (registry.add, ADR-0093): the operator's
+  // own tools (project_message, ADR-0061) never speak into it, and no operator session is ever marked.
   const name = session.name;
   // The cause a line of this run is filed under: the newest brief delivered into the session (a
   // later brief pushed into it brings its own), else this dispatch's own.
@@ -981,7 +1012,7 @@ export async function dispatchToProject(
   const readCommit = opts.lastCommit ?? lastCommitIn;
   // The HEAD this run starts from: at its end, plan files changed since then are sent (ADR-0019).
   const planStart = deps.postPlan ? headSha(folder) : undefined;
-  const dispatcher = deps.dispatcher ?? liveCompanyLink(deps.registry, deps.lifecycle);
+  const dispatcher = customer ? NO_DISPATCHER : (deps.dispatcher ?? liveCompanyLink(deps.registry, deps.lifecycle));
   const graceMs = deps.dispatchGraceMs ?? DISPATCH_GRACE_MS_DEFAULT;
   const retryLadder = deps.apiRetryLadderMs && deps.apiRetryLadderMs.length > 0 ? deps.apiRetryLadderMs : [...API_RETRY_DELAYS_MS];
   const maxRetries = retryLadder.length;
@@ -1706,6 +1737,7 @@ export async function dispatchToProject(
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ? { lane: sessionLane } : {}),
+        ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true } : {}),
       }),
     );
     runRef = run;
@@ -1975,7 +2007,7 @@ export async function dispatchToProject(
         note = undefined; // the queue's note is extra — the result itself must still be queued
       }
       const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail;
-      deps.ledger.queueDispatcherReport(name, note ? `${report}\n${note}` : report, now(), cause);
+      if (!customer) deps.ledger.queueDispatcherReport(name, note ? `${report}\n${note}` : report, now(), cause);
     } catch {
       // observer only — never surfaces into the worker path
     }
@@ -2069,7 +2101,7 @@ export async function dispatchToProject(
     // The dispatcher ALWAYS gets the final result: deliver the inbox now (waking an idle company);
     // whatever cannot be delivered yet stays queued for the next flush.
     try {
-      await flushDispatcherInbox(deps.ledger, dispatcher, now());
+      if (!customer) await flushDispatcherInbox(deps.ledger, dispatcher, now());
     } catch {
       // observer only
     }
@@ -2109,7 +2141,7 @@ export async function dispatchToProject(
     try {
       deps.ledger.recordOutcome(order.id, "error", summary);
       event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
-      deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
+      if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
     } catch {
       // observer only
     }
@@ -2122,7 +2154,7 @@ export async function dispatchToProject(
     }
     try {
       await say(`${name}: ${summary}`, "alert", { kind: "result", cause });
-      await flushDispatcherInbox(deps.ledger, dispatcher, now());
+      if (!customer) await flushDispatcherInbox(deps.ledger, dispatcher, now());
     } catch {
       // observer only
     }
@@ -2135,6 +2167,9 @@ export async function dispatchToProject(
     }
   });
 
+  if (customer) {
+    return `started as a customer session (${sideKind}) of ${project}, named ${name}; its lines and its result go to the operator.`;
+  }
   if (sideKind) {
     return (
       `started as a side lane (${sideKind}) of ${project}, named ${name}, beside its main task — ` +

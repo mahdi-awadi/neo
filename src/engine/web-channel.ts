@@ -400,7 +400,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       opts.bus?.mirror("web", { kind: "echo", text, ...knownIds({ msgId: cause?.msgId, threadId: cause?.threadId }) });
       await handleMessage(deliver, opts.chatId, deps, "neo", cause);
       // The thread's one-shot focus took the chat's only focus slot: once it is used, the pin returns.
-      if (threaded && pin?.mode === "pinned" && !registry.getFocus(opts.chatId) && registry.get(pin.session.id)) {
+      if (threaded && pin?.mode === "pinned" && !registry.getFocus(opts.chatId) && registry.get(pin.session.id) && !registry.get(pin.session.id)?.customerDriven) {
         registry.setFocus(opts.chatId, pin.session.id, "pinned");
       }
     },

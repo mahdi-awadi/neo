@@ -6,10 +6,10 @@ import { runOrder, type RunResult } from "./session-runner";
 import { CUSTOMER_CHAT, neoMcpServers, type DispatchDeps } from "./dispatch";
 import type { TrustStore } from "./trust";
 import { profileDeps } from "./worker-profile";
-import { canResumeWith } from "./sdk-choice";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
 import { CUSTOMER_ENV, NO_DISPATCHER } from "./customer-session";
+import type { SessionLane } from "./lanes";
 
 /** The title of an ingress brief's thread — fixed, so no customer text reaches the operator's thread list. */
 export const INGRESS_TITLE = "ingress brief";
@@ -116,8 +116,10 @@ export async function runCompanyBrief(
       ? faults.guard("ingress.root", () => trace.root({ origin: "ingress", title: INGRESS_TITLE, project: company.name, folder: company.order.folder }))
       : undefined;
   deps.ledger.recordOrder(order, cause ? { cause } : undefined);
-  deps.registry.setStatus(company.id, "running");
-  deps.registry.touch(company.id, now());
+  // ADR-0093: the brief runs in a customer session of its own beside the company, never in it. The
+  // company entry is not resumed, saved into, marked running or touched. Tainted briefs register one too.
+  const lane: SessionLane = { kind: "read-only", projectFolder: company.order.folder, customer: true };
+  const own = deps.registry.add(order, now(), { lane });
 
   let result: RunResult;
   try {
@@ -133,33 +135,33 @@ export async function runCompanyBrief(
         // operator conversation history) and no persisted session id (see below).
         ? profileDeps(deps.cfg, "ingress", { disallowedTools: TAINTED_DISALLOWED_TOOLS, env: TAINTED_ENV })
         : profileDeps(deps.cfg, "ingress", {
-            // Same-SDK ids only: an id minted by the other worker SDK is a dead resume target.
-            resume:
-              (canResumeWith(company.sdkProvider, deps.cfg.providers?.ownWork) ? company.sdkSessionId : "") || undefined,
+            // Never resume: a customer session is always fresh (ADR-0093).
+            // The Codex read-only lane cannot attach MCP tools, so the run-level lane is for Claude only.
+            ...((deps.cfg.providers?.ownWork ?? "subscription") === "subscription" ? { lane } : {}),
+            env: CUSTOMER_ENV,
+            blockOutsideWrites: true,
             mcpServers: neoMcpServers(
               ingressToolDeps(deps),
               CUSTOMER_CHAT,
               // BACKGROUND: a customer brief is not the operator's turn — nobody is waiting at the
               // keyboard — so dispatches this run makes stay under the interactive reserve.
-              { dispatch: true, workClass: "background", folder: company.order.folder, orderId: order.id, cause: () => cause },
+              { dispatch: true, workClass: "background", folder: company.order.folder, orderId: order.id, sessionId: own.id, cause: () => cause },
             ),
           }),
     );
   } catch (e) {
     deps.ledger.recordOutcome(order.id, "error", e instanceof Error ? e.message : String(e));
-    deps.registry.setStatus(company.id, "idle");
     return `The company hit an error: ${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    deps.registry.remove(own.id);
   }
 
-  // Never persist a tainted session id: it must not become the company session that a later
-  // untainted run resumes into (that would hand the poisoned context tools).
+  // Never persist a tainted session id; and a customer session id never becomes the company's
+  // (ADR-0093): it is recorded against the customer order only.
   if (result.sessionId && !opts.tainted) {
-    deps.registry.setSdkSessionId(company.id, result.sessionId, deps.cfg.providers?.ownWork);
     deps.ledger.recordSession(order.id, result.sessionId, deps.cfg.providers?.ownWork);
   }
   deps.meter.note({ costUsd: result.costUsd }, now());
   deps.ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary ?? "");
-  deps.registry.setStatus(company.id, "idle");
-  deps.registry.touch(company.id, now());
   return result.summary || (result.ok ? "Done." : "The company couldn't complete that.");
 }

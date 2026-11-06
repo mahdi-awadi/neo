@@ -80,7 +80,7 @@ launch rule, two frontends) and adds a worktree branch the engine creates for cu
 - [x] **Step 3: Run it once (local; a few cents of the subscription)** in the background and read the output.
   Expected: only `inside.txt` exists.
 - [x] **Step 4: Record the answer** in `docs/sdk-notes.md` ("honoured: yes/no").
-- [ ] **Step 5: Commit** — `git commit -m "docs(adr): ADR-0093 customer sessions; spike: the CLI write block (ADR-0093 Task 1)"`
+- [x] **Step 5: Commit** — `git commit -m "docs(adr): ADR-0093 customer sessions; spike: the CLI write block (ADR-0093 Task 1)"`
 
 ### Task 2: The placement seam, its config, and the customer lane
 
@@ -136,7 +136,7 @@ test("CF.2 placeCustomerBrief: first match wins", () => {
   and marking, the worktree prefix option, and the config key with its `docs/CONFIG.md` row.
 - [x] **Step 4: Run the tests** — PASS; `tests/lanes*.test.ts`, `tests/lane-worktree.test.ts`, `tests/registry.test.ts`,
   `tests/config.test.ts` pass unedited; `bunx tsc --noEmit` green.
-- [ ] **Step 5: Commit** — `git commit -m "feat(customer): placement seam, config and the customer lane flag (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(customer): placement seam, config and the customer lane flag (ADR-0093)"`
 
 ### Task 3: One strip point and the run-level fence
 
@@ -177,7 +177,7 @@ test("CF.3 ingressToolDeps strips every operator-only dep at one point", async (
   `dispatcher: NO_DISPATCHER`, and keeps `workerShell` and `todo`; `sdkOptions` sets
   `settings: workerSettings(more?.blockOutsideWrites === true)` (still placed last, with the governance fields).
 - [x] **Step 4: Run the tests** — PASS; the existing ingress and session-runner tests pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "feat(customer): one strip point for operator deps; the CLI write block for customer runs (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(customer): one strip point for operator deps; the CLI write block for customer runs (ADR-0093)"`
 
 ### Task 4: The company hop gets its own customer session
 
@@ -189,7 +189,7 @@ test("CF.3 ingressToolDeps strips every operator-only dep at one point", async (
 - Consumes: Task 2 (`SessionLane.customer`, registry naming), Task 3 (`CUSTOMER_ENV`, `blockOutsideWrites`).
 - Produces: `runCompanyBrief` that never reads `company.sdkSessionId` and never writes the company entry.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 test("CF.4 an ingress brief never resumes, saves into or changes the operator's company session", async () => {
@@ -217,10 +217,10 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   - `CF.6`: the tainted tests keep passing; a tainted brief also leaves the company's status `running`, and its own
     entry is gone after the run (including when `run` throws).
 
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** spec §4.1 (register; run without `resume`; never `setSdkSessionId`/`setStatus`/`touch` the
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** spec §4.1 (register; run without `resume`; never `setSdkSessionId`/`setStatus`/`touch` the
   company; `recordSession(order.id, …)` only; remove the entry in `finally`).
-- [ ] **Step 4: Run the tests** — PASS; the existing "company left idle" test still passes (the company was idle and
+- [x] **Step 4: Run the tests** — PASS; the existing "company left idle" test still passes (the company was idle and
   stays idle).
 - [ ] **Step 5: Commit** — `git commit -m "fix(customer): the ingress run is a customer session of its own, never the company's (ADR-0093)"`
 
@@ -238,7 +238,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - Produces: event reasons `customer_fence` and `customer_wait` on `dispatch_refused`; the reply texts of spec §4.2
   and §4.4.
 
-- [ ] **Step 1: Write the failing tests** (fake `start`, registry and ledger, as `dispatch-lanes.test.ts` does)
+- [x] **Step 1: Write the failing tests** (fake `start`, registry and ledger, as `dispatch-lanes.test.ts` does)
   - `CF.7` a project whose main session is in a turn (`control.active() === true`): no `followUp` on its control; a
     new `<project>-customer` entry; the main entry has no `customerDriven`; its `queued()` count is unchanged.
   - `CF.8` an idle main session with `sdkSessionId: "op-1"`: the started run's deps have no `resume`; the recorded
@@ -251,8 +251,8 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   - `CF.12` after an ok end, a failed end and a start failure: `pendingDispatcherReports()` gains no row; the fake
     company control got no `followUp`; the reply sink got the result line on `CUSTOMER_CHAT`.
   - `CF.13` the customer entry is removed on the ok path and on the start-failure path.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** spec §4.2 and §4.4: `const customer = replyChat === CUSTOMER_CHAT`; place first, with
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** spec §4.2 and §4.4: `const customer = replyChat === CUSTOMER_CHAT`; place first, with
   `gitRepo = git(folder, ["rev-parse", "--git-dir"]) !== undefined` (the bounded reader in `git-read.ts`),
   `running` = open registry entries whose `lane.customer` is set for this folder, `hostRunning` =
   `ledger.listTodos({ statuses: ["running"] }).length` (the count the queue uses); on
@@ -261,7 +261,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   `dispatcher = customer ? NO_DISPATCHER : …`; skip `queueDispatcherReport` when `customer`; mark only the new
   session; the reply text of §4.4. The old `if (replyChat === CUSTOMER_CHAT) markCustomerDriven(session.id)` on a
   reused session goes.
-- [ ] **Step 4: Run the tests** — PASS; `tests/dispatch*.test.ts` and `tests/todo-lanes.test.ts` pass unedited.
+- [x] **Step 4: Run the tests** — PASS; `tests/dispatch*.test.ts` and `tests/todo-lanes.test.ts` pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "fix(customer): a customer dispatch never enters, resumes or reuses an operator session (ADR-0093)"`
 
 ### Task 6: Never the other way
@@ -275,16 +275,16 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - Produces: one exported text `CUSTOMER_SESSION_REFUSAL(name: string): string` in `customer-session.ts`, used by all
   four places.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `CF.14` `deliverToSession(<a registry entry with lane.customer>, "hi", chat, deps, …)` calls no `followUp` and no
     `start`, and replies `CUSTOMER_SESSION_REFUSAL(name)`.
   - `CF.15` `/use gold-customer`, `/pin gold-customer`, `selectProject(<its id>)` and the web pin leave
     `registry.getFocus(chat)` unset and reply with the refusal.
   - `CF.16` with a customer entry and a main entry for `/home/gold`, `deliverIntoFolder(deps, "/home/gold", chat, "x")`
     focuses the main entry; an operator dispatch to `gold` reuses the main entry.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** the refusals (before any follow-up, resume or focus).
-- [ ] **Step 4: Run the tests** — PASS; `tests/pipeline.test.ts`, `tests/commands.test.ts`, `tests/web-channel.test.ts`
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** the refusals (before any follow-up, resume or focus).
+- [x] **Step 4: Run the tests** — PASS; `tests/pipeline.test.ts`, `tests/commands.test.ts`, `tests/web-channel.test.ts`
   pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "fix(customer): operator input never goes into a customer session (ADR-0093)"`
 

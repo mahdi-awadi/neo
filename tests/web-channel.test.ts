@@ -613,6 +613,20 @@ test("a slash typed in a thread leaves no focus behind; a pin survives a thread 
   expect(t.eng.registry.getFocus(0)).toMatchObject({ session: { id: a.id }, mode: "pinned" });
 });
 
+test("CF.15 the web never restores a pin onto a customer session", async () => {
+  const t = traced(fakeStart().start);
+  const gold = scratch();
+  await t.ch.send(`/open ${gold} start`);
+  const g = t.eng.registry.list()[0]!;
+  t.eng.registry.setStatus(g.id, "running");
+  const cust = t.eng.registry.add({ id: "cust", source: "neo", folder: gold, task: "t", chatId: -1, createdAt: 0 }, 0, { lane: { kind: "read-only", projectFolder: gold, customer: true } });
+  const cause = t.trace.inbound({ chatId: 0, text: "gold work", surface: "web" });
+  t.trace.outbound({ chatId: 0, text: "on it", cause, project: g.name, folder: gold });
+  t.eng.registry.setFocus(0, cust.id, "pinned");
+  await t.ch.send("next step", { threadId: cause.threadId });
+  expect(t.eng.registry.getFocus(0)).toBeUndefined();
+});
+
 test("an engine command typed on the web opens no thread; /trace answers on the web", async () => {
   const t = traced();
   await t.ch.send("hello there");

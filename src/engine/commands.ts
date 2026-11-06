@@ -4,6 +4,7 @@
 // caller falls through to the order pipeline. `select` is the set of tappable projects for
 // /list; BOTH frontends render it as buttons and call selectProject() on a tap (one engine,
 // two thin renderers). Operator command shape inspired by operant, trimmed to the SDK model.
+import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
 import { callLine, controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolAction, type ToolControlCfg } from "./tool-control";
 import { gapLine, type IntegrationGap } from "./producers/restart";
 import { attentionActions, renderAttention, type AttentionAction } from "./attention-actions";
@@ -413,6 +414,8 @@ export function handleCommand(text: string, chatId: number, deps: CommandDeps): 
  * place the tap-switch happens — both Telegram and the web console call this on a tap. One-shot so a
  * tapped project receives the next message, then focus reverts to the company (use /pin to hold). */
 export function selectProject(id: string, chatId: number, deps: CommandDeps): CommandResult {
+  const target = deps.registry.get(id);
+  if (target?.customerDriven) return { ...renderList(deps, (deps.now ?? (() => Date.now()))(), chatId), text: CUSTOMER_SESSION_REFUSAL(target.name) };
   deps.registry.setFocus(chatId, id, "once");
   return renderList(deps, (deps.now ?? (() => Date.now()))(), chatId);
 }
@@ -757,6 +760,7 @@ function focusSession(name: string, chatId: number, registry: Registry, mode: "o
   if (!name) return `Usage: /${mode === "pinned" ? "pin" : "use"} <name>`;
   const s = registry.findByName(name);
   if (!s) return `Project not found: ${name}`;
+  if (s.customerDriven) return CUSTOMER_SESSION_REFUSAL(s.name);
   if (s.status !== "running" && s.status !== "idle") return `${name} is closed.`;
   registry.setFocus(chatId, s.id, mode);
   return mode === "pinned"
