@@ -1428,7 +1428,7 @@ not started before it.
 - [x] T26 (W-β) Attention kinds and taps for loops and incidents, AR+EN — files: `src/engine/attention-actions.ts`, `src/engine/attention-explain.ts`, `src/engine/needs-you.ts`, `src/frontends/web/locales/{en,ar}/console.json`; tests: `tests/attention-actions.test.ts`, `tests/needs-you.test.ts`, `tests/attention-explain.test.ts` (S.1, S.2, 2.0.8.4 tap half)
 - [x] T27 (W-β) Commands, project view, todo detail, metrics — files: `src/engine/commands.ts`, `src/engine/dashboard.ts`, the console renderer of the todo detail, `tools/metrics-snapshot.ts`, `docs/metrics.md`, the catalogues; tests: the commands, dashboard and metrics-snapshot tests (S.3, S.5)
 - [x] T28 (W-β) The console loop form and list — files: `src/frontends/web/app.ts`, `src/frontends/web.ts`, `src/engine/web-channel.ts`, the catalogues; tests: the web loop API test and an RTL render test (S.4)
-- [ ] T29 (W-γ, after T20, T23, T24) Daemon: the incident tick step, the bisect guard, the built-in deps — files: `src/daemon.ts`; tests: a daemon wiring test with fakes (2.8.9 wiring, 2.11.2 boot)
+- [x] T29 (W-γ, after T20, T23, T24) Daemon: the incident tick step, the bisect guard, the built-in deps — files: `src/daemon.ts`; tests: a daemon wiring test with fakes (2.8.9 wiring, 2.11.2 boot)
 
 **Checkpoint W:** tsc + tests green, commit
 
