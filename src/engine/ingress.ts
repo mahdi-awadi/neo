@@ -69,6 +69,8 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     history: undefined,
     // Nor does it get the verification hub (WCCA W1, spec §9.1): no `report` tool, no acceptance items.
     verify: undefined,
+    // Nor the `what_changed` tool (W2): commits, configs and events of a project are the operator's to read.
+    whatChanged: undefined,
     // Nor a diagnosis consult or the no-progress detector (W1 §6.7): customer work never spawns a run.
     consult: undefined,
     noProgress: undefined,

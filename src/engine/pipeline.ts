@@ -659,6 +659,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
   return {
     ...deps,
     verify: deps.verify, // WCCA W1: the hub reaches dispatch (and the todo queue's launcher) here
+    whatChanged: deps.cfg.whatChanged, // W2 (ADR-0086): the `what_changed` tool on operator paths; absent/off = no tool
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.

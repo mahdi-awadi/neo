@@ -10,7 +10,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import { z, type ZodRawShape } from "zod";
 import { realish } from "./bash-walk";
 import { CAUSE_LIMITS, OBSERVATION_KINDS, type CauseInput, type CauseRow, type Observation, type SuspectedCause } from "./cause";
-import { resolveProject } from "./dispatch";
+import { resolveProject } from "./project-folder";
 import { findSecret } from "./secret-patterns";
 import { matchesAny } from "./verify-profile";
 

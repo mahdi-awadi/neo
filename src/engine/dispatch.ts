@@ -18,9 +18,13 @@ import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { git, hasCommit, headOf, isAncestor } from "./git-read";
+import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
+import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
+import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
+import type { WhatChangedCfg } from "./diagnose-cfg";
+import type { CauseGateCtx, CauseRow } from "./cause";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, SessionInfo } from "../types";
@@ -28,7 +32,7 @@ import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg } from "../con
 import type { Priority } from "./priority";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
 import { memorySnapshot, memoryEnabledFor } from "./memory";
-import { PAGE_MAX, type Cause, type Ledger, type MessageKind } from "./ledger";
+import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
 import type { Trace } from "./trace";
 import type { Registry } from "./registry";
 import { budgetHoldMessage, heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
@@ -55,7 +59,7 @@ import {
   type StopPoint,
 } from "./dispatch-report";
 import { frontendBackend, teamLeadPreamble } from "./agent-teams";
-import { DEFAULT_PROJECT } from "./default-project";
+import { DESKS_DIR, resolveProject } from "./project-folder";
 import {
   decideContext,
   sessionContext,
@@ -127,8 +131,9 @@ export const API_LIMIT_WAKE_JITTER_MS_DEFAULT = 30_000;
  *  that already import them from dispatch. */
 export { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT };
 
-/** Function-scoped scratch workspaces (research, dev, marketing, …) for work with no project home. */
-export const DESKS_DIR = join(DEFAULT_PROJECT.folder, "desks");
+/** `DESKS_DIR` and `resolveProject` live in the leaf module `project-folder.ts` (WCCA W2 T25: the `cause` tool
+ *  needs them without importing this file), re-exported here for the callers that already import them from dispatch. */
+export { DESKS_DIR, resolveProject };
 
 /** Extra facts about one outbound line, for the trace (ADR-0015). Frontends ignore it. */
 export interface ReplyMeta {
@@ -187,6 +192,9 @@ export interface DispatchDeps {
    *  on the company tools and every verification step: the daemon wires it on operator surfaces only, and the
    *  ingress path strips it (customer firewall, spec §9.1). */
   verify?: VerifyHub;
+  /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
+   *  no tool. The ingress path strips it (customer firewall). */
+  whatChanged?: WhatChangedCfg;
   /** Config `verbatimOrder` (WCCA W1, spec §6.8): the operator's own words ride along in the brief. Absent → off. */
   verbatimOrder?: VerbatimOrderCfg;
   /** Config `noProgress` (WCCA W1, spec §6.7): a failure repeated `repeat` times gets a fresh read-only diagnosis and a note.
@@ -369,22 +377,6 @@ export const DISPATCH_PROGRESS_MS_DEFAULT = 600_000;
  *  context gate). Makes the `starting` state self-explaining wherever it is rendered. */
 export const PREPARING_LABEL = "preparing: indexing + context gate";
 
-/**
- * Resolve a project reference to a folder: an absolute path, else a repo under `root` (/home),
- * else a desk under `desks` (the agent's function workspaces). A real project wins over a
- * same-named desk.
- */
-/** True when `folder` resolves to (or inside) one of the allowed roots. The deterministic guard
- *  that keeps a dispatch target under /home (+ the agent's desks) — never an out-of-tree absolute
- *  path (/etc, /root, …) or a `..` traversal that escapes the project root. */
-function containedInAny(folder: string, roots: string[]): boolean {
-  const f = resolve(folder);
-  return roots.some((r) => {
-    const rr = resolve(r);
-    return f === rr || f.startsWith(rr + sep);
-  });
-}
-
 /** Shared memory gate: returns `deps.memory` when BOTH it and `deps.companyFolder` are set AND
  *  `memoryScopeEnabled` says `folder` is in scope — undefined otherwise (feature off, folder out
  *  of scope, or the customer/ingress path which never passes these deps). `dispatchToProject`'s
@@ -401,20 +393,6 @@ export function operatorMessageAmong(ledger: Pick<Ledger, "messageById">, ids: R
   for (const id of ids) {
     const m = id === undefined ? undefined : ledger.messageById(id);
     if (m && m.role === "user" && (m.surface === "telegram" || m.surface === "web")) return { id: m.id, content: m.content };
-  }
-  return undefined;
-}
-
-export function resolveProject(project: string, root = "/home", desks = DESKS_DIR): string | undefined {
-  const candidates = project.startsWith("/") ? [project] : [join(root, project), join(desks, project)];
-  for (const c of candidates) {
-    try {
-      // Must be a real directory AND contained under an allowed root — so the company can only
-      // dispatch into the operator's projects/desks, never an arbitrary absolute path.
-      if (existsSync(c) && statSync(c).isDirectory() && containedInAny(c, [root, desks])) return c;
-    } catch {
-      // ignore and try the next candidate
-    }
   }
   return undefined;
 }
@@ -1169,6 +1147,14 @@ export async function dispatchToProject(
         ...(frozen.kind === "frozen" ? { policyHash: frozen.hash } : {}), verifyMode,
       }), { folder });
     }
+    // The bug flow (WCCA W2, spec §2.1): a `bug` order (a `code` lane keeps its kind; read-only/ops/test lanes are
+    // `investigate`) in observe or enforce, on a project whose `bugFor` is true. A Codex read-only lane never verifies.
+    const bugHub = bugHubOf(verifyHub);
+    const bugCfg = verifying ? verifyHub?.cfg() : undefined;
+    const bugOn = !!bugHub && !!bugCfg && workKind === "bug" && (!sideKind || sideKind === "code") && bugHub.bugFor(verifyProject);
+    const pick = (fromPolicy: string[] | undefined, fallback: string[]): string[] => (fromPolicy && fromPolicy.length > 0 ? fromPolicy : fallback);
+    const bugTestGlobs = bugOn ? pick(frozen.kind === "frozen" ? frozen.policy.paths.tests : undefined, bugCfg!.bug.testGlobs) : [];
+    const bugDocGlobs = bugOn ? pick(frozen.kind === "frozen" ? frozen.policy.paths.docs : undefined, bugCfg!.pathKinds.docs) : [];
     // The operator's own words (spec §6.8) first, then the verification rules; the ledger equals what the worker gets.
     const verbatimCfg = deps.verbatimOrder ?? DEFAULT_VERBATIM_ORDER_CFG;
     const operatorWords = verbatimCfg.enabled && replyChat !== CUSTOMER_CHAT && cause && !cause.engine ? operatorMessageAmong(deps.ledger, [cause.msgId]) : undefined;
@@ -1182,6 +1168,7 @@ export async function dispatchToProject(
       const required = new Set<RequiredKind>(requiredEvidence({
         workKind, size, claim: "ready", ...(sideKind ? { laneKind: sideKind } : {}), touched: touchedNow,
         ...(frozen.kind === "frozen" ? { policy: frozen.policy } : {}), heldOutAvailable: false,
+        ...(bugOn ? { bug: true } : {}),
         autoItems: acceptance.filter((a) => a.kind === "required-auto").length, cfg: vcfg,
       }));
       if (frozen.kind === "frozen" && workKind !== "investigate" && !sideKind) {
@@ -1196,6 +1183,11 @@ export async function dispatchToProject(
           required: [...required].sort(),
           run: order.id.slice(0, 8), acceptance,
           locales: frozen.kind === "frozen" && frozen.policy.locales.length > 0 ? frozen.policy.locales : vcfg.captureLocales,
+          ...(bugOn ? { bug: {
+            testGlobs: bugTestGlobs,
+            ...(frozen.kind === "frozen" && frozen.policy.reproduce ? { reproduce: frozen.policy.reproduce.run.join(" ") } : {}),
+            whatChanged: !!deps.whatChanged?.enabled,
+          } } : {}),
         }), { folder });
       if (section) sections.push(section);
     }
@@ -1274,6 +1266,26 @@ export async function dispatchToProject(
     const verifyCfgNow = verifyHub?.cfg();
     const projectCfg = verifyCfgNow ? projectVerifyCfg(verifyCfgNow, verifyProject) : undefined;
     const verifyProvider = worker === "codex" ? "codex" : "claude";
+    // The cause gate (WCCA W2, spec §5.2): a Claude bug-flow order with `verify.bug.causeGate` carries the governor's
+    // context in `RunDeps.causeGate`; Codex has no `canUseTool`, so it records one `cause_gate_unavailable` instead.
+    const gateWanted = bugOn && !!bugHub && !!bugCfg?.bug.causeGate && (verifyMode === "observe" || verifyMode === "enforce");
+    const blocked = new Set<string>();
+    const causeGate: CauseGateCtx | undefined = gateWanted && worker !== "codex"
+      ? {
+          mode: verifyMode as "observe" | "enforce",
+          root: order.folder,
+          allow: [...bugTestGlobs, ...bugDocGlobs, ...(bugCfg?.scratchGlobs ?? [])],
+          open: () => bugHub!.causeOpen({ ...(todoId !== undefined ? { todoId } : {}), orderId: order.id }),
+          onBlock: (tool, path) => {
+            if (blocked.has(path)) return;
+            blocked.add(path);
+            event("cause_gate", { orderId: order.id, folder, data: { tool, path, mode: verifyMode } });
+          },
+        }
+      : undefined;
+    if (gateWanted && worker === "codex") {
+      event("cause_gate_unavailable", { orderId: order.id, folder, data: { project: name, why: "the cause gate needs the Claude permission hook" } });
+    }
     const stopHookOn = verifying && verifyMode === "enforce" && verifyProvider === "claude" && !!projectCfg?.stopHook;
     if (verifying && verifyMode === "enforce" && verifyProvider === "codex" && projectCfg?.stopHook) {
       event("stop_hook_unavailable", { orderId: order.id, folder, data: { project: name, why: "the Stop hook is a Claude feature" } });
@@ -1650,6 +1662,7 @@ export async function dispatchToProject(
       },
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
+        ...(causeGate ? { causeGate } : {}),
         codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
         // operator-facing tools a directly-opened project does: `send_file` and — when the frontend
@@ -1659,7 +1672,7 @@ export async function dispatchToProject(
         // stay gated by memoryGate (off unless the folder is in scope). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder } } : {}) }),
+        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -2255,6 +2268,19 @@ export const STITCH_KEY_ENV = "STITCH_API_KEY";
  *  updater (ADR-0009) so the server it verifies after an update is the one workers start. */
 export const PLAYWRIGHT_MCP = { command: "playwright-mcp", args: ["--headless", "--isolated"] };
 
+/** The W2 methods of the verification hub (spec §3.9). Read through `bugHubOf` so a hub without them (W1's) simply has no bug flow. */
+type BugHub = {
+  bugFor(project: string): boolean;
+  recordCause(c: NewCause): CauseRow;
+  causeOpen(ref: { todoId?: number; orderId: string }): boolean;
+};
+function bugHubOf(hub: VerifyHub | undefined): (VerifyHub & BugHub) | undefined {
+  const h = hub as (Partial<BugHub> & VerifyHub) | undefined;
+  return h && typeof h.bugFor === "function" && typeof h.recordCause === "function" && typeof h.causeOpen === "function"
+    ? (h as VerifyHub & BugHub)
+    : undefined;
+}
+
 /** The options of `neoMcpServers`: who the tools are built for (folder, project, session, order,
  *  work class, cause) and which extra servers attach. */
 export interface NeoToolOpts {
@@ -2295,7 +2321,13 @@ export interface NeoToolOpts {
   playwright?: boolean;
   /** Set by `dispatchToProject` for a run whose project mode is not `off` (WCCA W1, spec §6.5): with
    *  `deps.verify`, an order id, a non-consult profile and a non-customer chat it attaches `report`. */
-  verify?: { mode: "observe" | "enforce"; frozen: Frozen; headFolder?: string };
+  verify?: {
+    mode: "observe" | "enforce"; frozen: Frozen; headFolder?: string;
+    /** WCCA W2: the todo the order runs (revisions of a cause count per todo). */
+    todoId?: number;
+    /** WCCA W2: set only for a bug-flow order (spec §2.1); with it the `cause` tool is attached. */
+    bug?: { testGlobs: string[]; scratchGlobs: string[]; maxBytes: number };
+  };
 }
 
 /** The deps a consult tool set reads: the catalogue, the memory gate's inputs and the task history (search
@@ -2527,6 +2559,65 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           const checks = verifyOpts.frozen.kind === "frozen" ? verifyOpts.frozen.policy.checks.map((c) => c.name) : [];
           const text = reportReply(n.claim, { headSha: headOf(verifyOpts.headFolder ?? opts.folder), checks, mode: verifyOpts.mode });
           return { content: [{ type: "text" as const, text }] };
+        },
+      ),
+    );
+  }
+  // `cause` (WCCA W2, spec §5.1): beside `report`, under the same conditions plus `verify.bug` (set only for a bug-flow
+  // order) and a hub that has the cause methods. Never on a consult or a customer chat.
+  const causeHub = bugHubOf(deps.verify);
+  if (!consult && causeHub && verifyOpts?.bug && opts.orderId && replyChat !== CUSTOMER_CHAT) {
+    const orderId = opts.orderId;
+    const bug = verifyOpts.bug;
+    tools.push(
+      tool(
+        CAUSE_TOOL,
+        CAUSE_DESCRIPTION,
+        CAUSE_ARGS,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        async (args: any) => {
+          const n = normalizeCause(args, fsCauseCheck({ folder: opts.folder, workRoot: deps.workRoot ?? "/home", ...bug }));
+          if (!n.ok) return { isError: true, content: [{ type: "text" as const, text: n.problems.map((p) => `- ${p}`).join("\n") }] };
+          const c = n.cause;
+          const headSha = headOf(verifyOpts.headFolder ?? opts.folder);
+          const row = causeHub.recordCause({
+            orderId, ...(verifyOpts.todoId !== undefined ? { todoId: verifyOpts.todoId } : {}),
+            project: opts.projectName ?? basename(opts.folder), folder: opts.folder,
+            kind: "noDefectFound" in c ? "no_defect" : "suspected",
+            ...("noDefectFound" in c ? {} : { file: c.file, line: c.line }),
+            ...(!("noDefectFound" in c) && c.project ? { causeProject: c.project } : {}),
+            body: c, ...(headSha ? { headSha } : {}),
+          });
+          return { content: [{ type: "text" as const, text: causeReply(row, { mode: verifyOpts.mode }) }] };
+        },
+      ),
+    );
+  }
+  // `what_changed` (WCCA W2, spec §6.1): read-only diagnosis of a project's recent changes. Operator paths only:
+  // `deps.whatChanged` is wired there and stripped by ingress; never on a consult or a customer chat.
+  const wcCfg = deps.whatChanged;
+  if (!consult && wcCfg?.enabled && replyChat !== CUSTOMER_CHAT) {
+    tools.push(
+      tool(
+        WHAT_CHANGED_TOOL,
+        WHAT_CHANGED_DESCRIPTION,
+        WHAT_CHANGED_ARGS,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        async (args: any) => {
+          const text = (t: string, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: t }] });
+          const asked = typeof args.project === "string" ? args.project.trim() : "";
+          const project = asked || opts.projectName || basename(opts.folder);
+          const folder = asked ? resolveProject(asked, deps.workRoot) : opts.folder;
+          if (!folder) return text(`unknown project "${asked}": nothing was read. Give a project name under the work root.`, true);
+          const out = await whatChanged(
+            { project, folder, since: String(args.since ?? ""), ...(typeof args.until === "string" && args.until ? { until: args.until } : {}) },
+            { read: createGitRead({ timeoutMs: wcCfg.gitTimeoutMs }), ledger: deps.ledger, cfg: wcCfg, now: () => Date.now() },
+          );
+          deps.ledger.recordEvent("what_changed", {
+            ...(opts.orderId ? { orderId: opts.orderId } : {}), folder: opts.folder,
+            data: { project, since: String(args.since ?? ""), ...(typeof args.until === "string" && args.until ? { until: args.until } : {}), ...("error" in out ? { error: out.error } : {}) },
+          });
+          return "error" in out ? text(out.error, true) : text(renderWhatChanged(out, wcCfg.maxChars));
         },
       ),
     );
