@@ -1,0 +1,177 @@
+/**
+ * The fresh-context reviewer (WCCA W1, spec 2026-11-06-wcca-w1-verified-done.md §3.8, ADR-0085).
+ *
+ * A separate, read-only worker on the `review` worker path reads the diff, the engine's evidence and the
+ * signals, and answers through ONE in-process tool call, `mcp__neo__review`. The engine reads that call,
+ * never the prose: an empty list passes, any deficiency fails, no call is "review missing" (`called: false`).
+ * The input never carries the worker's transcript or session id, and no private (held-out) excerpt.
+ */
+import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+import type { NeoConfig } from "../config";
+import type { Order } from "../types";
+import type { AcceptanceItem } from "./acceptance";
+import type { Meter, WorkClass } from "./budget";
+import { addTokens, type RunDeps, type RunResult, type RunTokens, type runOrder } from "./session-runner";
+import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
+import type { Claim, Evidence, LintFinding, WorkKind } from "./verdict";
+import { CONSULT_DISALLOWED_TOOLS, profileDeps } from "./worker-profile";
+
+/** Security-kit signals (§6.6). Hints for the reviewer; `available: false` reads "signals unavailable", never clean. */
+export interface SecuritySignals {
+  available: boolean;
+  incomplete: boolean;
+  findings: Array<{ severity: string; file?: string; line?: number; text: string }>;
+}
+
+export interface ReviewInput {
+  worktree: string; project: string; brief: string; workKind: WorkKind;
+  claim?: Claim; noChangeClaim: boolean;
+  diff: string; // capped at review.diffMaxChars, with a "[diff cut]" marker (the caller caps)
+  evidence: Evidence[]; // names, ok, exit, one-line notes; never a private excerpt
+  findings: LintFinding[]; signals?: SecuritySignals;
+  captures?: string[]; // engine-store files the reviewer may Read (images)
+  acceptance: AcceptanceItem[];
+}
+export interface Deficiency { severity: "blocker" | "major"; file?: string; line?: number; text: string }
+export interface ReviewResult { called: boolean; deficiencies: Deficiency[]; tokens?: RunTokens; costUsd: number; error?: string }
+
+const REVIEW_CHAT_ID = -1; // reviewer runs are not bound to a chat
+const TEXT_MAX = 300;
+const NOTE_MAX = 200;
+
+const deficiencyShape = {
+  deficiencies: z.array(z.object({
+    severity: z.enum(["blocker", "major"]),
+    file: z.string().optional(),
+    line: z.number().int().positive().optional(),
+    text: z.string().min(1).max(TEXT_MAX),
+  })).describe("every deficiency you found; an empty list means the change is acceptable"),
+};
+
+/** The one tool the reviewer answers through. `onReview` gets the schema-validated list. */
+export function reviewToolDef(onReview: (deficiencies: Deficiency[]) => void): SdkMcpToolDefinition<typeof deficiencyShape> {
+  return tool(
+    "review",
+    "Report your review result. Call this exactly once. Pass every blocker or major deficiency, or an empty list when the change does what it should.",
+    deficiencyShape,
+    async (args) => {
+      onReview(args.deficiencies as Deficiency[]);
+      return { content: [{ type: "text" as const, text: `review recorded: ${args.deficiencies.length} deficiencies` }] };
+    },
+  );
+}
+
+const oneLine = (s: string, max: number): string => s.replace(/\s+/g, " ").trim().slice(0, max);
+
+/** The reviewer's whole brief. Pure; the data is quoted facts, the rubric is fixed text. */
+export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg): string {
+  const out: string[] = [
+    "You are a fresh, independent, READ-ONLY reviewer. You have not seen how this change was made, only its result.",
+    `Project: ${i.project}. Work kind: ${i.workKind}. You are in a fresh checkout of the change; use Read, Grep and Glob only.`,
+    "",
+    "Rubric:",
+    "- Does the diff do what the brief asks, and what the claim says?",
+    "- Are the tests real: do they assert the behaviour, would they fail without the change?",
+    "- Security signals and lint findings are hints, not verdicts: check each against the code.",
+    "- Skip style, naming and formatting. Report only a blocker (wrong or unsafe) or a major (missing or untested).",
+  ];
+  if (i.noChangeClaim) {
+    out.push("- The worker claims NO CHANGE was needed. A deficiency here means \"a change was needed\": report one only if you can show the brief is not already met.");
+  }
+  if (i.workKind === "ui") {
+    out.push("- For UI captures: Read each image and check the RTL layout, and that every number stays LTR (phones, prices, dates, codes).");
+  }
+  out.push(
+    "",
+    `Answer ONLY by calling the tool mcp__neo__review once, with at most ${cfg.review.maxDeficiencies} deficiencies (each: severity, file, line, text up to ${TEXT_MAX} characters). An empty list means the change is acceptable. Prose is ignored.`,
+    "",
+    "## Brief",
+    i.brief,
+  );
+  if (i.claim) {
+    out.push("", "## Claim", `status: ${i.claim.status}`, `summary: ${i.claim.summary}`);
+    if (i.claim.risks.length) out.push(`risks: ${i.claim.risks.join("; ")}`);
+    if (i.claim.assumptions.length) out.push(`assumptions: ${i.claim.assumptions.join("; ")}`);
+  }
+  if (i.acceptance.length) {
+    out.push("", "## Acceptance items", ...i.acceptance.map((a) => `- [${a.kind}] ${a.id}: ${a.text}`));
+  }
+  const shown = i.evidence.filter((e) => !e.private);
+  out.push("", "## Engine evidence");
+  if (shown.length === 0) out.push("(none)");
+  for (const e of shown) {
+    const exit = e.exit === undefined ? "" : ` exit=${e.exit === null ? "none" : e.exit}`;
+    out.push(`- ${e.kind} ${e.name}: ${e.ok ? "ok" : "FAILED"}${exit}${e.note ? ` — ${oneLine(e.note, NOTE_MAX)}` : ""}`);
+  }
+  out.push("", "## Lint findings");
+  if (i.findings.length === 0) out.push("(none)");
+  for (const f of i.findings) out.push(`- ${f.rule} ${f.file}${f.line ? `:${f.line}` : ""} — ${oneLine(f.detail, NOTE_MAX)}`);
+  out.push("", "## Security signals");
+  if (!i.signals || !i.signals.available) out.push("signals unavailable");
+  else {
+    if (i.signals.incomplete) out.push("(the scan was incomplete)");
+    if (i.signals.findings.length === 0) out.push("(no findings reported)");
+    for (const f of i.signals.findings) out.push(`- ${f.severity} ${f.file ?? ""}${f.line ? `:${f.line}` : ""} — ${oneLine(f.text, NOTE_MAX)}`);
+  }
+  if (i.captures?.length) out.push("", "## Captures (Read these files)", ...i.captures.map((c) => `- ${c}`));
+  out.push("", "## Diff", i.diff);
+  return out.join("\n");
+}
+
+/** Up to `review.attempts` fresh runs until the review tool is called. Never throws. */
+export async function reviewChange(
+  i: ReviewInput,
+  d: {
+    run: typeof runOrder; cfg: NeoConfig; meter?: Pick<Meter, "note">; workClass: WorkClass;
+    /** Test seam: builds the `neo` server around the review callback. Default: a real in-process server. */
+    server?: (onReview: (d: Deficiency[]) => void) => unknown;
+  },
+): Promise<ReviewResult> {
+  const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
+  const rc = vcfg.review;
+  const prompt = reviewPrompt(i, vcfg);
+  let tokens: RunTokens | undefined;
+  let costUsd = 0;
+  let error: string | undefined;
+  let got: Deficiency[] | undefined;
+  const onReview = (list: Deficiency[]): void => { got ??= list; };
+
+  for (let attempt = 0; attempt < Math.max(1, rc.attempts) && got === undefined; attempt++) {
+    const order: Order = { id: crypto.randomUUID(), source: "neo", folder: i.worktree, task: prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
+    const abort = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; abort.abort(); }, rc.timeoutMs);
+    const server = d.server
+      ? d.server(onReview)
+      : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
+    const base: RunDeps = {
+      disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch"],
+      mcpServers: { neo: server },
+      settingSources: rc.loadProjectRules ? ["project"] : [],
+      maxTurns: rc.maxTurns,
+      abortController: abort,
+    };
+    let result: RunResult | undefined;
+    try {
+      result = await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny" }, profileDeps(d.cfg, "review", base));
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (result) {
+      tokens = addTokens(tokens, result.tokens);
+      if (Number.isFinite(result.costUsd) && result.costUsd > 0) {
+        costUsd += result.costUsd;
+        d.meter?.note({ costUsd: result.costUsd });
+      }
+    }
+    if (timedOut) error = `review timed out after ${rc.timeoutMs}ms`;
+  }
+
+  const base: ReviewResult = { called: got !== undefined, deficiencies: (got ?? []).slice(0, rc.maxDeficiencies), costUsd };
+  if (tokens) base.tokens = tokens;
+  if (got === undefined && error) base.error = error;
+  return base;
+}
