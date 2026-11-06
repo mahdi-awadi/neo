@@ -315,3 +315,29 @@ test("accept on policy_changed refuses a hash the ledger no longer knows (the it
   expect(r.ledger.acceptedPolicy("/home/gold")).toBeUndefined();
   expect(r.ledger.attentionById(id)!.resolvedAt).toBeUndefined();
 });
+
+test("accept on a stale policy_changed card (a newer policy was resolved since) accepts nothing and points to /verify policy (spec 7.2)", async () => {
+  const r = verifyRig();
+  r.ledger.savePolicy("/home/gold", "h-old", { checks: [] }, 10);
+  r.ledger.savePolicy("/home/gold", "h-new", { checks: ["lint"] }, 20);
+  const id = r.item("policy_changed", "/home/gold", { hash: "h-old" });
+  const out = await applyAttentionAction(r.deps, id, "accept", 2000);
+  expect(out.ok).toBe(false);
+  expect(out.text).toContain("/verify policy");
+  expect(r.ledger.acceptedPolicy("/home/gold")).toBeUndefined();
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeUndefined();
+  // The current card still accepts.
+  const cur = r.item("policy_changed", "/home/gold", { hash: "h-new" });
+  expect(await applyAttentionAction(r.deps, cur, "accept", 2001)).toMatchObject({ ok: true });
+  expect(r.ledger.acceptedPolicy("/home/gold")?.hash).toBe("h-new");
+});
+
+test("ledger.newestPolicy is the newest saved row of the folder by created_at", () => {
+  const r = verifyRig();
+  expect(r.ledger.newestPolicy("/home/gold")).toBeUndefined();
+  r.ledger.savePolicy("/home/gold", "a", {}, 10);
+  r.ledger.savePolicy("/home/gold", "b", {}, 30);
+  r.ledger.savePolicy("/home/gold", "c", {}, 20);
+  r.ledger.savePolicy("/home/other", "z", {}, 99);
+  expect(r.ledger.newestPolicy("/home/gold")?.hash).toBe("b");
+});

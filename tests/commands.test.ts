@@ -728,3 +728,97 @@ test("/forget shows the entry and offers the button; a worker line or an unknown
 test("/find, /remember and /forget are advertised in telegramCommands", () => {
   for (const c of ["find", "remember", "forget"]) expect(telegramCommands().some((x) => x.command === c)).toBe(true);
 });
+
+// ── WCCA W1 T24 (ADR-0085 §7.4, §6.9): /verify, /verify policy, the /usage verified lines ────────────
+import { mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { applyAttentionAction } from "../src/engine/attention-actions";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
+import { freezeAndReconcile } from "../src/engine/verify-hub";
+
+function policyRepo(): { root: string; folder: string } {
+  const root = mkdtempSync(join(tmpdir(), "neo-vcmd-"));
+  const folder = join(root, "proj");
+  mkdirSync(join(folder, ".neo"), { recursive: true });
+  const g = (...a: string[]) => spawnSync("git", ["-C", folder, ...a], { encoding: "utf8" });
+  g("init", "-q", "-b", "dev"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  writeFileSync(join(folder, ".neo/checks.json"), JSON.stringify({ version: 1, checks: [{ name: "unit", run: ["unit-test"] }, { name: "lint", run: ["lint-it"] }] }));
+  g("add", "-A"); g("commit", "-qm", "policy");
+  return { root, folder };
+}
+const vdeps = (root: string, over: Record<string, unknown> = {}) => ({
+  ...deps(), cfg: { providers: { ownWork: "claude", customerWork: "gemini" }, workRoot: root, verify: DEFAULT_VERIFY_CFG } as never, ...over,
+});
+
+test("C.2 /verify <id> calls TodoQueue.reverify(id, operator) and answers later with its text", async () => {
+  const calls: Array<[number, string]> = [];
+  const todo = { reverify: async (id: number, by: string) => { calls.push([id, by]); return "re-verified #7: done."; } } as never;
+  const r = handleCommand("/verify 7", 1, { ...deps(), todo })!;
+  expect((await r.later)!.text).toBe("re-verified #7: done.");
+  expect(calls).toEqual([[7, "operator"]]);
+});
+
+test("/verify: no args and a bad id print the usage; no todo queue says so", async () => {
+  const todo = { reverify: async () => "x" } as never;
+  expect(handleCommand("/verify", 1, { ...deps(), todo })!.text).toContain("/verify <todo id>");
+  expect(handleCommand("/verify abc", 1, { ...deps(), todo })!.text).toContain("/verify <todo id>");
+  expect(handleCommand("/verify 7", 1, deps())!.text).toContain("unavailable");
+});
+
+test("C.3 /verify policy <project> prints the resolved policy and accepted hash, raises the policy_changed item, and the accept tap makes the next freeze use it", async () => {
+  const { root, folder } = policyRepo();
+  const d = vdeps(root);
+  const r = handleCommand("/verify policy proj", 1, d)!;
+  expect(r.text).toContain("accepted: none");
+  expect(r.text).toMatch(/resolved: \u2066[0-9a-f]{12}\u2069/);
+  expect(r.text).toContain("unit");
+  expect(r.text).toContain("lint");
+  const item = d.ledger.attentionRows("proj", "verify").find((x) => x.kind === "policy_changed" && x.resolvedAt === undefined)!;
+  expect(item).toBeDefined();
+  expect(r.attention?.[0]).toMatchObject({ id: item.id, actions: ["accept", "snooze", "dismiss"] });
+  // Run again: still one item (refreshed, not duplicated).
+  handleCommand("/verify policy proj", 1, d);
+  expect(d.ledger.attentionRows("proj", "verify").filter((x) => x.kind === "policy_changed" && x.resolvedAt === undefined)).toHaveLength(1);
+  const tap = await applyAttentionAction({ ledger: d.ledger, snoozeMs: 1 }, item.id, "accept", 5);
+  expect(tap.ok).toBe(true);
+  const f = freezeAndReconcile({ ledger: d.ledger, cfg: DEFAULT_VERIFY_CFG, now: 6 }, folder, spawnSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), "proj");
+  expect(f.kind).toBe("frozen");
+  const again = handleCommand("/verify policy proj", 1, d)!;
+  expect(again.text).toContain("up to date");
+});
+
+test("/verify policy: an unknown project, a missing name, and a folder with no policy", () => {
+  const { root } = policyRepo();
+  const d = vdeps(root);
+  expect(handleCommand("/verify policy nope", 1, d)!.text).toContain('No project "nope"');
+  expect(handleCommand("/verify policy", 1, d)!.text).toContain("/verify policy <project>");
+  mkdirSync(join(root, "bare"));
+  spawnSync("git", ["-C", join(root, "bare"), "init", "-q", "-b", "dev"]);
+  expect(handleCommand("/verify policy bare", 1, d)!.text).toMatch(/no checks|cannot read|no \.neo/i);
+});
+
+test("1.12.3 /usage shows one verified line per project with verification on (last 7 days), numbers LTR-isolated", () => {
+  const ledger = openLedger(":memory:");
+  const now = 10 * 86_400_000;
+  const mk = (id: string, folder: string, todo: number, verdict: string, n: number, created: number) => {
+    ledger.recordOrder({ id, source: "neo", folder, task: "t", chatId: -2, createdAt: created });
+    ledger.recordOutcome(id, "done", "s", created + 10);
+    ledger.setOrderStart(id, { todoId: todo });
+    ledger.setOrderEnd(id, { verdict: verdict as never, tokens: { input: n, output: n, cacheRead: 0, cacheCreation: 0 } });
+  };
+  mk("o1", "/home/gold", 1, "ready", 10, now - 1000);
+  mk("o2", "/home/gold", 2, "unreported", 5, now - 2000);
+  mk("o3", "/home/off", 3, "ready", 7, now - 1000);
+  mk("o4", "/home/old", 4, "ready", 7, now - 9 * 86_400_000);
+  const verify = { ...DEFAULT_VERIFY_CFG, mode: "enforce" as const, projects: { off: { mode: "off" as const, checkRetries: 0, stopHook: false } } };
+  const out = handleCommand("/usage", 1, { ...deps({ ledger, now: () => now, usage: fakeUsage() }), cfg: { providers: { ownWork: "claude", customerWork: "gemini" }, verify } as never })!.text;
+  expect(out).toContain("gold: verified ⁦1/2⁩");
+  expect(out).toContain("⁦30⁩ tokens per solved"); // (2*10 + 2*5) tokens over 1 solved todo
+  expect(out).not.toContain("off: verified");
+  expect(out).not.toContain("\nold: verified");
+});
+
+test("/usage without verify config or without orders adds no verified section", () => {
+  const out = handleCommand("/usage", 1, deps({ usage: fakeUsage() }))!.text;
+  expect(out).not.toContain("verified");
+});

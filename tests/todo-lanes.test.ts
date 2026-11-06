@@ -431,9 +431,9 @@ test("T17: the dispatch work kind is investigate for read-only, ops and test sid
   expect(dispatchWorkKind(row({ workKind: "ui" }))).toBe("ui");
 });
 
-test("T17: reverify is a placeholder until T24", async () => {
+test("T24: reverify without a verify hub says it is not wired (T17's placeholder is gone)", async () => {
   const s = setup();
-  expect(await s.queue.reverify(1, "company")).toBe("re-verify is not built yet");
+  expect(await s.queue.reverify(1, "company")).toContain("No todo #1");
 });
 
 // ── WCCA W1 T23 (ADR-0085): a side lane that ends waiting for your check says so, never "done" ─────────
@@ -453,4 +453,38 @@ test("a side todo that ends awaiting-acceptance reports 'waiting for your check'
   expect(line).toBeDefined();
   expect(line).toContain("waiting for your check");
   expect(line).not.toContain("done side");
+});
+
+// ── T24 review gap: a side lane waiting for your check does not queue its merge until you accept ─────
+const laneEnd = (branch: string) => ({ path: "/tmp/wt", branch, base: "dev", commits: 2, removed: true, branchDeleted: false });
+async function sideAwaiting() {
+  const s = setup({ git: true });
+  await s.submit("eticket-v3", "build the big feature");
+  await settle();
+  await s.queue.submit(
+    { project: "eticket-v3", brief: "fix it", workClass: "interactive", lane: "side", kind: "code", acceptance: [{ id: "a1", text: "looks right", kind: "required-human" }] },
+    s.deps, 1,
+  );
+  await settle(60);
+  const side = s.ledger.listTodos({ lane: "side" })[0]!;
+  await s.queue._finishForTest({ orderId: side.orderId!, ok: true, summary: "fixed", lane: laneEnd(`side/${side.id}`), verdict: { verdict: "ready", reason: "checks passed", claim: "ready" } });
+  const merges = () => s.ledger.listTodos({ lane: "main", statuses: ["queued"] }).filter((t) => t.brief.includes(`side/${side.id}`));
+  return { s, side, merges };
+}
+
+test("a side code lane that ends awaiting-acceptance queues NO merge yet", async () => {
+  const { s, side, merges } = await sideAwaiting();
+  expect(s.ledger.todoById(side.id)!.status).toBe("awaiting-acceptance");
+  expect(merges()).toHaveLength(0);
+  expect(s.replies.find((r) => r.includes(`side #${side.id}`))).not.toContain("queued #");
+});
+
+test("accepting it queues the merge once; rejecting queues none", async () => {
+  const a = await sideAwaiting();
+  await a.s.queue.acceptTodo(a.side.id, 5_000);
+  expect(a.merges()).toHaveLength(1);
+  expect(a.s.ledger.todoById(a.side.id)!.status).toBe("done");
+  const b = await sideAwaiting();
+  await b.s.queue.rejectTodo(b.side.id, 5_000);
+  expect(b.merges()).toHaveLength(0);
 });

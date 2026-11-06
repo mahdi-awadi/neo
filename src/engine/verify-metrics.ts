@@ -4,7 +4,9 @@
 // Tokens per order = the outcome's tokens + the tokens of its verifications (reviewer, diagnosis).
 // Token rule: `totalTokens` (input + output + cache read + cache creation), the same sum
 // `tools/metrics-snapshot.ts` uses, so the two reports agree.
+import { basename } from "node:path";
 import type { Ledger } from "./ledger";
+import { verifyModeFor, type VerifyCfg } from "./verify-cfg";
 import { totalTokens, type RunTokens } from "./session-runner";
 
 export interface Cohort { folder?: string; since: number; until: number }
@@ -20,7 +22,10 @@ const SOLVED = new Set(["ready", "no_change_needed"]);
 /** The shared token total (input + output + cache read + cache creation, spec §6.9). */
 const sum = (t: RunTokens | undefined): number => totalTokens(t);
 
-export function verifiedStats(ledger: Ledger, c: Cohort): VerifiedStats {
+/** The two reads the stats need: the ledger, or the read-only metrics tool's thin handle on the same SQL. */
+export type VerifiedReader = Pick<Ledger, "verifiedRows" | "verificationsForOrder">;
+
+export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats {
   // An order ends after it is created, so `endedAt >= since` holds for every cohort order; the
   // upper bound is open and the creation time is filtered here.
   const rows = ledger
@@ -70,4 +75,23 @@ export function verifiedLine(s: VerifiedStats): string {
     `${ltr(s.unreported)} unreported`,
     `${ltr(s.claimMismatch)} claim mismatches`,
   ].join(" · ");
+}
+
+/** The window `/usage` and the project dashboard report (spec §6.9: the last 7 days). */
+export const VERIFIED_WINDOW_DAYS = 7;
+
+/**
+ * One `<project>: verified …` line per project that has todo orders in the window and verification on
+ * (mode not `off`). The project name is the folder's last segment, as everywhere a folder is shown.
+ */
+export function verifiedProjectLines(ledger: Ledger, cfg: VerifyCfg, now: number, days: number = VERIFIED_WINDOW_DAYS): string[] {
+  const since = now - days * 86_400_000;
+  const folders = new Set(ledger.verifiedRows({ since, until: Number.MAX_SAFE_INTEGER }).filter((r) => r.todoId !== undefined && r.createdAt >= since && r.createdAt < now + 1).map((r) => r.folder));
+  const lines: string[] = [];
+  for (const folder of [...folders].sort()) {
+    const project = basename(folder);
+    if (verifyModeFor(cfg, project) === "off") continue;
+    lines.push(`${project}: ${verifiedLine(verifiedStats(ledger, { folder, since, until: now + 1 }))}`);
+  }
+  return lines;
 }

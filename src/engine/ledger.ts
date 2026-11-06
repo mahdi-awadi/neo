@@ -820,6 +820,8 @@ export interface Ledger {
   /** The folder's newest accepted policy (by `acceptedAt`). */
   acceptedPolicy(folder: string): StoredPolicy | undefined;
   policyByHash(folder: string, hash: string): StoredPolicy | undefined;
+  /** The folder's newest resolved policy row (by `created_at`): what a `policy_changed` accept must match. */
+  newestPolicy(folder: string): StoredPolicy | undefined;
   /** Raw per-order cohort rows (orders with an outcome ended in [since, until)) for `verify-metrics.ts`. */
   verifiedRows(opts: { folder?: string; since: number; until: number }): VerifiedRow[];
   /** Days to keep verification excerpts (default 90). */
@@ -1007,6 +1009,39 @@ function contextEventRow(r: ContextEventDbRow): ContextEventRow {
     sessionId: r.session_id ?? undefined,
     detail: parseDetail(r.detail),
   };
+}
+
+/** Raw per-order cohort rows (orders with an outcome ended in [since, until)). Shared by the ledger and the read-only metrics tool. */
+export function verifiedRowsOf(db: Database, { folder, since, until }: { folder?: string; since: number; until: number }): VerifiedRow[] {
+  const where = ["x.at >= ?", "x.at < ?"];
+  const params: Array<string | number> = [since, until];
+  if (folder !== undefined) { where.push("o.folder = ?"); params.push(folder); }
+  const rows = db
+    .query(
+      `SELECT o.id AS order_id, o.todo_id AS todo_id, o.folder AS folder, o.created_at AS created_at,
+              x.verdict AS verdict, x.claim AS claim, x.tokens AS tokens, x.at AS ended_at
+       FROM orders o JOIN outcomes x ON x.order_id = o.id WHERE ${where.join(" AND ")} ORDER BY x.at, o.id`,
+    )
+    .all(...params) as Array<{ order_id: string; todo_id: number | null; folder: string; created_at: number; verdict: string | null; claim: string | null; tokens: string | null; ended_at: number }>;
+  return rows.map((r) => {
+    const claim = parseJson<Claim>(r.claim);
+    const tokens = parseJson<RunTokens>(r.tokens);
+    return {
+      orderId: r.order_id,
+      ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
+      folder: r.folder,
+      ...(r.verdict ? { verdict: r.verdict as OrderVerdict } : {}),
+      ...(claim ? { claimStatus: claim.status } : {}),
+      ...(tokens ? { tokens } : {}),
+      createdAt: r.created_at,
+      endedAt: r.ended_at,
+    };
+  });
+}
+
+/** The verifications of an order, oldest first. Shared by the ledger and the read-only metrics tool. */
+export function verificationsOfOrder(db: Database, orderId: string): StoredVerification[] {
+  return (db.query(`SELECT * FROM verifications WHERE order_id = ? ORDER BY id`).all(orderId) as VerificationDbRow[]).map(mapVerification);
 }
 
 export function openLedger(
@@ -2368,9 +2403,7 @@ export function openLedger(
       const r = db.query(`SELECT * FROM verifications WHERE id = ?`).get(id) as VerificationDbRow | null;
       return r ? mapVerification(r) : undefined;
     },
-    verificationsForOrder(orderId) {
-      return (db.query(`SELECT * FROM verifications WHERE order_id = ? ORDER BY id`).all(orderId) as VerificationDbRow[]).map(mapVerification);
-    },
+    verificationsForOrder: (orderId) => verificationsOfOrder(db, orderId),
     latestClaim(orderId) {
       const r = db
         .query(`SELECT data FROM events WHERE order_id = ? AND kind = 'claim_recorded' ORDER BY at DESC, rowid DESC LIMIT 1`)
@@ -2389,36 +2422,15 @@ export function openLedger(
         .get(folder) as PolicyDbRow | null;
       return r ? mapPolicy(r) : undefined;
     },
+    newestPolicy(folder) {
+      const r = db.query(`SELECT * FROM verify_policies WHERE folder = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(folder) as PolicyDbRow | null;
+      return r ? mapPolicy(r) : undefined;
+    },
     policyByHash(folder, hash) {
       const r = db.query(`SELECT * FROM verify_policies WHERE folder = ? AND hash = ?`).get(folder, hash) as PolicyDbRow | null;
       return r ? mapPolicy(r) : undefined;
     },
-    verifiedRows({ folder, since, until }) {
-      const where = ["x.at >= ?", "x.at < ?"];
-      const params: Array<string | number> = [since, until];
-      if (folder !== undefined) { where.push("o.folder = ?"); params.push(folder); }
-      const rows = db
-        .query(
-          `SELECT o.id AS order_id, o.todo_id AS todo_id, o.folder AS folder, o.created_at AS created_at,
-                  x.verdict AS verdict, x.claim AS claim, x.tokens AS tokens, x.at AS ended_at
-           FROM orders o JOIN outcomes x ON x.order_id = o.id WHERE ${where.join(" AND ")} ORDER BY x.at, o.id`,
-        )
-        .all(...params) as Array<{ order_id: string; todo_id: number | null; folder: string; created_at: number; verdict: string | null; claim: string | null; tokens: string | null; ended_at: number }>;
-      return rows.map((r) => {
-        const claim = parseJson<Claim>(r.claim);
-        const tokens = parseJson<RunTokens>(r.tokens);
-        return {
-          orderId: r.order_id,
-          ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
-          folder: r.folder,
-          ...(r.verdict ? { verdict: r.verdict as OrderVerdict } : {}),
-          ...(claim ? { claimStatus: claim.status } : {}),
-          ...(tokens ? { tokens } : {}),
-          createdAt: r.created_at,
-          endedAt: r.ended_at,
-        };
-      });
-    },
+    verifiedRows: (opts) => verifiedRowsOf(db, opts),
     setVerificationRetention(days) {
       excerptKeepDays = days;
     },

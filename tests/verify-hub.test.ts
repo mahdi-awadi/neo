@@ -96,9 +96,9 @@ describe("modeFor and claims", () => {
     expect(h.hub.latestClaim("o1")?.summary).toBe("second");
     expect(h.hub.latestClaim("none")).toBeUndefined();
   });
-  test("reverify is not built yet", async () => {
+  test("reverify of an unknown order is refused (T24 built it; the placeholder is gone)", async () => {
     const h = rig();
-    expect(await h.hub.reverify("o1", "operator")).toEqual({ ok: false, text: "re-verify is not built yet" });
+    expect(await h.hub.reverify("o1", "operator")).toMatchObject({ ok: false, text: expect.stringContaining("no todo") });
   });
 });
 
@@ -367,4 +367,78 @@ describe("the evidence store and its prune cadence", () => {
     expect(existsSync(oldDir)).toBe(false);
     expect(existsSync(newDir)).toBe(true);
   }, 120_000);
+});
+
+describe("T24: reverify (spec 7.4)", () => {
+  function ended(h: Rig, r: Repo, over: { claim?: Claim | null; acceptPolicy?: boolean } = {}) {
+    if (over.acceptPolicy !== false) {
+      const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+      h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    }
+    const todo = h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator", workKind: "chore", size: "quick" } as never);
+    const orderId = "ord-rv-0001";
+    h.ledger.updateTodo(todo.id, { orderId });
+    h.ledger.recordOrder({ id: orderId, source: "neo", folder: r.dir, task: "t", chatId: 1, createdAt: 1 });
+    h.ledger.setOrderStart(orderId, { todoId: todo.id, baseSha: r.base, verifyMode: "enforce" });
+    h.ledger.recordOutcome(orderId, "done", "worker summary", 2);
+    if (over.claim !== null) h.hub.recordClaim(orderId, r.dir, over.claim ?? claim(), 1);
+    return { todo, orderId };
+  }
+
+  test("C.1 verifies the folder's current HEAD with trigger reverify, records the row, the outcome and the event; never runs a worker", async () => {
+    const h = rig();
+    const r = mkRepo();
+    const { orderId, todo } = ended(h, r);
+    const out = await h.hub.reverify(orderId, "operator");
+    expect(out).toMatchObject({ ok: true });
+    if (!out.ok) return;
+    expect(out.end).toMatchObject({ verdict: "ready", claim: "ready" });
+    expect(out.end.verificationId).toBeGreaterThan(0);
+    expect(out.text).toContain(r.head.slice(0, 7));
+    const rows = h.ledger.verificationsForOrder(orderId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ trigger: "reverify", result: "pass", headSha: r.head, baseSha: r.base, todoId: todo.id });
+    expect(h.ledger.orderFacts(orderId)).toMatchObject({ verdictReason: expect.any(String) });
+    expect(h.ledger.listEvents({ kind: "reverify", orderId })[0]?.data).toMatchObject({ todo: todo.id, by: "operator" });
+    expect(h.reviews).toHaveLength(0); // chore/quick: no reviewer, and no worker run at all
+  });
+
+  test("reverify never uses the cache: a second call records a second row", async () => {
+    const h = rig();
+    const r = mkRepo();
+    const { orderId } = ended(h, r);
+    await h.hub.reverify(orderId, "operator");
+    const unit1 = h.calls.length;
+    await h.hub.reverify(orderId, "company");
+    expect(h.ledger.verificationsForOrder(orderId)).toHaveLength(2);
+    expect(h.calls.length).toBeGreaterThan(unit1);
+  });
+
+  test("a failing check gives verdict failed; an unaccepted policy gives blocked (policy not accepted)", async () => {
+    const h = rig({ run: () => ({ ...ok(), exit: 1 }) });
+    const r = mkRepo();
+    const a = ended(h, r);
+    const out = await h.hub.reverify(a.orderId, "operator");
+    expect(out.ok && out.end.verdict).toBe("failed");
+    const h2 = rig();
+    const r2 = mkRepo();
+    const b = ended(h2, r2, { acceptPolicy: false });
+    const out2 = await h2.hub.reverify(b.orderId, "operator");
+    expect(out2.ok && out2.end.verdict).toBe("blocked");
+  });
+
+  test("refusals: unknown order, an order with no todo, no claim, a git error", async () => {
+    const h = rig();
+    const r = mkRepo();
+    expect(await h.hub.reverify("nope", "operator")).toMatchObject({ ok: false });
+    const noClaim = ended(h, r, { claim: null });
+    expect(await h.hub.reverify(noClaim.orderId, "operator")).toMatchObject({ ok: false, text: expect.stringContaining("claim") });
+    // folder missing: HEAD cannot be read
+    const t2 = h.ledger.addTodo({ project: "proj", folder: "/nonexistent/dir", brief: "b", workClass: "interactive", createdBy: "operator" } as never);
+    h.ledger.updateTodo(t2.id, { orderId: "ord-nogit" });
+    h.ledger.recordOrder({ id: "ord-nogit", source: "neo", folder: "/nonexistent/dir", task: "t", chatId: 1, createdAt: 1 });
+    h.ledger.setOrderStart("ord-nogit", { todoId: t2.id });
+    h.hub.recordClaim("ord-nogit", "/nonexistent/dir", claim(), 1);
+    expect(await h.hub.reverify("ord-nogit", "operator")).toMatchObject({ ok: false, text: expect.stringContaining("HEAD") });
+  });
 });

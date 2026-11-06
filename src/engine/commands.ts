@@ -35,6 +35,11 @@ import { FORGETTABLE, type TaskHistory } from "./history/index";
 import { HISTORY_DEFAULTS } from "./history/defaults";
 import { bidiLines, checkQuery, findReply, parseFindArgs, TELEGRAM_MAX } from "./history/operator";
 import { hitText, rememberTool } from "./history/tool-text";
+import { resolveProject } from "./dispatch";
+import { headOf } from "./git-read";
+import { freezeAndReconcile } from "./verify-hub";
+import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
+import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
 
 export interface CommandDeps {
   registry: Registry;
@@ -66,7 +71,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -203,6 +208,12 @@ const COMMANDS: Command[] = [
     run: ({ deps, args }) => ({ text: todoCommand(args.trim(), deps.todo) }),
   },
   {
+    name: "verify",
+    usage: "/verify <todo id> · /verify policy <project>",
+    summary: "verify a todo's work again at the project's current HEAD (no worker runs) · show a project's verification policy and accept it",
+    run: ({ deps, args, now }) => verifyCommand(args.trim(), deps, now),
+  },
+  {
     name: "trace",
     usage: "/trace <ref> (or reply /trace to a Neo message)",
     summary: "show everything a message caused",
@@ -291,7 +302,7 @@ const COMMANDS: Command[] = [
     name: "usage",
     usage: "/usage",
     summary: "subscription token usage (hourly/daily/weekly)",
-    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now) }),
+    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now, deps.ledger, deps.cfg?.verify) }),
   },
   {
     name: "sdk",
@@ -821,7 +832,14 @@ function renderRateLine(r: RateLimitInfo): string {
   return `${icon} ${name}: ${label}${reset}`;
 }
 
-function renderUsage(usage: UsageMeter | undefined, now: number): string {
+/** `/usage` ends with the verified-solved lines (spec §6.9): one per project with verification on, last 7 days. */
+function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg): string {
+  const base = renderMeter(usage, now);
+  const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now)) ?? [] : [];
+  return lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
+}
+
+function renderMeter(usage: UsageMeter | undefined, now: number): string {
   if (!usage) return "Usage tracking unavailable.";
   const s = usage.snapshot(now);
   const lines = ["📊 subscription usage"];
@@ -832,6 +850,66 @@ function renderUsage(usage: UsageMeter | undefined, now: number): string {
   );
   if (s.weeklyResetAt) lines.push(`weekly resets ${new Date(s.weeklyResetAt).toUTCString()}`);
   return lines.join("\n");
+}
+
+const VERIFY_USAGE = "Usage: /verify <todo id> — verify that todo's work again at the project's current HEAD · /verify policy <project> — show its verification policy and the change waiting for your accept.";
+const ltrRun = (s: string): string => `\u2066${s}\u2069`;
+
+/** `/verify <todo id>` (spec 7.4: the same TodoQueue.reverify the tap and the todo tool call) and
+ *  `/verify policy <project>` (the freeze + the policy_changed item). */
+function verifyCommand(args: string, deps: CommandDeps, now: number): CommandResult {
+  const [first, ...rest] = args.split(/\s+/).filter(Boolean);
+  if (first === "policy") return verifyPolicyCommand(rest[0], deps, now);
+  if (!first || !/^\d+$/.test(first)) return { text: VERIFY_USAGE };
+  if (!deps.todo) return { text: "The todo queue is unavailable — /verify needs it." };
+  const todo = deps.todo;
+  return {
+    text: "",
+    later: todo.reverify(Number(first), "operator").then(
+      (text) => ({ text }),
+      (e) => ({ text: `Re-verify failed: ${e instanceof Error ? e.message : String(e)}` }),
+    ),
+  };
+}
+
+function verifyPolicyCommand(name: string | undefined, deps: CommandDeps, now: number): CommandResult {
+  if (!name) return { text: "Usage: /verify policy <project>" };
+  const folder = resolveProject(name, deps.cfg?.workRoot);
+  if (!folder) return { text: `No project "${name}" — /project lists the projects the engine knows.` };
+  const head = headOf(folder);
+  if (!head) return { text: `${name}: cannot read the git HEAD of ${folder}.` };
+  const project = basename(folder);
+  const cfg = deps.cfg?.verify ?? DEFAULT_VERIFY_CFG;
+  const f = freezeAndReconcile({ ledger: deps.ledger, cfg, now }, folder, head, project);
+  const acceptedHash = deps.ledger.acceptedPolicy(folder)?.hash;
+  const sha = (h: string | undefined): string => (h ? ltrRun(h.slice(0, 12)) : "none");
+  const lines = [`verification policy of ${project} at ${ltrRun(head.slice(0, 7))}`, `accepted: ${sha(acceptedHash)}`];
+  let resolvedHash: string | undefined;
+  let upToDate = false;
+  if (f.kind === "none") {
+    if (f.why === "unaccepted") resolvedHash = f.resolvedHash;
+    else lines.push(f.why === "invalid" ? `policy invalid: ${f.detail}` : `no checks declared: ${f.detail}`);
+  } else if (f.invalid !== undefined) {
+    lines.push(`policy at HEAD is invalid: ${f.invalid}`, `(the accepted policy stays frozen)`);
+  } else if (f.drift) {
+    resolvedHash = f.drift.hash;
+    lines.push(`resolved: ${sha(f.drift.hash)}`, `changes: ${f.drift.lines.join(" · ") || "none listed"}`);
+  } else {
+    upToDate = true;
+    lines.push(`resolved: ${sha(f.hash)} — up to date, nothing to accept`);
+  }
+  if (resolvedHash && !lines.some((l) => l.startsWith("resolved:"))) lines.push(`resolved: ${sha(resolvedHash)}`);
+  if (resolvedHash) {
+    const body = deps.ledger.policyByHash(folder, resolvedHash)?.body as { setup?: Array<{ name: string }>; checks?: Array<{ name: string }> } | undefined;
+    const names = (xs?: Array<{ name: string }>): string => (xs?.length ? xs.map((x) => x.name).join(", ") : "none");
+    if (body) lines.push(`setup: ${names(body.setup)}`, `checks: ${names(body.checks)}`);
+  }
+  const item = deps.ledger.attentionRows(project, "verify").find((r) => r.kind === "policy_changed" && r.key === folder && r.resolvedAt === undefined);
+  if (item && !upToDate) {
+    lines.push(`Tap accept to freeze it for the next dispatch (item #${item.id}).`);
+    return { text: lines.join("\n"), attention: [{ id: item.id, project: item.project, title: item.title, severity: item.severity, actions: attentionActions(item) }] };
+  }
+  return { text: lines.join("\n") };
 }
 
 function renderHelp(): string {

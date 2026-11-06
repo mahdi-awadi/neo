@@ -109,7 +109,7 @@ export interface TodoQueue {
     deps: DispatchDeps,
     replyChat: number,
   ): Promise<string>;
-  /** Re-verify a todo's work on request (`by` = who asked). Placeholder until T24 builds it. */
+  /** Re-verify a todo's work at its folder's current HEAD (spec 7.4; `by` = who asked): refused unless it failed verification or waits for your check and its last order has a success claim. In enforce the new verdict moves the todo. */
   reverify(id: number, by: string): Promise<string>;
   /** The operator accepts a todo waiting for their check (spec §5): passes for the unmet human items,
    *  then `done` (the `onDone` hook runs). */
@@ -209,6 +209,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  live" signal: the registry reads the session idle a moment before the run's end reaches the
    *  queue, and a row left `running` by a crash is never in here. */
   const live = new Set<string>();
+  /** Todos being re-verified right now: a second request waits for the first. */
+  const reverifying = new Set<number>();
   /** A todo handed on to a continuation: what was linked to it (a project note's → todo, ADR-0043)
    *  follows the work, so the continuation's done end resolves it. Contained. */
   const carryLinks = (from: number, to: number): void => void faults.guard("todo.carryLinks", () => ledger.relinkAttentionTodo(from, to), { todo: from });
@@ -665,6 +667,25 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     await pumpSides(out);
   };
 
+  /** Queue the main-lane merge todo of a finished side code lane (ADR-0057). A merge into the base is big,
+   *  by an engine rule: today's full flow (ADR-0072, spec §9). */
+  const queueLaneMerge = (t: TodoRow, orderId: string, w: { branch: string; base: string; commits: number }): TodoRow => {
+    const merge = addTodo(
+      { project: t.project, folder: t.folder, brief: mergeBrief(w.branch, w.base, t.id, todoLabel(t)), workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, size: "big", sizeBy: "engine" },
+      now(),
+    );
+    ledger.recordEvent("todo_lane_merge", { folder: t.folder, orderId, data: { project: t.project, id: t.id, merge: merge.id, branch: w.branch, base: w.base, commits: w.commits }, cause: t.cause });
+    return merge;
+  };
+  /** The operator accepted a side lane that was held for their check: queue its merge, once. */
+  const queueHeldMerge = (t: TodoRow): TodoRow | undefined => {
+    if (t.lane !== "side" || !t.orderId) return undefined;
+    if (ledger.listEvents({ kind: "todo_lane_merge", orderId: t.orderId, limit: 1 }).length > 0) return undefined;
+    const held = ledger.listEvents({ kind: "todo_lane_merge_held", orderId: t.orderId, limit: 1 })[0]?.data as { branch?: unknown; base?: unknown; commits?: unknown } | undefined;
+    if (!held || typeof held.branch !== "string" || typeof held.base !== "string" || typeof held.commits !== "number") return undefined;
+    return queueLaneMerge(t, t.orderId, { branch: held.branch, base: held.base, commits: held.commits });
+  };
+
   /** A side-lane todo ended (ADR-0057): a code lane's dirty worktree is raised and its commits queued
    *  as a main-lane merge todo; then free side slots are filled, here and on every project. */
   const finishSide = async (t: TodoRow, end: TodoEnd, again: { retryAt: number } | undefined, l: TodoLauncher): Promise<void> => {
@@ -673,13 +694,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (w) raiseSideDirty(t, w);
     // Only a finished lane's branch is merged; a failed or retried one keeps its branch (the retry
     // continues on it), so a half-done change is never queued for merging, nor merged twice.
+    // One waiting for the operator's check is held: its merge is queued when they accept (acceptTodo).
+    const heldForCheck = ledger.todoById(t.id)?.status === "awaiting-acceptance";
     if (w && w.commits > 0 && end.ok) {
-      merge = addTodo(
-        // A merge into the base is big, by an engine rule: today's full flow (ADR-0072, spec §9).
-        { project: t.project, folder: t.folder, brief: mergeBrief(w.branch, w.base, t.id, todoLabel(t)), workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, size: "big", sizeBy: "engine" },
-        now(),
-      );
-      ledger.recordEvent("todo_lane_merge", { folder: t.folder, data: { project: t.project, id: t.id, merge: merge.id, branch: w.branch, base: w.base, commits: w.commits }, cause: t.cause });
+      if (heldForCheck) {
+        ledger.recordEvent("todo_lane_merge_held", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, branch: w.branch, base: w.base, commits: w.commits }, cause: t.cause });
+      } else {
+        merge = queueLaneMerge(t, end.orderId, w);
+      }
     }
     // A side lane that asked the operator (ADR-0057) STOPPED for the answer: its continuation is a side
     // todo of the same kind — queued now with the answer when it already came, else parked on the
@@ -982,8 +1004,31 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return `${r.text} (todo #${t.id})${sideNote} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
     },
 
-    async reverify() {
-      return "re-verify is not built yet";
+    async reverify(id, by) {
+      const t = ledger.todoById(id);
+      if (!t) return `No todo #${id}.`;
+      const failedVerify = t.status === "failed" && (t.failure === "verify_unavailable" || t.failure?.startsWith("verdict:") === true);
+      if (!failedVerify && t.status !== "awaiting-acceptance") {
+        return `#${id} cannot be re-verified: it is ${t.status}${t.status === "failed" && t.failure ? ` (${t.failure})` : ""}. Only a todo that failed verification, or waits for your check, can.`;
+      }
+      const claim = t.orderId ? ledger.latestClaim(t.orderId) : undefined;
+      if (!t.orderId || !claim || (claim.status !== "ready" && claim.status !== "no_change_needed")) {
+        return `#${id} has no success claim on its last order${claim ? ` (it claimed ${claim.status})` : ""}: there is nothing to verify.`;
+      }
+      const hub = launcher()?.deps.verify;
+      if (!hub) return "verification is not wired";
+      if (hub.modeFor(t.project) === "off") return `verification is off for ${t.project}.`;
+      if (reverifying.has(id)) return `#${id} is being re-verified already.`;
+      reverifying.add(id);
+      try {
+        const r = await hub.reverify(t.orderId, by === "operator" ? "operator" : "company");
+        if (!r.ok) return r.text;
+        // Observe records only (spec 7.4); enforce moves the todo per section 5.
+        if (hub.modeFor(t.project) !== "enforce") return `${r.text} (observe mode: the todo is unchanged)`;
+        return `${r.text}\n${await api.applyVerdict(id, r.end)}`;
+      } finally {
+        reverifying.delete(id);
+      }
     },
 
     async acceptTodo(id, at) {
@@ -1000,8 +1045,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const done = ledger.todoById(id);
       if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: id });
       if (t.cause) ledger.closeSupersededTodos(t.cause.threadId, t.folder, id, at);
+      const merge = queueHeldMerge(t);
       refresh(launcher()?.deps, t.cause);
-      return `#${id} accepted: done.`;
+      return `#${id} accepted: done.${merge ? ` Queued #${merge.id} to merge its branch.` : ""}`;
     },
 
     async rejectTodo(id, at) {
@@ -1039,7 +1085,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         settleVerifyItems(t, at);
         const done = ledger.todoById(id);
         if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: id });
-        next = "done";
+        const merge = queueHeldMerge(t);
+        next = merge ? `done (queued #${merge.id} to merge its branch)` : "done";
       }
       ledger.recordEvent("verdict_applied", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id, verdict: v.verdict, next }, cause: t.cause });
       refresh(launcher()?.deps, t.cause);

@@ -7,9 +7,11 @@
 // tokens; the count without is reported), split by workClass; subscription window share (the max
 // `rate_limit_sample` utilisation per window type); interventions per dispatch (operator decisions
 // plus approval timeouts, divided by dispatches). Metrics are in tokens and window share, never
-// dollars. See docs/metrics.md.
+// dollars. The last line is the verified-solved numbers (tokens per verified-solved task, WCCA W1
+// spec 6.9). See docs/metrics.md.
 import { Database } from "bun:sqlite";
-import { LEDGER_PATH } from "../src/engine/ledger";
+import { LEDGER_PATH, verificationsOfOrder, verifiedRowsOf } from "../src/engine/ledger";
+import { verifiedLine, verifiedStats, type VerifiedStats } from "../src/engine/verify-metrics";
 import { totalTokens } from "../src/engine/session-runner";
 
 const DAY_MS = 86_400_000;
@@ -37,6 +39,8 @@ export interface Snapshot {
   until: string;
   days: DayStats[];
   total: Stats;
+  /** Tokens per verified-solved task over the same window (spec 6.9); null when the ledger has no verification columns. */
+  verified: VerifiedStats | null;
   reopenedIncidents: 0;
   mergedAgentPrsPerWeek: 0;
   note: string;
@@ -80,6 +84,15 @@ function parse(data: unknown): Record<string, unknown> {
     return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
   } catch {
     return {};
+  }
+}
+
+/** The §6.9 numbers, through the same `verifiedStats` `/usage` uses, over this read-only handle. */
+function verifiedOf(db: Database, since: number, until: number): VerifiedStats | null {
+  try {
+    return verifiedStats({ verifiedRows: (o) => verifiedRowsOf(db, o), verificationsForOrder: (id) => verificationsOfOrder(db, id) }, { since, until: until + 1 });
+  } catch {
+    return null; // a ledger older than v19: no verification data
   }
 }
 
@@ -134,6 +147,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
     until: dayOf(nowMs),
     days: [...days].sort(([x], [y]) => x.localeCompare(y)).map(([day, b]) => ({ day, ...finishBucket(b) })),
     total: finishBucket(total),
+    verified: verifiedOf(db, sinceMs, nowMs),
     reopenedIncidents: 0,
     mergedAgentPrsPerWeek: 0,
     note: NOTE,
@@ -166,6 +180,7 @@ export function renderText(s: Snapshot): string {
     row("TOTAL", s.total),
   ];
   for (const [k, c] of Object.entries(s.total.byWorkClass)) lines.push(`  ${k}: ${c.dispatches} dispatches, ok ${pct(c.okRate)}, ${f(c.tokensPerDispatch)} tokens/dispatch`);
+  if (s.verified) lines.push(verifiedLine(s.verified));
   lines.push(`reopenedIncidents: ${s.reopenedIncidents}  mergedAgentPrsPerWeek: ${s.mergedAgentPrsPerWeek}  (${s.note})`);
   return lines.join("\n");
 }

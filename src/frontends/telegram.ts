@@ -1246,13 +1246,16 @@ function inboxItemKeyboard(id: string, status: string): InlineKeyboard | undefin
   return undefined;
 }
 
+const ID_LABELLED: ReadonlySet<AttentionAction> = new Set<AttentionAction>(["todo", "accept", "reject", "reverify"]);
+
 /** One row per attention item — its actions (`remove` for a clean leftover worktree, `#7 → todo`,
- *  `snooze 24h`, `dismiss`) as `att:<id>:<action>` callbacks. */
+ *  `snooze 24h`, `dismiss`) as `att:<id>:<action>` callbacks. The actions that decide something (→ todo,
+ *  accept, reject, re-verify) carry the item id, so rows of a many-item keyboard stay distinguishable. */
 export function attentionKeyboard(items: Array<{ id: number; actions?: AttentionAction[] }>, snoozeHours: number): InlineKeyboard {
   const kb = new InlineKeyboard();
   items.forEach((it, i) => {
     if (i > 0) kb.row();
-    for (const a of it.actions ?? ["todo", "snooze", "dismiss"]) kb.text(a === "todo" ? `#${it.id} ${attentionLabel(a, snoozeHours)}` : attentionLabel(a, snoozeHours), `att:${it.id}:${a}`);
+    for (const a of it.actions ?? ["todo", "snooze", "dismiss"]) kb.text(ID_LABELLED.has(a) ? `#${it.id} ${attentionLabel(a, snoozeHours)}` : attentionLabel(a, snoozeHours), `att:${it.id}:${a}`);
   });
   return kb;
 }

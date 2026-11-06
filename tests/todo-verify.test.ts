@@ -62,7 +62,7 @@ function setup() {
     return ledger.todoById(t.id)!;
   };
   const items = (kind?: string) => ledger.attentionRows("alpha", "verify").filter((r) => !kind || r.kind === kind);
-  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs };
+  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps };
 }
 
 const ready: TodoVerdictEnd = { verdict: "ready", reason: "3 checks passed at abc1234", claim: "ready" };
@@ -258,4 +258,98 @@ test("/todo list shows '✋ waiting for your check' for an awaiting todo, in the
   expect(s.queue.list("alpha")).toContain(`✋ #${t.id}`);
   await s.queue.acceptTodo(t.id, 5_000);
   expect(s.queue.list("alpha")).not.toContain("✋");
+});
+
+// ── WCCA W1 T24 (ADR-0085 §7.4): TodoQueue.reverify ──────────────────────────────────────────────────
+import type { VerifyHub } from "../src/engine/verify-hub";
+import type { Claim } from "../src/engine/verdict";
+
+const okClaim: Claim = { status: "ready", summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [] };
+/** The hub is wired AFTER the todo ran: a launch with a hub that lacks freeze/verify would fail, and these tests are about the end. */
+const wire = (s: { deps: unknown }, hub: VerifyHub): void => void ((s.deps as { verify?: VerifyHub }).verify = hub);
+function fakeHub(over: Partial<VerifyHub> & { mode?: "off" | "observe" | "enforce" } = {}) {
+  const calls: Array<{ orderId: string; by: string }> = [];
+  const hub = {
+    modeFor: () => over.mode ?? "enforce",
+    reverify: over.reverify ?? (async (orderId: string, by: string) => { calls.push({ orderId, by }); return { ok: true as const, end: { verdict: "ready" as const, reason: "3 checks passed at abc1234", claim: "ready" as const }, text: "verified at abc1234: pass" }; }),
+  } as unknown as VerifyHub;
+  return { hub, calls };
+}
+async function failedUnavailable(s: ReturnType<typeof setup>, claim: Claim | null = okClaim) {
+  const t = await s.add("do it");
+  const row = s.ledger.todoById(t.id)!;
+  if (claim) s.ledger.recordEvent("claim_recorded", { orderId: row.orderId!, folder: s.folder, data: claim as unknown as Record<string, unknown> });
+  const r = await s.end(t, { verdict: { verdict: "blocked", reason: "docker down", claim: "ready", unavailable: true } });
+  expect(r).toMatchObject({ status: "failed", failure: "verify_unavailable" });
+  return r;
+}
+
+test("C.1 reverify of a failed verify_unavailable todo calls the hub with the order and moves the todo (enforce)", async () => {
+  const s = setup();
+  const f = fakeHub();
+  const t = await failedUnavailable(s);
+  wire(s, f.hub);
+  const text = await s.queue.reverify(t.id, "operator");
+  expect(f.calls).toEqual([{ orderId: t.orderId!, by: "operator" }]);
+  expect(s.ledger.todoById(t.id)!.status).toBe("done");
+  expect(text).toContain("verified at abc1234");
+  expect(text).toContain("done");
+});
+
+test("C.1 reverify refuses a running todo, a done todo, and one whose last order has no success claim", async () => {
+  const s = setup();
+  const f = fakeHub();
+  const running = await s.add("still going");
+  wire(s, f.hub);
+  expect(await s.queue.reverify(running.id, "operator")).toMatch(/running/);
+  expect(await s.queue.reverify(99999, "operator")).toContain("No todo");
+  const done = await s.end(running, { verdict: ready });
+  expect(done.status).toBe("done");
+  expect(await s.queue.reverify(done.id, "operator")).toMatch(/done/);
+
+  const s2 = setup();
+  const noClaim = await failedUnavailable(s2, null);
+  wire(s2, f.hub);
+  expect(await s2.queue.reverify(noClaim.id, "operator")).toMatch(/no success claim/);
+
+  const s3 = setup();
+  const bad = await s3.add("blocked claim");
+  s3.ledger.recordEvent("claim_recorded", { orderId: s3.ledger.todoById(bad.id)!.orderId!, folder: s3.folder, data: { ...okClaim, status: "blocked" } as never });
+  await s3.end(bad, { verdict: { verdict: "blocked", reason: "x", claim: "blocked" } });
+  wire(s3, f.hub);
+  expect(await s3.queue.reverify(bad.id, "operator")).toMatch(/claimed blocked/);
+  expect(f.calls).toEqual([]);
+});
+
+test("C.1 reverify with no hub says verification is not wired; a hub refusal is returned and the todo is unchanged", async () => {
+  const s = setup();
+  const t = await failedUnavailable(s);
+  expect(await s.queue.reverify(t.id, "operator")).toBe("verification is not wired");
+  const f = fakeHub({ reverify: async () => ({ ok: false, text: "git cannot read HEAD" }) });
+  wire(s, f.hub);
+  expect(await s.queue.reverify(t.id, "operator")).toBe("git cannot read HEAD");
+  expect(s.ledger.todoById(t.id)!.status).toBe("failed");
+});
+
+test("reverify in observe mode records only: the todo status is untouched", async () => {
+  const s = setup();
+  const f = fakeHub({ mode: "observe" });
+  const t = await failedUnavailable(s);
+  wire(s, f.hub);
+  const text = await s.queue.reverify(t.id, "company");
+  expect(f.calls).toHaveLength(1);
+  expect(s.ledger.todoById(t.id)!.status).toBe("failed");
+  expect(text).toContain("observe");
+});
+
+test("reverify of an awaiting-acceptance todo applies the new verdict (a fail -> failed verdict:failed)", async () => {
+  const s = setup();
+  const f = fakeHub({ reverify: async () => ({ ok: true, end: { verdict: "failed", reason: "unit failed", claim: "ready" }, text: "verified: fail" }) });
+  const t = await s.add("do it", { acceptance: [HUMAN] });
+  s.ledger.recordEvent("claim_recorded", { orderId: s.ledger.todoById(t.id)!.orderId!, folder: s.folder, data: okClaim as unknown as Record<string, unknown> });
+  await s.end(t, { verdict: ready });
+  wire(s, f.hub);
+  expect(s.ledger.todoById(t.id)!.status).toBe("awaiting-acceptance");
+  await s.queue.reverify(t.id, "operator");
+  expect(s.ledger.todoById(t.id)).toMatchObject({ status: "failed", failure: "verdict:failed" });
 });

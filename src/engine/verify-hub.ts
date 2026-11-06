@@ -20,7 +20,8 @@ import { heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from ".
 import type { reviewChange, ReviewInput, ReviewResult, SecuritySignals } from "./review";
 import type { runCommand } from "./run-command";
 import type { runOrder } from "./session-runner";
-import type { Claim, TodoVerdictEnd, Verification } from "./verdict";
+import { assignVerdict, verdictLine, type Claim, type TodoVerdictEnd, type Verification } from "./verdict";
+import { dispatchWorkKind } from "./todo-queue";
 import { createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
 import { DEFAULT_VERIFY_CFG, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
@@ -159,6 +160,9 @@ function readSuite(root: string, project: string): HeldOutSuite | undefined {
   }
 }
 
+/** A sha stays left-to-right inside RTL text. */
+const ltr = (s: string): string => `\u2066${s}\u2069`;
+
 const UNAVAILABLE: SecuritySignals = { available: false, incomplete: false, findings: [] };
 
 /** `scanPath file <worktree> <files>` through `runCommand`, then the newest `write-*.json` report it left (§6.6). */
@@ -214,7 +218,7 @@ export function createVerifyHub(d: {
   const heldRoot = (): string => absPath(live().heldOut.root, d.neoFolder);
   let records = 0;
 
-  return {
+  const hub: VerifyHub = {
     cfg: live,
     modeFor: (project) => verifyModeFor(live(), project),
 
@@ -251,14 +255,42 @@ export function createVerifyHub(d: {
       return verify(i, deps);
     },
 
-    async reverify() {
-      return { ok: false, text: "re-verify is not built yet" };
+    async reverify(orderId, by) {
+      const facts = d.ledger.orderFacts(orderId);
+      const todo = facts.todoId !== undefined ? d.ledger.todoById(facts.todoId) : d.ledger.todoByOrder(orderId);
+      if (!todo) return { ok: false, text: `order ${orderId} has no todo: nothing to re-verify` };
+      const claim = d.ledger.latestClaim(orderId);
+      if (!claim || (claim.status !== "ready" && claim.status !== "no_change_needed")) {
+        return { ok: false, text: `order ${orderId} has no success claim: nothing to verify` };
+      }
+      try {
+        const cfg = live();
+        const head = realVerifyGit(cfg).head(todo.folder);
+        if (!head) return { ok: false, text: `cannot read HEAD of ${todo.folder}: not re-verified` };
+        // The project's CURRENTLY accepted policy, resolved at the current HEAD (§7.4); the run's own freeze is not reused.
+        const frozen = freezeAndReconcile({ ledger: d.ledger, cfg, now: d.now() }, todo.folder, head, todo.project);
+        const v = await hub.verify({
+          orderId, todoId: todo.id, project: todo.project, folder: todo.folder, repoFolder: todo.folder,
+          workKind: dispatchWorkKind(todo), size: todo.size, ...(todo.laneKind ? { laneKind: todo.laneKind } : {}),
+          brief: todo.brief, claim, ...(facts.baseSha ? { baseSha: facts.baseSha } : {}),
+          frozen, acceptance: todo.acceptance, trigger: "reverify", workClass: todo.workClass,
+        });
+        const a = assignVerdict({ end: { kind: "settled" }, claim, last: v, headNow: head });
+        if (!a) return { ok: false, text: `no verdict for ${orderId}` };
+        const end: TodoVerdictEnd = { verdict: a.verdict, reason: a.reason, claim: claim.status, ...(a.unavailable ? { unavailable: true as const } : {}), ...(v.id !== undefined ? { verificationId: v.id } : {}) };
+        d.ledger.setOrderEnd(orderId, { verdict: a.verdict, verdictReason: a.reason, headSha: v.headSha, ...(v.id !== undefined ? { verificationId: v.id } : {}) });
+        d.ledger.recordEvent("reverify", { orderId, folder: todo.folder, data: { todo: todo.id, by, verdict: a.verdict, result: v.result } });
+        return { ok: true, end, text: `re-verified #${todo.id} at ${ltr(v.headSha.slice(0, 7))}: ${v.result}. ${verdictLine({ verdict: a.verdict, reason: a.reason, claim: claim.status }, "enforce")}` };
+      } catch (e) {
+        return { ok: false, text: `re-verify failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
     },
 
     acceptancePrograms: (folder) => ledgerPolicyStore(d.ledger).accepted(folder)?.policy.programs,
 
     heldOutRoots: () => [heldRoot(), join(heldRoot(), ".work")],
   };
+  return hub;
 
   /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */
   function record(v: Verification, meta: { folder: string; project: string; todoId?: number }, cfg: VerifyCfg): number {

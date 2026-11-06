@@ -178,3 +178,27 @@ test("runOrder leaves tokens absent when the SDK reports none", async () => {
   );
   expect("tokens" in r).toBe(false);
 });
+
+// ── WCCA W1 T24, AC 1.12.3: the same verified-solved numbers in the tool's text and --json ───────────
+test("1.12.3 the snapshot carries the verified-solved numbers (same verifiedStats), in --json and in the text, read-only", () => {
+  const { ledger, db } = fixture();
+  const mk = (id: string, todo: number, verdict: string, n: number, created: number) => {
+    ledger.recordOrder({ id, source: "neo", folder: "/home/gold", task: "t", chatId: 1, createdAt: created });
+    ledger.recordOutcome(id, "done", "s", created + 10);
+    ledger.setOrderStart(id, { todoId: todo });
+    ledger.setOrderEnd(id, { verdict: verdict as never, tokens: { input: n, output: n, cacheRead: 0, cacheCreation: 0 } });
+  };
+  mk("v1", 1, "ready", 10, D1);
+  mk("v2", 2, "unreported", 5, D2);
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.verified).toMatchObject({ todos: 2, solved: 1, unreported: 1, orders: 2, totalTokens: 30, tokensPerSolved: 30, solvedOnlyTokensPerSolved: 20 });
+  expect(JSON.parse(JSON.stringify(s)).verified.tokensPerSolved).toBe(30);
+  expect(renderText(s)).toContain("verified ");
+  expect(renderText(s)).toContain("tokens per solved");
+});
+
+test("1.12.3 a ledger without verification data gives verified: zeros, not an error", () => {
+  const { db } = fixture();
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.verified).toMatchObject({ todos: 0, solved: 0, tokensPerSolved: null });
+});

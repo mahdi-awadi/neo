@@ -105,3 +105,16 @@ test("a tap on an item already resolved elsewhere drops its row", async () => {
   await r.press("att:1:snooze");
   expect(r.calls.some((c) => c.method === "editMessageReplyMarkup")).toBe(true);
 });
+
+test("accept / reject / re-verify buttons carry the item id like → todo does (T23 review)", () => {
+  const kb = attentionKeyboard([
+    { id: 4, actions: ["accept", "reject", "snooze"] },
+    { id: 9, actions: ["reverify", "snooze", "dismiss"] },
+    { id: 12, actions: ["accept", "snooze", "dismiss"] },
+  ], 24);
+  expect(kb.inline_keyboard.map((row) => row.map((b) => [b.text, (b as { callback_data: string }).callback_data]))).toEqual([
+    [["#4 accept", "att:4:accept"], ["#4 reject", "att:4:reject"], ["snooze 24h", "att:4:snooze"]],
+    [["#9 re-verify", "att:9:reverify"], ["snooze 24h", "att:9:snooze"], ["dismiss", "att:9:dismiss"]],
+    [["#12 accept", "att:12:accept"], ["snooze 24h", "att:12:snooze"], ["dismiss", "att:12:dismiss"]],
+  ]);
+});

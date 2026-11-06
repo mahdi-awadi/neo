@@ -196,13 +196,14 @@ function itemTodoId(row: AttentionRow): number | undefined {
 }
 
 /** accept / reject / reverify (spec 7.2). `accept` on `policy_changed` accepts the hash in the item's facts
- *  while the ledger still holds that policy; a hash it no longer knows asks for `/verify policy` (which
+ *  while it is the folder's newest resolved policy; a hash that is stale or unknown asks for `/verify policy` (which
  *  refreshes the item) and accepts nothing. The todo taps go to the todo queue, which settles the item. */
 async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "accept" | "reject" | "reverify", now: number): Promise<AttentionActionResult> {
   const { ledger } = deps;
   if (row.kind === "policy_changed") {
     const hash = factsOf(row).hash;
-    if (typeof hash !== "string" || hash === "" || !ledger.policyByHash(row.folder, hash)) {
+    // Only the NEWEST resolved policy of the folder can be accepted: an older card accepts nothing (spec 7.2).
+    if (typeof hash !== "string" || hash === "" || !ledger.policyByHash(row.folder, hash) || ledger.newestPolicy(row.folder)?.hash !== hash) {
       return { ok: false, text: `the policy for ${row.project} changed again — run /verify policy ${row.project} to refresh this item` };
     }
     ledger.transaction(() => {
