@@ -8,17 +8,21 @@ import { basename, join } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { runProjectLoop, type Bounds } from "./project-loop";
-import { makeGoalCheck, READONLY_DENY, type Goal, type GoalCheck } from "./goal";
+import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
 import type { LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
+import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
+import { memoryScopeRule, openDecisionsRule } from "./loop-gate";
+import { briefWithProjectDocs } from "./dispatch";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
+import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
 import { sessionContext, contextWindows, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
-import { memoryDir, memoryScopeEnabled } from "./memory";
+import { memoryDir } from "./memory";
 import { memoryTools } from "./memory-tool";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
@@ -61,14 +65,14 @@ export interface LoopDef extends SchedulableLoop {
    *  isn't known until cfg loads (unlike the other built-ins' fixed SELF_REPO/`/home/...` folders).
    *  loopRunExtras also attaches a dream-budgeted `memory` MCP server ONLY when this is set, and
    *  the fire path pre-checks `memoryScopeEnabled` so a company folder that isn't in
-   *  `cfg.memory.scopes` no-ops instead of burning a worker run (dreamGateOutcome). */
+   *  `cfg.memory.scopes` no-ops instead of burning a worker run (the `memory-scope` gate). */
   dreamMemory?: boolean;
   /** Marks the secretary digest loop (additive, optional — every other loop leaves this unset). Like
    *  `dreamMemory`, the static `folder`/`prompt`/`trigger` are placeholders: the fire path
    *  (resolveSecretaryLoop) rewrites `folder` to `cfg.companyFolder`, `trigger` to `cfg.secretaryCron`,
    *  and interpolates the open-decisions queue into `prompt` (stamping a reminder on each). The fire
    *  path pre-checks the queue so an empty queue no-ops instead of burning a worker run
-   *  (secretaryGateOutcome). Runs on the `workers.secretary` profile (the latest model). */
+   *  (the `open-decisions` gate). Runs on the `workers.secretary` profile (the latest model). */
   secretary?: boolean;
   /** A gate that decides whether a fire wakes the worker (W2, spec 3.2). Absent = always fire. */
   gate?: LoopGate;
@@ -99,6 +103,8 @@ export interface LoopDeps {
   trace?: Trace;
   /** The plan registry (ADR-0019): a fire's end sends the plans it wrote. Absent → none. */
   plans?: PlanDeps;
+  /** Where a fire controller alert goes (default: `reply`). */
+  alert?: (text: string) => void | Promise<void>;
 }
 
 /** A loop fire is engine-started work: it gets its own thread (spec §4.2, background roots). Returns
@@ -154,16 +160,33 @@ const GREEN: LoopDef = {
   bounds: { maxIterations: 5, budgetUsd: 5 },
 };
 
+// Script-only (W2 §4.3): the built-in `incident-sweep` gate reads Neo's own errors and queues a bug todo for each
+// new one; no worker runs. The goal is a placeholder that is never met (a script-only fire never reaches it).
+const NEVER_MET: Goal = { kind: "command", command: ["sh", "-c", "false"] };
+
 const ERROR_SWEEP: LoopDef = {
   name: "error-sweep",
   usage: "/loop error-sweep",
-  summary: "nightly: scan logs, root-cause + fix unaddressed errors (never pushes)",
+  summary: "nightly: queue a bug todo for each new error of Neo itself (never pushes)",
   folder: SELF_REPO,
-  prompt:
-    "Scan `data/unaddressed-errors.log` and the app logs for errors. Root-cause and fix each one, committing per fix. Do NOT push or deploy.",
-  goal: { kind: "command", command: ["sh", "-c", "test ! -s data/unaddressed-errors.log"], timeoutMs: 120_000 },
+  prompt: "",
+  gate: { kind: "builtin", name: "incident-sweep" },
+  goal: NEVER_MET,
   trigger: { kind: "cron", expr: "30 3 * * *" },
-  bounds: { maxIterations: 4, budgetUsd: 10 },
+  bounds: { maxIterations: 1 },
+  enabledByDefault: false,
+};
+
+const INCIDENT_ACTIONS: LoopDef = {
+  name: "incident-actions",
+  usage: "/loop incident-actions",
+  summary: "nightly: act on the incident tickets that are due (never pushes)",
+  folder: SELF_REPO,
+  prompt: "",
+  gate: { kind: "builtin", name: "incident-actions" },
+  goal: NEVER_MET,
+  trigger: { kind: "cron", expr: "15 4 * * *" },
+  bounds: { maxIterations: 1 },
   enabledByDefault: false,
 };
 
@@ -264,6 +287,7 @@ const MEMORY_DREAM: LoopDef = {
   enabledByDefault: false,
   freshSession: true,
   dreamMemory: true,
+  gate: { kind: "builtin", name: "memory-scope" },
 };
 
 // Placeholders in SECRETARY.prompt, interpolated at fire time (resolveSecretaryLoop) once the queue
@@ -276,7 +300,7 @@ const DEFAULT_STALE_HOURS = 24;
 
 // The secretary digest loop: a scheduled worker (latest model, `workers.secretary`) that reviews the
 // open-decisions queue and writes ONE consolidated digest to the operator's high-priority Decisions
-// channel, flagging stale items. SILENT when the queue is empty (secretaryGateOutcome no-ops before
+// channel, flagging stale items. SILENT when the queue is empty (the `open-decisions` gate no-ops before
 // spending a worker run). Read-only over the queue — only the operator (answer/dismiss) or the engine
 // changes decision state; the data reaches the worker through the prompt, not a tool.
 //
@@ -304,9 +328,10 @@ export const SECRETARY: LoopDef = {
   enabledByDefault: false,
   freshSession: true,
   secretary: true,
+  gate: { kind: "builtin", name: "open-decisions" },
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, DOCS_SWEEP, MYWELLBEING_CHECKIN, MEMORY_DREAM, SECRETARY];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, DOCS_SWEEP, MYWELLBEING_CHECKIN, MEMORY_DREAM, SECRETARY];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
@@ -449,8 +474,8 @@ function formatLoops(store?: LoopStore): string {
  *  `prompt`'s lookback-days placeholder from cfg — the ONE resolution step every dream-memory
  *  fire path (startLoop, startScheduledLoop) runs before doing anything else with the loop, so
  *  every downstream use (reply text, loopRunExtras, runProjectLoop, loopProjectTag,
- *  dreamGateOutcome) sees the real folder/prompt. A no-op for every other loop (dreamMemory unset)
- *  and for a dream loop fired with no cfg (falls back to the static placeholders — dreamGateOutcome
+ *  memory-scope gate) sees the real folder/prompt. A no-op for every other loop (dreamMemory unset)
+ *  and for a dream loop fired with no cfg (falls back to the static placeholders — the memory-scope gate
  *  refuses to run in that case anyway, so the placeholder folder is never actually opened). */
 export function resolveDreamLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
   if (!loop.dreamMemory) return loop;
@@ -459,19 +484,6 @@ export function resolveDreamLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
     folder: cfg ? cfg.companyFolder : loop.folder,
     prompt: cfg ? loop.prompt.replace(DREAM_LOOKBACK_PLACEHOLDER, String(cfg.memory.dreamLookbackDays)) : loop.prompt,
   };
-}
-
-/** Deterministic pre-check for a dream-memory loop (already folder-resolved via
- *  resolveDreamLoop): refuses to start a worker at all when there's no cfg, or the resolved
- *  company folder isn't in `cfg.memory.scopes` — the memory system is opt-in (default `scopes: []`
- *  is a total no-op elsewhere in the engine too, see memory.ts), so a dream loop must never spend a
- *  worker run on a folder the operator hasn't opted in. Returns a completed 0-iteration
- *  LoopOutcome when the gate trips, else undefined (proceed normally). A no-op for every other
- *  loop (dreamMemory unset). */
-function dreamGateOutcome(loop: LoopDef, cfg?: NeoConfig): LoopOutcome | undefined {
-  if (!loop.dreamMemory) return undefined;
-  if (cfg && memoryScopeEnabled(cfg.memory, loop.folder, cfg.companyFolder)) return undefined;
-  return { met: false, iterations: 0, reason: "stopped", lastDetail: "memory disabled (company not in memory.scopes)", spentUsd: 0 };
 }
 
 /** Render the open-decisions queue into a compact, factual list for the secretary prompt — one line
@@ -523,13 +535,19 @@ export function resolveSecretaryLoop(
   return resolved;
 }
 
-/** Deterministic pre-check for the secretary loop: a quiet queue means a quiet secretary. Returns a
- *  completed 0-iteration LoopOutcome (run NO worker) when there are no open decisions to digest, else
- *  undefined (proceed). A no-op for every other loop (secretary unset). Mirrors dreamGateOutcome. */
+/** The secretary loop's quiet-queue check as a completed 0-iteration LoopOutcome, or undefined (proceed). A thin
+ *  wrapper over the `open-decisions` gate rule (loop-gate.ts); a no-op for every other loop (secretary unset). */
 export function secretaryGateOutcome(loop: LoopDef, ledger: Pick<Ledger, "listOpenDecisions">): LoopOutcome | undefined {
   if (!loop.secretary) return undefined;
-  if (ledger.listOpenDecisions().length > 0) return undefined;
-  return { met: false, iterations: 0, reason: "stopped", lastDetail: "no open decisions — nothing to digest", spentUsd: 0 };
+  const g = openDecisionsRule(loop, ledger);
+  if (g.fire) return undefined;
+  return { met: false, iterations: 0, reason: "stopped", lastDetail: g.detail, spentUsd: 0 };
+}
+
+/** A loop that uses the big dispatch preamble (`loop.preamble`): the same rules, with the loop push rule in place
+ *  of the interactive one (a loop cannot ask the operator). */
+export function loopPreambleBrief(prompt: string): string {
+  return briefWithProjectDocs(prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
 }
 
 /** Builds the dream-mode `memory` MCP server for one dream-loop run: dream-budgeted
@@ -574,6 +592,7 @@ function dreamMcpServers(folder: string, cfg: NeoConfig): Record<string, unknown
 function loopRunExtras(
   loop: LoopDef,
   deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore },
+  readOnly = false,
 ): {
   runDeps?: RunDeps;
   resolveRunDeps?: () => RunDeps;
@@ -584,7 +603,10 @@ function loopRunExtras(
   const cfg = deps.cfg;
   // The secretary digest runs on its own worker profile (the latest model, `workers.secretary`);
   // every other loop uses the shared `loop` profile.
-  const resolveRunDeps = cfg ? () => {
+  // An observe fire is read-only: every iteration's RunDeps gains READONLY_DENY (W2 §4.1).
+  const readOnlyDeps = (base: RunDeps): RunDeps =>
+    readOnly ? { ...base, disallowedTools: [...new Set([...(base.disallowedTools ?? []), ...READONLY_DENY])] } : base;
+  const baseRunDeps = cfg ? () => {
     // The project name is the configured identity (as everywhere else in Neo), never a path-prefix
     // authorization. It selects only this loop's explicit Docker opt-in.
     const codexDockerSocket = cfg.projects?.[basename(loop.folder)]?.codexDockerSocket;
@@ -592,6 +614,7 @@ function loopRunExtras(
     if (loop.dreamMemory) runDeps.mcpServers = dreamMcpServers(loop.folder, cfg);
     return runDeps;
   } : undefined;
+  const resolveRunDeps = baseRunDeps ? () => readOnlyDeps(baseRunDeps()) : readOnly ? () => readOnlyDeps({}) : undefined;
   return {
     resolveRunDeps,
     freshSession: loop.freshSession,
@@ -640,39 +663,72 @@ export function launchLoop(loop: LoopDef, chatId: number, deps: LoopDeps): void 
   );
 }
 
+const OBSERVE_PREFIX = "🔎 observe · ";
+
+/** The fire controller's deps from a fire's own deps (W2 §4.1): no store/ledger → no rows, caps or counter. */
+function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number }): FireDeps {
+  const store = asFireStore(deps.store);
+  const ledger = asLedger(deps.store);
+  return {
+    loops: deps.cfg?.loops ?? DEFAULT_LOOPS_CFG,
+    ...(deps.cfg ? { cfg: deps.cfg } : {}),
+    ...(store ? { store } : {}),
+    ...(ledger ? { ledger } : {}),
+    now: deps.now ?? Date.now,
+  };
+}
+
 export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps): Promise<LoopOutcome> {
-  const loop = resolveDreamLoop(loopIn, deps.cfg);
-  const gated = dreamGateOutcome(loop, deps.cfg);
-  if (gated) {
-    await deps.reply(chatId, `🔁 ${loop.name}: ⚠️ ${gated.lastDetail}`);
-    return gated;
+  const resolved = resolveDreamLoop(loopIn, deps.cfg);
+  const fd = fireDepsOf(deps);
+  const plan = await preFire(resolved, "manual", fd);
+  if (plan.kind === "skip") {
+    await deps.reply(chatId, `🔁 ${resolved.name}: ⚠️ ${plan.outcome.lastDetail}`);
+    return plan.outcome;
   }
+  if (plan.kind === "done") {
+    if (plan.report) await deps.reply(chatId, plan.report);
+    if (plan.alert) await (deps.alert ?? ((t: string) => deps.reply(chatId, t)))(plan.alert);
+    return plan.outcome;
+  }
+  const loop = plan.loop;
   const { line, cause } = loopThread(deps.trace, loop, chatId, deps.cfg);
   await deps.reply(chatId, `🔁 ${loop.name}: starting on ${loop.folder}…`);
-  const { check, ...extras } = loopRunExtras(loop, deps);
+  const { check, ...extras } = loopRunExtras(loop, deps, plan.readOnly);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
-  const out = await runProjectLoop(
-    {
-      folder: loop.folder,
-      prompt: loop.prompt,
-      goal: loop.goal,
-      bounds: loop.bounds,
-      onProgress: (m) => {
-        const text = m.length > 220 ? `${m.slice(0, 220)}…` : m;
-        line(text, "progress");
-        void deps.reply(chatId, text);
+  let out: LoopOutcome;
+  try {
+    out = await runProjectLoop(
+      {
+        folder: loop.folder,
+        prompt: loop.prompt,
+        goal: loop.goal,
+        bounds: loop.bounds,
+        onProgress: (m) => {
+          const text = m.length > 220 ? `${m.slice(0, 220)}…` : m;
+          line(text, "progress");
+          void deps.reply(chatId, text);
+        },
+        shouldStop: deps.shouldStop,
+        brief: loop.preamble ? loopPreambleBrief : (p) => loopBrief(p),
+        ...extras,
       },
-      shouldStop: deps.shouldStop,
-      ...extras,
-    },
-    { run: deps.run, check },
-  ).finally(() => loopPlans(deps.plans, loop, chatId, planStart, cause));
+      { run: deps.run, check },
+    ).finally(() => loopPlans(deps.plans, loop, chatId, planStart, cause));
+  } catch (e) {
+    failFire(loop, plan, e, fd);
+    throw e;
+  }
   const outcome = `🔁 ${loop.name}: ${out.met ? "✅ goal met" : `⚠️ ${out.reason}`} after ${out.iterations} iteration(s) — ${out.lastDetail}`;
   await deps.reply(chatId, outcome + line(outcome, "result"));
   // A goal-report loop's goal output is its message (ADR-0045) — a manual run sends it too, or the
   // reminder its goal just recorded as sent would never reach the operator.
   const report = loop.report === "goal" && out.met ? (out.lastOutput ?? "").trim() : "";
   if (report) await deps.reply(chatId, report);
+  // A manual fire always answers with its progress and outcome lines, so it is never "quiet".
+  const fin = finishFire(loop, plan, { outcome: out, delivered: true }, fd);
+  if (fin.denialsLine) await deps.reply(chatId, fin.denialsLine);
+  if (fin.alert) await (deps.alert ?? ((t: string) => deps.reply(chatId, t)))(fin.alert);
   return out;
 }
 
@@ -699,6 +755,9 @@ export interface ScheduledLoopDeps {
   trace?: Trace;
   /** The plan registry (ADR-0019): a fire's end sends the plans it wrote. Absent → none. */
   plans?: PlanDeps;
+  /** Where a fire controller alert goes (the daemon passes its operator alert; default: `reply`). */
+  alert?: (text: string) => void | Promise<void>;
+  now?: () => number;
 }
 
 /** The project tag for a scheduled loop's worker lines — the folder's basename (e.g. /home/acme →
@@ -716,39 +775,63 @@ export function loopProjectTag(loop: LoopDef): string {
  * daemon's loop scheduler so scheduled-loop output reaches Telegram/web, not just daemon stdout.
  */
 export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDeps): Promise<LoopOutcome> {
-  const loop = resolveDreamLoop(loopIn, deps.cfg);
-  const project = loopProjectTag(loop);
-  const gated = dreamGateOutcome(loop, deps.cfg);
-  if (gated) {
-    await deps.reply(deps.chatId, gated.lastDetail, project);
-    return gated;
+  const resolved = resolveDreamLoop(loopIn, deps.cfg);
+  const project = loopProjectTag(resolved);
+  const fd = fireDepsOf(deps);
+  const alertTo = deps.alert ?? ((t: string) => deps.reply(deps.chatId, t));
+  const plan = await preFire(resolved, "scheduled", fd);
+  if (plan.kind === "skip") {
+    if (plan.notice) await deps.reply(deps.chatId, plan.notice, project);
+    return plan.outcome;
   }
+  if (plan.kind === "done") {
+    if (plan.report) await deps.reply(deps.chatId, plan.report, project);
+    if (plan.alert) await alertTo(plan.alert);
+    return plan.outcome;
+  }
+  const loop = plan.loop;
+  const silentToken = fd.loops.silentToken;
   const { line, cause } = loopThread(deps.trace, loop, deps.chatId, deps.cfg);
-  const { check, ...extras } = loopRunExtras(loop, deps);
+  const { check, ...extras } = loopRunExtras(loop, deps, plan.readOnly);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
-  const out = await runProjectLoop(
-    {
-      folder: loop.folder,
-      prompt: loop.prompt,
-      goal: loop.goal,
-      bounds: loop.bounds,
-      // worker text only — no engine chrome
-      onMessage: (t) => {
-        line(t, "text");
-        if (loop.report !== "goal") void deps.reply(deps.chatId, t, project);
+  let delivered = false;
+  let out: LoopOutcome;
+  try {
+    out = await runProjectLoop(
+      {
+        folder: loop.folder,
+        prompt: loop.prompt,
+        goal: loop.goal,
+        bounds: loop.bounds,
+        // worker text only — no engine chrome; the silence token means "nothing to report"
+        onMessage: (t) => {
+          if (silentToken && t.trim() === silentToken) return;
+          line(t, "text");
+          if (loop.report === "goal") return;
+          delivered = true;
+          void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
+        },
+        shouldStop: deps.shouldStop,
+        brief: loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined),
+        ...extras,
       },
-      shouldStop: deps.shouldStop,
-      ...extras,
-    },
-    { run: deps.run, check },
-  ).finally(() => loopPlans(deps.plans, loop, deps.chatId, planStart, cause));
+      { run: deps.run, check },
+    ).finally(() => loopPlans(deps.plans, loop, deps.chatId, planStart, cause));
+  } catch (e) {
+    failFire(loop, plan, e, fd);
+    throw e;
+  }
   // A goal-report loop's one message is its goal's output (deterministic), sent once, and only when
   // the goal was met — a failing goal's output is not a report.
   const report = out.met ? (out.lastOutput ?? "").trim() : "";
   if (loop.report === "goal" && report) {
     line(report, "text");
     await deps.reply(deps.chatId, report, project);
+    delivered = true;
   }
+  const fin = finishFire(loop, plan, { outcome: out, delivered }, fd);
+  if (fin.denialsLine) await deps.reply(deps.chatId, fin.denialsLine, project);
+  if (fin.alert) await alertTo(fin.alert);
   return out;
 }
 
@@ -759,6 +842,25 @@ export function handleLoop(text: string, chatId: number, deps: LoopDeps): boolea
   const args = t.slice("/loop".length).trim();
   if (!args) {
     void deps.reply(chatId, formatLoops(deps.store));
+    return true;
+  }
+  // "<name> live|observe" — set the observe override (matched before the on|off toggle).
+  const observe = args.match(/^(.*?)\s+(live|observe)$/i);
+  if (observe) {
+    const loop = matchLoop(observe[1], deps.store);
+    if (!loop) {
+      void deps.reply(chatId, `No loop "${observe[1]}".\n\n${formatLoops(deps.store)}`);
+      return true;
+    }
+    const store = asFireStore(deps.store);
+    const ledger = asLedger(deps.store);
+    if (!store || !ledger) {
+      void deps.reply(chatId, "Observe control is unavailable right now.");
+      return true;
+    }
+    const on = observe[2].toLowerCase() === "observe";
+    setLoopObserve({ store, ledger, now: (deps.now ?? Date.now)() }, loop, on, "operator");
+    void deps.reply(chatId, `🔁 ${loop.name}: ${on ? "observe (read-only)" : "live"}`);
     return true;
   }
   // "<name> on|off" — toggle a schedule.

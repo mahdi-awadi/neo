@@ -153,3 +153,13 @@ test("standard and big briefs and loop briefs carry the lead rule once; a quick 
   expect(briefForSize("quick", "T")).not.toContain(LEAD_RULE);
   expect(LEAD_RULE).toContain("`implementer`");
 });
+
+test("T20: loopBrief names the silence token once when given one; without it the text is unchanged", () => {
+  const plain = loopBrief("P");
+  expect(loopBrief("P", {})).toBe(plain);
+  expect(loopBrief("P", { silentToken: "" })).toBe(plain);
+  const b = loopBrief("P", { silentToken: "NEO_SILENT" });
+  expect(b.split("NEO_SILENT").length - 1).toBe(1);
+  expect(b).toContain("If there is nothing to report, reply with exactly NEO_SILENT and nothing else.");
+  expect(b.endsWith("\n\nP")).toBe(true);
+});

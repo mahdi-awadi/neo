@@ -53,7 +53,8 @@ import { createTodoSummarizer } from "./engine/todo-summary";
 import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
-import { effectiveLoops, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, secretaryGateOutcome, type LoopDef } from "./engine/loops";
+import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, type LoopDef } from "./engine/loops";
+import { configureLoopBuiltins } from "./engine/loop-gate";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
 import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
@@ -554,6 +555,9 @@ async function main(): Promise<void> {
       enabled: ledger.isEnabled(l.name) ?? l.enabledByDefault ?? false, // same resolution as tickScheduler
       trigger: resolveLoop(l).trigger, // secretaryCron-aware so the derived heartbeat samples the real cadence
     }));
+  // The built-in loop gates (memory-scope, open-decisions, incident-*) read these; set once the todo queue
+  // and the trace exist (W2 §4.3).
+  configureLoopBuiltins({ cfg: () => cfg, ledger, now: Date.now, todo, trace });
   const tickLoops = (): void => {
     tickScheduler({
       // built-in ∪ custom, re-read each tick (no restart for new loops) — folder-resolved
@@ -573,13 +577,11 @@ async function main(): Promise<void> {
       // Return the promise (NOT `void ...`) so tickScheduler can catch a rejecting loop run;
       // discarding it here is exactly what let a crashing loop take down the daemon (2026-07-24).
       start: (def) => {
-        // The secretary digest: a quiet queue means a quiet secretary (no worker run), and its
-        // digest routes to the unmuted Decisions channel (falls back to the DM when unset). The
-        // full fire-time resolve reads the queue + stamps a reminder on each open decision — done
-        // ONCE here (only when the loop actually fires), never in the folder/trigger pre-resolve.
+        // The secretary digest routes to the unmuted Decisions channel (falls back to the DM when
+        // unset). A quiet queue means a quiet secretary: its `open-decisions` gate runs in the fire
+        // controller (preFire). The full fire-time resolve reads the queue + stamps a reminder on each
+        // open decision (none when the queue is empty) — done ONCE here, never in the pre-resolve.
         if (def.secretary) {
-          const gate = secretaryGateOutcome(def, ledger);
-          if (gate) return Promise.resolve(gate); // empty queue → silent, no worker, no stamping
           return startScheduledLoop(resolveSecretaryLoop(def, cfg, ledger), {
             chatId: cfg.decisionsChatId ?? admin.adminId() ?? -1, // digest → the Decisions channel
             reply: loopReply,
@@ -587,6 +589,7 @@ async function main(): Promise<void> {
             cfg,
             store: ledger,
             trace,
+            alert: alertOperator,
           });
         }
         return startScheduledLoop(def, {
@@ -597,8 +600,11 @@ async function main(): Promise<void> {
           store: ledger, // feeds the LEARNED cache-TTL resume gate (Ledger satisfies LoopStore)
           trace,
           plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
+          alert: alertOperator,
         });
       },
+      // A script-only loop opens no folder, so the busy-folder and throttle checks do not apply to it.
+      opensFolder: (d) => !isScriptOnly(d),
       // A loop crashing (e.g. its folder was deleted → Bun.spawn ENOENT) must never crash the
       // engine — log it and alert the operator, but keep the daemon and other loops alive.
       onError: (def, err) => {

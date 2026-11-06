@@ -535,3 +535,118 @@ test("a loop resume dropped by the context gate is recorded as a fresh start wit
     rmSync(transcriptDir, { recursive: true, force: true });
   }
 });
+
+// ---- T20 (W2): loops run through the fire controller ----
+import { readFileSync } from "node:fs";
+import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
+import { READONLY_DENY } from "../src/engine/loop-fire";
+import { loopPreambleBrief, LOOPS } from "../src/engine/loops";
+import { LOOP_PUSH_RULE, PUSH_RULE, FINISH_RULE, QUALITY_RULE } from "../src/engine/standing-rules";
+
+const withLoops = (silentToken = "", over: Partial<NeoConfig> = {}): NeoConfig =>
+  loopCfg({ loops: { ...DEFAULT_LOOPS_CFG, silentToken }, ...over });
+
+test("T20: a scheduled dream fire with memory off runs no worker and records a gated row", async () => {
+  const led = openLedger(":memory:");
+  const companyFolder = mkdtempSync(join(tmpdir(), "neo-t20-dream-"));
+  try {
+    let ran = false;
+    const out = await startScheduledLoop(matchLoop("memory-dream")!, {
+      chatId: 1, reply: () => {}, store: led, cfg: loopCfg({ companyFolder, memory: { ...loopCfg().memory, scopes: [] } }),
+      run: async () => { ran = true; return okRun(); },
+    });
+    expect(ran).toBe(false);
+    expect(out.iterations).toBe(0);
+    const row = led.lastLoopRun("memory-dream");
+    expect(row?.how).toBe("scheduled");
+    expect(row?.outcome).toBe("gate-error");
+  } finally { rmSync(companyFolder, { recursive: true, force: true }); }
+});
+
+test("T20: the silence token drops a worker message that equals it, and nothing is sent", async () => {
+  const replies: string[] = [];
+  await startScheduledLoop(remLoop(), {
+    chatId: 1, reply: (_c, t) => void replies.push(t), cfg: withLoops("NEO_SILENT"),
+    run: async (_o, h) => { h.onMessage("  NEO_SILENT \n"); h.onMessage("real news"); return okRun(); },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  expect(replies).toEqual(["real news"]);
+});
+
+test("T20: the brief names the silence token once when one is set, and not otherwise", async () => {
+  const tasks: string[] = [];
+  const run = async (o: { task: string }) => { tasks.push(o.task); return okRun(); };
+  const base = { chatId: 1, reply: () => {}, run: run as never, check: async () => ({ met: false, detail: "" }) };
+  await startScheduledLoop(remLoop(), { ...base, cfg: withLoops("NEO_SILENT") });
+  await startScheduledLoop(remLoop(), { ...base, cfg: withLoops("") });
+  expect(tasks[0]!.split("NEO_SILENT").length - 1).toBe(1);
+  expect(tasks[1]).not.toContain("NEO_SILENT");
+});
+
+test("T20: a scheduled observe fire hands the run READONLY_DENY, one iteration, and prefixes its messages", async () => {
+  const led = openLedger(":memory:");
+  led.setObserve("rem", true);
+  const replies: string[] = [];
+  const seen: Array<string[] | undefined> = [];
+  const out = await startScheduledLoop({ ...remLoop(), bounds: { maxIterations: 4 } }, {
+    chatId: 1, reply: (_c, t) => void replies.push(t), store: led, cfg: withLoops(),
+    run: async (_o, h, d) => { seen.push((d as RunDeps | undefined)?.disallowedTools); h.onMessage("I would edit a.ts"); return okRun(); },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  expect(out.iterations).toBe(1);
+  expect(seen).toHaveLength(1);
+  for (const t of READONLY_DENY) expect(seen[0]).toContain(t);
+  expect(replies).toEqual(["🔎 observe · I would edit a.ts"]);
+});
+
+test("T20: a script-only loop never calls the worker run", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "neo-t20-script-"));
+  try {
+    let ran = false;
+    const replies: string[] = [];
+    const loop: LoopDef = { ...remLoop(folder), prompt: "", gate: { kind: "command", command: ["echo", "hello"] } };
+    await startScheduledLoop(loop, { chatId: 1, reply: (_c, t) => void replies.push(t), cfg: withLoops(), run: async () => { ran = true; return okRun(); } });
+    expect(ran).toBe(false);
+    expect(replies).toEqual(["hello"]);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("T20: the built-in error-sweep and incident-actions loops are script-only and off by default", () => {
+  for (const [name, gate, cron] of [["error-sweep", "incident-sweep", "30 3 * * *"], ["incident-actions", "incident-actions", "15 4 * * *"]] as const) {
+    const l = LOOPS.find((x) => x.name === name)!;
+    expect(l.prompt).toBe("");
+    expect(l.gate).toEqual({ kind: "builtin", name: gate });
+    expect(l.trigger).toEqual({ kind: "cron", expr: cron });
+    expect(l.enabledByDefault).toBe(false);
+  }
+  expect(LOOPS.find((x) => x.name === "memory-dream")!.gate).toEqual({ kind: "builtin", name: "memory-scope" });
+  expect(LOOPS.find((x) => x.name === "secretary")!.gate).toEqual({ kind: "builtin", name: "open-decisions" });
+});
+
+test("T20: loopPreambleBrief holds the standing rules once, the loop push rule once, no PUSH_RULE, and ends with the prompt", () => {
+  const b = loopPreambleBrief("Do the thing.");
+  for (const rule of [FINISH_RULE, QUALITY_RULE, LOOP_PUSH_RULE]) expect(b.split(rule).length - 1).toBe(1);
+  expect(b).not.toContain(PUSH_RULE);
+  expect(b.endsWith("Do the thing.")).toBe(true);
+});
+
+test("T20: /loop <name> live and observe set the override with an in-memory ledger; without one they say so", async () => {
+  const led = openLedger(":memory:");
+  const replies: string[] = [];
+  const deps = { reply: (_c: number, t: string) => void replies.push(t), store: led as never };
+  expect(handleLoop("/loop green observe", 1, deps)).toBe(true);
+  expect(led.getObserve("green")).toBe(true);
+  expect(handleLoop("/loop green live", 1, deps)).toBe(true);
+  expect(led.getObserve("green")).toBe(false);
+  expect(replies.length).toBe(2);
+  const bare: string[] = [];
+  handleLoop("/loop green live", 1, { reply: (_c, t) => void bare.push(t) });
+  expect(bare).toEqual(["Observe control is unavailable right now."]);
+});
+
+test("T20: daemon.ts no longer imports secretaryGateOutcome and passes opensFolder", () => {
+  const src = readFileSync(join(import.meta.dir, "../src/daemon.ts"), "utf-8");
+  expect(src).not.toContain("secretaryGateOutcome");
+  expect(src).toContain("opensFolder");
+  expect(src).toContain("configureLoopBuiltins");
+});

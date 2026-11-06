@@ -45,8 +45,9 @@ export const STOP_RULE = "Stop only for such a decision or a hard blocker, and s
 
 /** A loop iteration's brief: the standing rules, then the loop's own standing prompt (ADR-0004 amended by
  *  ADR-0063: the engine adds the rules, it still never rewrites the loop's prompt). */
-export function loopBrief(prompt: string): string {
-  return `Standing rules (Neo): plan the iteration fully. ${LEAD_RULE} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE} ${PUBLICATION_REVOCATION_RULE}\n\n${prompt}`;
+export function loopBrief(prompt: string, opts?: { silentToken?: string }): string {
+  const silent = opts?.silentToken ? ` If there is nothing to report, reply with exactly ${opts.silentToken} and nothing else.` : "";
+  return `Standing rules (Neo): plan the iteration fully. ${LEAD_RULE} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE} ${PUBLICATION_REVOCATION_RULE}${silent}\n\n${prompt}`;
 }
 
 /** The `planner` subagent's own instructions (its model and effort come from config `planner`). */
