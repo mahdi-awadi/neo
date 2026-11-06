@@ -65,7 +65,7 @@ and with it the project fence, the held-out fence and the cause gate.
 **Interfaces:**
 - Produces: the answers S1–S6 (spec §2), written in `docs/sdk-notes.md`; Tasks 2, 4 and 5 read them.
 
-- [ ] **Step 1: Write the probe**
+- [x] **Step 1: Write the probe**
 
   `bun run spike/shell-folder-probe.ts` creates a scratch folder `$(mktemp -d)/neo-shell-probe` (refuses any other
   path), `git init`, `ui/package.json` with `{ "version": "1.0.0" }`. It calls the SDK `query()` directly with
@@ -81,12 +81,12 @@ and with it the project fence, the held-out fence and the cause gate.
   records, the `canUseTool` records, each `pwd` output, where `probe-relative.txt` exists (`<dir>`, `<dir>/ui`,
   none), and the `CwdChanged` records. It removes the scratch folder at the end.
 
-- [ ] **Step 2: Run it once (costs a few cents of the subscription; local only)**
+- [x] **Step 2: Run it once (costs a few cents of the subscription; local only)**
 
   Run: `bun run spike/shell-folder-probe.ts > /tmp/neo-shell-probe.json 2>&1` (in the background), then read the file.
   Expected: S1 call 2 `cwd` = `<dir>/ui`; S2 call 4 `cwd` = `<dir>`; S4 ids equal.
 
-- [ ] **Step 3: Record S1–S6 in `docs/sdk-notes.md`, and apply the spec §2 table**
+- [x] **Step 3: Record S1–S6 in `docs/sdk-notes.md`, and apply the spec §2 table**
 
   If S1 is not "yes": STOP here. Commit only the probe and the notes, and report to the operator that ADR-0092
   needs revising (source: `CwdChanged`). Otherwise write, under the section, one line per row: the answer and which
@@ -111,7 +111,7 @@ git commit -m "spike(governor): prove the PreToolUse cwd follows cd on SDK 0.3.3
   `interface ShellFolderLog { note(toolUseId: string | undefined, reported: unknown, agentId?: string): string | undefined; of(toolUseId: string | undefined, agentId?: string): string | undefined; drop(toolUseId: string | undefined): void }`;
   `createShellFolderLog(opts?: { max?: number }): ShellFolderLog`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 test("SF.1 shellFolderOf takes an absolute path only, normalized", () => {
@@ -142,17 +142,17 @@ test("SF.2 the log notes by tool-use id, stays bounded, drops on result, never t
   - S4 = no → `test("S4 an id canUseTool never saw falls back to the newest folder of the same agent")`:
     after `note("h1", "/p/ui")`, `of("other")` is `"/p/ui"`, and `of("other", "agent-1")` is `undefined`.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
   Run: `bun test tests/shell-folder.test.ts` — Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement `src/engine/shell-folder.ts`**
+- [x] **Step 3: Implement `src/engine/shell-folder.ts`**
 
   `shellFolderOf`: `typeof reported === "string" && isAbsolute(reported)` → `normalize(reported)` without a
   trailing `/` (keep `/`); else `undefined`. The log is a `Map` in insertion order; `note` deletes and re-sets the
   key (so it is newest), evicts the first key past `max`; every method is wrapped so it can never throw.
 
-- [ ] **Step 4: Run the tests to see them pass** — `bun test tests/shell-folder.test.ts` → PASS.
+- [x] **Step 4: Run the tests to see them pass** — `bun test tests/shell-folder.test.ts` → PASS.
 
 - [ ] **Step 5: Commit** — `git commit -m "feat(governor): shell folder resolver and per-run record (ADR-0092)"`
 

@@ -291,3 +291,34 @@ Run with a real streaming-input `query()` (haiku), a foreground Bash `bash -c 's
 `@openai/codex-sdk` 0.145.0 successfully discovered and called a harmless tool served over loopback with MCP SDK 1.32.1 `WebStandardStreamableHTTPServerTransport`, using Codex `mcp_servers.<name>.url`, `bearer_token_env_var`, and a per-tool `approval_mode = "approve"`. The bearer was supplied through the SDK process environment, not argv. An unauthenticated HTTP request was rejected. With `approvalPolicy: "never"` and no per-tool approval setting the call was cancelled before reaching the server. This probe used `gpt-5.6-terra`; inherited `gpt-6.1-terra` and an attempted `gpt-5.4` were rejected by this account, so model compatibility is a separate possible failure. The probe does not prove Neo tool scope, governance, lifetime, customer isolation, or the actual UI failure.
 
 The 2026-11-01 disposable end-to-end smoke used the actual Neo runner and dispatch tool: a Codex company worker dispatched a Codex project worker, and the child returned the marker without modifying project files. The actual reported UI failure still needs verification against the running deployment.
+
+## Shell folder (ADR-0092 Task 1, SDK 0.3.316, 2026-11-06)
+
+Probe: `spike/shell-folder-probe.ts` (haiku, scratch git folder in a temp dir, `settingSources: []`, allow-all
+`canUseTool`, `PreToolUse` and `CwdChanged` hooks). Run 1 used the literal order of the spec; run 2 (`PROBE_RUN=2`,
+run twice, same result) adds a `cd ui` before the Write and orders two SEPARATE Bash calls in the subagent, because
+run 1 could not tell S3 (the subagent joined them as `cd ui && pwd`) or S5 (the shell was at the project folder when
+the Write ran). Raw results were in `/tmp/neo-shell-probe*.json` (not kept).
+
+- **S1 yes.** The hook's `cwd` follows `cd`: `cd ui` (cwd `<dir>`), then `pwd` has hook `cwd` `<dir>/ui` and prints
+  `<dir>/ui`. Each call's `cwd` is the folder the shell is in when the call STARTS (the `cd ui` call itself
+  reports `<dir>`). ADR-0092 stands. The build goes on.
+- **S2 as expected.** `cd /tmp` is reset: the CLI prints "Shell cwd was reset to <dir>"; the next call (`pwd`)
+  has hook `cwd` `<dir>` and prints `<dir>`. The call `cd /tmp` itself reported `<dir>/ui` (the folder before it).
+  No design change.
+- **S3 yes.** A subagent's shell starts in the main shell's current folder and its calls carry `agent_id`.
+  Main shell in `<dir>/ui`: the subagent's `cd ui` failed ("No such file or directory", so it started in `ui/`), and
+  its next call `pwd` printed `<dir>/ui`. Both hook `cwd` values were `<dir>/ui`, equal to `pwd`. Run 1: main
+  shell at `<dir>`, subagent `cd ui && pwd` had hook `cwd` `<dir>`, `pwd` `<dir>/ui` (the same command moved).
+  Selects: `note()` keeps the folder for a call with an agent id (no agent rule); the `S3` test is not written;
+  SF.15 is "judged from the hook's `cwd`".
+- **S4 yes.** `canUseTool`'s `toolUseID` equals the hook's `tool_use_id` for every call that reached it (the
+  `cd /tmp` Bash and the Write; read-only calls like `cd ui` and `pwd` are allowed without `canUseTool`). The
+  `agentID` option was not seen (the subagent's calls did not reach `canUseTool`). Selects: no fallback to the
+  newest folder; the `S4` test is not written; an unknown id gives `undefined`.
+- **S5 file tools follow the shell.** `Write` with the relative path `probe-relative.txt` (the model's input was
+  exactly that) with the shell in `<dir>/ui` created `<dir>/ui/probe-relative.txt`; with the shell at `<dir>` it
+  created `<dir>/probe-relative.txt`. Selects: relative file-tool paths resolve from the shell folder in the
+  governor (Task 4), the upgrade guard (Task 5), plan watch and the context checkpoint.
+- **S6 note only: no `CwdChanged` event arrived** in any run (the array stayed empty, although the shell moved
+  and was reset). The hook `cwd` is the only source; do not rely on `CwdChanged`.
