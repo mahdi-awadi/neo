@@ -743,6 +743,22 @@
       "required-auto": "يفحصه نيو",
       "required-human": "تفحصه أنت",
       "info": "للعلم"
+    },
+    "cause": "السبب",
+    "incident": "الحادثة",
+    "causeRevision": "المراجعة {{rev}}",
+    "causeProject": "في {{project}}",
+    "causeStatus": {
+      "suspected": "مشتبه به",
+      "supported": "مدعوم باختبار",
+      "no_defect": "لم يُعثر على عيب"
+    },
+    "incidentState": {
+      "open": "مفتوحة",
+      "fix_verified": "الإصلاح موثّق",
+      "deployed": "تم النشر",
+      "observed": "قيد المراقبة",
+      "resolved": "محلولة"
     }
   },
   "history": {

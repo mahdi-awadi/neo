@@ -15,7 +15,9 @@ import { verifiedLine, verifiedStats, type VerifiedStats } from "../src/engine/v
 import { totalTokens } from "../src/engine/session-runner";
 
 const DAY_MS = 86_400_000;
-const NOTE = "reopenedIncidents and mergedAgentPrsPerWeek are 0 until W2/W3 produce the data.";
+const NOTE = "mergedAgentPrsPerWeek is 0 until W3 produces the data.";
+/** The ledger event the incident tick records when a fixed incident is seen again (incidents.ts). */
+const REOPENED_EVENT = "incident_reopened";
 
 export interface ClassStats {
   dispatches: number;
@@ -41,7 +43,8 @@ export interface Snapshot {
   total: Stats;
   /** Tokens per verified-solved task over the same window (spec 6.9); null when the ledger has no verification columns. */
   verified: VerifiedStats | null;
-  reopenedIncidents: 0;
+  /** `incident_reopened` events in the window (W2). */
+  reopenedIncidents: number;
   mergedAgentPrsPerWeek: 0;
   note: string;
 }
@@ -96,6 +99,12 @@ function verifiedOf(db: Database, since: number, until: number): VerifiedStats |
   }
 }
 
+/** How many incidents were reopened in [since, until]: plain count of the ledger's `incident_reopened` events. */
+function reopenedOf(db: Database, since: number, until: number): number {
+  const r = db.query(`SELECT count(*) AS n FROM events WHERE kind = ? AND at >= ? AND at <= ?`).get(REOPENED_EVENT, since, until) as { n: number } | null;
+  return r?.n ?? 0;
+}
+
 /** Pure core: read the ledger in [sinceMs, nowMs] and aggregate. Never writes. */
 export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): Snapshot {
   const days = new Map<string, Bucket>();
@@ -148,7 +157,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
     days: [...days].sort(([x], [y]) => x.localeCompare(y)).map(([day, b]) => ({ day, ...finishBucket(b) })),
     total: finishBucket(total),
     verified: verifiedOf(db, sinceMs, nowMs),
-    reopenedIncidents: 0,
+    reopenedIncidents: reopenedOf(db, sinceMs, nowMs),
     mergedAgentPrsPerWeek: 0,
     note: NOTE,
   };

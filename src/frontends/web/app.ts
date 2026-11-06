@@ -1946,6 +1946,13 @@ function renderTodoSheet(d: Any): void {
   if (d.workKind) rows.push(["todoDetail.workKind", esc(tx(`todoDetail.workKindName.${d.workKind}`))]);
   if (d.verdict) rows.push(["todoDetail.verdict", esc(tx(`todoDetail.verdictName.${d.verdict}`)) + (d.verdictReason ? " — " + iso(d.verdictReason) : "")]);
   if (d.claim) rows.push(["todoDetail.claim", esc(tx(`todoDetail.verdictName.${d.claim.status}`)) + " — " + iso(d.claim.summary)]);
+  // Find the bug (WCCA W2 §8.3): the newest cause and the incident this todo works on.
+  if (d.cause) {
+    const c = d.cause;
+    const where = c.file ? ltr(`${c.file}:${c.line}`) + (c.causeProject ? " · " + tx("todoDetail.causeProject", { project: iso(c.causeProject) }) : "") : "";
+    rows.push(["todoDetail.cause", [esc(tx(`todoDetail.causeStatus.${c.status}`)), tx("todoDetail.causeRevision", { rev: ltr(c.revision) }), where, c.condition ? iso(c.condition) : ""].filter(Boolean).join(" · ")]);
+  }
+  if (d.incident) rows.push(["todoDetail.incident", ltr("#" + d.incident.id) + " · " + esc(tx(`todoDetail.incidentState.${d.incident.state}`))]);
   let h = `<h2 id="tdtitle" dir="auto">${esc(d.title)}</h2><dl>${rows.map(([k, v]) => `<dt>${esc(tx(k))}</dt><dd>${v}</dd>`).join("")}</dl>`;
   if (d.result) h += `<h4>${esc(tx("todoDetail.result"))}</h4><pre dir="auto">${esc(d.result)}</pre>`;
   if ((d.attention ?? []).length) h += `<h4>${esc(tx("todoDetail.items"))}</h4>` + (d.attention as Any[]).map((a) => `<div class="rfo" dir="auto">${ltr("#" + a.id)} ${esc(a.title)}</div>`).join("");

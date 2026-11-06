@@ -825,3 +825,77 @@ test("/usage without verify config or without orders adds no verified section", 
   const out = handleCommand("/usage", 1, deps({ usage: fakeUsage() }))!.text;
   expect(out).not.toContain("verified");
 });
+
+// ── WCCA W2 T27 (ADR-0086 §8.1): /incidents and /incident ────────────────────────────────────────
+function incidentFixture() {
+  const d = deps();
+  const mk = (project: string, fp: string, title: string, count: number, lastSeen: number) =>
+    d.ledger.upsertIncidentFromSource({ project, folder: `/p/${project}`, source: "engine-faults", env: "dev", fingerprint: fp, title, count, firstSeen: 1000, lastSeen }, lastSeen).row;
+  const a = mk("neo", "fp-a", "dispatch: cannot read HEAD", 14, 90_000);
+  const b = mk("shop", "fp-b", "checkout total wrong", 3, 50_000);
+  const gone = mk("neo", "fp-c", "old resolved", 1, 10_000);
+  d.ledger.updateIncident(gone.id, { state: "resolved", resolvedAt: 20_000, resolvedBy: "operator" }, 20_000);
+  return { d, a, b, gone };
+}
+
+test("T27 /incidents lists non-resolved incidents with LTR isolates, a linked todo and counts by state", () => {
+  const { d, a, b, gone } = incidentFixture();
+  const todo = d.ledger.addTodo({ project: "neo", folder: "/p/neo", brief: "fix it", workClass: "interactive", createdBy: "operator", incidentId: a.id }, 1000);
+  const r = handleCommand("/incidents", 1, d)!;
+  expect(r.text).toContain(`⁦#${a.id}⁩ open · neo · dispatch: cannot read HEAD · ⁦14×⁩ · last`);
+  expect(r.text).toContain(`todo ⁦#${todo.id}⁩ ${todo.status}`);
+  expect(r.text).toContain(`⁦#${b.id}⁩`);
+  expect(r.text).not.toContain("old resolved");
+  expect(r.text).toContain("open \u20662\u2069");
+  expect(r.text).not.toContain(`#${gone.id} `);
+  // newest activity first
+  expect(r.text.indexOf("cannot read HEAD")).toBeLessThan(r.text.indexOf("checkout total wrong"));
+});
+
+test("T27 /incidents <project> filters; an unknown project and an empty list say so", () => {
+  const { d } = incidentFixture();
+  const r = handleCommand("/incidents shop", 1, d)!;
+  expect(r.text).toContain("checkout total wrong");
+  expect(r.text).not.toContain("cannot read HEAD");
+  expect(handleCommand("/incidents nosuch", 1, d)!.text).toContain("No incidents");
+  expect(handleCommand("/incidents", 1, deps())!.text).toContain("No incidents");
+});
+
+test("T27 /incident <id> shows every field, the linked todos, the cause line, the fix and the state events", () => {
+  const { d, a } = incidentFixture();
+  const todo = d.ledger.addTodo({ project: "neo", folder: "/p/neo", brief: "fix it", workClass: "interactive", createdBy: "operator", incidentId: a.id }, 1000);
+  const cause = d.ledger.recordCause({
+    orderId: "o1", todoId: todo.id, project: "neo", folder: "/p/neo", kind: "suspected", file: "src/a.ts", line: 41,
+    body: { status: "suspected", file: "src/a.ts", line: 41, condition: "head unreadable", firstWrongState: "x", whyUpstream: "y", observations: [{ kind: "log", ref: "r", excerpt: "e" }], distinguishingExperiment: "z", rejected: [] },
+  }, 2000);
+  d.ledger.updateIncident(a.id, { state: "fix_verified", causeId: cause.id, fixSha: "abcdef1234567", fixOrderId: "o1", testPath: "tests/a.test.ts", fixVerifiedAt: 3000 }, 3000);
+  d.ledger.recordEvent("incident_state", { at: 3000, data: { id: a.id, from: "open", to: "fix_verified", why: "a linked order is ready" } });
+  d.ledger.recordEvent("incident_state", { at: 3100, data: { id: a.id + 99, from: "open", to: "deployed", why: "other" } });
+  const t = handleCommand(`/incident ${a.id}`, 1, d)!.text;
+  expect(t).toContain(`incident ⁦#${a.id}⁩ fix_verified`);
+  expect(t).toContain("dispatch: cannot read HEAD");
+  expect(t).toContain(`⁦${a.fingerprint}⁩`);
+  expect(t).toContain("⁦abcdef1234567⁩");
+  expect(t).toContain("⁦tests/a.test.ts⁩");
+  expect(t).toContain(`⁦#${todo.id}⁩`);
+  expect(t).toContain("suspected #1");
+  expect(t).toContain("src/a.ts:41");
+  expect(t).toContain("open → fix_verified");
+  expect(t).not.toContain("other");
+});
+
+test("T27 /incident: a bad or unknown id says so", () => {
+  const { d } = incidentFixture();
+  expect(handleCommand("/incident", 1, d)!.text).toContain("Usage: /incident <id>");
+  expect(handleCommand("/incident abc", 1, d)!.text).toContain("Usage: /incident <id>");
+  expect(handleCommand("/incident 999", 1, d)!.text).toContain("No incident \u2066#999\u2069");
+});
+
+test("T27 /incidents and /incident are refused for a non-admin", () => {
+  const { d, a } = incidentFixture();
+  const refused = { ...d, isAdmin: () => false };
+  expect(handleCommand("/incidents", 7, refused)!.text).toContain("Admin only");
+  expect(handleCommand(`/incident ${a.id}`, 7, refused)!.text).toContain("Admin only");
+  const allowed = { ...d, isAdmin: (c: number) => c === 7 };
+  expect(handleCommand("/incidents", 7, allowed)!.text).toContain("cannot read HEAD");
+});

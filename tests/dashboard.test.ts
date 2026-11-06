@@ -239,3 +239,52 @@ test('SDK state exposes sessions still draining on the previous provider', () =>
   const snapshot = dashboardSnapshot({ registry, ledger: openLedger(':memory:'), chatId: 0, reposRoot: '/nonexistent', sdkProvider: 'codex' });
   expect((snapshot.sdk as any).switching).toEqual([{ name: session.name, provider: 'subscription', blocked: false }]);
 });
+
+// ── WCCA W2 T27 (ADR-0086 §8.3): the project view's incident line and the todo detail's cause + incident ──
+import { todoDetail, incidentCounts, incidentLine } from "../src/engine/dashboard";
+
+function incSeed() {
+  const ledger = openLedger(":memory:");
+  const up = (fp: string, project = "alpha") => ledger.upsertIncidentFromSource({ project, folder: `/p/${project}`, source: "engine-faults", env: "dev", fingerprint: fp, title: fp, count: 1, firstSeen: 1, lastSeen: 2 }, 2).row;
+  return { ledger, up };
+}
+
+test("T27 incidentCounts and incidentLine: counts by state, open and reopened, resolved left out", () => {
+  const { ledger, up } = incSeed();
+  const a = up("a"), b = up("b"), c = up("c"), d = up("d"), other = up("o", "beta");
+  ledger.updateIncident(b.id, { state: "fix_verified" }, 3);
+  ledger.updateIncident(c.id, { reopenedCount: 1 }, 3);
+  ledger.updateIncident(d.id, { state: "resolved", resolvedAt: 3 }, 3);
+  const k = incidentCounts(ledger, "alpha");
+  expect(k).toEqual({ open: 2, reopened: 1, byState: { open: 2, fix_verified: 1 } });
+  expect(incidentCounts(ledger, "beta")?.open).toBe(1);
+  expect(incidentCounts(ledger, "none")).toBeUndefined();
+  expect(incidentLine(k!)).toBe("2 open · 1 reopened");
+  void a; void other;
+});
+
+test("T27 dashboardSnapshot: a project row carries its incident counts only when there are some", () => {
+  const { ledger, up } = incSeed();
+  up("a", "app");
+  const registry = createRegistry();
+  const s = registry.add(order({ folder: "/p/app" }), 1);
+  const s2 = registry.add(order({ folder: "/p/clean" }), 1);
+  const snap = dashboardSnapshot({ registry, ledger, chatId: 0 });
+  expect(snap.projects.find((p) => p.id === s.id)!.incidents).toEqual({ open: 1, reopened: 0, byState: { open: 1 } });
+  expect(snap.projects.find((p) => p.id === s2.id)!.incidents).toBeUndefined();
+});
+
+test("T27 todoDetail carries the latest cause and the incident; none when the todo has neither", () => {
+  const { ledger, up } = incSeed();
+  const inc = up("a");
+  const t = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "fix", workClass: "interactive", createdBy: "operator", incidentId: inc.id }, 1);
+  const plain = ledger.addTodo({ project: "alpha", folder: "/p/alpha", brief: "other", workClass: "interactive", createdBy: "operator" }, 1);
+  expect(todoDetail(ledger, plain.id)!.cause).toBeUndefined();
+  expect(todoDetail(ledger, plain.id)!.incident).toBeUndefined();
+  const body = (n: string) => ({ status: "suspected" as const, file: "src/a.ts", line: 41, condition: n, firstWrongState: "x", whyUpstream: "y", observations: [{ kind: "log" as const, ref: "r", excerpt: "e" }], distinguishingExperiment: "z", rejected: [] });
+  ledger.recordCause({ orderId: "o1", todoId: t.id, project: "alpha", folder: "/p/alpha", kind: "suspected", file: "src/a.ts", line: 41, body: body("first") }, 5);
+  ledger.recordCause({ orderId: "o1", todoId: t.id, project: "alpha", folder: "/p/alpha", kind: "suspected", file: "src/b.ts", line: 7, causeProject: "beta", body: { ...body("second"), file: "src/b.ts", line: 7 } }, 6);
+  const d = todoDetail(ledger, t.id)!;
+  expect(d.cause).toEqual({ status: "suspected", revision: 2, file: "src/b.ts", line: 7, condition: "second", causeProject: "beta" });
+  expect(d.incident).toEqual({ id: inc.id, state: "open" });
+});

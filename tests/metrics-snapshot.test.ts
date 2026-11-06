@@ -69,7 +69,7 @@ test("metricsSnapshot: per day and total numbers", () => {
   expect(s.total.windowShare.five_hour).toBe(0.7);
   expect(s.reopenedIncidents).toBe(0);
   expect(s.mergedAgentPrsPerWeek).toBe(0);
-  expect(s.note).toContain("W2");
+  expect(s.note).toContain("W3");
   expect(renderText(s)).toContain("2026-11-01");
 });
 
@@ -201,4 +201,21 @@ test("1.12.3 a ledger without verification data gives verified: zeros, not an er
   const { db } = fixture();
   const s = metricsSnapshot(db, SINCE, NOW);
   expect(s.verified).toMatchObject({ todos: 0, solved: 0, tokensPerSolved: null });
+});
+
+// ── WCCA W2 T27: reopened incidents are real ──────────────────────────────────────────────────────
+test("T27 reopenedIncidents counts incident_reopened events in the window only; text and --json agree", () => {
+  const { ledger, db } = fixture();
+  ledger.recordEvent("incident_reopened", { at: D1, data: { id: 1 } });
+  ledger.recordEvent("incident_reopened", { at: D2, data: { id: 2 } });
+  ledger.recordEvent("incident_reopened", { at: SINCE - 1000, data: { id: 3 } }); // before the window
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.reopenedIncidents).toBe(2);
+  expect(JSON.parse(JSON.stringify(s)).reopenedIncidents).toBe(2);
+  expect(s.note).toContain("mergedAgentPrsPerWeek");
+  expect(s.note).toContain("W3");
+  expect(s.note).not.toContain("W2");
+  const text = renderText(s);
+  expect(text).toContain("reopenedIncidents: 2");
+  expect(text).toContain("W3");
 });

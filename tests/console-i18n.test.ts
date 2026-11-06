@@ -260,3 +260,15 @@ test("the todo sheet and the attention items put shas, counts and durations in i
   expect(APP).toContain('k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN))');
   expect(APP).toContain('t("queue.awaitingAcceptance")');
 });
+
+// ── WCCA W2 T27: the todo sheet's cause and incident rows ─────────────────────────────────────────
+test("T27 the todo sheet renders the cause and incident rows through ltr( and esc/iso", () => {
+  const start = APP.indexOf("function renderTodoSheet");
+  const body = APP.slice(start, APP.indexOf("const acts = $(\"tdacts\")", start));
+  for (const use of ['"todoDetail.cause"', '"todoDetail.incident"', "ltr(`${c.file}:${c.line}`)", 'ltr("#" + d.incident.id)', "iso(c.condition)"]) expect(body).toContain(use);
+});
+
+test("T27 every todoDetail cause/incident key exists in both catalogues", () => {
+  const keys = ["todoDetail.cause", "todoDetail.incident", "todoDetail.causeRevision", "todoDetail.causeProject", ...["suspected", "supported", "no_defect"].map((s) => `todoDetail.causeStatus.${s}`), ...["open", "fix_verified", "deployed", "observed", "resolved"].map((s) => `todoDetail.incidentState.${s}`)];
+  for (const key of keys) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
+});

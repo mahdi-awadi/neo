@@ -7,8 +7,9 @@ report from the ledger (default `data/ledger.db`, last 30 days). It opens the fi
 It reports, per UTC day and in total: dispatches, ok rate, tokens per dispatch (input + output + cache read + cache creation,
 only for dispatches that carry tokens; the count without is shown), split by work class; window share
 (the highest `rate_limit_sample` utilisation per window type); and interventions per dispatch
-(`decision` rows plus `approval_timeout` events, divided by dispatches). `reopenedIncidents` and
-`mergedAgentPrsPerWeek` are 0 until W2/W3.
+(`decision` rows plus `approval_timeout` events, divided by dispatches). `reopenedIncidents` is the number of
+`incident_reopened` events in the window (WCCA W2, ADR-0086: an incident seen again after its fix went out); the
+same number is in `--json`. `mergedAgentPrsPerWeek` is 0 until W3.
 
 **Tokens per verified-solved task** (WCCA W1, ADR-0085, spec 6.9). The snapshot's `verified` object (also the last
 text line) counts, over the same window, the todos whose orders ran, how many were `solved` (verdict `ready` or

@@ -30,6 +30,7 @@ import { humanAge } from "./liveness";
 import { faults } from "./fault";
 import type { GitRead } from "./git-read";
 import { todoTitle } from "./todo-title";
+import { causeLine } from "./cause";
 import { projectDeps, projectSummary, projectSummaries, projectUrl, projectView, recentThreads, renderProject, summaryLine } from "./project-view";
 import { FORGETTABLE, type TaskHistory } from "./history/index";
 import { HISTORY_DEFAULTS } from "./history/defaults";
@@ -78,6 +79,9 @@ export interface CommandDeps {
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
   updates?: Pick<Updater, "status" | "run" | "rollback" | "running">;
+  /** Who may use the admin-only commands (`/incidents`, `/incident`). Absent ⇒ every caller the surface lets in is
+   *  the admin (the Telegram admin store and the console session already gate the chat). */
+  isAdmin?: (chatId: number) => boolean;
   /** The restart-gated list (spec §8.4, `/gated`): what is built but not running. Absent → unavailable. */
   gated?: () => string;
   /** Finished work that does not run (ADR-0054): `/list` starts with it. Absent or undefined → none. */
@@ -214,6 +218,18 @@ const COMMANDS: Command[] = [
     usage: "/verify <todo id> · /verify policy <project>",
     summary: "verify a todo's work again at the project's current HEAD (no worker runs) · show a project's verification policy and accept it",
     run: ({ deps, args, now }) => verifyCommand(args.trim(), deps, now),
+  },
+  {
+    name: "incidents",
+    usage: "/incidents [<project>]",
+    summary: "list the incidents that are not resolved, newest activity first, with counts by state (admin)",
+    run: ({ deps, args, chatId, now }) => ({ text: incidentsCommand(args.trim(), chatId, deps, now) }),
+  },
+  {
+    name: "incident",
+    usage: "/incident <id>",
+    summary: "show one incident: its fields, linked todos, cause, fix, deploy facts and state changes (admin)",
+    run: ({ deps, args, chatId, now }) => ({ text: incidentCommand(args.trim(), chatId, deps, now) }),
   },
   {
     name: "trace",
@@ -871,6 +887,78 @@ function verifyCommand(args: string, deps: CommandDeps, now: number): CommandRes
       (e) => ({ text: `Re-verify failed: ${e instanceof Error ? e.message : String(e)}` }),
     ),
   };
+}
+
+/** The most incidents `/incidents` lists. */
+const INCIDENTS_SHOWN = 20;
+/** The most incidents read to count by state. */
+const INCIDENTS_SCAN = 1000;
+/** The most `incident_state` events read to find one incident's last changes, and the most shown. */
+const INCIDENT_EVENTS_SCAN = 500;
+const INCIDENT_EVENTS_SHOWN = 5;
+/** An incident's title is source text: cut it to one line. */
+const INCIDENT_TITLE_MAX = 80;
+const LIVE_STATES = ["open", "fix_verified", "deployed", "observed"] as const;
+const ADMIN_ONLY = "Admin only — this command shows incident data.";
+
+const num = (n: number | string): string => ltrIsolate(n);
+const when = (at: number | undefined, now: number): string => (at === undefined ? "none" : `${num(new Date(at).toISOString())} (${num(humanAge(now - at))} ago)`);
+
+/** `/incidents [project]` (WCCA W2 §8.1): one line per non-resolved incident, newest activity first. */
+function incidentsCommand(project: string, chatId: number, deps: CommandDeps, now: number): string {
+  if (deps.isAdmin && !deps.isAdmin(chatId)) return ADMIN_ONLY;
+  const rows = deps.ledger.listIncidents({ ...(project ? { project } : {}), states: [...LIVE_STATES], limit: INCIDENTS_SCAN });
+  if (!rows.length) return project ? `No incidents for ${project} that are not resolved.` : "No incidents that are not resolved.";
+  const lines = rows.slice(0, INCIDENTS_SHOWN).map((r) => {
+    const todo = deps.ledger.todosForIncident(r.id).at(-1);
+    const title = r.title.length > INCIDENT_TITLE_MAX ? `${r.title.slice(0, INCIDENT_TITLE_MAX)}…` : r.title;
+    return [`${num(`#${r.id}`)} ${r.state}`, r.project, todoTitle(title), `${num(`${r.events}×`)}`, `last ${num(humanAge(now - r.lastSeen))} ago`, ...(todo ? [`todo ${num(`#${todo.id}`)} ${todo.status}`] : [])].join(" · ");
+  });
+  const by: Record<string, number> = {};
+  for (const r of rows) by[r.state] = (by[r.state] ?? 0) + 1;
+  const reopened = rows.filter((r) => r.reopenedCount > 0).length;
+  const counts = LIVE_STATES.filter((st) => by[st]).map((st) => `${st} ${num(by[st]!)}`).join(" · ");
+  const more = rows.length > INCIDENTS_SHOWN ? [`… ${num(rows.length - INCIDENTS_SHOWN)} more`] : [];
+  return [...lines, ...more, `${counts}${reopened ? ` · reopened ${num(reopened)}` : ""}`].join("\n");
+}
+
+/** `/incident <id>` (WCCA W2 §8.1): every field, the linked todos, the cause, the fix, the deploy, the last changes. */
+function incidentCommand(arg: string, chatId: number, deps: CommandDeps, now: number): string {
+  if (deps.isAdmin && !deps.isAdmin(chatId)) return ADMIN_ONLY;
+  if (!/^#?\d+$/.test(arg)) return "Usage: /incident <id>";
+  const id = Number(arg.replace("#", ""));
+  const r = deps.ledger.incidentById(id);
+  if (!r) return `No incident ${num(`#${id}`)}.`;
+  const L = [
+    `incident ${num(`#${r.id}`)} ${r.state} · ${r.project} · ${r.env} · ${r.source}`,
+    `title: ${todoTitle(r.title)}`,
+    `fingerprint: ${num(r.fingerprint)}`,
+    `seen: ${num(`${r.events}×`)}${r.users !== undefined ? ` · ${num(r.users)} users` : ""} · first ${when(r.firstSeen, now)} · last ${when(r.lastSeen, now)}`,
+    `opened: ${when(r.openedAt, now)}${r.reopenedCount ? ` · reopened ${num(r.reopenedCount)}×` : ""}`,
+  ];
+  if (r.url) L.push(`url: ${num(r.url)}`);
+  if (r.traceId) L.push(`trace: ${num(r.traceId)}`);
+  if (r.excerpt) L.push(`excerpt: ${todoTitle(r.excerpt)}`);
+  const todos = deps.ledger.todosForIncident(r.id);
+  L.push(todos.length ? "todos:" : "todos: none");
+  for (const t of todos) {
+    const v = t.orderId ? deps.ledger.orderFacts(t.orderId).verdict : undefined;
+    L.push(`  ${num(`#${t.id}`)} ${t.status}${v ? ` · verdict ${v}` : ""}`);
+  }
+  const cause = r.causeId !== undefined ? deps.ledger.causeById(r.causeId) : todos.length ? deps.ledger.latestCause({ todoId: todos.at(-1)!.id, orderId: todos.at(-1)!.orderId ?? "" }) : undefined;
+  L.push(`cause: ${cause ? causeLine(cause) : "none"}`);
+  L.push(`fix: ${r.fixSha ? num(r.fixSha) : "none"}${r.fixOrderId ? ` · order ${num(r.fixOrderId)}` : ""}${r.fixVerifiedAt !== undefined ? ` · verified ${when(r.fixVerifiedAt, now)}` : ""}`);
+  L.push(`test: ${r.testPath ? num(r.testPath) : "none"}`);
+  L.push(`deploy: ${r.deployedAt !== undefined ? `${r.deployedSha ? num(r.deployedSha) : "sha unknown"} · ${when(r.deployedAt, now)}${r.deployedBy ? ` · by ${r.deployedBy}` : ""}` : "not deployed"}`);
+  if (r.observedUntil !== undefined) L.push(`observed until: ${when(r.observedUntil, now)}`);
+  if (r.resolvedAt !== undefined) L.push(`resolved: ${when(r.resolvedAt, now)}${r.resolvedBy ? ` · by ${r.resolvedBy}` : ""}`);
+  if (r.whatChangedFrom || r.whatChangedTo) L.push(`what changed: ${num(r.whatChangedFrom ?? "?")} → ${num(r.whatChangedTo ?? "?")}`);
+  const changes = deps.ledger.listEvents({ kind: "incident_state", limit: INCIDENT_EVENTS_SCAN }).filter((e) => e.data?.id === r.id).slice(0, INCIDENT_EVENTS_SHOWN);
+  if (changes.length) {
+    L.push("last changes:");
+    for (const e of changes) L.push(`  ${when(e.at, now)} ${String(e.data?.from)} → ${String(e.data?.to)}${typeof e.data?.why === "string" ? ` — ${todoTitle(e.data.why)}` : ""}`);
+  }
+  return L.join("\n");
 }
 
 function verifyPolicyCommand(name: string | undefined, deps: CommandDeps, now: number): CommandResult {

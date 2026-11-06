@@ -743,6 +743,22 @@
       "required-auto": "checked by Neo",
       "required-human": "checked by you",
       "info": "for information"
+    },
+    "cause": "Cause",
+    "incident": "Incident",
+    "causeRevision": "revision {{rev}}",
+    "causeProject": "in {{project}}",
+    "causeStatus": {
+      "suspected": "suspected",
+      "supported": "supported by a test",
+      "no_defect": "no defect found"
+    },
+    "incidentState": {
+      "open": "open",
+      "fix_verified": "fix verified",
+      "deployed": "deployed",
+      "observed": "under observation",
+      "resolved": "resolved"
     }
   },
   "history": {

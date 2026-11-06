@@ -9,6 +9,8 @@ import { readdirSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Registry } from "./registry";
 import type { Ledger, TodoRow } from "./ledger";
+import type { IncidentState } from "./incidents";
+import type { CauseStatus } from "./cause";
 import type { UsageMeter, UsageSnapshot } from "./usage";
 import type { Provider } from "../types";
 import { listLoops, type LoopInfo } from "./loops";
@@ -45,6 +47,35 @@ export interface DashProject {
   ctxSuspect?: boolean;
   /** The project's newest context reset. */
   lastReset?: { verdict: string; reason?: string; at: number };
+  /** Non-resolved incidents of the project (WCCA W2 §8.3); absent when it has none. */
+  incidents?: IncidentCounts;
+}
+
+/** The project view's incident numbers (WCCA W2 §8.3): non-resolved incidents by state, how many are open (not yet
+ *  fixed) and how many came back after a fix. */
+export interface IncidentCounts {
+  open: number;
+  reopened: number;
+  byState: Partial<Record<IncidentState, number>>;
+}
+
+/** A named fact, not a tunable: the states that still need work or watching. */
+const LIVE_INCIDENT_STATES: IncidentState[] = ["open", "fix_verified", "deployed", "observed"];
+/** The most incidents of one project read for the counts. */
+const INCIDENT_COUNT_SCAN = 1000;
+
+/** The non-resolved incidents of `project` by state; undefined when there are none. */
+export function incidentCounts(ledger: Ledger, project: string): IncidentCounts | undefined {
+  const rows = ledger.listIncidents({ project, states: LIVE_INCIDENT_STATES, limit: INCIDENT_COUNT_SCAN });
+  if (!rows.length) return undefined;
+  const byState: Partial<Record<IncidentState, number>> = {};
+  for (const r of rows) byState[r.state] = (byState[r.state] ?? 0) + 1;
+  return { open: byState.open ?? 0, reopened: rows.filter((r) => r.reopenedCount > 0).length, byState };
+}
+
+/** "2 open · 1 reopened" (the project view's incident line). */
+export function incidentLine(c: IncidentCounts): string {
+  return `${c.open} open · ${c.reopened} reopened`;
 }
 
 /** One row of the console's context-reset timeline (ADR-0021). */
@@ -232,6 +263,10 @@ export interface TodoDetail {
   verification?: DetailVerification;
   /** The acceptance items with their state. */
   acceptance: Array<{ id: string; text: string; kind: AcceptanceKind; passed: boolean }>;
+  /** The todo's newest recorded cause (WCCA W2 §8.3); absent when it has none. */
+  cause?: { status: CauseStatus; revision: number; file?: string; line?: number; condition?: string; causeProject?: string };
+  /** The incident this todo works on. */
+  incident?: { id: number; state: IncidentState };
 }
 
 export interface DetailVerification {
@@ -275,6 +310,16 @@ function verificationOf(ledger: Ledger, t: TodoRow): Pick<TodoDetail, "verdict" 
 
 const cap = (s: string): string => (s.length > BRIEF_MAX ? `${s.slice(0, BRIEF_MAX - 1)}…` : s);
 
+/** A project row's incident counts; a ledger that cannot answer leaves the row without them. */
+function incidentsOf(ledger: Ledger, folder: string): { incidents?: IncidentCounts } {
+  try {
+    const c = incidentCounts(ledger, basename(folder));
+    return c ? { incidents: c } : {};
+  } catch {
+    return {};
+  }
+}
+
 /** A todo's detail (ADR-0065), or undefined for an unknown id. Plain reads. */
 export function todoDetail(ledger: Ledger, id: number, now: number = Date.now()): TodoDetail | undefined {
   const t = ledger.todoById(id);
@@ -314,6 +359,29 @@ export function todoDetail(ledger: Ledger, id: number, now: number = Date.now())
     workKind: t.workKind,
     ...verificationOf(ledger, t),
     acceptance: t.acceptance.map((i) => ({ id: i.id, text: i.text, kind: i.kind, passed: t.passes[i.id] !== undefined })),
+    ...causeAndIncident(ledger, t),
+  };
+}
+
+/** The todo's newest cause and its incident, both optional (plain reads). */
+function causeAndIncident(ledger: Ledger, t: TodoRow): Pick<TodoDetail, "cause" | "incident"> {
+  const c = ledger.latestCause({ todoId: t.id, orderId: t.orderId ?? "" });
+  const inc = t.incidentId !== undefined ? ledger.incidentById(t.incidentId) : undefined;
+  const condition = c && "status" in c.body && c.body.status === "suspected" ? cap(c.body.condition) : c && "noDefectFound" in c.body ? cap(c.body.noDefectFound.summary) : undefined;
+  return {
+    ...(c
+      ? {
+          cause: {
+            status: c.status,
+            revision: c.revision,
+            ...(c.file !== undefined ? { file: c.file } : {}),
+            ...(c.line !== undefined ? { line: c.line } : {}),
+            ...(condition ? { condition } : {}),
+            ...(c.causeProject !== undefined ? { causeProject: c.causeProject } : {}),
+          },
+        }
+      : {}),
+    ...(inc ? { incident: { id: inc.id, state: inc.state } } : {}),
   };
 }
 
@@ -401,6 +469,7 @@ export function dashboardSnapshot(opts: {
       ctxBand,
       ...(ctxSuspect ? { ctxSuspect } : {}),
       lastReset,
+      ...incidentsOf(opts.ledger, s.order.folder),
     };
   });
   const recent = opts.ledger.listRecent(8).map((o) => ({
