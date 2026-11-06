@@ -40,7 +40,8 @@ import {
 } from "@openai/codex-sdk";
 import type { Order, OrderSource, Provider, SessionControl } from "../types";
 import type { RateLimitInfo } from "./usage";
-import { decide, type OutOfFolderWrites, ProjectFence } from "./governor";
+import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
+import type { CauseGateCtx } from "./cause";
 import { mcpEnvRefs, scrubWorkerEnv, type EnvScrubOptions } from "./worker-env";
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
@@ -248,6 +249,8 @@ export interface RunDeps {
   projectFence?: ProjectFence;
   /** A side-lane run (ADR-0057): the governor denies what its kind may not do. Engine-side only. */
   lane?: SessionLane;
+  /** The cause gate of a bug-flow run (ADR-0086). Engine-side only — never sent to the SDK. */
+  causeGate?: CauseGateCtx;
   /** Ends a single-shot run from outside (`runOrder` only): the Claude SDK's `abortController`
    *  option, the Codex turn's `signal`. Engine-side; consult runs abort on stall (ADR-0050). */
   abortController?: AbortController;
@@ -347,6 +350,8 @@ export interface RunResult {
   /** Token totals for the whole run (Claude: the latest cumulative `modelUsage`; Codex: summed per-turn
    *  usage). Absent when the provider reported none. */
   tokens?: RunTokens;
+  /** Tools the governor or a rule refused during the run (names only, never inputs). Claude only. */
+  permissionDenials?: Array<{ tool: string }>;
 }
 
 /** Token counts for a run. The metric the plan reports in (W0.7) — never dollars. */
@@ -495,6 +500,18 @@ function userMessage(text: string, priority?: SdkUserMessage["priority"]): SdkUs
 export const NATIVE_ASK_STEER =
   "Not sent: AskUserQuestion cannot carry what the operator needs to decide. Raise this decision with the ask_operator tool instead, written for a non-technical reader: a plain title, a context (what is happening and why a choice is needed), 2–5 options each with a short label and an explanation of what happens if it is picked, and the recommended option with a one-line reason. One decision per call; then check-point and STOP.";
 
+/** The one place a governor context is built, so the hook and canUseTool judge alike. Undefined fields are omitted. */
+export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx }): GovernorCtx {
+  return {
+    folder: o.folder,
+    outOfFolderWrites: o.outOfFolderWrites,
+    ...(o.projectFence ? { projectFence: o.projectFence } : {}),
+    ...(o.lane ? { lane: o.lane } : {}),
+    ...(o.mcpSource ? { mcpSource: o.mcpSource } : {}),
+    ...(o.causeGate ? { causeGate: o.causeGate } : {}),
+  };
+}
+
 // The governance hook: governor decides; risky tools escalate to the human. The allow
 // decision MUST echo updatedInput (docs/sdk-notes.md) — a bare allow is a ZodError.
 // Exported for direct unit testing of the fail-safe/self-heal contract (approval-resilience.test.ts).
@@ -505,6 +522,7 @@ export function buildCanUseTool(
   outOfFolderWrites: OutOfFolderWrites = "ask",
   projectFence?: ProjectFence,
   lane?: SessionLane,
+  causeGate?: CauseGateCtx,
 ) {
   // Customer work never gets the operator's standing write approval (ADR-0012).
   const writes: OutOfFolderWrites = source === "customer" ? "ask" : outOfFolderWrites;
@@ -535,7 +553,7 @@ export function buildCanUseTool(
         return { behavior: "deny", message: NATIVE_ASK_STEER };
       }
       const mcpSource = sdk?.mcpServer?.source;
-      const verdict = decide(tool, input, { folder, outOfFolderWrites: writes, ...(projectFence ? { projectFence } : {}), ...(lane ? { lane } : {}), ...(mcpSource ? { mcpSource } : {}) });
+      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate }));
       if ("allow" in verdict) {
         report("allow");
         return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
@@ -597,7 +615,7 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined)
 //
 // An armed context checkpoint (ADR-0021) speaks first, through `steer`: its reason DENIES the call,
 // telling the worker to write its handoff note and end the turn. A throwing steer has no opinion.
-export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane) {
+export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane, causeGate?: CauseGateCtx) {
   return async (input: HookInput, toolUseId: string | undefined, _opts: { signal: AbortSignal }): Promise<GovernorHookOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
     let steered: string | undefined;
@@ -610,7 +628,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     let reason: string;
     try {
       const mcpSource = (input as { mcp_server?: { source?: string } }).mcp_server?.source;
-      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, { folder, outOfFolderWrites, ...(projectFence ? { projectFence } : {}), ...(lane ? { lane } : {}), ...(mcpSource ? { mcpSource } : {}) });
+      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
       if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId) ?? {};
@@ -648,6 +666,7 @@ function sdkOptions(
   outOfFolderWrites: OutOfFolderWrites = "ask",
   projectFence?: ProjectFence,
   lane?: SessionLane,
+  causeGate?: CauseGateCtx,
 ): Record<string, unknown> {
   // The hook and canUseTool must judge alike, so the customer rule is applied once, here too.
   const writes: OutOfFolderWrites = order.source === "customer" ? "ask" : outOfFolderWrites;
@@ -670,11 +689,11 @@ function sdkOptions(
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
     settings: WORKER_SETTINGS,
-    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane),
+    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
     hooks: {
-      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane)] }],
+      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate)] }],
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
     },
   };
@@ -702,6 +721,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
   // modelUsage on a Claude result is CUMULATIVE for this query() (SDK: "read the latest result rather than
   // summing"), like total_cost_usd — so the latest usable report wins; a result without one keeps it.
   let tokens: RunTokens | undefined;
+  let permissionDenials: Array<{ tool: string }> | undefined;
 
   try {
     for await (const msg of queryObj) {
@@ -801,6 +821,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
         handlers.onCost?.(costUsd);
         reportContextWindows(msg.modelUsage, handlers.onContextWindow);
         tokens = sumModelUsage(msg.modelUsage) ?? tokens;
+        permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
         // watchdog must not treat this as silence or a grinding activity (F1).
         handlers.onActivity?.("waiting");
@@ -822,7 +843,14 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
     }
   }
 
-  return { ok, sessionId, summary, costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...(tokens ? { tokens } : {}) };
+  return { ok, sessionId, summary, costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...(tokens ? { tokens } : {}), ...(permissionDenials ? { permissionDenials } : {}) };
+}
+
+/** Tool names from a result's `permission_denials`; undefined when none has a string `tool_name`. */
+function deniedTools(raw: unknown): Array<{ tool: string }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw.flatMap((d) => (typeof (d as { tool_name?: unknown } | null)?.tool_name === "string" ? [{ tool: (d as { tool_name: string }).tool_name }] : []));
+  return out.length ? out : undefined;
 }
 
 /** Report each `modelUsage` entry's `contextWindow` under its canonical model id. The key is the
@@ -1301,7 +1329,7 @@ async function runClaudeOrder(
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
   const run = (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
-    const options = sdkOptions(order, handlers, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane);
+    const options = sdkOptions(order, handlers, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate);
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), handlers);
   };
@@ -1434,7 +1462,7 @@ function startClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate) });
     return consumeStream(queryObj, tracked);
   };
 

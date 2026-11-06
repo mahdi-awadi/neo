@@ -143,3 +143,26 @@ test("a throwing context steer never breaks the hook — the governor's verdict 
   };
   expect(out.hookSpecificOutput?.permissionDecision).toBe("ask");
 });
+
+// --- W2 T6 (AC F.7): the cause-gate context reaches the governor on BOTH paths ---
+import { governorCtxFor, buildCanUseTool } from "../src/engine/session-runner";
+import * as governor from "../src/engine/governor";
+import { spyOn } from "bun:test";
+
+test("the hook and canUseTool hand decide() the same ctx, causeGate included", async () => {
+  const gate = { mode: "enforce" as const, root: FOLDER, allow: ["tests/**"], open: () => true };
+  const spy = spyOn(governor, "decide");
+  try {
+    const hook = buildGovernorHook(FOLDER, "ask", undefined, undefined, undefined, gate);
+    await hook(pre("Read", { file_path: `${FOLDER}/a.ts` }) as never, "t1", { signal: new AbortController().signal });
+    const can = buildCanUseTool({ onMessage: () => {}, onEscalation: async () => "deny" } as never, FOLDER, "neo", "ask", undefined, undefined, gate);
+    await can("Read", { file_path: `${FOLDER}/a.ts` });
+    const ctxs = spy.mock.calls.map((c) => c[2]);
+    expect(ctxs).toHaveLength(2);
+    expect(ctxs[0]).toEqual(ctxs[1]);
+    expect(ctxs[0]?.causeGate).toBe(gate);
+    expect(ctxs[0]).toEqual(governorCtxFor({ folder: FOLDER, outOfFolderWrites: "ask", causeGate: gate }));
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -1752,3 +1752,52 @@ test('an explicit Codex model wins over the configured default', async () => {
   await runOrder(order(), { onMessage: () => {}, onEscalation: async () => 'deny' }, { provider: 'codex', model: 'explicit-model', env: { NEO_CODEX_MODEL: 'fallback-model' }, codexFactory: f.factory });
   expect(f.starts[0]).toMatchObject({ model: 'explicit-model' });
 });
+
+// --- W2 T6 (AC F.7): permission denials on the result; the cause-gate context ---
+import { governorCtxFor } from "../src/engine/session-runner";
+
+function resultOnly(extra: Record<string, unknown>) {
+  return (_args: { prompt: unknown; options: unknown }) =>
+    (async function* () {
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s", ...extra };
+    })();
+}
+
+test("permission_denials on a Claude result reach the caller as tool names only", async () => {
+  const q = resultOnly({
+    permission_denials: [
+      { tool_name: "Bash", tool_use_id: "a", tool_input: { command: "secret" } },
+      { tool_name: "WebFetch", tool_use_id: "b", tool_input: {} },
+    ],
+  });
+  const r = await runOrder(order(), { onMessage: () => {} } as never, { query: q as never });
+  expect(r.permissionDenials).toEqual([{ tool: "Bash" }, { tool: "WebFetch" }]);
+  expect(JSON.stringify(r.permissionDenials)).not.toContain("secret");
+});
+
+test("no permission_denials, an empty array or no string tool_name leaves the key absent", async () => {
+  for (const extra of [{}, { permission_denials: [] }, { permission_denials: [{ tool_name: 3 }, {}] }]) {
+    const r = await runOrder(order(), { onMessage: () => {} } as never, { query: resultOnly(extra) as never });
+    expect("permissionDenials" in r).toBe(false);
+  }
+});
+
+const GATE = { mode: "enforce" as const, root: "/tmp", allow: ["tests/**"], open: () => true };
+
+test("governorCtxFor includes causeGate when given and omits it (and other undefined fields) otherwise", () => {
+  const base = { folder: "/tmp", outOfFolderWrites: "ask" as const };
+  expect(governorCtxFor({ ...base, causeGate: GATE }).causeGate).toBe(GATE);
+  expect(governorCtxFor(base)).toEqual({ folder: "/tmp", outOfFolderWrites: "ask" });
+  expect("causeGate" in governorCtxFor(base)).toBe(false);
+});
+
+test("causeGate in RunDeps is engine-side only: never in the SDK options", async () => {
+  let seen: any;
+  const q = (args: { prompt: unknown; options: any }) => {
+    seen = args.options;
+    return resultOnly({})(args);
+  };
+  await runOrder(order(), { onMessage: () => {} } as never, { query: q as never, causeGate: GATE });
+  expect("causeGate" in seen).toBe(false);
+  expect(JSON.stringify(Object.keys(seen))).not.toContain("causeGate");
+});
