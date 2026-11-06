@@ -4,11 +4,11 @@
 // firewall). Wired into the SDK twice, through this ONE function: a PreToolUse hook (runs before a
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
-import { bisectCall, lintOracle } from "./bisect-guard";
+import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
 import { publicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
 import { laneVerdict, type SessionLane } from "./lanes";
@@ -243,10 +243,12 @@ function worktreeKind(from: string): "main" | "linked" | undefined {
 }
 
 /** The oracle file's text, read at most `max + 1` bytes; undefined when it cannot be read. */
-function readOracle(path: string, max: number): string | undefined {
+export function readOracle(path: string, max: number): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(path, "r");
+    // Only a regular file: a FIFO or device would block the daemon's only thread on open or read.
+    if (!statSync(path).isFile()) return undefined;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const buf = Buffer.alloc(max + 1);
     return buf.subarray(0, readSync(fd, buf, 0, max + 1, 0)).toString("utf8");
   } catch {
@@ -273,6 +275,10 @@ function bisectDeny(command: string, folder: string, guard: BisectGuard): string
       const call = bisectCall(seg);
       if (!call) return undefined;
       if (worktreeKind(call.repo) === "main") return refuse("main_worktree", seg.cwd, BISECT_WORKTREE);
+      if (call.sub === "run") {
+        const constant = call.constantCommand || inlineBisectOracles(command).some((t) => lintOracle(t, guard.oracleMaxBytes) === "oracle_constant");
+        if (constant) return refuse("oracle_constant", seg.cwd, "bisect oracle refused (oracle_constant): the command must run a real check that can tell a good commit from a bad one.");
+      }
       if (call.oracle === undefined) return undefined;
       const finding = lintOracle(readOracle(resolve(seg.cwd, call.oracle), guard.oracleMaxBytes), guard.oracleMaxBytes);
       return finding ? refuse(finding, seg.cwd, `bisect oracle refused (${finding}): ${call.oracle} must run a real check that can tell a good commit from a bad one.`) : undefined;
@@ -317,10 +323,13 @@ export function causeGateTarget(tool: string, input: Record<string, unknown>, fo
         const hidden = `(hidden targets: ${seg.words.join(" ").slice(0, 80)})`;
         const git = gitCall(seg);
         if (git) {
-          if (git.sub === "apply" || git.sub === "am") return hidden;
+          const a = git.args;
+          // These rewrite the tree from a source whose files cannot be read here.
+          if (/^(apply|am|cherry-pick|merge|revert)$/.test(git.sub)) return hidden;
+          if (git.sub === "stash" && /^(pop|apply)$/.test(a[0] ?? "")) return hidden;
+          if (git.sub === "reset" && a.includes("--hard")) return hidden;
           if (git.sub === "checkout" || git.sub === "restore") {
-            const at = git.args.indexOf("--");
-            for (const p of at < 0 ? [] : git.args.slice(at + 1)) {
+            for (const p of gitPathArgs(git.sub, a, resolve(seg.cwd))) {
               const hit = guarded(p, seg.cwd);
               if (hit) return hit;
             }
@@ -337,6 +346,23 @@ export function causeGateTarget(tool: string, input: Record<string, unknown>, fo
     default:
       return undefined;
   }
+}
+
+/** The paths a `git checkout` / `git restore` call overwrites: every word after `--`; otherwise the
+ *  positional words (restore: all of them; checkout: all but the leading ref, and a lone word only when
+ *  it names an existing file, since it may be a branch). Values of `--source`/`-s`/`-b`/`-B` are skipped. */
+function gitPathArgs(sub: string, args: string[], cwd: string): string[] {
+  const dd = args.indexOf("--");
+  if (dd >= 0) return args.slice(dd + 1);
+  const pos: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w === "--source" || w === "-s" || w === "-b" || w === "-B" || w === "--orphan" || w === "--pathspec-from-file") i++;
+    else if (!w.startsWith("-")) pos.push(w);
+  }
+  if (sub === "restore") return pos;
+  if (pos.length > 1) return pos.slice(1);
+  return pos.length === 1 && existsSync(resolve(cwd, pos[0]!)) ? pos : [];
 }
 
 /** The cause gate's verdict for one call: a deny, or undefined for "no opinion". Observe never denies.

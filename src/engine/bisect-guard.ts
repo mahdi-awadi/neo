@@ -23,14 +23,27 @@ export function lintOracle(text: string | undefined, maxBytes: number): OracleFi
   return decisive.every((l) => CONSTANT_LINE.test(l)) ? "oracle_constant" : undefined;
 }
 
+/** The program words that decide nothing: `true`, `false`, `:`, `exit <n>`. */
+const CONSTANT_COMMAND = /^(true|false|:|exit)$/;
+/** `sh -c '…'` right after `bisect run`: the inline script. */
+const INLINE_ORACLE = /\bbisect\s+run\s+(?:ba|z|da)?sh\s+(?:-\w+\s+)*-[A-Za-z]*c[A-Za-z]*\s+("(?:[^"\\]|\\.)*"|'[^']*')/g;
+
+/** The inline `sh -c` scripts given as `git bisect run` oracles in a raw command line (the shell walker
+ *  removes nested `sh -c` code from the segment, so the oracle is read from the text). */
+export function inlineBisectOracles(command: string): string[] {
+  return [...command.matchAll(INLINE_ORACLE)].map((m) => m[1]!.slice(1, -1).replace(/;/g, "\n"));
+}
+
 /** `git bisect <sub>` in a segment: the subcommand, the repository git works in and, for `run`, the
- *  oracle script path. A program name (no `/`, no `.sh`) is not a file, so it has no oracle. */
-export function bisectCall(seg: BashSegment): { sub: string; repo: string; oracle?: string } | undefined {
+ *  oracle script path. A program name (no `/`, no `.sh`) is not a file, so it has no oracle; a constant
+ *  program (`true`, `false`, `:`) sets `constantCommand`. */
+export function bisectCall(seg: BashSegment): { sub: string; repo: string; oracle?: string; constantCommand?: true } | undefined {
   const git = gitCall(seg);
   if (!git || git.sub !== "bisect") return undefined;
   const sub = git.args[0] ?? "";
   if (sub !== "run") return { sub, repo: git.repo };
   const word = git.args.slice(1).find((w) => !RUNNERS.has(w) && !w.startsWith("-"));
   const isPath = word !== undefined && (word.includes("/") || word.includes(".sh"));
-  return { sub, repo: git.repo, ...(isPath ? { oracle: word } : {}) };
+  const constant = !isPath && word !== undefined && CONSTANT_COMMAND.test(word);
+  return { sub, repo: git.repo, ...(isPath ? { oracle: word } : {}), ...(constant ? { constantCommand: true as const } : {}) };
 }

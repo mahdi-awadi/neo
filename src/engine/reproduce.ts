@@ -273,9 +273,10 @@ function safeJoin(root: string, rel: string): string | undefined {
 }
 
 /** The report's counts; a missing, over-sized, unreadable or malformed report is "missing" (fail closed). */
-function readJunit(file: string, maxBytes: number): JunitCounts | "missing" {
+export function readJunit(file: string, maxBytes: number): JunitCounts | "missing" {
   try {
-    if (statSync(file).size > maxBytes) return "missing";
+    const st = statSync(file);
+    if (!st.isFile() || st.size > maxBytes) return "missing"; // a FIFO would block the only thread
     return parseJunitCounts(readFileSync(file, "utf8")) ?? "missing";
   } catch {
     return "missing";

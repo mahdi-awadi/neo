@@ -89,6 +89,10 @@ export function splitCommands(command: string): string[] {
       continue;
     }
     if (c === "|") {
+      if (text[i - 1] === ">") {
+        cur += c; // `>|` forces a redirection over noclobber: not a pipe
+        continue;
+      }
       end();
       if (text[i + 1] === "|" || text[i + 1] === "&") i++;
       continue;
@@ -142,9 +146,14 @@ function redirectTargets(seg: string): string[] {
     if (c !== ">") continue;
     let j = i + 1;
     if (seg[j] === ">") j++;
-    if (seg[j] === "&") {
-      i = j;
-      continue;
+    if (seg[j] === "|") j++; // `>|`: the noclobber override
+    else if (seg[j] === "&") {
+      // `>&2` / `>&-` duplicate or close a descriptor; `>& file` (not a number) writes the file.
+      if (/^&(\d+|-)(?![^\s;&|<>])/.test(seg.slice(j))) {
+        i = j;
+        continue;
+      }
+      j++;
     }
     while (seg[j] === " " || seg[j] === "\t") j++;
     let target = "";
@@ -264,12 +273,51 @@ export function gitCall(seg: BashSegment): { repo: string; sub: string; args: st
 }
 
 /** The paths a file-writing command writes (`cp`/`mv`/`rsync`/`install`/`ln` their last argument or
- *  `-t DIR`; the others every path they name; `sed -i` its files). Empty for any other command. */
+ *  `-t DIR`; the others every path they name; `sed -i`, `perl -i` and `awk -i inplace` their files, not
+ *  the script; `dd` its `of=`). The program is matched by basename (`/bin/cp`). Empty for any other command. */
 export function writeTargets(seg: BashSegment): string[] {
   const { words } = seg;
-  const writes = WRITE_CMD.test(words[0]!) || (words[0] === "sed" && words.some((w) => w === "-i" || w.startsWith("-i")));
-  if (!writes) return [];
-  const t = words.indexOf("-t");
-  const paths = words.slice(1).filter((w, i, all) => !w.startsWith("-") && all[i - 1] !== "-t");
-  return t > 0 && words[t + 1] ? [words[t + 1]!] : /^(cp|mv|rsync|install|ln)$/.test(words[0]!) ? paths.slice(-1) : paths;
+  const prog = basename(words[0] ?? "");
+  const args = words.slice(1);
+  if (prog === "dd") return args.filter((w) => w.startsWith("of=") && w.length > 3).map((w) => w.slice(3));
+  if (prog === "sed" || prog === "perl" || prog === "awk" || prog === "gawk") return scriptWriteTargets(prog, args);
+  if (!WRITE_CMD.test(prog)) return [];
+  const t = args.indexOf("-t");
+  const paths = args.filter((w, i, all) => !w.startsWith("-") && all[i - 1] !== "-t");
+  return t >= 0 && args[t + 1] ? [args[t + 1]!] : /^(cp|mv|rsync|install|ln)$/.test(prog) ? paths.slice(-1) : paths;
+}
+
+/** The files `sed -i`, `perl -i` or `awk -i inplace` edit in place: the positional words that are not
+ *  the script (the first one unless -e/-f/-E gave it) and not the value of an option. Empty without the
+ *  in-place flag. */
+function scriptWriteTargets(prog: string, args: string[]): string[] {
+  const valued = prog === "sed" ? new Set(["-e", "-f", "--expression", "--file", "-l", "--line-length"]) : prog === "perl" ? new Set(["-e", "-E", "-I", "-M", "-m", "-x"]) : new Set(["-f", "-v", "-F", "-i", "-e", "--file", "--assign", "--include", "--source"]);
+  const scriptFlags = prog === "sed" ? ["-e", "-f", "--expression", "--file"] : prog === "perl" ? ["-e", "-E"] : ["-f", "--file", "--source", "-e"];
+  let inPlace = false;
+  let hasScript = false;
+  const pos: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k]!;
+    if (prog === "awk" || prog === "gawk") {
+      if (w === "-i" && args[k + 1] === "inplace") inPlace = true;
+      else if (w === "--include=inplace" || w === "-iinplace") inPlace = true;
+    } else if (prog === "sed" ? w === "--in-place" || w.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(w) : /^-[A-Za-z]*i/.test(w)) inPlace = true;
+    if (w.startsWith("-")) {
+      const flag = w.split("=")[0]!;
+      if (scriptFlags.includes(flag)) hasScript = true;
+      // `-e SCRIPT` is two words; `--expression=SCRIPT` and `-eSCRIPT` are one.
+      if (valued.has(w)) k++;
+      else if (prog === "sed" && /^-[A-Za-z]*[ef]$/.test(w)) {
+        hasScript = true;
+        k++;
+      } else if (prog === "perl" && /^-[A-Za-z]*[eE]$/.test(w)) {
+        hasScript = true;
+        k++;
+      }
+      continue;
+    }
+    pos.push(w);
+  }
+  if (!inPlace) return [];
+  return hasScript ? pos : pos.slice(1);
 }
