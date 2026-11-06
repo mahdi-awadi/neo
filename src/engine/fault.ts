@@ -59,6 +59,12 @@ function describe(err: unknown): { message: string; stack?: string } {
   }
 }
 
+/** One cause = one signature: `component|first line (200 chars), digits → #`, so a changing number
+ *  (retry_after, an id) does not make a new fault. Also the incident fingerprint of an engine fault. */
+export function faultSignature(component: string, message: string): string {
+  return `${component}|${message.split("\n")[0].slice(0, 200).replace(/\d+/g, "#")}`;
+}
+
 const ctxText = (ctx: FaultContext) =>
   Object.entries(ctx)
     .filter(([, v]) => v !== undefined && v !== null && v !== "")
@@ -87,7 +93,7 @@ export function createFaultReporter(sink: FaultSink, cfg: FaultCfg, now: () => n
 
       const t = now();
       // Digits are normalised so one cause with a changing number (retry_after, an id) is one signature.
-      const sig = `${component}|${message.split("\n")[0].slice(0, 200).replace(/\d+/g, "#")}`;
+      const sig = faultSignature(component, message);
       const prev = seen.get(sig);
       if (prev && t - prev.sentAt < cfg.dedupeMs) {
         prev.suppressed++;
