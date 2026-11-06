@@ -1595,3 +1595,69 @@ The operating-system user a worker process runs as. Today it is the engine's own
 ADR-0084 D3, 2026-11-06), so the write fence and the secret guard are tool-level only. A separate
 `neo-worker` user was proposed and declined.
 _Avoid_: sandbox user, service account
+
+**Claim** (ADR-0085):
+How a worker says its run ended, through the `report` tool: one status — `ready`, `blocked`, `failed`, `dropped`,
+`no_change_needed` or `handback` — with a short summary, what it ran and changed, and its risks. A claim is a
+statement the engine checks, never a status. The engine never reads a status from the worker's text.
+_Avoid_: report (for the message), result, final message, self-assessment
+
+**Verdict** (of an order):
+The status the engine gives an order that ended its task. A claim that is not a success is kept as it is; a
+success claim gets what the verification found: `ready`, `no_change_needed`, `failed`, `blocked` or `stale`.
+No claim is `unreported`. A verdict is bound to one revision. It is not the governor's allow/deny/escalate, an
+Execute verdict or a context-policy verdict.
+_Avoid_: status (alone), done flag, outcome (that is the run's ok or error)
+
+**Verification**:
+One run of an order's required checks at one commit, in a clean checkout the engine makes and then removes. It has
+a result (`pass`, `fail`, `blocked` or `unavailable`), a reason, its evidence and its lint findings. An order can
+have several (a retry, a re-verify).
+_Avoid_: gate (alone), CI run, test run
+
+**Verification mode**:
+How far verification goes for one project: `off` (as before), `observe` (claims and verifications are recorded;
+the todo is not affected) or `enforce` (the verdict decides the todo). Read once, when a dispatch starts.
+_Avoid_: strict mode, gating level
+
+**Verification policy**:
+A project's checks as the engine runs them: `.neo/checks.json` read at a commit, with each script alias replaced by
+the command it runs, plus the contents of the config files the checks depend on. It takes effect only when the
+operator accepts it. Each order freezes the accepted policy at its start, so a change made during a run never
+changes that run's checks.
+_Avoid_: checks file, CI config, policy (alone: also the failure policy and the governor's rules)
+
+**Verification profile**:
+The evidence an order needs before it can be `ready`. It comes from the order's work kind, its size and the paths
+its change touches, as a union, so a wrong work kind can only add evidence.
+_Avoid_: profile (alone: that is the worker profile), checklist
+
+**Work kind**:
+What kind of change an order makes: `feature`, `bug`, `chore`, `docs`, `ui`, `migration`, `contract` or
+`investigate`. The chief of staff sets it; without one it is `feature`.
+_Avoid_: task kind (a todo is not a task), kind (alone: that is the lane kind), type
+
+**Evidence**:
+One item a verification produced or checked: a command with its exit code, its time and a bounded part of its
+output; a capture file with its hash; or the reviewer's findings. Each item belongs to one verification, which
+binds it to the head and base commits, the frozen policy's hash and the check environment's id. Its source says
+whether the engine ran it or only checked a file the worker made.
+_Avoid_: proof, artifact (alone), logs
+
+**Acceptance item**:
+One condition a todo must meet to be done: `required-auto` (a command the engine runs in the verification),
+`required-human` (the operator confirms it with a tap) or `info` (shown, never blocks). Fixed when the todo is
+made; no worker can change one. A todo whose verdict is `ready` but which still has an unmet `required-human` item
+is `awaiting-acceptance`.
+_Avoid_: acceptance criterion (that is a spec's), checklist item
+
+**Held-out suite**:
+Tests for a project that the engine keeps outside the project folder and runs only in its own checkouts, against
+the non-test part of the change. The governor keeps worker tools out of its folder. Workers run as the engine's
+user, so that fence is tool-level: the suite measures how general a change is and must hold no secret.
+_Avoid_: hidden tests, private tests
+
+**Report finish**:
+The one follow-up the engine sends into an enforce-mode run that settled without a claim: call `report` now. At
+most once per run, into the same session.
+_Avoid_: report nudge, reminder
