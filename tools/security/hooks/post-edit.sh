@@ -9,7 +9,10 @@ file="$(printf '%s' "$input" | bun -e 'const j=JSON.parse(await Bun.stdin.text()
 [[ -n "$file" && -f "$file" ]] || exit 0
 dir="$(dirname "$file")"
 repo="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || echo "$dir")"
-out="$(timeout 60 bash "$kit/scan.sh" file "$repo" "$file" 2>&1)"; rc=$?
+# No fixed limit (#1194): NEO_SCAN_TIMEOUT_S (seconds, 0 or unset = none) is the only cut.
+limit="${NEO_SCAN_TIMEOUT_S:-0}"; [[ "$limit" =~ ^[0-9]{1,7}$ ]] || limit=0
+t=(); ((limit > 0)) && t=(timeout "$limit")
+out="$("${t[@]}" bash "$kit/scan.sh" file "$repo" "$file" 2>&1)"; rc=$?
 if [[ $rc -eq 1 ]]; then
   { echo "Security scan found NEW high/critical issues in $file — fix them before continuing:"; echo "$out"; } >&2
   exit 2

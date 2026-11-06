@@ -508,11 +508,11 @@ function renderOpenDecisions(rows: DecisionRow[], now: number, staleHours: numbe
     .join("\n");
 }
 
-/** A built-in loop's goal carries no timeout of its own; `loops.goalTimeoutMs` (0 = none) supplies it. A loop that
+/** A loop's goal with no timeout of its own (built-in or custom) gets `loops.goalTimeoutMs` (0 = none). A loop that
  *  sets its own `timeoutMs` keeps it. */
 function withGoalTimeout(loop: LoopDef, cfg?: NeoConfig): LoopDef {
   const ms = cfg?.loops?.goalTimeoutMs ?? 0;
-  if (ms <= 0 || loop.goal.timeoutMs !== undefined || !isBuiltin(loop.name)) return loop;
+  if (ms <= 0 || loop.goal.timeoutMs !== undefined) return loop;
   return { ...loop, goal: { ...loop.goal, timeoutMs: ms } };
 }
 

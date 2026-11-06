@@ -26,7 +26,8 @@ case "$1" in
     if [[ "$1" == "-i" ]]; then cat >/dev/null; exit 0; fi
     if [[ "$1" == "-w" ]]; then
       shift 3 # -w <dir> <container>
-      [[ "$1" == timeout && "$3" == semgrep ]] || exit 0
+      [[ "$1" == timeout ]] && shift 2 # an optional "timeout N" before the tool
+      [[ "$1" == semgrep ]] || exit 0
       files=(); for a in "$@"; do [[ "$a" == src/* ]] && files+=("$a"); done
       echo "part \${#files[@]} \${files[*]}" >> "$FAKE_DOCKER_LOG"
       for f in "\${files[@]}"; do [[ "$f" == *slow* ]] && exit 124; done
@@ -78,11 +79,29 @@ describe("security scan: semgrep in parts (ADR-0051)", () => {
     expect(b.incomplete.filter((m: { tool: string }) => m.tool === "semgrep")).toEqual([]);
   });
 
-  test("defaults: 200 files a part, 1800 s; an invalid value falls back to the default", () => {
+  test("defaults: 200 files a part, no time limit; an invalid value falls back to the default", () => {
     const s = setup(["src/a.ts", "src/b.ts"], { semgrepChunkFiles: "2; touch /tmp/x", semgrepTimeoutSec: -5 });
     expect(s.run("baseline", s.repo).exitCode).toBe(0);
     expect(parts(s.log()).map((l) => Number(l.split(" ")[1]))).toEqual([2]);
-    expect(s.log()).toContain("timeout 1800 semgrep");
+    expect(s.log()).not.toMatch(/ timeout \d/);
+  });
+
+  test("NEO_SCAN_TIMEOUT_S sets one limit for semgrep parts and gitleaks; garbage means none (#1194)", () => {
+    const s = setup(["src/a.ts"], {}, { NEO_SCAN_TIMEOUT_S: "45" });
+    expect(s.run("baseline", s.repo).exitCode).toBe(0);
+    expect(s.log()).toContain("timeout 45 semgrep");
+    const g = setup(["src/a.ts"], {}, { NEO_SCAN_TIMEOUT_S: "5; touch /tmp/x" });
+    expect(g.run("baseline", g.repo).exitCode).toBe(0);
+    expect(g.log()).not.toMatch(/ timeout \d/);
+  });
+
+  test("semgrep's per-rule limit stays 20 s and is configurable (0 = none)", () => {
+    const d = setup(["src/a.ts"]);
+    d.run("baseline", d.repo);
+    expect(d.log()).toContain("--timeout 20 ");
+    const z = setup(["src/a.ts"], {}, { NEO_SEMGREP_RULE_TIMEOUT_S: "0" });
+    z.run("baseline", z.repo);
+    expect(z.log()).toContain("--timeout 0 ");
   });
 
   test("a part that times out is a missing part; the other parts' findings are kept", () => {
@@ -140,8 +159,8 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
     // Each module standalone, as its own build sees it; go.mod/go.sum as written, never a stale vendor/.
     expect(go).toContain("-e GOWORK=off -e GOFLAGS=-buildvcs=false -mod=readonly -e OSV_BIN_URL=");
     expect(go).toMatch(/\/security\/osv-go\.sh:\/kit\/osv-go\.sh:ro /);
-    // The whole script, downloads and module loading too, runs under the time limit.
-    expect(go).toContain(`--entrypoint timeout ${pin("GO_IMAGE")} 2400 sh /kit/osv-go.sh ${s.repo} /meta/modules.txt /meta/go-versions.txt /neo`);
+    // No fixed limit: with no osvTimeoutSec the script starts through `env`, with no timer.
+    expect(go).toContain(`--entrypoint env ${pin("GO_IMAGE")} sh /kit/osv-go.sh ${s.repo} /meta/modules.txt /meta/go-versions.txt /neo`);
   });
 
   test("a local replace target that is only a mount placeholder is linked to the repo's module, in the overlay", () => {

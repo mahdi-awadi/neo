@@ -21,7 +21,7 @@ test("valid input builds a normalized LoopDef", () => {
   if ("def" in r) {
     expect(r.def.name).toBe("nightly-fmt"); // slugified
     expect(r.def.usage).toBe("/loop nightly-fmt");
-    expect(r.def.goal).toEqual({ kind: "command", command: ["sh", "-c", "gofmt -l ."], timeoutMs: 120000 });
+    expect(r.def.goal).toEqual({ kind: "command", command: ["sh", "-c", "gofmt -l ."] });
     expect(r.def.trigger).toEqual({ kind: "cron", expr: "0 4 * * *" });
     expect(r.def.bounds.maxIterations).toBe(3);
   }
@@ -43,7 +43,7 @@ test("goal kind requires its field", () => {
     error: expect.stringContaining("criteria"),
   });
   const j = validateLoopInput(base({ goalKind: "judge", goalCriteria: "docs ok", goalCommand: undefined }), opts);
-  expect("def" in j && j.def.goal).toEqual({ kind: "judge", criteria: "docs ok", timeoutMs: 120000 });
+  expect("def" in j && j.def.goal).toEqual({ kind: "judge", criteria: "docs ok" });
 });
 
 test("trigger kind requires its field; interval converts to ms", () => {
@@ -159,4 +159,11 @@ test("observe, preamble, askOperator are copied only when set", () => {
 test("review 5: a built-in gate together with a prompt is refused (a built-in's context is not a prompt section)", () => {
   expect(validateLoopInput(base({ gateBuiltin: "incident-sweep", prompt: "do it" }), opts)).toEqual({ error: expect.stringContaining("built-in gate") });
   expect(okDef(validateLoopInput(base({ gateCommand: "x", prompt: "do it" }), opts)).gate?.kind).toBe("command");
+});
+
+test("a custom loop with no goal timeout gets no timer; an explicit one is kept", () => {
+  const r = validateLoopInput(base(), opts);
+  expect("def" in r && "timeoutMs" in r.def.goal).toBe(false);
+  const e = validateLoopInput(base({ goalTimeoutMs: 5000 }), opts);
+  expect("def" in e && e.def.goal.timeoutMs).toBe(5000);
 });

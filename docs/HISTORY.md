@@ -1541,3 +1541,21 @@ makes the engine send the plan again as a new card. The only edit made to plan f
   codex-planner-parity, codex-queue-side-lanes, codex-project-routing and sent-files task 1 (`file-kind.ts`).
   codex-worker-workspace-grants was already fully ticked. Still open on purpose: optional-github-protection (needs
   an approved push), task-history step 20 (needs the embedder), sent-files from task 2 on.
+
+## 2026-11-06 — no fixed limits (#1194)
+
+Operator order: no limit on any task or job he never gave; every limit is configurable, not fixed. Built on
+`dev`; **live after the next reload** (ADR-0054).
+
+- **Worker shell.** `workerShell.defaultTimeoutMs` / `maxTimeoutMs` set Claude Code's `BASH_DEFAULT_TIMEOUT_MS` /
+  `BASH_MAX_TIMEOUT_MS`; `0` = the largest timer delay (no practical limit).
+- **Silence abort is opt-in.** `dispatchStallMs` defaults to `0` (off).
+- **Work limits to 0 (= none).** Verification (`checkTimeoutMs`, `totalTimeoutMs`, `securitySignals.timeoutMs`,
+  `review.timeoutMs`, `review.maxTurns`), loop goals (`loops.goalTimeoutMs`; a custom loop no longer defaults to
+  120 s) and gates (`loops.gateTimeoutMs` accepts 0), the post-edit hook timeout (1 day), and the security scans
+  (`NEO_SCAN_TIMEOUT_S`, `semgrepTimeoutSec`, `osvTimeoutSec`, all default none; the 60 s hook cut is gone).
+- **`engineTimeouts`.** The engine's own call bounds are one config block (`0` = none).
+- **Kept as safety bounds (configurable):** the engine guards `engineTimeouts` (git reads, docker API, worktree
+  remove...), `verify.gitTimeoutMs` (60 s, verification git reads), `update-sys` `DEFAULT_EXEC_TIMEOUT_MS`,
+  semgrep's per-rule bound (`NEO_SEMGREP_RULE_TIMEOUT_S`, 20 s) and the rule-pack download
+  (`NEO_RULES_FETCH_TIMEOUT_S`, 30 s).

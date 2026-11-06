@@ -23,12 +23,21 @@ work="$(mktemp -d /tmp/neo-sec.XXXXXX)"; trap 'rm -rf "$work"' EXIT
 specs=()
 
 src="$repo" # where the scanned files are read from (staged: a copy of the index)
-# Inner limit for one gitleaks run in its warm container, so a hook killed by its own timeout
-# never leaves a scan running there. The write-time hook allows 60 s.
-inner_timeout=$([[ "$mode" == file ]] && echo 50 || echo 1800)
+# No fixed limit (#1194): a scan is never cut by a limit nobody chose. NEO_SCAN_TIMEOUT_S (seconds, 0 or unset
+# = none) is the one switch for the gitleaks run, every semgrep part and the Go analysis; the per-repo keys
+# semgrepTimeoutSec / osvTimeoutSec stay as finer settings. A value that is not a whole number counts as 0.
+scan_timeout_env="${NEO_SCAN_TIMEOUT_S:-}"
+[[ "$scan_timeout_env" =~ ^[0-9]{1,7}$ ]] || scan_timeout_env=""
+inner_timeout="${scan_timeout_env:-0}"
+# tlimit N → the `timeout N` words, or nothing when N is 0 (read as: "${t[@]}" via mapfile-free array).
+tlimit() { if (($1 > 0)); then echo "timeout $1"; fi; }
 
 cfg_get() { # key → the value (arrays one per line)
   [[ -f "$cfg" ]] && bun -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=c[process.argv[2]];if(v!==undefined)console.log(Array.isArray(v)?v.join("\n"):typeof v==="object"?JSON.stringify(v):v)' "$cfg" "$1" 2>/dev/null
+}
+cfg_nn() { # key default → a whole number >= 0 from config.json (0 = no limit), else the default
+  local v; v="$(cfg_get "$1")"
+  if [[ "$v" =~ ^[0-9]{1,7}$ ]]; then echo "$v"; else echo "$2"; fi
 }
 cfg_int() { # key default → a positive integer from config.json, else the default
   local v; v="$(cfg_get "$1")"
@@ -38,7 +47,10 @@ cfg_int() { # key default → a positive integer from config.json, else the defa
 # Semgrep runs in parts (ADR-0051): each part is staged, scanned and removed on its own, under its own
 # time limit, so a slow part loses only its own files. Per repo in .security/config.json.
 semgrep_part="$(cfg_int semgrepChunkFiles 200)"
-semgrep_timeout=$([[ "$mode" == file ]] && echo 50 || cfg_int semgrepTimeoutSec 1800)
+semgrep_timeout="${scan_timeout_env:-$(cfg_nn semgrepTimeoutSec 0)}"
+# Semgrep's own per-rule, per-file limit (a safety bound, kept at 20 s): NEO_SEMGREP_RULE_TIMEOUT_S, 0 = none.
+semgrep_rule_timeout="${NEO_SEMGREP_RULE_TIMEOUT_S:-20}"
+[[ "$semgrep_rule_timeout" =~ ^[0-9]{1,5}$ ]] || semgrep_rule_timeout=20
 # A scan that produced no result is a missing part, recorded in the baseline/report (ADR-0051).
 missing_part() { printf '%s\t%s\n' "$1" "$2" >> "$work/missing"; } # tool detail
 
@@ -60,11 +72,11 @@ run_semgrep() { # repo-relative files...
       id="$(sec_stage "$SEC_SEMGREP_CTR" "$src" "${part[@]}")" || {
         sec_warn "could not stage semgrep part $k/$n — skipped"; missing_part semgrep "part $k/$n (${#part[@]} files): could not stage its files"; continue
       }
-      docker exec -w "/scan/$id" "$SEC_SEMGREP_CTR" timeout "$semgrep_timeout" semgrep scan --experimental --metrics=off \
-        --disable-version-check --quiet --json --timeout 20 "${configs[@]}" "${part[@]}" > "$work/semgrep-$k.json" 2>"$work/semgrep-$k.err"
+      docker exec -w "/scan/$id" "$SEC_SEMGREP_CTR" $(tlimit "$semgrep_timeout") semgrep scan --experimental --metrics=off \
+        --disable-version-check --quiet --json --timeout "$semgrep_rule_timeout" "${configs[@]}" "${part[@]}" > "$work/semgrep-$k.json" 2>"$work/semgrep-$k.err"
       if [[ ! -s "$work/semgrep-$k.json" ]]; then # semgrep exits non-zero with findings too: only no output is a miss
-        sec_warn "semgrep part $k/$n did not finish (timeout ${semgrep_timeout}s or error) — its findings are missing"
-        missing_part semgrep "part $k/$n (${#part[@]} files, from ${part[0]}): no output — timeout ${semgrep_timeout}s or error"
+        sec_warn "semgrep part $k/$n did not finish (limit ${semgrep_timeout}s, 0 = none, or error) — its findings are missing"
+        missing_part semgrep "part $k/$n (${#part[@]} files, from ${part[0]}): no output — limit ${semgrep_timeout}s (0 = none) or error"
       fi
       sec_unstage "$SEC_SEMGREP_CTR" "$id"
     done
@@ -83,10 +95,10 @@ run_gitleaks_files() { # repo-relative files...
     id="$(sec_stage "$SEC_GITLEAKS_CTR" "$src" "${rel[@]}")" || {
       sec_warn "could not stage files for gitleaks — skipped"; missing_part gitleaks "file scan: could not stage its files"; exit 0
     }
-    docker exec -w "/scan/$id" "$SEC_GITLEAKS_CTR" timeout "$inner_timeout" gitleaks dir . --no-banner --exit-code 0 --report-format json \
+    docker exec -w "/scan/$id" "$SEC_GITLEAKS_CTR" $(tlimit "$inner_timeout") gitleaks dir . --no-banner --exit-code 0 --report-format json \
       --report-path "/tmp/$id.json" >/dev/null 2>&1
     docker exec "$SEC_GITLEAKS_CTR" cat "/tmp/$id.json" > "$work/gitleaks-files.json" 2>/dev/null
-    [[ -s "$work/gitleaks-files.json" ]] || missing_part gitleaks "file scan (${#rel[@]} files): no output — timeout ${inner_timeout}s or error"
+    [[ -s "$work/gitleaks-files.json" ]] || missing_part gitleaks "file scan (${#rel[@]} files): no output — limit ${inner_timeout}s (0 = none) or error"
     docker exec "$SEC_GITLEAKS_CTR" rm -f "/tmp/$id.json" >/dev/null 2>&1
     sec_unstage "$SEC_GITLEAKS_CTR" "$id"
   ) &
@@ -130,7 +142,9 @@ osv_go_lock="${NEO_SEC_OSV_LOCK:-/tmp/neo-sec-osv-go.lock}" # one Go analysis at
 
 run_osv() {
   local mem limit wait tags fd line failed=()
-  mem="$(cfg_int osvMemoryMb 8192)"; limit="$(cfg_int osvTimeoutSec 2400)"; wait="$(cfg_int osvLockWaitSec 600)"
+  mem="$(cfg_int osvMemoryMb 8192)"; limit="${scan_timeout_env:-$(cfg_nn osvTimeoutSec 0)}"; wait="$(cfg_int osvLockWaitSec 600)"
+  # Without a limit the image starts the script through `env` (no timer); with one, through `timeout N`.
+  local osv_entry=env osv_pre=(); ((limit > 0)) && { osv_entry=timeout; osv_pre=("$limit"); }
   tags="$(cfg_get osvGoTags)"
   [[ "$tags" =~ ^[A-Za-z0-9_.,]*$ ]] || { sec_warn "osvGoTags ignored: only letters, digits, _ . and , are allowed"; tags=""; }
   mkdir -p "$work/osv-up" "$work/osv-wk" "$work/osv-meta"
@@ -150,7 +164,7 @@ run_osv() {
         -e GOMODCACHE=/neo/mod -e GOCACHE=/neo/build -e CGO_ENABLED=0 -e GOWORK=off \
         -e GOFLAGS="-buildvcs=false -mod=readonly${tags:+ -tags=$tags}" \
         -e OSV_BIN_URL="$OSV_BIN_URL" -e OSV_BIN_SHA256="$OSV_BIN_SHA256" \
-        --entrypoint timeout "$GO_IMAGE" "$limit" sh /kit/osv-go.sh "$repo" /meta/modules.txt /meta/go-versions.txt /neo \
+        --entrypoint "$osv_entry" "$GO_IMAGE" "${osv_pre[@]}" sh /kit/osv-go.sh "$repo" /meta/modules.txt /meta/go-versions.txt /neo \
         > "$work/osv.json" 2>>"$work/osv-go.err" || true
     else
       echo "another Go analysis held the host lock for ${wait}s" >> "$work/osv-go.err"

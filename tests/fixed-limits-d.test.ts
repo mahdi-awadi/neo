@@ -138,6 +138,12 @@ describe("loops", () => {
     expect(withCfg.goal.timeoutMs).toBe(45_000);
     expect(resolveDreamLoop(green, { loops: DEFAULT_LOOPS_CFG } as never).goal.timeoutMs).toBeUndefined();
   });
+  test("a custom loop with no goal timeout gets loops.goalTimeoutMs; none by default", () => {
+    const r = validateLoopInput({ name: "cust-1", summary: "s", folder: tmpdir(), prompt: "p", triggerKind: "manual", goalKind: "command", goalCommand: "true", maxIterations: 1 }, { existingNames: [], root: "/" });
+    if (!("def" in r)) throw new Error(JSON.stringify(r));
+    expect(resolveDreamLoop(r.def, { loops: DEFAULT_LOOPS_CFG } as never).goal.timeoutMs).toBeUndefined();
+    expect(resolveDreamLoop(r.def, { loops: { ...DEFAULT_LOOPS_CFG, goalTimeoutMs: 30_000 } } as never).goal.timeoutMs).toBe(30_000);
+  });
   test("the gate timeout bound accepts any whole number >= 0", () => {
     const base = { name: "x1", summary: "s", folder: tmpdir(), prompt: "p", triggerKind: "manual" as const, gateCommand: "true" };
     const opts = { existingNames: [], root: "/" };

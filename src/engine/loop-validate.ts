@@ -97,16 +97,18 @@ export function validateLoopInput(
   if (!prompt && !gate) return { error: "prompt is required unless the loop has a gate" };
   const scriptOnly = !prompt && gate !== undefined;
 
-  const timeoutMs = input.goalTimeoutMs ?? 120000;
+  // No fixed goal timeout (#1194): none unless the loop sets one; `loops.goalTimeoutMs` supplies the default at run time.
+  const timeoutMs = input.goalTimeoutMs;
+  const timeoutField = timeoutMs !== undefined ? { timeoutMs } : {};
   let goal: LoopDef["goal"];
   if (scriptOnly && input.goalKind === undefined) {
     goal = SCRIPT_ONLY_GOAL;
   } else if (input.goalKind === "command") {
     if (!input.goalCommand?.trim()) return { error: "a command goal needs a command" };
-    goal = { kind: "command", command: ["sh", "-c", input.goalCommand.trim()], timeoutMs };
+    goal = { kind: "command", command: ["sh", "-c", input.goalCommand.trim()], ...timeoutField };
   } else if (input.goalKind === "judge") {
     if (!input.goalCriteria?.trim()) return { error: "a judge goal needs criteria" };
-    goal = { kind: "judge", criteria: input.goalCriteria.trim(), timeoutMs };
+    goal = { kind: "judge", criteria: input.goalCriteria.trim(), ...timeoutField };
   } else {
     return { error: "goalKind must be command or judge" };
   }
