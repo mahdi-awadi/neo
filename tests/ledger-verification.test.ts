@@ -31,7 +31,7 @@ test("migration 19 upgrades a v18 ledger and keeps its rows", () => {
   v18.run(`INSERT INTO outcomes (order_id, status, summary, at) VALUES ('o1', 'done', 's', 2)`);
   v18.close();
   const db = new Database(path);
-  expect(migrate(db, { path })).toEqual({ from: 18, to: 19, backup: `${path}.bak-v18` });
+  expect(migrate(db, { path, migrations: MIGRATIONS.filter((x) => x.version <= 19) })).toEqual({ from: 18, to: 19, backup: `${path}.bak-v18` });
   expect(db.query(`SELECT todo_id, work_kind, base_sha, policy_hash, verify_mode FROM orders`).get()).toEqual({ todo_id: null, work_kind: null, base_sha: null, policy_hash: null, verify_mode: null });
   expect(db.query(`SELECT status, summary, claim, verdict, tokens FROM outcomes`).get()).toEqual({ status: "done", summary: "s", claim: null, verdict: null, tokens: null });
   expect(db.query(`SELECT work_kind, acceptance, passes FROM project_todos`).get()).toEqual({ work_kind: null, acceptance: null, passes: null });

@@ -275,3 +275,45 @@ test("migration 18 adds the todo size columns to a v17 ledger with rows; backup 
   expect(t!.sizeBy).toBeUndefined();
   expect(t!.sizeUp).toBeUndefined();
 });
+
+// ADR-0086 spec §9: causes, incidents, loop runs, the todo's incident link and four loop_state columns.
+test("migration 20 upgrades a v19 ledger with rows; backup and reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-mig-"));
+  const path = join(dir, "ledger.db");
+  const v19 = new Database(path);
+  migrate(v19, { path, migrations: MIGRATIONS.filter((x) => x.version <= 19) });
+  v19.run(`INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p', '/f', 'b', 'interactive', 'operator', 1, 'queued', 1)`);
+  v19.run(`INSERT INTO orders (id, source, folder, task, chat_id, created_at) VALUES ('o1', 'neo', '/f', 'x', -2, 1)`);
+  v19.run(`INSERT INTO outcomes (order_id, status, summary, at) VALUES ('o1', 'done', 's', 2)`);
+  v19.run(`INSERT INTO loop_state (name, enabled) VALUES ('l1', 1)`);
+  const tables = ["project_todos", "orders", "outcomes", "loop_state"];
+  const counts = (db: Database) => tables.map((t) => (db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n);
+  const rowsBefore = counts(v19);
+  v19.close();
+
+  const db = new Database(path);
+  expect(migrate(db, { path })).toEqual({ from: 19, to: 20, backup: `${path}.bak-v19` });
+  expect(existsSync(`${path}.bak-v19`)).toBe(true);
+  expect(counts(db)).toEqual(rowsBefore);
+  for (const t of ["causes", "incidents", "loop_runs"]) {
+    expect((db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n).toBe(0);
+  }
+  expect(db.query(`SELECT incident_id FROM project_todos`).get()).toEqual({ incident_id: null });
+  expect(db.query(`SELECT observe, quiet_runs, cap_notice_day, gate_notice_day FROM loop_state`).get()).toEqual({
+    observe: null, quiet_runs: 0, cap_notice_day: null, gate_notice_day: null,
+  });
+  const inc = `INSERT INTO incidents (project, folder, fingerprint, source, env, title, first_seen, last_seen, state, opened_at, updated_at) VALUES ('p', '/f', 'fp', 'command', 'dev', 't', 1, 1, 'open', 1, 1)`;
+  db.run(inc);
+  expect(() => db.run(inc)).toThrow();
+  const idx = (t: string) => (db.query(`PRAGMA index_list(${t})`).all() as { name: string }[]).map((r) => r.name);
+  expect(idx("causes")).toEqual(expect.arrayContaining(["idx_causes_order", "idx_causes_todo"]));
+  expect(idx("incidents")).toContain("idx_incidents_state");
+  expect(idx("project_todos")).toContain("idx_todos_incident");
+  expect(idx("loop_runs")).toEqual(expect.arrayContaining(["idx_loop_runs_loop", "idx_loop_runs_folder"]));
+  db.close();
+
+  const again = new Database(path);
+  expect(migrate(again, { path })).toEqual({ from: 20, to: 20, backup: undefined });
+  again.close();
+  expect(openLedger(path).listTodos({}).length).toBe(1);
+});

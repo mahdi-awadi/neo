@@ -563,6 +563,74 @@ function verification(db: Database): void {
   db.run(`ALTER TABLE project_todos ADD COLUMN passes TEXT`);
 }
 
+/** Version 20 — find the bug (WCCA W2, ADR-0086, spec §9): `causes` (a recorded cause per todo or order, with
+ *  revisions), `incidents` (one row per project and fingerprint, unique), the todo's `incident_id` link, `loop_runs`
+ *  (one row per loop fire, the daily cap sums it) and four `loop_state` columns (observe, quiet runs, the cap and
+ *  gate notice days). No history-feed trigger watches these tables or columns (the v17 triggers watch other
+ *  columns), so these writes add no feed row. Frozen once shipped. */
+function findTheBug(db: Database): void {
+  db.run(`CREATE TABLE causes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL, todo_id INTEGER, project TEXT NOT NULL, folder TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    file TEXT, line INTEGER,
+    cause_project TEXT,
+    body TEXT NOT NULL,
+    head_sha TEXT,
+    recorded_at INTEGER NOT NULL, supported_at INTEGER, supported_by INTEGER
+  )`);
+  db.run(`CREATE INDEX idx_causes_order ON causes (order_id, id)`);
+  db.run(`CREATE INDEX idx_causes_todo ON causes (todo_id, id)`);
+  db.run(`CREATE TABLE incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL, folder TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    source TEXT NOT NULL,
+    env TEXT NOT NULL,
+    title TEXT NOT NULL, excerpt TEXT, url TEXT, trace_id TEXT,
+    events INTEGER NOT NULL DEFAULT 0, users INTEGER,
+    first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+    cause_id INTEGER, fix_sha TEXT, fix_order_id TEXT, test_path TEXT,
+    what_changed_from TEXT, what_changed_to TEXT,
+    state TEXT NOT NULL,
+    opened_at INTEGER NOT NULL, fix_verified_at INTEGER,
+    deployed_at INTEGER, deployed_sha TEXT, deployed_by TEXT,
+    observed_until INTEGER, observed_at INTEGER,
+    resolved_at INTEGER, resolved_by TEXT,
+    reopened_count INTEGER NOT NULL DEFAULT 0, sweep_attempts INTEGER NOT NULL DEFAULT 0,
+    ticket_note_id TEXT, updated_at INTEGER NOT NULL,
+    UNIQUE (project, fingerprint)
+  )`);
+  db.run(`CREATE INDEX idx_incidents_state ON incidents (state, project)`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN incident_id INTEGER`);
+  db.run(`CREATE INDEX idx_todos_incident ON project_todos (incident_id)`);
+  db.run(`CREATE TABLE loop_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    loop TEXT NOT NULL, folder TEXT NOT NULL,
+    how TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    observe INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL, ended_at INTEGER,
+    gate TEXT NOT NULL,
+    gate_detail TEXT,
+    outcome TEXT,
+    iterations INTEGER NOT NULL DEFAULT 0,
+    tokens TEXT,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    denials TEXT,
+    output INTEGER NOT NULL DEFAULT 0,
+    detail TEXT, thread_id INTEGER
+  )`);
+  db.run(`CREATE INDEX idx_loop_runs_loop ON loop_runs (loop, started_at)`);
+  db.run(`CREATE INDEX idx_loop_runs_folder ON loop_runs (folder, started_at)`);
+  db.run(`ALTER TABLE loop_state ADD COLUMN observe INTEGER`);
+  db.run(`ALTER TABLE loop_state ADD COLUMN quiet_runs INTEGER NOT NULL DEFAULT 0`);
+  db.run(`ALTER TABLE loop_state ADD COLUMN cap_notice_day TEXT`);
+  db.run(`ALTER TABLE loop_state ADD COLUMN gate_notice_day TEXT`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -583,6 +651,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 17, name: "history change feed", up: historyFeed },
   { version: 18, name: "todo sizes", up: todoSizes },
   { version: 19, name: "verification", up: verification },
+  { version: 20, name: "find the bug", up: findTheBug },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good
