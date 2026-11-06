@@ -17,6 +17,9 @@
 - Decision 2 (worker user): operator chose **keep as today** (#860630d4). W0.5 and W0.6 are dropped
   (ADR-0084 D3/D4).
 - Decision 3 (Codex approval): operator chose **keep asking** (#a26f32a3). W0.2 changes no code (ADR-0084 D2).
+- **W0 done on `dev` (not live until restart):** ADR-0084 + CONTEXT terms `ea2873f`; W0.4 `runCommand`
+  `1a64ccf`; W0.7 tokens on results, `rate_limit_sample` events and `tools/metrics-snapshot.ts` `7632a25`.
+  W0.2/W0.5/W0.6 closed by decisions; W0.3 done earlier. W0.1: the operator's `/reload` (approved).
 - Note: ADR-0083 (`bf45749`) moved the big/standard preamble ceilings to 5,900/5,550; use the current test
   values, not the 5,850 written below.
 
