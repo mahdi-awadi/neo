@@ -301,7 +301,11 @@ export function createVerifyHub(d: {
         if (!head) return { ok: false, text: `cannot read HEAD of ${todo.folder}: not re-verified` };
         // The project's CURRENTLY accepted policy, resolved at the current HEAD (§7.4); the run's own freeze is not reused.
         const frozen = freezeAndReconcile({ ledger: d.ledger, cfg, now: d.now() }, todo.folder, head, todo.project);
+        // W2: the order's own bug flag, frozen at its start as a `bug_flow` event; an order without one (it started
+        // before the flow, or the event was pruned) re-verifies as W1 did. The live flag is never read here.
+        const bug = d.ledger.listEvents({ kind: "bug_flow", orderId, limit: 1 }).length > 0;
         const v = await hub.verify({
+          bug,
           orderId, todoId: todo.id, project: todo.project, folder: todo.folder, repoFolder: todo.folder,
           workKind: dispatchWorkKind(todo), size: todo.size, ...(todo.laneKind ? { laneKind: todo.laneKind } : {}),
           brief: todo.brief, claim, ...(facts.baseSha ? { baseSha: facts.baseSha } : {}),

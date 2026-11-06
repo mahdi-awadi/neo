@@ -444,7 +444,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const dir = cwd ?? wt;
     if (!dir) return { ev: { ...ev, exit: null, note: "unavailable: no worktree" }, output: "" };
     if (i.signal?.aborted) return { ev: { ...ev, exit: null, note: "unavailable: aborted" }, output: "" };
-    if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: "skipped: total time budget" }, output: "" };
+    if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: BUDGET_NOTE }, output: "" };
     const r = await d.run(argv, { cwd: dir, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env: cwd ? envIn(cwd) : env, ...(i.signal ? { signal: i.signal } : {}) });
     const text = r.stdout + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
     const done: Evidence = {
@@ -534,6 +534,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     if (o.acceptancePasses) passes.push(...o.acceptancePasses);
     if (o.cleanup) s.cleanups.push(o.cleanup);
     if (o.blocked) producerBlocked ??= o.blocked;
+    // A producer that ran out of the total time budget is edge 20 (blocked / fail below), never `unavailable`.
+    if (o.unavailable?.endsWith(BUDGET_NOTE)) return undefined;
     return o.unavailable;
   };
   for (const kind of PRODUCER_ORDER) {
@@ -553,7 +555,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
 
   // 14. Result.
   const withPasses = <T extends Outcome>(o: T): T => (passes.length ? { ...o, passes } : o);
-  const BUDGET = "skipped: total time budget";
+  const BUDGET = BUDGET_NOTE;
   const engineSide = s.evidence.find((e) => isEngineSide(e) && e.note !== BUDGET);
   if (engineSide) return { ...unavailable(`${engineSide.name}: ${engineSide.note?.replace(/^(unavailable|skipped): /, "") ?? "engine failure"}`), ...(tokens ? { tokens } : {}) };
   // Edge 20: a budget overrun is `fail` when a check that ran failed, else `blocked` "verification budget exceeded".
@@ -564,13 +566,17 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   }
   const blockReason = missing ?? producerBlocked;
   if (blockReason) return withPasses({ result: "blocked", reason: blockReason, cacheable: true, ...(tokens ? { tokens } : {}) });
-  const bad = s.evidence.find((e) => !e.ok);
+  // A failed reproduction names itself (the `reproduced` item carries the spec's text), not the run item that failed first.
+  const bad = s.evidence.find((e) => e.kind === "reproduction" && e.name === "reproduced" && !e.ok) ?? s.evidence.find((e) => !e.ok);
   if (bad) {
     return withPasses({ result: "fail", reason: failReason(bad), cacheable: true, ...(tokens ? { tokens } : {}) });
   }
   const checks = s.evidence.filter((e) => e.kind === "check" && e.ok).length;
   return withPasses({ result: "pass", reason: `${checks} checks passed`, cacheable: true, ...(tokens ? { tokens } : {}) });
 }
+
+/** The note of an item skipped because the verification's total time budget ran out. */
+const BUDGET_NOTE = "skipped: total time budget";
 
 /** The reason of a failed item. A worker artifact or review item has no command: its note is the reason. */
 function failReason(bad: Evidence): string {

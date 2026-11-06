@@ -26,6 +26,8 @@ export interface VerifyFinishCtx {
   baseSha?: string;
   acceptance: AcceptanceItem[];
   provider: "claude" | "codex";
+  /** W2: the order's find-the-bug flag, decided once at the order's start (never read live again). */
+  bug?: boolean;
   checkRetries: number;
   /** Set when the Stop hook is on for this run (enforce + Claude + `stopHook`): it owns the retries. */
   stopHook?: { maxContinues: number };
@@ -106,6 +108,7 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
         orderId: order.id, ...(order.todoId !== undefined ? { todoId: order.todoId } : {}), project: order.project,
         folder: order.folder, repoFolder: order.repoFolder, workKind: order.workKind, size: order.size,
         ...(order.laneKind ? { laneKind: order.laneKind } : {}), brief: order.brief, claim,
+        ...(ctx.bug !== undefined ? { bug: ctx.bug } : {}),
         ...(ctx.baseSha ? { baseSha: ctx.baseSha } : {}), frozen: ctx.frozen, acceptance: ctx.acceptance, trigger,
         evidenceInbox: join(order.folder, ".neo", "evidence", order.id.slice(0, 8)),
         ...(deps.signal ? { signal: deps.signal } : {}),

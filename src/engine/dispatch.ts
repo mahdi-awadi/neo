@@ -1152,6 +1152,8 @@ export async function dispatchToProject(
     const bugHub = bugHubOf(verifyHub);
     const bugCfg = verifying ? verifyHub?.cfg() : undefined;
     const bugOn = !!bugHub && !!bugCfg && workKind === "bug" && (!sideKind || sideKind === "code") && bugHub.bugFor(verifyProject);
+    // Frozen with the order: every verification of it (settle, stop, end, a later reverify) reads this, never the live flag.
+    if (bugOn) event("bug_flow", { orderId: order.id, folder, data: { project: verifyProject } });
     const pick = (fromPolicy: string[] | undefined, fallback: string[]): string[] => (fromPolicy && fromPolicy.length > 0 ? fromPolicy : fallback);
     const bugTestGlobs = bugOn ? pick(frozen.kind === "frozen" ? frozen.policy.paths.tests : undefined, bugCfg!.bug.testGlobs) : [];
     const bugDocGlobs = bugOn ? pick(frozen.kind === "frozen" ? frozen.policy.paths.docs : undefined, bugCfg!.pathKinds.docs) : [];
@@ -1266,26 +1268,6 @@ export async function dispatchToProject(
     const verifyCfgNow = verifyHub?.cfg();
     const projectCfg = verifyCfgNow ? projectVerifyCfg(verifyCfgNow, verifyProject) : undefined;
     const verifyProvider = worker === "codex" ? "codex" : "claude";
-    // The cause gate (WCCA W2, spec §5.2): a Claude bug-flow order with `verify.bug.causeGate` carries the governor's
-    // context in `RunDeps.causeGate`; Codex has no `canUseTool`, so it records one `cause_gate_unavailable` instead.
-    const gateWanted = bugOn && !!bugHub && !!bugCfg?.bug.causeGate && (verifyMode === "observe" || verifyMode === "enforce");
-    const blocked = new Set<string>();
-    const causeGate: CauseGateCtx | undefined = gateWanted && worker !== "codex"
-      ? {
-          mode: verifyMode as "observe" | "enforce",
-          root: order.folder,
-          allow: [...bugTestGlobs, ...bugDocGlobs, ...(bugCfg?.scratchGlobs ?? [])],
-          open: () => bugHub!.causeOpen({ ...(todoId !== undefined ? { todoId } : {}), orderId: order.id }),
-          onBlock: (tool, path) => {
-            if (blocked.has(path)) return;
-            blocked.add(path);
-            event("cause_gate", { orderId: order.id, folder, data: { tool, path, mode: verifyMode } });
-          },
-        }
-      : undefined;
-    if (gateWanted && worker === "codex") {
-      event("cause_gate_unavailable", { orderId: order.id, folder, data: { project: name, why: "the cause gate needs the Claude permission hook" } });
-    }
     const stopHookOn = verifying && verifyMode === "enforce" && verifyProvider === "claude" && !!projectCfg?.stopHook;
     if (verifying && verifyMode === "enforce" && verifyProvider === "codex" && projectCfg?.stopHook) {
       event("stop_hook_unavailable", { orderId: order.id, folder, data: { project: name, why: "the Stop hook is a Claude feature" } });
@@ -1366,7 +1348,7 @@ export async function dispatchToProject(
               id: order.id, folder: order.folder, repoFolder: folder, project: verifyProject, brief: task, size, workKind,
               ...(todoId !== undefined ? { todoId } : {}), ...(sideKind ? { laneKind: sideKind } : {}),
             },
-            mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), acceptance, provider: verifyProvider,
+            mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), acceptance, provider: verifyProvider, bug: bugOn,
             checkRetries: projectCfg.checkRetries,
             ...(stopHookOn ? { stopHook: { maxContinues: verifyCfgNow.stopHook.maxContinues } } : {}),
           }, {
@@ -1376,6 +1358,27 @@ export async function dispatchToProject(
             treeClean, ownPaths, workClass, signal: verifyAbort.signal,
           }), { folder })
         : undefined;
+    // The cause gate (WCCA W2, spec §5.2): a Claude bug-flow order with `verify.bug.causeGate` carries the governor's
+    // context in `RunDeps.causeGate`; Codex has no `canUseTool`, so it records one `cause_gate_unavailable` instead.
+    // Only with the verify finish: it is what attaches the `cause` tool, and a gate without the tool would deadlock enforce.
+    const gateWanted = !!finish && bugOn && !!bugHub && !!bugCfg?.bug.causeGate && (verifyMode === "observe" || verifyMode === "enforce");
+    const blocked = new Set<string>();
+    const causeGate: CauseGateCtx | undefined = gateWanted && worker !== "codex"
+      ? {
+          mode: verifyMode as "observe" | "enforce",
+          root: order.folder,
+          allow: [...bugTestGlobs, ...bugDocGlobs, ...(bugCfg?.scratchGlobs ?? [])],
+          open: () => bugHub!.causeOpen({ ...(todoId !== undefined ? { todoId } : {}), orderId: order.id }),
+          onBlock: (tool, path) => {
+            if (blocked.has(path)) return;
+            blocked.add(path);
+            event("cause_gate", { orderId: order.id, folder, data: { tool, path, mode: verifyMode } });
+          },
+        }
+      : undefined;
+    if (gateWanted && worker === "codex") {
+      event("cause_gate_unavailable", { orderId: order.id, folder, data: { project: name, why: "the cause gate needs the Claude permission hook" } });
+    }
     /** Settle sequence (enforce, spec §6.3): a verification may take minutes; the run stays open until it answers. */
     let settling = false;
     let settleAgain = false;

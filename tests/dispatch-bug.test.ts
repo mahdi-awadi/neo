@@ -53,11 +53,15 @@ const FROZEN = {
 interface Rig { hub: VerifyHub; recorded: NewCause[]; open: Array<{ todoId?: number; orderId: string }> }
 
 /** A hub with the W2 methods. `bug` is the answer of bugFor; `withBugMethods: false` is a hub as W1 left it. */
-function fakeHub(mode: VerifyMode, ledger: DispatchDeps["ledger"], o: { bug?: boolean; withBugMethods?: boolean; causeGate?: boolean } = {}): Rig {
+function fakeHub(mode: VerifyMode, ledger: DispatchDeps["ledger"], o: { bug?: boolean; withBugMethods?: boolean; causeGate?: boolean; faultyFinish?: boolean } = {}): Rig {
   const recorded: NewCause[] = [];
   const open: Rig["open"] = [];
   const base = {
-    cfg: () => ({ ...DEFAULT_VERIFY_CFG, mode, bug: { ...DEFAULT_VERIFY_CFG.bug, causeGate: o.causeGate ?? true } }),
+    // `faultyFinish`: building the verify finish throws (the Stop hook's limit is read while it is built).
+    cfg: () => ({
+      ...DEFAULT_VERIFY_CFG, mode, bug: { ...DEFAULT_VERIFY_CFG.bug, causeGate: o.causeGate ?? true },
+      ...(o.faultyFinish ? { stopHook: { enabled: true, get maxContinues(): number { throw new Error("boom"); } } } : {}),
+    }),
     modeFor: () => mode,
     freeze: () => FROZEN,
     recordClaim: () => {},
@@ -111,14 +115,14 @@ const text = (r: Res) => r.content.map((c) => c.text ?? "").join("");
 
 async function run(o: {
   mode: VerifyMode; kind?: WorkKind; bug?: boolean; withBugMethods?: boolean; causeGate?: boolean; codex?: boolean;
-  lane?: { kind: "read-only" | "code"; todoId?: number }; whatChanged?: boolean; chat?: number; noHub?: boolean;
+  lane?: { kind: "read-only" | "code"; todoId?: number }; whatChanged?: boolean; faultyFinish?: boolean; chat?: number; noHub?: boolean;
 }) {
   const { root, head } = project();
   const d = makeDeps({
     ...(o.codex ? { providers: { ownWork: "codex" } as never } : {}),
     ...(o.whatChanged ? { whatChanged: { ...DEFAULT_WHAT_CHANGED_CFG, enabled: true } } : {}),
   });
-  const rig = fakeHub(o.mode, d.ledger, { bug: o.bug, withBugMethods: o.withBugMethods, causeGate: o.causeGate });
+  const rig = fakeHub(o.mode, d.ledger, { bug: o.bug, withBugMethods: o.withBugMethods, causeGate: o.causeGate, faultyFinish: o.faultyFinish });
   if (!o.noHub) d.verify = rig.hub;
   const { ctl, start } = drivenStart();
   await dispatchToProject("proj", "fix the total", d, o.chat ?? 1, {
@@ -169,6 +173,22 @@ describe("the bug flow in dispatch (AC 2.1.1)", () => {
     expect(g.mode).toBe("enforce");
     expect(g.root).toBe(r.ctl.order!.folder);
     expect(g.allow).toEqual(expect.arrayContaining(["tests/**", "docs/**", ...DEFAULT_VERIFY_CFG.scratchGlobs]));
+    await r.end();
+  });
+
+  test("W2 final review: the order's bug flag is frozen as a bug_flow event at its start; flow off records none", async () => {
+    const on = await run({ mode: "enforce", bug: true });
+    expect(on.d.ledger.listEvents({ kind: "bug_flow", orderId: on.ctl.order!.id }).length).toBe(1);
+    await on.end();
+    const off = await run({ mode: "enforce", bug: false });
+    expect(off.d.ledger.listEvents({ kind: "bug_flow" }).length).toBe(0);
+    await off.end();
+  });
+
+  test("W2 final review: a verify finish that cannot be built leaves no cause gate (no deadlock without the cause tool)", async () => {
+    const r = await run({ mode: "enforce", bug: true, faultyFinish: true });
+    expect(Object.keys(toolsOf(r.ctl))).not.toContain("cause");
+    expect(r.ctl.runDeps?.causeGate).toBeUndefined();
     await r.end();
   });
 

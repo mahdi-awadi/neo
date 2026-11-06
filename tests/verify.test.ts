@@ -303,6 +303,32 @@ describe("verify: engine-side failures are unavailable (AC 1.4.7, verification h
   });
 });
 
+describe("verify: reproduction reasons (W2 final review)", () => {
+  const bugInput = (r: Repo, h: Harness) => input(r, h, { workKind: "bug", size: "quick", bug: true, claim: { status: "ready" } as never });
+  test("a head failure reads the spec text, not 'head-1 failed (exit 1)'", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const deps: VerifyDeps = { ...h.deps, producers: { reproduction: async () => ({ evidence: [
+      { kind: "reproduction", name: "head-1", source: "engine", ok: false, cmd: ["bun", "test"], exit: 1, note: "assertion_failure" },
+      { kind: "reproduction", name: "reproduced", source: "engine", ok: false, note: "the regression test fails at your commit" },
+    ] }) } };
+    const v = await verify(bugInput(r, h), deps);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("the regression test fails at your commit");
+  });
+  test("a reproduction over the time budget is blocked (edge 20), not unavailable", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const deps: VerifyDeps = { ...h.deps, producers: { reproduction: async () => ({
+      evidence: [{ kind: "reproduction", name: "base-1", source: "engine", ok: false, note: "skipped: total time budget" }],
+      unavailable: "reproduction: skipped: total time budget",
+    }) } };
+    const v = await verify(bugInput(r, h), deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("verification budget exceeded");
+  });
+});
+
 describe("verify: slots (AC 1.4.9)", () => {
   test("with maxConcurrent 1 a second verification waits and shows the slot label", async () => {
     const r = mkRepo([run("ok", "exit 0")]);

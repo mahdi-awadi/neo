@@ -260,3 +260,14 @@ test("finding 6: observe pins the end head and tree for the background verificat
   await end.observe;
   expect(r.inputs[0]).toMatchObject({ trigger: "observe", endHead: "eeeeeee5", endClean: true });
 });
+
+test("W2 final review: the order's frozen bug flag goes into every verification", async () => {
+  const on = rig([ver()], { bug: true });
+  on.state.claim = claim();
+  await on.finish.atSettle();
+  expect(on.inputs[0]?.bug).toBe(true);
+  const off = rig([ver()], { bug: false });
+  off.state.claim = claim();
+  await off.finish.atSettle();
+  expect(off.inputs[0]?.bug).toBe(false);
+});

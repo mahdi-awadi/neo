@@ -370,12 +370,12 @@ describe("the evidence store and its prune cadence", () => {
 });
 
 describe("T24: reverify (spec 7.4)", () => {
-  function ended(h: Rig, r: Repo, over: { claim?: Claim | null; acceptPolicy?: boolean } = {}) {
+  function ended(h: Rig, r: Repo, over: { claim?: Claim | null; acceptPolicy?: boolean; workKind?: string } = {}) {
     if (over.acceptPolicy !== false) {
       const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
       h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
     }
-    const todo = h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator", workKind: "chore", size: "quick" } as never);
+    const todo = h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator", workKind: over.workKind ?? "chore", size: "quick" } as never);
     const orderId = "ord-rv-0001";
     h.ledger.updateTodo(todo.id, { orderId });
     h.ledger.recordOrder({ id: orderId, source: "neo", folder: r.dir, task: "t", chatId: 1, createdAt: 1 });
@@ -403,6 +403,25 @@ describe("T24: reverify (spec 7.4)", () => {
     expect(h.reviews).toHaveLength(0); // chore/quick: no reviewer, and no worker run at all
   });
 
+  test("W2 final review: the bug flag is the order's frozen one; a flag turned on later does not reach an old order", async () => {
+    const h = rig({ cfg: { bug: { ...DEFAULT_VERIFY_CFG.bug, enabled: true } } });
+    const r = mkRepo();
+    const { orderId } = ended(h, r, { workKind: "bug" });
+    const out = await h.hub.reverify(orderId, "operator");
+    expect(out.ok).toBe(true);
+    const row = h.ledger.verificationsForOrder(orderId)[0]!;
+    expect(row.required).not.toContain("reproduction");
+    expect(row.reason).not.toContain("no cause recorded");
+  });
+  test("W2 final review: an order that started with the bug flow on re-verifies with it", async () => {
+    const h = rig({ cfg: { bug: { ...DEFAULT_VERIFY_CFG.bug, enabled: false } } });
+    const r = mkRepo();
+    const { orderId } = ended(h, r, { workKind: "bug" });
+    h.ledger.recordEvent("bug_flow", { orderId, folder: r.dir, data: { project: "proj" } });
+    await h.hub.reverify(orderId, "operator");
+    const row = h.ledger.verificationsForOrder(orderId)[0]!;
+    expect(row.required).toContain("reproduction");
+  });
   test("reverify never uses the cache: a second call records a second row", async () => {
     const h = rig();
     const r = mkRepo();

@@ -476,15 +476,23 @@ function ledgerSection(i: WhatChangedInput, d: WhatChangedDeps, w: WhatChanged):
   for (const r of ledger.loopRunsInWindow(i.folder, since, until, lim))
     out.push({ at: r.startedAt, kind: "loop_run", text: `loop ${r.loop}: ${r.outcome ?? "running"}, ${r.totalTokens} tokens` });
 
+  // The history firewall (spec §2.5): an action or an auto-approval of an order in a customer-driven lineage never
+  // reaches an operator worker, like a dispatch end below.
+  const actions = ledger.toolActionsInWindow(i.folder, since, until, ["auto", "escalate"], lim * 20);
+  const autos = ledger.autoApprovalsInWindow(i.folder, since, until, lim * 20);
+  const ids = [...new Set([...actions.map((a) => a.orderId), ...autos.map((a) => a.orderId)])];
+  const lin = ids.length > 0 ? ledger.historyLineage(ids, { maxDepth: SOURCES_DEFAULTS.lineageDepth }) : new Map();
+  const clean = (orderId: string): boolean => orderVerdict(lin.get(orderId)).verdict === "ok";
+
   const byTool = new Map<string, { at: number; n: number; labels: string[] }>();
-  for (const a of ledger.toolActionsInWindow(i.folder, since, until, ["auto", "escalate"], lim * 20)) {
+  for (const a of actions.filter((x) => clean(x.orderId))) {
     const g = byTool.get(a.tool) ?? { at: a.at, n: 0, labels: [] };
     g.n++;
     if (g.labels.length < cfg.maxLabels) g.labels.push(`${a.verdict}: ${a.label.slice(0, cfg.maxLabelChars)}`);
     byTool.set(a.tool, g);
   }
   for (const [tool, g] of byTool) out.push({ at: g.at, kind: "approvals", text: `approvals ${tool} ×${g.n} (${g.labels.join("; ")})` });
-  const auto = ledger.autoApprovalsInWindow(i.folder, since, until, lim * 20);
+  const auto = autos.filter((x) => clean(x.orderId));
   if (auto.length > 0) out.push({ at: auto[0]!.at, kind: "auto_approval", text: `auto-approved ×${auto.length} (${auto[0]!.reason.slice(0, cfg.maxLabelChars)})` });
 
   const orders: WindowOrder[] = ledger.ordersInWindow(i.folder, since, until, lim * 4).filter((o) => o.verdict !== undefined);

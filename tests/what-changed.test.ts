@@ -83,6 +83,9 @@ beforeAll(() => {
   ledger.recordToolAction({ orderId: "ord-ok", tool: "Bash", label: "bun install", verdict: "escalate", at: at(3.15), folder: repo });
   ledger.recordToolAction({ orderId: "ord-ok", tool: "Bash", label: "rm tmp", verdict: "auto", at: at(3.16), folder: repo });
   ledger.recordAutoApproval("ord-ok", "trusted");
+  // a customer-driven lineage: its tool actions and its auto-approval reason must not reach an operator worker
+  ledger.recordToolAction({ orderId: "ord-bad", tool: "CustomerTool", label: "send to cust@example.com", verdict: "escalate", at: at(3.45), folder: repo });
+  ledger.recordAutoApproval("ord-bad", "customer said ok");
   ledger.upsertIncidentFromSource({ fingerprint: "f", title: "boom", count: 1, firstSeen: at(3.7), lastSeen: at(3.7), project: "p", folder: repo, source: "tracker", env: "dev" }, at(3.7));
 });
 
@@ -257,6 +260,9 @@ test("ledger events of the window: deploys, updater, loops, approvals, dispatch 
   expect(text).toContain("Bash");
   expect(text).toContain("ord-ok");
   expect(text).not.toContain("ord-bad");
+  expect(text).not.toContain("CustomerTool");
+  expect(text).not.toContain("cust@example.com");
+  expect(text).not.toContain("customer said ok");
   expect(text).toMatch(/1 incident/);
   for (const e of w.events) expect(e.at).toBeGreaterThanOrEqual(at(1));
 });
