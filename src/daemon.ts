@@ -12,7 +12,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { fsSkillSource } from "./engine/tool-skills";
-import { loadConfig, loadedDotEnvKeys } from "./config";
+import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
+import { createMessageRoutes } from "./engine/message-routes";
 import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
@@ -61,7 +62,7 @@ import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
-import { startTelegram, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, attentionKeyboard } from "./frontends/telegram";
+import { startTelegram, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
 import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
@@ -484,6 +485,17 @@ async function main(): Promise<void> {
   const postPlan = operatorApi ? createPlanPoster(operatorApi, () => cfg.decisionsChatId ?? admin.adminId()) : undefined;
   // ...and the one editor that redraws a card when its plan changes state (ADR-0036).
   const editPlan = operatorApi ? createPlanEditor(operatorApi) : undefined;
+  // The one decision poster (ADR-0049), for the web console's sessions: the same card and keyboard Telegram's
+  // sessions post, in the Decisions chat (else the DM). Its routes are ledger-backed, so a reply to the card
+  // finds the project even though Telegram keeps its own cache.
+  const postDecision = operatorApi
+    ? createDecisionPoster(operatorApi, {
+        target: () => cfg.decisionsChatId ?? admin.adminId(),
+        showRefs: () => (cfg.trace ?? DEFAULT_TRACE).showRefs,
+        registry,
+        routes: createMessageRoutes({ ledger, cacheCap: cfg.messageRoutesCacheCap }),
+      })
+    : undefined;
 
   // The engine-wide fault reporter (ADR-0010): log with the stack, an `engine_fault` event, a
   // deduplicated + capped operator alert, and a note queued for the company to investigate.
@@ -727,7 +739,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

@@ -1021,3 +1021,24 @@ test("T28: setLoopObserve flips the override, refreshes the loops event, refuses
   expect(ch.state().loops.find((l) => l.name === "tidy")?.observe).toBe(true);
   expect(ch.setLoopObserve("nope", false).ok).toBe(false);
 });
+
+// Roadmap step 6: a session the operator opens from the web console gets ask_operator (ADR-0049) because the
+// console wires the same decision poster Telegram does. The tool is attached exactly when postDecision is wired.
+test("a console-opened session gets ask_operator when the console wires the decision poster", async () => {
+  const dir = scratch();
+  let seen: RunHandlers | undefined;
+  const f = fakeStart((h) => (seen = h));
+  const postDecision = async () => ({ chatId: 1, messageId: 2 });
+  const ch = createWebChannel({ engine: { ...engine(f.start), postDecision }, chatId: 42 });
+  await ch.send(`/open ${dir} do it`);
+  expect(seen?.askOperator).toBe(true);
+});
+
+test("a console session without a decision poster has no ask_operator", async () => {
+  const dir = scratch();
+  let seen: RunHandlers | undefined;
+  const f = fakeStart((h) => (seen = h));
+  const ch = createWebChannel({ engine: engine(f.start), chatId: 42 });
+  await ch.send(`/open ${dir} do it`);
+  expect(seen?.askOperator).toBeFalsy();
+});

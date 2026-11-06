@@ -31,7 +31,8 @@ import { createMeter } from "../engine/budget";
 import { openTrustStore } from "../engine/trust";
 import { handleMessage, dispatchDepsFrom } from "../engine/pipeline";
 import { ledgerIndexStore, sharedCodebaseMemoryIndexer } from "../engine/codebase-memory";
-import { createMessageRoutes } from "../engine/message-routes";
+import { createMessageRoutes, type MessageRoutes } from "../engine/message-routes";
+import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
 import { handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
@@ -354,31 +355,12 @@ export function createTelegramBot(
   // resumes the raising project. Returns the sent message id so the engine can store it on the
   // decision row (a tap/reply then resolves that exact decision). Best-effort — a send failure just
   // means the decision stays queued (surfaced by the secretary digest / /decisions) with no channel post.
-  async function postDecision(
-    rec: { id: string; project?: string; folder?: string; ref?: string },
-    question: string,
-    options?: string[],
-    spec?: StructuredAsk,
-  ): Promise<{ chatId: number; messageId: number } | undefined> {
-    const target = cfg.decisionsChatId ?? admin.adminId();
-    if (target === undefined) return undefined; // no operator claimed yet — the queue still holds it
-    const card = decisionCard(rec, question, (cfg.trace ?? DEFAULT_TRACE).showRefs, spec);
-    // A structured ask (multi-select / multi-question) renders the richer keyboard; a flat single
-    // choice keeps the legacy one-tap keyboard so its UX is unchanged.
-    const keyboard = spec ? structuredKeyboard(rec.id, spec) : decisionKeyboard(rec.id, options);
-    try {
-      const m = await bot.api.sendMessage(target, card.text, { reply_markup: keyboard, ...(card.entities ? { entities: card.entities } : {}) });
-      // Wire a plain reply to this message back into the raising project (routeReply), when its
-      // session is still around; if it's closed, the decision-answer path re-registers from the ledger.
-      if (rec.folder) {
-        const session = registry.findByFolder(rec.folder);
-        if (session) routes.remember(target, m.message_id, { sessionId: session.id, folder: rec.folder, project: rec.project ?? session.name });
-      }
-      return { chatId: target, messageId: m.message_id };
-    } catch {
-      return undefined;
-    }
-  }
+  const postDecision = createDecisionPoster(bot.api, {
+    target: () => cfg.decisionsChatId ?? admin.adminId(),
+    showRefs: () => (cfg.trace ?? DEFAULT_TRACE).showRefs,
+    registry,
+    routes,
+  });
 
   // Register this surface as an operator sink: lines mirrored from the OTHER surface (the web
   // console) render in the admin's DM (admin.adminId()) or the Decisions chat by priority.
@@ -1121,7 +1103,7 @@ export function createTelegramBot(
       const dec = r.resume ? ledger.decisionById(r.resume.decisionId) : undefined;
       if (r.resume && dec) {
         await answerAndResume(dec, r.resume.answer, chatId);
-      } else if (action === "approve" || action === "execute" || action === "anyway") {
+      } else if (action === "approve" || action === "execute" || action === "anyway" || action === "after") {
         // A build's verdict (ADR-0034) is a message, not only a toast: the operator sees why nothing
         // new started, or where it runs. A done plan offers Run anyway.
         const kb = r.offer ? new InlineKeyboard().text(PLAN_LABELS[r.offer], `plan:${planId}:${version}:${r.offer}`) : undefined;
@@ -1298,6 +1280,35 @@ export function createPlanEditor(api: Api): EditPlanCard {
       if (e instanceof GrammyError && /message is not modified/.test(e.description)) return true;
       faults.report("telegram.planEdit", e, { planId: card.planId, chatId: at.chatId });
       return false;
+    }
+  };
+}
+
+/** The one decision poster: a raised decision (the `ask_operator` tool) as a card with its tappable
+ *  keyboard in the Decisions channel (else the admin DM; `target` is read at send time). The Telegram
+ *  bot and the web console both wire it, so a decision from any operator surface looks and routes the
+ *  same. A reply to the card resumes the raising project (via `routes`). Best-effort: a failed send
+ *  returns undefined and the decision stays queued. */
+export function createDecisionPoster(
+  api: Pick<Api, "sendMessage">,
+  d: { target: () => number | undefined; showRefs: () => "auto" | "off"; registry: Pick<Registry, "findByFolder">; routes: Pick<MessageRoutes, "remember"> },
+): NonNullable<DispatchDeps["postDecision"]> {
+  return async (rec, question, options, spec) => {
+    const target = d.target();
+    if (target === undefined) return undefined; // no operator claimed yet — the queue still holds it
+    const card = decisionCard(rec, question, d.showRefs(), spec);
+    // A structured ask renders the richer keyboard; a flat single choice keeps the one-tap keyboard.
+    const keyboard = spec ? structuredKeyboard(rec.id, spec) : decisionKeyboard(rec.id, options);
+    try {
+      const m = await api.sendMessage(target, card.text, { reply_markup: keyboard, ...(card.entities ? { entities: card.entities } : {}) });
+      // Wire a plain reply to this message back into the raising project, when its session is still around.
+      if (rec.folder) {
+        const session = d.registry.findByFolder(rec.folder);
+        if (session) d.routes.remember(target, m.message_id, { sessionId: session.id, folder: rec.folder, project: rec.project ?? session.name });
+      }
+      return { chatId: target, messageId: m.message_id };
+    } catch {
+      return undefined;
     }
   };
 }

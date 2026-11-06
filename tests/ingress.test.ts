@@ -155,3 +155,24 @@ test('tainted briefs never fall through to Claude for an unsupported own-work pr
   await expect(runCompanyBrief('untrusted content', { cfg: { workers: {}, workerEnv: {}, providers: { ownWork: 'gemini', customerWork: 'gemini' } } as never, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(':memory:'), reply: () => {}, askApproval: async () => 'deny', run: (async () => { started = true; return { ok: true, sessionId: '', summary: '', costUsd: 0 }; }) as never }, { tainted: true })).rejects.toThrow('zero-tool');
   expect(started).toBe(false);
 });
+
+test("the customer/ingress path never gets ask_operator: its run handlers carry no askOperator (firewall)", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let seen: RunHandlers | undefined;
+  const fakeRun = async (_o: Order, h: RunHandlers): Promise<RunResult> => {
+    seen = h;
+    return { ok: true, sessionId: "co-9", summary: "ok", costUsd: 0 };
+  };
+  await runCompanyBrief("A customer asks something", {
+    cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"),
+    reply: () => {},
+    askApproval: async () => "deny",
+    run: fakeRun as never, now: () => 2,
+  });
+  expect(seen).toBeDefined();
+  expect(seen?.askOperator).toBeFalsy();
+});
