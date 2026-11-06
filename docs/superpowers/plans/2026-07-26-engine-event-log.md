@@ -44,7 +44,7 @@
   - `listEvents(opts?: { kind?: string; orderId?: string; limit?: number }): EngineEvent[]` — newest-first, default limit 50.
   - `export const EVENTS_KEEP = 50_000; export const EVENTS_PRUNE_INTERVAL = 1000;`
 
-- [ ] **Step 1: Write failing tests** (append to `tests/ledger.test.ts`):
+- [x] **Step 1: Write failing tests** (append to `tests/ledger.test.ts`):
 
 ```ts
 test("recordEvent then listEvents round-trips kind, columns, and parsed data, newest-first", () => {
@@ -85,9 +85,9 @@ test("events retention keeps at most EVENTS_KEEP rows after the prune interval",
 Add `EVENTS_KEEP, EVENTS_PRUNE_INTERVAL` to the existing import line at the top of the test file:
 `import { openLedger, EVENTS_KEEP, EVENTS_PRUNE_INTERVAL } from "../src/engine/ledger";`
 
-- [ ] **Step 2: Run to verify fail** — `bun test tests/ledger.test.ts` → FAIL (`recordEvent` not a function).
+- [x] **Step 2: Run to verify fail** — `bun test tests/ledger.test.ts` → FAIL (`recordEvent` not a function).
 
-- [ ] **Step 3: Implement.** In `ledger.ts`:
+- [x] **Step 3: Implement.** In `ledger.ts`:
 
 Add near `ROUTE_KEEP`:
 ```ts
@@ -174,9 +174,9 @@ Add the two methods to the returned object (near `recordContextEvent`):
     },
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/ledger.test.ts` → PASS. Then `bunx tsc --noEmit` → clean.
+- [x] **Step 4: Run** — `bun test tests/ledger.test.ts` → PASS. Then `bunx tsc --noEmit` → clean.
 
-- [ ] **Step 5: Commit** — `feat(events): ledger events table + recordEvent/listEvents with amortised retention`.
+- [x] **Step 5: Commit** — `feat(events): ledger events table + recordEvent/listEvents with amortised retention`.
 
 ---
 
@@ -190,7 +190,7 @@ Add the two methods to the returned object (near `recordContextEvent`):
 - Consumes: nothing new.
 - Produces: `RunHandlers.onEvent?: (kind: string, data?: Record<string, unknown>) => void`. Emitted kinds: `session_start` `{ folder, resume }`, `sdk_api_retry` `{ attempt, max }`, `session_interrupted` `{}` (no data).
 
-- [ ] **Step 1: Write failing tests** (append to `tests/session-runner.test.ts`):
+- [x] **Step 1: Write failing tests** (append to `tests/session-runner.test.ts`):
 
 ```ts
 test("onEvent fires session_start with the resume flag, and sdk_api_retry on the SDK's own retry", async () => {
@@ -226,9 +226,9 @@ test("onEvent fires session_interrupted when the SDK stream throws (interrupt/id
 });
 ```
 
-- [ ] **Step 2: Run to verify fail** — `bun test tests/session-runner.test.ts` → FAIL (session_start not emitted).
+- [x] **Step 2: Run to verify fail** — `bun test tests/session-runner.test.ts` → FAIL (session_start not emitted).
 
-- [ ] **Step 3: Implement.** In `session-runner.ts`:
+- [x] **Step 3: Implement.** In `session-runner.ts`:
 
 Add to `RunHandlers` (after `onTurnComplete`):
 ```ts
@@ -257,9 +257,9 @@ In `startOrder`, after `const channel = ...` and before `const queryObj = ...`:
   handlers.onEvent?.("session_start", { folder: order.folder, resume: !!deps.resume });
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/session-runner.test.ts` → PASS. `bunx tsc --noEmit` → clean.
+- [x] **Step 4: Run** — `bun test tests/session-runner.test.ts` → PASS. `bunx tsc --noEmit` → clean.
 
-- [ ] **Step 5: Commit** — `feat(events): onEvent handler + session lifecycle events in session-runner`.
+- [x] **Step 5: Commit** — `feat(events): onEvent handler + session lifecycle events in session-runner`.
 
 ---
 
@@ -273,7 +273,7 @@ In `startOrder`, after `const channel = ...` and before `const queryObj = ...`:
 - Consumes: `ledger.recordEvent` (Task 1), `RunHandlers.onEvent` (Task 2).
 - Produces (all recorded via `deps.ledger.recordEvent`, `folder`/`orderId` attached where known): `dispatch_refused` `{project, reason}`, `dispatch_queued` `{project}`, `dispatch_start` `{project, resume, ceilingMs, stallMs}`, `api_retry` `{scope:"dispatch", project, kind, attempt, max, delayMs, source, resetsAt?}`, `api_giveup` `{scope:"dispatch", project, kind, attempts}`, `dispatch_abort` `{project, limit}`, `dispatch_end` `{project, ok, timedOut, costUsd, apiError?}`.
 
-- [ ] **Step 1: Write failing tests** (append to `tests/dispatch.test.ts`). Use the existing `makeDeps()`/`root` harness:
+- [x] **Step 1: Write failing tests** (append to `tests/dispatch.test.ts`). Use the existing `makeDeps()`/`root` harness:
 
 ```ts
 test("dispatch records dispatch_start then dispatch_end in the event log", async () => {
@@ -311,9 +311,9 @@ test("a queued-behind-busy dispatch records dispatch_queued", async () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify fail** — `bun test tests/dispatch.test.ts` → FAIL.
+- [x] **Step 2: Run to verify fail** — `bun test tests/dispatch.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement.** In `dispatchToProject` (dispatch.ts) add `recordEvent` calls (all reference `deps.ledger`; use `project` from the arg, `folder` once resolved, `order.id` once built):
+- [x] **Step 3: Implement.** In `dispatchToProject` (dispatch.ts) add `recordEvent` calls (all reference `deps.ledger`; use `project` from the arg, `folder` once resolved, `order.id` once built):
 
 At the `draining` refusal:
 ```ts
@@ -379,9 +379,9 @@ Wire `onEvent` into the `start(order, { ... })` handlers block:
         onEvent: (kind, data) => deps.ledger.recordEvent(kind, { orderId: order.id, folder, data }),
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/dispatch.test.ts` → PASS. `bunx tsc --noEmit` → clean.
+- [x] **Step 4: Run** — `bun test tests/dispatch.test.ts` → PASS. `bunx tsc --noEmit` → clean.
 
-- [ ] **Step 5: Commit** — `feat(events): dispatch lifecycle + api-retry events`.
+- [x] **Step 5: Commit** — `feat(events): dispatch lifecycle + api-retry events`.
 
 ---
 
@@ -395,7 +395,7 @@ Wire `onEvent` into the `start(order, { ... })` handlers block:
 - Consumes: `ledger.recordEvent` (Task 1), `RunHandlers.onEvent` (Task 2).
 - Produces: `api_retry` `{scope:"interactive", project, kind, attempt, max, delayMs, source, resetsAt?}`, `api_giveup` `{scope:"interactive", project, kind, attempts}`; wires `onEvent` → `recordEvent`.
 
-- [ ] **Step 1: Write failing test.** First inspect `tests/pipeline.test.ts` for the existing throttle/retry test harness (search for `apiError` / `onTurnComplete` / `resolveApiRetryDelayMs` usage) and mirror it. The test asserts:
+- [x] **Step 1: Write failing test.** First inspect `tests/pipeline.test.ts` for the existing throttle/retry test harness (search for `apiError` / `onTurnComplete` / `resolveApiRetryDelayMs` usage) and mirror it. The test asserts:
 
 ```ts
 test("a throttled turn records an api_retry event in the ledger (interactive scope)", async () => {
@@ -408,9 +408,9 @@ test("a throttled turn records an api_retry event in the ledger (interactive sco
 ```
 (Write it concretely against the file's existing fake-`start` helper — do not invent a new harness.)
 
-- [ ] **Step 2: Run to verify fail** — `bun test tests/pipeline.test.ts` → FAIL.
+- [x] **Step 2: Run to verify fail** — `bun test tests/pipeline.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement.** In `startSession` (pipeline.ts), `onTurnComplete`:
+- [x] **Step 3: Implement.** In `startSession` (pipeline.ts), `onTurnComplete`:
 
 Capture `source`: `const { delayMs, resetsAt, source } = resolveApiRetryDelayMs({...})`.
 
@@ -429,9 +429,9 @@ Wire `onEvent` into the `start(order, { ... })` handlers block:
       onEvent: (kind, data) => ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data }),
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/pipeline.test.ts` → PASS. `bunx tsc --noEmit` → clean.
+- [x] **Step 4: Run** — `bun test tests/pipeline.test.ts` → PASS. `bunx tsc --noEmit` → clean.
 
-- [ ] **Step 5: Commit** — `feat(events): interactive-pipeline api-retry events`.
+- [x] **Step 5: Commit** — `feat(events): interactive-pipeline api-retry events`.
 
 ---
 
@@ -445,7 +445,7 @@ Wire `onEvent` into the `start(order, { ... })` handlers block:
 - Consumes: `ledger.listEvents` (Task 1). `CommandDeps.ledger` already exists.
 - Produces: an `/events` entry in `COMMANDS`, `renderEvents(ledger: Ledger, kind?: string): string`.
 
-- [ ] **Step 1: Write failing tests.** Inspect `tests/commands.test.ts` for the `deps` builder, then:
+- [x] **Step 1: Write failing tests.** Inspect `tests/commands.test.ts` for the `deps` builder, then:
 
 ```ts
 test("/events renders recent events newest-first; a kind arg filters", () => {
@@ -471,9 +471,9 @@ test("/events is advertised in telegramCommands", () => {
 ```
 (Use the test file's real deps-builder name; if it inlines an object literal, mirror that.)
 
-- [ ] **Step 2: Run to verify fail** — `bun test tests/commands.test.ts` → FAIL.
+- [x] **Step 2: Run to verify fail** — `bun test tests/commands.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement.** In `commands.ts`, add to `COMMANDS` (after `recent`):
+- [x] **Step 3: Implement.** In `commands.ts`, add to `COMMANDS` (after `recent`):
 ```ts
   {
     name: "events",
@@ -498,17 +498,17 @@ function renderEvents(ledger: Ledger, kind?: string): string {
 }
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/commands.test.ts` → PASS. `bunx tsc --noEmit` → clean.
+- [x] **Step 4: Run** — `bun test tests/commands.test.ts` → PASS. `bunx tsc --noEmit` → clean.
 
-- [ ] **Step 5: Commit** — `feat(events): /events operator command`.
+- [x] **Step 5: Commit** — `feat(events): /events operator command`.
 
 ---
 
 ### Task 6: Full green + docs sync
 
 - [ ] **Step 1:** `bunx tsc --noEmit` → clean; `bun test` → all green (no regressions).
-- [ ] **Step 2:** Note in the design spec's "What needs a reload" that it's implemented on branch `feat/engine-event-log`, pending operator reload. Update `docs/HISTORY.md` only if the repo convention is to log each feature there (check first; if so, one line).
-- [ ] **Step 3: Commit** any doc sync — `docs(events): note event-log shipped on branch, pending reload`.
+- [x] **Step 2:** Note in the design spec's "What needs a reload" that it's implemented on branch `feat/engine-event-log`, pending operator reload. Update `docs/HISTORY.md` only if the repo convention is to log each feature there (check first; if so, one line).
+- [x] **Step 3: Commit** any doc sync — `docs(events): note event-log shipped on branch, pending reload`.
 
 ## Self-review notes
 

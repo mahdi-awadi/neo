@@ -48,7 +48,7 @@
 **Interfaces:**
 - Produces: `runConfig(deps: RunDeps): Record<string, unknown>` (now exported) — forwards `disallowedTools?: string[]` into SDK options. `RunDeps` gains `disallowedTools?: string[]`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/session-runner-config.test.ts`:
 
@@ -67,12 +67,12 @@ test("runConfig omits disallowedTools when absent", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/session-runner-config.test.ts`
 Expected: FAIL — `runConfig` is not exported (`Export named 'runConfig' not found`).
 
-- [ ] **Step 3: Add the field and export the helper**
+- [x] **Step 3: Add the field and export the helper**
 
 In `src/engine/session-runner.ts`, add `disallowedTools?: string[];` to the `RunDeps` interface (next to `resume?`), then change `runConfig` to be exported and forward the field:
 
@@ -88,12 +88,12 @@ export function runConfig(deps: RunDeps): Record<string, unknown> {
 }
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/session-runner-config.test.ts && bunx tsc --noEmit`
 Expected: PASS, tsc clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/session-runner.ts tests/session-runner-config.test.ts
@@ -116,7 +116,7 @@ git commit -m "feat(neo): session-runner forwards disallowedTools (read-only wor
   - `makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder }): GoalCheck`
   - `commandGoal` unchanged; `GoalCheck` unchanged.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/goal.test.ts`:
 
@@ -181,12 +181,12 @@ test("makeGoalCheck dispatches to the judge for kind:judge", async () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/goal.test.ts`
 Expected: FAIL — `judgeGoal`/`makeGoalCheck` not exported.
 
-- [ ] **Step 3: Implement the goal union**
+- [x] **Step 3: Implement the goal union**
 
 Append to `src/engine/goal.ts` (and add the two imports at the top):
 
@@ -255,12 +255,12 @@ export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runO
 }
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/goal.test.ts && bunx tsc --noEmit`
 Expected: PASS, tsc clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/goal.ts tests/goal.test.ts
@@ -281,7 +281,7 @@ git commit -m "feat(neo): Goal union — add LLM-judge goal (read-only worker) +
   - `LoopSpec` gains `budgetUsd?: number`
   - `LoopOutcome.reason` becomes `"goal-met" | "max-iterations" | "over-budget" | "stopped"`; `LoopOutcome` gains `spentUsd: number`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/loop-runner.test.ts`:
 
@@ -313,12 +313,12 @@ test("runLoop accumulates spentUsd across iterations", async () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/loop-runner.test.ts`
 Expected: FAIL — `over-budget` not a valid reason / `spentUsd` undefined.
 
-- [ ] **Step 3: Replace the loop primitive**
+- [x] **Step 3: Replace the loop primitive**
 
 Replace the `LoopSpec`, `LoopOutcome`, and `runLoop` definitions in `src/engine/loop-runner.ts` with:
 
@@ -368,12 +368,12 @@ export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
 }
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test tests/loop-runner.test.ts && bunx tsc --noEmit`
 Expected: the four original tests + two new ones PASS. (tsc will flag `project-loop.ts` until Task 4 — that is expected; finish Task 4 before claiming green across the repo.)
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/loop-runner.ts tests/loop-runner.test.ts
@@ -395,7 +395,7 @@ git commit -m "feat(neo): loop-runner — budget ceiling (over-budget) + spentUs
   - `interface ProjectLoopOpts { folder: string; prompt: string; goal: Goal; bounds: Bounds; onProgress?: (msg: string) => void; shouldStop?: () => boolean }`
   - `runProjectLoop(opts: ProjectLoopOpts, deps?: { run?: typeof runOrder; check?: GoalCheck }): Promise<LoopOutcome>`
 
-- [ ] **Step 1: Rewrite the failing tests**
+- [x] **Step 1: Rewrite the failing tests**
 
 Replace the contents of `tests/project-loop.test.ts` with:
 
@@ -452,12 +452,12 @@ test("runProjectLoop stops over-budget using worker cost", async () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/project-loop.test.ts`
 Expected: FAIL — `goalCommand` no longer the shape / `bounds` unknown.
 
-- [ ] **Step 3: Rewrite project-loop**
+- [x] **Step 3: Rewrite project-loop**
 
 Replace the body of `src/engine/project-loop.ts` with:
 
@@ -527,12 +527,12 @@ export async function runProjectLoop(
 }
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/project-loop.test.ts && bunx tsc --noEmit`
 Expected: PASS. tsc will now flag `loops.ts` (still on the old `LoopDef`) — expected until Task 8.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/project-loop.ts tests/project-loop.test.ts
@@ -553,7 +553,7 @@ git commit -m "refactor(neo): project-loop takes Goal + Bounds (verifiable or ju
   - `cronMatches(expr: string, at: number): boolean`
   - `isDue(trigger: Trigger, lastRun: number | undefined, now: number): boolean`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/trigger.test.ts`:
 
@@ -606,12 +606,12 @@ test("isDue: cron fires on a match but not twice in the same minute", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/trigger.test.ts`
 Expected: FAIL — module `trigger` not found.
 
-- [ ] **Step 3: Implement trigger.ts**
+- [x] **Step 3: Implement trigger.ts**
 
 Create `src/engine/trigger.ts`:
 
@@ -686,12 +686,12 @@ export function isDue(trigger: Trigger, lastRun: number | undefined, now: number
 }
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/trigger.test.ts && bunx tsc --noEmit`
 Expected: PASS (tsc still flags `loops.ts` until Task 8).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/trigger.ts tests/trigger.test.ts
@@ -713,7 +713,7 @@ git commit -m "feat(neo): Trigger union + dependency-free 5-field cron matcher (
   - `interface LoopStateStore { getLastRun(name): number | undefined; setLastRun(name, at): void; isEnabled(name): boolean | undefined; setEnabled(name, on): void }`
   - `tickScheduler<T extends SchedulableLoop>(deps: { loops: T[]; store: LoopStateStore; isFolderBusy: (folder: string) => boolean; throttled: () => boolean; now: number; start: (def: T) => void }): void`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/scheduler.test.ts`:
 
@@ -771,12 +771,12 @@ test("skips manual loops entirely", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/scheduler.test.ts`
 Expected: FAIL — module `scheduler` not found.
 
-- [ ] **Step 3: Implement scheduler.ts**
+- [x] **Step 3: Implement scheduler.ts**
 
 Create `src/engine/scheduler.ts`:
 
@@ -824,12 +824,12 @@ export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): voi
 }
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/scheduler.test.ts && bunx tsc --noEmit`
 Expected: PASS (tsc still flags `loops.ts` until Task 8).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/scheduler.ts tests/scheduler.test.ts
@@ -848,7 +848,7 @@ git commit -m "feat(neo): loop scheduler tick (due + enabled + free + unthrottle
 - Consumes: `LoopStateStore` (Task 6).
 - Produces: `Ledger` now structurally satisfies `LoopStateStore` (adds `getLastRun`, `setLastRun`, `isEnabled`, `setEnabled`).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/loop-state.test.ts`:
 
@@ -873,12 +873,12 @@ test("ledger persists loop last-run and enabled state independently", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/loop-state.test.ts`
 Expected: FAIL — `getLastRun` is not a function.
 
-- [ ] **Step 3: Add the table, interface members, and methods**
+- [x] **Step 3: Add the table, interface members, and methods**
 
 In `src/engine/ledger.ts`:
 
@@ -931,12 +931,12 @@ In `src/engine/ledger.ts`:
     },
 ```
 
-- [ ] **Step 4: Run test + typecheck**
+- [x] **Step 4: Run test + typecheck**
 
 Run: `bun test tests/loop-state.test.ts && bunx tsc --noEmit`
 Expected: PASS (tsc still flags `loops.ts` until Task 8).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/ledger.ts tests/loop-state.test.ts
@@ -955,7 +955,7 @@ git commit -m "feat(neo): ledger persists loop state (last-run + enabled) — Lo
 - Consumes: `runProjectLoop`/`Bounds` (Task 4), `Goal`/`GoalCheck` (Task 2), `Trigger` (Task 5), `SchedulableLoop`/`LoopStateStore` (Task 6), `LoopOutcome` (Task 3), `runOrder` (type).
 - Produces: extended `LoopDef extends SchedulableLoop` with `{ usage; summary; prompt; goal: Goal; bounds: Bounds }`; `LOOPS`; `matchLoop`; `listLoops(store?)`; `startLoop`; `handleLoop`; `LoopDeps` gains `shouldStop?`, `store?`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/loops.test.ts`:
 
@@ -988,12 +988,12 @@ test("/loop <name> off disables it", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/loops.test.ts`
 Expected: FAIL — `store` not accepted / on-off not handled (and tsc errors on the old `LoopDef`).
 
-- [ ] **Step 3: Rewrite loops.ts**
+- [x] **Step 3: Rewrite loops.ts**
 
 Replace the contents of `src/engine/loops.ts` with:
 
@@ -1188,7 +1188,7 @@ export function handleLoop(text: string, chatId: number, deps: LoopDeps): boolea
 Run: `bun test && bunx tsc --noEmit`
 Expected: ALL tests PASS, tsc clean across the whole repo (Tasks 1–8 now consistent).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/loops.ts tests/loops.test.ts
@@ -1209,7 +1209,7 @@ git commit -m "feat(neo): declarative loop library (goal+trigger+bounds) + /loop
 - Consumes: `tickScheduler`/`LOOPS`/`startLoop` (Tasks 6, 8), `ledger` as `LoopStateStore` (Task 7), `registry.findByFolder` (existing), `meter.shouldThrottle` (existing).
 - Produces: `NeoConfig.loopSchedulerEnabled: boolean`.
 
-- [ ] **Step 1: Write the failing config test**
+- [x] **Step 1: Write the failing config test**
 
 Append to `tests/config.test.ts` (create the file with this content if it does not exist):
 
@@ -1231,12 +1231,12 @@ test("NEO_LOOP_SCHEDULER=0 disables the scheduler", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/config.test.ts`
 Expected: FAIL — `loopSchedulerEnabled` is `undefined`.
 
-- [ ] **Step 3: Add the config field**
+- [x] **Step 3: Add the config field**
 
 In `src/config.ts`:
 
@@ -1254,12 +1254,12 @@ In `src/config.ts`:
       process.env.NEO_LOOP_SCHEDULER === "0" ? false : (fileCfg.loopSchedulerEnabled ?? true),
 ```
 
-- [ ] **Step 4: Run config test**
+- [x] **Step 4: Run config test**
 
 Run: `bun test tests/config.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Wire the scheduler into the daemon**
+- [x] **Step 5: Wire the scheduler into the daemon**
 
 In `src/daemon.ts`:
 
@@ -1304,7 +1304,7 @@ const LOOP_TICK_MS = 60 * 1000; // scheduler tick — evaluate loop triggers onc
   }
 ```
 
-- [ ] **Step 6: Pass the store into the Telegram `/loop` deps**
+- [x] **Step 6: Pass the store into the Telegram `/loop` deps**
 
 In `src/frontends/telegram.ts`, update the `handleLoop` call (~line 192) and the `startLoop` call (~line 330) to include `store` and `shouldStop`. The handler has `ledger` and `meter` in scope (they are parameters of `startTelegram`):
 
@@ -1340,7 +1340,7 @@ Then confirm the daemon boots and logs the scheduler line (it does not need a Te
 Run: `timeout 5 bun run src/daemon.ts 2>&1 | grep -E "loops|scheduler"`
 Expected: a line like `loops -> scheduler on, tick every 60s (4 loops)`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/config.ts src/daemon.ts src/frontends/telegram.ts tests/config.test.ts

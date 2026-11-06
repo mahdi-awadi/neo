@@ -6,4 +6,4 @@
 - [x] Enable only sandbox-enforceable Codex read-only side lanes; keep other kinds in the main queue.
 - [x] Update the company tool descriptions so the model knows which lanes Codex supports.
 - [x] Run targeted tests, typecheck, the full suite and a real queue-to-SDK side-lane check.
-- [ ] Run the security hook, commit and restart.
+- [x] Run the security hook, commit and restart.

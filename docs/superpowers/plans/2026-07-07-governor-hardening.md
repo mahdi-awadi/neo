@@ -32,7 +32,7 @@
 
 Note: `decide`'s signature changes, so governor + session-runner + tests move in ONE commit (the repo never compiles otherwise).
 
-- [ ] **Step 1: Rewrite the governor tests (failing)**
+- [x] **Step 1: Rewrite the governor tests (failing)**
 
 Replace the full contents of `tests/governor.test.ts`:
 
@@ -118,12 +118,12 @@ test("governor denies AskUserQuestion, steering the worker to ask in plain text"
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/governor.test.ts`
 Expected: FAIL — TypeScript/arity errors and assertion failures (old `decide` takes 2 args, allows unknown tools).
 
-- [ ] **Step 3: Rewrite `src/engine/governor.ts`**
+- [x] **Step 3: Rewrite `src/engine/governor.ts`**
 
 Replace the full file:
 
@@ -210,7 +210,7 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
 }
 ```
 
-- [ ] **Step 4: Pass the folder through `session-runner.ts`**
+- [x] **Step 4: Pass the folder through `session-runner.ts`**
 
 In `src/engine/session-runner.ts`, change `buildCanUseTool` to take the folder and pass it to `decide` (line ~120):
 
@@ -231,7 +231,7 @@ function buildCanUseTool(handlers: RunHandlers, folder: string) {
 Run: `bun test && bunx tsc --noEmit`
 Expected: all PASS, tsc clean. If any other test constructed `decide` directly, fix its call site to pass a ctx (grep: `rg -n "decide\(" src tests`).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/engine/governor.ts src/engine/session-runner.ts tests/governor.test.ts
@@ -252,7 +252,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 - Consumes: `runOrder`'s `RunDeps` (`disallowedTools?: string[]`, `mcpServers?`) — already exists in session-runner.
 - Produces: `runCompanyBrief(brief: string, deps: IngressDeps, opts?: { tainted?: boolean }): Promise<string>` and `export const TAINTED_DISALLOWED_TOOLS: string[]`. Task 3 consumes both.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/ingress.test.ts`:
 
@@ -307,12 +307,12 @@ test("untainted brief keeps MCP servers and no disallowedTools (unchanged path)"
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/ingress.test.ts`
 Expected: FAIL — `runCompanyBrief` ignores the third argument; `disallowedTools` is undefined on the tainted call.
 
-- [ ] **Step 3: Implement in `src/engine/ingress.ts`**
+- [x] **Step 3: Implement in `src/engine/ingress.ts`**
 
 Add above `runCompanyBrief`:
 
@@ -350,12 +350,12 @@ and replace the third argument of the `run(order, {...}, {...})` call with:
         : { resume: company.sdkSessionId || undefined, effort: "low", mcpServers: neoMcpServers({ ...deps, trust: denyAllTrust() }, CUSTOMER_CHAT, { dispatch: true, folder: company.order.folder }) },
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test tests/ingress.test.ts && bunx tsc --noEmit`
 Expected: PASS, tsc clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/ingress.ts tests/ingress.test.ts
@@ -376,7 +376,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 - Consumes: `runCompanyBrief(brief, deps, { tainted: true })` from Task 2.
 - Produces: no new surface — `draftInboxReply`'s signature is unchanged.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/inbox-actions.test.ts` (reuse that file's existing inbox/deps fixtures; the assertion that matters is the third argument reaching the run layer):
 
@@ -410,12 +410,12 @@ test("draftInboxReply runs the brief TAINTED (zero-tool worker)", async () => {
 
 Match the fixture imports/`inbox.add` shape already used in `tests/inbox-actions.test.ts` — if the existing tests build inbox items differently, follow that file's pattern; the two `seenDeps` assertions are the point of the test.
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/inbox-actions.test.ts`
 Expected: FAIL — `disallowedTools` undefined (draft path is not tainted yet).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `src/engine/inbox-actions.ts`, `draftInboxReply`, change the `runCompanyBrief` call to pass the tainted flag:
 
@@ -430,12 +430,12 @@ In `src/engine/inbox-actions.ts`, `draftInboxReply`, change the `runCompanyBrief
   );
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test tests/inbox-actions.test.ts && bunx tsc --noEmit`
 Expected: PASS, tsc clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/inbox-actions.ts tests/inbox-actions.test.ts
@@ -458,7 +458,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 Run: `bun test && bunx tsc --noEmit`
 Expected: all tests PASS, tsc clean. If a test elsewhere trips on the new default-escalate (e.g. a fixture using a now-escalating tool with an auto-deny handler), fix the fixture to expect the escalate/deny — do not weaken the governor.
 
-- [ ] **Step 2: Sync CLAUDE.md**
+- [x] **Step 2: Sync CLAUDE.md**
 
 In the "Rules that live in CODE" section, extend the approval-gate bullet with:
 
@@ -478,7 +478,7 @@ Add one line to "Current status" after the customer-inbox paragraph:
 zero-tool tainted drafting (spec: `docs/superpowers/specs/2026-07-07-governor-hardening-design.md`).
 ```
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add CLAUDE.md

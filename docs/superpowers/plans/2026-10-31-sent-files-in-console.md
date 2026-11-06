@@ -79,7 +79,7 @@ operator's question); disk use under `data/`.
   - `isTextHead`: a UTF-8 BOM is fine; a multi-byte character cut at the end of the head is fine.
 - [x] Step 2: implement the extension table and the signature checks as data; `fileKind`, `isTextHead`,
   `SNIFF_BYTES`.
-- [ ] Step 3: green; commit `feat(files): the view and type of a sent file, from its name and bytes agreeing (ADR-0073)`.
+- [x] Step 3: green; commit `feat(files): the view and type of a sent file, from its name and bytes agreeing (ADR-0073)`.
 
 ## Task 2: HTTP Range (`http-range.ts`)
 

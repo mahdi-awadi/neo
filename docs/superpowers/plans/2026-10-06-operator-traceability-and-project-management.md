@@ -111,12 +111,12 @@ Each phase is shippable alone and goes live only after a restart **you** approve
 
 Not code in this plan; listed so no phase starts on the wrong base.
 
-- [ ] Merge `fix/console-feed-window` (b44a975) into master. Resolve the `web-channel.ts` conflict
+- [x] Merge `fix/console-feed-window` (b44a975) into master. Resolve the `web-channel.ts` conflict
       with master's governor commits (f1d4112, f55f70f). Rename its ADR file to
       `docs/adr/0014-the-console-feed-is-a-bounded-window-resumed-by-event-id.md` (it collides with
       master's 0012) and fix the references to it.
-- [ ] Merge `fix/context-window-from-sdk` (d1b682d, 0b4996f; ADR-0013).
-- [ ] `bunx tsc --noEmit` and `bun test` green on master.
+- [x] Merge `fix/context-window-from-sdk` (d1b682d, 0b4996f; ADR-0013).
+- [x] `bunx tsc --noEmit` and `bun test` green on master.
 - [ ] Operator approves a restart. After it: `model_windows` holds `claude-opus-5-5 → 1000000`;
       the console shows ctx% ≤ 100.
 
@@ -148,7 +148,7 @@ Not code in this plan; listed so no phase starts on the wrong base.
 - Produces: `export interface Migration { version: number; name: string; up(db: Database): void }`,
   `export const MIGRATIONS: Migration[]`, `export function migrate(db: Database, opts: { path: string; now?: () => number }): { from: number; to: number; backup?: string }`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -211,8 +211,8 @@ test("a failing migration rolls back and throws", () => {
 });
 ```
 
-- [ ] **Step 2: Run, expect FAIL** — `bun test tests/ledger-migrations.test.ts` → "Cannot find module".
-- [ ] **Step 3: Implement.** Migration 1 = the existing `CREATE TABLE IF NOT EXISTS` statements and
+- [x] **Step 2: Run, expect FAIL** — `bun test tests/ledger-migrations.test.ts` → "Cannot find module".
+- [x] **Step 3: Implement.** Migration 1 = the existing `CREATE TABLE IF NOT EXISTS` statements and
       column checks, moved verbatim from `openLedger` (so v0 production DBs and fresh DBs both end at
       v1 with the same schema). `migrate` reads `user_version`; if pending and `path !== ":memory:"`,
       runs `VACUUM INTO '<path>.bak-v<from>'` once; then each pending migration inside
@@ -241,9 +241,9 @@ export function migrate(db: Database, opts: { path: string; migrations?: Migrati
 }
 ```
 
-- [ ] **Step 4: Run** `bun test tests/ledger-migrations.test.ts tests/ledger.test.ts` → PASS (the
+- [x] **Step 4: Run** `bun test tests/ledger-migrations.test.ts tests/ledger.test.ts` → PASS (the
       existing ledger tests prove migration 1 is behavior-preserving).
-- [ ] **Step 5: Commit** `feat(ledger): numbered migrations with a backup before the first pending one`.
+- [x] **Step 5: Commit** `feat(ledger): numbered migrations with a backup before the first pending one`.
 
 ### Task 1.2: Migration 2 — message ids and threads; migration 3 — cause columns; migration 4 — tool actions
 
@@ -267,7 +267,7 @@ export function migrate(db: Database, opts: { path: string; migrations?: Migrati
 - Types (in `ledger.ts`): `NewMessage { chatId; role: "user" | "assistant"; content; at; threadId?; causeId?; surface?; channelMsgId?; project?; folder?; orderId?; kind?: MessageKind; priority?: Priority }`,
   `MessageKind = "text" | "ack" | "progress" | "digest" | "result" | "decision" | "alert" | "approval" | "file" | "plan" | "notice"`.
 
-- [ ] **Step 1: Failing tests** — one per behavior:
+- [x] **Step 1: Failing tests** — one per behavior:
 
 ```ts
 test("insertMessage returns increasing ids and conversation() still reads oldest-first", () => {
@@ -304,13 +304,13 @@ test("EXPLAIN QUERY PLAN for messagesInThread uses idx_messages_thread", () => {
 ```
 
   (Write the two stubbed tests in full in the same style: concrete rows, concrete expectations.)
-- [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement** the migrations (spec DDL), the legacy grouping (one `INSERT INTO threads
+- [x] **Step 2: Run, expect FAIL.**
+- [x] **Step 3: Implement** the migrations (spec DDL), the legacy grouping (one `INSERT INTO threads
       … SELECT MIN(id), 'legacy', … GROUP BY chat_id, at/86400000` then `UPDATE messages SET
       thread_id = …`), and the methods. `recordMessage` stays as a thin wrapper over `insertMessage`
       so existing callers keep working until Task 1.3 moves them.
-- [ ] **Step 4: Run** `bun test` → all PASS.
-- [ ] **Step 5: Commit** `feat(ledger): message ids, threads, cause columns, tool actions (migrations 2-4)`.
+- [x] **Step 4: Run** `bun test` → all PASS.
+- [x] **Step 5: Commit** `feat(ledger): message ids, threads, cause columns, tool actions (migrations 2-4)`.
 
 ### Task 1.3: `trace.ts` — inbound, outbound, roots, refs, thread choice
 
@@ -324,7 +324,7 @@ test("EXPLAIN QUERY PLAN for messagesInThread uses idx_messages_thread", () => {
   with the `Trace` interface from spec §4; `deriveThreadState(f: ThreadFacts & { pendingApprovals: number; activeTurns: number }): ThreadState`;
   `refSuffix(kind: MessageKind, firstOfTurn: boolean, ref: string, mode: "auto" | "off"): string`.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```ts
 test("ref is base36 with an m prefix and parseRef accepts m4f2, #m4f2 and 4f2", () => {
@@ -378,12 +378,12 @@ test("refSuffix: ack, first reply and result-like lines get the ref; progress do
 
   `thread-state.test.ts` — a table test over spec §5's table (one row per line, plus "waiting beats
   open" and "closed by operator wins").
-- [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Thread choice in `inbound` follows spec §4.1 in order. `refreshThread`
+- [x] **Step 2: Run, expect FAIL.**
+- [x] **Step 3: Implement.** Thread choice in `inbound` follows spec §4.1 in order. `refreshThread`
       reads `ledger.threadFacts` + registry facts (sessions whose `causeOf()` is in the thread and in
       turn; `blockedOn.kind === "approval"`) and writes only on change. Title = `todoTitle(text)`
       (reuse from `todo-queue.ts`).
-- [ ] **Step 4: Run** → PASS. **Step 5: Commit** `feat(trace): message refs, thread choice, derived thread state`.
+- [x] **Step 4: Run** → PASS. **Step 5: Commit** `feat(trace): message refs, thread choice, derived thread state`.
 
 ### Task 1.4: The cause travels — registry, pipeline, session runner, restore
 
@@ -400,7 +400,7 @@ test("refSuffix: ack, first reply and result-like lines get the ref; progress do
   `handleMessage(text, chatId, deps, source = "neo", cause?: Cause)`.
 - `PipelineDeps.trace?: Trace` (absent in old tests → today's behavior).
 
-- [ ] **Step 1: Failing tests** (fake `start` like `tests/pipeline.test.ts` does):
+- [x] **Step 1: Failing tests** (fake `start` like `tests/pipeline.test.ts` does):
 
 ```ts
 test("handleMessage stamps the order and every reply line with the inbound cause", async () => {
@@ -420,13 +420,13 @@ test("an open-session snapshot keeps the cause across a reload", () => {
 });
 ```
 
-- [ ] **Step 2: FAIL.** **Step 3: Implement.** In `handleMessage`, replace `ledger.recordMessage(chatId,
+- [x] **Step 2: FAIL.** **Step 3: Implement.** In `handleMessage`, replace `ledger.recordMessage(chatId,
       "user", text)` with the given cause (frontends now call `trace.inbound`; when `deps.trace` is
       absent, keep the old call). The `reply` wrapper calls `trace.outbound` with `registry.causeOf`
       of the replying session, the line's `priority` → `kind`, and appends `refSuffix`. The Claude
       and Codex runners call a new `onTurnEnd` handler at the same place they clear `inTurn`;
       pipeline maps it to `registry.endTurn` + `refreshThread` for each returned cause.
-- [ ] **Step 4: PASS** (all existing pipeline tests unchanged). **Step 5: Commit**
+- [x] **Step 4: PASS** (all existing pipeline tests unchanged). **Step 5: Commit**
       `feat(trace): the cause travels with each turn — pipeline, registry, restore`.
 
 ### Task 1.5: Dispatch, todos, decisions, files and tool actions carry the cause
@@ -439,7 +439,7 @@ test("an open-session snapshot keeps the cause across a reload", () => {
   (dispatcher inbox rows carry the cause; the company sees `[dispatch result · m4g2]`)
 - Test: `tests/trace-dispatch.test.ts`
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```ts
 test("a dispatch made in a later company turn carries that turn's cause, not the first order's", async () => {
@@ -453,9 +453,9 @@ test("a governor escalation records a tool action with verdict 'escalate'", asyn
 test("a loop fire roots its own thread with origin 'loop'", async () => {});
 ```
 
-- [ ] **Step 2: FAIL.** **Step 3: Implement** — pass `cause` everywhere `orderId` is passed today.
+- [x] **Step 2: FAIL.** **Step 3: Implement** — pass `cause` everywhere `orderId` is passed today.
       The loop runner and scheduler call `trace.root({ origin: "loop", … })` before the run.
-- [ ] **Step 4: PASS.** **Step 5: Commit** `feat(trace): dispatches, todos, decisions, files and tool actions carry the cause`.
+- [x] **Step 4: PASS.** **Step 5: Commit** `feat(trace): dispatches, todos, decisions, files and tool actions carry the cause`.
 
 ### Task 1.6: Frontends — Telegram reply-to, web composer, `/trace`
 
@@ -470,20 +470,20 @@ test("a loop fire roots its own thread with origin 'loop'", async () => {});
 **Interfaces:** `renderTrace(tree: TraceTree, ref: (id: number) => string): string` (pure, in
 `trace.ts`; ≤ 40 children → all; more → first 10, "… N more …", last 25, and the console link).
 
-- [ ] **Step 1: Failing tests:** `/trace m4g2` renders root, state, project and children in order
+- [x] **Step 1: Failing tests:** `/trace m4g2` renders root, state, project and children in order
       with refs and kinds; `/trace` with a bad ref → "No message m… — check the ref"; reply `/trace`
       to a bot message → that message's thread; 60 children → truncated form; an artifact whose
       thread row was pruned → "thread pruned" plus the artifacts that still exist; `GET /api/trace/:ref`
       returns JSON with the same children; unknown ref → 404.
-- [ ] **Step 2: FAIL.** **Step 3: Implement.** Add `/trace` to `COMMANDS` (summary "show everything
+- [x] **Step 2: FAIL.** **Step 3: Implement.** Add `/trace` to `COMMANDS` (summary "show everything
       a message caused") so it appears in the Telegram "/" menu.
-- [ ] **Step 4: PASS.** **Step 5: Commit** `feat(trace): /trace and GET /api/trace on both surfaces`.
+- [x] **Step 4: PASS.** **Step 5: Commit** `feat(trace): /trace and GET /api/trace on both surfaces`.
 
 ### Task 1.7: Docs + config for P1
 
-- [ ] `docs/CONFIG.md`: `trace.showRefs` (`"auto"` | `"off"`, default `"auto"`), `toolActionsKeep`
+- [x] `docs/CONFIG.md`: `trace.showRefs` (`"auto"` | `"off"`, default `"auto"`), `toolActionsKeep`
       (default 100000).
-- [ ] `docs/HISTORY.md`: P1 entry. `CLAUDE.md` "Current status": one line.
+- [x] `docs/HISTORY.md`: P1 entry. `CLAUDE.md` "Current status": one line.
 - [ ] `bunx tsc --noEmit`, `bun test` green. Commit `docs: trace spine (ADR-0015/0016)`.
 - [ ] Report to the operator: P1 is restart-gated.
 
@@ -507,11 +507,11 @@ test("a loop fire roots its own thread with origin 'loop'", async () => {});
 `registerPlan(ledger, p: { project; folder; path; content; cause?: Cause; orderId?: string }): { plan: PlanRow; isNewVersion: boolean }`;
 `countSteps(md: string): { total: number; done: number }` (counts `- [ ]` / `- [x]`, ignores fenced code).
 
-- [ ] Tests (in a temp git repo built in the test): a new file under `docs/superpowers/plans/` is
+- [x] Tests (in a temp git repo built in the test): a new file under `docs/superpowers/plans/` is
       found; a file outside the globs is not; an untracked plan is found; an unchanged file is not;
       a second register of the same content → `isNewVersion: false`; changed content → `true`;
       `countSteps` ignores checkboxes inside ``` fences; title = first `# ` heading, else the filename.
-- [ ] Implement; PASS; commit `feat(plans): detect and register plan files at run end`.
+- [x] Implement; PASS; commit `feat(plans): detect and register plan files at run end`.
 
 ### Task 2.2: Send, buttons, lifecycle
 
@@ -521,20 +521,20 @@ run end with the run's start HEAD — record it at run start with `lastCommitIn`
 (`plan:<id>:approve|changes|execute|done|drop` callbacks), `src/engine/web-channel.ts` (same actions),
 `src/engine/commands.ts` (`/plans`). Test `tests/plans-send.test.ts`.
 
-- [ ] Tests: run end with a new plan → `sendFile` called once with caption
+- [x] Tests: run end with a new plan → `sendFile` called once with caption
       `📄 plan · gold · Fare list port · thread m4g2`, a decision row opened with the five options;
       a second run end, same content → no send; worker `send_file` then run end → one send;
       Execute twice → one todo (the second tap answers "already executing as #12"); todo ends ok →
       status stays `executing` until Done or all steps checked; Drop → `abandoned`.
-- [ ] Implement; PASS; commit `feat(plans): engine sends every plan once, tracks its status`.
+- [x] Implement; PASS; commit `feat(plans): engine sends every plan once, tracks its status`.
 
 ### Task 2.3: Preamble paragraph + config + docs
 
-- [ ] Test first in `tests/dispatch.test.ts`: `briefWithProjectDocs("x")` contains
+- [x] Test first in `tests/dispatch.test.ts`: `briefWithProjectDocs("x")` contains
       "docs/superpowers/plans/" and "sends it to the operator".
-- [ ] Add the paragraph (spec §10) — keep it two sentences; the preamble is paid on every run.
-- [ ] Config: `plans.paths` (default list in spec §10), `plans.send` (`true`). `docs/CONFIG.md`.
-- [ ] Commit `feat(dispatch): the preamble tells workers where plans go and that the engine sends them`.
+- [x] Add the paragraph (spec §10) — keep it two sentences; the preamble is paid on every run.
+- [x] Config: `plans.paths` (default list in spec §10), `plans.send` (`true`). `docs/CONFIG.md`.
+- [x] Commit `feat(dispatch): the preamble tells workers where plans go and that the engine sends them`.
 
 ---
 
@@ -582,23 +582,23 @@ migration 2 already created `messages_fts`. Test `tests/console-threads.test.ts`
 **Interfaces:** `ThreadFilter = { project?: string; state?: ThreadState; origin?: ThreadOrigin; since?: number }`,
 `Page = { before?: number; limit: number }` (limit clamped to 1..100).
 
-- [ ] Tests: filter by each field; `before` cursor gives the next page with no overlap or gap;
+- [x] Tests: filter by each field; `before` cursor gives the next page with no overlap or gap;
       limit 1000 → 100 rows; unauthenticated → 401 (reuse the existing session check);
       `EXPLAIN QUERY PLAN` uses `idx_threads_project` / `idx_threads_state`.
-- [ ] Implement; PASS; commit `feat(web): paged thread and message endpoints`.
+- [x] Implement; PASS; commit `feat(web): paged thread and message endpoints`.
 
 ### Task 3.2: Search
 
-- [ ] Tests: search reuses `ftsQuery` from `memory-recall.ts` (export it; do not copy it); queries
+- [x] Tests: search reuses `ftsQuery` from `memory-recall.ts` (export it; do not copy it); queries
       `"`, `foo -bar`, `NEAR(a b)`, `(` return rows or `[]`, never throw; Arabic fixture
       ("تذكرة الطيران") is found by "تذكرة"; results carry `threadId` and a snippet.
-- [ ] Implement; PASS; commit `feat(web): message search over FTS5`.
+- [x] Implement; PASS; commit `feat(web): message search over FTS5`.
 
 ### Task 3.3: Live thread events
 
-- [ ] Tests: `refreshThread` that changes state emits `{ type: "thread", id, state, project, title, updatedAt }`
+- [x] Tests: `refreshThread` that changes state emits `{ type: "thread", id, state, project, title, updatedAt }`
       once; no change → no event; message feed events carry `msgId`/`threadId`.
-- [ ] Implement (trace gets an `onThreadChange` listener that web-channel subscribes); commit.
+- [x] Implement (trace gets an `onThreadChange` listener that web-channel subscribes); commit.
 
 ### Task 3.4: Console page split + i18n + Threads view
 
@@ -607,13 +607,13 @@ migration 2 already created `messages_fts`. Test `tests/console-threads.test.ts`
 modify `src/frontends/web.ts` (serve the built bundle via `Bun.build` at startup, cached);
 `package.json` (`i18next`). Test `tests/console-page.test.ts` (extend), `tests/console-i18n.test.ts`.
 
-- [ ] Tests: every key in `en` exists in `ar` and the reverse (catalogue parity); no literal
+- [x] Tests: every key in `en` exists in `ar` and the reverse (catalogue parity); no literal
       user-facing string in `app.ts` (a test greps the bundle source for text nodes outside `t(…)`,
       with an allow-list for refs and emoji); `lang=ar` page has `dir="rtl"`; refs render inside
       `<bdi dir="ltr">`.
-- [ ] Implement the Threads view per the sketch; move every existing console string into the
+- [x] Implement the Threads view per the sketch; move every existing console string into the
       catalogues in the same task.
-- [ ] Commit `feat(console): threads by project, search, filters; console in AR + EN`.
+- [x] Commit `feat(console): threads by project, search, filters; console in AR + EN`.
 
 ---
 
@@ -640,21 +640,21 @@ modify `src/frontends/web.ts` (serve the built bundle via `Bun.build` at startup
 (`"error"` = the producer could not read; nothing changes); `snooze(id, untilMs)`, `dismiss(id)`
 (= resolved by operator, not reopened until the key disappears and comes back), `listOpen(f)`.
 
-- [ ] Tests: new draft → opened; same draft again → `last_seen` moves, nothing opened; draft gone →
+- [x] Tests: new draft → opened; same draft again → `last_seen` moves, nothing opened; draft gone →
       resolved; comes back → same row reopened; `"error"` → no change; snoozed item hidden until
       its time; two producers for the same project never resolve each other's items.
-- [ ] Implement; PASS; commit `feat(attention): one reconcile for every producer`.
+- [x] Implement; PASS; commit `feat(attention): one reconcile for every producer`.
 
 ### Task 4.2: Engine producer
 
 **Files:** Create `src/engine/producers/engine.ts`; modify `src/daemon.ts` (heartbeat step
 `attention.engine`, every tick — it reads only ledger + registry). Test `tests/producer-engine.test.ts`.
 
-- [ ] Tests, one per kind, with a fake clock and registry: approval pending > `approvalRemindMs`;
+- [x] Tests, one per kind, with a fake clock and registry: approval pending > `approvalRemindMs`;
       queue paused > `queuePausedHours`; thread `failed`; thread `waiting` > `waitingHours`; open
       decision > `decisionStaleHours`; session ctx occupancy 1.4 → `ctx_window_suspect` naming the
       model and window.
-- [ ] Implement; PASS; commit.
+- [x] Implement; PASS; commit.
 
 ### Task 4.3: Spinning dispatch + tool-loop guard
 
@@ -662,17 +662,17 @@ modify `src/frontends/web.ts` (serve the built bundle via `Bun.build` at startup
 `src/engine/dispatch-report.ts` (`digestFingerprint(label, note, head)` — labels normalized: digits,
 hex runs and absolute paths replaced by `#`). Test `tests/dispatch-spin.test.ts`.
 
-- [ ] Tests: 3 identical fingerprints → one alert (priority `alert`) to operator + dispatcher, one
+- [x] Tests: 3 identical fingerprints → one alert (priority `alert`) to operator + dispatcher, one
       `dispatch_spinning` event, one attention item; a 4th identical digest → no second alert; a new
       commit resets the count; policy `"wrapup"` → the wrap-up follow-up is pushed; 8 identical
       `(tool, inputHash)` in one turn → alert; a turn end resets the tool counter.
-- [ ] Implement; PASS; commit `feat(dispatch): detect spinning work by fingerprint, not by AI`.
+- [x] Implement; PASS; commit `feat(dispatch): detect spinning work by fingerprint, not by AI`.
 
 ### Task 4.4: Uncommitted work after a todo
 
-- [ ] Tests: todo ends with `git status --porcelain` non-empty → result line gains
+- [x] Tests: todo ends with `git status --porcelain` non-empty → result line gains
       "left N uncommitted files", `dirty` item (high) linked to the thread; clean → nothing.
-- [ ] Implement in the todo-queue end hook via `git-read.ts`; commit.
+- [x] Implement in the todo-queue end hook via `git-read.ts`; commit.
 
 ### Task 4.5: Restart-gated producer + `/gated`
 
@@ -680,20 +680,20 @@ hex runs and absolute paths replaced by `#`). Test `tests/dispatch-spin.test.ts`
 only); modify `src/daemon.ts` (write `engine_boots` at boot), `src/engine/updater.ts` (expose
 `restartNeeded` results), `src/engine/commands.ts` (`/gated`). Test `tests/producer-restart.test.ts`.
 
-- [ ] Tests (temp repo): commit after boot sha → item "live code differs" with the commit list;
+- [x] Tests (temp repo): commit after boot sha → item "live code differs" with the commit list;
       unmerged `fix/x` branch → "waiting to merge: fix/x — <subject>"; merged branch → none;
       updater `restartNeeded` → item; nothing differs → `/gated` says "running build = HEAD".
-- [ ] Implement; PASS; commit `feat(engine): restart-gated changes computed from git, /gated`.
+- [x] Implement; PASS; commit `feat(engine): restart-gated changes computed from git, /gated`.
 
 ### Task 4.6: `/attention` + one-tap actions + docs
 
-- [ ] Tests: `/attention` groups by project, severity first, ≤ 30 lines + console link; buttons
+- [x] Tests: `/attention` groups by project, severity first, ≤ 30 lines + console link; buttons
       `att:<id>:todo|snooze|dismiss` work on Telegram and web; `→ todo` twice → one todo.
-- [ ] `attention-briefs.ts`: one template per kind (facts, URL, done-when). Test: every kind any
+- [x] `attention-briefs.ts`: one template per kind (facts, URL, done-when). Test: every kind any
       producer emits has a template (the test imports every producer's kind list).
-- [ ] Config + `docs/CONFIG.md`: `dispatchSpinDigests` (3), `dispatchSpinPolicy` (`"alert"`),
+- [x] Config + `docs/CONFIG.md`: `dispatchSpinDigests` (3), `dispatchSpinPolicy` (`"alert"`),
       `toolLoopLimit` (8), `queuePausedHours` (6), `waitingHours` (12), `decisionStaleHours` (24).
-- [ ] Commit.
+- [x] Commit.
 
 ---
 
@@ -716,7 +716,7 @@ only); modify `src/daemon.ts` (write `engine_boots` at boot), `src/engine/update
 `createGitRead({ timeoutMs })`. Runs with `GH_PAGER=`, `GIT_TERMINAL_PROMPT=0`, `NO_COLOR=1`,
 kills on timeout. Producers take a `GitRead`, so tests use a fake.
 
-- [ ] Tests: timeout → `{ ok: false, err: "timeout" }`; non-zero exit → `ok: false` with stderr;
+- [x] Tests: timeout → `{ ok: false, err: "timeout" }`; non-zero exit → `ok: false` with stderr;
       never throws. Commit.
 
 ### Task 5.2: `git` and `github` producers
@@ -726,35 +726,35 @@ kills on timeout. Producers take a `GitRead`, so tests use a fake.
 call, sequential). Test `tests/producer-git.test.ts` (temp repos with a bare remote),
 `tests/producer-github.test.ts` (fake `gh` JSON fixtures).
 
-- [ ] git tests: branch 2 ahead of upstream → `unpushed` key = branch; no upstream → `no_upstream`;
+- [x] git tests: branch 2 ahead of upstream → `unpushed` key = branch; no upstream → `no_upstream`;
       `dev` 14 ahead of `main` with `driftPairs: [["dev","main"]]` → `drift`; branch idle 30 d and
       unmerged → `stale_branch`; linked worktree with no session → `worktree` with clean/dirty and
       pushed/merged facts.
-- [ ] github tests: fixtures for each command → the right drafts and severities; `gh` exit 1 →
+- [x] github tests: fixtures for each command → the right drafts and severities; `gh` exit 1 →
       `"error"` → reconcile changes nothing (Review Focus 4); 403 rate-limit body → same, plus one
       `github_scan_error` event per project per hour.
-- [ ] Implement; PASS; commit `feat(attention): git and GitHub producers`.
+- [x] Implement; PASS; commit `feat(attention): git and GitHub producers`.
 
 ### Task 5.3: Worktree Remove action
 
-- [ ] Tests: Remove on a clean, merged worktree runs `git worktree remove <path>` once and resolves
+- [x] Tests: Remove on a clean, merged worktree runs `git worktree remove <path>` once and resolves
       the item; on a dirty one the button is absent and a direct call refuses; a session running in
       the worktree → refuse with "in use by <session>".
-- [ ] Implement; commit.
+- [x] Implement; commit.
 
 ### Task 5.4: Daily digest
 
 **Files:** `src/engine/attention.ts` (`renderDigest(items, prev): { text; priority; buttons }`),
 `src/daemon.ts` (cron step via `trigger.ts`'s cron matcher). Test `tests/attention-digest.test.ts`.
 
-- [ ] Tests: high item → priority `result`; none → `progress`; nothing new and nothing high → one
+- [x] Tests: high item → priority `result`; none → `progress`; nothing new and nothing high → one
       line; ≤ 3 items per project with `→ todo` buttons; a project with 0 items is omitted; the
       digest roots its own thread (`origin: "attention"`), so taps link to it.
-- [ ] Implement; commit.
+- [x] Implement; commit.
 
 ### Task 5.5: Config + docs
 
-- [ ] `github.scanEveryMs` (1800000), `github.callTimeoutMs` (20000), `attention.digestAt`
+- [x] `github.scanEveryMs` (1800000), `github.callTimeoutMs` (20000), `attention.digestAt`
       (`"0 8 * * *"`), `staleBranchDays` (21), `worktreeIdleHours` (12), `projects.<name>`:
       `trackedBranches`, `driftPairs`, `issueLabel` (`"neo"`), `ignoreKinds`, `deployedVersionUrl`,
       `healthUrl`. `docs/CONFIG.md`, `docs/HISTORY.md`. Commit.
@@ -808,22 +808,22 @@ plans: Fare list port 7/12 · OTA server (unreviewed 2d)
 **Files:** Create `src/engine/project-view.ts`; modify `src/engine/dashboard.ts` (reuse its
 session/todo mapping; do not duplicate it). Test `tests/project-view.test.ts`.
 
-- [ ] Tests: each field from fixtures (ledger rows + fake registry + attention rows + `meta` gh
+- [x] Tests: each field from fixtures (ledger rows + fake registry + attention rows + `meta` gh
       row); health table; no `deployedVersionUrl` → `undeployed` absent; Neo → `restartGated` set;
       a sent plan whose file was deleted → the plan line reads "file missing" (spec §11.7).
-- [ ] Implement; commit.
+- [x] Implement; commit.
 
 ### Task 6.2: Surfaces
 
-- [ ] Web: `GET /api/projects`, `GET /api/projects/:name`; Projects tab per sketch, strings in the
+- [x] Web: `GET /api/projects`, `GET /api/projects/:name`; Projects tab per sketch, strings in the
       catalogues; buttons reuse the attention actions.
-- [ ] Telegram: `/project <name>` (alias `/p`) per sketch; inline buttons.
-- [ ] Company: the `sessions` tool output gains the one-line project summary (no new tool).
-- [ ] Tests for each surface; commit `feat: project dashboard on web, Telegram and for the company`.
+- [x] Telegram: `/project <name>` (alias `/p`) per sketch; inline buttons.
+- [x] Company: the `sessions` tool output gains the one-line project summary (no new tool).
+- [x] Tests for each surface; commit `feat: project dashboard on web, Telegram and for the company`.
 
 ### Task 6.3: Deployed-version probe (optional per project)
 
-- [ ] Tests: URL returns `{ "version": "9f8e7d" }` with `deployedVersionPath: "version"` → undeployed
+- [x] Tests: URL returns `{ "version": "9f8e7d" }` with `deployedVersionPath: "version"` → undeployed
       = commits after it on the deploy branch; URL down → `undeployed` absent + `meta` error; never
       throws. The probe runs in the scan step with the same timeout. Commit.
 

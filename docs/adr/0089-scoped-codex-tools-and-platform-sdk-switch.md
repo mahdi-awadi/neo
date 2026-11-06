@@ -1,4 +1,4 @@
-# ADR-0067: Scope Codex tools and persist the operator SDK switch
+# ADR-0089: Scope Codex tools and persist the operator SDK switch
 
 **Amendment:** ADR-0078 subsequently enables sandboxed read-only Codex side lanes; other side-lane kinds remain queued.
 

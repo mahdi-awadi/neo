@@ -32,7 +32,7 @@
 - Consumes: `Registry.getDefault()` (exists), `Registry.setDefault(id)` (exists).
 - Produces: no signature change — `sweepIdle` simply never returns/removes the default session.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/idle.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/idle.test.ts`:
 
 ```ts
 test("sweepIdle never closes the default project, however old", () => {
@@ -52,12 +52,12 @@ test("sweepIdle never closes the default project, however old", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/idle.test.ts -t "never closes the default"`
 Expected: FAIL — the default session is currently swept and removed (`reg.get("company")` is undefined).
 
-- [ ] **Step 3: Write minimal implementation** — in `src/engine/idle.ts`, add the guard as the first line of the loop body:
+- [x] **Step 3: Write minimal implementation** — in `src/engine/idle.ts`, add the guard as the first line of the loop body:
 
 ```ts
   for (const s of registry.list()) {
@@ -67,12 +67,12 @@ Expected: FAIL — the default session is currently swept and removed (`reg.get(
     // ...unchanged below...
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/idle.test.ts`
 Expected: PASS (all idle tests, including the new one and the existing normal-session sweep).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/idle.ts tests/idle.test.ts
@@ -92,7 +92,7 @@ git commit -m "fix(neo): idle sweep never closes the always-on company" \
 - Consumes: `Registry.getDefault()`.
 - Produces: `killProject`/`killSession` refuse when the target is the default; signatures unchanged.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/commands.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/commands.test.ts`:
 
 ```ts
 test("killProject refuses to kill the default company project", () => {
@@ -109,12 +109,12 @@ test("killProject refuses to kill the default company project", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/commands.test.ts -t "refuses to kill the default"`
 Expected: FAIL — `killProject` currently removes the session.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `src/engine/commands.ts`, at the top of `killProject`:
 
@@ -150,12 +150,12 @@ function killSession(name: string, registry: Registry): string {
 
 > Note: this task references `renderList(registry, now, chatId)` with its CURRENT signature. Task 9 changes `renderList` to take `trust`; when you reach Task 9, update this `killProject` call accordingly (the plan repeats the final form there).
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/commands.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/commands.ts tests/commands.test.ts
@@ -177,7 +177,7 @@ git commit -m "feat(neo): refuse to /kill the always-on company" \
 **Interfaces:**
 - Produces: `NeoConfig.idleCloseMs: number` (default `86_400_000`).
 
-- [ ] **Step 1: Write the failing test** — create `tests/config.test.ts`:
+- [x] **Step 1: Write the failing test** — create `tests/config.test.ts`:
 
 ```ts
 import { test, expect } from "bun:test";
@@ -199,12 +199,12 @@ test("config.json overrides idleCloseMs", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/config.test.ts`
 Expected: FAIL — `idleCloseMs` is `undefined` (property does not exist yet).
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `src/config.ts` add to the `NeoConfig` interface:
 
@@ -225,7 +225,7 @@ Add to the returned object in `loadConfig`:
     idleCloseMs: fileCfg.idleCloseMs ?? DEFAULTS.idleCloseMs,
 ```
 
-- [ ] **Step 4: Wire the daemon to use it**
+- [x] **Step 4: Wire the daemon to use it**
 
 In `src/daemon.ts`, delete the line `const IDLE_CLOSE_MS = 10 * 60 * 1000;` and update the sweep + log:
 
@@ -238,12 +238,12 @@ In `src/daemon.ts`, delete the line `const IDLE_CLOSE_MS = 10 * 60 * 1000;` and 
   console.log(`  idle      -> close normal projects after ${cfg.idleCloseMs / 3_600_000}h quiet, sweep every ${IDLE_POLL_MS / 1000}s (company exempt)`);
 ```
 
-- [ ] **Step 5: Run checks**
+- [x] **Step 5: Run checks**
 
 Run: `bun test tests/config.test.ts && bunx tsc --noEmit`
 Expected: PASS, tsc clean.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/config.ts src/daemon.ts tests/config.test.ts
@@ -263,7 +263,7 @@ git commit -m "feat(neo): configurable idleCloseMs, default 24h for normal proje
 - Consumes: `Registry.touch(id, now)` (exists).
 - Produces: no signature change.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/pipeline.test.ts` (uses the existing `harness` + `fakeStart`):
+- [x] **Step 1: Write the failing test** — append to `tests/pipeline.test.ts` (uses the existing `harness` + `fakeStart`):
 
 ```ts
 test("worker output touches the session so producing output counts as activity", async () => {
@@ -283,12 +283,12 @@ test("worker output touches the session so producing output counts as activity",
 
 > If `fakeStart`'s `onStart` option does not exist in your copy of the test file, it does (see the top of `tests/pipeline.test.ts`). `harness` already wires `start`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/pipeline.test.ts -t "counts as activity"`
 Expected: FAIL — `lastActivityAt` stays at the start time (1000), output does not touch.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `src/engine/pipeline.ts`, change the `onMessage` handler inside `startSession`:
 
@@ -299,12 +299,12 @@ In `src/engine/pipeline.ts`, change the `onMessage` handler inside `startSession
       },
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/pipeline.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/pipeline.ts tests/pipeline.test.ts
@@ -333,7 +333,7 @@ git commit -m "feat(neo): worker output counts as activity for idle-close" \
   export function openTrustStore(path: string): TrustStore;
   ```
 
-- [ ] **Step 1: Write the failing test** — create `tests/trust.test.ts`:
+- [x] **Step 1: Write the failing test** — create `tests/trust.test.ts`:
 
 ```ts
 import { test, expect } from "bun:test";
@@ -360,12 +360,12 @@ test("trust persists across reopen", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/trust.test.ts`
 Expected: FAIL — module `../src/engine/trust` not found.
 
-- [ ] **Step 3: Write minimal implementation** — create `src/engine/trust.ts`:
+- [x] **Step 3: Write minimal implementation** — create `src/engine/trust.ts`:
 
 ```ts
 // Per-project trust: when a folder is trusted, the engine auto-approves every tool for that
@@ -396,12 +396,12 @@ export function openTrustStore(path: string): TrustStore {
 }
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/trust.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/trust.ts tests/trust.test.ts
@@ -424,7 +424,7 @@ git commit -m "feat(neo): per-project trust store (persisted, off by default)" \
   autoApprovalsFor(orderId: string): string[]; // reasons, oldest first
   ```
 
-- [ ] **Step 1: Write the failing test** — append to `tests/ledger.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/ledger.test.ts`:
 
 ```ts
 test("records and reads auto-approvals for an order", () => {
@@ -441,12 +441,12 @@ test("records and reads auto-approvals for an order", () => {
 
 > `tests/ledger.test.ts` already imports `openLedger`. If it does not, add `import { openLedger } from "../src/engine/ledger";`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/ledger.test.ts -t "auto-approvals"`
 Expected: FAIL — `recordAutoApproval` is not a function.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 Add to the `Ledger` interface:
 
@@ -479,12 +479,12 @@ Add the methods to the returned object:
     },
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/ledger.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/ledger.ts tests/ledger.test.ts
@@ -508,7 +508,7 @@ git commit -m "feat(neo): ledger records trust auto-approvals (audit trail)" \
   ```
 - Behavior: escalate verdict + `autoApprove()===true` ⇒ allow (echo input) + call `onAutoApprove(reason)`; never calls `onEscalation`. Otherwise unchanged.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/session-runner.test.ts` (reuses `fakeQuery` + `order` already in the file):
+- [x] **Step 1: Write the failing test** — append to `tests/session-runner.test.ts` (reuses `fakeQuery` + `order` already in the file):
 
 ```ts
 test("trust auto-approves a risky tool: allows, records via onAutoApprove, skips onEscalation", async () => {
@@ -544,12 +544,12 @@ test("trust off still escalates a risky tool", async () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/session-runner.test.ts -t "trust auto-approves"`
 Expected: FAIL — `onAutoApprove` is never called; the risky tool escalates.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `src/engine/session-runner.ts`, extend `RunHandlers`:
 
@@ -587,12 +587,12 @@ function buildCanUseTool(handlers: RunHandlers) {
 }
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/session-runner.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/session-runner.ts tests/session-runner.test.ts
@@ -616,7 +616,7 @@ This task makes `trust` a REQUIRED dep on `PipelineDeps` (and therefore `EngineD
 - Consumes: `TrustStore` (Task 5), `Ledger.recordAutoApproval` (Task 6), `RunHandlers.autoApprove/onAutoApprove` (Task 7).
 - Produces: `PipelineDeps.trust: TrustStore`, `DispatchDeps.trust: TrustStore`.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/pipeline.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/pipeline.test.ts`:
 
 ```ts
 import { openTrustStore } from "../src/engine/trust";
@@ -642,12 +642,12 @@ test("a trusted project auto-approves: onAutoApprove records to the ledger and r
 
 > Update the `harness()` helper's `base` object in `tests/pipeline.test.ts` to include `trust: openTrustStore(":memory:")` so every existing test still type-checks and the default (untrusted) path is exercised.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/pipeline.test.ts -t "auto-approves"`
 Expected: FAIL — `deps.trust` is undefined / `autoApprove` not wired.
 
-- [ ] **Step 3: Write minimal implementation**
+- [x] **Step 3: Write minimal implementation**
 
 In `src/engine/pipeline.ts`, add to `PipelineDeps` (after `meter`):
 
@@ -678,7 +678,7 @@ In `startSession`, extend the handlers passed to `start(...)`:
       },
 ```
 
-- [ ] **Step 4: Wire trust into dispatch (sub-projects)**
+- [x] **Step 4: Wire trust into dispatch (sub-projects)**
 
 In `src/engine/dispatch.ts`, add to `DispatchDeps`:
 
@@ -701,18 +701,18 @@ In `dispatchToProject`, extend the handlers passed to `run(...)`:
       },
 ```
 
-- [ ] **Step 5: Fix the other harnesses that build these deps**
+- [x] **Step 5: Fix the other harnesses that build these deps**
 
 - `tests/web.test.ts`: in `app()`, add `trust: openTrustStore(":memory:")` to the `engine: { ... }` object, and `import { openTrustStore } from "../src/engine/trust";`.
 - `tests/web-channel.test.ts`: in the `engine(start)` helper, add `trust: openTrustStore(":memory:")` to the returned object (+ the import). This helper builds `EngineDeps`, which now requires `trust`.
 - `tests/dispatch.test.ts`: wherever a `DispatchDeps`-shaped object is built, add `trust: openTrustStore(":memory:")` (+ the import). Run `bun test tests/dispatch.test.ts` first to see the exact spots if tsc complains.
 
-- [ ] **Step 6: Run full checks**
+- [x] **Step 6: Run full checks**
 
 Run: `bunx tsc --noEmit && bun test`
 Expected: tsc clean; all tests PASS. (Fix any remaining `trust`-missing deps the compiler flags.)
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/engine/pipeline.ts src/engine/dispatch.ts tests/pipeline.test.ts tests/web.test.ts tests/dispatch.test.ts
@@ -736,7 +736,7 @@ git commit -m "feat(neo): wire per-project trust into pipeline and dispatch" \
 - Produces: `CommandDeps.trust: TrustStore`; `/trust [<project-or-folder>] [on|off]` command;
   `renderList(registry, trust, now, chatId)`.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/commands.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/commands.test.ts`:
 
 ```ts
 import { openTrustStore } from "../src/engine/trust";
@@ -768,12 +768,12 @@ test("/trust can pre-trust an unopened bare project name under /home", () => {
 
 > Update the `deps()` helper in `tests/commands.test.ts` to include `trust: openTrustStore(":memory:")` so existing tests type-check.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/commands.test.ts -t "/trust"`
 Expected: FAIL — unknown command `/trust` returns null.
 
-- [ ] **Step 3: Add `trust` to `CommandDeps` and the command**
+- [x] **Step 3: Add `trust` to `CommandDeps` and the command**
 
 In `src/engine/commands.ts`, add to `CommandDeps`:
 
@@ -848,7 +848,7 @@ function resolveTrustTarget(targetArg: string, chatId: number, registry: Registr
 }
 ```
 
-- [ ] **Step 4: Add the 🔓 marker to `/list`**
+- [x] **Step 4: Add the 🔓 marker to `/list`**
 
 Change `renderList`'s signature and call sites to thread `trust`:
 
@@ -897,12 +897,12 @@ export function killProject(id: string, chatId: number, deps: CommandDeps): Comm
 }
 ```
 
-- [ ] **Step 5: Run command tests**
+- [x] **Step 5: Run command tests**
 
 Run: `bun test tests/commands.test.ts`
 Expected: PASS.
 
-- [ ] **Step 6: Thread `trust` through the daemon and frontends (glue — verified by tsc)**
+- [x] **Step 6: Thread `trust` through the daemon and frontends (glue — verified by tsc)**
 
 In `src/daemon.ts`:
 - Add import: `import { openTrustStore } from "./engine/trust";`
@@ -919,12 +919,12 @@ In `src/frontends/telegram.ts`:
 In `src/engine/web-channel.ts`:
 - `EngineDeps` already includes `trust` (it is `Omit<PipelineDeps, "reply" | "askApproval">`). Add `trust: opts.engine.trust` to the THREE inline `CommandDeps` objects (the `handleCommand(...)`, `engineSelectProject(...)`, `engineKillProject(...)` calls).
 
-- [ ] **Step 7: Run full checks**
+- [x] **Step 7: Run full checks**
 
 Run: `bunx tsc --noEmit && bun test`
 Expected: tsc clean; all tests PASS.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/engine/commands.ts src/engine/web-channel.ts src/frontends/telegram.ts src/daemon.ts tests/commands.test.ts
@@ -945,7 +945,7 @@ git commit -m "feat(neo): /trust command + 🔓 in /list; thread trust through f
 **Interfaces:**
 - Produces: `export function saveInbound(folder: string, filename: string, bytes: Uint8Array): string;` — writes to `<folder>/inbox/<sanitized>`, dedupes collisions, returns the absolute path.
 
-- [ ] **Step 1: Write the failing test** — create `tests/files.test.ts`:
+- [x] **Step 1: Write the failing test** — create `tests/files.test.ts`:
 
 ```ts
 import { test, expect } from "bun:test";
@@ -970,12 +970,12 @@ test("saveInbound dedupes a colliding name", () => {
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/files.test.ts`
 Expected: FAIL — module not found.
 
-- [ ] **Step 3: Write minimal implementation** — create `src/engine/files.ts`:
+- [x] **Step 3: Write minimal implementation** — create `src/engine/files.ts`:
 
 ```ts
 // Inbound files: the operator attaches a file in a channel; the engine saves it into the
@@ -1000,12 +1000,12 @@ export function saveInbound(folder: string, filename: string, bytes: Uint8Array)
 }
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `bun test tests/files.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/files.ts tests/files.test.ts
@@ -1037,7 +1037,7 @@ git commit -m "feat(neo): saveInbound helper for operator file uploads" \
   sendFile?: (chatId: number, path: string, caption?: string) => void | Promise<void>;
   ```
 
-- [ ] **Step 1: Write the failing test** — append to `tests/dispatch.test.ts`:
+- [x] **Step 1: Write the failing test** — append to `tests/dispatch.test.ts`:
 
 ```ts
 import { sendProjectFile } from "../src/engine/dispatch";
@@ -1061,12 +1061,12 @@ test("sendProjectFile sends a file inside the folder and refuses one outside it"
 });
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/dispatch.test.ts -t "sendProjectFile"`
 Expected: FAIL — `sendProjectFile` not exported.
 
-- [ ] **Step 3: Write `sendProjectFile` and the consolidated MCP builder**
+- [x] **Step 3: Write `sendProjectFile` and the consolidated MCP builder**
 
 In `src/engine/dispatch.ts`, add imports:
 
@@ -1145,7 +1145,7 @@ export function neoMcpServers(
 }
 ```
 
-- [ ] **Step 4: Wire `neoMcpServers` into the pipeline**
+- [x] **Step 4: Wire `neoMcpServers` into the pipeline**
 
 In `src/engine/pipeline.ts`:
 - Update the import: `import { neoMcpServers } from "./dispatch";` (replace `dispatchMcpServers`).
@@ -1186,12 +1186,12 @@ function runConfigFor(
   });
 ```
 
-- [ ] **Step 5: Run checks**
+- [x] **Step 5: Run checks**
 
 Run: `bunx tsc --noEmit && bun test tests/dispatch.test.ts tests/pipeline.test.ts`
 Expected: tsc clean; PASS. (If any file still imports `dispatchMcpServers`, grep and update: `grep -rn dispatchMcpServers src tests`.)
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/engine/dispatch.ts src/engine/pipeline.ts tests/dispatch.test.ts
@@ -1212,7 +1212,7 @@ This is I/O glue (matching `telegram.ts`'s "verified at the daemon e2e step" con
 **Interfaces:**
 - Consumes: `saveInbound` (Task 10), `PipelineDeps.sendFile` (Task 11), `registry.findByChat`/`getDefault`.
 
-- [ ] **Step 1: Add imports** to `src/frontends/telegram.ts`:
+- [x] **Step 1: Add imports** to `src/frontends/telegram.ts`:
 
 ```ts
 import { Bot, InlineKeyboard, InputFile } from "grammy";
@@ -1220,7 +1220,7 @@ import { basename } from "node:path";
 import { saveInbound } from "../engine/files";
 ```
 
-- [ ] **Step 2: Provide `sendFile` to the pipeline deps**
+- [x] **Step 2: Provide `sendFile` to the pipeline deps**
 
 In the `handleMessage(...)` deps object, add:
 
@@ -1229,7 +1229,7 @@ In the `handleMessage(...)` deps object, add:
         void bot.api.sendDocument(cid, new InputFile(path), caption ? { caption } : {}),
 ```
 
-- [ ] **Step 3: Add a download helper** (top-level in the file):
+- [x] **Step 3: Add a download helper** (top-level in the file):
 
 ```ts
 async function downloadTelegramFile(token: string, filePath: string): Promise<Uint8Array> {
@@ -1238,7 +1238,7 @@ async function downloadTelegramFile(token: string, filePath: string): Promise<Ui
 }
 ```
 
-- [ ] **Step 4: Handle inbound documents and photos** (add after the `message:text` handler, inside `startTelegram`):
+- [x] **Step 4: Handle inbound documents and photos** (add after the `message:text` handler, inside `startTelegram`):
 
 ```ts
   async function intakeFile(ctx: any, name: string, captionText: string): Promise<void> {
@@ -1278,14 +1278,14 @@ async function downloadTelegramFile(token: string, filePath: string): Promise<Ui
 
 > The `intakeFile` reply/askApproval/sendFile block intentionally mirrors the `message:text` handler's deps. If you prefer DRY, extract a `pipelineDeps(bot)` factory and call it from both — optional, not required.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run: `bunx tsc --noEmit`
 Expected: clean.
 
 Manual (requires `TELEGRAM_TOKEN`): send a PDF to the bot → confirm it lands in `<active-folder>/inbox/`; have a worker call `send_file` → confirm the document arrives in the chat.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/frontends/telegram.ts
@@ -1305,7 +1305,7 @@ git commit -m "feat(neo): Telegram file transfer (document/photo in, send_file o
 **Interfaces:**
 - Produces (on `WebChannel`): `getFile(token: string): string | undefined`. New `WebEvent` `{ type:"file"; name:string; url:string; project?:string }`. `PipelineDeps.sendFile` for the web forwards to an internal emitter.
 
-- [ ] **Step 1: Write the failing test** — append to `tests/web-channel.test.ts` (reuses the existing `fakeStart` + `engine` helpers at the top of the file):
+- [x] **Step 1: Write the failing test** — append to `tests/web-channel.test.ts` (reuses the existing `fakeStart` + `engine` helpers at the top of the file):
 
 ```ts
 test("sendFile emits a file event and registers a token getFile can resolve", () => {
@@ -1325,12 +1325,12 @@ test("sendFile emits a file event and registers a token getFile can resolve", ()
 
 > `_testSendFile` is a small public seam (added in Step 3) that exercises the same `deliverFile()` the engine's `send_file` tool reaches via `PipelineDeps.sendFile` — it keeps this a fast unit test instead of standing up a full SDK round-trip. `engine()` already includes `trust` after Task 8.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `bun test tests/web-channel.test.ts -t "sendFile emits"`
 Expected: FAIL — `getFile`/`_testSendFile` do not exist.
 
-- [ ] **Step 3: Implement in `src/engine/web-channel.ts`**
+- [x] **Step 3: Implement in `src/engine/web-channel.ts`**
 
 Add the import:
 
@@ -1385,12 +1385,12 @@ Add to the returned object:
     _testSendFile: (path, caption) => deliverFile(path, caption),
 ```
 
-- [ ] **Step 4: Run channel tests**
+- [x] **Step 4: Run channel tests**
 
 Run: `bun test tests/web-channel.test.ts`
 Expected: PASS.
 
-- [ ] **Step 5: Add the web routes (glue, `tsc`-verified)** in `src/frontends/web.ts`
+- [x] **Step 5: Add the web routes (glue, `tsc`-verified)** in `src/frontends/web.ts`
 
 Add the imports:
 
@@ -1429,7 +1429,7 @@ Add `GET /file` (serves an outbound file by token):
     }
 ```
 
-- [ ] **Step 6: Add the UI bits** in `consolePage()` (the embedded HTML/JS in `web.ts`)
+- [x] **Step 6: Add the UI bits** in `consolePage()` (the embedded HTML/JS in `web.ts`)
 
 - Add a 📎 file input near the message composer, e.g.:
 
@@ -1452,14 +1452,14 @@ else if(e.type==='file'){var d=document.createElement('div');d.className='row ou
 
 > Match the exact place the existing code dispatches on `e.type` (search `e.type==='escalation'` near line 419). Reuse the page's `esc()` and `pushFeed()` helpers (they exist).
 
-- [ ] **Step 7: Verify**
+- [x] **Step 7: Verify**
 
 Run: `bunx tsc --noEmit && bun test`
 Expected: tsc clean; all tests PASS.
 
 Manual (needs the daemon + a login): drag/select a file in the console → confirm it lands in `<active-folder>/inbox/` and a 📎 line appears; have a worker call `send_file` → confirm a download chip appears and downloads the file.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add src/engine/web-channel.ts src/frontends/web.ts tests/web-channel.test.ts

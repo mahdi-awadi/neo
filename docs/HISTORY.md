@@ -1500,3 +1500,44 @@ Find the bug (2026-11-06, ADR-0086, ledger v20) — built on `dev`, not live.
   rollout (spec §14) are the operator's, each with fresh approval (ADR-0081).
 
 Restart-gated.
+
+## 2026-11-06 — roadmap decisions
+
+The operator accepted every recommendation in `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md`
+(sections 3.1, 3.2 and 5). The decisions are recorded here, not in the plan files, because an edit to a plan file
+makes the engine send the plan again as a new card. The only edit made to plan files in this pass is `- [ ]` to
+`- [x]` for steps checked as built.
+
+- **Closed.** `2026-10-04-neo-research-improvements`: the world-class plan replaced it. Backlog lines kept: P0.1 (one
+  approval board), P2 (morning brief), P5.1 and P5.2. `2026-09-06-claude-app-feature-parity`: cut (PR watching is
+  W3, many hosts is W5). "Agent View" stays as an idea only.
+- **Cut and folded into W5.** `2026-11-02-codex-production-launch-grants` (ADR-0076): release tools that the engine
+  owns serve both SDKs.
+- **Parked.** `2026-11-01-codex-external-mcp-capabilities` (ADR-0075), because Claude is the selected worker. W8
+  (parallel main work) stays parked; its 8.3 (company layer) joins MVP Phase 4. The reach-layer plan
+  (`2026-10-27-neo-reach-layer-infinity.md`) is dropped. The shared-browser memory plan is "not now".
+- **Joined.** `2026-07-23-memory-phase2` and `2026-10-06-one-project-memory` go to W7, decision 9. W6.1 joins W5.1
+  (one registry for projects and their environments).
+- **W7.** 7.4 is cut (codebase-memory and grep already cover a code index; ADR-0067 refused a second search store).
+  7.5 (write-protect CLAUDE.md, MEMORY.md and `.claude/` on autonomous paths) is pulled forward.
+- **Phase order:** W4, then W5, then W3 (narrowed).
+- **D1 to D5:** all answered (a). D1 reload now. D2 Neo in observe for one week, then enforce, then eticket-v3.
+  D3 only loops the operator switches on may ask a question. D4 Grafana + Loki + Tempo with GlitchTip, structured
+  fields only. D5 W4, then W5, then W3.
+- **Stale line.** The world-class plan (`2026-11-02-world-class-coding-agent.md`) still names the running build as
+  `0a78705`. That is stale: the running build is `f41c805` (boot of 2026-11-06 16:03 UTC); `bf45749` ran from
+  06:15 UTC. The plan file is not edited, for the reason above.
+- **ADR number.** There were two files numbered 0067. The task-history ADR (older, a558281) keeps 0067. The
+  Codex tools and SDK switch ADR (f68feef, 2026-11-01) is now `docs/adr/0089-scoped-codex-tools-and-platform-sdk-switch.md`.
+  Nothing else in the repo referred to it by number. The ADRs that W3 and later planned to use move up by one.
+- **Live now.** ADR-0083 (Opus lead, Sonnet implementer; commit 6efae1c) is in the build booted at 06:15 UTC.
+  ADR-0088 (one plan card per plan while a worker runs; commit 74163d7) is in `f41c805`, the build booted at
+  16:03 UTC.
+- **Plans ticked as built** (steps checked against the code, tests and commits; steps that need a restart, deploy,
+  live run or the operator stay open): the 14 plans from June to October (customer-email-gateway,
+  trust-idle-and-files, loop-runtime, loop-crud, governor-hardening, context-policy, session-liveness,
+  dispatch-mandatory-codebase-memory, context-efficiency-phase1, engine-event-log, priority-decisions-secretary,
+  context-sweet-spot, operator-traceability-and-project-management, console-mobile-and-pwa), plus
+  codex-planner-parity, codex-queue-side-lanes, codex-project-routing and sent-files task 1 (`file-kind.ts`).
+  codex-worker-workspace-grants was already fully ticked. Still open on purpose: optional-github-protection (needs
+  an approved push), task-history step 20 (needs the embedder), sent-files from task 2 on.

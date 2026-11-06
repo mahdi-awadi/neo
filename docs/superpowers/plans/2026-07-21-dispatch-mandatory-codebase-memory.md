@@ -28,7 +28,7 @@
 **Interfaces:**
 - Produces: `NeoConfig.codebaseMemoryIndexTimeoutMs: number` (default 300_000).
 
-- [ ] **Step 1: Failing tests** — append to `tests/config.test.ts`:
+- [x] **Step 1: Failing tests** — append to `tests/config.test.ts`:
 
 ```ts
 test("codebaseMemoryIndexTimeoutMs defaults to 5m", () => {
@@ -42,9 +42,9 @@ test("config.json overrides codebaseMemoryIndexTimeoutMs", () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect FAIL** `bun test tests/config.test.ts` → property is `undefined`.
+- [x] **Step 2: Run — expect FAIL** `bun test tests/config.test.ts` → property is `undefined`.
 
-- [ ] **Step 3: Implement.** In `src/config.ts` add to the `NeoConfig` interface (near `codebaseMemoryBin`):
+- [x] **Step 3: Implement.** In `src/config.ts` add to the `NeoConfig` interface (near `codebaseMemoryBin`):
 
 ```ts
   /** Bounded wait (ms) for an engine-side codebase-memory index_repository before a dispatch
@@ -64,9 +64,9 @@ Add to the returned object (near `codebaseMemoryBin`):
     codebaseMemoryIndexTimeoutMs: fileCfg.codebaseMemoryIndexTimeoutMs ?? DEFAULTS.codebaseMemoryIndexTimeoutMs,
 ```
 
-- [ ] **Step 4: Run — expect PASS** `bun test tests/config.test.ts` and `bunx tsc --noEmit`.
+- [x] **Step 4: Run — expect PASS** `bun test tests/config.test.ts` and `bunx tsc --noEmit`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config.ts tests/config.test.ts
@@ -91,7 +91,7 @@ git commit -m "config: add codebaseMemoryIndexTimeoutMs (bounded engine-side ind
   - `function stdioCodebaseMemoryClient(bin: string, opts?: { listTimeoutMs?: number; indexTimeoutMs?: number }): CodebaseMemoryClient`
   - `function sharedCodebaseMemoryIndexer(cfg: NeoConfig): CodebaseMemoryIndexer | undefined`
 
-- [ ] **Step 1: Failing tests** — create `tests/codebase-memory.test.ts`:
+- [x] **Step 1: Failing tests** — create `tests/codebase-memory.test.ts`:
 
 ```ts
 import { test, expect } from "bun:test";
@@ -168,9 +168,9 @@ test("matching is trailing-slash insensitive", async () => {
 });
 ```
 
-- [ ] **Step 2: Run — expect FAIL** `bun test tests/codebase-memory.test.ts` → module not found.
+- [x] **Step 2: Run — expect FAIL** `bun test tests/codebase-memory.test.ts` → module not found.
 
-- [ ] **Step 3: Implement** — create `src/engine/codebase-memory.ts`:
+- [x] **Step 3: Implement** — create `src/engine/codebase-memory.ts`:
 
 ```ts
 // The engine's own tiny client for the codebase-memory MCP server + the "ensure indexed" guard
@@ -362,9 +362,9 @@ export function sharedCodebaseMemoryIndexer(cfg: NeoConfig): CodebaseMemoryIndex
 }
 ```
 
-- [ ] **Step 4: Run — expect PASS** `bun test tests/codebase-memory.test.ts` and `bunx tsc --noEmit`.
+- [x] **Step 4: Run — expect PASS** `bun test tests/codebase-memory.test.ts` and `bunx tsc --noEmit`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/codebase-memory.ts tests/codebase-memory.test.ts
@@ -382,7 +382,7 @@ git commit -m "feat(codebase-memory): engine-side MCP client + ensure-indexed gu
 **Interfaces:**
 - Produces: unchanged signature `briefWithProjectDocs(task: string): string`.
 
-- [ ] **Step 1: Failing test** — add to `tests/dispatch.test.ts`:
+- [x] **Step 1: Failing test** — add to `tests/dispatch.test.ts`:
 
 ```ts
 test("briefWithProjectDocs requires codebase-memory + superpowers and states the engine indexed it", () => {
@@ -395,9 +395,9 @@ test("briefWithProjectDocs requires codebase-memory + superpowers and states the
 });
 ```
 
-- [ ] **Step 2: Run — expect FAIL** `bun test tests/dispatch.test.ts -t "requires codebase-memory"` (old text has no "REQUIRED"/"already indexed").
+- [x] **Step 2: Run — expect FAIL** `bun test tests/dispatch.test.ts -t "requires codebase-memory"` (old text has no "REQUIRED"/"already indexed").
 
-- [ ] **Step 3: Implement.** Replace the `briefWithProjectDocs` body in `src/engine/dispatch.ts` with:
+- [x] **Step 3: Implement.** Replace the `briefWithProjectDocs` body in `src/engine/dispatch.ts` with:
 
 ```ts
 export function briefWithProjectDocs(task: string): string {
@@ -419,9 +419,9 @@ export function briefWithProjectDocs(task: string): string {
 
 Also update the doc comment above it (~lines 100-105) so it reads: codebase-memory is REQUIRED and the engine guarantees the index (see `ensureIndexed`), rather than "if indexed".
 
-- [ ] **Step 4: Run — expect PASS** `bun test tests/dispatch.test.ts` and `bunx tsc --noEmit`.
+- [x] **Step 4: Run — expect PASS** `bun test tests/dispatch.test.ts` and `bunx tsc --noEmit`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/dispatch.ts tests/dispatch.test.ts
@@ -440,7 +440,7 @@ git commit -m "feat(dispatch): make codebase-memory + superpowers MANDATORY in t
 - Consumes: `CodebaseMemoryIndexer` (Task 2).
 - Produces: `DispatchDeps.codebaseMemory?: CodebaseMemoryIndexer`.
 
-- [ ] **Step 1: Failing tests** — add to `tests/dispatch.test.ts`:
+- [x] **Step 1: Failing tests** — add to `tests/dispatch.test.ts`:
 
 ```ts
 test("dispatch indexes the folder (and emits the operator line) BEFORE starting the worker", async () => {
@@ -491,9 +491,9 @@ test("dispatch still starts the worker when ensureIndexed throws (best-effort)",
 });
 ```
 
-- [ ] **Step 2: Run — expect FAIL** `bun test tests/dispatch.test.ts -t "indexes the folder"` (no such deps field / call yet).
+- [x] **Step 2: Run — expect FAIL** `bun test tests/dispatch.test.ts -t "indexes the folder"` (no such deps field / call yet).
 
-- [ ] **Step 3: Implement.** In `src/engine/dispatch.ts`:
+- [x] **Step 3: Implement.** In `src/engine/dispatch.ts`:
 
 Add the import (top, near the other engine imports):
 ```ts
@@ -524,9 +524,9 @@ In `dispatchToProject`, inside the `void (async () => { … })()` block, place t
     }
 ```
 
-- [ ] **Step 4: Run — expect PASS** `bun test tests/dispatch.test.ts` and `bunx tsc --noEmit`.
+- [x] **Step 4: Run — expect PASS** `bun test tests/dispatch.test.ts` and `bunx tsc --noEmit`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/dispatch.ts tests/dispatch.test.ts
@@ -545,7 +545,7 @@ git commit -m "feat(dispatch): index the target folder before the worker starts"
 **Interfaces:**
 - Consumes: `sharedCodebaseMemoryIndexer(cfg)` (Task 2), `CodebaseMemoryIndexer` (Task 2). `PipelineDeps.codebaseMemory` is spread into the `dispatch` tool's `DispatchDeps` at the existing `neoMcpServers({ ...deps, … })` call sites — no change needed there.
 
-- [ ] **Step 1: Implement (wiring — verified by the full suite + tsc, no new unit test).**
+- [x] **Step 1: Implement (wiring — verified by the full suite + tsc, no new unit test).**
 
 `src/engine/pipeline.ts` — import the type and add the field to `PipelineDeps`:
 ```ts
@@ -575,7 +575,7 @@ import { sharedCodebaseMemoryIndexer } from "./codebase-memory";
 
 - [ ] **Step 2: Run the full suite + typecheck.** `bunx tsc --noEmit` and `bun test` → all green.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/engine/pipeline.ts src/frontends/telegram.ts src/engine/web-channel.ts
@@ -590,9 +590,9 @@ git commit -m "feat(dispatch): wire the shared codebase-memory indexer into tele
 - Modify: `docs/CONFIG.md` (document `codebaseMemoryIndexTimeoutMs`)
 - Modify: `CLAUDE.md` (one line under the dispatch-preamble status note)
 
-- [ ] **Step 1:** Add a `codebaseMemoryIndexTimeoutMs` row/line to `docs/CONFIG.md` matching the format of the other dispatch timeouts. Add one sentence to the CLAUDE.md dispatch-preamble paragraph noting codebase-memory is now REQUIRED and the engine indexes the folder before dispatch.
+- [x] **Step 1:** Add a `codebaseMemoryIndexTimeoutMs` row/line to `docs/CONFIG.md` matching the format of the other dispatch timeouts. Add one sentence to the CLAUDE.md dispatch-preamble paragraph noting codebase-memory is now REQUIRED and the engine indexes the folder before dispatch.
 - [ ] **Step 2:** `bunx tsc --noEmit` + `bun test` (still green — docs only).
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/CONFIG.md CLAUDE.md

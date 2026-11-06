@@ -33,7 +33,7 @@
 **Interfaces:**
 - Produces: `RunDeps` gains `model?: string; skills?: "all" | string[]; maxTurns?: number; env?: Record<string, string>`. `runConfig(deps)` forwards them (env merged over `process.env`). Later tasks rely on these exact names.
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/session-runner.test.ts`)
+- [x] **Step 1: Write the failing tests** (append to `tests/session-runner.test.ts`)
 
 ```ts
 test("runConfig forwards model/skills/maxTurns and merges env over process.env", () => {
@@ -57,12 +57,12 @@ test("runConfig lets an explicit skills allowlist override the sdkOptions defaul
 });
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `bun test tests/session-runner.test.ts`
 Expected: FAIL — `model`/`skills`/`maxTurns`/`env` unknown on RunDeps / missing from runConfig output.
 
-- [ ] **Step 3: Implement** — extend `RunDeps` (after `disallowedTools`):
+- [x] **Step 3: Implement** — extend `RunDeps` (after `disallowedTools`):
 
 ```ts
   /** SDK model override for this run ("haiku" | "sonnet" | "opus" | full id). Unset = inherit. */
@@ -84,9 +84,9 @@ and in `runConfig`:
   if (deps.env) c.env = { ...process.env, ...deps.env };
 ```
 
-- [ ] **Step 4: Run tests + typecheck** — `bun test tests/session-runner.test.ts && bunx tsc --noEmit` → PASS.
+- [x] **Step 4: Run tests + typecheck** — `bun test tests/session-runner.test.ts && bunx tsc --noEmit` → PASS.
 
-- [ ] **Step 5: Commit** — `git add src/engine/session-runner.ts tests/session-runner.test.ts && git commit -m "feat(runner): RunDeps carries model/skills/maxTurns/env through to the SDK"`
+- [x] **Step 5: Commit** — `git add src/engine/session-runner.ts tests/session-runner.test.ts && git commit -m "feat(runner): RunDeps carries model/skills/maxTurns/env through to the SDK"`
 
 ---
 
@@ -99,7 +99,7 @@ and in `runConfig`:
 **Interfaces:**
 - Produces: `WorkerProfile { model?, effort?, skills?, maxTurns? }`, `NeoConfig.workers: Record<"company"|"project"|"dispatch"|"loop"|"judge"|"ingress"|"handoff", WorkerProfile>`, `NeoConfig.workerEnv: Record<string, string>`. Consumed by Task 3's `profileDeps`.
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/config.test.ts`; follow that file's existing tmp-dir/config.json fixture pattern)
+- [x] **Step 1: Write the failing tests** (append to `tests/config.test.ts`; follow that file's existing tmp-dir/config.json fixture pattern)
 
 ```ts
 test("worker profiles: per-path overrides merge from config.json over inherit-everything defaults", () => {
@@ -124,9 +124,9 @@ test("worker profiles: QUALITY INVARIANT — absent config changes no worker's m
 });
 ```
 
-- [ ] **Step 2: Run tests to verify they fail** — `bun test tests/config.test.ts` → FAIL (`workers` missing).
+- [x] **Step 2: Run tests to verify they fail** — `bun test tests/config.test.ts` → FAIL (`workers` missing).
 
-- [ ] **Step 3: Implement** — in `src/config.ts` add above `NeoConfig`:
+- [x] **Step 3: Implement** — in `src/config.ts` add above `NeoConfig`:
 
 ```ts
 /** Reasoning-effort levels accepted by the SDK. */
@@ -181,9 +181,9 @@ in `loadConfig`'s return (after `contextPolicy`):
     workerEnv: fileCfg.workerEnv ?? DEFAULTS.workerEnv,
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/config.test.ts && bunx tsc --noEmit` → PASS.
+- [x] **Step 4: Run** — `bun test tests/config.test.ts && bunx tsc --noEmit` → PASS.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(config): per-path worker profiles + workerEnv (no more hardcoded model/effort routing)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(config): per-path worker profiles + workerEnv (no more hardcoded model/effort routing)"`
 
 ---
 
@@ -198,7 +198,7 @@ in `loadConfig`'s return (after `contextPolicy`):
 - Consumes: `RunDeps` (Task 1), `NeoConfig.workers`/`workerEnv` (Task 2).
 - Produces: `profileDeps(cfg: Pick<NeoConfig, "workers" | "workerEnv">, path: WorkerPathName, base?: RunDeps): RunDeps` — call-site `base` values win over the profile; `workerEnv` merges under any base `env`.
 
-- [ ] **Step 1: Write the failing tests** (`tests/worker-profile.test.ts`)
+- [x] **Step 1: Write the failing tests** (`tests/worker-profile.test.ts`)
 
 ```ts
 import { test, expect } from "bun:test";
@@ -233,9 +233,9 @@ test("empty profile + empty env adds nothing (inherit = today's behavior)", () =
 });
 ```
 
-- [ ] **Step 2: Run to verify failure** — `bun test tests/worker-profile.test.ts` → FAIL (module missing).
+- [x] **Step 2: Run to verify failure** — `bun test tests/worker-profile.test.ts` → FAIL (module missing).
 
-- [ ] **Step 3: Implement** `src/engine/worker-profile.ts`:
+- [x] **Step 3: Implement** `src/engine/worker-profile.ts`:
 
 ```ts
 // Fold a config worker profile into RunDeps for a launch path. Pure + deterministic: the ONLY
@@ -260,7 +260,7 @@ export function profileDeps(
 }
 ```
 
-- [ ] **Step 4: Wire the launch sites** (each is one line; run `bun test` after each):
+- [x] **Step 4: Wire the launch sites** (each is one line; run `bun test` after each):
   - `pipeline.ts:250`: replace `return isCompany ? { ...base, effort: "low" } : base;` with
     `return profileDeps(deps.cfg, isCompany ? "company" : "project", base);`
   - `pipeline.ts` `/open` path (:229 object): wrap that literal in `profileDeps(deps.cfg, "project", { ...existing })`.
@@ -273,7 +273,7 @@ export function profileDeps(
 
 - [ ] **Step 5: Full run** — `bun test && bunx tsc --noEmit` → all green (the 5 pre-existing environment failures on this server excepted).
 
-- [ ] **Step 6: Commit** — `git commit -m "feat(engine): route every worker launch through config worker profiles"`
+- [x] **Step 6: Commit** — `git commit -m "feat(engine): route every worker launch through config worker profiles"`
 
 ---
 
@@ -287,7 +287,7 @@ export function profileDeps(
 - Consumes: `profileDeps` (Task 3), `decideContext`/`sessionContext` (`context-policy.ts`).
 - Produces: `LoopSpec.gateResume?: (resumeId: string) => Promise<string | undefined>`; `ProjectLoopOpts.runDeps?: RunDeps`; `ProjectLoopOpts.freshSession?: boolean`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -334,9 +334,9 @@ test("runProjectLoop forwards runDeps to every run and freshSession never resume
 });
 ```
 
-- [ ] **Step 2: Run to verify failure** — `bun test tests/loop-context-gate.test.ts` → FAIL.
+- [x] **Step 2: Run to verify failure** — `bun test tests/loop-context-gate.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement** — `loop-runner.ts`: add to `LoopSpec`:
+- [x] **Step 3: Implement** — `loop-runner.ts`: add to `LoopSpec`:
 
 ```ts
   /** Engine-side gate on the carried session id before each resume: return the id to keep it,
@@ -377,7 +377,7 @@ The judge goal's worker run (`makeGoalCheck` deps in `goal.ts` call sites) gets 
 
 - [ ] **Step 4: Full run** — `bun test && bunx tsc --noEmit` → green.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(loops): context-gated resume + freshSession + profile plumbing (closes the loop context gap)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(loops): context-gated resume + freshSession + profile plumbing (closes the loop context gap)"`
 
 ---
 
@@ -396,7 +396,7 @@ says whether the prompt cache was still warm for that idle gap. The ledger accum
 **Interfaces:**
 - Produces: `ContextPolicyCfg` gains `staleResumePct: number` (a ratio — default `0.35`), `cacheTtlFallbackMs: number` (operator choice/fallback — default the provider-documented `3_600_000`), `cacheTtlMinObservations: number` (default `5`); `ContextSignals` gains `idleMs: number` (0 = fail-open); pure `effectiveCacheTtlMs(obs: { gapMs: number; hit: boolean }[], cfg): number`; `decideContext(signals, cfg, ttlMs)` takes the effective TTL as an argument (stays pure).
 
-- [ ] **Step 1: Write the failing tests** (append; reuse the file's fixture helpers)
+- [x] **Step 1: Write the failing tests** (append; reuse the file's fixture helpers)
 
 ```ts
 test("effectiveCacheTtlMs: with too few observations, returns the fallback", () => {
@@ -428,9 +428,9 @@ test("sessionContext reports idleMs from the transcript mtime; 0 on any error (f
 });
 ```
 
-- [ ] **Step 2: Run to verify failure** — `bun test tests/context-policy.test.ts` → FAIL.
+- [x] **Step 2: Run to verify failure** — `bun test tests/context-policy.test.ts` → FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```ts
 /** Deterministic learned TTL: midpoint between the longest idle gap that still hit the prompt
@@ -458,7 +458,7 @@ export function effectiveCacheTtlMs(
 
 - [ ] **Step 4: Full run** — `bun test && bunx tsc --noEmit` → green.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(context): cache-aware resume with LEARNED cache TTL (ledger observations; provider TTL as cold-start fallback)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(context): cache-aware resume with LEARNED cache TTL (ledger observations; provider TTL as cold-start fallback)"`
 
 ---
 
@@ -477,7 +477,7 @@ reports, via a facts-map that config can override per model.
 **Interfaces:**
 - Produces: `heartbeatMs(loops: EffectiveLoop[]): number`; `windowTokensFor(model: string | undefined, overrides?: Record<string, number>): number`. (Match the real `Trigger` union field names in `src/engine/loops.ts` when implementing — the interval trigger's period field.)
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```ts
 import { test, expect } from "bun:test";
@@ -497,7 +497,7 @@ test("window tokens derive from the session's model via the facts map, with conf
 });
 ```
 
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement**
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement**
 
 ```ts
 // heartbeat.ts — the daemon's single derived tick. Cron expressions resolve at minute granularity
@@ -529,7 +529,7 @@ export function windowTokensFor(model: string | undefined, overrides?: Record<st
 
 - [ ] **Step 4: Full run** — `bun test && bunx tsc --noEmit` → green.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(engine): derived daemon heartbeat + per-model context window (no fixed tick/window numbers)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(engine): derived daemon heartbeat + per-model context window (no fixed tick/window numbers)"`
 
 ---
 

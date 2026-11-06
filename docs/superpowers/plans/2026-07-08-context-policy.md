@@ -39,7 +39,7 @@
   - `export const CONTEXT_WINDOW_TOKENS = 200_000`
   - `NeoConfig.contextPolicy: ContextPolicyCfg`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `tests/context-policy.test.ts`:
 
@@ -97,12 +97,12 @@ test("contextPolicy defaults per spec", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/context-policy.test.ts tests/config.test.ts`
 Expected: FAIL — module does not exist; config field missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Create `src/engine/context-policy.ts`:
 
@@ -195,12 +195,12 @@ export function sessionContext(
 
 and in `loadConfig`'s return: `contextPolicy: { ...DEFAULTS.contextPolicy, ...(fileCfg.contextPolicy ?? {}) },`.
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/context-policy.ts src/config.ts tests/context-policy.test.ts tests/config.test.ts
@@ -228,7 +228,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
   - `Ledger.listContextEvents(limit?: number): Array<{ folder: string; verdict: string; occupancy: number; at: number }>`
   - `Ledger.clearSessionsFor(folder: string): void` — after this, `lastSessionFor(folder, anyChat)` returns `undefined`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/ledger.test.ts` (reuse its `openLedger(":memory:")` pattern):
 
@@ -285,12 +285,12 @@ test("runHandoff clears even when the handoff turn times out", async () => {
 
 (Add the imports these need: `createRegistry`, `openLedger`, `runHandoff`, plus `Order`/`RunHandlers` types — mirror the import style of `tests/ingress.test.ts`.)
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/context-policy.test.ts tests/ledger.test.ts`
 Expected: FAIL — missing ledger methods and `runHandoff`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `src/engine/ledger.ts` — in `openLedger`, create the table alongside the existing ones:
 
@@ -362,12 +362,12 @@ export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, de
 }
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/context-policy.ts src/engine/ledger.ts tests/context-policy.test.ts tests/ledger.test.ts
@@ -400,7 +400,7 @@ modified. The loop-runner path does not route through `handleMessage`; wiring th
 loops is DEFERRED (documented in CLAUDE.md's next-steps) — loops are bounded per-iteration
 already and their sessions are cleared whenever they are next opened via the pipeline.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/pipeline.test.ts` (adapting to its fixture style; `signals`/`handoff` seams make these deterministic):
 
@@ -475,12 +475,12 @@ test("post-completion handoff fires when the finished session is fat", async () 
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/pipeline.test.ts`
 Expected: FAIL — `signals`/`handoff` unknown; no policy behavior.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `src/engine/pipeline.ts`:
 
@@ -553,12 +553,12 @@ async function applyContextPolicy(
     }
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean. `makeDeps` must set `cfg` with a real `contextPolicy` (use `loadConfig("/nonexistent-dir")` or an inline object with the spec defaults).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/pipeline.ts tests/pipeline.test.ts
@@ -579,7 +579,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: `sessionContext` (Task 1). `CommandDeps`/dashboard builders gain an optional `signals?: typeof sessionContext` seam for tests.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/commands.test.ts`:
 
@@ -593,12 +593,12 @@ test("/status shows ctx% for sessions with a persisted sdk session id", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/commands.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `commands.ts`: add `signals?: typeof sessionContext` to `CommandDeps`; in `renderList`, for sessions with a `sdkSessionId`, compute `const sig = (deps.signals ?? sessionContext)(s.order.folder, s.sdkSessionId)` (wrapped in try/catch → skip on error) and append ` · ctx ${Math.round(sig.occupancy * 100)}%` to the line. `dashboard.ts`: add `ctxPct: Math.round(sig.occupancy * 100)` to each row the same way (0 when no session id / on error).
 
@@ -613,12 +613,12 @@ notes); dispatch is non-blocking (the company is always free; sub-runs report ba
 `docs/superpowers/specs/2026-07-08-session-liveness-design.md`.
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/commands.ts src/engine/dashboard.ts CLAUDE.md tests/commands.test.ts

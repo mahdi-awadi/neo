@@ -76,7 +76,7 @@ Modified:
   `surfaceFor(p: Priority): "decisions" | "firehose"`;
   `priorityBadge(p: Priority): string`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { expect, test } from "bun:test";
@@ -99,10 +99,10 @@ test("badge is a short non-empty marker per priority", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails** — `bun test tests/priority.test.ts`
+- [x] **Step 2: Run to verify it fails** — `bun test tests/priority.test.ts`
   → FAIL (module not found).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```ts
 // Deterministic message-priority model. Pure, AI-free: it only maps a sender's INTENT to
@@ -124,8 +124,8 @@ export function priorityBadge(p: Priority): string {
 }
 ```
 
-- [ ] **Step 4: Run to verify it passes** — `bun test tests/priority.test.ts` → PASS.
-- [ ] **Step 5: Commit** — `feat(priority): add deterministic message-priority model`.
+- [x] **Step 4: Run to verify it passes** — `bun test tests/priority.test.ts` → PASS.
+- [x] **Step 5: Commit** — `feat(priority): add deterministic message-priority model`.
 
 ### Task 2: Carry priority on the operator-bus line
 
@@ -137,7 +137,7 @@ export function priorityBadge(p: Priority): string {
 - Consumes: `Priority` (Task 1).
 - Produces: `BusLine` `reply` variant gains `priority?: Priority`.
 
-- [ ] **Step 1: Write the failing test** (add to `tests/operator-bus.test.ts`)
+- [x] **Step 1: Write the failing test** (add to `tests/operator-bus.test.ts`)
 
 ```ts
 test("a reply line carries its priority to other sinks", () => {
@@ -149,8 +149,8 @@ test("a reply line carries its priority to other sinks", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails** (type error / missing field).
-- [ ] **Step 3: Implement** — add `priority?: Priority` to the `reply` variant and import
+- [x] **Step 2: Run to verify it fails** (type error / missing field).
+- [x] **Step 3: Implement** — add `priority?: Priority` to the `reply` variant and import
   the type:
 
 ```ts
@@ -161,8 +161,8 @@ export type BusLine =
   | { kind: "notice"; text: string };
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/operator-bus.test.ts` → PASS.
-- [ ] **Step 5: Commit** — `feat(operator-bus): carry priority on reply lines`.
+- [x] **Step 4: Run** — `bun test tests/operator-bus.test.ts` → PASS.
+- [x] **Step 5: Commit** — `feat(operator-bus): carry priority on reply lines`.
 
 ### Task 3: `decisionsChatId` config knob
 
@@ -174,7 +174,7 @@ export type BusLine =
 - Produces: `NeoConfig.decisionsChatId?: number` (env `DECISIONS_CHAT_ID`, then file, else
   undefined).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 test("decisionsChatId comes from env over file", () => {
@@ -185,11 +185,11 @@ test("decisionsChatId comes from env over file", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — add `decisionsChatId?: number` to `NeoConfig`; in the loader
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — add `decisionsChatId?: number` to `NeoConfig`; in the loader
   add `decisionsChatId: process.env.DECISIONS_CHAT_ID ? Number(process.env.DECISIONS_CHAT_ID) : fileCfg.decisionsChatId`.
-- [ ] **Step 4: Run** — `bun test tests/config.test.ts` → PASS.
-- [ ] **Step 5: Commit** — `feat(config): add decisionsChatId knob`.
+- [x] **Step 4: Run** — `bun test tests/config.test.ts` → PASS.
+- [x] **Step 5: Commit** — `feat(config): add decisionsChatId knob`.
 
 ### Task 4: Route by surface in the Telegram frontend
 
@@ -203,7 +203,7 @@ test("decisionsChatId comes from env over file", () => {
 - Produces: `send(chatId, text, project?, priority?)`; the sink and pipeline `reply`
   forward `priority`; a decisions-surface line targets `decisionsChatId` when set.
 
-- [ ] **Step 1: Write the failing test** — assert `makeTelegramSink` sends a `decision`
+- [x] **Step 1: Write the failing test** — assert `makeTelegramSink` sends a `decision`
   line to the configured decisions chat id and a `progress` line to the admin DM. Use the
   existing test's fake `reply`/`plain` capture, extended with the decisions target.
 
@@ -223,8 +223,8 @@ test("a decision line goes to the decisions chat; progress to the DM", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement**
   - `makeTelegramSink` deps gain `decisionsChatId: () => number | undefined` and a
     `priority` arg on `reply`; a `reply` line chooses the chat via
     `surfaceFor(line.priority ?? "progress") === "decisions" ? (decisionsChatId() ?? adminId()) : adminId()`.
@@ -232,8 +232,8 @@ test("a decision line goes to the decisions chat; progress to the DM", () => {
     message-id capture; here just accept + pass it to `sendFormatted`, no visual change).
   - The pipeline `reply` (`telegram.ts:190`) gains `priority?` and forwards it to both
     `send` and `bus.mirror`.
-- [ ] **Step 4: Run** — `bun test tests/telegram-sink.test.ts` → PASS; `bunx tsc --noEmit`.
-- [ ] **Step 5: Commit** — `feat(telegram): route messages to firehose vs decisions by priority`.
+- [x] **Step 4: Run** — `bun test tests/telegram-sink.test.ts` → PASS; `bunx tsc --noEmit`.
+- [x] **Step 5: Commit** — `feat(telegram): route messages to firehose vs decisions by priority`.
 
 ### Task 5: Tag the existing DECISION/ALERT/DONE sources
 
@@ -249,7 +249,7 @@ test("a decision line goes to the decisions chat; progress to the DM", () => {
 - Produces: `reply` signatures across pipeline/dispatch/loop become
   `(chatId, text, project?, priority?)` with `progress` default.
 
-- [ ] **Step 1: Write the failing test** — a dispatch whose run returns `ok:false`
+- [x] **Step 1: Write the failing test** — a dispatch whose run returns `ok:false`
   replies its final line with `priority:"alert"`; `ok:true` with `priority:"done"`.
 
 ```ts
@@ -261,8 +261,8 @@ test("dispatch tags its final line: done on success, alert on failure", async ()
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — widen the `reply` type everywhere to accept the 4th arg
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — widen the `reply` type everywhere to accept the 4th arg
   (default `progress`), then at `dispatch.ts:563`:
 
 ```ts
@@ -274,8 +274,8 @@ await deps.reply(replyChat, line, name, ok ? "done" : "alert");
   and tag `apiFailureNotice` calls `"alert"`, and the daemon watchdog/loop-failure
   `fetch` alerts route through a priority-aware path (a small `alertOperator` helper that
   posts to `decisionsChatId ?? adminId`).
-- [ ] **Step 4: Run** — `bun test` (dispatch + daemon-touching suites) → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(dispatch): tag outcome + alert lines with priority`.
+- [x] **Step 4: Run** — `bun test` (dispatch + daemon-touching suites) → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(dispatch): tag outcome + alert lines with priority`.
 
 ---
 
@@ -311,7 +311,7 @@ dismissDecision(id: string): void;
 noteDecisionsReminded(ids: string[], at?: number): void;
 ```
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 import { expect, test } from "bun:test";
@@ -340,13 +340,13 @@ test("noteDecisionsReminded stamps the reminder fields", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — add the `CREATE TABLE decisions …` + indexes (copy the shape
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — add the `CREATE TABLE decisions …` + indexes (copy the shape
   and amortised-prune idiom from the `events` table at `ledger.ts:195,330`), then the seven
   methods with parameterised queries (mirror the existing method style). Prune
   `answered`/`dismissed` rows past `decisionsKeep` in an amortised batch.
-- [ ] **Step 4: Run** — `bun test tests/decisions.test.ts` → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(ledger): persistent pending-decisions queue`.
+- [x] **Step 4: Run** — `bun test tests/decisions.test.ts` → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(ledger): persistent pending-decisions queue`.
 
 ### Task 7: The `ask_operator` worker tool
 
@@ -362,11 +362,11 @@ test("noteDecisionsReminded stamps the reminder fields", () => {
 - Produces: an `ask_operator(question, options?)` MCP tool that enqueues a DECISION,
   posts it, and returns a "check-point and stop" note to the worker.
 
-- [ ] **Step 1: Write the failing test** — calling the tool opens a decision row and posts
+- [x] **Step 1: Write the failing test** — calling the tool opens a decision row and posts
   a decision-priority line; the tool's return text tells the worker to stop and await the
   operator. Assert via a fake `postDecision` + in-memory ledger.
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement**
 
 ```ts
 tool(
@@ -395,8 +395,8 @@ tool(
 
   (`opts` here gains `projectName`/`orderId`; thread them from `dispatchToProject` and the
   pipeline's own-project path where `neoMcpServers` is built.)
-- [ ] **Step 4: Run** — `bun test tests/dispatch.test.ts` → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(dispatch): ask_operator worker tool raises tracked decisions`.
+- [x] **Step 4: Run** — `bun test tests/dispatch.test.ts` → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(dispatch): ask_operator worker tool raises tracked decisions`.
 
 ### Task 8: Record governor escalations as decisions
 
@@ -409,15 +409,15 @@ tool(
 - Produces: `askApproval` opens a decision (kind `decision`) and posts it to the Decisions
   channel; the Allow/Deny press resolves it.
 
-- [ ] **Step 1: Write the failing test** — invoking `askApproval` opens exactly one open
+- [x] **Step 1: Write the failing test** — invoking `askApproval` opens exactly one open
   decision; resolving the pending token closes it. (Test the pure wiring by extracting the
   open/resolve calls into a small helper the frontend calls, so the test needs no Bot.)
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — in `askApproval`, `openDecision({kind:"decision",
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — in `askApproval`, `openDecision({kind:"decision",
   question: reason, …})`, post the `⚠️ Approve…` message to the decisions surface, store the
   message id; in the callback resolver, `resolveDecision(id, kind==="a"?"allow":"deny")`.
-- [ ] **Step 4: Run** — suite → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(telegram): track governor escalations in the decisions queue`.
+- [x] **Step 4: Run** — suite → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(telegram): track governor escalations in the decisions queue`.
 
 ### Task 9: `/decisions` command
 
@@ -429,14 +429,14 @@ tool(
 - Consumes: `ledger.listOpenDecisions`.
 - Produces: a `/decisions` command that renders the open queue.
 
-- [ ] **Step 1: Write the failing test** — with two open decisions, `/decisions` returns
+- [x] **Step 1: Write the failing test** — with two open decisions, `/decisions` returns
   text listing both with project + age.
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — add the COMMANDS entry calling a `renderDecisions(ledger,
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — add the COMMANDS entry calling a `renderDecisions(ledger,
   now)` helper (project · age · reminders · question). Dismiss buttons are optional here;
   answering is by reply (Phase 3).
-- [ ] **Step 4: Run** — `bun test tests/commands.test.ts` → PASS.
-- [ ] **Step 5: Commit** — `feat(commands): /decisions lists the open queue`.
+- [x] **Step 4: Run** — `bun test tests/commands.test.ts` → PASS.
+- [x] **Step 5: Commit** — `feat(commands): /decisions lists the open queue`.
 
 ---
 
@@ -457,11 +457,11 @@ tool(
 - Produces: an operator reply to a decision message marks it answered and delivers the
   answer into the raising project's session.
 
-- [ ] **Step 1: Write the failing test** — given an open decision with a stored
+- [x] **Step 1: Write the failing test** — given an open decision with a stored
   `(chatId, messageId)` and a folder, a reply to that message calls `resolveDecision` and
   routes the answer into that folder's session (assert via fakes).
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — in the text handler, before `routeReply`:
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — in the text handler, before `routeReply`:
 
 ```ts
 const dec = ctx.message.reply_to_message
@@ -478,8 +478,8 @@ if (dec && dec.status === "open") {
 }
 ```
 
-- [ ] **Step 4: Run** — `bun test tests/decision-answer.test.ts` → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(telegram): answering a decision resolves it and resumes the project`.
+- [x] **Step 4: Run** — `bun test tests/decision-answer.test.ts` → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(telegram): answering a decision resolves it and resumes the project`.
 
 ---
 
@@ -503,7 +503,7 @@ if (dec && dec.status === "open") {
   `secretaryGateOutcome(loop, ledger): LoopOutcome | undefined` (returns a 0-iteration
   completed outcome when the queue is empty → silent, no worker run).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 test("secretary gate is silent when the queue is empty", () => {
@@ -520,8 +520,8 @@ test("resolve interpolates open decisions into the prompt and stamps reminders",
 });
 ```
 
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — the `SECRETARY` def (fire-once shape: `goal {command:["sh",
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — the `SECRETARY` def (fire-once shape: `goal {command:["sh",
   "-c","false"]}`, `maxIterations:1`, `trigger {kind:"cron", expr: cfg.secretaryCron}`,
   `folder:"company"` sentinel, `secretary:true`, `enabledByDefault:false`), a prompt with a
   `{{OPEN_DECISIONS}}` placeholder telling the worker to write ONE warm, grouped,
@@ -529,8 +529,8 @@ test("resolve interpolates open decisions into the prompt and stamps reminders",
   `secretaryStaleHours`; `resolveSecretaryLoop` renders the queue rows to a compact list,
   interpolates them, and calls `noteDecisionsReminded`; `secretaryGateOutcome` returns the
   empty-queue no-op outcome.
-- [ ] **Step 4: Run** — `bun test tests/secretary-loop.test.ts` → PASS; `tsc`.
-- [ ] **Step 5: Commit** — `feat(loops): secretary digest loop over the decisions queue`.
+- [x] **Step 4: Run** — `bun test tests/secretary-loop.test.ts` → PASS; `tsc`.
+- [x] **Step 5: Commit** — `feat(loops): secretary digest loop over the decisions queue`.
 
 ### Task 12: Wire the secretary loop into the daemon
 
@@ -546,17 +546,17 @@ test("resolve interpolates open decisions into the prompt and stamps reminders",
 - Produces: the scheduler fires the secretary loop; its digest posts to the Decisions
   channel.
 
-- [ ] **Step 1: Write the failing test** — assert `startScheduledLoop` on a `secretary`
+- [x] **Step 1: Write the failing test** — assert `startScheduledLoop` on a `secretary`
   loop emits its digest via a `decision`-priority reply (extend the loop test with a
   capturing reply that records the priority).
-- [ ] **Step 2: Run to verify it fails.**
-- [ ] **Step 3: Implement** — in the daemon tick's loop map, apply `resolveSecretaryLoop`
+- [x] **Step 2: Run to verify it fails.**
+- [x] **Step 3: Implement** — in the daemon tick's loop map, apply `resolveSecretaryLoop`
   alongside `resolveDreamLoop`; in `startScheduledLoop`, when `loop.secretary`, tag the
   `onMessage` reply `"decision"` so `loopReply`/the sink routes it to the Decisions
   channel; short-circuit on `secretaryGateOutcome`.
-- [ ] **Step 4: Run** — `bun test` (loops) → PASS; `bunx tsc --noEmit`; `bun run
+- [x] **Step 4: Run** — `bun test` (loops) → PASS; `bunx tsc --noEmit`; `bun run
   src/daemon.ts` banner starts.
-- [ ] **Step 5: Commit** — `feat(daemon): run the secretary loop, digest to the Decisions channel`.
+- [x] **Step 5: Commit** — `feat(daemon): run the secretary loop, digest to the Decisions channel`.
 
 ### Task 13: Docs sync
 
@@ -565,11 +565,11 @@ test("resolve interpolates open decisions into the prompt and stamps reminders",
   `README.md` (two-surface behavior + the Decisions channel), `docs/loops.md` (the
   secretary loop).
 
-- [ ] **Step 1** — document `decisionsChatId`, `secretaryCron`, `secretaryStaleHours`,
+- [x] **Step 1** — document `decisionsChatId`, `secretaryCron`, `secretaryStaleHours`,
   `decisionsKeep`, `workers.secretary` with env→file→default precedence in `docs/CONFIG.md`.
-- [ ] **Step 2** — add the feature paragraph to `docs/HISTORY.md` and a short section to
+- [x] **Step 2** — add the feature paragraph to `docs/HISTORY.md` and a short section to
   `README.md`; note the secretary loop in `docs/loops.md`.
-- [ ] **Step 3: Commit** — `docs: sync CONFIG/HISTORY/README/loops to the priority+decisions feature`.
+- [x] **Step 3: Commit** — `docs: sync CONFIG/HISTORY/README/loops to the priority+decisions feature`.
 
 ---
 

@@ -9,5 +9,5 @@ Goal: let Codex use a separately configured planning/review model while a differ
 - [x] Surface Codex subagent activity; give each worker and planner its own authenticated Neo MCP session without changing the sandbox or provider switch.
 - [x] Test with fake SDK events and a real disposable two-turn Codex run: GPT-6.1 Sol and GPT-6 Astra each called a Neo tool in both turns. Verify the planner is absent on read-only and unrelated paths.
 - [x] Run TypeScript, full tests and diff checks; configure the verified account models.
-- [ ] Run the security hook, commit only this work and restart Neo.
+- [x] Run the security hook, commit only this work and restart Neo.
 - [x] Document remaining SDK differences, including external MCP and tool approvals, without claiming unsupported parity.

@@ -46,7 +46,7 @@
 - Consumes: `github.com/mahdi-awadi/gopkg/communication/provider` — `provider.EmailProvider`, `provider.SendRequest{RecipientEmail,Subject,Body,HTMLBody,Options}`, `provider.SendResponse{Success,ProviderCode,ProviderMessageID,Error,RawResponse}`, `provider.Attachment{Filename,ContentType,Content}`, `provider.DeliveryStatus`, `provider.Channel`/`ChannelEmail`, `provider.NewProviderError`.
 - Produces: `cloudflare.Config{AccountID,APIToken,FromEmail,FromName}`, `cloudflare.New(cfg, logger) *Provider`, `cloudflare.WithHTTPClient(*http.Client) Option`, `cloudflare.ProviderCode = "cloudflare"`. `Provider` implements `provider.EmailProvider`. `Send` POSTs to `https://api.cloudflare.com/client/v4/accounts/{AccountID}/email/sending/send`.
 
-- [ ] **Step 1: Scaffold the module**
+- [x] **Step 1: Scaffold the module**
 
 ```bash
 mkdir -p /home/gopkg/communication/email/cloudflare
@@ -55,7 +55,7 @@ go mod init github.com/mahdi-awadi/gopkg/communication/email/cloudflare
 go work use .                       # run from /home/gopkg if `go work use` errors; then: (cd /home/gopkg && go work use ./communication/email/cloudflare)
 ```
 
-- [ ] **Step 2: Write the failing test** — `cloudflare_test.go`
+- [x] **Step 2: Write the failing test** — `cloudflare_test.go`
 
 ```go
 package cloudflare
@@ -128,14 +128,14 @@ func TestSendNotVerifiedReturnsProviderError(t *testing.T) {
 }
 ```
 
-- [ ] **Step 3: Run the test — expect FAIL**
+- [x] **Step 3: Run the test — expect FAIL**
 
 ```bash
 cd /home/gopkg/communication/email/cloudflare && go test ./...
 # Expected: build error / undefined: New, Config, WithHTTPClient
 ```
 
-- [ ] **Step 4: Implement `cloudflare.go`**
+- [x] **Step 4: Implement `cloudflare.go`**
 
 ```go
 // Package cloudflare implements communication/provider.EmailProvider using the
@@ -319,14 +319,14 @@ import "encoding/base64" // add to the import block
 func base64Std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 ```
 
-- [ ] **Step 5: Run the test — expect PASS**
+- [x] **Step 5: Run the test — expect PASS**
 
 ```bash
 cd /home/gopkg/communication/email/cloudflare && go mod tidy && go test ./...
 # Expected: ok  github.com/mahdi-awadi/gopkg/communication/email/cloudflare
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gopkg && git add communication/email/cloudflare go.work && \
@@ -344,7 +344,7 @@ git commit -m "feat(email): cloudflare Email Service provider (outbound)"
 **Interfaces:**
 - Produces: `cloudflare.Inbound{From,FromName,To,Subject,Text,HTML,MessageID,InReplyTo}`, `cloudflare.ParseInbound(body []byte) (Inbound, error)`. This is the JSON the Email Worker (Task 5) POSTs.
 
-- [ ] **Step 1: Write the failing test** — `inbound_test.go`
+- [x] **Step 1: Write the failing test** — `inbound_test.go`
 
 ```go
 package cloudflare
@@ -370,13 +370,13 @@ func TestParseInboundRejectsNoFrom(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run — expect FAIL** (`undefined: ParseInbound`)
+- [x] **Step 2: Run — expect FAIL** (`undefined: ParseInbound`)
 
 ```bash
 cd /home/gopkg/communication/email/cloudflare && go test ./...
 ```
 
-- [ ] **Step 3: Implement `inbound.go`**
+- [x] **Step 3: Implement `inbound.go`**
 
 ```go
 package cloudflare
@@ -411,7 +411,7 @@ func ParseInbound(body []byte) (Inbound, error) {
 }
 ```
 
-- [ ] **Step 4: Run — expect PASS**; **Step 5: Commit**
+- [x] **Step 4: Run — expect PASS**; **Step 5: Commit**
 
 ```bash
 cd /home/gopkg/communication/email/cloudflare && go test ./...
@@ -432,7 +432,7 @@ git commit -m "feat(email): cloudflare inbound payload parser"
 - Consumes: `DispatchDeps` (from `dispatch.ts`), `dispatchMcpServers` (dispatch.ts), `runOrder`/`RunResult` (session-runner.ts), `registry.getDefault()` (registry.ts), `DEFAULT_PROJECT` (default-project.ts).
 - Produces: `runCompanyBrief(brief: string, deps: IngressDeps): Promise<string>`, with `IngressDeps = DispatchDeps & { cfg: NeoConfig; run?: typeof runOrder; now?: () => number }`. `CUSTOMER_CHAT = -3`. Endpoint `POST /agent/ingress` → `{ ok: boolean; result: string }`.
 
-- [ ] **Step 1: Write the failing test** — `tests/ingress.test.ts`
+- [x] **Step 1: Write the failing test** — `tests/ingress.test.ts`
 
 ```ts
 import { test, expect } from "bun:test";
@@ -470,14 +470,14 @@ test("runCompanyBrief runs the brief on the company and returns its result", asy
 });
 ```
 
-- [ ] **Step 2: Run — expect FAIL**
+- [x] **Step 2: Run — expect FAIL**
 
 ```bash
 cd /home/neo && bun test tests/ingress.test.ts
 # Expected: Cannot find module '../src/engine/ingress'
 ```
 
-- [ ] **Step 3: Implement `src/engine/ingress.ts`**
+- [x] **Step 3: Implement `src/engine/ingress.ts`**
 
 ```ts
 // The customer-work ingress: run a Gemini-authored brief on the company (default project) and
@@ -534,13 +534,13 @@ export async function runCompanyBrief(brief: string, deps: IngressDeps): Promise
 }
 ```
 
-- [ ] **Step 4: Run — expect PASS**
+- [x] **Step 4: Run — expect PASS**
 
 ```bash
 cd /home/neo && bun test tests/ingress.test.ts
 ```
 
-- [ ] **Step 5: Add `notify` to the web channel** — `src/engine/web-channel.ts`, inside the returned object (next to `state()`):
+- [x] **Step 5: Add `notify` to the web channel** — `src/engine/web-channel.ts`, inside the returned object (next to `state()`):
 
 ```ts
     notify(text: string, project?: string) {
@@ -555,7 +555,7 @@ And add to the `WebChannel` interface:
   notify(text: string, project?: string): void;
 ```
 
-- [ ] **Step 6: Add config + endpoint.** In `src/config.ts` add to `NeoConfig` and `DEFAULTS`/loader: `agentIngressSecret: string` (from `process.env.AGENT_INGRESS_SECRET ?? ""`). In `src/frontends/web.ts` add `ingressSecret?: string` to `WebAppDeps`, pass `deps.engine`/`deps.usage` already present, and add this handler **before** the `sessionUser` gate (machine-to-machine auth, not the cookie):
+- [x] **Step 6: Add config + endpoint.** In `src/config.ts` add to `NeoConfig` and `DEFAULTS`/loader: `agentIngressSecret: string` (from `process.env.AGENT_INGRESS_SECRET ?? ""`). In `src/frontends/web.ts` add `ingressSecret?: string` to `WebAppDeps`, pass `deps.engine`/`deps.usage` already present, and add this handler **before** the `sessionUser` gate (machine-to-machine auth, not the cookie):
 
 ```ts
     if (req.method === "POST" && path === "/agent/ingress") {
@@ -579,7 +579,7 @@ And add to the `WebChannel` interface:
 
 Add the import at the top of `web.ts`: `import { runCompanyBrief } from "../engine/ingress";`. In `src/daemon.ts`, pass `ingressSecret: cfg.agentIngressSecret` into the `startWeb({...})` deps object.
 
-- [ ] **Step 7: Verify the whole suite + types, then commit**
+- [x] **Step 7: Verify the whole suite + types, then commit**
 
 ```bash
 cd /home/neo && bunx tsc --noEmit && bun test
@@ -597,7 +597,7 @@ git add src/ tests/ && git commit -m "feat(neo): /agent/ingress — run a custom
 - Consumes: `communication/email/cloudflare` (`New`, `Config`, `ParseInbound`, `Inbound`), `communication/provider` (`EmailProvider`, `SendRequest`), `ai/llm` (`NewRegistry`, `Registry`, `ToolDecl`, `ToolSchema`, `ToolProperty`, `ToolCall`), `ai/llm/geminitext` (`New`), `ai/orchestrator` (`Process`, `Config`, `ToolDispatcher`, `Result`), `ai/conversation` (`Message`, `Cache`, `KeyForUser`).
 - Produces: `gateway.Config`, `gateway.memCache` (in-process `conversation.Cache`), `gateway.IngressClient.Dispatch(ctx, brief) (string, error)`, `gateway.handleInbound`, the `dispatch_to_company` tool wiring.
 
-- [ ] **Step 1: Scaffold the module + workspace**
+- [x] **Step 1: Scaffold the module + workspace**
 
 ```bash
 mkdir -p /home/neo/gateway
@@ -617,7 +617,7 @@ use (
 EOF
 ```
 
-- [ ] **Step 2: In-memory conversation cache — failing test** `orchestrate_test.go` (start with the memCache + the tool dispatcher):
+- [x] **Step 2: In-memory conversation cache — failing test** `orchestrate_test.go` (start with the memCache + the tool dispatcher):
 
 ```go
 package main
@@ -657,7 +657,7 @@ func TestCompanyToolDispatcherCallsIngress(t *testing.T) {
 }
 ```
 
-- [ ] **Step 3: Run — expect FAIL**; **Step 4: Implement `memstore.go` + `ingress.go` + `orchestrate.go`**
+- [x] **Step 3: Run — expect FAIL**; **Step 4: Implement `memstore.go` + `ingress.go` + `orchestrate.go`**
 
 `memstore.go`:
 
@@ -815,13 +815,13 @@ func replyForInbound(ctx context.Context, reg *llm.Registry, ingress ingressFunc
 
 (`conversationMessage`/`toConvHistory` are thin aliases over `conversation.Message` defined in `inbound.go` next; keep them so the signature reads clearly.)
 
-- [ ] **Step 5: Run — expect PASS**
+- [x] **Step 5: Run — expect PASS**
 
 ```bash
 cd /home/neo/gateway && go mod tidy && go test ./...
 ```
 
-- [ ] **Step 6: Inbound handler — failing test** `inbound_test.go`:
+- [x] **Step 6: Inbound handler — failing test** `inbound_test.go`:
 
 ```go
 package main
@@ -891,7 +891,7 @@ func TestHandleInboundRejectsBadSecret(t *testing.T) {
 }
 ```
 
-- [ ] **Step 7: Implement `inbound.go` + `server.go`**
+- [x] **Step 7: Implement `inbound.go` + `server.go`**
 
 `inbound.go`:
 
@@ -982,13 +982,13 @@ func (g *gateway) routes() *http.ServeMux {
 }
 ```
 
-- [ ] **Step 8: Run — expect PASS**
+- [x] **Step 8: Run — expect PASS**
 
 ```bash
 cd /home/neo/gateway && go test ./...
 ```
 
-- [ ] **Step 9: Implement `config.go` + `main.go` (wiring; no new test — covered by the unit tests + the live e2e in Task 6)**
+- [x] **Step 9: Implement `config.go` + `main.go` (wiring; no new test — covered by the unit tests + the live e2e in Task 6)**
 
 `config.go`:
 
@@ -1085,7 +1085,7 @@ func main() {
 }
 ```
 
-- [ ] **Step 10: Build + commit**
+- [x] **Step 10: Build + commit**
 
 ```bash
 cd /home/neo/gateway && go build ./... && go test ./...
@@ -1099,13 +1099,13 @@ git init -q && git add -A && git commit -q -m "feat(neo-gateway): Go customer ga
 
 **Files (under `/home/neo/gateway/worker/`):** `worker.js`, `wrangler.toml`, `package.json`. Verified by live round-trip (no unit test — it runs on Cloudflare).
 
-- [ ] **Step 1: `package.json`** (pull in the MIME parser)
+- [x] **Step 1: `package.json`** (pull in the MIME parser)
 
 ```json
 { "name": "neo-email-worker", "private": true, "dependencies": { "postal-mime": "^2.2.0" } }
 ```
 
-- [ ] **Step 2: `worker.js`**
+- [x] **Step 2: `worker.js`**
 
 ```js
 import PostalMime from "postal-mime";
@@ -1132,7 +1132,7 @@ export default {
 };
 ```
 
-- [ ] **Step 3: `wrangler.toml`**
+- [x] **Step 3: `wrangler.toml`**
 
 ```toml
 name = "neo-email-worker"
@@ -1153,7 +1153,7 @@ npx wrangler deploy
 # In the Cloudflare dashboard → Email → Email Routing: route support@example.com to this Worker.
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/neo/gateway && git add worker && git commit -q -m "feat(neo-gateway): Cloudflare Email Worker — inbound mail → gateway"
@@ -1165,7 +1165,7 @@ cd /home/neo/gateway && git add worker && git commit -q -m "feat(neo-gateway): C
 
 **Files:** `/home/neo/gateway/Dockerfile`, `/home/neo/gateway/.dockerignore`, `/home/neo/gateway/.env.example`, `/home/traefik/dynamic/neo-api.yml`, and a compose entry.
 
-- [ ] **Step 1: `Dockerfile`** (build context is `/home` so it can copy both `gopkg` and `neo-gateway` + the workspace)
+- [x] **Step 1: `Dockerfile`** (build context is `/home` so it can copy both `gopkg` and `neo-gateway` + the workspace)
 
 ```dockerfile
 # build from /home:  docker build -f neo-gateway/Dockerfile -t neo-gateway /home
@@ -1184,7 +1184,7 @@ ENTRYPOINT ["/neo-gateway"]
 
 The `neo-gateway/go.work` already points at `../gopkg/...`, which resolves to `/src/gopkg/...` inside the image — so the local modules build without publishing.
 
-- [ ] **Step 2: `.env.example`** (operator copies to `.env`, `chmod 600`)
+- [x] **Step 2: `.env.example`** (operator copies to `.env`, `chmod 600`)
 
 ```
 LISTEN_ADDR=:8080
@@ -1232,7 +1232,7 @@ curl -s -X POST http://172.20.0.1:3003/agent/ingress \
 #    Expect: a reply email; the company run visible in the Neo dashboard feed (tagged).
 ```
 
-- [ ] **Step 5: Commit + record**
+- [x] **Step 5: Commit + record**
 
 ```bash
 cd /home/neo/gateway && git add Dockerfile .dockerignore .env.example && \

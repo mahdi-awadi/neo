@@ -36,7 +36,7 @@
   - `RunHandlers.onActivity?: (label: string) => void`
   - `SessionRun.queued(): number` and `SessionControl.queued?(): number`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/registry.test.ts` (match its existing imports/fixtures — it already builds orders and a registry):
 
@@ -91,12 +91,12 @@ test("onActivity reports every tool_use and text block; queued() counts waiting 
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/registry.test.ts tests/session-runner.test.ts`
 Expected: FAIL — `noteActivity`/`noteAlert`/`queued` do not exist; `onActivity` is an unknown property (tsc errors count as failure).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `src/types.ts` — extend the two interfaces (add fields only, keep existing docs style):
 
@@ -167,12 +167,12 @@ and to the returned object in `createRegistry()`:
 
 3. `createInputChannel` returns an extra method `queued: () => queue.length`; `startOrder`'s returned object gains `queued: () => channel.queued()`. Add `queued(): number;` to the `SessionRun` interface (non-optional there; `SessionControl.queued` stays optional so existing test fakes that `attachControl` plain objects still compile).
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: all PASS, tsc clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/types.ts src/engine/registry.ts src/engine/session-runner.ts tests/registry.test.ts tests/session-runner.test.ts
@@ -193,7 +193,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 - Consumes: `Registry.noteActivity` and `RunHandlers.onActivity` from Task 1.
 - Produces: nothing new — every pipeline-started session now records activity.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/pipeline.test.ts` (follow its existing fake-start fixture pattern — it injects `start` and captures handlers):
 
@@ -216,12 +216,12 @@ test("startSession wires onActivity into registry.noteActivity", async () => {
 
 (If `tests/pipeline.test.ts` has no shared `makeDeps` helper, construct deps inline the way its neighboring tests do — the assertion at the end is the requirement.)
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/pipeline.test.ts`
 Expected: FAIL — `activity` stays undefined (no onActivity handler wired).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `src/engine/pipeline.ts` `startSession`, add to the handlers object passed to `start` (after `onMessage`):
 
@@ -235,12 +235,12 @@ In `src/engine/pipeline.ts` `startSession`, add to the handlers object passed to
       },
 ```
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/pipeline.ts tests/pipeline.test.ts
@@ -269,7 +269,7 @@ Behavioral contract (from the spec — the tests below encode it):
 3. Background completion: meter.note + ledger.recordOutcome + registry idle + operator reply `✅ <name> finished: <summary>` (or `⛔`/error), and — if the default (company) session has a live control — `control.followUp("[dispatch result] <name>: <summary>")`.
 4. Timeout: after `dispatchTimeoutMs` (default 900_000; injectable via `deps.dispatchTimeoutMs`), call `.interrupt()`, record outcome `error`, report `⛔ <name> timed out after <m>m and was aborted`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `tests/dispatch.test.ts`, keep the `resolveProject`/`sendProjectFile` tests; replace the `dispatchToProject` tests with (adapting to the file's existing deps fixture):
 
@@ -327,12 +327,12 @@ test("dispatchTimeoutMs defaults to 900000 and reads config.json", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/dispatch.test.ts tests/config.test.ts`
 Expected: FAIL — old dispatch awaits the run (first test hangs or returns the summary, not "dispatched to"); `dispatchTimeoutMs` missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `src/config.ts`: add to `NeoConfig`:
 
@@ -421,12 +421,12 @@ Also change `opts` to `opts: { start?: typeof startOrder; run?: RunFn; now?: () 
 `src/engine/pipeline.ts`: in BOTH `neoMcpServers(deps, ...)` call sites (step 6 of `handleMessage` and `runConfigFor`), pass the timeout through by handing dispatch an enriched deps object: `neoMcpServers({ ...deps, dispatchTimeoutMs: deps.cfg.dispatchTimeoutMs }, ...)`.
 `src/engine/ingress.ts`: same enrichment in the untainted branch's `neoMcpServers({ ...deps, trust: denyAllTrust(), dispatchTimeoutMs: deps.cfg.dispatchTimeoutMs }, ...)`.
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean. Existing dispatch tests that awaited a summary must have been replaced in Step 1; if another test elsewhere asserts dispatch's old blocking return, update it to the new "dispatched to" contract (that behavior change is the point of this task).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config.ts src/engine/dispatch.ts src/engine/pipeline.ts src/engine/ingress.ts tests/dispatch.test.ts tests/config.test.ts
@@ -448,7 +448,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 - Consumes: `Registry.list/noteAlert`, `SessionInfo.activity/alertedAt/lastActivityAt/status` (Task 1).
 - Produces: `sweepStuck(registry: Registry, opts: { now: number; stuckAfterMs: number; longTurnAlertMs: number; alertRepeatMs: number; alert: (s: SessionInfo, reason: string) => void }): SessionInfo[]` (returns sessions alerted this sweep).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/watchdog.test.ts`:
 
@@ -509,12 +509,12 @@ test("watchdog thresholds default per spec", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/watchdog.test.ts tests/config.test.ts`
 Expected: FAIL — module `watchdog.ts` does not exist; config fields missing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Create `src/engine/watchdog.ts`:
 
@@ -601,12 +601,12 @@ with `DEFAULTS`: `stuckAfterMs: 10 * 60 * 1000, longTurnAlertMs: 20 * 60 * 1000,
 
 (import `sweepStuck` at the top; `admin` is already in scope).
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/watchdog.ts src/config.ts src/daemon.ts tests/watchdog.test.ts tests/config.test.ts
@@ -628,7 +628,7 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
 - Consumes: `SessionInfo.activity`, `SessionControl.queued?()` via `registry.getControl` (Task 1).
 - Produces: `/status` line format: `<star><icon> <lock><name> · <folder> · <status>[ · <activity.label> <busy>][ · N queued] · <age> · "<task>"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `tests/commands.test.ts` (reuse its deps/registry fixture pattern):
 
@@ -662,12 +662,12 @@ test("dashboard rows expose activity + queued", () => {
 
 (Adapt names to `dashboard.ts`'s real exported builder — read it first; the requirement is that the web payload carries `activity` and `queued` per session.)
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `bun test tests/commands.test.ts tests/dashboard.test.ts`
 Expected: FAIL — output lacks activity/queued.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 In `commands.ts` `renderList`, extend the line builder: after the `s.status` segment insert, for running sessions:
 
@@ -679,12 +679,12 @@ In `commands.ts` `renderList`, extend the line builder: after the `s.status` seg
 
 and interpolate `${act}${queued}` into the returned template right after the status segment. In `dashboard.ts`, add `activity: s.activity` and `queued: registry.getControl(s.id)?.queued?.() ?? 0` to each session row it builds.
 
-- [ ] **Step 4: Run tests + typecheck**
+- [x] **Step 4: Run tests + typecheck**
 
 Run: `bun test ./tests/*.test.ts && bunx tsc --noEmit`
 Expected: PASS, clean.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/engine/commands.ts src/engine/dashboard.ts tests/commands.test.ts tests/dashboard.test.ts
