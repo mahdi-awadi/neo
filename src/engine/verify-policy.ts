@@ -1,0 +1,350 @@
+// The verification policy (W1 spec §3.3, ADR-0085): what "checked" means for a project, read from a
+// COMMIT (never the working tree), hashed, and frozen per order. Pure except `realPolicyGit`, the one
+// bounded git reader. This module reports facts; it raises no attention item (the caller reconciles).
+import { createHash } from "node:crypto";
+import { git } from "./git-read";
+import type { VerifyCfg } from "./verify-cfg";
+
+export interface CheckSpec { name: string; run: string[] | string; timeoutMs?: number }
+export interface ChecksFileV1 {
+  version: 1;
+  setup?: CheckSpec[];
+  checks: CheckSpec[];
+  groups?: { migration?: CheckSpec[]; contract?: CheckSpec[] };
+  paths?: { tests?: string[]; docs?: string[]; ui?: string[]; migration?: string[]; contract?: string[] };
+  ui?: { locales?: string[] };
+  heldOut?: boolean;
+  dependsOn?: string[];
+  envProbe?: string[][];
+}
+export interface ResolvedCommand { name: string; argv: string[]; alias?: string; timeoutMs?: number }
+export interface ResolvedPolicy {
+  version: 1;
+  setup: ResolvedCommand[];
+  checks: ResolvedCommand[];
+  groups: { migration: ResolvedCommand[]; contract: ResolvedCommand[] };
+  paths: { tests: string[]; docs: string[]; ui: string[]; migration: string[]; contract: string[] };
+  locales: string[];
+  heldOut: boolean;
+  files: Array<{ path: string; sha256: string; content: string }>;
+  envProbe: string[][];
+  /** First word of every command (acceptance checks may use only these). */
+  programs: string[];
+}
+export interface PolicyGit {
+  /** `git show <sha>:<path>`, bounded; undefined when the path is absent at that revision. */
+  show(folder: string, sha: string, path: string): string | undefined;
+  /** Repo-relative paths at `sha` that match a glob (for the default policy files). */
+  ls(folder: string, sha: string, globs: string[]): string[];
+}
+export type PolicyRead =
+  | { kind: "ok"; policy: ResolvedPolicy; hash: string }
+  | { kind: "none" }
+  | { kind: "invalid"; error: string };
+
+export const CHECKS_PATH = ".neo/checks.json";
+const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const MIN_TIMEOUT_MS = 1_000;
+const MAX_TIMEOUT_MS = 14_400_000;
+const MAX_SETUP = 5;
+const MAX_CHECKS = 20;
+const MAX_GROUP = 10;
+const MAX_DEPENDS = 20;
+const MAX_ENV_PROBE = 5;
+const MAX_RUN_WORDS = 40;
+const PATH_KEYS = ["tests", "docs", "ui", "migration", "contract"] as const;
+
+type Err = { error: string };
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+function globError(g: unknown, where: string): string | undefined {
+  if (typeof g !== "string" || g.length === 0) return `${where}: a glob must be a non-empty string`;
+  // Bun.Glob accepts anything without throwing, so balance brackets and braces ourselves.
+  let sq = false;
+  let br = 0;
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i]!;
+    if (c === "\\") { if (i === g.length - 1) return `${where}: invalid glob "${g}" (trailing backslash)`; i++; continue; }
+    if (c === "[") sq = true;
+    else if (c === "]") sq = false;
+    else if (!sq && c === "{") br++;
+    else if (!sq && c === "}" && --br < 0) return `${where}: invalid glob "${g}" (unbalanced braces)`;
+  }
+  if (sq || br !== 0) return `${where}: invalid glob "${g}" (unbalanced brackets)`;
+  return undefined;
+}
+function globList(v: unknown, where: string, max = Infinity): string[] | Err {
+  if (!Array.isArray(v)) return { error: `${where} must be an array` };
+  if (v.length > max) return { error: `${where} has more than ${max} entries` };
+  for (const g of v) { const e = globError(g, where); if (e) return { error: e }; }
+  return v as string[];
+}
+
+function specList(v: unknown, where: string, min: number, max: number, seen: Set<string>): CheckSpec[] | Err {
+  if (!Array.isArray(v)) return { error: `${where} must be an array` };
+  if (v.length < min || v.length > max) return { error: `${where} needs ${min}-${max} entries (has ${v.length})` };
+  const out: CheckSpec[] = [];
+  for (const s of v) {
+    if (!isObj(s)) return { error: `${where}: each entry must be an object` };
+    const { name, run, timeoutMs } = s;
+    if (typeof name !== "string" || !NAME_RE.test(name)) return { error: `${where}: bad name ${JSON.stringify(name)} (use ${NAME_RE.source})` };
+    if (seen.has(name)) return { error: `${where}: duplicate name "${name}"` };
+    seen.add(name);
+    if (typeof run === "string") {
+      if (run.trim() === "") return { error: `${where} "${name}": run must not be empty` };
+    } else if (Array.isArray(run)) {
+      if (run.length < 1 || run.length > MAX_RUN_WORDS || run.some((w) => typeof w !== "string" || w === "")) {
+        return { error: `${where} "${name}": run needs 1-${MAX_RUN_WORDS} non-empty strings` };
+      }
+    } else return { error: `${where} "${name}": run must be a string array or a script name` };
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || (timeoutMs as number) < MIN_TIMEOUT_MS || (timeoutMs as number) > MAX_TIMEOUT_MS)) {
+      return { error: `${where} "${name}": timeoutMs must be a whole number from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}` };
+    }
+    out.push({ name, run: run as string[] | string, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
+  }
+  return out;
+}
+
+/** Parse and validate `.neo/checks.json`; the first problem is returned as `{ error }`. */
+export function parseChecksFile(text: string): ChecksFileV1 | Err {
+  let o: unknown;
+  try { o = JSON.parse(text); } catch (e) { return { error: `${CHECKS_PATH} is not valid JSON: ${(e as Error).message}` }; }
+  if (!isObj(o)) return { error: `${CHECKS_PATH} must be a JSON object` };
+  if (o.version !== 1) return { error: `${CHECKS_PATH}: version must be 1` };
+  const seen = new Set<string>();
+  const out: ChecksFileV1 = { version: 1, checks: [] };
+  if (o.setup !== undefined) { const r = specList(o.setup, "setup", 0, MAX_SETUP, seen); if ("error" in r) return r; out.setup = r; }
+  const checks = specList(o.checks, "checks", 1, MAX_CHECKS, seen);
+  if ("error" in checks) return checks;
+  out.checks = checks;
+  if (o.groups !== undefined) {
+    if (!isObj(o.groups)) return { error: "groups must be an object" };
+    out.groups = {};
+    for (const k of ["migration", "contract"] as const) {
+      if (o.groups[k] === undefined) continue;
+      const r = specList(o.groups[k], `groups.${k}`, 0, MAX_GROUP, seen);
+      if ("error" in r) return r;
+      out.groups[k] = r;
+    }
+  }
+  if (o.paths !== undefined) {
+    if (!isObj(o.paths)) return { error: "paths must be an object" };
+    out.paths = {};
+    for (const k of PATH_KEYS) {
+      if (o.paths[k] === undefined) continue;
+      const r = globList(o.paths[k], `paths.${k}`);
+      if ("error" in r) return r;
+      out.paths[k] = r;
+    }
+  }
+  if (o.ui !== undefined) {
+    if (!isObj(o.ui)) return { error: "ui must be an object" };
+    const l = o.ui.locales;
+    if (l !== undefined && (!Array.isArray(l) || l.some((x) => typeof x !== "string" || x === ""))) return { error: "ui.locales must be non-empty strings" };
+    out.ui = l === undefined ? {} : { locales: l as string[] };
+  }
+  if (o.heldOut !== undefined) {
+    if (typeof o.heldOut !== "boolean") return { error: "heldOut must be a boolean" };
+    out.heldOut = o.heldOut;
+  }
+  if (o.dependsOn !== undefined) {
+    if (!Array.isArray(o.dependsOn) || o.dependsOn.length > MAX_DEPENDS || o.dependsOn.some((p) => typeof p !== "string" || p === "")) {
+      return { error: `dependsOn must be at most ${MAX_DEPENDS} non-empty paths` };
+    }
+    out.dependsOn = o.dependsOn as string[];
+  }
+  if (o.envProbe !== undefined) {
+    const e = o.envProbe;
+    if (!Array.isArray(e) || e.length > MAX_ENV_PROBE || e.some((c) => !Array.isArray(c) || c.length < 1 || c.length > MAX_RUN_WORDS || c.some((w) => typeof w !== "string" || w === ""))) {
+      return { error: `envProbe must be at most ${MAX_ENV_PROBE} commands of non-empty strings` };
+    }
+    out.envProbe = e as string[][];
+  }
+  return out;
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const bytes = (s: string) => Buffer.byteLength(s, "utf8");
+
+/** A repo-relative path with no `..`, no leading `/`, no NUL: the only kind we read from git. */
+function safeRel(p: string): boolean {
+  return p !== "" && !p.startsWith("/") && !p.includes("\0") && !p.split("/").some((seg) => seg === ".." || seg === "");
+}
+
+/** Read the policy at a commit. Never touches the working tree. */
+export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg: VerifyCfg): PolicyRead {
+  const text = gitr.show(folder, sha, CHECKS_PATH);
+  if (text === undefined) return { kind: "none" };
+  if (bytes(text) > cfg.policyFileMaxBytes) return { kind: "invalid", error: `${CHECKS_PATH} is over ${cfg.policyFileMaxBytes} bytes` };
+  const parsed = parseChecksFile(text);
+  if ("error" in parsed) return { kind: "invalid", error: parsed.error };
+
+  let scripts: Record<string, unknown> | undefined;
+  let scriptsError: string | undefined;
+  const loadScripts = (alias: string): string | Err => {
+    if (scripts === undefined && scriptsError === undefined) {
+      const raw = gitr.show(folder, sha, "package.json");
+      if (raw === undefined) scriptsError = "package.json is missing";
+      else {
+        try {
+          const j: unknown = JSON.parse(raw);
+          scripts = isObj(j) && isObj(j.scripts) ? j.scripts : {};
+        } catch { scriptsError = "package.json is not valid JSON"; }
+      }
+    }
+    if (scriptsError) return { error: `run "${alias}" needs a script in package.json, but ${scriptsError}` };
+    const s = scripts![alias];
+    if (typeof s !== "string" || s.trim() === "") return { error: `run "${alias}": package.json has no scripts.${alias}` };
+    return s;
+  };
+
+  const programs = new Set<string>();
+  const resolve = (list: CheckSpec[] | undefined): ResolvedCommand[] | Err => {
+    const out: ResolvedCommand[] = [];
+    for (const c of list ?? []) {
+      let argv: string[];
+      let alias: string | undefined;
+      if (typeof c.run === "string") {
+        const s = loadScripts(c.run);
+        if (typeof s !== "string") return s;
+        argv = ["sh", "-c", s];
+        alias = c.run;
+        programs.add(s.trim().split(/\s+/)[0]!);
+      } else {
+        argv = [...c.run];
+        programs.add(argv[0]!);
+      }
+      out.push({ name: c.name, argv, ...(alias ? { alias } : {}), ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}) });
+    }
+    return out;
+  };
+  const setup = resolve(parsed.setup); if ("error" in setup) return { kind: "invalid", error: setup.error };
+  const checks = resolve(parsed.checks); if ("error" in checks) return { kind: "invalid", error: checks.error };
+  const migration = resolve(parsed.groups?.migration); if ("error" in migration) return { kind: "invalid", error: migration.error };
+  const contract = resolve(parsed.groups?.contract); if ("error" in contract) return { kind: "invalid", error: contract.error };
+
+  // Policy files: the checks file, every dependsOn path, every default policy file present at sha.
+  const wanted = new Set<string>([CHECKS_PATH]);
+  for (const p of parsed.dependsOn ?? []) {
+    if (!safeRel(p)) return { kind: "invalid", error: `dependsOn path "${p}" is not a repo-relative path` };
+    wanted.add(p);
+  }
+  for (const p of gitr.ls(folder, sha, cfg.policyFiles)) if (safeRel(p)) wanted.add(p);
+  const files: ResolvedPolicy["files"] = [];
+  for (const path of [...wanted].sort()) {
+    const content = path === CHECKS_PATH ? text : gitr.show(folder, sha, path);
+    if (content === undefined) return { kind: "invalid", error: `policy file ${path} cannot be read at ${sha.slice(0, 12)}` };
+    if (bytes(content) > cfg.policyFileMaxBytes) return { kind: "invalid", error: `policy file ${path} is over ${cfg.policyFileMaxBytes} bytes` };
+    files.push({ path, sha256: sha256(content), content });
+  }
+
+  const p = parsed.paths ?? {};
+  const policy: ResolvedPolicy = {
+    version: 1,
+    setup, checks,
+    groups: { migration, contract },
+    paths: { tests: p.tests ?? [], docs: p.docs ?? [], ui: p.ui ?? [], migration: p.migration ?? [], contract: p.contract ?? [] },
+    locales: parsed.ui?.locales ?? [],
+    heldOut: parsed.heldOut ?? false,
+    files,
+    envProbe: parsed.envProbe ?? [],
+    programs: [...programs].sort(),
+  };
+  return { kind: "ok", policy, hash: policyHash(policy) };
+}
+
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (isObj(v)) {
+    return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/** sha256 (64 hex) of the canonical JSON of the policy: sorted keys, so key order never matters. */
+export function policyHash(p: ResolvedPolicy): string {
+  return sha256(canonical(p));
+}
+
+/** Short human lines describing how `to` differs from `from`. Empty when they are the same. */
+export function policyDiff(from: ResolvedPolicy, to: ResolvedPolicy): string[] {
+  const out: string[] = [];
+  const sections: Array<[string, ResolvedCommand[], ResolvedCommand[]]> = [
+    ["setup", from.setup, to.setup], ["check", from.checks, to.checks],
+    ["migration", from.groups.migration, to.groups.migration], ["contract", from.groups.contract, to.groups.contract],
+  ];
+  const line = (c: ResolvedCommand) => `${c.argv.join(" ")}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}`;
+  for (const [label, a, b] of sections) {
+    const am = new Map(a.map((c) => [c.name, c]));
+    const bm = new Map(b.map((c) => [c.name, c]));
+    for (const [n, c] of am) {
+      const d = bm.get(n);
+      if (!d) out.push(`${label} ${n} removed: ${line(c)}`);
+      else if (line(c) !== line(d)) out.push(`${label} ${n}: ${line(c)} → ${line(d)}`);
+    }
+    for (const [n, d] of bm) if (!am.has(n)) out.push(`${label} ${n} added: ${line(d)}`);
+  }
+  const af = new Map(from.files.map((f) => [f.path, f.sha256]));
+  const bf = new Map(to.files.map((f) => [f.path, f.sha256]));
+  for (const [p, h] of af) {
+    if (!bf.has(p)) out.push(`file ${p} removed`);
+    else if (bf.get(p) !== h) out.push(`file ${p} changed`);
+  }
+  for (const p of bf.keys()) if (!af.has(p)) out.push(`file ${p} added`);
+  for (const [label, a, b] of [
+    ["paths", from.paths, to.paths], ["locales", from.locales, to.locales], ["heldOut", from.heldOut, to.heldOut], ["envProbe", from.envProbe, to.envProbe],
+  ] as Array<[string, unknown, unknown]>) {
+    if (canonical(a) !== canonical(b)) out.push(`${label} changed`);
+  }
+  return out;
+}
+
+export interface PolicyStore {
+  save(folder: string, hash: string, policy: ResolvedPolicy, at: number): void; // idempotent
+  accepted(folder: string): { hash: string; policy: ResolvedPolicy } | undefined;
+  byHash(folder: string, hash: string): ResolvedPolicy | undefined;
+  accept(folder: string, hash: string, by: "operator", at: number): boolean; // false: unknown hash
+}
+export type Frozen =
+  | {
+      kind: "frozen"; hash: string; policy: ResolvedPolicy;
+      drift?: { hash: string; lines: string[] };
+      /** Set when the policy at the revision is invalid and the accepted one was frozen instead. */
+      invalid?: string;
+    }
+  | { kind: "none"; why: "no_checks" | "unaccepted" | "invalid"; detail: string; resolvedHash?: string };
+
+/** Resolve at `sha`, save the row, and freeze the ACCEPTED policy for the order (§3.3 table). */
+export function freezePolicy(folder: string, sha: string, deps: { git: PolicyGit; store: PolicyStore; cfg: VerifyCfg; now: number }): Frozen {
+  const r = resolvePolicy(folder, sha, deps.git, deps.cfg);
+  const acc = deps.store.accepted(folder);
+  if (r.kind === "none") return { kind: "none", why: "no_checks", detail: `no ${CHECKS_PATH} at ${sha.slice(0, 12)}` };
+  if (r.kind === "invalid") {
+    return acc
+      ? { kind: "frozen", hash: acc.hash, policy: acc.policy, invalid: r.error }
+      : { kind: "none", why: "invalid", detail: r.error };
+  }
+  deps.store.save(folder, r.hash, r.policy, deps.now);
+  if (!acc) return { kind: "none", why: "unaccepted", detail: "the policy is not accepted yet", resolvedHash: r.hash };
+  if (acc.hash === r.hash) return { kind: "frozen", hash: acc.hash, policy: acc.policy };
+  return { kind: "frozen", hash: acc.hash, policy: acc.policy, drift: { hash: r.hash, lines: policyDiff(acc.policy, r.policy) } };
+}
+
+const REV_RE = /^[0-9a-f]{7,64}$/;
+
+/** The real reader: bounded `git show` / `git ls-tree` through the shared `git()` runner. A revision
+ *  that is not a plain hex sha reads nothing, so it can never be taken as a git option. */
+export const realPolicyGit: PolicyGit = {
+  show(folder, sha, path) {
+    if (!REV_RE.test(sha) || !safeRel(path)) return undefined;
+    return git(folder, ["show", `${sha}:${path}`]);
+  },
+  ls(folder, sha, globs) {
+    if (!REV_RE.test(sha)) return [];
+    const out = git(folder, ["ls-tree", "-r", "--name-only", "-z", sha]);
+    if (out === undefined) return [];
+    const matchers: Bun.Glob[] = [];
+    for (const g of globs) { try { matchers.push(new Bun.Glob(g)); } catch { /* an invalid glob matches nothing */ } }
+    return out.split("\0").filter((p) => p !== "" && matchers.some((m) => m.match(p)));
+  },
+};
