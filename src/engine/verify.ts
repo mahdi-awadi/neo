@@ -12,7 +12,7 @@
  * output cap, time budget and abort signal as a check.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -37,13 +37,22 @@ export interface VerifyInput {
   trigger: VerificationTrigger;
   evidenceInbox?: string; // <folder>/.neo/evidence/<run>
   signal?: AbortSignal;
+  /** The run's own changed/new paths since its start (dispatch's fact). Only dirty paths in it block as
+   *  "uncommitted changes". Undefined (a re-verify) → dirty paths do not block: the committed HEAD is verified
+   *  in a clean worktree. Paths are repo-relative or relative to `folder`. */
+  ownPaths?: string[];
+  /** Observe: the HEAD read at the run's end. When given, THIS head is verified; the live folder's HEAD is never re-read. */
+  endHead?: string;
+  /** Observe: was the tree free of own uncommitted changes at the run's end? When given, dirty files are never re-read. */
+  endClean?: boolean;
 }
 
 export interface VerifyGit {
   head(folder: string): string | undefined;
   /** Uncommitted paths minus `verify.scratchGlobs`; undefined when git cannot say. */
   dirtyOwn(folder: string): string[] | undefined;
-  diff(folder: string, base: string, head: string, pathspec?: string[]): string | undefined;
+  /** `base...head` at `-U0` (lint); with `full` a `base head` diff with full context, for `git apply`. */
+  diff(folder: string, base: string, head: string, pathspec?: string[], full?: boolean): string | undefined;
   isAncestor(folder: string, a: string, b: string): boolean;
   /** `git show <sha>:<path>`; undefined when absent. */
   show(folder: string, sha: string, path: string): string | undefined;
@@ -74,6 +83,8 @@ export interface ProducerOut {
   tokens?: Verification["tokens"];
   /** Acceptance item ids whose auto check passed (the caller writes the engine passes). */
   acceptancePasses?: string[];
+  /** Run by verify() only after an OVERALL pass (e.g. delete the capture inbox). */
+  cleanup?: () => void;
 }
 export type EvidenceProducer = (ctx: ProducerCtx) => Promise<ProducerOut>;
 export type ProducerKind = Exclude<RequiredKind, "checks">;
@@ -153,9 +164,10 @@ export function realVerifyGit(cfg: VerifyCfg): VerifyGit {
       const p = prefix.trim();
       return uncommittedFrom(status, p).filter((path) => !matchesAny(path.slice(p.length), cfg.scratchGlobs));
     },
-    diff(folder, base, head, pathspec) {
+    diff(folder, base, head, pathspec, full) {
       if (!REV_RE.test(base) || !REV_RE.test(head)) return undefined;
-      return gitBig(cfg, folder, ["diff", "--no-color", "-U0", "--binary", `${base}...${head}`, ...(pathspec?.length ? ["--", ...pathspec] : [])]);
+      const range = full ? [base, head] : [`${base}...${head}`];
+      return gitBig(cfg, folder, ["diff", "--no-color", ...(full ? [] : ["-U0"]), "--binary", ...range, ...(pathspec?.length ? ["--", ...pathspec] : [])]);
     },
     isAncestor: (folder, a, b) => isAncestor(folder, a, b),
     show: (folder, sha, path) => realPolicyGit.show(folder, sha, path),
@@ -248,7 +260,9 @@ type Outcome = { result: VerificationResult; reason: string; cacheable?: true; t
 
 interface State {
   head?: string; required: RequiredKind[]; evidence: Evidence[]; findings: LintFinding[];
-  policyHash?: string; envId: string; wt?: string; cached?: Verification;
+  policyHash?: string; envId: string; probed?: true; wt?: string; cached?: Verification;
+  /** The claim and the capture inbox at the start: part of the cache key (a fixed inbox must not replay a block). */
+  inputSig: string; cleanups: Array<() => void>;
 }
 
 const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract"];
@@ -259,7 +273,7 @@ export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
 
 export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutcome> {
   const startedAt = d.now();
-  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId() };
+  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: inputSigOf(i), cleanups: [] };
   let out: Outcome;
   let release: (() => void) | undefined;
   try {
@@ -275,6 +289,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
     release?.();
   }
   if (s.cached) return s.cached;
+  if (out.result === "pass") for (const c of s.cleanups) { try { c(); } catch { /* a leftover is a scratch path */ } }
   const v: VerifyOutcome = {
     orderId: i.orderId, trigger: i.trigger, workKind: i.workKind, required: s.required,
     result: out.result, reason: out.reason, evidence: s.evidence, findings: s.findings,
@@ -287,7 +302,9 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   try {
     v.id = d.record(v, { folder: i.folder, project: i.project, ...(i.todoId !== undefined ? { todoId: i.todoId } : {}) });
   } catch { /* the result stands without a row id */ }
-  if (out.cacheable && i.trigger !== "reverify") {
+  // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
+  // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
+  if (out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify") {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
     cache.set(cacheKey(i, s), v);
   }
@@ -299,7 +316,30 @@ function baseEnvId(): string {
   return sha256([hostname(), process.platform, process.arch, Bun.version].join("\0")).slice(0, 16);
 }
 const cacheKey = (i: VerifyInput, s: State): string =>
-  [i.orderId, s.head, s.policyHash ?? "", baseEnvId(), s.required.join(",")].join("|");
+  [i.orderId, s.head, s.policyHash ?? "", s.envId, s.required.join(","), s.inputSig].join("|");
+
+/** Names, sizes and mtimes of every file under `dir` (empty when absent). */
+function manifestOf(dir: string | undefined): string {
+  if (!dir) return "";
+  const out: string[] = [];
+  const walk = (d: string, rel: string): void => {
+    let names: string[];
+    try { names = readdirSync(d).sort(); } catch { return; }
+    for (const n of names) {
+      try {
+        const st = statSync(join(d, n));
+        if (st.isDirectory()) walk(join(d, n), `${rel}${n}/`);
+        else out.push(`${rel}${n}:${st.size}:${Math.floor(st.mtimeMs)}`);
+      } catch { /* vanished */ }
+    }
+  };
+  walk(dir, "");
+  return out.join(",");
+}
+/** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
+function inputSigOf(i: VerifyInput): string {
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox)).slice(0, 24);
+}
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const { cfg } = d;
@@ -307,12 +347,18 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const blocked = (reason: string): Outcome => ({ result: "blocked", reason });
 
   // 2. HEAD and the tree.
-  const head = d.git.head(i.folder);
+  // Observe pins the end state (`endHead`, `endClean`): the live folder is not read again.
+  const head = i.endHead ?? d.git.head(i.folder);
   if (!head) return unavailable(`cannot read HEAD of ${i.folder}`);
   s.head = head;
-  const dirty = d.git.dirtyOwn(i.folder);
-  if (dirty === undefined) return unavailable("cannot read the working tree state");
-  if (dirty.length > 0) return blocked(`uncommitted changes: ${listPaths(dirty)}`);
+  if (i.endClean === false) return blocked("uncommitted changes at the end of the run");
+  if (i.endClean === undefined && i.ownPaths) {
+    const dirty = d.git.dirtyOwn(i.folder);
+    if (dirty === undefined) return unavailable("cannot read the working tree state");
+    const own = i.ownPaths;
+    const mine = dirty.filter((p) => own.some((o) => p === o || p.endsWith(`/${o}`) || o.endsWith(`/${p}`)));
+    if (mine.length > 0) return blocked(`uncommitted changes: ${listPaths(mine)}`);
+  }
 
   // 3. Diff, profile, lint.
   const base = i.baseSha;
@@ -348,8 +394,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     if (s.required.includes("checks") && i.frozen.policy.checks.length === 0) return blocked("no checks declared");
   }
 
-  // 5. Cache.
-  if (i.trigger !== "reverify") {
+  // 5. Cache (a policy with env probes is never cached: its env id exists only after the probe).
+  if (i.trigger !== "reverify" && !(policy && policy.envProbe.length > 0)) {
     const hit = cache.get(cacheKey(i, s));
     if (hit && hit.result !== "unavailable") { s.cached = hit; return { result: hit.result, reason: hit.reason }; }
   }
@@ -363,7 +409,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     wt = made.path;
     s.wt = wt;
     if (policy) {
-      const restored = restoreFrozenFiles(wt, policy);
+      const restored = restoreFrozenFiles(wt, policy, cfg.policyFiles);
       if (typeof restored === "string") return unavailable(restored);
       if (restored.length > 0) s.evidence.push({ kind: "setup", name: "frozen-files", source: "engine", ok: true, note: `frozen policy files written over the worktree: ${restored.join(", ")}` });
     }
@@ -391,6 +437,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   };
 
   if (wt && policy && policy.envProbe.length > 0) {
+    s.probed = true;
     const parts: string[] = [];
     for (const argv of policy.envProbe) {
       const r = await d.run(argv, { cwd: wt, timeoutMs: cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env, ...(i.signal ? { signal: i.signal } : {}) });
@@ -438,6 +485,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     s.evidence.push(...o.evidence);
     if (o.tokens) tokens = o.tokens;
     if (o.acceptancePasses) passes.push(...o.acceptancePasses);
+    if (o.cleanup) s.cleanups.push(o.cleanup);
     if (o.blocked) producerBlocked ??= o.blocked;
     return o.unavailable;
   };
@@ -453,19 +501,30 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
 
   // 14. Result.
   const withPasses = <T extends Outcome>(o: T): T => (passes.length ? { ...o, passes } : o);
-  const engineSide = s.evidence.find(isEngineSide);
+  const BUDGET = "skipped: total time budget";
+  const engineSide = s.evidence.find((e) => isEngineSide(e) && e.note !== BUDGET);
   if (engineSide) return { ...unavailable(`${engineSide.name}: ${engineSide.note?.replace(/^(unavailable|skipped): /, "") ?? "engine failure"}`), ...(tokens ? { tokens } : {}) };
+  // Edge 20: a budget overrun is `fail` when a check that ran failed, else `blocked` "verification budget exceeded".
+  if (s.evidence.some((e) => e.note === BUDGET)) {
+    const ranBad = s.evidence.find((e) => !e.ok && !isEngineSide(e));
+    if (ranBad) return withPasses({ result: "fail", reason: failReason(ranBad), ...(tokens ? { tokens } : {}) });
+    return withPasses({ result: "blocked", reason: "verification budget exceeded", ...(tokens ? { tokens } : {}) });
+  }
   const blockReason = missing ?? producerBlocked;
   if (blockReason) return withPasses({ result: "blocked", reason: blockReason, cacheable: true, ...(tokens ? { tokens } : {}) });
   const bad = s.evidence.find((e) => !e.ok);
   if (bad) {
-    // A worker artifact or review item has no command: its note is the reason.
-    if (!bad.cmd && bad.note) return withPasses({ result: "fail", reason: bad.note, cacheable: true, ...(tokens ? { tokens } : {}) });
-    const why = bad.timedOut ? `timed out after ${bad.durationMs ?? 0} ms` : bad.exit == null ? "did not exit" : `failed (exit ${bad.exit})`;
-    return withPasses({ result: "fail", reason: `${bad.name} ${why}`, cacheable: true, ...(tokens ? { tokens } : {}) });
+    return withPasses({ result: "fail", reason: failReason(bad), cacheable: true, ...(tokens ? { tokens } : {}) });
   }
   const checks = s.evidence.filter((e) => e.kind === "check" && e.ok).length;
   return withPasses({ result: "pass", reason: `${checks} checks passed`, cacheable: true, ...(tokens ? { tokens } : {}) });
+}
+
+/** The reason of a failed item. A worker artifact or review item has no command: its note is the reason. */
+function failReason(bad: Evidence): string {
+  if (!bad.cmd && bad.note) return bad.note;
+  const why = bad.timedOut ? `timed out after ${bad.durationMs ?? 0} ms` : bad.exit == null ? "did not exit" : `failed (exit ${bad.exit})`;
+  return `${bad.name} ${why}`;
 }
 
 /** An engine-side failure: a spawn error, an abort or a skipped item (the verification could not be completed). */
@@ -474,9 +533,22 @@ function isEngineSide(e: Evidence): boolean {
 }
 
 /** Write the frozen contents of every policy file over the worktree's copy. Returns the paths that differed, or an error text. */
-function restoreFrozenFiles(wt: string, policy: ResolvedPolicy): string[] | string {
+function restoreFrozenFiles(wt: string, policy: ResolvedPolicy, policyGlobs: readonly string[]): string[] | string {
   const root = resolve(wt);
   const changed: string[] = [];
+  // A test config the run ADDED (any folder) must not steer the frozen checks: remove every match that is not frozen.
+  const frozen = new Set(policy.files.map((f) => f.path));
+  for (const g of policyGlobs) {
+    try {
+      for (const rel of new Bun.Glob(`**/${g}`).scanSync({ cwd: root, dot: true, onlyFiles: true })) {
+        if (frozen.has(rel) || rel.startsWith(".git/") || rel.includes("node_modules/")) continue;
+        unlinkSync(resolve(root, rel));
+        changed.push(`-${rel}`);
+      }
+    } catch (e) {
+      return `cannot remove an unfrozen policy file (${g}): ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
   for (const f of policy.files) {
     const target = resolve(root, f.path);
     if (target !== root && !target.startsWith(root + sep)) return `policy file ${f.path} is outside the worktree`;

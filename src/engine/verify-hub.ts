@@ -8,6 +8,7 @@
  * Fail closed: a missing producer, a git error or a spawn error never produces `pass` (verify.ts and
  * verify-producers.ts enforce that; this file only supplies the dependencies).
  */
+import { ltrIsolate } from "./bidi";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -161,7 +162,7 @@ function readSuite(root: string, project: string): HeldOutSuite | undefined {
 }
 
 /** A sha stays left-to-right inside RTL text. */
-const ltr = (s: string): string => `\u2066${s}\u2069`;
+const ltr = (s: string): string => ltrIsolate(s); // the one shared LTR isolate (bidi.ts)
 
 const UNAVAILABLE: SecuritySignals = { available: false, incomplete: false, findings: [] };
 
@@ -259,7 +260,13 @@ export function createVerifyHub(d: {
       const facts = d.ledger.orderFacts(orderId);
       const todo = facts.todoId !== undefined ? d.ledger.todoById(facts.todoId) : d.ledger.todoByOrder(orderId);
       if (!todo) return { ok: false, text: `order ${orderId} has no todo: nothing to re-verify` };
-      const claim = d.ledger.latestClaim(orderId);
+      // A code side lane's work lives on its own branch, not in the main checkout: HEAD here would verify
+      // something else and could pass an unverified branch into its held merge. Refused, never guessed.
+      if (todo.lane === "side" && todo.laneKind === "code") {
+        return { ok: false, text: `#${todo.id} is a code side lane: its branch cannot be re-verified from the main checkout. Check the branch yourself, then accept or reject it.` };
+      }
+      // The outcome keeps the claim for good; the events table is pruned, so it is only the fallback.
+      const claim = facts.claim ?? d.ledger.latestClaim(orderId);
       if (!claim || (claim.status !== "ready" && claim.status !== "no_change_needed")) {
         return { ok: false, text: `order ${orderId} has no success claim: nothing to verify` };
       }

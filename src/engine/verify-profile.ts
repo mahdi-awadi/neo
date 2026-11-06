@@ -77,8 +77,8 @@ export function requiredEvidence(i: ProfileInput): RequiredKind[] {
   for (const k of kinds) for (const r of BASE[k]) req.add(r);
 
   const noChange = i.claim === "no_change_needed";
-  // Step 2: an empty change has nothing of this order to check (a no_change_needed claim keeps its checks).
-  if (i.touched.length === 0 && !noChange) req.delete("checks");
+  // Step 2: an empty change still runs the frozen checks. A success claim ("ready" or "no_change_needed") is
+  // never proved by an empty diff alone (spec AC 1.2.4); only an investigate order has nothing to check.
   // Step 3: review only at or above the configured size, when enabled; a no_change_needed claim always gets one.
   const bigEnough = ORDER_SIZES.indexOf(i.size) >= ORDER_SIZES.indexOf(i.cfg.review.minSize);
   if (req.has("review") && !(i.cfg.review.enabled && bigEnough)) req.delete("review");

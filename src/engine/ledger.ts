@@ -806,6 +806,8 @@ export interface Ledger {
   setOrderEnd(orderId: string, facts: OrderEndFacts): void;
   /** Start and end facts of an order (absent fields omitted); `{}` for an unknown order. */
   orderFacts(orderId: string): OrderFacts;
+  /** The base sha of a todo's EARLIEST order that recorded one (a retry or a continuation keeps verifying from it). */
+  todoBaseSha(todoId: number): string | undefined;
   /** Store one verification; returns its id. Every 50th insert drops old excerpts (see `setVerificationRetention`). */
   recordVerification(v: Verification & { folder: string; project: string; todoId?: number }): number;
   verificationById(id: number): StoredVerification | undefined;
@@ -2343,6 +2345,12 @@ export function openLedger(
       const set = cols.filter(([, v]) => v !== undefined);
       if (set.length === 0) return;
       db.query(`UPDATE outcomes SET ${set.map(([c]) => `${c} = ?`).join(", ")} WHERE order_id = ?`).run(...set.map(([, v]) => v!), orderId);
+    },
+    todoBaseSha(todoId) {
+      const r = db
+        .query(`SELECT base_sha FROM orders WHERE todo_id = ? AND base_sha IS NOT NULL ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+        .get(todoId) as { base_sha: string } | null;
+      return r?.base_sha;
     },
     orderFacts(orderId) {
       const r = db

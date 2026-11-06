@@ -101,9 +101,34 @@ describe("verify: policy gates (AC 1.2.4)", () => {
     expect((await verify(input(r, h), h.deps)).result).toBe("pass");
     clearVerifyCache();
     writeFileSync(join(r.dir, "dirty.txt"), "x");
-    const v = await verify(input(r, h), h.deps);
+    const v = await verify(input(r, h, { ownPaths: ["dirty.txt"] }), h.deps);
     expect(v.result).toBe("blocked");
     expect(v.reason).toBe("uncommitted changes: dirty.txt");
+  });
+  test("finding 3: only the run's own dirty paths block; with no ownPaths (re-verify) nothing blocks", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    writeFileSync(join(r.dir, "other.txt"), "x");
+    expect((await verify(input(r, h, { ownPaths: ["mine.txt"] }), h.deps)).result).toBe("pass");
+    clearVerifyCache();
+    expect((await verify(input(r, h), h.deps)).result).toBe("pass");
+    clearVerifyCache();
+    expect((await verify(input(r, h, { ownPaths: ["other.txt", "mine.txt"] }), h.deps)).reason).toBe("uncommitted changes: other.txt");
+  });
+  test("finding 6: endHead and endClean pin the end state; the live HEAD and dirty files are not read", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    writeFileSync(join(r.dir, "later.txt"), "later\n");
+    sh(r.dir, "add", "-A");
+    sh(r.dir, "commit", "-qm", "later");
+    writeFileSync(join(r.dir, "dirty.txt"), "x");
+    const v = await verify(input(r, h, { endHead: r.head, endClean: true, ownPaths: ["dirty.txt"] }), h.deps);
+    expect(v.result).toBe("pass");
+    expect(v.headSha).toBe(r.head);
+    clearVerifyCache();
+    const b = await verify(input(r, h, { endHead: r.head, endClean: false }), h.deps);
+    expect(b.result).toBe("blocked");
+    expect(b.reason).toContain("uncommitted changes");
   });
 });
 
@@ -205,6 +230,25 @@ describe("verify: frozen policy (AC 1.2.7, verification half)", () => {
   });
 });
 
+describe("verify: test configs added during the run (finding 2)", () => {
+  test("a vitest.config.ts and a nested bunfig.toml added at HEAD are removed before the checks; frozen ones are restored; policy_changed recorded", async () => {
+    const r = mkRepo([run("probe", "test ! -e vitest.config.ts && test ! -e sub/bunfig.toml && test ! -e sub/deep/vitest.config.js && grep -q 'root = \"a\"' bunfig.toml && echo clean")], {
+      change(d) {
+        mkdirSync(join(d, "sub/deep"), { recursive: true });
+        writeFileSync(join(d, "vitest.config.ts"), "export default {}\n");
+        writeFileSync(join(d, "sub/bunfig.toml"), "[test]\npreload = 'x'\n");
+        writeFileSync(join(d, "sub/deep/vitest.config.js"), "x\n");
+        writeFileSync(join(d, "bunfig.toml"), "[test]\nroot = \"hacked\"\n");
+      },
+    });
+    const h = harness();
+    const v = await verify(input(r, h), h.deps);
+    expect(v.result).toBe("pass");
+    expect(v.evidence.find((e) => e.name === "probe")!.excerpt).toContain("clean");
+    expect(v.findings.some((f) => f.rule === "policy_changed" && f.file === "bunfig.toml")).toBe(true);
+  });
+});
+
 describe("verify: engine-side failures are unavailable (AC 1.4.7, verification half)", () => {
   test("a worktree that cannot be made", async () => {
     const r = mkRepo([run("ok", "exit 0")]);
@@ -245,8 +289,17 @@ describe("verify: engine-side failures are unavailable (AC 1.4.7, verification h
     let t = 0;
     const h = harness({ totalTimeoutMs: 1000 }, { now: () => (t += 600) });
     const v = await verify(input(r, h), h.deps);
-    expect(v.result).toBe("unavailable");
+    expect(v.result).toBe("blocked"); // finding 8, edge 20: no ran check failed
+    expect(v.reason).toBe("verification budget exceeded");
     expect(v.evidence.some((e) => e.note === "skipped: total time budget")).toBe(true);
+  });
+  test("finding 8: over budget with a failed check that ran -> fail", async () => {
+    const r = mkRepo([run("one", "exit 1"), run("two", "exit 0")]);
+    let t = 0;
+    const h = harness({ totalTimeoutMs: 1000 }, { now: () => (t += 600) });
+    const v = await verify(input(r, h), h.deps);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toContain("one");
   });
 });
 
@@ -284,6 +337,24 @@ describe("verify: slots (AC 1.4.9)", () => {
 });
 
 describe("verify: empty change and lint (AC 1.5.6, 1.7.7)", () => {
+  test("finding 1: an empty diff with a ready claim still runs the frozen checks", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const v = await verify(input(r, h, { baseSha: r.head, claim: { status: "ready", summary: "s", ran: [], changed: [], ref: null, risks: [], assumptions: [] } }), h.deps);
+    expect(v.required).toContain("checks");
+    expect(v.evidence.filter((e) => e.kind === "check")).toHaveLength(1);
+    clearVerifyCache();
+    const f = mkRepo([run("bad", "exit 1")]);
+    const v2 = await verify(input(f, h, { baseSha: f.head }), h.deps);
+    expect(v2.result).toBe("fail");
+  });
+  test("finding 1: an empty diff with no accepted policy is blocked, never pass", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const v = await verify(input(r, h, { baseSha: r.head, frozen: { kind: "none", why: "no_checks", detail: "no checks" } }), h.deps);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("no checks declared");
+  });
   test("an empty investigate change is pass 'no change to verify' with no worktree", async () => {
     const r = mkRepo([run("ok", "exit 0")], { change: (d) => writeFileSync(join(d, ".keep"), "") });
     const h = harness();

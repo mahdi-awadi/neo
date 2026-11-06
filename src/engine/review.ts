@@ -15,6 +15,7 @@ import type { Meter, WorkClass } from "./budget";
 import { addTokens, type RunDeps, type RunResult, type RunTokens, type runOrder } from "./session-runner";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import type { Claim, Evidence, LintFinding, WorkKind } from "./verdict";
+import { findSecret } from "./secret-patterns";
 import { CONSULT_DISALLOWED_TOOLS, profileDeps } from "./worker-profile";
 
 /** Security-kit signals (§6.6). Hints for the reviewer; `available: false` reads "signals unavailable", never clean. */
@@ -35,6 +36,21 @@ export interface ReviewInput {
 }
 export interface Deficiency { severity: "blocker" | "major"; file?: string; line?: number; text: string }
 export interface ReviewResult { called: boolean; deficiencies: Deficiency[]; tokens?: RunTokens; costUsd: number; error?: string }
+
+/** The reviewer runs with `settingSources: []`, so the secret-file guard hook is not loaded. These deny rules
+ *  stand in for it: no Read of an env file, a key, a certificate or a credentials file. */
+export const REVIEW_SECRET_DENY: readonly string[] = [
+  "Read(**/.env*)", "Read(**/*.pem)", "Read(**/*key*)", "Read(**/*credential*)", "Read(**/*secret*)",
+];
+
+/** A deficiency's text and file with any secret shape replaced by the pattern's name (never the match). */
+function scrubDeficiency(d: Deficiency): Deficiency {
+  const scrub = (t: string): string => {
+    const hit = findSecret(t);
+    return hit ? `[redacted: the text matches a secret pattern (${hit})]` : t;
+  };
+  return { ...d, text: scrub(d.text), ...(d.file !== undefined ? { file: scrub(d.file) } : {}) };
+}
 
 const REVIEW_CHAT_ID = -1; // reviewer runs are not bound to a chat
 const TEXT_MAX = 300;
@@ -146,7 +162,7 @@ export async function reviewChange(
       ? d.server(onReview)
       : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
     const base: RunDeps = {
-      disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch"],
+      disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
       mcpServers: { neo: server },
       settingSources: rc.loadProjectRules ? ["project"] : [],
       maxTurns: rc.maxTurns,
@@ -170,7 +186,7 @@ export async function reviewChange(
     if (timedOut) error = `review timed out after ${rc.timeoutMs}ms`;
   }
 
-  const base: ReviewResult = { called: got !== undefined, deficiencies: (got ?? []).slice(0, rc.maxDeficiencies), costUsd };
+  const base: ReviewResult = { called: got !== undefined, deficiencies: (got ?? []).slice(0, rc.maxDeficiencies).map(scrubDeficiency), costUsd };
   if (tokens) base.tokens = tokens;
   if (got === undefined && error) base.error = error;
   return base;

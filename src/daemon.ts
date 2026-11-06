@@ -36,7 +36,7 @@ import { createRegistry } from "./engine/registry";
 import { DEFAULT_GOVERNOR_CFG, setHeldOutRoots } from "./engine/governor";
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
-import { gitWrite, sweepLaneWorktrees } from "./engine/lane-worktree";
+import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import { createMeter, type Meter } from "./engine/budget";
 import { createUsageMeter } from "./engine/usage";
 import { openTrustStore } from "./engine/trust";
@@ -354,7 +354,7 @@ async function main(): Promise<void> {
   // held-out suite is fenced from every worker, and verification worktrees a crash left behind go at boot.
   const verifyHub = createVerifyHub({ ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
-  faults.guard("verify.bootSweep", () => sweepLaneWorktrees(verifyHub.cfg().worktreeRoot, new Set(), gitWrite, { force: true }));
+  faults.guard("verify.bootSweep", () => sweepVerifyRoots([verifyHub.cfg().worktreeRoot, verifyHub.heldOutRoots()[1]!], gitWrite));
   console.log(`  history   -> ${!historyCfg.enabled ? "OFF" : historyRuntime.available ? `${historyCfg.dbPath} (search + worker tools)` : "NOT available (history.db could not be opened; see the alert)"}`);
   // Snapshot backups (ADR-0067 Decision 8): each listed SQLite file on its own cron, in a child process (the
   // event loop never waits on the copy), plus the weekly restore drill. One alert per failure streak; the

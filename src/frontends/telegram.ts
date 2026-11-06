@@ -304,7 +304,7 @@ export function createTelegramBot(
   // The plan registry (ADR-0019): plan taps, and the loops this bot starts (only where a card can be posted).
   const planDeps = () => planDepsFrom({ ledger, postPlan: reload?.postPlan, editPlan: reload?.editPlan, trace, todo: reload?.todo, registry }, cfg.plans);
   const loopPlans = reload?.postPlan ? planDeps() : undefined;
-  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000 });
+  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify });
   /** Trace an operator line (spec §4.1). Contained (ADR-0010): a trace fault costs the thread, never
    *  the message — without a cause the pipeline records the line itself, as before. */
   const inbound = (chatId: number, text: string, msg?: TracedMessage, threadId?: number): Cause | undefined => {

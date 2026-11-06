@@ -237,3 +237,26 @@ test("observe: a verification that throws resolves with no verdict (never a pass
   const o = await r.finish.end({ kind: "settled" }).observe;
   expect(o?.verdict).toMatchObject({ verdict: "blocked" });
 });
+
+test("finding 5: a review failure is not a worker task (no follow-up)", async () => {
+  const r = rig([ver({ result: "blocked", reason: "review missing" })]);
+  r.state.claim = claim();
+  expect(await r.finish.atSettle()).toBeUndefined();
+});
+
+test("finding 7: a settled success with an unreadable HEAD is blocked + unavailable, never ready", async () => {
+  const r = rig([ver()]);
+  r.state.claim = claim();
+  r.state.heads = [undefined as unknown as string];
+  await r.finish.atSettle();
+  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "blocked", reason: expect.stringContaining("HEAD unreadable"), unavailable: true });
+});
+
+test("finding 6: observe pins the end head and tree for the background verification", async () => {
+  const r = rig([ver()], { mode: "observe" });
+  r.state.claim = claim();
+  r.state.heads = ["eeeeeee5"];
+  const end = r.finish.end({ kind: "settled" });
+  await end.observe;
+  expect(r.inputs[0]).toMatchObject({ trigger: "observe", endHead: "eeeeeee5", endClean: true });
+});

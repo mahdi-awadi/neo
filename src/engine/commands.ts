@@ -38,6 +38,8 @@ import { hitText, rememberTool } from "./history/tool-text";
 import { resolveProject } from "./dispatch";
 import { headOf } from "./git-read";
 import { freezeAndReconcile } from "./verify-hub";
+import { describePolicy, type ResolvedPolicy } from "./verify-policy";
+import { ltrIsolate } from "./bidi";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
 
@@ -853,7 +855,6 @@ function renderMeter(usage: UsageMeter | undefined, now: number): string {
 }
 
 const VERIFY_USAGE = "Usage: /verify <todo id> — verify that todo's work again at the project's current HEAD · /verify policy <project> — show its verification policy and the change waiting for your accept.";
-const ltrRun = (s: string): string => `\u2066${s}\u2069`;
 
 /** `/verify <todo id>` (spec 7.4: the same TodoQueue.reverify the tap and the todo tool call) and
  *  `/verify policy <project>` (the freeze + the policy_changed item). */
@@ -882,8 +883,8 @@ function verifyPolicyCommand(name: string | undefined, deps: CommandDeps, now: n
   const cfg = deps.cfg?.verify ?? DEFAULT_VERIFY_CFG;
   const f = freezeAndReconcile({ ledger: deps.ledger, cfg, now }, folder, head, project);
   const acceptedHash = deps.ledger.acceptedPolicy(folder)?.hash;
-  const sha = (h: string | undefined): string => (h ? ltrRun(h.slice(0, 12)) : "none");
-  const lines = [`verification policy of ${project} at ${ltrRun(head.slice(0, 7))}`, `accepted: ${sha(acceptedHash)}`];
+  const sha = (h: string | undefined): string => (h ? ltrIsolate(h.slice(0, 12)) : "none");
+  const lines = [`verification policy of ${project} at ${ltrIsolate(head.slice(0, 7))}`, `accepted: ${sha(acceptedHash)}`];
   let resolvedHash: string | undefined;
   let upToDate = false;
   if (f.kind === "none") {
@@ -900,9 +901,8 @@ function verifyPolicyCommand(name: string | undefined, deps: CommandDeps, now: n
   }
   if (resolvedHash && !lines.some((l) => l.startsWith("resolved:"))) lines.push(`resolved: ${sha(resolvedHash)}`);
   if (resolvedHash) {
-    const body = deps.ledger.policyByHash(folder, resolvedHash)?.body as { setup?: Array<{ name: string }>; checks?: Array<{ name: string }> } | undefined;
-    const names = (xs?: Array<{ name: string }>): string => (xs?.length ? xs.map((x) => x.name).join(", ") : "none");
-    if (body) lines.push(`setup: ${names(body.setup)}`, `checks: ${names(body.checks)}`);
+    const body = deps.ledger.policyByHash(folder, resolvedHash)?.body as ResolvedPolicy | undefined;
+    if (body) lines.push("it will run:", describePolicy(body));
   }
   const item = deps.ledger.attentionRows(project, "verify").find((r) => r.kind === "policy_changed" && r.key === folder && r.resolvedAt === undefined);
   if (item && !upToDate) {

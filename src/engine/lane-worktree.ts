@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { runCommandBaseEnv } from "./run-command";
 import { branchOf, branchTip, headOf, uncommittedFrom, type GitRunner } from "./git-read";
 
 const GIT_TIMEOUT_MS = 60_000;
@@ -13,6 +14,17 @@ const GIT_TIMEOUT_MS = 60_000;
 export function gitWrite(folder: string, args: string[]): string | undefined {
   try {
     const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    return r.status === 0 ? r.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `gitWrite` with the SCRUBBED environment (`runCommandBaseEnv`): for a git command that can run repo-chosen
+ *  code (a checkout filter, a hook) the engine's secrets must not be in its env. */
+export function gitIsolated(folder: string, args: string[]): string | undefined {
+  try {
+    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...runCommandBaseEnv(), GIT_TERMINAL_PROMPT: "0" } });
     return r.status === 0 ? r.stdout : undefined;
   } catch {
     return undefined;
@@ -89,7 +101,7 @@ export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: Gi
 
 /** A detached worktree of `repoFolder` at `sha` for one verification (ADR-0085), at
  *  `<root>/<repo>-verify-<key>`. An existing path is an error, never reused; the run folder is never touched. */
-export function createDetachedWorktree(repoFolder: string, sha: string, root: string, key: string, run: GitRunner = gitWrite): { path: string } | { error: string } {
+export function createDetachedWorktree(repoFolder: string, sha: string, root: string, key: string, run: GitRunner = gitIsolated): { path: string } | { error: string } {
   const path = join(resolve(root), `${basename(repoFolder)}-verify-${key}`);
   if (existsSync(path)) return { error: `${path} already exists` };
   try {
@@ -97,7 +109,7 @@ export function createDetachedWorktree(repoFolder: string, sha: string, root: st
   } catch {
     return { error: `cannot create ${root}` };
   }
-  if (run(repoFolder, ["worktree", "add", "--detach", "--", path, sha]) === undefined) return { error: `git worktree add failed for ${sha}` };
+  if (run(repoFolder, ["-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--", path, sha]) === undefined) return { error: `git worktree add failed for ${sha}` };
   return { path };
 }
 
@@ -136,4 +148,16 @@ export function sweepLaneWorktrees(root: string, live: ReadonlySet<string>, run:
     if (mainRepo && removeWorktree(mainRepo, path, { force: opts.force === true }, run)) removed.push(path);
   }
   return { removed, dirty };
+}
+
+/** Boot: force-sweep every verification worktree root (the detached verify worktrees and the held-out `.work`
+ *  folder). A crash can leave any of them behind, and none is a live lane. */
+export function sweepVerifyRoots(roots: readonly string[], run: GitRunner = gitWrite): { removed: string[]; dirty: Array<{ path: string; paths: string[] }> } {
+  const all = { removed: [] as string[], dirty: [] as Array<{ path: string; paths: string[] }> };
+  for (const r of roots) {
+    const out = sweepLaneWorktrees(r, new Set(), run, { force: true });
+    all.removed.push(...out.removed);
+    all.dirty.push(...out.dirty);
+  }
+  return all;
 }

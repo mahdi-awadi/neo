@@ -18,6 +18,8 @@ import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { DEFAULT_VERIFY_CFG, type VerifyMode } from "../src/engine/verify-cfg";
 import type { HubVerifyInput, VerifyHub } from "../src/engine/verify-hub";
 import type { Claim, Verification } from "../src/engine/verdict";
+import { DEFAULT_COMMIT_FINISH_CFG } from "../src/engine/commit-finish";
+import { DEFAULT_LANES_CFG } from "../src/engine/lanes";
 import { REPORT_FINISH, VERBATIM_START, VERIFICATION_START } from "../src/engine/brief-sections";
 
 const sh = (cwd: string, ...args: string[]) => {
@@ -468,4 +470,182 @@ test("the pipeline hands config noProgress and the consult runner to every dispa
   const deps = dispatchDepsFrom({ cfg: { noProgress }, consult } as never);
   expect(deps.noProgress).toEqual(noProgress);
   expect(deps.consult).toBe(consult);
+});
+
+// ---- Review findings (WCCA W1 review round) ----
+const POLICY_UI = {
+  kind: "frozen", hash: "h2",
+  policy: { setup: [], checks: [{ name: "test" }], heldOut: false, programs: [], locales: ["ar", "en"], paths: { tests: [], docs: [], ui: ["src/ui/**"], migration: [], contract: [] } },
+} as never;
+
+test("F1: a todo's retry verifies from the todo's FIRST order base, not the new HEAD", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("enforce", head);
+  const { d } = makeDeps({ verify: rig.hub });
+  const a = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: a.start as never, root, todoId: 7 });
+  await wait();
+  writeFileSync(join(dir, "b.ts"), "b\n");
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "attempt one");
+  const head2 = sh(dir, "rev-parse", "HEAD");
+  a.ctl.resolve!({ ...good, ok: false, summary: "stalled" });
+  await wait();
+  const b = drivenStart();
+  await dispatchToProject("proj", "build it again", d, 1, { start: b.start as never, root, todoId: 7 });
+  await wait();
+  expect(d.ledger.orderFacts(b.ctl.order!.id).baseSha).toBe(head);
+  rig.claims.set(b.ctl.order!.id, claim("ready"));
+  await finishTurn(b.ctl);
+  expect(rig.calls.at(-1)!.baseSha).toBe(head);
+  expect(head2).not.toBe(head);
+  b.ctl.resolve!(good);
+  await wait();
+});
+
+test("F2: verify calls carry the run's own paths only: a foreign dirty file is not among them", async () => {
+  const { root, dir, head } = project();
+  writeFileSync(join(dir, "foreign.ts"), "operator's own\n");
+  const rig = fakeHub("enforce", head);
+  const { d } = makeDeps({ verify: rig.hub });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7 });
+  await wait();
+  writeFileSync(join(dir, "mine.ts"), "mine\n");
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  await finishTurn(ctl);
+  const own = (rig.calls[0] as unknown as { ownPaths?: string[] }).ownPaths;
+  expect(own).toContain("mine.ts");
+  expect(own).not.toContain("foreign.ts");
+  ctl.resolve!(good);
+  await wait();
+});
+
+test("F3: the brief names the UI captures when the frozen policy has UI paths", async () => {
+  const { root, head } = project();
+  const rig = fakeHub("enforce", head);
+  (rig.hub as unknown as { freeze: () => unknown }).freeze = () => POLICY_UI;
+  const { d } = makeDeps({ verify: rig.hub });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "restyle it", d, 1, { start: start as never, root, todoId: 7 });
+  await wait();
+  expect(ctl.order!.task).toContain("- UI: captures in .neo/evidence/");
+  ctl.resolve!(good);
+  await wait();
+});
+
+test("F4: observe pins the end HEAD and tree at the end, before onEnd lets the next todo move them", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("observe", head);
+  const { d } = makeDeps({ verify: rig.hub });
+  const { ctl, start } = drivenStart();
+  let atEnd = "";
+  await dispatchToProject("proj", "build it", d, 1, {
+    start: start as never, root, todoId: 7,
+    hooks: { onEnd: () => { atEnd = sh(dir, "rev-parse", "HEAD"); writeFileSync(join(dir, "next.ts"), "n\n"); sh(dir, "add", "-A"); sh(dir, "commit", "-qm", "next todo"); } },
+  });
+  await wait();
+  writeFileSync(join(dir, "mine.ts"), "m\n");
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "mine");
+  const mine = sh(dir, "rev-parse", "HEAD");
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  await finishTurn(ctl);
+  ctl.resolve!(good);
+  await wait(80);
+  const call = rig.calls[0] as unknown as { endHead?: string; endClean?: boolean };
+  expect(atEnd).toBe(mine);
+  expect(call.endHead).toBe(mine);
+  expect(call.endClean).toBe(true);
+});
+
+test("F5: a cut during a verify-fix turn is a cut, even after the commit finish's first end", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("enforce", head);
+  rig.results.push({
+    orderId: "x", trigger: "settle", workKind: "feature", required: ["checks"], result: "fail", reason: "check failed: test",
+    evidence: [{ kind: "check", name: "test", source: "engine", ok: false, cmd: ["bun", "test"], exit: 1, excerpt: "boom" }],
+    findings: [], headSha: head, envId: "e", startedAt: 0, endedAt: 1,
+  });
+  const ends: TodoEnd[] = [];
+  const { d } = makeDeps({ verify: rig.hub, commitFinish: DEFAULT_COMMIT_FINISH_CFG });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, hooks: { onEnd: (e) => void ends.push(e) } });
+  await wait();
+  writeFileSync(join(dir, "b.ts"), "b\n");
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  await finishTurn(ctl); // commit finish nudge
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "b");
+  await finishTurn(ctl); // verify fails → follow-up
+  expect(ctl.followUps.some((f) => f.includes("boom"))).toBe(true);
+  ctl.resolve!({ ok: false, sessionId: "s1", summary: "cut", costUsd: 0, apiError: "overloaded" });
+  await wait();
+  expect(ends[0]!.ok).toBe(false);
+  expect(ends[0]!.failure).toBe("api:overloaded");
+});
+
+test("F6: /kill (the control's interrupt) aborts a running verification", async () => {
+  const { root, head } = project();
+  const rig = fakeHub("enforce", head);
+  let sig: AbortSignal | undefined;
+  rig.hub.verify = (async (i: HubVerifyInput) => {
+    sig = i.signal;
+    await new Promise((r) => setTimeout(r, 200));
+    return { orderId: i.orderId, trigger: i.trigger, workKind: "feature", required: ["checks"], result: "unavailable", reason: "aborted", evidence: [], findings: [], headSha: head, envId: "e", startedAt: 0, endedAt: 1 } as Verification;
+  }) as never;
+  const { d } = makeDeps({ verify: rig.hub });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7 });
+  await wait();
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  ctl.h!.onTurnComplete!(good);
+  ctl.h!.onSettled!();
+  await wait(30);
+  expect(sig).toBeDefined();
+  expect(sig!.aborted).toBe(false);
+  await d.registry.getControl(d.registry.findByName("proj")!.id)!.interrupt();
+  expect(sig!.aborted).toBe(true);
+  ctl.resolve!(good);
+  await wait(250);
+});
+
+test("F7: after a commit finish the outcome stores the run's final tokens", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("enforce", head);
+  const { d } = makeDeps({ verify: rig.hub, commitFinish: DEFAULT_COMMIT_FINISH_CFG });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7 });
+  await wait();
+  writeFileSync(join(dir, "b.ts"), "b\n");
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  await finishTurn(ctl, { ...good, tokens: { input: 1, output: 1, cacheRead: 0, cacheCreation: 0 } });
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "b");
+  await finishTurn(ctl);
+  ctl.resolve!({ ...good, tokens: { input: 50, output: 9, cacheRead: 0, cacheCreation: 0 } });
+  await wait();
+  expect(d.ledger.orderFacts(ctl.order!.id).tokens).toEqual({ input: 50, output: 9, cacheRead: 0, cacheCreation: 0 });
+});
+
+test("F7: the report reply names the run's own HEAD (a code lane's worktree), not the main checkout", async () => {
+  const { root, dir, head } = project();
+  const rig = fakeHub("enforce", head);
+  const wtRoot = mkdtempSync(join(tmpdir(), "neo-dv-wt-"));
+  const { d } = makeDeps({ verify: rig.hub, lanes: { ...DEFAULT_LANES_CFG, worktreeRoot: wtRoot } });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, lane: { kind: "code", todoId: 9 } });
+  await wait();
+  const lane = ctl.order!.folder;
+  expect(lane).not.toBe(dir);
+  writeFileSync(join(lane, "l.ts"), "l\n");
+  sh(lane, "add", "-A");
+  sh(lane, "commit", "-qm", "lane work");
+  const laneHead = sh(lane, "rev-parse", "HEAD");
+  const neo = (ctl.runDeps?.mcpServers as Record<string, { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<{ content: Array<{ text: string }> }> }> } }>).neo;
+  const out = await neo.instance._registeredTools.report!.handler({ status: "ready", summary: "ok" }, {});
+  expect(out.content[0]!.text).toContain(laneHead.slice(0, 7));
+  expect(out.content[0]!.text).not.toContain(head.slice(0, 7));
+  ctl.resolve!(good);
+  await wait();
 });

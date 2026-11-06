@@ -77,8 +77,9 @@ describe("union (step 1)", () => {
 });
 
 describe("empty change (step 2)", () => {
-  test("drops checks", () => {
-    expect(req({ workKind: "docs", touched: [], policy: policy() })).toEqual([]);
+  test("finding 1: an empty change keeps its checks for a success claim", () => {
+    expect(req({ workKind: "docs", touched: [], policy: policy() })).toEqual(["checks"]);
+    expect(req({ workKind: "investigate", touched: [], policy: policy() })).toEqual([]);
   });
   test("a no_change_needed claim keeps checks and gets review", () => {
     expect(req({ workKind: "feature", claim: "no_change_needed", touched: [], size: "quick", policy: policy() })).toEqual(["checks", "review"]);

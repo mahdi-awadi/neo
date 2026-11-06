@@ -2,6 +2,7 @@
 // COMMIT (never the working tree), hashed, and frozen per order. Pure except `realPolicyGit`, the one
 // bounded git reader. This module reports facts; it raises no attention item (the caller reconciles).
 import { createHash } from "node:crypto";
+import { ltrIsolate } from "./bidi";
 import { git } from "./git-read";
 import type { VerifyCfg } from "./verify-cfg";
 
@@ -299,6 +300,30 @@ export function policyDiff(from: ResolvedPolicy, to: ResolvedPolicy): string[] {
   return out;
 }
 
+const DESCRIBE_MAX_CHARS = 1_800;
+const DESCRIBE_LINE_MAX = 240;
+
+/** Every command the policy will run, in full, for the operator's accept (review finding 1): the argv of setup,
+ *  checks and groups, the package.json script behind an alias, the env probes and the policy files (dependsOn).
+ *  After acceptance these run outside the governor, so the operator sees them first. Each command is an LTR
+ *  isolate; a long one is cut, and the whole text stays under `maxChars`. */
+export function describePolicy(p: ResolvedPolicy, maxChars: number = DESCRIBE_MAX_CHARS): string {
+  const cut = (t: string): string => (t.length > DESCRIBE_LINE_MAX ? `${t.slice(0, DESCRIBE_LINE_MAX)}…` : t);
+  const cmd = (label: string, c: ResolvedCommand): string => {
+    const shown = c.alias !== undefined ? `${c.argv.slice(2).join(" ")} (script ${c.alias})` : c.argv.join(" ");
+    return `${label} ${c.name}: ${ltrIsolate(cut(shown))}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}`;
+  };
+  const lines: string[] = [];
+  for (const c of p.setup) lines.push(cmd("setup", c));
+  for (const c of p.checks) lines.push(cmd("check", c));
+  for (const c of p.groups.migration) lines.push(cmd("migration", c));
+  for (const c of p.groups.contract) lines.push(cmd("contract", c));
+  for (const e of p.envProbe) lines.push(`env probe: ${ltrIsolate(cut(e.join(" ")))}`);
+  if (p.files.length) lines.push(`policy files: ${ltrIsolate(cut(p.files.map((f) => f.path).join(", ")))}`);
+  const text = lines.join("\n");
+  return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
 export interface PolicyStore {
   save(folder: string, hash: string, policy: ResolvedPolicy, at: number): void; // idempotent
   accepted(folder: string): { hash: string; policy: ResolvedPolicy } | undefined;
@@ -325,7 +350,7 @@ export function freezePolicy(folder: string, sha: string, deps: { git: PolicyGit
       : { kind: "none", why: "invalid", detail: r.error };
   }
   deps.store.save(folder, r.hash, r.policy, deps.now);
-  if (!acc) return { kind: "none", why: "unaccepted", detail: "the policy is not accepted yet", resolvedHash: r.hash };
+  if (!acc) return { kind: "none", why: "unaccepted", detail: `the policy is not accepted yet; it would run:\n${describePolicy(r.policy)}`, resolvedHash: r.hash };
   if (acc.hash === r.hash) return { kind: "frozen", hash: acc.hash, policy: acc.policy };
   return { kind: "frozen", hash: acc.hash, policy: acc.policy, drift: { hash: r.hash, lines: policyDiff(acc.policy, r.policy) } };
 }

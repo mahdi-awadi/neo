@@ -12,6 +12,7 @@ import type { DispatchDeps, TodoEnd } from "../src/engine/dispatch";
 import type { RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import type { AcceptanceItem } from "../src/engine/acceptance";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import type { TodoVerdictEnd } from "../src/engine/verdict";
 
 const HUMAN: AcceptanceItem = { id: "a1", text: "the login page looks right", kind: "required-human" };
@@ -352,4 +353,62 @@ test("reverify of an awaiting-acceptance todo applies the new verdict (a fail ->
   expect(s.ledger.todoById(t.id)!.status).toBe("awaiting-acceptance");
   await s.queue.reverify(t.id, "operator");
   expect(s.ledger.todoById(t.id)).toMatchObject({ status: "failed", failure: "verdict:failed" });
+});
+
+// ---- final review findings (W1) ----
+
+test("review finding 5: a brief delivered into the operator's open session stays done and says it is not verified by Neo (spec 5)", async () => {
+  const s = setup();
+  const hub = { ...fakeHub({ mode: "observe" }).hub, cfg: () => DEFAULT_VERIFY_CFG } as unknown as VerifyHub;
+  wire(s, hub);
+  const live = s.registry.add({ id: "d1", source: "neo", folder: s.folder, task: "x", chatId: -2, createdAt: 0 }, 0);
+  s.registry.setStatus(live.id, "running");
+  s.registry.attachControl(live.id, { followUp: () => {}, queued: () => 0, active: () => false, interrupt: async () => {} });
+  const out = await s.queue.submit({ project: "alpha", brief: "into the open one", workClass: "interactive" }, s.deps, 1);
+  const t = s.ledger.listTodos({ folder: s.folder, limit: 5 })[0]!;
+  expect(t.status).toBe("done");
+  expect(t.result).toContain("not verified by Neo (your open session)");
+  expect(out).toContain("not verified by Neo (your open session)");
+});
+
+test("review finding 4: reverify reads the claim from the outcome first (the events table is pruned)", async () => {
+  const s = setup();
+  const f = fakeHub();
+  const t = await failedUnavailable(s, null);
+  s.ledger.recordOutcome(t.orderId!, "done", "x", 2);
+  s.ledger.setOrderEnd(t.orderId!, { claim: okClaim });
+  wire(s, f.hub);
+  await s.queue.reverify(t.id, "operator");
+  expect(f.calls).toHaveLength(1);
+});
+
+test("review finding 3: enforce, ends with an open decision and no verdict -> waiting on that decision, never done", async () => {
+  const s = setup();
+  const t = await s.add("do it");
+  const row = s.ledger.todoById(t.id)!;
+  s.ledger.setOrderStart(row.orderId!, { todoId: t.id, verifyMode: "enforce" });
+  const dec = s.ledger.openDecision({ kind: "decision", question: "Which one?", folder: s.folder, orderId: row.orderId! }, 1);
+  const r = await s.end(t, {});
+  expect(r).toMatchObject({ status: "waiting", waitingOn: dec });
+  expect(s.doneTodos).toEqual([]);
+  // the answer resumes it
+  s.queue.decisionAnswered(dec, "Which one?", "A");
+  expect(s.ledger.todoById(t.id)!.status).toBe("running"); // resumed with the answer
+});
+
+test("review finding 3: off/observe keeps today's rule for the same end", async () => {
+  const s = setup();
+  const t = await s.add("do it");
+  const row = s.ledger.todoById(t.id)!;
+  s.ledger.openDecision({ kind: "decision", question: "Which one?", folder: s.folder, orderId: row.orderId! }, 1);
+  expect((await s.end(t, {})).status).toBe("done");
+});
+
+test("review finding 2: a verdict never blocks the ADR-0072 re-queue as big (raw end decides)", async () => {
+  const s = setup();
+  const t = await s.add("do it");
+  const r = await s.end(t, { size: { size: "big", requeue: true } as never, verdict: { verdict: "unreported", reason: "no report" } });
+  expect(r.size).toBe("big");
+  expect(s.ledger.listEvents({ kind: "todo_size_requeued" })).toHaveLength(1);
+  expect(r.failure).toBeUndefined();
 });

@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { z } from "zod";
-import { reviewChange, reviewPrompt, reviewToolDef, type Deficiency, type ReviewInput } from "../src/engine/review";
+import { REVIEW_SECRET_DENY, reviewChange, reviewPrompt, reviewToolDef, type Deficiency, type ReviewInput } from "../src/engine/review";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { CONSULT_DISALLOWED_TOOLS } from "../src/engine/worker-profile";
 import type { RunDeps, RunResult, RunHandlers } from "../src/engine/session-runner";
@@ -55,7 +55,7 @@ test("AC 1.8.1 the run is fresh, read-only, in the worktree, with only the neo r
   expect(deps.resume).toBeUndefined();
   expect(deps.forkSession).toBeUndefined();
   expect(deps.settingSources).toEqual([]);
-  expect(deps.disallowedTools).toEqual([...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch"]);
+  expect(deps.disallowedTools).toEqual([...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY]);
   expect(deps.maxTurns).toBe(DEFAULT_VERIFY_CFG.review.maxTurns);
   expect(Object.keys(deps.mcpServers ?? {})).toEqual(["neo"]);
   expect(deps.abortController).toBeDefined();
@@ -138,6 +138,24 @@ test("AC 1.8.3 more than maxDeficiencies are cut", async () => {
   const r = await reviewChange(input(), h.d);
   expect(r.deficiencies).toHaveLength(DEFAULT_VERIFY_CFG.review.maxDeficiencies);
   expect(r.deficiencies[0].text).toBe("d0");
+});
+
+test("review finding 4: the reviewer cannot Read secret files (settingSources is empty, so the guard hook is not loaded)", () => {
+  for (const g of ["Read(**/.env*)", "Read(**/*.pem)", "Read(**/*key*)", "Read(**/*secret*)"]) expect(REVIEW_SECRET_DENY).toContain(g);
+  expect(REVIEW_SECRET_DENY.some((g) => g.startsWith("Read(") && g.includes("cred"))).toBe(true);
+});
+
+test("review finding 4: a deficiency whose text or file matches a secret pattern is redacted before it leaves the review", async () => {
+  const leak: Deficiency[] = [
+    { severity: "blocker", file: "src/a.ts", line: 3, text: "hardcoded key sk-ant-abcdefghijklmnopqrstuvwxyz0123 in config" },
+    { severity: "major", text: "missing test for the retry path" },
+  ];
+  const h = harness([(cb) => (cb(leak), ok())]);
+  const r = await reviewChange(input(), h.d);
+  expect(r.deficiencies[0]!.text).not.toContain("sk-ant");
+  expect(r.deficiencies[0]!.text).toContain("secret pattern");
+  expect(r.deficiencies[0]).toMatchObject({ severity: "blocker", file: "src/a.ts", line: 3 });
+  expect(r.deficiencies[1]!.text).toBe("missing test for the retry path");
 });
 
 test("the verdict is the tool call, never the prose", async () => {

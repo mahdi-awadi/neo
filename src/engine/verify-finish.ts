@@ -65,6 +65,8 @@ export interface VerifyFinishDeps {
   inFlight?: () => boolean;
   /** Is the run folder's tree free of own uncommitted changes? undefined/absent → not clean (fail closed). */
   treeClean?: (folder: string) => boolean | undefined;
+  /** The paths this run changed since its start (dispatch's fact). Only these block as "uncommitted changes". */
+  ownPaths?: (folder: string) => string[] | undefined;
   /** The dispatch's work class, passed to the hub (a background one is held by the budget reserve). */
   workClass?: WorkClass;
   signal?: AbortSignal;
@@ -73,9 +75,9 @@ export interface VerifyFinishDeps {
 const SUCCESS: ReadonlyArray<Claim["status"]> = ["ready", "no_change_needed"];
 const isSuccess = (c: Claim | undefined): c is Claim => c !== undefined && SUCCESS.includes(c.status);
 
-/** A `blocked` result the worker can fix itself (uncommitted work, missing captures or compat, a missing review).
+/** A `blocked` result the worker can fix itself (uncommitted work, missing captures or compat). A review that did not run is `unavailable`.
  *  Policy blocks ("no checks declared", "policy not accepted") are the operator's, not the worker's. */
-const WORKER_FIXABLE = /^(uncommitted changes|missing evidence|review missing)/;
+const WORKER_FIXABLE = /^(uncommitted changes|missing evidence)/;
 
 /** Does this result earn a follow-up with the failing evidence? */
 export function workerFixable(v: Verification): boolean {
@@ -96,9 +98,10 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
 
   /** One verification through the hub. Counted as busy while it runs. A throw is turned into undefined
    *  (the caller treats "no verification" as not verified). */
-  async function runVerify(trigger: VerificationTrigger, claim: Claim): Promise<Verification | undefined> {
+  async function runVerify(trigger: VerificationTrigger, claim: Claim, pin?: { endHead: string; endClean: boolean }): Promise<Verification | undefined> {
     running++;
     try {
+      const own = deps.ownPaths?.(order.folder);
       const v = await hub.verify({
         orderId: order.id, ...(order.todoId !== undefined ? { todoId: order.todoId } : {}), project: order.project,
         folder: order.folder, repoFolder: order.repoFolder, workKind: order.workKind, size: order.size,
@@ -107,6 +110,8 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
         evidenceInbox: join(order.folder, ".neo", "evidence", order.id.slice(0, 8)),
         ...(deps.signal ? { signal: deps.signal } : {}),
         ...(deps.workClass ? { workClass: deps.workClass } : {}),
+        ...(own ? { ownPaths: own } : {}),
+        ...(pin ? { endHead: pin.endHead, endClean: pin.endClean } : {}),
       });
       last = v;
       return v;
@@ -179,12 +184,17 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
       const claim = hub.latestClaim(order.id);
       const headNow = deps.headOf(order.folder);
       const treeClean = deps.treeClean?.(order.folder) === true;
+      // A settled success with no readable HEAD cannot be tied to a revision: never `ready` (fail closed).
+      const headUnreadable = (l: Verification | undefined): VerifyFinishVerdict | undefined =>
+        !headNow && run.kind === "settled" && isSuccess(claim) && l?.result === "pass"
+          ? { verdict: "blocked", reason: "HEAD unreadable after verification", unavailable: true }
+          : undefined;
       const input = (l: Verification | undefined) => ({
         end: run, ...(claim ? { claim } : {}), ...(l ? { last: l } : {}), ...(headNow ? { headNow } : {}), treeClean,
       });
 
       if (ctx.mode === "enforce") {
-        const verdict = assignVerdict(input(last));
+        const verdict = headUnreadable(last) ?? assignVerdict(input(last));
         return { ...(verdict ? { verdict } : {}), ...(claim ? { claim } : {}), ...(last ? { last } : {}), ...(last?.headSha || headNow ? { headSha: last?.headSha ?? headNow } : {}) };
       }
 
@@ -193,9 +203,9 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
       const observe = (async (): Promise<{ verdict?: VerifyFinishVerdict; last?: Verification }> => {
         let l: Verification | undefined;
         if (isSuccess(claim)) {
-          try { l = await runVerify("observe", claim); } catch { l = undefined; }
+          try { l = await runVerify("observe", claim, headNow ? { endHead: headNow, endClean: treeClean } : undefined); } catch { l = undefined; }
         }
-        const verdict = assignVerdict(input(l));
+        const verdict = headUnreadable(l) ?? assignVerdict(input(l));
         return { ...(verdict ? { verdict } : {}), ...(l ? { last: l } : {}) };
       })();
       return { ...(claim ? { claim } : {}), observe };

@@ -4,6 +4,7 @@
 // Tokens per order = the outcome's tokens + the tokens of its verifications (reviewer, diagnosis).
 // Token rule: `totalTokens` (input + output + cache read + cache creation), the same sum
 // `tools/metrics-snapshot.ts` uses, so the two reports agree.
+import { ltrIsolate } from "./bidi";
 import { basename } from "node:path";
 import type { Ledger } from "./ledger";
 import { verifyModeFor, type VerifyCfg } from "./verify-cfg";
@@ -64,7 +65,7 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
 }
 
 // Numbers stay left-to-right inside RTL text: wrap each in an LTR isolate.
-const ltr = (s: string | number): string => `⁦${s}⁩`;
+const ltr = ltrIsolate;
 const tok = (n: number | null): string => (n === null ? "n/a" : ltr(Math.round(n)));
 
 export function verifiedLine(s: VerifiedStats): string {

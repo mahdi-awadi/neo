@@ -359,6 +359,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     | { kind: "delivered"; text: string }
     | { kind: "refused"; reason: string; text: string };
 
+  /** Spec §5: a brief delivered into the operator's own session stays done, and its line says Neo did not verify it. */
+  const unverifiedTail = (t: TodoRow, l: TodoLauncher): string => (l.deps.verify && l.deps.verify.modeFor(t.project) !== "off" ? " — not verified by Neo (your open session)" : "");
+
   /** Start one todo through dispatchToProject, recording what happened on the row. */
   const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean): Promise<LaunchOutcome> => {
     let outcome: "run" | "delivered" | undefined;
@@ -392,7 +395,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
                   orderId,
                   startedAt: now(),
                   endedAt: now(),
-                  result: "delivered into the operator's open session — its result streams to the operator only",
+                  result: `delivered into the operator's open session — its result streams to the operator only${unverifiedTail(t, l)}`,
                 },
           );
         },
@@ -538,7 +541,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // same todo runs again, as big, with the full flow. A side lane moved to big was stopped (it has no
     // plan gate): it joins the main queue. A late move found the work already done: it ends as today.
     // A killed or failed run is not re-queued: it ends below, as big.
-    if (requeuesBig(t, end)) return requeueBig(t, end, l);
+    // The RAW end decides it, not the verdict: a plan-first stop is a guard fact, and a verdict that
+    // blocks or fails it must not keep it from running again as big (ADR-0072 edge 15).
+    if (requeuesBig(t, raw)) return requeueBig(t, raw, l);
     // Handed off at a safe checkpoint (ADR-0021): the work is not finished. Its continuation goes to
     // the HEAD of the project's queue, so the release below starts it before anything else.
     const cont =
@@ -554,7 +559,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const cls = end.ok ? undefined : classifyEnd(end.failure);
     const again = cls?.transient ? nextRetry(t.attempts, ladder(), now()) : undefined;
     const failure = end.failure ? { failure: end.failure } : {};
-    if (awaiting) {
+    // Enforce (spec §4.1 row 1): a main-lane run that ended with a question open has no verdict, and is not
+    // done. It parks on the question, like a side lane's continuation; the answer queues it again.
+    const parkedOn =
+      !decided && !cont && end.ok && t.lane === "main" && ledger.orderFacts(end.orderId).verifyMode === "enforce"
+        ? ledger.openDecisionsForOrder(end.orderId).find((d) => !d.plan)
+        : undefined;
+    if (parkedOn) {
+      ledger.updateTodo(t.id, { status: "waiting", waitingOn: parkedOn.id, result: `${end.summary} → waiting on the operator's answer`, endedAt: now() });
+      ledger.recordEvent("todo_waiting_decision", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, decision: parkedOn.id }, cause: t.cause });
+    } else if (awaiting) {
       ledger.updateTodo(t.id, { status: "awaiting-acceptance", result: end.summary, endedAt: now() });
       ledger.recordEvent("todo_awaiting_acceptance", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id }, cause: t.cause });
       raiseAcceptance(t);
@@ -577,7 +591,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       });
     }
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
-    const closed = end.ok && !awaiting && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
+    const closed = end.ok && !awaiting && !parkedOn && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
     refresh(launcher()?.deps ?? l.deps, t.cause);
     if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
@@ -590,7 +604,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`
-        : awaiting
+        : parkedOn
+          ? `${t.project}: #${t.id} waiting on your answer (decision #${parkedOn.id.slice(0, 8)})`
+          : awaiting
           ? `${t.project}: #${t.id} waiting for your check`
           : end.ok
           ? `${t.project}: done #${t.id}${closed.length ? ` (also closes ${closed.map((x) => `#${x}`).join(", ")}, finished by this run)` : ""}`
@@ -1001,7 +1017,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       // The size it runs at: a brief delivered into a live session went out big (ADR-0072, fail closed).
       const ran = ledger.todoById(t.id) ?? t;
-      return `${r.text} (todo #${t.id})${sideNote} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
+      return `${r.text} (todo #${t.id})${sideNote}${r.kind === "delivered" ? unverifiedTail(t, { deps, replyChat }) : ""} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
     },
 
     async reverify(id, by) {
@@ -1011,7 +1027,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (!failedVerify && t.status !== "awaiting-acceptance") {
         return `#${id} cannot be re-verified: it is ${t.status}${t.status === "failed" && t.failure ? ` (${t.failure})` : ""}. Only a todo that failed verification, or waits for your check, can.`;
       }
-      const claim = t.orderId ? ledger.latestClaim(t.orderId) : undefined;
+      // The outcome keeps the claim; the events table is pruned, so it is only the fallback.
+      const claim = t.orderId ? ledger.orderFacts(t.orderId).claim ?? ledger.latestClaim(t.orderId) : undefined;
       if (!t.orderId || !claim || (claim.status !== "ready" && claim.status !== "no_change_needed")) {
         return `#${id} has no success claim on its last order${claim ? ` (it claimed ${claim.status})` : ""}: there is nothing to verify.`;
       }

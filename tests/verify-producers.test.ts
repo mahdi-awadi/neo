@@ -1,7 +1,7 @@
 // verify-producers.ts (W1 T15, ADR-0085): the evidence producers, run through the real verify() on real temp git
 // repos, with a fake `run`, fake `review`, fake `securityScan` and a temp evidence store.
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -218,6 +218,23 @@ describe("captures (AC 1.5.3, 1.5.7)", () => {
     expect(readdirSync(join(g.storeDir, "ord-12345678")).sort()).toHaveLength(4);
     expect(existsSync(dir)).toBe(false);
   });
+  test("finding 5: a blocked result is not replayed once the inbox is fixed (same head, same order)", async () => {
+    const r = mkRepo(policy);
+    const g = rig();
+    const a = await verify(ui(r, g), g.deps);
+    expect(a.result).toBe("blocked");
+    const dir = inbox(r, full());
+    const b = await verify(ui(r, g, dir), g.deps);
+    expect(b.result).toBe("pass");
+  });
+  test("finding 5: the inbox survives a verification that did not pass overall", async () => {
+    const r = mkRepo(policy);
+    const g = rig({ failCmds: ["unit-test"] });
+    const dir = inbox(r, full());
+    const v = await verify(ui(r, g, dir), g.deps);
+    expect(v.result).toBe("fail");
+    expect(existsSync(dir)).toBe(true);
+  });
   test("a JPEG is accepted", async () => {
     const r = mkRepo(policy);
     const g = rig();
@@ -393,6 +410,22 @@ describe("held-out (AC 1.10.1, 1.10.2, 1.10.4)", () => {
     expect(existsSync(held[0]!.cwd)).toBe(false);
     expect(sh(r.dir, "worktree", "list").split("\n")).toHaveLength(1);
   });
+  test("finding 4: the code-only patch applies for a MODIFIED file (full context)", async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\n";
+    const r = mkRepo(policy, (d) => writeFileSync(join(d, "a.txt"), lines));
+    const base = r.head; // the long file is at the base
+    writeFileSync(join(r.dir, "a.txt"), lines.replace("line 15", "line 15 changed"));
+    sh(r.dir, "commit", "-qam", "modify");
+    const rr = { dir: r.dir, base, head: sh(r.dir, "rev-parse", "HEAD") };
+    const g = rig({
+      suite: mkSuite(),
+      seeWhen: (c) => c.argv[0] === "held-run" && readFileSync(join(c.cwd, "a.txt"), "utf8").includes("line 15 changed"),
+    });
+    const v = await verify(input(rr, g), g.deps);
+    expect(v.reason).not.toContain("does not apply");
+    expect(v.result).toBe("pass");
+    expect(g.calls.filter((c) => c.argv[0] === "held-run").every((c) => c.seen)).toBe(true);
+  });
   test("a failing suite -> fail; the follow-up says only how many", async () => {
     const r = mkRepo(policy);
     const g = rig({ suite: mkSuite(), failCmds: ["held-run two"] });
@@ -445,12 +478,12 @@ describe("review (AC 1.8.5, 1.8.6, 1.8.7, 1.8.9)", () => {
     expect(v.tokens).toEqual(tokens);
     expect(g.reviewCalls).toHaveLength(1);
   });
-  test("no review call -> blocked 'review missing'", async () => {
+  test("finding 5: a review that did not run is unavailable, not a worker task", async () => {
     const r = mkRepo({});
     const g = rig({ review: () => ({ called: false, deficiencies: [], costUsd: 0 }) });
     const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
-    expect(v.result).toBe("blocked");
-    expect(v.reason).toBe("review missing");
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("review");
   });
   test("a review run error -> unavailable", async () => {
     const r = mkRepo({});

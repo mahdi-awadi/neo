@@ -21,3 +21,9 @@ export function numbersLtr(escaped: string): string {
 export function numbersLtrText(text: string): string {
   return text.replace(NUMBER_TEXT, (m) => `\u2066${m}\u2069`);
 }
+
+/** One run of text (a hash, a command, a count) as an isolated LTR run: the Unicode LEFT-TO-RIGHT ISOLATE
+ *  and POP DIRECTIONAL ISOLATE marks around it. The one wrapper for engine text (no per-module copy). */
+export function ltrIsolate(s: string | number): string {
+  return `\u2066${s}\u2069`;
+}

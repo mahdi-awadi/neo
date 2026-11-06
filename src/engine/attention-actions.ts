@@ -17,6 +17,9 @@ import type { ExecResult } from "./updater";
 import type { Registry } from "./registry";
 import { attentionClass } from "./needs-you";
 import { factsOf } from "./attention-facts";
+import { headOf } from "./git-read";
+import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
+import { realPolicyGit, resolvePolicy } from "./verify-policy";
 
 /** Bound on the worktree status read and remove. */
 const REMOVE_TIMEOUT_MS = 30_000;
@@ -91,6 +94,19 @@ export interface AttentionActionDeps {
   trace?: Trace;
   /** How long `snooze` hides an item (config attention.snoozeHours). */
   snoozeMs: number;
+  /** The hash the folder's policy resolves to at its CURRENT HEAD (spec 7.2). Default: read it through
+   *  verify-policy's resolver. `undefined` (HEAD or file unreadable) falls back to the newest saved row. */
+  currentPolicyHash?: (folder: string) => string | undefined;
+  /** The verification limits the default resolver reads the policy with. */
+  verifyCfg?: VerifyCfg;
+}
+
+/** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
+function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
+  const head = headOf(folder);
+  if (!head) return undefined;
+  const r = resolvePolicy(folder, head, realPolicyGit, cfg);
+  return r.kind === "ok" ? r.hash : undefined;
 }
 
 /** Items whose `→ todo` is being queued right now: a second tap meanwhile is refused, not doubled. */
@@ -196,14 +212,17 @@ function itemTodoId(row: AttentionRow): number | undefined {
 }
 
 /** accept / reject / reverify (spec 7.2). `accept` on `policy_changed` accepts the hash in the item's facts
- *  while it is the folder's newest resolved policy; a hash that is stale or unknown asks for `/verify policy` (which
+ *  while it is the policy the folder's HEAD resolves to; a hash that is stale or unknown asks for `/verify policy` (which
  *  refreshes the item) and accepts nothing. The todo taps go to the todo queue, which settles the item. */
 async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "accept" | "reject" | "reverify", now: number): Promise<AttentionActionResult> {
   const { ledger } = deps;
   if (row.kind === "policy_changed") {
     const hash = factsOf(row).hash;
-    // Only the NEWEST resolved policy of the folder can be accepted: an older card accepts nothing (spec 7.2).
-    if (typeof hash !== "string" || hash === "" || !ledger.policyByHash(row.folder, hash) || ledger.newestPolicy(row.folder)?.hash !== hash) {
+    // Only the policy the folder's HEAD resolves to NOW can be accepted (spec 7.2): an older card accepts
+    // nothing, but a policy seen before that HEAD is back at accepts with a tap. If HEAD cannot be read,
+    // the newest saved row stands in.
+    const current = (deps.currentPolicyHash ?? ((f: string) => headPolicyHash(f, deps.verifyCfg ?? DEFAULT_VERIFY_CFG)))(row.folder) ?? ledger.newestPolicy(row.folder)?.hash;
+    if (typeof hash !== "string" || hash === "" || !ledger.policyByHash(row.folder, hash) || current !== hash) {
       return { ok: false, text: `the policy for ${row.project} changed again — run /verify policy ${row.project} to refresh this item` };
     }
     ledger.transaction(() => {

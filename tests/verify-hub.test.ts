@@ -427,6 +427,26 @@ describe("T24: reverify (spec 7.4)", () => {
     expect(out2.ok && out2.end.verdict).toBe("blocked");
   });
 
+  test("review finding 1: a code side lane is never verified at the main checkout: refused, no verification row", async () => {
+    const h = rig();
+    const r = mkRepo();
+    const { orderId, todo } = ended(h, r);
+    h.ledger.updateTodo(todo.id, { lane: "side", laneKind: "code" } as never);
+    const out = await h.hub.reverify(orderId, "operator");
+    expect(out).toMatchObject({ ok: false, text: expect.stringContaining("lane") });
+    expect(h.ledger.verificationsForOrder(orderId)).toHaveLength(0);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("review finding 4: the claim is read from the outcome first; the pruned events table is only a fallback", async () => {
+    const h = rig();
+    const r = mkRepo();
+    const { orderId } = ended(h, r, { claim: null });
+    h.ledger.setOrderEnd(orderId, { claim: claim() });
+    const out = await h.hub.reverify(orderId, "operator");
+    expect(out).toMatchObject({ ok: true });
+  });
+
   test("refusals: unknown order, an order with no todo, no claim, a git error", async () => {
     const h = rig();
     const r = mkRepo();

@@ -332,6 +332,20 @@ test("accept on a stale policy_changed card (a newer policy was resolved since) 
   expect(r.ledger.acceptedPolicy("/home/gold")?.hash).toBe("h-new");
 });
 
+test("accept on a policy seen before (older row, but the hash resolved at the folder's HEAD now) accepts with a tap", async () => {
+  const r = verifyRig();
+  r.ledger.savePolicy("/home/gold", "h-a", { checks: [] }, 10);
+  r.ledger.savePolicy("/home/gold", "h-b", { checks: ["lint"] }, 20); // newer row, but HEAD is back at h-a
+  const id = r.item("policy_changed", "/home/gold", { hash: "h-a" });
+  const deps = { ...r.deps, currentPolicyHash: () => "h-a" };
+  expect(await applyAttentionAction(deps, id, "accept", 3000)).toMatchObject({ ok: true });
+  expect(r.ledger.acceptedPolicy("/home/gold")?.hash).toBe("h-a");
+  // A hash that HEAD no longer resolves to is refused, even when it is the newest row.
+  const id2 = r.item("policy_changed", "/home/other", { hash: "h-b" });
+  const bad = await applyAttentionAction({ ...r.deps, currentPolicyHash: () => "h-zzz" }, id2, "accept", 3001);
+  expect(bad.ok).toBe(false);
+});
+
 test("ledger.newestPolicy is the newest saved row of the folder by created_at", () => {
   const r = verifyRig();
   expect(r.ledger.newestPolicy("/home/gold")).toBeUndefined();

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createDetachedWorktree, createLaneWorktree, endLaneWorktree, removeWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
+import { createDetachedWorktree, createLaneWorktree, gitIsolated, sweepVerifyRoots, endLaneWorktree, removeWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
 
 const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
 function repo(): string {
@@ -117,6 +117,38 @@ test("detached: a worktree at the given sha, HEAD detached, outside the repo; an
   expect(createDetachedWorktree(p, "0".repeat(40), r, "k2")).toMatchObject({ error: expect.any(String) });
 });
 
+test("detached: repo hooks do not run on worktree add, and git gets a scrubbed env (review finding 3)", () => {
+  const p = repo();
+  const marker = join(root(), "hook-ran");
+  const hook = join(p, ".git/hooks/post-checkout");
+  writeFileSync(hook, `#!/bin/sh\necho "$NEO_TEST_ENGINE_ONLY" > "${marker}"\n`, { mode: 0o755 });
+  process.env.NEO_TEST_ENGINE_ONLY = crypto.randomUUID();
+  try {
+    const wt = createDetachedWorktree(p, sh(p, "rev-parse", "HEAD"), root(), "hk");
+    if ("error" in wt) throw new Error(wt.error);
+    expect(existsSync(marker)).toBe(false);
+    // The runner is told to ignore hooks, and the default runner does not hand the engine's env to git.
+    const seen: string[][] = [];
+    createDetachedWorktree(p, sh(p, "rev-parse", "HEAD"), root(), "hk2", (_f, a) => (seen.push(a), ""));
+    expect(seen[0]!.slice(0, 2)).toEqual(["-c", "core.hooksPath=/dev/null"]);
+  } finally {
+    delete process.env.NEO_TEST_ENGINE_ONLY;
+  }
+});
+
+test("gitIsolated: git sees no engine secret in its environment", () => {
+  process.env.NEO_TEST_ENGINE_ONLY = crypto.randomUUID();
+  try {
+    const p = repo();
+    sh(p, "config", "alias.envdump", "!env");
+    const out = gitIsolated(p, ["envdump"]) ?? "";
+    expect(out).toContain("PATH=");
+    expect(out).not.toContain("NEO_TEST_ENGINE_ONLY");
+  } finally {
+    delete process.env.NEO_TEST_ENGINE_ONLY;
+  }
+});
+
 test("remove: a dirty worktree is kept without force and removed with force", () => {
   const p = repo();
   const wt = createDetachedWorktree(p, sh(p, "rev-parse", "HEAD"), root(), "k");
@@ -146,4 +178,19 @@ test("sweep force: removes a dirty non-live verification worktree, keeps live on
   expect(existsSync(a.path)).toBe(false);
   expect(existsSync(b.path)).toBe(true);
   expect(existsSync(join(r, "plain"))).toBe(true);
+});
+
+test("boot sweep of the verify roots also removes held-out .work worktrees, dirty or not (review finding 5)", () => {
+  const p = repo();
+  const sha = sh(p, "rev-parse", "HEAD");
+  const verifyRoot = root();
+  const heldWork = join(root(), "held", ".work");
+  const a = createDetachedWorktree(p, sha, verifyRoot, "a");
+  const b = createDetachedWorktree(p, sha, heldWork, "ho-1");
+  if ("error" in a || "error" in b) throw new Error("setup");
+  writeFileSync(join(b.path, "dirty.txt"), "x\n");
+  const out = sweepVerifyRoots([verifyRoot, heldWork]);
+  expect(out.removed.sort()).toEqual([a.path, b.path].sort());
+  expect(existsSync(a.path)).toBe(false);
+  expect(existsSync(b.path)).toBe(false);
 });

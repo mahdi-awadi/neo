@@ -93,7 +93,8 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
     if ("error" in made) return unavailable(`held-out: cannot make the worktree: ${made.error}`);
     try {
       const excludes = (ctx.policy?.paths.tests ?? []).map((g) => `:(exclude,glob)${g}`);
-      const patch = d.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, [".", ...excludes]);
+      // Full context: `git apply` needs it to place a hunk in a MODIFIED file.
+      const patch = d.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, [".", ...excludes], true);
       if (patch === undefined) return unavailable("held-out: cannot read the code-only patch");
       if (patch !== "" && !d.git.apply(made.path, patch)) return unavailable("held-out: the code-only patch does not apply at the base commit");
       if (suite.overlayDir) {
@@ -217,8 +218,8 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
       }
       evidence.push(ev);
     }
-    try { rmSync(inbox, { recursive: true, force: true }); } catch { /* scratchGlobs keep a leftover out of the dirty check */ }
-    return { evidence };
+    // The inbox is deleted by verify() only after an OVERALL pass: a failed run keeps it for the retry.
+    return { evidence, cleanup: () => { try { rmSync(inbox, { recursive: true, force: true }); } catch { /* scratchGlobs keep a leftover out of the dirty check */ } } };
   };
 }
 
@@ -271,7 +272,8 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
     }
     const tokens = res.tokens ? { tokens: res.tokens } : {};
     if (!res.called) {
-      return res.error ? { ...unavailable(`review: ${res.error}`, out), ...tokens } : { ...blocked("review missing", out), ...tokens };
+      // The reviewer did not run: an engine-side failure, never a task for the worker.
+      return { ...unavailable(`review: ${res.error ?? "the reviewer did not run"}`, out), ...tokens };
     }
     if (res.deficiencies.length > 0) {
       const lines = res.deficiencies.map((x) => `- [${x.severity}] ${x.file ? `${x.file}${x.line ? `:${x.line}` : ""}: ` : ""}${x.text}`);

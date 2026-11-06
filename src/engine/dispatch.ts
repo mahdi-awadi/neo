@@ -3,7 +3,7 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
-import { WORK_KINDS, verdictLine, type OrderVerdict, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { verbatimSection, verificationSection } from "./brief-sections";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
 import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
@@ -20,7 +20,7 @@ import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgErr
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { git, hasCommit, headOf } from "./git-read";
+import { git, hasCommit, headOf, isAncestor } from "./git-read";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, SessionInfo } from "../types";
@@ -1155,11 +1155,15 @@ export async function dispatchToProject(
     let frozen: Frozen = { kind: "none", why: "invalid", detail: "not frozen" };
     let verifyBase: string | undefined;
     if (verifyOn && verifyHub) {
-      verifyBase = laneWt?.baseSha ?? headOf(order.folder);
+      const startHead = laneWt?.baseSha ?? headOf(order.folder);
+      // A todo's retry or checkpoint continuation verifies from the todo's FIRST base, so work an earlier attempt
+      // already committed is still checked (review F1). Only when that base is still an ancestor of this start.
+      const earlier = todoId !== undefined ? faults.guard("dispatch.todoBase", () => deps.ledger.todoBaseSha(todoId), { folder }) : undefined;
+      verifyBase = earlier && startHead && (earlier === startHead || isAncestor(order.folder, earlier, startHead)) ? earlier : startHead;
       const hubNow = verifyHub;
       frozen =
-        (verifyBase ? faults.guard("dispatch.freeze", () => hubNow.freeze(folder, verifyBase!, verifyProject), { folder }) : undefined) ??
-        { kind: "none", why: "invalid", detail: verifyBase ? "the policy could not be frozen (an engine fault, reported)" : "no git HEAD to freeze the policy at" };
+        (startHead ? faults.guard("dispatch.freeze", () => hubNow.freeze(folder, startHead, verifyProject), { folder }) : undefined) ??
+        { kind: "none", why: "invalid", detail: startHead ? "the policy could not be frozen (an engine fault, reported)" : "no git HEAD to freeze the policy at" };
       faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, {
         ...(todoId !== undefined ? { todoId } : {}), workKind, ...(verifyBase ? { baseSha: verifyBase } : {}),
         ...(frozen.kind === "frozen" ? { policyHash: frozen.hash } : {}), verifyMode,
@@ -1172,14 +1176,24 @@ export async function dispatchToProject(
     if (operatorWords) sections.push(verbatimSection(operatorWords.content, verbatimCfg.maxChars));
     if (verifying && verifyHub && verifyOn) {
       const vcfg = verifyHub.cfg();
+      // What the run already changed (a retry's earlier commits) counts; at a first start nothing changed yet, so the
+      // kinds the frozen policy's paths imply are listed too (spec §6.4): the worker cannot know in advance what it touches.
+      const touchedNow = verifyBase ? (git(order.folder, ["diff", "--name-only", `${verifyBase}..HEAD`]) ?? "").split("\n").filter(Boolean) : [];
+      const required = new Set<RequiredKind>(requiredEvidence({
+        workKind, size, claim: "ready", ...(sideKind ? { laneKind: sideKind } : {}), touched: touchedNow,
+        ...(frozen.kind === "frozen" ? { policy: frozen.policy } : {}), heldOutAvailable: false,
+        autoItems: acceptance.filter((a) => a.kind === "required-auto").length, cfg: vcfg,
+      }));
+      if (frozen.kind === "frozen" && workKind !== "investigate" && !sideKind) {
+        const p = frozen.policy.paths;
+        if (p.ui.length > 0) required.add("captures");
+        if (p.migration.length > 0) required.add("migration");
+        if (p.contract.length > 0) required.add("contract");
+      }
       const section = faults.guard("dispatch.verifySection", () =>
         verificationSection({
           mode: verifyMode as "observe" | "enforce", workKind, frozen,
-          required: requiredEvidence({
-            workKind, size, claim: "ready", ...(sideKind ? { laneKind: sideKind } : {}), touched: [],
-            ...(frozen.kind === "frozen" ? { policy: frozen.policy } : {}), heldOutAvailable: false,
-            autoItems: acceptance.filter((a) => a.kind === "required-auto").length, cfg: vcfg,
-          }),
+          required: [...required].sort(),
           run: order.id.slice(0, 8), acceptance,
           locales: frozen.kind === "frozen" && frozen.policy.locales.length > 0 ? frozen.policy.locales : vcfg.captureLocales,
         }), { folder });
@@ -1271,6 +1285,14 @@ export async function dispatchToProject(
       const scratch = (verifyCfgNow?.scratchGlobs ?? []).map((g) => new Bun.Glob(g));
       return !dirty.some((p) => baseline.own(p) && !scratch.some((m) => m.match(p)));
     };
+    /** The paths this run changed since its start (dirty and not dirty-the-same at the start): foreign dirty files never block. */
+    const ownPaths = (f: string): string[] | undefined => {
+      const dirty = realCommitFinishGit.status(f);
+      if (!dirty || !baseline) return undefined;
+      return dirty.filter((p) => baseline.own(p));
+    };
+    /** Aborts a running verification: `/kill` and the reload drain interrupt the run's control (review F6). */
+    const verifyAbort = new AbortController();
     /** A reason the verify finish must not act: the run is cut, handed off, held or waits on the operator. */
     const verifySkip = (): RunEnd | undefined => {
       if (wrappingUp) return { kind: "cut", failure: "wrapup" };
@@ -1339,7 +1361,7 @@ export async function dispatchToProject(
             hub: finishHub, headOf: (f) => headOf(f), skip: verifySkip, now,
             event: (kind, data) => event(kind, { orderId: order.id, folder, data }),
             inFlight: () => runRef?.active?.() === true || (runRef?.queued?.() ?? 0) > 0,
-            treeClean, workClass,
+            treeClean, ownPaths, workClass, signal: verifyAbort.signal,
           }), { folder })
         : undefined;
     /** Settle sequence (enforce, spec §6.3): a verification may take minutes; the run stays open until it answers. */
@@ -1637,7 +1659,7 @@ export async function dispatchToProject(
         // stay gated by memoryGate (off unless the folder is in scope). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen } } : {}) }),
+        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -1656,6 +1678,10 @@ export async function dispatchToProject(
         run.followUp(text, timing);
       },
       held: () => planWatch?.held(),
+      interrupt: async () => {
+        verifyAbort.abort();
+        return run.interrupt();
+      },
       closed: () => sdkSwitchRequested || run.closed?.() === true,
       switchProvider: () => {
         sdkSwitchRequested = true;
@@ -1684,6 +1710,7 @@ export async function dispatchToProject(
           break;
         }
         const t = now();
+        if (deps.lifecycle?.draining()) verifyAbort.abort(); // a reload does not wait for a verification
         // Progress digest: to the operator's project chat (default priority — the muted DM, never
         // the Decisions group) and into the LIVE dispatcher (never waking it). Only when the worker
         // did something since the last one, so a quiet run sends nothing.
@@ -1779,9 +1806,13 @@ export async function dispatchToProject(
     // The commit finish's outcome (ADR-0037 §5): the run's end is its FIRST end — the follow-up only
     // adds one line, and a stall or failure inside the follow-up never turns the finished task bad.
     const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
-    if (finished && firstEnd) {
-      result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}\n${commitFinishLine(finished)}` };
+    // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
+    const verifyFollowed = verifyBrief !== undefined;
+    if (finished && firstEnd && !verifyFollowed) {
+      result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}\n${commitFinishLine(finished)}`, ...(result.tokens ? { tokens: result.tokens } : {}) };
       timedOut = false;
+    } else if (finished) {
+      result = { ...result, summary: `${result.summary}\n${commitFinishLine(finished)}` };
     }
     // The guard's end (ADR-0072): the final measure (a late move goes out through sizeUp), and whether the
     // todo runs again as big — it ended in plan first with no plan of its own awaiting the operator.
@@ -1798,7 +1829,7 @@ export async function dispatchToProject(
     // An abnormal end (stall abort, error, crash, API give-up, interrupt) — or a run wrapped up early
     // for an engine reload — says where it stopped, so the dispatcher can resume.
     // A reload that starts inside the commit finish does not cut the task: its first end was a finish.
-    const reloading = deps.lifecycle?.draining() === true && !finished;
+    const reloading = deps.lifecycle?.draining() === true && (!finished || verifyFollowed);
     // Handed off at a safe checkpoint (ADR-0021)? Then the task is not done — it continues fresh.
     const armed = finished ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
     const atCheckpoint =
@@ -2264,7 +2295,7 @@ export interface NeoToolOpts {
   playwright?: boolean;
   /** Set by `dispatchToProject` for a run whose project mode is not `off` (WCCA W1, spec §6.5): with
    *  `deps.verify`, an order id, a non-consult profile and a non-customer chat it attaches `report`. */
-  verify?: { mode: "observe" | "enforce"; frozen: Frozen };
+  verify?: { mode: "observe" | "enforce"; frozen: Frozen; headFolder?: string };
 }
 
 /** The deps a consult tool set reads: the catalogue, the memory gate's inputs and the task history (search
@@ -2494,7 +2525,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           if (commit !== undefined && !hasCommit(opts.folder, commit)) return refuse([`ref.commit ${commit} is not a commit in this repository`]);
           hub.recordClaim(orderId, opts.folder, n.claim, Date.now());
           const checks = verifyOpts.frozen.kind === "frozen" ? verifyOpts.frozen.policy.checks.map((c) => c.name) : [];
-          const text = reportReply(n.claim, { headSha: headOf(opts.folder), checks, mode: verifyOpts.mode });
+          const text = reportReply(n.claim, { headSha: headOf(verifyOpts.headFolder ?? opts.folder), checks, mode: verifyOpts.mode });
           return { content: [{ type: "text" as const, text }] };
         },
       ),

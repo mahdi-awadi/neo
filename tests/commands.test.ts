@@ -773,6 +773,9 @@ test("C.3 /verify policy <project> prints the resolved policy and accepted hash,
   expect(r.text).toMatch(/resolved: \u2066[0-9a-f]{12}\u2069/);
   expect(r.text).toContain("unit");
   expect(r.text).toContain("lint");
+  // Review finding 1: the operator sees the commands that will run, as LTR isolates.
+  expect(r.text).toContain("\u2066unit-test\u2069");
+  expect(r.text).toContain("\u2066lint-it\u2069");
   const item = d.ledger.attentionRows("proj", "verify").find((x) => x.kind === "policy_changed" && x.resolvedAt === undefined)!;
   expect(item).toBeDefined();
   expect(r.attention?.[0]).toMatchObject({ id: item.id, actions: ["accept", "snooze", "dismiss"] });

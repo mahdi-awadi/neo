@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import {
-  parseChecksFile, resolvePolicy, policyHash, policyDiff, freezePolicy, realPolicyGit,
+  parseChecksFile, describePolicy, resolvePolicy, policyHash, policyDiff, freezePolicy, realPolicyGit,
   type PolicyGit, type PolicyStore, type ResolvedPolicy,
 } from "../src/engine/verify-policy";
 
@@ -379,5 +379,32 @@ describe("realPolicyGit against a real repo (AC 1.2.2)", () => {
       expect(realPolicyGit.show(d, "--output=/tmp/x", ".neo/checks.json")).toBeUndefined();
       expect(realPolicyGit.ls(d, "--all", ["*"])).toEqual([]);
     } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+});
+
+describe("describePolicy: the operator sees what will run before accepting (review finding 1)", () => {
+  const policy = () => okPolicy(fakeGit(baseFiles()));
+  test("lists every command argv, the alias script, setup, env probes and dependsOn files, code in LTR isolates", () => {
+    const p = { ...policy(), envProbe: [["docker", "info"]] };
+    const text = describePolicy(p);
+    expect(text).toContain("bun install --frozen-lockfile");
+    expect(text).toContain("bunx tsc --noEmit");
+    expect(text).toContain("bun test (script test)");
+    expect(text).toContain("docker info");
+    expect(text).toContain("tsconfig.json");
+    expect(text).toMatch(/\u2066bunx tsc --noEmit\u2069/);
+  });
+  test("is bounded: a long command is cut and the whole text stays under the cap", () => {
+    const p = policy();
+    p.checks = Array.from({ length: 30 }, (_, i) => ({ name: `c${i}`, argv: ["x", "y".repeat(500)] }));
+    const text = describePolicy(p, 1200);
+    expect(text.length).toBeLessThanOrEqual(1200);
+    expect(text).toContain("…");
+  });
+  test("an unaccepted policy's freeze detail carries the commands", () => {
+    const store = { accepted: () => undefined, save: () => {} } as unknown as PolicyStore;
+    const f = freezePolicy("/f", "abc1234", { git: fakeGit(baseFiles()), store, cfg, now: 1 });
+    expect(f).toMatchObject({ kind: "none", why: "unaccepted" });
+    expect((f as { detail: string }).detail).toContain("bunx tsc --noEmit");
   });
 });
