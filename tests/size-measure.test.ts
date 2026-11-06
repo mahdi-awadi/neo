@@ -201,6 +201,7 @@ test("review: readRunBaseline tells a folder outside git and an ignored folder f
   // A broken .git: git cannot read it, but it is a repository.
   const broken = mkdtempSync(join(tmpdir(), "neo-sm-broken-"));
   mkdirSync(join(broken, ".git"));
+  writeFileSync(join(broken, ".git", "HEAD"), "garbage, not a ref\n");
   expect(readRunBaseline(broken)).toMatchObject({ kind: "failed" });
   // runBaseline stays the plain form.
   expect(runBaseline(broken)).toBeUndefined();

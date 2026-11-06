@@ -10,6 +10,7 @@ import {
   commitFinishBrief,
   commitFinishLine,
   readCommitFinishCfg,
+  realCommitFinishGit,
   DEFAULT_COMMIT_FINISH_CFG,
 } from "../src/engine/commit-finish";
 
@@ -193,4 +194,18 @@ test("review: the repository hold is bounded by holdMaxMs, so a hung run never w
 
 test("the default ignore covers the verification scratch folders (ADR-0085)", () => {
   expect(DEFAULT_COMMIT_FINISH_CFG.ignore).toEqual(expect.arrayContaining([".neo/evidence/**", ".neo/scratch/**"]));
+});
+
+test("inRepo: an empty .git folder above is not a repository; one with HEAD, or a .git file, is", () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-cf-emptygit-"));
+  const sub = join(root, "a", "b");
+  mkdirSync(sub, { recursive: true });
+  mkdirSync(join(root, ".git"));
+  expect(realCommitFinishGit.inRepo!(sub)).toBe(false);
+  writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  expect(realCommitFinishGit.inRepo!(sub)).toBe(true);
+  rmSync(join(root, ".git"), { recursive: true });
+  writeFileSync(join(root, ".git"), "gitdir: /elsewhere\n");
+  expect(realCommitFinishGit.inRepo!(sub)).toBe(true);
+  rmSync(root, { recursive: true, force: true });
 });

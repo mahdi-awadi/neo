@@ -71,11 +71,16 @@ test("projectDashKeyboard: [attention (N)] [threads] [open console]; no console 
 test("/project gold sends the dashboard with its buttons; /p is the same", async () => {
   const r = rig();
   await r.say("/project gold");
-  const m = r.sent().find((c) => String(c.payload.text).startsWith("gold · 🟠 attention"))!;
+  const isDashboard = (c: { payload: { text?: unknown } }) => String(c.payload.text).startsWith("gold · 🟠 attention");
+  // `say` waits a fixed 30 ms; under load the reply can land later, so poll for it.
+  for (let i = 0; i < 100 && !r.sent().some(isDashboard); i++) await new Promise((res) => setTimeout(res, 50));
+  const m = r.sent().find(isDashboard)!;
   expect(m).toBeDefined();
   expect(m.payload.reply_markup.inline_keyboard[0].map((b: { text: string }) => b.text)).toEqual(["attention (1)", "threads", "open console"]);
   await r.say("/p gold");
-  expect(r.sent().filter((c) => String(c.payload.text).startsWith("gold · 🟠 attention")).length).toBe(2);
+  const dashboards = () => r.sent().filter(isDashboard).length;
+  for (let i = 0; i < 100 && dashboards() < 2; i++) await new Promise((res) => setTimeout(res, 50));
+  expect(dashboards()).toBe(2);
 });
 
 test("/project with no name lists the projects; an unknown one says so", async () => {

@@ -67,7 +67,7 @@ operator's question); disk use under `data/`.
 
 **Files:** create `src/engine/file-kind.ts`; test `tests/file-kind.test.ts`.
 
-- [ ] Step 1: failing tests (spec AC 12), from byte fixtures built in the test (no binary files in git):
+- [x] Step 1: failing tests (spec AC 12), from byte fixtures built in the test (no binary files in git):
   - each row of spec §3.1: a 1×1 PNG, JPEG `FF D8 FF E0`, `GIF89a`, `RIFF....WEBPVP8 `, an `ftypavif` box, an SVG
     with an XML declaration and a comment before `<svg`, `%PDF-1.7` after 3 junk bytes, `ftypisom`, `ftypqt  `,
     `1A 45 DF A3 … webm`, `ID3`, `ftypM4A `, `OggS`, `RIFF....WAVE`, `fLaC`;
@@ -77,7 +77,7 @@ operator's question); disk use under `data/`.
   - disagreements → `download`, `application/octet-stream`: `shot.png` holding `<html>`, `a.pdf` without `%PDF-`,
     `a.txt` with a NUL, `a.txt` with an invalid UTF-8 byte, `a.mp4` holding PNG bytes, `x.svgz`, `x.zip`, `x.docx`;
   - `isTextHead`: a UTF-8 BOM is fine; a multi-byte character cut at the end of the head is fine.
-- [ ] Step 2: implement the extension table and the signature checks as data; `fileKind`, `isTextHead`,
+- [x] Step 2: implement the extension table and the signature checks as data; `fileKind`, `isTextHead`,
   `SNIFF_BYTES`.
 - [ ] Step 3: green; commit `feat(files): the view and type of a sent file, from its name and bytes agreeing (ADR-0073)`.
 

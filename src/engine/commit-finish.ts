@@ -83,10 +83,17 @@ export interface CommitFinishGit {
   inRepo?(folder: string): boolean;
 }
 
-/** A `.git` (folder or file) in `folder` or a folder above it. */
+/** A `.git` file, or a `.git` folder holding a HEAD (an empty `.git` folder is not a repository), in `folder` or a
+ *  folder above it. */
 function hasDotGit(folder: string): boolean {
   for (let dir = resolve(folder); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return true;
+    const dot = join(dir, ".git");
+    if (existsSync(join(dot, "HEAD"))) return true;
+    try {
+      if (statSync(dot).isFile()) return true;
+    } catch {
+      /* no .git here */
+    }
     if (dirname(dir) === dir) return false;
   }
 }

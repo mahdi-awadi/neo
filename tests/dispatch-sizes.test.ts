@@ -408,7 +408,8 @@ test("review: a side lane that shares the main folder measures nothing — the m
 test("review: a git that cannot read the repository at the start fails closed — the order runs big, size_measure_failed recorded", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-dsz-broken-"));
   const dir = join(root, "proj");
-  mkdirSync(join(dir, ".git"), { recursive: true }); // a repository git cannot read
+  mkdirSync(join(dir, ".git"), { recursive: true }); // a repository git cannot read: a HEAD that is no ref
+  writeFileSync(join(dir, ".git", "HEAD"), "garbage, not a ref\n");
   const { d } = makeDeps();
   const forced: string[] = [];
   const { ctl, start } = drivenStart();
