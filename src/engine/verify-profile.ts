@@ -21,6 +21,8 @@ export interface ProfilePolicy { paths: ProfilePaths; heldOut: boolean }
 export interface ProfileInput {
   workKind: WorkKind; size: OrderSize; claim: ClaimStatus; laneKind?: LaneKind;
   touched: string[]; // repo-relative paths changed base..head
+  /** The bug flow is on for the project (`verify.bug`, W2 §3.10): a declared `bug` order then needs `reproduction`. */
+  bug?: boolean;
   policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
 }
 
@@ -86,6 +88,8 @@ export function requiredEvidence(i: ProfileInput): RequiredKind[] {
   // Step 4: held-out suite.
   const tests = i.policy?.paths.tests ?? [];
   if (i.policy?.heldOut && i.heldOutAvailable && i.touched.some((p) => !matchesAny(p, tests))) req.add("heldout");
+  // W2 §3.10: only the declared (not lane-forced, not implied) kind `bug` adds the reproduction.
+  if (i.bug === true && declared === "bug") req.add("reproduction");
   // Step 5: required-auto acceptance items.
   if (i.autoItems > 0) req.add("acceptance");
   return [...req].sort();

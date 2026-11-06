@@ -138,3 +138,31 @@ describe("matchesAny", () => {
     expect(matchesAny("src/a.ts", ["[", "src/*.ts"])).toBe(true);
   });
 });
+
+describe("bug profile (W2 T13, AC 2.1.1)", () => {
+  const sizes: OrderSize[] = ["quick", "standard", "big"];
+  const claims: ClaimStatus[] = ["ready", "no_change_needed"];
+  for (const size of sizes) {
+    for (const claim of claims) {
+      test(`bug + flag adds reproduction: ${claim} at ${size}`, () => {
+        const o = { workKind: "bug" as WorkKind, size, claim, touched: ["tests/a.ts"], policy: policy() };
+        const base = req(o);
+        const got = req({ ...o, bug: true });
+        expect(got).toEqual([...base, "reproduction" as RequiredKind].sort());
+      });
+      test(`bug without the flag is W1's set: ${claim} at ${size}`, () => {
+        const o = { workKind: "bug" as WorkKind, size, claim, touched: ["tests/a.ts"], policy: policy() };
+        expect(req({ ...o, bug: false })).toEqual(req(o));
+        expect(req(o)).not.toContain("reproduction");
+      });
+    }
+  }
+  test("a read-only lane with work kind bug adds nothing", () => {
+    const o = { workKind: "bug" as WorkKind, laneKind: "read-only" as const, touched: ["tests/a.ts"], policy: policy() };
+    expect(req({ ...o, bug: true })).toEqual(req(o));
+    expect(req({ ...o, bug: true })).not.toContain("reproduction");
+  });
+  test("a feature order with the flag has no reproduction", () => {
+    expect(req({ workKind: "feature", bug: true, touched: ["src/x.ts"], policy: policy() })).not.toContain("reproduction");
+  });
+});
