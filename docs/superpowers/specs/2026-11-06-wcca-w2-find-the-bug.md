@@ -1396,7 +1396,7 @@ not started before it.
 - [x] T3 (F) Ledger v20 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (v19 test pinned) (F.1)
 - [ ] T4 (F) Ledger v20 methods — files: `src/engine/ledger.ts`; tests: `tests/ledger-w2.test.ts` (F.2–F.5)
 - [x] T5 (F) Config: `loops`, `verify.bug`, `whatChanged`, `incidents`, `observability.prodTelemetry`, `bisect` — files: `src/engine/loop-cfg.ts`, `src/engine/diagnose-cfg.ts`, `src/engine/verify-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/loop-cfg.test.ts`, `tests/diagnose-cfg.test.ts`, `tests/verify-cfg.test.ts`, `tests/config.test.ts` (F.6)
-- [ ] T6 (F) Session runner: denials, the cause-gate context on both governor paths — files: `src/engine/session-runner.ts`; tests: `tests/session-runner.test.ts`, `tests/governor-hook.test.ts` (F.7)
+- [x] T6 (F) Session runner: denials, the cause-gate context on both governor paths — files: `src/engine/session-runner.ts`; tests: `tests/session-runner.test.ts`, `tests/governor-hook.test.ts` (F.7)
 
 **Checkpoint F:** tsc + tests green, commit
 
