@@ -71,3 +71,11 @@ test("bisect: defaults and bad values", () => {
   expect(readBisectCfg({ guard: "x", oracleMaxBytes: -1 })).toEqual(DEFAULT_BISECT_CFG);
   expect(readBisectCfg({ guard: true, oracleMaxBytes: 10 })).toEqual({ guard: true, oracleMaxBytes: 10 });
 });
+
+test("whatChanged: diff, manifest and label limits are config (W2 T16 review)", () => {
+  const c = readWhatChangedCfg({});
+  expect([c.maxDiffLines, c.maxManifestReads, c.maxLabels, c.maxLabelChars]).toEqual([20_000, 40, 3, 60]);
+  const bad = readWhatChangedCfg({ maxDiffLines: -1, maxManifestReads: "x", maxLabels: 0, maxLabelChars: 1.5 });
+  expect([bad.maxDiffLines, bad.maxManifestReads, bad.maxLabels, bad.maxLabelChars]).toEqual([20_000, 40, 3, 60]);
+  expect(readWhatChangedCfg({ maxLabels: 5 }).maxLabels).toBe(5);
+});

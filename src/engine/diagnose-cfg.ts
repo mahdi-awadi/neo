@@ -17,6 +17,11 @@ export interface WhatChangedCfg {
   maxChars: number;
   gitTimeoutMs: number;
   maxFileBytes: number;
+  /** Most diff lines parsed per section; most manifest/.env.example reads; labels kept per approval group and their length. */
+  maxDiffLines: number;
+  maxManifestReads: number;
+  maxLabels: number;
+  maxLabelChars: number;
   dependencyFiles: string[];
   configGlobs: string[];
   migrationGlobs: string[];
@@ -29,6 +34,10 @@ export const DEFAULT_WHAT_CHANGED_CFG: WhatChangedCfg = {
   maxChars: 6000,
   gitTimeoutMs: 10_000,
   maxFileBytes: 262_144,
+  maxDiffLines: 20_000,
+  maxManifestReads: 40,
+  maxLabels: 3,
+  maxLabelChars: 60,
   dependencyFiles: [
     "package.json", "bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.mod", "go.sum",
     "requirements*.txt", "pyproject.toml", "poetry.lock", "Cargo.toml", "Cargo.lock", "composer.json", "composer.lock",
@@ -51,6 +60,10 @@ export function readWhatChangedCfg(raw: unknown): WhatChangedCfg {
     maxChars: posInt(r.maxChars, d.maxChars),
     gitTimeoutMs: posNum(r.gitTimeoutMs, d.gitTimeoutMs),
     maxFileBytes: posNum(r.maxFileBytes, d.maxFileBytes),
+    maxDiffLines: posInt(r.maxDiffLines, d.maxDiffLines),
+    maxManifestReads: posInt(r.maxManifestReads, d.maxManifestReads),
+    maxLabels: posInt(r.maxLabels, d.maxLabels),
+    maxLabelChars: posInt(r.maxLabelChars, d.maxLabelChars),
     dependencyFiles: strList(r.dependencyFiles, d.dependencyFiles),
     configGlobs: strList(r.configGlobs, d.configGlobs),
     migrationGlobs: strList(r.migrationGlobs, d.migrationGlobs),
