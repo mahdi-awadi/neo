@@ -5,7 +5,8 @@
 export type Trigger =
   | { kind: "manual" }
   | { kind: "interval"; everyMs: number }
-  | { kind: "cron"; expr: string };
+  | { kind: "cron"; expr: string }
+  | { kind: "at"; atMs: number };
 
 function fieldMatches(spec: string, value: number, min: number, max: number): boolean {
   return spec.split(",").some((part) => {
@@ -110,5 +111,7 @@ export function isDue(trigger: Trigger, lastRun: number | undefined, now: number
       return now - (lastRun ?? 0) >= trigger.everyMs;
     case "cron":
       return cronMatches(trigger.expr, now) && (lastRun === undefined || now - lastRun >= 60_000);
+    case "at":
+      return now >= trigger.atMs && (lastRun === undefined || lastRun < trigger.atMs);
   }
 }

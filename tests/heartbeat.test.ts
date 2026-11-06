@@ -27,3 +27,7 @@ test("nextTickDelayMs aligns to the next hb-wide window boundary from the epoch,
   expect(nextTickDelayMs(59_999, hb)).toBe(1); // just shy of the boundary → 1ms left
   expect(nextTickDelayMs(60_001, hb)).toBe(59_999); // just past a boundary → wait almost a full window
 });
+
+test("heartbeatMs with an enabled at loop is the cron resolution (AC 2.0.4.2)", () => {
+  expect(heartbeatMs([{ enabled: true, trigger: { kind: "at", atMs: 1_000 } }])).toBe(CRON_RESOLUTION_MS);
+});

@@ -349,6 +349,7 @@ export interface LoopInfo {
 }
 
 function triggerDesc(t: Trigger): string {
+  if (t.kind === "at") return `at ${new Date(t.atMs).toISOString()}`;
   return t.kind === "manual" ? "manual" : t.kind === "cron" ? `cron ${t.expr}` : `every ${Math.round(t.everyMs / 60_000)}m`;
 }
 
@@ -394,7 +395,12 @@ export function deleteLoop(name: string, store: LoopDefStore): { ok: true } | { 
 
 function schedLabel(l: LoopDef, store?: LoopStore): string {
   if (l.trigger.kind === "manual") return "";
-  const cadence = l.trigger.kind === "cron" ? l.trigger.expr : `every ${Math.round(l.trigger.everyMs / 60_000)}m`;
+  const cadence =
+    l.trigger.kind === "cron"
+      ? l.trigger.expr
+      : l.trigger.kind === "at"
+        ? `at ${new Date(l.trigger.atMs).toISOString()}`
+        : `every ${Math.round(l.trigger.everyMs / 60_000)}m`;
   const on = store?.isEnabled(l.name) ?? l.enabledByDefault ?? false;
   return ` [${cadence}: ${on ? "on" : "off"}]`;
 }

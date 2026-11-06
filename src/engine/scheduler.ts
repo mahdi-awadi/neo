@@ -31,6 +31,9 @@ export interface TickDeps<T extends SchedulableLoop> {
    *  propagate an uncaught rejection and take down the whole daemon (2026-07-24). One loop failing
    *  must never crash the engine or abort the rest of the tick. */
   onError?: (def: T, err: unknown) => void;
+  /** Does this loop open its folder (a worker session)? A script-only loop does not, so the busy-folder
+   *  and throttle checks are skipped for it. Absent ⇒ true (today's behaviour). */
+  opensFolder?: (def: T) => boolean;
 }
 
 /** Minimal shape `folderBusy` needs from the registry — decoupled from the concrete Registry type
@@ -61,9 +64,12 @@ export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): voi
     const enabled = deps.store.isEnabled(def.name) ?? def.enabledByDefault ?? false;
     if (!enabled) continue;
     if (!isDue(def.trigger, deps.store.getLastRun(def.name), deps.now)) continue;
-    if (deps.isFolderBusy(def.folder)) continue;
-    if (deps.throttled()) continue;
+    if (deps.opensFolder?.(def) ?? true) {
+      if (deps.isFolderBusy(def.folder)) continue;
+      if (deps.throttled()) continue;
+    }
     deps.store.setLastRun(def.name, deps.now); // record before starting → no double-fire
+    if (def.trigger.kind === "at") deps.store.setEnabled(def.name, false); // one-shot: never again
     // Isolate each loop: a synchronous throw OR a rejecting promise from start() must be caught and
     // reported, never propagate — one bad loop cannot crash the daemon or abort the rest of the tick.
     try {

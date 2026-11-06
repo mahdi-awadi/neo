@@ -248,3 +248,26 @@ test("scheduler wiring: memory-dream fires against an IDLE company session, but 
   });
   expect(started).toEqual([]); // running company → busy → skipped
 });
+
+test("an at loop is disabled and started once, even hours late, and not again (AC 2.0.4.2)", () => {
+  const started: string[] = [];
+  const store = memStore();
+  const at = loop({ trigger: { kind: "at", atMs: 1_000 } });
+  const deps = { loops: [at], store, isFolderBusy: () => false, throttled: () => false, start: (d: SchedulableLoop) => started.push(d.name) };
+  tickScheduler({ ...deps, now: 1_000 + 5 * 3_600_000 });
+  expect(started).toEqual(["l"]);
+  expect(store.isEnabled("l")).toBe(false);
+  tickScheduler({ ...deps, now: 1_000 + 6 * 3_600_000 });
+  expect(started).toEqual(["l"]);
+});
+
+test("opensFolder false skips the busy and throttle checks; the default does not (AC 2.0.2.2)", () => {
+  const started: string[] = [];
+  const base = { loops: [loop()], isFolderBusy: () => true, throttled: () => true, now: 10_000, start: (d: SchedulableLoop) => started.push(d.name) };
+  tickScheduler({ ...base, store: memStore() });
+  expect(started).toEqual([]);
+  tickScheduler({ ...base, store: memStore(), opensFolder: () => false });
+  expect(started).toEqual(["l"]);
+  tickScheduler({ ...base, store: memStore(), opensFolder: () => true });
+  expect(started).toEqual(["l"]);
+});

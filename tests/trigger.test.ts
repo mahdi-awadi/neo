@@ -56,3 +56,14 @@ test("isDue: cron fires on a match but not twice in the same minute", () => {
   expect(isDue({ kind: "cron", expr: "30 3 * * *" }, undefined, now)).toBe(true);
   expect(isDue({ kind: "cron", expr: "30 3 * * *" }, now - 1000, now)).toBe(false);
 });
+
+test("at trigger: due once now >= atMs and not yet run since atMs (AC 2.0.4.1)", () => {
+  const t = { kind: "at", atMs: 1_000 } as const;
+  expect(isDue(t, undefined, 999)).toBe(false);
+  expect(isDue(t, undefined, 1_000)).toBe(true);
+  expect(isDue(t, undefined, 9_000_000)).toBe(true);
+  expect(isDue(t, 500, 2_000)).toBe(true); // earlier run before atMs does not count
+  expect(isDue(t, 1_000, 2_000)).toBe(false);
+  expect(isDue(t, 1_500, 2_000)).toBe(false);
+  expect(isDue(t, 1_500, 500)).toBe(false);
+});
