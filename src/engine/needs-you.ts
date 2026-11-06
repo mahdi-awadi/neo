@@ -87,7 +87,7 @@ export interface NeedsYouDeps {
   keepPatterns: readonly string[];
 }
 
-const ACTIVE_TODO: ReadonlySet<TodoRow["status"]> = new Set(["queued", "running", "retry", "waiting", "failed"]);
+const ACTIVE_TODO: ReadonlySet<TodoRow["status"]> = new Set(["queued", "running", "retry", "waiting", "failed", "awaiting-acceptance"]);
 
 /** The open decision a `decision_stale` reminder is about (its key is the decision id), else undefined. */
 export function staleDecisionOf(r: Pick<AttentionRow, "kind" | "key">, ledger: Pick<Ledger, "decisionById">): string | undefined {

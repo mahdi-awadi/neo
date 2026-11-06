@@ -259,7 +259,8 @@ test("migration 18 adds the todo size columns to a v17 ledger with rows; backup 
   v17.close();
 
   const db = new Database(path);
-  const r = migrate(db, { path });
+  const upTo18 = MIGRATIONS.filter((x) => x.version <= 18);
+  const r = migrate(db, { path, migrations: upTo18 });
   expect(r).toEqual({ from: 17, to: 18, backup: `${path}.bak-v17` });
   expect(existsSync(`${path}.bak-v17`)).toBe(true);
   expect(counts(db)).toEqual(rowsBefore);
@@ -267,7 +268,7 @@ test("migration 18 adds the todo size columns to a v17 ledger with rows; backup 
   db.close();
 
   const again = new Database(path);
-  expect(migrate(again, { path })).toEqual({ from: 18, to: 18, backup: undefined });
+  expect(migrate(again, { path, migrations: upTo18 })).toEqual({ from: 18, to: 18, backup: undefined });
   again.close();
   const [t] = openLedger(path).listTodos({});
   expect(t!.size).toBe("big");

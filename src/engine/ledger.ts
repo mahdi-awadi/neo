@@ -11,6 +11,9 @@ import type { Order, OrderSource, Provider, RouteTarget } from "../types";
 import { CACHE_OBS_WINDOW } from "./context-policy";
 import type { StructuredAsk } from "./structured-question";
 import type { Priority } from "./priority";
+import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
+import { WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
+import type { RunTokens } from "./session-runner";
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
@@ -23,6 +26,45 @@ export const ROUTE_KEEP = 20_000;
 /** Diagnostic event-log retention: prune in coarse batches so the hot path stays a single insert. */
 export const EVENTS_KEEP = 50_000;
 export const EVENTS_PRUNE_INTERVAL = 1000;
+/** Verification excerpts are pruned every this many `recordVerification` inserts (spec §8). */
+export const VERIFICATION_PRUNE_INTERVAL = 50;
+
+function parseJson<T>(raw: string | null | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined; // a corrupt blob reads as absent
+  }
+}
+
+interface VerificationDbRow {
+  id: number; order_id: string; todo_id: number | null; folder: string; project: string; trigger: string;
+  work_kind: string; required: string; base_sha: string | null; head_sha: string; policy_hash: string | null;
+  env_id: string; result: string; reason: string; evidence: string; findings: string; tokens: string | null;
+  started_at: number; ended_at: number;
+}
+function mapVerification(r: VerificationDbRow): StoredVerification {
+  const tokens = parseJson<RunTokens>(r.tokens);
+  return {
+    id: r.id, orderId: r.order_id, ...(r.todo_id !== null ? { todoId: r.todo_id } : {}), folder: r.folder, project: r.project,
+    trigger: r.trigger as StoredVerification["trigger"], workKind: r.work_kind as WorkKind,
+    required: parseJson<StoredVerification["required"]>(r.required) ?? [],
+    ...(r.base_sha !== null ? { baseSha: r.base_sha } : {}), headSha: r.head_sha,
+    ...(r.policy_hash !== null ? { policyHash: r.policy_hash } : {}), envId: r.env_id,
+    result: r.result as StoredVerification["result"], reason: r.reason,
+    evidence: parseJson<StoredVerification["evidence"]>(r.evidence) ?? [],
+    findings: parseJson<StoredVerification["findings"]>(r.findings) ?? [],
+    ...(tokens ? { tokens } : {}), startedAt: r.started_at, endedAt: r.ended_at,
+  };
+}
+interface PolicyDbRow { folder: string; hash: string; body: string; created_at: number; accepted_at: number | null; accepted_by: string | null }
+function mapPolicy(r: PolicyDbRow): StoredPolicy {
+  return {
+    folder: r.folder, hash: r.hash, body: parseJson<unknown>(r.body), createdAt: r.created_at,
+    ...(r.accepted_at !== null ? { acceptedAt: r.accepted_at } : {}), ...(r.accepted_by !== null ? { acceptedBy: r.accepted_by } : {}),
+  };
+}
 
 /** Pending-decisions retention: decisions are low-volume, so keep a generous window of resolved
  *  (answered/dismissed) rows; OPEN rows are never pruned. Pruned in amortised batches. */
@@ -722,7 +764,7 @@ export interface Ledger {
   /** `retryAt: null` clears it. */
   updateTodo(
     id: number,
-    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "brief" | "lane" | "summary" | "size" | "sizeBy">> & {
+    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "brief" | "lane" | "summary" | "size" | "sizeBy" | "passes">> & {
       retryAt?: number | null;
       /** `null` clears the previous attempt's failure classification. */
       failure?: string | null;
@@ -754,11 +796,53 @@ export interface Ledger {
   todoPaused(folder: string): { reason: string; at: number } | undefined;
   /** Every paused todo queue (bounded by the folders the engine knows — a handful). */
   listTodoPaused(): Array<{ folder: string; reason: string; at: number }>;
+
+  // ---- Verification (WCCA W1, ADR-0085, ledger v19) ----
+  /** Start facts of a dispatch order. Only the given fields are written; call after `recordOrder`. */
+  setOrderStart(orderId: string, facts: OrderStartFacts): void;
+  /** End facts of an order. MUST be called AFTER `recordOutcome`: `recordOutcome` is `INSERT OR REPLACE`
+   *  and would wipe these columns; with no outcome row yet this updates nothing. Only the given fields
+   *  are written (a later call merges). */
+  setOrderEnd(orderId: string, facts: OrderEndFacts): void;
+  /** Start and end facts of an order (absent fields omitted); `{}` for an unknown order. */
+  orderFacts(orderId: string): OrderFacts;
+  /** Store one verification; returns its id. Every 50th insert drops old excerpts (see `setVerificationRetention`). */
+  recordVerification(v: Verification & { folder: string; project: string; todoId?: number }): number;
+  verificationById(id: number): StoredVerification | undefined;
+  /** The verifications of an order, oldest first. */
+  verificationsForOrder(orderId: string): StoredVerification[];
+  /** The newest `claim_recorded` event of an order, parsed. */
+  latestClaim(orderId: string): Claim | undefined;
+  /** Keep a resolved policy body under (folder, hash); an existing row is left as it is. */
+  savePolicy(folder: string, hash: string, body: unknown, at?: number): void;
+  /** Mark a saved policy accepted. No-op when (folder, hash) was never saved. */
+  acceptPolicy(folder: string, hash: string, by: string, at?: number): void;
+  /** The folder's newest accepted policy (by `acceptedAt`). */
+  acceptedPolicy(folder: string): StoredPolicy | undefined;
+  policyByHash(folder: string, hash: string): StoredPolicy | undefined;
+  /** Raw per-order cohort rows (orders with an outcome ended in [since, until)) for `verify-metrics.ts`. */
+  verifiedRows(opts: { folder?: string; since: number; until: number }): VerifiedRow[];
+  /** Days to keep verification excerpts (default 90). */
+  setVerificationRetention(days: number): void;
+}
+
+export interface OrderStartFacts { todoId?: number; workKind?: WorkKind; baseSha?: string; policyHash?: string; verifyMode?: string }
+export interface OrderEndFacts {
+  claim?: Claim; verdict?: OrderVerdict; verdictReason?: string; headSha?: string; verificationId?: number; tokens?: RunTokens;
+}
+export type OrderFacts = OrderStartFacts & OrderEndFacts;
+export type StoredVerification = Verification & { id: number; folder: string; project: string; todoId?: number };
+export interface StoredPolicy { folder: string; hash: string; body: unknown; createdAt: number; acceptedAt?: number; acceptedBy?: string }
+export interface VerifiedRow {
+  orderId: string; todoId?: number; folder: string; verdict?: OrderVerdict; claimStatus?: ClaimStatus;
+  tokens?: RunTokens; createdAt: number; endedAt: number;
 }
 
 /** `retry`: kept after a transient end, waiting until `retryAt` to go back to the queue (ADR-0027). */
 /** `waiting`: a continuation parked on an open decision; the answer queues it (ADR-0029). */
-export type TodoStatus = "queued" | "running" | "retry" | "waiting" | "done" | "failed" | "cancelled";
+/** `awaiting-acceptance`: ready, but a required-human acceptance item is unmet; an ended state the operator
+ *  settles with Accept or Reject (WCCA W1, ADR-0085). Never pruned. */
+export type TodoStatus = "queued" | "running" | "retry" | "waiting" | "done" | "failed" | "cancelled" | "awaiting-acceptance";
 
 /** A brief handed to the todo queue. `createdBy` follows the work class: an operator turn → operator. */
 export interface NewTodo {
@@ -783,10 +867,20 @@ export interface NewTodo {
   size?: OrderSize;
   /** Who set the size. Absent on rows made before ledger v18. */
   sizeBy?: SizeBy;
+  /** What kind of work it is (WCCA W1); none = `feature`. */
+  workKind?: WorkKind;
+  /** Acceptance items, fixed when the todo is made; none = no items. */
+  acceptance?: AcceptanceItem[];
 }
 
 export interface TodoRow extends NewTodo {
   id: number;
+  /** Never absent on a row: NULL reads as `feature`. */
+  workKind: WorkKind;
+  /** Never absent on a row: NULL reads as no items. */
+  acceptance: AcceptanceItem[];
+  /** Acceptance items passed so far; `{}` when none. */
+  passes: AcceptancePasses;
   lane: "main" | "side";
   /** Never absent on a row: an old or unknown size reads as `big` (fail safe). */
   size: OrderSize;
@@ -929,6 +1023,8 @@ export function openLedger(
   const toolActionsKeep = opts.toolActionsKeep ?? TOOL_ACTIONS_KEEP;
   migrate(db, { path });
   let eventInserts = 0;
+  let verificationInserts = 0;
+  let excerptKeepDays = 90;
   let decisionCloses = 0;
   let toolActionInserts = 0;
   /** Who hears a decision leave `open` (ADR-0053: the trace re-derives its thread). */
@@ -2195,20 +2291,152 @@ export function openLedger(
         return { orderId: r.order_id, folder: r.folder ?? undefined, project, at: r.at, ...(cause ? { cause } : {}) };
       });
     },
+    setOrderStart(orderId, f) {
+      const cols: Array<[string, string | number | undefined]> = [
+        ["todo_id", f.todoId], ["work_kind", f.workKind], ["base_sha", f.baseSha],
+        ["policy_hash", f.policyHash], ["verify_mode", f.verifyMode],
+      ];
+      const set = cols.filter(([, v]) => v !== undefined);
+      if (set.length === 0) return;
+      db.query(`UPDATE orders SET ${set.map(([c]) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...set.map(([, v]) => v!), orderId);
+    },
+    setOrderEnd(orderId, f) {
+      const cols: Array<[string, string | number | undefined]> = [
+        ["claim", f.claim ? JSON.stringify(f.claim) : undefined], ["verdict", f.verdict], ["verdict_reason", f.verdictReason],
+        ["head_sha", f.headSha], ["verification_id", f.verificationId], ["tokens", f.tokens ? JSON.stringify(f.tokens) : undefined],
+      ];
+      const set = cols.filter(([, v]) => v !== undefined);
+      if (set.length === 0) return;
+      db.query(`UPDATE outcomes SET ${set.map(([c]) => `${c} = ?`).join(", ")} WHERE order_id = ?`).run(...set.map(([, v]) => v!), orderId);
+    },
+    orderFacts(orderId) {
+      const r = db
+        .query(
+          `SELECT o.todo_id, o.work_kind, o.base_sha, o.policy_hash, o.verify_mode,
+                  x.claim, x.verdict, x.verdict_reason, x.head_sha, x.verification_id, x.tokens
+           FROM orders o LEFT JOIN outcomes x ON x.order_id = o.id WHERE o.id = ?`,
+        )
+        .get(orderId) as Record<string, string | number | null> | null;
+      if (!r) return {};
+      const out: OrderFacts = {};
+      if (r.todo_id !== null) out.todoId = r.todo_id as number;
+      if (r.work_kind !== null) out.workKind = r.work_kind as WorkKind;
+      if (r.base_sha !== null) out.baseSha = r.base_sha as string;
+      if (r.policy_hash !== null) out.policyHash = r.policy_hash as string;
+      if (r.verify_mode !== null) out.verifyMode = r.verify_mode as string;
+      const claim = parseJson<Claim>(r.claim as string | null);
+      if (claim) out.claim = claim;
+      if (r.verdict !== null) out.verdict = r.verdict as OrderVerdict;
+      if (r.verdict_reason !== null) out.verdictReason = r.verdict_reason as string;
+      if (r.head_sha !== null) out.headSha = r.head_sha as string;
+      if (r.verification_id !== null) out.verificationId = r.verification_id as number;
+      const tokens = parseJson<RunTokens>(r.tokens as string | null);
+      if (tokens) out.tokens = tokens;
+      return out;
+    },
+    recordVerification(v) {
+      const r = db
+        .query(
+          `INSERT INTO verifications (order_id, todo_id, folder, project, trigger, work_kind, required, base_sha, head_sha, policy_hash,
+             env_id, result, reason, evidence, findings, tokens, started_at, ended_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          v.orderId, v.todoId ?? null, v.folder, v.project, v.trigger, v.workKind, JSON.stringify(v.required),
+          v.baseSha ?? null, v.headSha, v.policyHash ?? null, v.envId, v.result, v.reason,
+          JSON.stringify(v.evidence), JSON.stringify(v.findings), v.tokens ? JSON.stringify(v.tokens) : null,
+          v.startedAt, v.endedAt,
+        ) as { id: number };
+      // Amortised retention, like events: a sweep every VERIFICATION_PRUNE_INTERVAL inserts.
+      if (++verificationInserts % VERIFICATION_PRUNE_INTERVAL === 0) {
+        const cutoff = Date.now() - excerptKeepDays * 86_400_000;
+        const old = db
+          .query(`SELECT id, evidence FROM verifications WHERE ended_at < ? AND evidence LIKE '%"excerpt"%'`)
+          .all(cutoff) as Array<{ id: number; evidence: string }>;
+        const upd = db.query(`UPDATE verifications SET evidence = ? WHERE id = ?`);
+        db.transaction(() => {
+          for (const row of old) {
+            const ev = parseJson<Array<Record<string, unknown>>>(row.evidence);
+            if (!ev) continue;
+            upd.run(JSON.stringify(ev.map(({ excerpt: _drop, ...rest }) => rest)), row.id);
+          }
+        })();
+      }
+      return r.id;
+    },
+    verificationById(id) {
+      const r = db.query(`SELECT * FROM verifications WHERE id = ?`).get(id) as VerificationDbRow | null;
+      return r ? mapVerification(r) : undefined;
+    },
+    verificationsForOrder(orderId) {
+      return (db.query(`SELECT * FROM verifications WHERE order_id = ? ORDER BY id`).all(orderId) as VerificationDbRow[]).map(mapVerification);
+    },
+    latestClaim(orderId) {
+      const r = db
+        .query(`SELECT data FROM events WHERE order_id = ? AND kind = 'claim_recorded' ORDER BY at DESC, rowid DESC LIMIT 1`)
+        .get(orderId) as { data: string | null } | null;
+      return parseJson<Claim>(r?.data ?? null);
+    },
+    savePolicy(folder, hash, body, at = Date.now()) {
+      db.query(`INSERT OR IGNORE INTO verify_policies (folder, hash, body, created_at) VALUES (?, ?, ?, ?)`).run(folder, hash, JSON.stringify(body), at);
+    },
+    acceptPolicy(folder, hash, by, at = Date.now()) {
+      db.query(`UPDATE verify_policies SET accepted_at = ?, accepted_by = ? WHERE folder = ? AND hash = ?`).run(at, by, folder, hash);
+    },
+    acceptedPolicy(folder) {
+      const r = db
+        .query(`SELECT * FROM verify_policies WHERE folder = ? AND accepted_at IS NOT NULL ORDER BY accepted_at DESC, rowid DESC LIMIT 1`)
+        .get(folder) as PolicyDbRow | null;
+      return r ? mapPolicy(r) : undefined;
+    },
+    policyByHash(folder, hash) {
+      const r = db.query(`SELECT * FROM verify_policies WHERE folder = ? AND hash = ?`).get(folder, hash) as PolicyDbRow | null;
+      return r ? mapPolicy(r) : undefined;
+    },
+    verifiedRows({ folder, since, until }) {
+      const where = ["x.at >= ?", "x.at < ?"];
+      const params: Array<string | number> = [since, until];
+      if (folder !== undefined) { where.push("o.folder = ?"); params.push(folder); }
+      const rows = db
+        .query(
+          `SELECT o.id AS order_id, o.todo_id AS todo_id, o.folder AS folder, o.created_at AS created_at,
+                  x.verdict AS verdict, x.claim AS claim, x.tokens AS tokens, x.at AS ended_at
+           FROM orders o JOIN outcomes x ON x.order_id = o.id WHERE ${where.join(" AND ")} ORDER BY x.at, o.id`,
+        )
+        .all(...params) as Array<{ order_id: string; todo_id: number | null; folder: string; created_at: number; verdict: string | null; claim: string | null; tokens: string | null; ended_at: number }>;
+      return rows.map((r) => {
+        const claim = parseJson<Claim>(r.claim);
+        const tokens = parseJson<RunTokens>(r.tokens);
+        return {
+          orderId: r.order_id,
+          ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
+          folder: r.folder,
+          ...(r.verdict ? { verdict: r.verdict as OrderVerdict } : {}),
+          ...(claim ? { claimStatus: claim.status } : {}),
+          ...(tokens ? { tokens } : {}),
+          createdAt: r.created_at,
+          endedAt: r.ended_at,
+        };
+      });
+    },
+    setVerificationRetention(days) {
+      excerptKeepDays = days;
+    },
     addTodo(rec, at = Date.now()) {
       const { next } = db
         .query(`SELECT COALESCE(MAX(position), 0) + 1 AS next FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ?`)
         .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
       const r = db
         .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
           rec.cause?.msgId ?? null, rec.cause?.threadId ?? null, rec.planId ?? null,
           rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
           rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
+          rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null,
         ) as { id: number };
       return todoById(r.id)!;
     },
@@ -2262,11 +2490,11 @@ export function openLedger(
       const cols: Record<string, string> = {
         status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
         attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
-        lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up",
+        lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes",
       };
       const sets = Object.entries(patch)
         .filter(([k, v]) => k in cols && v !== undefined)
-        .map(([k, v]): [string, unknown] => [k, k === "sizeUp" && v !== null ? JSON.stringify(v) : v]);
+        .map(([k, v]): [string, unknown] => [k, (k === "sizeUp" || k === "passes") && v !== null ? JSON.stringify(v) : v]);
       if (sets.length === 0) return;
       db.query(`UPDATE project_todos SET ${sets.map(([k]) => `${cols[k]} = ?`).join(", ")} WHERE id = ?`).run(
         ...sets.map(([, v]) => v as string | number | null),
@@ -2689,6 +2917,9 @@ interface TodoDbRow {
   size?: string | null;
   size_by?: string | null;
   size_up?: string | null;
+  work_kind?: string | null;
+  acceptance?: string | null;
+  passes?: string | null;
 }
 
 const SIZE_BYS: readonly SizeBy[] = ["operator", "company", "engine"];
@@ -2734,6 +2965,9 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     size: isOrderSize(r.size) ? r.size : "big",
     ...(SIZE_BYS.includes(r.size_by as SizeBy) ? { sizeBy: r.size_by as SizeBy } : {}),
     ...(sizeUp ? { sizeUp } : {}),
+    workKind: (WORK_KINDS as readonly string[]).includes(r.work_kind ?? "") ? (r.work_kind as WorkKind) : "feature",
+    acceptance: parseJson<AcceptanceItem[]>(r.acceptance) ?? [],
+    passes: parseJson<AcceptancePasses>(r.passes) ?? {},
   };
 }
 

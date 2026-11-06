@@ -513,6 +513,56 @@ function todoSizes(db: Database): void {
   db.run(`ALTER TABLE project_todos ADD COLUMN size_up TEXT`);
 }
 
+/** Version 19 — verification (WCCA W1, ADR-0085, spec §8): per-order start facts (todo, work kind, base commit,
+ *  policy hash, verify mode), per-outcome end facts (claim, verdict, head commit, verification id, tokens), the
+ *  `verifications` and `verify_policies` tables, and the todo's work kind, acceptance items and passes. The
+ *  todo `status` column has no CHECK, so `awaiting-acceptance` needs no table change. The v17 history-feed
+ *  triggers watch other columns, so these writes add no feed row. Frozen once shipped. */
+function verification(db: Database): void {
+  db.run(`ALTER TABLE orders ADD COLUMN todo_id INTEGER`);
+  db.run(`ALTER TABLE orders ADD COLUMN work_kind TEXT`);
+  db.run(`ALTER TABLE orders ADD COLUMN base_sha TEXT`);
+  db.run(`ALTER TABLE orders ADD COLUMN policy_hash TEXT`);
+  db.run(`ALTER TABLE orders ADD COLUMN verify_mode TEXT`);
+  db.run(`CREATE INDEX idx_orders_todo ON orders (todo_id)`);
+
+  db.run(`ALTER TABLE outcomes ADD COLUMN claim TEXT`);
+  db.run(`ALTER TABLE outcomes ADD COLUMN verdict TEXT`);
+  db.run(`ALTER TABLE outcomes ADD COLUMN verdict_reason TEXT`);
+  db.run(`ALTER TABLE outcomes ADD COLUMN head_sha TEXT`);
+  db.run(`ALTER TABLE outcomes ADD COLUMN verification_id INTEGER`);
+  db.run(`ALTER TABLE outcomes ADD COLUMN tokens TEXT`);
+
+  db.run(
+    `CREATE TABLE verifications (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       order_id TEXT NOT NULL, todo_id INTEGER, folder TEXT NOT NULL, project TEXT NOT NULL,
+       trigger TEXT NOT NULL, work_kind TEXT NOT NULL, required TEXT NOT NULL,
+       base_sha TEXT, head_sha TEXT NOT NULL, policy_hash TEXT, env_id TEXT NOT NULL,
+       result TEXT NOT NULL, reason TEXT NOT NULL,
+       evidence TEXT NOT NULL,
+       findings TEXT NOT NULL,
+       tokens TEXT,
+       started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL
+     )`,
+  );
+  db.run(`CREATE INDEX idx_verifications_order ON verifications (order_id, id)`);
+  db.run(`CREATE INDEX idx_verifications_head ON verifications (folder, head_sha)`);
+
+  db.run(
+    `CREATE TABLE verify_policies (
+       folder TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL,
+       created_at INTEGER NOT NULL, accepted_at INTEGER, accepted_by TEXT,
+       PRIMARY KEY (folder, hash)
+     )`,
+  );
+  db.run(`CREATE INDEX idx_verify_policies_accepted ON verify_policies (folder, accepted_at)`);
+
+  db.run(`ALTER TABLE project_todos ADD COLUMN work_kind TEXT`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN acceptance TEXT`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN passes TEXT`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -532,6 +582,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 16, name: "pins", up: pins },
   { version: 17, name: "history change feed", up: historyFeed },
   { version: 18, name: "todo sizes", up: todoSizes },
+  { version: 19, name: "verification", up: verification },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good
