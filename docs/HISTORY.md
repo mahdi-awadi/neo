@@ -1559,3 +1559,10 @@ Operator order: no limit on any task or job he never gave; every limit is config
   remove...), `verify.gitTimeoutMs` (60 s, verification git reads), `update-sys` `DEFAULT_EXEC_TIMEOUT_MS`,
   semgrep's per-rule bound (`NEO_SEMGREP_RULE_TIMEOUT_S`, 20 s) and the rule-pack download
   (`NEO_RULES_FETCH_TIMEOUT_S`, 30 s).
+
+## 2026-11-06 — shell folder (ADR-0092, roadmap step 4)
+
+Every shell rule (size guard, project fence, held-out fence, cause gate, side lanes, bisect, publication) judges a
+call from the folder its shell is in, as the CLI reports it (`41a44fd`, `bd5370c`). Fixes gold #1190 (a `package.json`
+bump in `ui/` moved a quick order to big) and two fence gaps (`../..` out of a subfolder; a `cd` into the held-out
+suite). Built on dev, live after the next reload.

@@ -230,7 +230,7 @@ test("SF.18 a Bash call with no noted folder records shell_folder_unknown once p
   are green, and `tests/governor-hook.test.ts`, `tests/approval-resilience.test.ts`, the Codex dispatch tests
   (SF.19) pass unedited.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(governor): the hook notes each call's shell folder; canUseTool and the stream read it (ADR-0092)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(governor): the hook notes each call's shell folder; canUseTool and the stream read it (ADR-0092)"`
 
 ### Task 4: Every governor rule starts from the shell folder
 
@@ -297,7 +297,7 @@ test("SF.7 the cause gate reads from the shell folder", () => {
 - [x] **Step 4: Run the tests** — the new file PASSES; `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
   `tests/bisect-guard.test.ts`, `tests/publication-policy.test.ts` pass unedited; full `bun test` and `bunx tsc --noEmit` green.
 
-- [ ] **Step 5: Commit** — `git commit -m "fix(governor): fence, held-out, cause gate, lanes, bisect and publication read from the shell folder (ADR-0092)"`
+- [x] **Step 5: Commit** — `git commit -m "fix(governor): fence, held-out, cause gate, lanes, bisect and publication read from the shell folder (ADR-0092)"`
 
 ### Task 5: The upgrade guard counts the real file
 
@@ -366,7 +366,7 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
 - [x] **Step 4: Run the tests** — both files PASS; every existing size-guard, size-measure, size-tools and dispatch
   test passes unedited; full `bun test` and `bunx tsc --noEmit` green.
 
-- [ ] **Step 5: Commit** — `git commit -m "fix(sizes): the upgrade guard counts the file the shell really writes (gold #1190, ADR-0092)"`
+- [x] **Step 5: Commit** — `git commit -m "fix(sizes): the upgrade guard counts the file the shell really writes (gold #1190, ADR-0092)"`
 
 ### Task 6: Docs, review, ADR accepted
 
@@ -378,8 +378,8 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
   `docs/HISTORY.md` (one line), `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` (step 4: "built on
   dev, not live")
 
-- [ ] **Step 1: Write the docs** (plain English, short sentences; numbers and paths as code).
-- [ ] **Step 2: Security check** — run `/security-scan` on the branch's changes (governor = input handling); fix
+- [x] **Step 1: Write the docs** (plain English, short sentences; numbers and paths as code).
+- [x] **Step 2: Security check** — run `/security-scan` on the branch's changes (governor = input handling); fix
   any new high or critical finding in the code; never edit `.security/baseline.json`.
 - [ ] **Step 3: Final review** — dispatch the `planner` agent to review the whole change against the spec (SF.1–SF.20,
   edge cases 1–12); fix its findings test-first.

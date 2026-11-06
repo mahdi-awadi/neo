@@ -136,6 +136,13 @@ _Avoid_: backoff, freeze
 
 ### Running work
 
+**Shell folder**:
+The folder a worker's shell is in when a tool call starts. A `cd` inside the project carries into the next call;
+a `cd` out of the project does not (the CLI moves the shell back). The CLI reports it with every call. The
+engine reads a call's relative paths from it, and still judges them against the session's project folder
+(ADR-0092).
+_Avoid_: cwd, working directory, current folder
+
 **Worker**:
 A coding-agent SDK process the engine starts in a project folder to carry out an order. The only
 place AI runs.

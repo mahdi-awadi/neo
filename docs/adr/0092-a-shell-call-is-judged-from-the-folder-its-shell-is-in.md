@@ -1,6 +1,6 @@
 # A shell call is judged from the folder its shell is in
 
-**Status:** proposed (2026-11-06) · roadmap step 4 (`docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md`,
+**Status:** accepted (2026-11-06; built `41a44fd`, `bd5370c`; the probe on SDK 0.3.316 confirmed the hook's cwd follows `cd`, subagents start in the main shell's folder and relative file-tool paths follow the shell — `docs/sdk-notes.md`) · roadmap step 4 (`docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md`,
 §2.1 item 3) · amends ADR-0031 (project fence), ADR-0072 (upgrade guard), ADR-0085 §9.6 (held-out fence) and
 ADR-0086 (cause gate). Spec: `docs/superpowers/specs/2026-11-06-shell-folder-paths.md`. Plan:
 `docs/superpowers/plans/2026-11-06-shell-folder-paths.md`.

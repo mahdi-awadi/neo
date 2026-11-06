@@ -50,6 +50,7 @@ governor did see those calls: a subagent's tool calls go through the same PreToo
 
 ## Consequences
 
+- Amended by ADR-0092: inside the project a `cd` carries over, and the fence reads from the shell folder.
 - A cross-project write by a dispatched worker now waits for the operator, through the same
   reminders and timeout as any approval (ADR-0012 §4).
 - The Bash check reads common command shapes. It is defense in depth, like `RISKY_BASH`; the
