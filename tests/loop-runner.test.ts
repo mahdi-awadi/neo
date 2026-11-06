@@ -102,3 +102,40 @@ test("runLoop counts a goal check's own cost (a judge run) toward the budget", a
   expect(iterations).toBe(2);
   expect(out.spentUsd).toBeCloseTo(2.8);
 });
+
+const tk = (n: number) => ({ input: n, output: 0, cacheRead: 0, cacheCreation: 0 });
+
+test("runLoop sums worker and judge tokens and denials by tool (T9)", async () => {
+  let c = 0;
+  const out = await runLoop({
+    iterate: async () => ({ sessionId: "s", summary: "", tokens: tk(100), denials: { Bash: 1, Write: 2 } }),
+    check: async () => ({ met: ++c > 2, detail: "", tokens: tk(10) }),
+    maxIterations: 5,
+  });
+  expect(out.tokens).toEqual(tk(230));
+  expect(out.denials).toEqual({ Bash: 2, Write: 4 });
+});
+
+test("runLoop omits tokens and denials when there are none (T9)", async () => {
+  let c = 0;
+  const out = await runLoop({
+    iterate: async () => ({ sessionId: "s", summary: "", denials: {} }),
+    check: async () => ({ met: ++c > 1, detail: "" }),
+    maxIterations: 5,
+  });
+  expect("tokens" in out).toBe(false);
+  expect("denials" in out).toBe(false);
+});
+
+test("runLoop maxTokens stops over-budget after the iteration that crossed it (T9)", async () => {
+  let iterated = 0;
+  const out = await runLoop({
+    iterate: async () => (iterated++, { sessionId: "s", summary: "", tokens: tk(60) }),
+    check: async () => ({ met: false, detail: "no" }),
+    maxIterations: 10,
+    maxTokens: 100,
+  });
+  expect(iterated).toBe(2);
+  expect(out.reason).toBe("over-budget");
+  expect(out.tokens).toEqual(tk(120));
+});

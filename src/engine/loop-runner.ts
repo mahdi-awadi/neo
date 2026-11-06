@@ -5,18 +5,25 @@
 // keeps its context; the goal is checked by the ENGINE (e.g. run the tests + read exit code),
 // never by trusting the worker's word.
 
+import { addTokens, totalTokens, type RunTokens } from "./session-runner";
+
 export interface LoopSpec {
   /** Run one iteration (a governed worker run). Receives the prior SDK session id to resume
    * (undefined on the first), and the 1-based iteration number. Returns the new session id +
    * the run's cost (USD), so the loop can enforce a budget ceiling. */
-  iterate: (resumeId: string | undefined, n: number) => Promise<{ sessionId: string; summary: string; costUsd?: number }>;
+  iterate: (
+    resumeId: string | undefined,
+    n: number,
+  ) => Promise<{ sessionId: string; summary: string; costUsd?: number; tokens?: RunTokens; denials?: Record<string, number> }>;
   /** Verifiable goal check — deterministic, engine-side. Returns whether it's met + a one-liner,
    *  and what the check itself cost (a judge run), which counts toward `budgetUsd`. */
-  check: () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number }>;
+  check: () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number; tokens?: RunTokens }>;
   /** Hard bound: give up after this many iterations even if the goal isn't met. */
   maxIterations: number;
   /** Optional cost ceiling (USD), summed across iterations and goal checks. */
   budgetUsd?: number;
+  /** Optional token ceiling per run, worker + judge tokens summed (`totalTokens`); checked before each iteration. */
+  maxTokens?: number;
   /** Optional kill-switch / throttle checked before each iteration (usage cap, /kill, etc.). */
   shouldStop?: () => boolean;
   /** Optional progress reporter (one line per iteration). */
@@ -34,28 +41,43 @@ export interface LoopOutcome {
   /** The last goal check's whole output (a command goal's stdout), when it had one. */
   lastOutput?: string;
   spentUsd: number;
+  /** Worker + judge tokens, only when any run reported them. */
+  tokens?: RunTokens;
+  /** Permission denials by tool name, summed over iterations; only when there were any. */
+  denials?: Record<string, number>;
 }
 
 export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
   let resumeId: string | undefined;
   let lastDetail = "";
   let spentUsd = 0;
+  let tokens: RunTokens | undefined;
+  const denials: Record<string, number> = {};
+  const extra = (): Pick<LoopOutcome, "tokens" | "denials"> => ({
+    ...(tokens ? { tokens } : {}),
+    ...(Object.keys(denials).length > 0 ? { denials: { ...denials } } : {}),
+  });
 
   for (let n = 0; ; n++) {
     const goal = await spec.check();
     spentUsd += goal.costUsd ?? 0;
+    tokens = addTokens(tokens, goal.tokens);
     lastDetail = goal.detail;
     const lastOutput = goal.output;
-    if (goal.met) return { met: true, iterations: n, reason: "goal-met", lastDetail, ...(lastOutput !== undefined ? { lastOutput } : {}), spentUsd };
-    if (n >= spec.maxIterations) return { met: false, iterations: n, reason: "max-iterations", lastDetail, spentUsd };
+    if (goal.met) return { met: true, iterations: n, reason: "goal-met", lastDetail, ...(lastOutput !== undefined ? { lastOutput } : {}), spentUsd, ...extra() };
+    if (n >= spec.maxIterations) return { met: false, iterations: n, reason: "max-iterations", lastDetail, spentUsd, ...extra() };
     if (spec.budgetUsd !== undefined && spentUsd >= spec.budgetUsd)
-      return { met: false, iterations: n, reason: "over-budget", lastDetail, spentUsd };
-    if (spec.shouldStop?.()) return { met: false, iterations: n, reason: "stopped", lastDetail, spentUsd };
+      return { met: false, iterations: n, reason: "over-budget", lastDetail, spentUsd, ...extra() };
+    if (spec.maxTokens !== undefined && totalTokens(tokens) >= spec.maxTokens)
+      return { met: false, iterations: n, reason: "over-budget", lastDetail, spentUsd, ...extra() };
+    if (spec.shouldStop?.()) return { met: false, iterations: n, reason: "stopped", lastDetail, spentUsd, ...extra() };
 
     spec.onProgress?.(`iteration ${n + 1}: ${goal.detail}`);
     const gated = resumeId && spec.gateResume ? await spec.gateResume(resumeId) : resumeId;
     const r = await spec.iterate(gated, n + 1);
     resumeId = r.sessionId;
     spentUsd += r.costUsd ?? 0;
+    tokens = addTokens(tokens, r.tokens);
+    for (const [tool, count] of Object.entries(r.denials ?? {})) denials[tool] = (denials[tool] ?? 0) + count;
   }
 }

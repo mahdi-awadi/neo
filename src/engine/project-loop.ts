@@ -45,6 +45,8 @@ export interface ProjectLoopOpts {
   freshSession?: boolean;
   /** Resume gate (context policy); wired by the caller so this module stays config-free. */
   gateResume?: (resumeId: string) => Promise<string | undefined>;
+  /** Builds each iteration's `order.task` from the loop prompt. Default `loopBrief`. */
+  brief?: (prompt: string) => string;
 }
 
 export async function runProjectLoop(
@@ -58,6 +60,7 @@ export async function runProjectLoop(
   return runLoop({
     maxIterations: opts.bounds.maxIterations,
     budgetUsd: opts.bounds.budgetUsd,
+    maxTokens: opts.bounds.maxTokens,
     shouldStop: opts.shouldStop,
     onProgress: opts.onProgress,
     check,
@@ -68,7 +71,7 @@ export async function runProjectLoop(
         source: "neo",
         folder: opts.folder,
         // The standing rules first (ADR-0063), then the loop's own standing prompt, unchanged.
-        task: loopBrief(opts.prompt),
+        task: (opts.brief ?? loopBrief)(opts.prompt),
         chatId: LOOP_CHAT_ID,
         createdAt: Date.now(),
       };
@@ -85,7 +88,15 @@ export async function runProjectLoop(
         { ...current, ...(safeResume ? { resume: safeResume } : {}) },
       );
       lastProvider = provider;
-      return { sessionId: result.sessionId, summary: result.summary, costUsd: result.costUsd };
+      const denials: Record<string, number> = {};
+      for (const d of result.permissionDenials ?? []) denials[d.tool] = (denials[d.tool] ?? 0) + 1;
+      return {
+        sessionId: result.sessionId,
+        summary: result.summary,
+        costUsd: result.costUsd,
+        ...(result.tokens ? { tokens: result.tokens } : {}),
+        ...(Object.keys(denials).length > 0 ? { denials } : {}),
+      };
     },
   });
 }

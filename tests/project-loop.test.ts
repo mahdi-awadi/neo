@@ -106,3 +106,37 @@ test('a provider switch between loop iterations starts a fresh SDK thread', asyn
   });
   expect(seen).toEqual([{ provider: 'subscription', resume: undefined }, { provider: 'codex', resume: undefined }]);
 });
+
+test("runProjectLoop carries tokens and denial counts, passes maxTokens (T9)", async () => {
+  let ci = 0;
+  const out = await runProjectLoop(
+    { folder: "/p", prompt: "x", goal: { kind: "command", command: ["true"] }, bounds: { maxIterations: 9, maxTokens: 150 } },
+    {
+      run: async () => ({
+        ...ok("s"),
+        tokens: { input: 100, output: 0, cacheRead: 0, cacheCreation: 0 },
+        permissionDenials: [{ tool: "Bash" }, { tool: "Bash" }, { tool: "Write" }],
+      }),
+      check: async () => ({ met: ci++ > 5, detail: "" }),
+    },
+  );
+  expect(out.reason).toBe("over-budget");
+  expect(out.iterations).toBe(2);
+  expect(out.denials).toEqual({ Bash: 4, Write: 2 });
+});
+
+test("runProjectLoop uses opts.brief for every iteration; default equals loopBrief (T9)", async () => {
+  const run = async (tasks: string[], brief?: (p: string) => string) => {
+    let ci = 0;
+    await runProjectLoop(
+      { folder: "/p", prompt: "do it", goal: { kind: "command", command: ["true"] }, bounds: { maxIterations: 5 }, ...(brief ? { brief } : {}) },
+      { run: async (o) => (tasks.push(o.task), ok("s")), check: async () => ({ met: ci++ >= 2, detail: "" }) },
+    );
+  };
+  const custom: string[] = [];
+  await run(custom, (p) => `B:${p}`);
+  expect(custom).toEqual(["B:do it", "B:do it"]);
+  const def: string[] = [];
+  await run(def);
+  expect(def).toEqual([loopBrief("do it"), loopBrief("do it")]);
+});

@@ -149,3 +149,15 @@ test("judgeGoal keeps the caller's runDeps and adds only the abort", async () =>
   expect((await check()).met).toBe(true);
   expect(seen).toEqual(["Write"]);
 });
+
+test("judgeGoal returns the judge run's tokens when the run reports them (T9)", async () => {
+  const tokens = { input: 10, output: 5, cacheRead: 2, cacheCreation: 1 };
+  const check = judgeGoal({ criteria: "x", cwd: "/p", run: async () => ({ ...okRun("VERDICT: DONE — ok"), tokens }) });
+  expect((await check()).tokens).toEqual(tokens);
+});
+
+test("judgeGoal has no tokens key when the run reports none, and a command goal never has one (T9)", async () => {
+  const check = judgeGoal({ criteria: "x", cwd: "/p", run: async () => okRun("VERDICT: DONE — ok") });
+  expect("tokens" in (await check())).toBe(false);
+  expect("tokens" in (await commandGoal({ command: ["true"], cwd: "/tmp" })())).toBe(false);
+});

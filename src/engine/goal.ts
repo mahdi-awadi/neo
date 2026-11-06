@@ -2,14 +2,15 @@
 // — the engine judging the work, not trusting a claim — or when an LLM-judge worker votes DONE.
 // The engine stays AI-free: the judge's verdict comes from a worker (Claude, your subscription),
 // and the engine only parses its strict last line (docs/loops.md).
-import { runOrder, type RunDeps } from "./session-runner";
+import { runOrder, type RunDeps, type RunTokens } from "./session-runner";
 import { runCommand } from "./run-command";
 import type { Order } from "../types";
 
 /** `output`: a command goal's whole stdout (capped at GOAL_OUTPUT_MAX), for a loop that reports its
  *  goal (ADR-0045). `detail` stays the one-line summary. `costUsd`: what the check itself spent (a
- *  judge run), so the loop's budget counts it. */
-export type GoalCheck = () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number }>;
+ *  judge run), so the loop's budget counts it. `tokens`: the judge run's tokens, only when it reported any
+ *  (a command goal never has them). */
+export type GoalCheck = () => Promise<{ met: boolean; detail: string; output?: string; costUsd?: number; tokens?: RunTokens }>;
 
 /** The most stdout a command goal keeps as `output`. */
 export const GOAL_OUTPUT_MAX = 4000;
@@ -87,7 +88,10 @@ export function judgeGoal(opts: {
     } finally {
       clearTimeout(timer);
     }
-    const cost = result.costUsd !== undefined ? { costUsd: result.costUsd } : {};
+    const cost = {
+      ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),
+      ...(result.tokens ? { tokens: result.tokens } : {}),
+    };
     if (timedOut) return { met: false, detail: `judge: timed out after ${opts.timeoutMs}ms`, ...cost };
     const blob = `${text}\n${result.summary}`;
     const met = /^\s*VERDICT:\s*DONE\b/im.test(blob);
