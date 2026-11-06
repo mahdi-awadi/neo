@@ -1581,3 +1581,17 @@ A narrowly authenticated local transport that accepts only the approved product,
 operation for a live production-launch grant, records the request and enforces expiry. It replaces
 access to a general SSH key, agent, Tailscale admin socket or home directory.
 _Avoid_: SSH access, deploy key, Tailscale access
+
+## World-class plan (ADR-0084 onward)
+
+**Bounded command**:
+A command the engine runs itself (a gate, a check, a loop gate, a deploy verb) through `runCommand`: it has
+a timeout that kills the whole process group, a cap on the output it keeps, and an env without the engine's
+keys. It never throws; a spawn failure is part of the result.
+_Avoid_: shell out, exec, spawn helper
+
+**Worker user**:
+The operating-system user a worker process runs as. Today it is the engine's own user (operator kept this,
+ADR-0084 D3, 2026-11-06), so the write fence and the secret guard are tool-level only. A separate
+`neo-worker` user was proposed and declined.
+_Avoid_: sandbox user, service account

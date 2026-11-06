@@ -9,6 +9,17 @@
 
 **Status:** approved, in progress (operator, 2026-11-06; todo #1181). Built phase by phase on `dev`, local commits only (ADR-0081).
 
+## Progress log (build)
+
+- 2026-11-06: plan approved; ADRs renumbered 0084–0094 (`f22fb3c`).
+- Decision 1 (restart): operator chose **restart now** (#d913f2fb). The restart is the operator's
+  `/reload`; the tree is kept committed and green for it.
+- Decision 2 (worker user): operator chose **keep as today** (#860630d4). W0.5 and W0.6 are dropped
+  (ADR-0084 D3/D4).
+- Decision 3 (Codex approval): operator chose **keep asking** (#a26f32a3). W0.2 changes no code (ADR-0084 D2).
+- Note: ADR-0083 (`bf45749`) moved the big/standard preamble ceilings to 5,900/5,550; use the current test
+  values, not the 5,850 written below.
+
 ## What changed in revision 3 (2026-11-05, todo #1181)
 
 A read-only re-check against the code (branch `fix/codex-session-writer-conflict`, `dev`/`main` at
