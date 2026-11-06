@@ -1409,17 +1409,17 @@ not started before it.
 - [x] T13 (P) The bug profile — files: `src/engine/verify-profile.ts`; tests: `tests/verify-profile.test.ts` (2.1.1 profile half)
 - [x] T14 (P) The cause gate and the bisect guard in the governor — files: `src/engine/governor.ts`, `src/engine/bisect-guard.ts`; tests: `tests/governor-cause-gate.test.ts`, `tests/bisect-guard.test.ts` (2.3.1–2.3.5, 2.3.6 first half, 2.11.1, 2.11.2)
 - [x] T15 (P) The bug lines in the verification section — files: `src/engine/brief-sections.ts`; tests: `tests/brief-sections.test.ts`, the unedited ceiling tests (2.7.1, 2.7.2)
-- [ ] T16 (P) `what_changed`: windows, sections, rendering — files: `src/engine/what-changed.ts`; tests: `tests/what-changed.test.ts` (2.5.1–2.5.6)
+- [x] T16 (P) `what_changed`: windows, sections, rendering — files: `src/engine/what-changed.ts`; tests: `tests/what-changed.test.ts` (2.5.1–2.5.6)
 - [x] T17 (P) The scan records `deploy_seen` — files: `src/engine/producers/scan.ts`; tests: `tests/attention-scan.test.ts` or `tests/project-probe.test.ts` (2.5.8)
 - [x] T18 (P) Incident sources: engine faults, commands, the data-policy gate — files: `src/engine/incident-sources.ts`, `src/engine/fault.ts`; tests: `tests/incident-sources.test.ts`, the fault tests (2.8.7, 2.8.8, 2.6.1 source half)
 
 **Checkpoint P:** tsc + tests green, commit
 
-- [ ] T19 (G-loop) The fire controller: observe, caps, gate marks, rows, quiet alert, denials — files: `src/engine/loop-fire.ts`; tests: `tests/loop-fire.test.ts` (2.0.1.5, 2.0.2.1, 2.0.2.3, 2.0.3.3, 2.0.5.3, 2.0.6.1, 2.0.8.2, 2.0.8.3 script half)
+- [x] T19 (G-loop) The fire controller: observe, caps, gate marks, rows, quiet alert, denials — files: `src/engine/loop-fire.ts`; tests: `tests/loop-fire.test.ts` (2.0.1.5, 2.0.2.1, 2.0.2.3, 2.0.3.3, 2.0.5.3, 2.0.6.1, 2.0.8.2, 2.0.8.3 script half)
 - [ ] T20 (G-loop) Loops run through the fire controller; built-ins on gates; the secretary branch goes — files: `src/engine/loops.ts`, `src/engine/standing-rules.ts`, `src/daemon.ts` (loop part); tests: `tests/loops.test.ts`, `tests/secretary-loop.test.ts`, `tests/standing-rules.test.ts` (2.0.1.3, 2.0.3.1, 2.0.3.2, 2.0.7.1, 2.0.8.4 command half)
 - [ ] T21 (G-bug) The reproduction producer and classifier — files: `src/engine/reproduce.ts`; tests: `tests/reproduce.test.ts` (2.4.1–2.4.11 producer level, 2.4.9)
 - [ ] T22 (G-bug) Verification integration: profile input, producer order, cause in the hub, supported marking, reviewer — files: `src/engine/verify.ts`, `src/engine/verify-producers.ts`, `src/engine/verify-hub.ts`, `src/engine/review.ts`; tests: `tests/verify-producers.test.ts`, `tests/verify-hub.test.ts`, `tests/review.test.ts` (2.4.1 supported half, 2.4.13, 2.4.14, 2.2.3 hub half)
-- [ ] T23 (G-inc) The incident tick: ingest, derive, reopen, ticket — files: `src/engine/incident-tick.ts`; tests: `tests/incident-tick.test.ts` (2.8.1–2.8.6, 2.8.9, 2.6.1 tick half, 2.9.6)
+- [x] T23 (G-inc) The incident tick: ingest, derive, reopen, ticket — files: `src/engine/incident-tick.ts`; tests: `tests/incident-tick.test.ts` (2.8.1–2.8.6, 2.8.9, 2.6.1 tick half, 2.9.6)
 - [ ] T24 (G-inc, after T20) The sweep built-ins: `incident-sweep`, `incident-actions` — files: `src/engine/incident-sweep.ts`, `src/engine/loop-gate.ts` (register), `src/engine/todo-queue.ts` (`incidentId`), `src/engine/attention-briefs.ts`; tests: `tests/incident-sweep.test.ts`, the todo-queue tests (2.9.2–2.9.5, 2.9.7, 2.10.1, 2.10.2, 2.0.8.3 built-in half)
 
 **Checkpoint G:** tsc + tests green, commit
