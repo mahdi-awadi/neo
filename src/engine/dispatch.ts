@@ -3,11 +3,15 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
-import { WORK_KINDS, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { WORK_KINDS, verdictLine, type OrderVerdict, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { verbatimSection, verificationSection } from "./brief-sections";
+import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
+import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
+import { lintLine } from "./diff-lint";
 import { ACCEPTANCE_GUIDE, governorAllows, parseAcceptance, type AcceptanceItem } from "./acceptance";
 import { REPORT_ARGS, REPORT_DESCRIPTION, REPORT_TOOL, normalizeClaim, reportReply } from "./report-tool";
-import { WORK_KIND_GUIDE } from "./verify-profile";
-import type { VerifyHub } from "./verify-hub";
+import { WORK_KIND_GUIDE, requiredEvidence } from "./verify-profile";
+import type { HubVerifyInput, VerifyHub } from "./verify-hub";
 import type { Frozen } from "./verify-policy";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
@@ -178,6 +182,8 @@ export interface DispatchDeps {
    *  on the company tools and every verification step: the daemon wires it on operator surfaces only, and the
    *  ingress path strips it (customer firewall, spec §9.1). */
   verify?: VerifyHub;
+  /** Config `verbatimOrder` (WCCA W1, spec §6.8): the operator's own words ride along in the brief. Absent → off. */
+  verbatimOrder?: VerbatimOrderCfg;
   postDecision?: (
     /** `ref`: the ref of the decision's thread (trace only) — the card ends with it (spec §4.3). */
     rec: { id: string; project?: string; folder?: string; ref?: string },
@@ -329,6 +335,11 @@ export interface TodoEnd {
   verdict?: TodoVerdictEnd;
 }
 
+/** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
+const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
+/** The most lint findings one result line names (`lintLine`); the rest are counted. */
+const LINT_LINE_MAX = 3;
+
 /** Liveness stall limit (ms) — 5 minutes of NO activity aborts a sub-run. */
 export const DISPATCH_STALL_MS_DEFAULT = 300_000;
 /** Wrap-up grace window (ms) — 75 seconds between the limit firing and the hard abort. */
@@ -372,6 +383,17 @@ function containedInAny(folder: string, roots: string[]): boolean {
  *  the two checks can never drift apart. */
 function memoryGate(deps: DispatchDeps, folder: string): MemoryCfg | undefined {
   return memoryEnabledFor(deps.memory, folder, deps.companyFolder) ? deps.memory : undefined;
+}
+
+/** The operator's own message behind a turn (ADR-0072 §2.3, WCCA W1 §6.8): the first of `ids` that is a message
+ *  the operator wrote (role `user`, on Telegram or the web). Anything else — a schedule's turn, an engine-written
+ *  root, no message — gives none. The size override and the verbatim order section both read it here. */
+export function operatorMessageAmong(ledger: Pick<Ledger, "messageById">, ids: ReadonlyArray<number | undefined>): { id: number; content: string } | undefined {
+  for (const id of ids) {
+    const m = id === undefined ? undefined : ledger.messageById(id);
+    if (m && m.role === "user" && (m.surface === "telegram" || m.surface === "web")) return { id: m.id, content: m.content };
+  }
+  return undefined;
 }
 
 export function resolveProject(project: string, root = "/home", desks = DESKS_DIR): string | undefined {
@@ -797,6 +819,16 @@ export async function dispatchToProject(
     createdAt: now(),
   };
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
+  // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
+  // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
+  const verifyHub = deps.verify;
+  const verifyProject = basename(folder);
+  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? verifyHub.modeFor(verifyProject) : "off";
+  const verifyOn = verifyMode !== "off";
+  if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
+  /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
+  let releaseObserve: () => void = () => {};
+  const observeGate = new Promise<void>((res) => (releaseObserve = res));
   // A project's first sight: trusted by default when `trustNewProjects` is on (the customer path
   // passes denyAllTrust, whose noteProject never trusts).
   noteProjectStart(deps, order);
@@ -1105,6 +1137,50 @@ export async function dispatchToProject(
       faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
     }
 
+    // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A Codex read-only
+    // lane has no tools at all, so it gets no `report` and no verdict.
+    const workKind: WorkKind = opts.workKind ?? "feature";
+    const acceptance = opts.acceptance ?? [];
+    const codexReadOnly = worker === "codex" && sideKind === "read-only";
+    const verifying = verifyOn && !!verifyHub && !codexReadOnly;
+    let frozen: Frozen = { kind: "none", why: "invalid", detail: "not frozen" };
+    let verifyBase: string | undefined;
+    if (verifyOn && verifyHub) {
+      verifyBase = laneWt?.baseSha ?? headOf(order.folder);
+      const hubNow = verifyHub;
+      frozen =
+        (verifyBase ? faults.guard("dispatch.freeze", () => hubNow.freeze(folder, verifyBase!, verifyProject), { folder }) : undefined) ??
+        { kind: "none", why: "invalid", detail: verifyBase ? "the policy could not be frozen (an engine fault, reported)" : "no git HEAD to freeze the policy at" };
+      faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, {
+        ...(todoId !== undefined ? { todoId } : {}), workKind, ...(verifyBase ? { baseSha: verifyBase } : {}),
+        ...(frozen.kind === "frozen" ? { policyHash: frozen.hash } : {}), verifyMode,
+      }), { folder });
+    }
+    // The operator's own words (spec §6.8) first, then the verification rules; the ledger equals what the worker gets.
+    const verbatimCfg = deps.verbatimOrder ?? DEFAULT_VERBATIM_ORDER_CFG;
+    const operatorWords = verbatimCfg.enabled && replyChat !== CUSTOMER_CHAT && cause && !cause.engine ? operatorMessageAmong(deps.ledger, [cause.msgId]) : undefined;
+    const sections: string[] = [];
+    if (operatorWords) sections.push(verbatimSection(operatorWords.content, verbatimCfg.maxChars));
+    if (verifying && verifyHub && verifyOn) {
+      const vcfg = verifyHub.cfg();
+      const section = faults.guard("dispatch.verifySection", () =>
+        verificationSection({
+          mode: verifyMode as "observe" | "enforce", workKind, frozen,
+          required: requiredEvidence({
+            workKind, size, claim: "ready", ...(sideKind ? { laneKind: sideKind } : {}), touched: [],
+            ...(frozen.kind === "frozen" ? { policy: frozen.policy } : {}), heldOutAvailable: false,
+            autoItems: acceptance.filter((a) => a.kind === "required-auto").length, cfg: vcfg,
+          }),
+          run: order.id.slice(0, 8), acceptance,
+          locales: frozen.kind === "frozen" && frozen.policy.locales.length > 0 ? frozen.policy.locales : vcfg.captureLocales,
+        }), { folder });
+      if (section) sections.push(section);
+    }
+    if (sections.length > 0) {
+      order.task = `${order.task}\n\n${sections.join("\n\n")}`;
+      faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
+    }
+
     // The commit finish (ADR-0037) records the folder's dirty paths NOW, before the worker starts, so
     // only the run's own changes count at its end. Best-effort: a git fault costs only the check.
     // One baseline for the run (ADR-0072), shared by the commit finish and the size guard.
@@ -1114,7 +1190,7 @@ export async function dispatchToProject(
     // own: its guard has no baseline — estimates and command rules only. A `code` lane has its own worktree.
     const sharesFolder = !!sideKind && sideKind !== "code";
     const read: BaselineRead | undefined =
-      finishOn || (guardOn && !sharesFolder)
+      finishOn || verifying || (guardOn && !sharesFolder)
         ? faults.guard("dispatch.runBaseline", () => readRunBaseline(order.folder), { folder: order.folder }) ?? { kind: "failed", error: "an engine fault, reported" }
         : undefined;
     const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
@@ -1168,6 +1244,82 @@ export async function dispatchToProject(
     let firstEnd: RunResult | undefined; // the run's end before the commit-finish follow-up
     let wrappingUp = false; // a stall or spin wrap-up was sent: that end is not a settled finish
     let commitBrief: string | undefined; // the commit-finish follow-up, once sent (an API retry re-sends it)
+    let verifyBrief: string | undefined; // the verify finish's latest follow-up (an API retry re-sends it)
+
+    // The verify finish (WCCA W1, spec §6.1 step 5, §3.9): the per-run controller for the settle sequence, the Claude
+    // Stop hook and the end. The Stop hook only for enforce + Claude + the project's `stopHook`.
+    const verifyCfgNow = verifyHub?.cfg();
+    const projectCfg = verifyCfgNow ? projectVerifyCfg(verifyCfgNow, verifyProject) : undefined;
+    const verifyProvider = worker === "codex" ? "codex" : "claude";
+    const stopHookOn = verifying && verifyMode === "enforce" && verifyProvider === "claude" && !!projectCfg?.stopHook;
+    if (verifying && verifyMode === "enforce" && verifyProvider === "codex" && projectCfg?.stopHook) {
+      event("stop_hook_unavailable", { orderId: order.id, folder, data: { project: name, why: "the Stop hook is a Claude feature" } });
+    }
+    /** Is the run's own tree free of uncommitted changes? undefined → git could not tell (fail closed). */
+    const treeClean = (f: string): boolean | undefined => {
+      const dirty = realCommitFinishGit.status(f);
+      if (!dirty || !baseline) return undefined;
+      const scratch = (verifyCfgNow?.scratchGlobs ?? []).map((g) => new Bun.Glob(g));
+      return !dirty.some((p) => baseline.own(p) && !scratch.some((m) => m.match(p)));
+    };
+    /** A reason the verify finish must not act: the run is cut, handed off, held or waits on the operator. */
+    const verifySkip = (): RunEnd | undefined => {
+      if (wrappingUp) return { kind: "cut", failure: "wrapup" };
+      if (deps.lifecycle?.draining()) return { kind: "cut", failure: "reload" };
+      if (watch?.armed()) return { kind: "no_task_end", why: "handed_off" };
+      if (planAwaiting()) return { kind: "no_task_end", why: "plan_held" };
+      if (deps.registry.get(session.id)?.blockedOn || deps.ledger.openDecisionsForOrder(order.id).length > 0) return { kind: "no_task_end", why: "decision_open" };
+      return undefined;
+    };
+    /** The observe-mode verification waits for the todo queue to hear the end (spec §6.3); the head and the tree are read at once. */
+    const finishHub = verifyHub && verifying
+      ? { ...verifyHub, verify: (i: HubVerifyInput) => (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i)) }
+      : undefined;
+    const finish: VerifyFinish | undefined =
+      verifying && finishHub && projectCfg && verifyCfgNow && (verifyMode === "observe" || verifyMode === "enforce")
+        ? faults.guard("dispatch.verifyFinish", () => createVerifyFinish({
+            order: {
+              id: order.id, folder: order.folder, repoFolder: folder, project: verifyProject, brief: task, size, workKind,
+              ...(todoId !== undefined ? { todoId } : {}), ...(sideKind ? { laneKind: sideKind } : {}),
+            },
+            mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), acceptance, provider: verifyProvider,
+            checkRetries: projectCfg.checkRetries,
+            ...(stopHookOn ? { stopHook: { maxContinues: verifyCfgNow.stopHook.maxContinues } } : {}),
+          }, {
+            hub: finishHub, headOf: (f) => headOf(f), skip: verifySkip, now,
+            event: (kind, data) => event(kind, { orderId: order.id, folder, data }),
+            inFlight: () => runRef?.active?.() === true || (runRef?.queued?.() ?? 0) > 0,
+            treeClean, workClass,
+          }), { folder })
+        : undefined;
+    /** Settle sequence (enforce, spec §6.3): a verification may take minutes; the run stays open until it answers. */
+    let settling = false;
+    let settleAgain = false;
+    const settleVerify = async (): Promise<void> => {
+      if (settling) {
+        settleAgain = true; // a turn ended while verifying: verify again before closing
+        return;
+      }
+      settling = true;
+      try {
+        do {
+          settleAgain = false;
+          const ask = await finish!.atSettle().catch(() => undefined);
+          if (ask && runRef) {
+            verifyBrief = ask.brief;
+            event("verify_followup_sent", { orderId: order.id, folder, data: { project: name, why: ask.why } });
+            lastActivityAt = now();
+            runRef.followUp(ask.brief, "after-turn");
+            return;
+          }
+        } while (settleAgain);
+        // A follow-up arrived while it verified: keep the run open, the next settle verifies again.
+        if ((runRef?.active?.() ?? false) || (runRef?.queued() ?? 0) > 0) return;
+        runRef?.close?.();
+      } finally {
+        settling = false;
+      }
+    };
 
     /** A plan this run's watch registered still waits for the operator (ADR-0072: no re-queue then). */
     const planAwaiting = (): boolean =>
@@ -1378,7 +1530,7 @@ export async function dispatchToProject(
                 lastActivityAt = now();
                 retryPending = false;
                 // Inside the commit finish, the retry re-sends the commit request — never the whole task.
-                runRef?.followUp(commitBrief ?? apiRetryFollowUp(task), "after-turn");
+                runRef?.followUp(verifyBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
               };
               const delay = (opts.sleep ?? realSleep)(delayMs);
               // ADR-0060: the wait has a handle — `todo retry` ends it now; the re-send happens once.
@@ -1407,8 +1559,14 @@ export async function dispatchToProject(
           lastActivityAt = now();
           if (retryPending || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
+          // Enforce (spec §6.3): the verification may send one more follow-up; observe never holds the run.
+          if (finish && verifyMode === "enforce" && lastTurn?.ok && !lastTurn.apiError) {
+            faults.contain("dispatch.verifySettle", settleVerify(), { folder });
+            return;
+          }
           runRef?.close?.();
         },
+        ...(stopHookOn && finish ? { onStop: finish.atStop, stopHookTimeoutS: Math.ceil(verifyCfgNow!.totalTimeoutMs / 1000) + 60 } : {}),
         onActivity: (label) => {
           lastActivityAt = now();
           if (label !== "waiting" && label !== "replying") lastActivity = label;
@@ -1426,7 +1584,7 @@ export async function dispatchToProject(
         // stay gated by memoryGate (off unless the folder is in scope). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause }),
+        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -1479,7 +1637,7 @@ export async function dispatchToProject(
         if (progressMs > 0 && t - lastDigestAt >= progressMs) {
           if (lastActivityAt > lastDigestAt) {
             const lastCommit = readCommit(folder);
-            const counts = workSinceDigest && !deps.registry.get(session.id)?.blockedOn && t >= retryingUntil;
+            const counts = workSinceDigest && !deps.registry.get(session.id)?.blockedOn && t >= retryingUntil && !finish?.busy();
             workSinceDigest = false;
             const fp = counts ? spin.digest(digestFingerprint(lastActivity, lastNote, lastCommit)) : { changed: false, spinning: false };
             if (fp.changed && spinMark === "digest") clearSpin();
@@ -1502,6 +1660,12 @@ export async function dispatchToProject(
         // stall clock fresh through it.
         if (t < retryingUntil) {
           lastActivityAt = t;
+          continue;
+        }
+        // A verification (or its wait for a slot) is the engine working, not a hung worker (spec §6.3).
+        if (finish?.busy()) {
+          lastActivityAt = t;
+          noteRegistry(() => deps.registry.noteActivity(session.id, "verifying", t));
           continue;
         }
         // Waiting for the OPERATOR (a permission escalation, a raised decision) is not the worker
@@ -1612,6 +1776,36 @@ export async function dispatchToProject(
     // A quick order that ended well tells the operator 2–3 lines (ADR-0072); the dispatcher report and
     // the ledger keep the full text, and a failure is never cut.
     const operatorLine = good && guard?.size() === "quick" ? clampResult(line, sizesCfg.quick.resultMaxLines, resultRef(deps, cause)) : line;
+    // Verified done (WCCA W1, spec §6.3, §4.1): how the run ended, from facts only, then the verdict. Enforce: the last
+    // verification decides. Observe: the head and tree are read now and the verification runs after `onEnd`.
+    const runEnd: RunEnd = codexReadOnly
+      ? { kind: "no_task_end", why: "no_report_tool" }
+      : atCheckpoint
+        ? { kind: "no_task_end", why: "handed_off" }
+        : planAwaiting()
+          ? { kind: "no_task_end", why: "plan_held" }
+          : deps.ledger.openDecisionsForOrder(order.id).length > 0
+            ? { kind: "no_task_end", why: "decision_open" }
+            : good ? { kind: "settled" } : { kind: "cut", failure: failure ?? "error" };
+    const vEnd = finish ? faults.guard("dispatch.verifyEnd", () => finish.end(runEnd), { folder }) : undefined;
+    // Fail closed: a verifying order whose finish could not be made or ended never reads as verified.
+    const verifyFault = verifying && !vEnd && verifyMode === "enforce" && runEnd.kind !== "no_task_end";
+    const enforceVerdict =
+      verifyMode !== "enforce" ? undefined
+        : verifyFault ? { verdict: "blocked" as OrderVerdict, reason: "verification could not run (an engine fault, reported)", unavailable: true as const }
+          : vEnd?.verdict;
+    const claimNow = vEnd?.claim;
+    const todoVerdict: TodoVerdictEnd | undefined = enforceVerdict
+      ? {
+          verdict: enforceVerdict.verdict, reason: enforceVerdict.reason, ...(claimNow ? { claim: claimNow.status } : {}),
+          ...(enforceVerdict.unavailable ? { unavailable: true as const } : {}), ...(vEnd?.last?.id !== undefined ? { verificationId: vEnd.last.id } : {}),
+        }
+      : undefined;
+    const verdictText = todoVerdict ? verdictLine({ verdict: todoVerdict.verdict, reason: todoVerdict.reason, ...(claimNow ? { claim: claimNow.status } : {}), ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}) }, "enforce") : undefined;
+    const lintText = todoVerdict && vEnd?.last ? lintLine(vEnd.last.findings, LINT_LINE_MAX) : undefined;
+    /** The enforce lines under the result: the verdict, then the lint findings. The dispatcher report carries them too. */
+    const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : "";
+    const badVerdict = !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
     // The run is over: every brief delivered into it is answered (spec §5). Read before the entry
     // may be removed below.
     const answered = new Set<number>(cause ? [cause.threadId] : []);
@@ -1624,6 +1818,16 @@ export async function dispatchToProject(
       }
       deps.meter.note({ costUsd: result.costUsd }, now());
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
+      // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
+      if (verifying) {
+        deps.ledger.setOrderEnd(order.id, {
+          ...(claimNow ? { claim: claimNow } : {}),
+          ...(enforceVerdict ? { verdict: enforceVerdict.verdict, verdictReason: enforceVerdict.reason } : {}),
+          ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}),
+          ...(vEnd?.last?.id !== undefined ? { verificationId: vEnd.last.id } : {}),
+          ...(result.tokens ? { tokens: result.tokens } : {}),
+        });
+      }
     } catch {
       // observer/bookkeeping errors must not surface into the worker path
     }
@@ -1633,7 +1837,7 @@ export async function dispatchToProject(
         sessionId: result.sessionId || undefined,
         folder,
         // workClass + costUsd together are what lets the meter report interactive vs background spend.
-        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}) },
+        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}), ...(enforceVerdict ? { verdict: enforceVerdict.verdict } : {}), ...(claimNow ? { claim: claimNow.status } : {}) },
       });
       let note: string | undefined;
       try {
@@ -1641,7 +1845,7 @@ export async function dispatchToProject(
       } catch {
         note = undefined; // the queue's note is extra — the result itself must still be queued
       }
-      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) });
+      const report = dispatchResultText({ project: name, ok, summary, stop, ref: resultRef(deps, cause) }) + verifyTail;
       deps.ledger.queueDispatcherReport(name, note ? `${report}\n${note}` : report, now(), cause);
     } catch {
       // observer only — never surfaces into the worker path
@@ -1726,7 +1930,7 @@ export async function dispatchToProject(
       // A dispatched job's finish is a RESULT the operator wants notified (Decisions group); a failure
       // is an ALERT they must also see (Decisions). Both reach the unmuted group — never the muted DM.
       // The frontend prepends the single priority accent (✅/🔴) — no per-call-site glyph (Feature 2).
-      await say(operatorLine, ok ? "result" : "alert", { kind: "result", cause });
+      await say(operatorLine + verifyTail, ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
       // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
       if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
     } catch {
@@ -1744,11 +1948,28 @@ export async function dispatchToProject(
     const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
-      await hooks.onEnd?.({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}) });
+      await hooks.onEnd?.({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}) });
     } catch {
       // observer only
     }
+    // Observe (spec §6.3): the todo queue has heard today's end, so the verification may start now. When it ends the
+    // outcome row is updated and ONE line goes out under the order's cause, only when the claim and the verdict differ.
+    releaseObserve();
+    if (vEnd?.observe) {
+      const pending = vEnd.observe;
+      faults.contain("dispatch.observeEnd", async () => {
+        const o = await pending;
+        if (!o.verdict) return;
+        deps.ledger.setOrderEnd(order.id, {
+          verdict: o.verdict.verdict, verdictReason: o.verdict.reason,
+          ...(o.last ? { headSha: o.last.headSha } : {}), ...(o.last?.id !== undefined ? { verificationId: o.last.id } : {}),
+        });
+        const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
+        if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
+      }, { folder, orderId: order.id });
+    }
   })().catch(async (e) => {
+    releaseObserve(); // nothing waits on an observe-mode verification of a run that never ended
     // A throw BEFORE the run produced a result (start() failing to launch the worker, a ledger write
     // before the supervised wait). Every step after the result is guarded, so this runs at most once
     // and never after onEnd. Without it the session stays "running" with no handle and the todo stays
@@ -2034,8 +2255,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       const live = (opts.workCause ?? opts.cause)?.();
       if (live?.engine) return undefined;
       for (const id of [live?.msgId, work?.threadId]) {
-        const m = id === undefined ? undefined : deps.ledger.messageById(id);
-        if (!m || m.role !== "user" || (m.surface !== "telegram" && m.surface !== "web")) continue;
+        const m = operatorMessageAmong(deps.ledger, [id]);
+        if (!m) continue;
         const o = parseSizeOverride(m.content, cfg);
         if (o) return o.size;
       }
