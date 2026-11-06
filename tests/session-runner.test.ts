@@ -1,3 +1,4 @@
+import { stopHookTimeoutS } from "../src/engine/limits";
 import { test, expect } from "bun:test";
 import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
@@ -1445,7 +1446,8 @@ test("AC 1.6.2: onStop set → a Stop hook; a string blocks with the reason, und
 
 test("AC 1.6.7: the Stop hook timeout comes from the handlers (seconds), with a default", async () => {
   expect((await stopHooksOf({ onStop: async () => undefined, stopHookTimeoutS: 421 })).Stop![0].timeout).toBe(421);
-  expect((await stopHooksOf({ onStop: async () => undefined })).Stop![0].timeout).toBe(Math.ceil(DEFAULT_VERIFY_CFG.totalTimeoutMs / 1000) + 60);
+  // #1194: the default total is 0 = no limit, so the default Stop-hook timeout is the largest one, never 60 s.
+  expect((await stopHooksOf({ onStop: async () => undefined })).Stop![0].timeout).toBe(stopHookTimeoutS(DEFAULT_VERIFY_CFG.totalTimeoutMs));
 });
 
 // --- Turn end (Task 1.4, spec §4.2): the runner says when a turn is over, at the same place it
