@@ -11,6 +11,7 @@ import { runProjectLoop, type Bounds } from "./project-loop";
 import { makeGoalCheck, READONLY_DENY, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
 import type { LoopGate } from "./loop-types";
+import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
@@ -311,9 +312,15 @@ export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
 }
 
+/** Script-only: no prompt, only a gate (spec 3.2). The fire runs the gate and no worker. */
+export function isScriptOnly(d: Pick<LoopDef, "prompt" | "gate">): boolean {
+  return d.prompt.trim() === "" && d.gate !== undefined;
+}
+
 function isLoopDef(x: unknown): x is LoopDef {
   const d = x as Record<string, unknown> | null;
-  return !!d && typeof d.name === "string" && typeof d.folder === "string" && !!d.goal && !!d.trigger && !!d.bounds;
+  if (!d || typeof d.name !== "string" || typeof d.folder !== "string" || !d.goal || !d.trigger || !d.bounds) return false;
+  return typeof d.prompt === "string" ? d.prompt !== "" || !!d.gate : true;
 }
 
 /** Built-in loops (code) ∪ custom loops (store). Built-ins win on a name clash; bad rows are skipped. */
@@ -346,7 +353,18 @@ export interface LoopInfo {
   custom: boolean;
   triggerDesc: string;
   enabled?: boolean;
+  /** Effective observe mode: the loop_state override, else the def's own, else false. */
+  observe: boolean;
+  scriptOnly: boolean;
+  /** The last recorded fire; present only when the store keeps loop runs. */
+  lastFire?: { at: number; outcome: string; tokens: number };
 }
+
+/** The parts of the fire store listLoops reads when it has them (duck typed; a plain store lacks them). */
+type RunReader = {
+  lastLoopRun?: (name: string) => { startedAt: number; outcome?: string; totalTokens: number } | undefined;
+  getObserve?: (name: string) => boolean | undefined;
+};
 
 function triggerDesc(t: Trigger): string {
   if (t.kind === "at") return `at ${new Date(t.atMs).toISOString()}`;
@@ -355,7 +373,11 @@ function triggerDesc(t: Trigger): string {
 
 /** The available loops as render-friendly rows. Pass the store to merge custom loops + show on/off. */
 export function listLoops(store?: LoopStore): LoopInfo[] {
-  return effectiveLoops(store).map((l) => ({
+  const rd = (store ?? {}) as RunReader;
+  return effectiveLoops(store).map((l) => {
+    const run = typeof rd.lastLoopRun === "function" ? rd.lastLoopRun(l.name) : undefined;
+    const override = typeof rd.getObserve === "function" ? rd.getObserve(l.name) : undefined;
+    return {
     name: l.name,
     usage: l.usage,
     summary: l.summary,
@@ -363,28 +385,40 @@ export function listLoops(store?: LoopStore): LoopInfo[] {
     custom: !isBuiltin(l.name),
     triggerDesc: triggerDesc(l.trigger),
     enabled: store ? (store.isEnabled(l.name) ?? l.enabledByDefault ?? false) : undefined,
-  }));
+    observe: override ?? l.observe ?? false,
+    scriptOnly: isScriptOnly(l),
+    ...(run ? { lastFire: { at: run.startedAt, outcome: run.outcome ?? "running", tokens: run.totalTokens } } : {}),
+    };
+  });
 }
 
 type CrudResult = { ok: true; def: LoopDef } | { ok: false; error: string };
 
-export function createLoop(input: LoopInput, store: LoopDefStore, root?: string): CrudResult {
-  const res = validateLoopInput(input, { existingNames: effectiveLoops(store).map((l) => l.name), root });
+export function createLoop(
+  input: LoopInput,
+  store: LoopDefStore,
+  root?: string,
+  opts?: { observeDefault?: boolean; now?: number },
+): CrudResult {
+  const res = validateLoopInput(input, { existingNames: effectiveLoops(store).map((l) => l.name), root, now: opts?.now });
   if ("error" in res) return { ok: false, error: res.error };
-  store.saveLoopDef(res.def.name, JSON.stringify(res.def));
-  return { ok: true, def: res.def };
+  const def: LoopDef = { ...res.def, observe: input.observe ?? opts?.observeDefault ?? DEFAULT_LOOPS_CFG.observeNewLoops };
+  store.saveLoopDef(def.name, JSON.stringify(def));
+  return { ok: true, def };
 }
 
-export function updateLoop(name: string, input: LoopInput, store: LoopDefStore, root?: string): CrudResult {
+export function updateLoop(name: string, input: LoopInput, store: LoopDefStore, root?: string, opts?: { now?: number }): CrudResult {
   if (isBuiltin(name)) return { ok: false, error: "built-in loops can't be edited" };
-  if (!effectiveLoops(store).some((l) => l.name === name)) return { ok: false, error: `no custom loop "${name}"` };
+  const stored = effectiveLoops(store).find((l) => l.name === name);
+  if (!stored) return { ok: false, error: `no custom loop "${name}"` };
   const existingNames = effectiveLoops(store)
     .map((l) => l.name)
     .filter((n) => n !== name);
-  const res = validateLoopInput({ ...input, name }, { existingNames, root });
+  const res = validateLoopInput({ ...input, name }, { existingNames, root, now: opts?.now });
   if ("error" in res) return { ok: false, error: res.error };
-  store.saveLoopDef(res.def.name, JSON.stringify(res.def));
-  return { ok: true, def: res.def };
+  const def: LoopDef = stored.observe !== undefined && res.def.observe === undefined ? { ...res.def, observe: stored.observe } : res.def;
+  store.saveLoopDef(def.name, JSON.stringify(def));
+  return { ok: true, def };
 }
 
 export function deleteLoop(name: string, store: LoopDefStore): { ok: true } | { ok: false; error: string } {
@@ -406,7 +440,9 @@ function schedLabel(l: LoopDef, store?: LoopStore): string {
 }
 
 function formatLoops(store?: LoopStore): string {
-  return ["Available loops:", ...effectiveLoops(store).map((l) => `${l.usage} — ${l.summary}${schedLabel(l, store)}`)].join("\n");
+  const info = new Map(listLoops(store).map((i) => [i.name, i]));
+  const marks = (l: LoopDef) => `${info.get(l.name)?.observe ? " · observe" : ""}${isScriptOnly(l) ? " · script" : ""}`;
+  return ["Available loops:", ...effectiveLoops(store).map((l) => `${l.usage} — ${l.summary}${schedLabel(l, store)}${marks(l)}`)].join("\n");
 }
 
 /** Rewrites `loop`'s `folder` (sentinel "company" → cfg.companyFolder) and interpolates its

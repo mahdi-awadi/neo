@@ -83,3 +83,74 @@ test("report: goal is kept, worker/absent leave it unset, anything else is refus
   const bad = validateLoopInput(base({ report: "loud" as LoopInput["report"] }), opts);
   expect(bad).toEqual({ error: "report must be worker or goal" });
 });
+
+// ---- W2 T8: gate, script-only, at, caps, booleans ----
+const okDef = (r: ReturnType<typeof validateLoopInput>) => {
+  if (!("def" in r)) throw new Error(`refused: ${r.error}`);
+  return r.def;
+};
+const NOW = Date.parse("2026-11-06T00:00:00Z");
+
+test("gateCommand becomes a command gate wrapped in sh -c", () => {
+  const d = okDef(validateLoopInput(base({ gateCommand: " git status -s " }), opts));
+  expect(d.gate).toEqual({ kind: "command", command: ["sh", "-c", "git status -s"] });
+  const t = okDef(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 5000 }), opts));
+  expect(t.gate).toEqual({ kind: "command", command: ["sh", "-c", "x"], timeoutMs: 5000 });
+});
+
+test("gate refusals", () => {
+  expect(validateLoopInput(base({ gateCommand: "  " }), opts)).toEqual({ error: expect.stringContaining("gateCommand") });
+  expect(validateLoopInput(base({ gateCommand: "x".repeat(2001) }), opts)).toEqual({ error: expect.stringContaining("gateCommand") });
+  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 999 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
+  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 600001 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
+  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 1500.5 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
+  expect(validateLoopInput(base({ gateBuiltin: "memory-scope" as never }), opts)).toEqual({ error: expect.stringContaining("gateBuiltin") });
+  expect(validateLoopInput(base({ gateCommand: "x", gateBuiltin: "incident-sweep" }), opts)).toEqual({ error: expect.stringContaining("not both") });
+});
+
+test("gateBuiltin incident-sweep is a builtin gate", () => {
+  expect(okDef(validateLoopInput(base({ gateBuiltin: "incident-sweep" }), opts)).gate).toEqual({ kind: "builtin", name: "incident-sweep" });
+});
+
+test("prompt is required unless the loop has a gate", () => {
+  expect(validateLoopInput(base({ prompt: undefined }), opts)).toEqual({ error: "prompt is required unless the loop has a gate" });
+  expect(validateLoopInput(base({ prompt: "  " }), opts)).toEqual({ error: "prompt is required unless the loop has a gate" });
+});
+
+test("a script-only input stores the true goal and one iteration", () => {
+  const d = okDef(
+    validateLoopInput(
+      { name: "s", summary: "s", folder: "/home/p", triggerKind: "manual", gateCommand: "ls" } as LoopInput,
+      opts,
+    ),
+  );
+  expect(d.prompt).toBe("");
+  expect(d.goal).toEqual({ kind: "command", command: ["true"] });
+  expect(d.bounds.maxIterations).toBe(1);
+});
+
+test("at trigger: past refused, future stored", () => {
+  const o = { ...opts, now: NOW };
+  expect(validateLoopInput(base({ triggerKind: "at", atTime: "2026-11-05T00:00:00Z" }), o)).toEqual({ error: expect.stringContaining("future") });
+  expect(validateLoopInput(base({ triggerKind: "at", atTime: "nonsense" }), o)).toEqual({ error: expect.stringContaining("atTime") });
+  expect(validateLoopInput(base({ triggerKind: "at" }), o)).toEqual({ error: expect.stringContaining("atTime") });
+  const d = okDef(validateLoopInput(base({ triggerKind: "at", atTime: "2026-11-07T00:00:00Z" }), o));
+  expect(d.trigger).toEqual({ kind: "at", atMs: Date.parse("2026-11-07T00:00:00Z") });
+});
+
+test("caps are stored in bounds; bad ones refused", () => {
+  const d = okDef(validateLoopInput(base({ maxTokens: 5000, dailyFires: 3, dailyTokens: 90000 }), opts));
+  expect(d.bounds).toMatchObject({ maxTokens: 5000, dailyFires: 3, dailyTokens: 90000 });
+  for (const k of ["maxTokens", "dailyFires", "dailyTokens"] as const) {
+    expect(validateLoopInput(base({ [k]: 0 }), opts)).toEqual({ error: expect.stringContaining(k) });
+    expect(validateLoopInput(base({ [k]: 1.5 }), opts)).toEqual({ error: expect.stringContaining(k) });
+  }
+});
+
+test("observe, preamble, askOperator are copied only when set", () => {
+  const plain = okDef(validateLoopInput(base(), opts));
+  expect("observe" in plain || "preamble" in plain || "askOperator" in plain).toBe(false);
+  const d = okDef(validateLoopInput(base({ observe: false, preamble: true, askOperator: true }), opts));
+  expect(d).toMatchObject({ observe: false, preamble: true, askOperator: true });
+  expect(validateLoopInput(base({ observe: "yes" as never }), opts)).toEqual({ error: expect.stringContaining("observe") });
+});

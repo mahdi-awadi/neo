@@ -26,6 +26,7 @@ import { dirname, resolve } from "node:path";
 import { LEDGER_PATH, openLedger } from "../src/engine/ledger";
 import { createLoop, updateLoop, type LoopDef } from "../src/engine/loops";
 import type { LoopInput } from "../src/engine/loop-validate";
+import { loadConfig } from "../src/config";
 
 export interface ToolArgs {
   file: string;
@@ -85,7 +86,7 @@ export function applyLoopFile(args: ToolArgs): ApplyResult {
   }
 
   const ledger = openLedger(args.ledgerPath);
-  return args.update ? updateLoop(input.name, input, ledger) : createLoop(input, ledger);
+  return args.update ? updateLoop(input.name, input, ledger) : createLoop(input, ledger, undefined, { observeDefault: loadConfig().loops?.observeNewLoops });
 }
 
 if (import.meta.main) {

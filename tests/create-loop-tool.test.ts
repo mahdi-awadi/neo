@@ -114,3 +114,16 @@ test("applyLoopFile reports unreadable/unparseable input as an error, never a th
   expect(applyLoopFile({ file: fileWith(dir, "{not json"), ledgerPath, update: false })).toMatchObject({ ok: false });
   expect(applyLoopFile({ file: join(dir, "missing.json"), ledgerPath, update: false })).toMatchObject({ ok: false });
 });
+
+test("T8 a gate-only input file (no prompt, no goal) is stored observing, with the config default", () => {
+  const dir = scratch();
+  const ledgerPath = join(dir, "l.db");
+  const file = fileWith(dir, { name: "gate-only", summary: "s", folder: "/home/neo", triggerKind: "manual", gateCommand: "ls" });
+  const res = applyLoopFile({ file, ledgerPath, update: false });
+  expect(res.ok).toBe(true);
+  if (res.ok) {
+    expect(res.def.prompt).toBe("");
+    expect(res.def.gate).toEqual({ kind: "command", command: ["sh", "-c", "ls"] });
+    expect(typeof res.def.observe).toBe("boolean");
+  }
+});
