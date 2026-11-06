@@ -1280,6 +1280,9 @@ change edits the same message (ADR-0036), and a newer version marks the older ca
 An `awaiting` card is a tracked decision, so it is reminded, and a reply to it is the operator's
 change request. An `info` card is not a decision. Its document is a sent file (ADR-0073), so the console can
 show the version that is on the card.
+While its worker runs, a plan gets a new card only when it is first written, or when a plan that waits for
+approval is revised (at most once per `plans.reviseMinIntervalMinutes`); other edits only redraw the caption,
+and the run end sends the newest unsent version once (ADR-0088).
 _Avoid_: plan message, plan notification
 
 **Design unit**:

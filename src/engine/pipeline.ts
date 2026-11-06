@@ -836,7 +836,7 @@ function startSession(
     // After the cards this run already started posting (ADR-0036), so a turn end never races them.
     faults.contain("pipeline.plans", async () => {
       await planWatch?.settled();
-      await onRunEndPlans(planDepsFrom(deps, deps.cfg.plans), run);
+      await onRunEndPlans(planDepsFrom(deps, deps.cfg.plans), run, { paths: planWatch?.paths() ?? [] });
     }, ctx);
   };
   // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Claude

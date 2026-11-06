@@ -480,6 +480,7 @@ test("readPlansCfg keeps each well-typed field and falls back for the rest", () 
     maxPerRun: 5,
     gatedStepPatterns: DEFAULT_PLANS_CFG.gatedStepPatterns,
     activeWindowMinutes: DEFAULT_PLANS_CFG.activeWindowMinutes,
+    reviseMinIntervalMinutes: DEFAULT_PLANS_CFG.reviseMinIntervalMinutes,
     approval: DEFAULT_PLANS_CFG.approval,
   });
 });

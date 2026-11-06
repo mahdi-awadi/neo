@@ -1114,6 +1114,7 @@ export async function dispatchToProject(
               guard?.raise("big", { rule: "plan" });
             },
             mayHold: () => guard?.size() !== "quick",
+            stream: () => (guard?.size() ?? "big") === "big",
           })
         : undefined;
     let lastSessionId = gatedResume ?? "";
@@ -2023,7 +2024,7 @@ export async function dispatchToProject(
       // After the cards the run already started posting (ADR-0036), so a run end never races them.
       faults.contain("dispatch.plans", async () => {
         await planWatch?.settled();
-        await onRunEndPlans(planDepsFrom(deps, deps.plans), run);
+        await onRunEndPlans(planDepsFrom(deps, deps.plans), run, { paths: planWatch?.paths() ?? [] });
       }, { project: name, orderId: order.id, folder });
     }
     try {

@@ -142,6 +142,8 @@ export interface PlansCfg {
   gatedStepPatterns: string[];
   /** A live session that ticked a plan within this many minutes is executing it (ADR-0034). */
   activeWindowMinutes: number;
+  /** While a worker runs, a revision of a plan that waits for approval goes out at most once per this many minutes. */
+  reviseMinIntervalMinutes: number;
   /** When a plan is big and waits for the operator's approval (ADR-0036). */
   approval: PlanApprovalCfg;
 }
@@ -171,6 +173,7 @@ export const DEFAULT_PLANS_CFG: PlansCfg = {
     "\\(operator\\)",
   ],
   activeWindowMinutes: 30,
+  reviseMinIntervalMinutes: 5,
   approval: {
     maxTasks: 4,
     maxSteps: 20,
@@ -198,6 +201,7 @@ export function readPlansCfg(raw: unknown): PlansCfg {
     maxPerRun: positive(r.maxPerRun, d.maxPerRun),
     gatedStepPatterns: regexList(r.gatedStepPatterns) ?? d.gatedStepPatterns,
     activeWindowMinutes: positive(r.activeWindowMinutes, d.activeWindowMinutes),
+    reviseMinIntervalMinutes: positive(r.reviseMinIntervalMinutes, d.reviseMinIntervalMinutes),
     approval: readApproval(r.approval, d.approval, positive),
   };
 }
@@ -428,15 +432,30 @@ function register(deps: PlanDeps, run: PlanRun, path: string, content: string): 
   return { plan: done, finished, changed: true };
 }
 
-/** Whether a send of this version would post a card (it is not finished and not already sent). */
+/** Whether a send of this version would post a card (it is not finished, not being built, and not already sent). */
 function unsent(deps: PlanDeps, plan: PlanRow): boolean {
-  return !!deps.postPlan && deps.cfg.send && plan.status !== "done" && plan.status !== "abandoned" && plan.sentSha256 !== plan.sha256;
+  return !!deps.postPlan && deps.cfg.send && plan.status !== "done" && plan.status !== "abandoned" && plan.status !== "executing" && plan.sentSha256 !== plan.sha256;
 }
 
 /** Content versions being posted right now, `<folder>\0<path>\0<sha256>`. Run ends overlap (a turn
  *  end, the runner's final turn end and the run end fire together) and a worker's `send_file` can
  *  land meanwhile: the first claims the version, the others see it as sent. One daemon, one set. */
 const posting = new Set<string>();
+
+/** Posts in flight per plan id (ADR-0088): a write while the card is still uploading is deferred,
+ *  never a second file. */
+const inflightPosts = new Map<number, Promise<unknown>>();
+
+/** Track `p` as the plan's in-flight post (the first claim stands); cleared when it settles. */
+function trackPost<T>(planId: number, p: Promise<T>): Promise<T> {
+  if (!inflightPosts.has(planId)) inflightPosts.set(planId, p);
+  const mine = inflightPosts.get(planId) === p;
+  const clear = () => {
+    if (mine && inflightPosts.get(planId) === p) inflightPosts.delete(planId);
+  };
+  p.then(clear, clear);
+  return p;
+}
 
 /** What became of one send: `sent`; `already` (this version reached the operator, or is being
  *  posted now); `failed` (the post did not land — the next run end retries); `off` (nothing to post
@@ -453,7 +472,7 @@ async function sendPlan(deps: PlanDeps, plan: PlanRow, run: PlanRun, more = 0): 
   if (plan.sentSha256 === plan.sha256 || posting.has(key)) return "already";
   posting.add(key);
   try {
-    return await postVersion(deps, plan, run, deps.postPlan, more);
+    return await trackPost(plan.id, postVersion(deps, plan, run, deps.postPlan, more));
   } finally {
     posting.delete(key);
   }
@@ -574,9 +593,14 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
  *  the run left unfinished waits for Approve & build — an `info` card included (ADR-0036): nobody is
  *  building it now. Each file is its own unit (ADR-0010): one that throws is reported and the rest
  *  still go. */
-export async function onRunEndPlans(deps: PlanDeps, run: PlanRun): Promise<void> {
+export async function onRunEndPlans(deps: PlanDeps, run: PlanRun, opts: { paths?: string[] } = {}): Promise<void> {
   const toSend: PlanRow[] = [];
-  for (const path of changedPlanFiles(run.folder, run.startSha, deps.cfg.paths, deps.git)) {
+  // The run's own plan watch knows plans git cannot see (not a repo, gitignored): they come first.
+  const own = [...new Set(opts.paths ?? [])];
+  const ownSet = new Set(own);
+  const found = changedPlanFiles(run.folder, run.startSha, deps.cfg.paths, deps.git).filter((p) => !ownSet.has(p));
+  const ownRows = new Set<number>();
+  for (const path of [...own, ...found]) {
     try {
       const content = readPlan(run.folder, path, deps.cfg.maxBytes);
       if (content === undefined) continue;
@@ -584,25 +608,42 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun): Promise<void>
       // The run is over, so nobody builds an unfinished plan now: it waits for Approve & build.
       if (plan.gate === "info" && (plan.status === "draft" || plan.status === "sent")) {
         const posted = plan.status === "sent" && plan.cardChatId !== undefined && plan.cardMessageId !== undefined;
+        const old = plan.decisionId;
         const decisionId = posted ? openReview(deps, plan, { chatId: plan.cardChatId!, messageId: plan.cardMessageId! }, run) : plan.decisionId;
+        // The review this one replaces does not stay open beside it.
+        if (posted && old && old !== decisionId && deps.ledger.decisionById(old)?.status === "open") {
+          deps.ledger.supersedeDecision(old, "replaced by plan review", Date.now(), { moveParkedTo: decisionId });
+        }
         plan = deps.ledger.upsertPlan({ ...plan, gate: "approval", decisionId });
         changed = posted;
       }
       if (changed) await refreshCard(deps, plan);
-      if (unsent(deps, plan)) toSend.push(plan);
+      if (unsent(deps, plan)) {
+        toSend.push(plan);
+        if (ownSet.has(path)) ownRows.add(plan.id);
+      }
     } catch (e) {
       faults.report("plans.runEnd", e, { project: run.project, folder: run.folder, path });
     }
   }
-  // Post until `cap` cards have landed; the one that would be the last carries the count still
-  // waiting (those after it, and those whose post failed), so a failed post passes the note on.
+  // The run's own plans go first and do not count toward the cap (a deferred revision must never be
+  // stranded); the cap applies to the rest. The last capped card names how many more wait in `/plans`.
   const cap = deps.cfg.maxPerRun;
+  const mine = toSend.filter((p) => ownRows.has(p.id));
+  const rest = toSend.filter((p) => !ownRows.has(p.id));
+  for (const plan of mine) {
+    try {
+      await sendPlan(deps, plan, run);
+    } catch (e) {
+      faults.report("plans.runEnd", e, { project: run.project, folder: run.folder, path: plan.path });
+    }
+  }
   let landed = 0;
   let missed = 0;
-  for (let i = 0; i < toSend.length && landed < cap; i++) {
-    const plan = toSend[i]!;
+  for (let i = 0; i < rest.length && landed < cap; i++) {
+    const plan = rest[i]!;
     try {
-      const out = await sendPlan(deps, plan, run, landed === cap - 1 ? toSend.length - i - 1 + missed : 0);
+      const out = await sendPlan(deps, plan, run, landed === cap - 1 ? rest.length - i - 1 + missed : 0);
       if (out === "sent") landed++;
       else if (out === "failed") missed++;
     } catch (e) {
@@ -615,20 +656,70 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun): Promise<void>
 /** A plan file a running worker just wrote (ADR-0036; `path` relative to the folder): registered now,
  *  its card sent now (not at the run end), and the row returned so the watch can hold a big one.
  *  Undefined when it is not a readable plan. The send is detached; `sent` settles when it is done. */
-export function notePlanWritten(deps: PlanDeps, run: PlanRun, path: string): { plan: PlanRow; sent: Promise<boolean> } | undefined {
+export function notePlanWritten(
+  deps: PlanDeps,
+  run: PlanRun,
+  path: string,
+  opts: { stream?: boolean; mayHold?: boolean; now?: number } = {},
+): { plan: PlanRow; sent: Promise<boolean> } | undefined {
   const content = readPlan(run.folder, path, deps.cfg.maxBytes);
   if (content === undefined) return undefined;
-  const { plan, changed } = register(deps, run, path, content);
-  // Settles true when this version's card is with the operator (posted now, or already).
+  const before = deps.ledger.planByPath(run.folder, path);
+  const registered = register(deps, run, path, content);
+  let plan = registered.plan;
+  const flight = inflightPosts.get(plan.id);
+  const decision = flight
+    ? "defer"
+    : midRunSend(plan, deps.cfg, { stream: opts.stream ?? true, mayHold: opts.mayHold ?? true, now: opts.now ?? Date.now(), prevGate: before?.gate });
+  // A deferred version keeps the card the operator has: the row stays `sent` (a new version resets it
+  // to `draft` for an immediate send); the newer text waits for the run end, and builds are refused
+  // until it lands (`applyPlanAction`).
+  if (decision === "defer" && plan.status === "draft" && plan.cardMessageId !== undefined) plan = deps.ledger.upsertPlan({ ...plan, status: "sent" });
+  // A send redraws the old card itself (it supersedes it). A deferred write redraws it when its state
+  // moved (e.g. a held plan revised small).
+  let changed = registered.changed;
+  if (decision === "defer") {
+    changed = changed || (before !== undefined && (before.gate !== plan.gate || planState(before) !== planState(plan)));
+    // The plan turned into a small one: its open review is closed, nobody waits for it.
+    if (plan.gate === "info" && plan.decisionId && deps.ledger.decisionById(plan.decisionId)?.status === "open") {
+      deps.ledger.supersedeDecision(plan.decisionId, "plan revised into a small change", Date.now());
+      plan = deps.ledger.upsertPlan({ ...plan, decisionId: undefined });
+    }
+  } else if (unsent(deps, plan)) {
+    changed = false;
+  }
+  // Settles true when a card for this plan is with the operator (posted now, or already).
   const sent = (async () => {
     if (changed) await refreshCard(deps, plan);
-    if (unsent(deps, plan)) return (await sendPlan(deps, plan, run)) === "sent" || deps.ledger.planById(plan.id)?.sentSha256 === plan.sha256;
-    return deps.ledger.planById(plan.id)?.sentSha256 === plan.sha256;
+    const row = () => deps.ledger.planById(plan.id);
+    if (decision === "defer") {
+      // A post still uploading lands first: the card exists once it has.
+      await flight?.catch(() => undefined);
+      return row()?.cardMessageId !== undefined;
+    }
+    if (unsent(deps, plan)) return (await sendPlan(deps, plan, run)) === "sent" || row()?.sentSha256 === plan.sha256;
+    return row()?.sentSha256 === plan.sha256;
   })().catch((e) => {
     faults.report("plans.written", e, { project: run.project, folder: run.folder, path });
     return false;
   });
+  if (decision === "send") trackPost(plan.id, sent);
   return { plan, sent };
+}
+
+/** Whether a plan write mid-run posts a new file now (ADR-0088). A plan that waits for approval and
+ *  holds (or streams) goes out when first written, then at most once per `reviseMinIntervalMinutes`.
+ *  Anything else goes out once, only on a streaming (big) run; later edits redraw the card only.
+ *  The run end sends the newest unsent version. */
+export function midRunSend(plan: PlanRow, cfg: PlansCfg, o: { stream: boolean; mayHold: boolean; now: number; prevGate?: PlanRow["gate"] }): "send" | "defer" {
+  const awaiting = plan.gate === "approval" && (planState(plan) === "awaiting" || plan.status === "draft");
+  if (awaiting && (o.mayHold || o.stream)) {
+    if (plan.sentSha256 === undefined) return "send";
+    // A small plan that grew into a big one holds the worker now: the operator sees it at once.
+    if (o.prevGate !== undefined && o.prevGate !== "approval") return "send";
+    return o.now - (plan.sentAt ?? 0) >= cfg.reviseMinIntervalMinutes * 60_000 ? "send" : "defer";
+  }
+  return plan.sentSha256 === undefined && o.stream ? "send" : "defer";
 }
 
 /** A worker's own `send_file` (`path` relative to the folder). A plan path is sent through the

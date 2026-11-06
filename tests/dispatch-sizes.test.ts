@@ -170,7 +170,8 @@ test("a held plan's STOP comes before the guard; onHold in a standard run raises
   expect(replies.some((r) => r.text.startsWith("↑ proj standard → big: its plan needs the operator's approval"))).toBe(true);
 });
 
-test("a quick run's plan watch never holds: an edited big plan is sent, not held", async () => {
+// ADR-0088: a quick order does not stream plan versions; the run end sends the plan once.
+test("a quick run's plan watch never holds: an edited big plan is not held and not sent mid-run; the run end sends it once", async () => {
   const { root, dir } = project();
   mkdirSync(join(dir, "docs/superpowers/plans"), { recursive: true });
   writeFileSync(join(dir, PLAN), SMALL_PLAN);
@@ -184,9 +185,12 @@ test("a quick run's plan watch never holds: an edited big plan is sent, not held
   writeFileSync(join(dir, PLAN), BIG_PLAN);
   ctl.h!.onToolResult?.("e1", false);
   await settle();
-  expect(posts).toEqual([join(dir, PLAN)]);
+  expect(posts).toEqual([]);
   expect(d.ledger.planByPath(dir, PLAN)!.heldAt).toBeUndefined();
   expect(ctl.h!.contextSteer?.("Bash", { command: "ls" })).toBeUndefined();
+  ctl.resolve!(good("done"));
+  await settle(60);
+  expect(posts).toEqual([join(dir, PLAN)]);
 });
 
 test("the end: size_measured recorded; plan first with no plan of its own → TodoEnd.size.requeue", async () => {

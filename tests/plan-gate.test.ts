@@ -131,15 +131,18 @@ test("a failed write, a non-plan file or a finished plan holds nothing", async (
   expect(r.watch.steer("Bash", { command: "ls" })).toBeUndefined();
 });
 
-test("a held plan revised into a small one releases the worker; its new card is information", async () => {
+// ADR-0088: the revision is no longer posted as a second file mid-run (it was: posts [approval, stop] and a
+// "superseded by v2" edit). The hold still lifts; the run end sends the newest version once.
+test("a held plan revised into a small one releases the worker; the revision is not posted again mid-run", async () => {
   const r = rig();
   await r.write(PLAN, BIG);
   await r.write(PLAN, SMALL, "t2");
   expect(r.watch.steer("Bash", { command: "ls" })).toBeUndefined();
   expect(r.ledger.planByPath(r.dir, PLAN)!.heldAt).toBeUndefined();
-  expect(r.posts.map((p) => p.actions)).toEqual([["approve", "changes", "drop"], ["stop"]]);
-  // The first card says it was replaced, and loses its buttons.
-  expect(r.edits).toEqual([expect.objectContaining({ messageId: 501, actions: [], caption: expect.stringContaining("↪ superseded by v2") })]);
+  expect(r.posts.map((p) => p.actions)).toEqual([["approve", "changes", "drop"]]);
+  expect(r.edits.filter((e) => e.caption.includes("superseded"))).toEqual([]);
+  // A state change still reaches the operator: the card is redrawn in place as information.
+  expect(r.edits.at(-1)).toEqual(expect.objectContaining({ messageId: 501, actions: ["stop"], caption: expect.stringContaining("small change") }));
 });
 
 // ── Cards follow the plan (AC2, AC6, AC8) ────────────────────────────────────────────────────────

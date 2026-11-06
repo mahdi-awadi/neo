@@ -31,6 +31,8 @@ export interface PlanWatch {
   settled(): Promise<void>;
   /** The plan ids this watch registered, in the order first seen. */
   plans(): number[];
+  /** The plan paths this watch registered (relative to the folder), for the run end's flush. */
+  paths(): string[];
   /** A plan this watch held is now approved, executing or done (ADR-0072: plan first ends). */
   approvedHeld(): boolean;
 }
@@ -39,13 +41,14 @@ export function createPlanWatch(
   deps: PlanDeps,
   /** The run as it is now (its cause moves with each turn). */
   run: () => PlanRun,
-  opts: { onHold?: (plan: PlanRow) => void; now?: () => number; mayHold?: () => boolean } = {},
+  opts: { onHold?: (plan: PlanRow) => void; now?: () => number; mayHold?: () => boolean; stream?: () => boolean } = {},
 ): PlanWatch {
   const now = opts.now ?? Date.now;
   const pending = new Map<string, string>(); // tool-use id -> plan path (relative to the folder)
   const inFlight = new Set<Promise<unknown>>();
   let held: number | undefined; // the plan id the worker is held on
   const registered: number[] = []; // every plan id this watch registered
+  const registeredPaths = new Set<string>();
   const everHeld = new Set<number>(); // every plan id this watch held
 
   /** `file` as a plan path relative to the run's folder, else undefined. */
@@ -66,10 +69,11 @@ export function createPlanWatch(
   const awaiting = (p: PlanRow): boolean => p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
 
   const written = (path: string): void => {
-    const noted = notePlanWritten(deps, run(), path);
+    const noted = notePlanWritten(deps, run(), path, { stream: opts.stream?.() ?? true, mayHold: opts.mayHold?.() ?? true, now: now() });
     if (!noted) return;
     let plan = noted.plan;
     if (!registered.includes(plan.id)) registered.push(plan.id);
+    registeredPaths.add(path);
     // A hold needs a card the operator can act on: if the post did not land, the worker is let go
     // (the run end sends the card later; Approve & build then queues the build).
     const track = noted.sent
@@ -130,6 +134,9 @@ export function createPlanWatch(
     },
     plans() {
       return [...registered];
+    },
+    paths() {
+      return [...registeredPaths];
     },
     approvedHeld() {
       return faults.guard("planWatch.approvedHeld", () =>
