@@ -42,6 +42,7 @@ import type { Order, OrderSource, Provider, SessionControl } from "../types";
 import type { RateLimitInfo } from "./usage";
 import { decide, type OutOfFolderWrites, ProjectFence } from "./governor";
 import { mcpEnvRefs, scrubWorkerEnv, type EnvScrubOptions } from "./worker-env";
+import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
   readOnlySandboxRequested,
@@ -160,6 +161,12 @@ export interface RunHandlers {
    *  is a turn boundary, not the end of the brief. A CLI without those events (and Codex) is settled
    *  at every turn boundary. A single-brief caller (dispatch) closes the run here. */
   onSettled?: () => void;
+  /** The Claude Stop hook (WCCA W1, spec §3.11): consulted when the model is about to stop its turn. A returned
+   *  string blocks the stop and becomes the model's next instruction; undefined lets it stop. Claude only
+   *  (Codex ignores it). A throw is treated as undefined. */
+  onStop?: (i: { backgroundTasks: number; stopHookActive: boolean }) => Promise<string | undefined>;
+  /** The Stop hook's timeout in seconds (spec: ceil(verify.totalTimeoutMs / 1000) + 60). Default from the verify defaults. */
+  stopHookTimeoutS?: number;
   /** Fires when the runner considers a turn over — the same moments its in-turn flag (`active()`)
    *  clears: a `result` (or the CLI's `idle`, when it sends session-state events), each Codex turn,
    *  and the end of the run. The pipeline answers every cause delivered during the turn here
@@ -616,6 +623,24 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
   };
 }
 
+const DEFAULT_STOP_TIMEOUT_S = Math.ceil(DEFAULT_VERIFY_CFG.totalTimeoutMs / 1000) + 60;
+
+/** The Stop hook: a string from `onStop` blocks the stop with that reason; anything else, and any throw, lets it stop. */
+function buildStopHook(onStop: NonNullable<RunHandlers["onStop"]>) {
+  return async (input: { hook_event_name?: string; stop_hook_active?: boolean; background_tasks?: unknown[] }): Promise<Record<string, unknown>> => {
+    if (input.hook_event_name !== "Stop") return {};
+    try {
+      const reason = await onStop({
+        backgroundTasks: Array.isArray(input.background_tasks) ? input.background_tasks.length : 0,
+        stopHookActive: input.stop_hook_active === true,
+      });
+      return typeof reason === "string" && reason !== "" ? { decision: "block", reason } : {};
+    } catch {
+      return {};
+    }
+  };
+}
+
 function sdkOptions(
   order: Order,
   handlers: RunHandlers,
@@ -648,7 +673,10 @@ function sdkOptions(
     canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
-    hooks: { PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane)] }] },
+    hooks: {
+      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane)] }],
+      ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
+    },
   };
 }
 

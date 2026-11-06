@@ -1,0 +1,204 @@
+// The verify finish (WCCA W1, spec 2026-11-06-wcca-w1-verified-done.md §3.9 and §6.3, ADR-0085): the per-run
+// controller dispatch calls, shaped like the commit finish (ADR-0037). One per run. It decides, with
+// deterministic code only, whether a settled run is asked for a report, asked to fix a failed verification,
+// or closed; it answers the Claude Stop hook; and at the run's end it assigns the verdict (`assignVerdict`).
+//
+// Every path fails closed: a verification that throws, a missing claim or an unreadable HEAD never produces
+// `pass`/`ready`. `atStop` never throws (a hook must not break the session).
+import { join } from "node:path";
+import type { AcceptanceItem } from "./acceptance";
+import type { WorkClass } from "./budget";
+import { REPORT_FINISH } from "./brief-sections";
+import type { LaneKind } from "./lanes";
+import type { OrderSize } from "./order-size";
+import { assignVerdict, type Claim, type OrderVerdict, type RunEnd, type Verification, type VerificationTrigger, type WorkKind } from "./verdict";
+import { failureBrief } from "./verify";
+import type { VerifyHub } from "./verify-hub";
+import type { Frozen } from "./verify-policy";
+
+export interface VerifyFinishCtx {
+  order: {
+    id: string; folder: string; repoFolder: string; project: string; brief: string; size: OrderSize;
+    workKind: WorkKind; todoId?: number; laneKind?: LaneKind;
+  };
+  mode: "observe" | "enforce";
+  frozen: Frozen;
+  baseSha?: string;
+  acceptance: AcceptanceItem[];
+  provider: "claude" | "codex";
+  checkRetries: number;
+  /** Set when the Stop hook is on for this run (enforce + Claude + `stopHook`): it owns the retries. */
+  stopHook?: { maxContinues: number };
+}
+
+export type VerifyFinishVerdict = { verdict: OrderVerdict; reason: string; unavailable?: true };
+
+export interface VerifyFinish {
+  /** Enforce, at a settled finish after the commit finish: the follow-up to send into the same session, or
+   *  undefined → close the run. Observe: always undefined, at once. When a turn is in flight as it returns
+   *  (a follow-up arrived while it verified) the result is only recorded and undefined is returned: the
+   *  caller must then keep the run open (the next settle verifies again). */
+  atSettle(): Promise<{ brief: string; why: "report_missing" | "verification_failed" } | undefined>;
+  /** The Claude Stop hook (enforce + stopHook): a block reason, or undefined to let the turn stop. Never throws. */
+  atStop(input: { backgroundTasks: number; stopHookActive: boolean }): Promise<string | undefined>;
+  /** True while a verification runs or waits for a slot: dispatch holds the stall clock. */
+  busy(): boolean;
+  /** After the run. Enforce: the verdict from the last verification. Observe: starts the background
+   *  verification and returns its promise. */
+  end(run: RunEnd): {
+    verdict?: VerifyFinishVerdict;
+    claim?: Claim; last?: Verification; headSha?: string;
+    observe?: Promise<{ verdict?: VerifyFinishVerdict; last?: Verification }>;
+  };
+}
+
+export interface VerifyFinishDeps {
+  hub: VerifyHub;
+  headOf: (folder: string) => string | undefined;
+  /** Dispatch's facts at call time: a reason the finish must not act (wrap-up sent, draining, checkpoint
+   *  armed, plan watch, blocked on the operator, an open decision of this order). */
+  skip: () => RunEnd | undefined;
+  now: () => number;
+  /** Order-scoped event (`verify_started`, `stop_hook_error`) into the ledger. */
+  event: (kind: string, data: Record<string, unknown>) => void;
+  /** True while a turn is in flight (a follow-up arrived): a result is kept but not acted on. Absent → false. */
+  inFlight?: () => boolean;
+  /** Is the run folder's tree free of own uncommitted changes? undefined/absent → not clean (fail closed). */
+  treeClean?: (folder: string) => boolean | undefined;
+  /** The dispatch's work class, passed to the hub (a background one is held by the budget reserve). */
+  workClass?: WorkClass;
+  signal?: AbortSignal;
+}
+
+const SUCCESS: ReadonlyArray<Claim["status"]> = ["ready", "no_change_needed"];
+const isSuccess = (c: Claim | undefined): c is Claim => c !== undefined && SUCCESS.includes(c.status);
+
+/** A `blocked` result the worker can fix itself (uncommitted work, missing captures or compat, a missing review).
+ *  Policy blocks ("no checks declared", "policy not accepted") are the operator's, not the worker's. */
+const WORKER_FIXABLE = /^(uncommitted changes|missing evidence|review missing)/;
+
+/** Does this result earn a follow-up with the failing evidence? */
+export function workerFixable(v: Verification): boolean {
+  return v.result === "fail" || (v.result === "blocked" && WORKER_FIXABLE.test(v.reason));
+}
+
+const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps): VerifyFinish {
+  const { order } = ctx;
+  const hub = deps.hub;
+  let running = 0;
+  let reportSent = false;
+  let failureSends = 0;
+  let stopBlocks = 0;
+  let stopErrored = false;
+  let last: Verification | undefined;
+
+  /** One verification through the hub. Counted as busy while it runs. A throw is turned into undefined
+   *  (the caller treats "no verification" as not verified). */
+  async function runVerify(trigger: VerificationTrigger, claim: Claim): Promise<Verification | undefined> {
+    running++;
+    try {
+      const v = await hub.verify({
+        orderId: order.id, ...(order.todoId !== undefined ? { todoId: order.todoId } : {}), project: order.project,
+        folder: order.folder, repoFolder: order.repoFolder, workKind: order.workKind, size: order.size,
+        ...(order.laneKind ? { laneKind: order.laneKind } : {}), brief: order.brief, claim,
+        ...(ctx.baseSha ? { baseSha: ctx.baseSha } : {}), frozen: ctx.frozen, acceptance: ctx.acceptance, trigger,
+        evidenceInbox: join(order.folder, ".neo", "evidence", order.id.slice(0, 8)),
+        ...(deps.signal ? { signal: deps.signal } : {}),
+        ...(deps.workClass ? { workClass: deps.workClass } : {}),
+      });
+      last = v;
+      return v;
+    } finally {
+      running--;
+    }
+  }
+
+  const retriesLeft = (): boolean => failureSends < ctx.checkRetries;
+
+  return {
+    async atSettle() {
+      if (ctx.mode !== "enforce") return undefined;
+      try {
+        if (deps.skip()) return undefined;
+        const claim = hub.latestClaim(order.id);
+        if (!claim) {
+          if (reportSent || !hub.cfg().reportFinish) return undefined;
+          reportSent = true;
+          return { brief: REPORT_FINISH, why: "report_missing" };
+        }
+        if (!isSuccess(claim)) return undefined;
+
+        deps.event("verify_started", { headSha: deps.headOf(order.folder) ?? "", claim: claim as unknown as Record<string, unknown> });
+        let v = await runVerify("settle", claim);
+        if (!v) return undefined;
+        // The head moved while it verified: verify the new head, up to staleRetries; still moving → close (stale).
+        for (let n = 0; v.result === "pass" && n < hub.cfg().staleRetries; n++) {
+          const now = deps.headOf(order.folder);
+          if (!now || now === v.headSha) break;
+          const again = await runVerify("stale", claim);
+          if (!again) return undefined;
+          v = again;
+        }
+        if (deps.inFlight?.()) return undefined; // kept as a row, not acted on; the next settle verifies again
+        // With the Stop hook working, it owns the retry loop: no follow-up of our own.
+        if (ctx.stopHook && !stopErrored) return undefined;
+        if (workerFixable(v) && retriesLeft()) {
+          failureSends++;
+          return { brief: failureBrief(v, { n: failureSends, of: ctx.checkRetries }, hub.cfg()), why: "verification_failed" };
+        }
+        return undefined;
+      } catch {
+        return undefined; // fail closed: `end` finds no pass
+      }
+    },
+
+    async atStop(input) {
+      try {
+        if (ctx.mode !== "enforce" || !ctx.stopHook) return undefined;
+        if (input.backgroundTasks > 0) return undefined;
+        if (deps.skip()) return undefined;
+        const claim = hub.latestClaim(order.id);
+        if (!isSuccess(claim)) return undefined;
+        if (stopBlocks >= ctx.stopHook.maxContinues) return undefined;
+        const v = await runVerify("stop", claim);
+        if (!v || !workerFixable(v)) return undefined;
+        stopBlocks++;
+        return failureBrief(v, { n: stopBlocks, of: ctx.stopHook.maxContinues }, hub.cfg());
+      } catch (e) {
+        stopErrored = true;
+        try { deps.event("stop_hook_error", { error: errMsg(e) }); } catch { /* the hook never throws */ }
+        return undefined;
+      }
+    },
+
+    busy: () => running > 0,
+
+    end(run) {
+      const claim = hub.latestClaim(order.id);
+      const headNow = deps.headOf(order.folder);
+      const treeClean = deps.treeClean?.(order.folder) === true;
+      const input = (l: Verification | undefined) => ({
+        end: run, ...(claim ? { claim } : {}), ...(l ? { last: l } : {}), ...(headNow ? { headNow } : {}), treeClean,
+      });
+
+      if (ctx.mode === "enforce") {
+        const verdict = assignVerdict(input(last));
+        return { ...(verdict ? { verdict } : {}), ...(claim ? { claim } : {}), ...(last ? { last } : {}), ...(last?.headSha || headNow ? { headSha: last?.headSha ?? headNow } : {}) };
+      }
+
+      // Observe: head and tree are read now; one verification runs in the background, after the run closed.
+      if (run.kind === "no_task_end") return { ...(claim ? { claim } : {}) };
+      const observe = (async (): Promise<{ verdict?: VerifyFinishVerdict; last?: Verification }> => {
+        let l: Verification | undefined;
+        if (isSuccess(claim)) {
+          try { l = await runVerify("observe", claim); } catch { l = undefined; }
+        }
+        const verdict = assignVerdict(input(l));
+        return { ...(verdict ? { verdict } : {}), ...(l ? { last: l } : {}) };
+      })();
+      return { ...(claim ? { claim } : {}), observe };
+    },
+  };
+}

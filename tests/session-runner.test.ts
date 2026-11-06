@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { existsSync, readFileSync } from "node:fs";
 
 function order(task = "do it", folder = "/tmp"): Order {
@@ -1398,6 +1399,53 @@ test("the SDK options carry the handlers' context steer into the governor hook",
     hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string };
   };
   expect(out.hookSpecificOutput).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: "write the note" });
+});
+
+// --- The Stop hook (WCCA W1 T19, spec §3.11; AC 1.6.1, 1.6.2, 1.6.7) ---
+
+type StopHooks = { Stop?: Array<{ hooks: Array<(i: unknown, id: string | undefined, o: { signal: AbortSignal }) => Promise<unknown>>; timeout?: number }> };
+
+async function stopHooksOf(handlers: Partial<Parameters<typeof runOrder>[1]>): Promise<StopHooks> {
+  let hooks: StopHooks | undefined;
+  const q = (args: { options: { hooks?: StopHooks } }) => {
+    hooks = args.options.hooks;
+    return (async function* () {
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    })();
+  };
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny", ...handlers }, { query: q as never });
+  return hooks!;
+}
+const stopInput = (over: Record<string, unknown> = {}) => ({ hook_event_name: "Stop", stop_hook_active: false, background_tasks: [], ...over });
+const sig = { signal: new AbortController().signal };
+
+test("AC 1.6.1: with no onStop handler the options have no Stop hook", async () => {
+  expect((await stopHooksOf({})).Stop).toBeUndefined();
+});
+
+test("AC 1.6.2: onStop set → a Stop hook; a string blocks with the reason, undefined and a throw give {}", async () => {
+  const seen: unknown[] = [];
+  let answer: string | undefined | Error = "fix the tests";
+  const hooks = await stopHooksOf({
+    onStop: async (i) => {
+      seen.push(i);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  const hook = hooks.Stop![0].hooks[0];
+  expect(await hook(stopInput({ stop_hook_active: true, background_tasks: [{ id: "a" }, { id: "b" }] }), undefined, sig)).toEqual({ decision: "block", reason: "fix the tests" });
+  expect(seen[0]).toEqual({ backgroundTasks: 2, stopHookActive: true });
+  answer = undefined;
+  expect(await hook(stopInput(), undefined, sig)).toEqual({});
+  answer = new Error("boom");
+  expect(await hook(stopInput(), undefined, sig)).toEqual({});
+  expect(await hook({ hook_event_name: "PreToolUse" }, undefined, sig)).toEqual({}); // wrong event
+});
+
+test("AC 1.6.7: the Stop hook timeout comes from the handlers (seconds), with a default", async () => {
+  expect((await stopHooksOf({ onStop: async () => undefined, stopHookTimeoutS: 421 })).Stop![0].timeout).toBe(421);
+  expect((await stopHooksOf({ onStop: async () => undefined })).Stop![0].timeout).toBe(Math.ceil(DEFAULT_VERIFY_CFG.totalTimeoutMs / 1000) + 60);
 });
 
 // --- Turn end (Task 1.4, spec §4.2): the runner says when a turn is over, at the same place it
