@@ -7,7 +7,7 @@
 > (checked 2026-11-05). The running build is `0a78705`, 115 commits behind `dev`, so W0.1 (restart)
 > is still needed.
 
-**Status:** PLAN ONLY. Waiting for operator approval. No engine code is changed by this document.
+**Status:** approved, in progress (operator, 2026-11-06; todo #1181). Built phase by phase on `dev`, local commits only (ADR-0081).
 
 ## What changed in revision 3 (2026-11-05, todo #1181)
 
@@ -16,10 +16,9 @@ A read-only re-check against the code (branch `fix/codex-session-writer-conflict
 
 - **ADR numbers.** ADR-0072…0082 are taken (order sizes, sent files, Codex grants/planner/side
   lanes, GitHub protection, Actions approval, fresh publication approval, Codex writer conflict).
-  This plan's 11 new ADRs move to **0083–0093** in the same order. **Possible clash:** branch
-  `feat/sonnet-implementer` (`6efae1c`, worktree `/tmp/neo-implementer`, not merged) also claims
-  ADR-0083 (Opus lead + Sonnet implementer). Whichever lands second renumbers; each phase still
-  takes the next free number on `dev` at its DESIGN step.
+  This plan's 11 new ADRs move to **0084–0094** in the same order (ADR-0083 is the Opus lead +
+  Sonnet implementer, merged to `dev` as `bf45749`). Each phase still takes the next free number on
+  `dev` at its DESIGN step.
 - **Ledger:** baseline is **v18** (`todo sizes`, ADR-0072). This plan's migrations are **v19–v23**.
 - **SDK pins:** `@anthropic-ai/claude-agent-sdk` **0.3.316** (W0.3 done; nothing in `src/` uses
   `blockWritesOutsideWorkingDirectories` yet, so that part stays in W7.5); `@openai/codex-sdk` **0.166.0**.
@@ -217,7 +216,7 @@ own expansion before it is built (`docs/superpowers/plans/<date>-wcca-w<N>.md`).
 
 ## W0 — Activate and secure the baseline
 
-**DESIGN:** terms **Worker uid**, **Bounded command**. ADR `0083-workers-run-as-their-own-user-and-the-engine-keeps-the-keys.md`.
+**DESIGN:** terms **Worker uid**, **Bounded command**. ADR `0084-workers-run-as-their-own-user-and-the-engine-keeps-the-keys.md`.
 Rejected: root with a stronger guard (the guard parses tool calls; a script file or an absolute path
 bypasses it, as ADR-0030 itself records).
 
@@ -242,7 +241,7 @@ decision 2, the sandbox layer is on and the gap is named in `/audit`).
 **DESIGN:** terms **Claim**, **Verdict**, **Verification policy** (the frozen set of checks and the
 files they depend on), **Verification profile** (what evidence a task kind needs), **Acceptance item**,
 **Evidence** (command, exit, bounded output, bound to head sha, base sha, policy hash, environment id).
-ADR `0084-done-is-assigned-by-the-engine-for-one-revision-under-a-frozen-policy.md`.
+ADR `0085-done-is-assigned-by-the-engine-for-one-revision-under-a-frozen-policy.md`.
 Rejected: parsing the worker's last paragraph; a hard deny on editing test files (TDD); a
 second-vendor reviewer (no measured gain over a fresh same-model session); summing costs in dollars.
 
@@ -272,8 +271,8 @@ worker is diagnosed, not just timed out.
 
 **DESIGN:** terms **Cause record** (suspected / supported), **Observation**, **Reproduction gate**,
 **Incident** (open → fix_verified → deployed → observed → resolved), **What-changed window**,
-**Observability profile**. ADRs `0085-a-bug-fix-starts-with-a-suspected-cause-and-ends-with-a-supported-one.md`
-and `0086-production-is-diagnosed-through-read-only-tools-fenced-at-the-data-layer.md`.
+**Observability profile**. ADRs `0086-a-bug-fix-starts-with-a-suspected-cause-and-ends-with-a-supported-one.md`
+and `0087-production-is-diagnosed-through-read-only-tools-fenced-at-the-data-layer.md`.
 Rejected: a summariser over bulk telemetry; a mutation-testing gate on every dispatch; an AI
 triage verdict that the engine does not re-check.
 
@@ -314,7 +313,7 @@ whose lifecycle follows the deploy, not the claim.
 ## W3 — Own the PR to the end
 
 **DESIGN:** terms **PR link**, **Reaction**, **Round**, **Idempotency key**. ADR
-`0087-the-session-that-opened-a-pr-owns-it-until-it-closes.md`. Rejected: webhooks (ADR-0018);
+`0088-the-session-that-opened-a-pr-owns-it-until-it-closes.md`. Rejected: webhooks (ADR-0018);
 a per-PR babysitter loop; auto-merge; pushing during a task (ADR-0069).
 **Rev 3 (ADR-0080/0081):** nothing in W3 pushes, merges, pulls, or launches or re-runs a GitHub
 Actions workflow. The loop only reads PR state and delivers it to the owner session; each of those
@@ -335,7 +334,7 @@ PR commits locally and reports; it never pushes or re-runs CI.
 ## W4 — Efficiency (subscription windows, tokens, time)
 
 **DESIGN:** terms **Window share**, **Stable prefix**, **Replay cohort**. ADR
-`0088-spend-is-tokens-against-windows-keyed-by-sdk-session-and-persisted.md`. Rejected: Economy
+`0089-spend-is-tokens-against-windows-keyed-by-sdk-session-and-persisted.md`. Rejected: Economy
 mode on any code-writing path (spec 2026-07-23 §8 stands); a model router in the engine.
 
 | Task | Files | Pins |
@@ -353,8 +352,8 @@ mode on any code-writing path (spec 2026-07-23 §8 stands); a model router in th
 ## W5 — Act across hosts (dev, staging, production)
 
 **DESIGN:** terms **Host**, **Environment**, **Deploy tool**, **Deploy state**, **Migration
-compatibility**, **Break-glass**. ADRs `0089-production-is-reached-only-through-engine-owned-tools.md`
-(supersedes ADR-0070 for deploys) and `0090-a-deploy-is-a-state-machine-only-an-operator-message-advances.md`.
+compatibility**, **Break-glass**. ADRs `0090-production-is-reached-only-through-engine-owned-tools.md`
+(supersedes ADR-0070 for deploys) and `0091-a-deploy-is-a-state-machine-only-an-operator-message-advances.md`.
 Rejected: a runner on prod hosts; Docker's TCP port; worker-held keys; agent-enabled auto-deploy.
 
 | Task | Files | Interfaces | Tests that must pin it |
@@ -373,7 +372,7 @@ Rejected: a runner on prod hosts; Docker's TCP port; worker-held keys; agent-ena
 
 **DESIGN:** terms **Project registry** (`neo.yaml`), **Blast radius**, **Change-set** (additive /
 breaking), **Leg** (expand / consumer / contract), **Handoff file**, **Compatibility matrix**.
-ADR `0091-a-cross-project-change-is-a-change-set-the-engine-orders-and-stages.md`.
+ADR `0092-a-cross-project-change-is-a-change-set-the-engine-orders-and-stages.md`.
 Rejected: a second messaging channel (project notes exist); a cross-repo transaction; provider-first
 order for breaking changes.
 
@@ -390,8 +389,8 @@ order for breaking changes.
 ## W7 — Index the why (on top of the task history)
 
 **DESIGN:** terms **Trailer**, **Provenance**, **Protected file**. ADRs
-`0092-every-worker-commit-carries-its-trace-and-plan.md` and
-`0093-instruction-and-memory-files-are-a-write-protected-surface.md`. Rejected: a second archive
+`0093-every-worker-commit-carries-its-trace-and-plan.md` and
+`0094-instruction-and-memory-files-are-a-write-protected-surface.md`. Rejected: a second archive
 (ADR-0067 is the one); engine-side embeddings; a code graph beside codebase-memory; auto-applied
 corrections.
 
