@@ -656,6 +656,7 @@ export function createTelegramBot(
     neoFolder: reload?.neoFolder,
     gitRead: reload?.gitRead,
     history: reload?.history, // /find, /remember, /forget (ADR-0067)
+    isAdmin: (id) => admin.isAdmin(id), // /incidents and /incident are admin-only (W2 §8.1)
     ...(replyTo ? { replyTo } : {}),
   });
   // One command answer with the buttons its result carries. An async command (/project) is sent when

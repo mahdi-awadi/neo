@@ -33,7 +33,7 @@ import type { BootRow } from "./engine/ledger";
 import { openLedger, LEDGER_PATH } from "./engine/ledger";
 import { openAdminStore } from "./engine/admin";
 import { createRegistry } from "./engine/registry";
-import { DEFAULT_GOVERNOR_CFG, setHeldOutRoots } from "./engine/governor";
+import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots } from "./engine/governor";
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
@@ -55,6 +55,7 @@ import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, type LoopDef } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
+import { createIncidentTick } from "./engine/incident-tick";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
 import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
@@ -557,7 +558,17 @@ async function main(): Promise<void> {
     }));
   // The built-in loop gates (memory-scope, open-decisions, incident-*) read these; set once the todo queue
   // and the trace exist (W2 §4.3).
+  // The bisect guard (W2 §3.7, opt-in): off unless `bisect.guard`; a refusal is recorded as an event.
+  if (cfg.bisect?.guard) {
+    setBisectGuard({
+      enabled: true,
+      oracleMaxBytes: cfg.bisect.oracleMaxBytes,
+      onRefuse: (finding, cwd) => ledger.recordEvent("bisect_refused", { folder: cwd, data: { finding } }),
+    });
+  }
   configureLoopBuiltins({ cfg: () => cfg, ledger, now: Date.now, todo, trace });
+  // The incident tick (W2 §3.15): the tick reads `incidents.enabled` itself, so off = a no-op step.
+  const incidentTick = createIncidentTick({ ledger, cfg: () => cfg, run: runCommand, neoFolder, workRoot: cfg.workRoot, now: Date.now, notes });
   const tickLoops = (): void => {
     tickScheduler({
       // built-in ∪ custom, re-read each tick (no restart for new loops) — folder-resolved
@@ -679,6 +690,8 @@ async function main(): Promise<void> {
           // ADR-0068: Tier A under disk pressure and in its daily hour, and alerts before the disk is full —
           // in plain code, so it never waits for a free loop session (the loop skips a busy folder).
           ["disk.guard", () => diskGuardStep?.()],
+          // Incidents (W2): derive, correlate and ticket; before the scheduler so the gates see fresh rows.
+          ["incidents", () => incidentTick()],
           ["scheduler", () => cfg.loopSchedulerEnabled && tickLoops()],
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
