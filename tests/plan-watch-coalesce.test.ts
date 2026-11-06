@@ -128,8 +128,10 @@ test("fix1: a plan git cannot see (not a repo) still flushes its deferred revisi
   await onRunEndPlans(r.deps, { ...r.run }, { paths: r.watch.paths() });
   expect(r.posts).toHaveLength(2);
   const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  // The run is over, so no writer is held: the approval is an Execute (it needs the todo queue, which
+  // this rig has none of). What matters here is that the newest card landed, so the tap is not refused as stale.
   const res = await applyPlanAction(r.deps, plan.id, "approve", plan.version, { canResume: true });
-  expect(res.ok).toBe(true);
+  expect(res.text).toBe("the todo queue is unavailable — Execute needs it");
 });
 
 test("fix2: a held plan revised small, then converted at the run end, leaves exactly one open review decision", async () => {

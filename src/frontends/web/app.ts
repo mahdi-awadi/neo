@@ -1647,12 +1647,13 @@ function planAction(id: number, action: string, version: number, btn: Element | 
   return act(btn, "/api/plan", { id, action, version }).then((r) => {
       const d = (r.data ?? {}) as Any;
       const row = feedMsg("⋯ " + linesHtml(r.text), "me", null);
-      // A done plan (ADR-0034): the reply says why nothing started and offers Run anyway.
-      if (d.offer === "anyway") {
+      // A done or busy plan (ADR-0034): the reply says why nothing started and offers Run anyway / Run after it.
+      if (d.offer === "anyway" || d.offer === "after") {
+        const offer: string = d.offer;
         const b = document.createElement("button");
         b.className = "chip";
-        b.textContent = tx("threads.planAction.anyway");
-        b.onclick = () => void planAction(id, "anyway", version, b);
+        b.textContent = offer === "after" ? tx("threads.planAction.after") : tx("threads.planAction.anyway");
+        b.onclick = () => void planAction(id, offer, version, b);
         row.appendChild(b);
       }
       if (TH.open !== undefined) openThread(TH.open);

@@ -11,7 +11,7 @@ import { faults } from "./fault";
 import type { Trace } from "./trace";
 import type { TodoQueue } from "./todo-queue";
 import type { Registry } from "./registry";
-import { finishedUnit, isSpec, judgeExecute, planSteps, specRefs, verdictText, type Progress } from "./plan-execute";
+import { finishedUnit, isSpec, judgeExecute, planProgress, planSteps, specRefs, verdictText, type Progress } from "./plan-execute";
 import { classifyPlan } from "./plan-gate";
 import { reviewQuestion } from "./plan-review";
 
@@ -231,8 +231,10 @@ function regexList(v: unknown): string[] | undefined {
  *  - `stop` — a small plan the worker is building: drop it and stop the project's live session.
  *  - `done` — mark a building plan finished.  `drop` — abandon it.
  *  - `execute` — Approve & build's engine verb, kept for old cards and the API; no card shows it.
- *  - `anyway` — Run anyway: an Execute that skips only the done check, offered on a "done" reply. */
-export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "stop" | "done" | "drop";
+ *  - `anyway` — Run anyway: an Execute that skips only the done check, offered on a "done" reply.
+ *  - `after` — Run after it: an Execute that skips only the busy check; the todo queue runs it behind
+ *    the work that holds the design. Offered on a "busy" reply. */
+export type PlanAction = "approve" | "changes" | "execute" | "anyway" | "after" | "stop" | "done" | "drop";
 
 /** The button label of each action. The console's English catalogue (`threads.planAction`) has the
  *  same labels (a test keeps them equal). */
@@ -241,6 +243,7 @@ export const PLAN_LABELS: Record<PlanAction, string> = {
   changes: "Changes",
   execute: "Execute",
   anyway: "Run anyway",
+  after: "Run after it",
   stop: "Stop",
   done: "Done",
   drop: "Drop",
@@ -770,13 +773,22 @@ function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction): void {
 export interface PlanActionResult {
   ok: boolean;
   text: string;
-  offer?: "anyway";
+  offer?: "anyway" | "after";
   resume?: { decisionId: string; answer: string };
 }
 
 /** The brief a held worker resumes with on Approve & build. */
 export function approvalAnswer(cfg: PlansCfg, path: string): string {
   return `Approved by the operator. ${cfg.executeBrief.replaceAll("{path}", path)}`;
+}
+
+/** Whether a live session is still held on exactly this plan (its run is going and the watch names
+ *  this path). Only that one session can be resumed by Approve & build; a writer that is gone, ending
+ *  or busy with another order resumes nothing, so the approval queues a build of its own instead. */
+function heldOnPlan(deps: PlanDeps, plan: PlanRow): boolean {
+  const reg = deps.registry;
+  const live = reg?.findByFolder(plan.folder);
+  return live?.status === "running" && reg!.getControl(live.id)?.held?.() === plan.path;
 }
 
 /** An operator tap (Telegram, web, a command). The plan moves only here and on the checkbox count.
@@ -787,7 +799,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   const plan = ledger.planById(planId);
   if (!plan) return { ok: false, text: `no plan #${planId}` };
   if (version !== undefined && version !== plan.version) return { ok: false, text: `this card is v${version} — the newest is v${plan.version}; use that card` };
-  const builds = action === "approve" || action === "execute" || action === "anyway";
+  const builds = action === "approve" || action === "execute" || action === "anyway" || action === "after";
   // Building acts on the text the operator read: refused when the file changed after the newest card
   // and that version has not reached them yet (held back by the cap, or its post failed). Only while
   // a new card can still come: with sending off, there is nothing to wait for.
@@ -803,8 +815,14 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
   switch (action) {
     case "changes":
       return { ok: true, text: "Reply to the plan with your changes — they go to the worker that wrote it." };
-    case "done":
+    case "done": {
+      // Never done while a step is left that a worker may do (a build that ended early leaves them open).
+      const content = readPlan(plan.folder, plan.path, deps.cfg.maxBytes);
+      const p = content === undefined ? undefined : planProgress(plan.folder, content, deps.cfg);
+      const open = p ? p.total - p.done - p.gated : 0;
+      if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or Drop the plan.` };
       return settle(deps, plan, "done", action, "Marked done");
+    }
     case "drop":
       return settle(deps, plan, "abandoned", action, "Dropped");
     case "stop": {
@@ -815,7 +833,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     case "approve": {
       // A worker held on this plan resumes and builds it: the frontend answers its decision.
       const dec = plan.decisionId ? ledger.decisionById(plan.decisionId) : undefined;
-      if (opts.canResume && plan.heldAt !== undefined && dec?.status === "open") {
+      if (opts.canResume && plan.heldAt !== undefined && dec?.status === "open" && heldOnPlan(deps, plan)) {
         const building = ledger.upsertPlan({ ...plan, status: "executing", heldAt: undefined });
         ledger.recordEvent("plan_approved", { folder: plan.folder, data: { planId: plan.id, path: plan.path, resumed: true } });
         await refreshCard(deps, building);
@@ -825,7 +843,8 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
     }
     case "execute":
     case "anyway":
-      return executePlan(deps, plan, action === "anyway");
+    case "after":
+      return executePlan(deps, plan, action === "anyway", action === "after");
   }
 }
 
@@ -840,14 +859,14 @@ async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action:
 /** Execute (ADR-0034): judge it first. Only a `run` verdict queues a todo, for the plan row of the
  *  folder that runs it (registered if that folder never sent the plan). Every other verdict is a reply
  *  that says why nothing new started. */
-async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean): Promise<PlanActionResult> {
+async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false): Promise<PlanActionResult> {
   const { ledger } = deps;
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
-  const verdict = judgeExecute(deps, plan, { anyway });
+  const verdict = judgeExecute(deps, plan, { anyway, after });
   if (verdict.kind !== "run") {
     ledger.recordEvent("plan_execute_refused", { folder: plan.folder, data: { planId: plan.id, path: plan.path, verdict: verdict.kind } });
-    return { ok: false, text: verdictText(verdict), ...(verdict.kind === "done" ? { offer: "anyway" as const } : {}) };
+    return { ok: false, text: verdictText(verdict), ...(verdict.kind === "done" ? { offer: "anyway" as const } : verdict.kind === "busy" ? { offer: "after" as const } : {}) };
   }
   let target = plan;
   if (verdict.folder !== plan.folder || verdict.path !== plan.path) {
@@ -862,7 +881,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean): Prom
   // it, only status and todo are written over a fresh read (a run end may have moved the plan).
   const before = rows.map((r) => ({ id: r.id, status: r.status }));
   for (const r of rows) ledger.upsertPlan({ ...r, status: "executing" });
-  const setStatus = (patch: (id: number) => Pick<PlanRow, "status"> & Partial<Pick<PlanRow, "todoId">>) => {
+  const setStatus = (patch: (id: number) => Pick<PlanRow, "status"> & Partial<Pick<PlanRow, "todoId" | "heldAt">>) => {
     for (const { id } of before) {
       const now = ledger.planById(id);
       if (now) ledger.upsertPlan({ ...now, ...patch(id) });
@@ -884,7 +903,8 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean): Prom
     restore(); // refused or held: nothing runs, the plan stays where it was
     return { ok: false, text };
   }
-  setStatus(() => ({ status: "executing", todoId: todo.id }));
+  // The build is its own todo now: no writer waits on the plan any more.
+  setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
   answerCard(deps, plan, "execute");
   for (const { id } of before) {
     const row = ledger.planById(id);

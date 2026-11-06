@@ -44,6 +44,9 @@ import { spawnSync } from "node:child_process";
 import { openLedger } from "../src/engine/ledger";
 import { applyPlanAction, type PlanDeps, type PostPlan, type EditPlanCard } from "../src/engine/plans";
 import { createPlanWatch } from "../src/engine/plan-watch";
+import { createRegistry } from "../src/engine/registry";
+import type { TodoQueue } from "../src/engine/todo-queue";
+import type { DispatchDeps } from "../src/engine/dispatch";
 
 const PLAN = "docs/superpowers/plans/bars.md";
 const BIG = "# Wallet bars\n### Task 1: table\n- [ ] add the bars migration\n- [ ] charge the wallet\n";
@@ -71,6 +74,63 @@ function rig(o: { mayHold?: () => boolean; forceApproval?: boolean } = {}) {
   return { dir, ledger, posts, edits, deps, watch, held, write };
 }
 
+/** A live session in the rig's folder, with the given plan as the one it is held on (undefined: busy elsewhere). */
+function holdSession(r: ReturnType<typeof rig>, heldPlan: string | undefined, status: "running" | "idle" = "running") {
+  r.deps.registry ??= createRegistry();
+  const s = r.deps.registry.add({ id: "o-writer", source: "neo", folder: r.dir, task: "write the plan", chatId: 42, createdAt: 0 }, 0);
+  r.deps.registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, held: () => heldPlan });
+  r.deps.registry.setStatus(s.id, status);
+  return s;
+}
+/** A todo queue that records what Execute queues. */
+function queueRig(r: ReturnType<typeof rig>) {
+  const submitted: Array<Parameters<TodoQueue["submit"]>[0]> = [];
+  r.deps.todo = {
+    submit: async (p: Parameters<TodoQueue["submit"]>[0]) => {
+      submitted.push(p);
+      const t = r.ledger.addTodo({ project: p.project, folder: p.project, brief: p.brief, workClass: p.workClass, createdBy: "operator", cause: p.cause, planId: p.planId });
+      return `→ dispatching (todo #${t.id})`;
+    },
+    launcher: () => ({ deps: {} as DispatchDeps, replyChat: 42 }),
+  } as unknown as TodoQueue;
+  return submitted;
+}
+
+test("step 5 / 1: Approve & build resumes only a session still held on exactly this plan", async () => {
+  const r = rig();
+  await r.write(PLAN, BIG);
+  const plan = r.ledger.planByPath(r.dir, PLAN)!;
+  const submitted = queueRig(r);
+  holdSession(r, PLAN);
+  const res = await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
+  expect(res.resume).toBeDefined();
+  expect(submitted).toEqual([]);
+});
+
+for (const [name, heldPlan, status] of [
+  ["its writer is gone (no session)", "none", "running"],
+  ["its writer is busy with another order", undefined, "running"],
+  ["its writer is held on another plan", "docs/superpowers/plans/other.md", "running"],
+  ["its writer's run is ending", PLAN, "idle"],
+] as const) {
+  test(`step 5 / 1: ${name} — Approve & build queues a NEW build todo, never a resume`, async () => {
+    const r = rig();
+    await r.write(PLAN, BIG);
+    const plan = r.ledger.planByPath(r.dir, PLAN)!;
+    const submitted = queueRig(r);
+    if (heldPlan !== "none") holdSession(r, heldPlan, status);
+    const res = await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
+    expect(res.resume).toBeUndefined();
+    expect(res.ok).toBe(true);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({ planId: plan.id, engineSize: "big" });
+    const row = r.ledger.planById(plan.id)!;
+    expect(row).toMatchObject({ status: "executing" });
+    expect(row.todoId).toBeNumber();
+    expect(row.heldAt).toBeUndefined();
+  });
+}
+
 test("AC3: a big plan written mid-run is sent at once and holds the worker until it is approved", async () => {
   const r = rig();
   await r.write(PLAN, BIG);
@@ -92,6 +152,7 @@ test("AC3: a big plan written mid-run is sent at once and holds the worker until
   expect(r.watch.steer("mcp__neo__send_file", { path: PLAN })).toBeUndefined();
   expect(r.watch.steer("Edit", { file_path: join(r.dir, PLAN) })).toBeUndefined();
   // Approve & build: the frontend resumes the held worker; the hold lifts.
+  holdSession(r, PLAN);
   const res = await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
   expect(res).toMatchObject({ ok: true, resume: { decisionId: plan.decisionId, answer: expect.stringContaining(`Approved by the operator. Execute the plan at ${PLAN}`) } });
   expect(r.ledger.planById(plan.id)).toMatchObject({ status: "executing" });
@@ -279,6 +340,7 @@ test("plans() lists the plans the watch registered; approvedHeld() is true once 
   const plan = r.ledger.planByPath(r.dir, PLAN)!;
   expect(r.watch.plans()).toEqual([r.ledger.planByPath(r.dir, "docs/superpowers/plans/a.md")!.id, plan.id]);
   expect(r.watch.approvedHeld()).toBe(false);
+  holdSession(r, PLAN);
   await applyPlanAction(r.deps, plan.id, "approve", 1, { canResume: true });
   expect(r.ledger.planById(plan.id)!.status).toBe("executing");
   expect(r.watch.approvedHeld()).toBe(true);

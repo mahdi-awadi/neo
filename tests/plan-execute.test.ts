@@ -301,3 +301,119 @@ test("AC3: the engine's own row writes (a card send, a refused tap) are not 'tic
   registry.setStatus(s.id, "running");
   expect(judgeExecute(deps, row(ledger, dir, PLAN))).toMatchObject({ kind: "run" });
 });
+
+// Roadmap step 5 / 3: a plan file with no checkboxes takes its progress from the spec it names (the
+// W1/W2 plans: "Progress is ticked in the spec's §N"). A plan with no steps never counted as finished,
+// so a tap on its card after the phase was done queued a pointless todo.
+const SPEC_PLAN = `# W1 plan\n\n**Spec:** \`${SPEC}\`\n\nProgress is ticked in the spec's section 12; this file has no boxes.\n`;
+const SPEC_TICKED = "# Parity design\n\n## 12 Tasks\n- [x] T1\n- [x] T2\n";
+const SPEC_OPEN = "# Parity design\n\n## 12 Tasks\n- [x] T1\n- [ ] T2\n";
+
+test("step 5 / 3: a plan without boxes is done when the spec it names is finished — Execute answers done, queues nothing", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, SPEC_PLAN);
+  put(dir, SPEC, SPEC_OPEN);
+  await seen(deps, dir, "gold");
+  put(dir, SPEC, SPEC_TICKED);
+  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  expect(r.ok).toBe(false);
+  expect(r.text).toContain("already done");
+  expect(r.text).toContain("2/2");
+  expect(r.offer).toBe("anyway");
+  expect(submitted).toHaveLength(0);
+});
+
+test("step 5 / 3: while the named spec has open steps the plan without boxes runs", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, SPEC_PLAN);
+  put(dir, SPEC, SPEC_OPEN);
+  await seen(deps, dir, "gold");
+  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  expect(r.ok).toBe(true);
+  expect(submitted).toHaveLength(1);
+});
+
+test("step 5 / 3: a plan without boxes whose spec is finished at first sight is recorded done, not sent", async () => {
+  const dir = repo();
+  const { ledger, deps } = rig();
+  put(dir, PLAN, SPEC_PLAN);
+  put(dir, SPEC, SPEC_TICKED);
+  await seen(deps, dir, "gold");
+  expect(row(ledger, dir, PLAN).status).toBe("done");
+});
+
+test("step 5 / 3: a plan without boxes that names no spec with boxes is never finished", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, `# Prose only\n\nSpec: \`${SPEC}\`\n`);
+  put(dir, SPEC, SPEC_BODY);
+  await seen(deps, dir, "gold");
+  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  expect(r.ok).toBe(true);
+  expect(submitted).toHaveLength(1);
+});
+
+// Roadmap step 5 / 2: a plan is never marked done while it has open steps a worker may still do.
+test("step 5 / 2: the Done tap is refused while the file has open steps; it works once they are ticked or gated", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  const id = row(ledger, dir, PLAN).id;
+  ledger.upsertPlan({ ...row(ledger, dir, PLAN), status: "executing" });
+  const refused = await applyPlanAction(deps, id, "done");
+  expect(refused.ok).toBe(false);
+  expect(refused.text).toContain("1 open step");
+  expect(row(ledger, dir, PLAN).status).toBe("executing");
+  put(dir, PLAN, GATED);
+  expect(await applyPlanAction(deps, id, "done")).toEqual({ ok: true, text: "Marked done" });
+  expect(row(ledger, dir, PLAN).status).toBe("done");
+  expect(submitted).toHaveLength(0);
+});
+
+// Roadmap step 5 / 4: "busy" names what holds the design and offers "run after it".
+test("step 5 / 4: busy names the todo that holds the design and offers Run after it; the tap queues the build behind it", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  const holder = ledger.addTodo({ project: dir, folder: dir, brief: `Execute the plan at ${PLAN} task by task.`, workClass: "interactive", createdBy: "operator" });
+  const id = row(ledger, dir, PLAN).id;
+  const busy = await applyPlanAction(deps, id, "execute");
+  expect(busy.ok).toBe(false);
+  expect(busy.text).toContain(`todo #${holder.id}`);
+  expect(busy.text).toContain("Run after it");
+  expect(busy.offer).toBe("after");
+  expect(submitted).toHaveLength(0);
+  const after = await applyPlanAction(deps, id, "after");
+  expect(after.ok).toBe(true);
+  expect(submitted).toHaveLength(1);
+  expect(submitted[0]).toMatchObject({ planId: id });
+  expect(row(ledger, dir, PLAN)).toMatchObject({ status: "executing" });
+});
+
+test("step 5 / 4: busy names the session that holds the design", async () => {
+  const dir = repo();
+  const { ledger, registry, deps } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  const s = registry.add({ id: "o1", source: "neo", folder: dir, task: `Execute ${PLAN}`, chatId: 42, createdAt: 0 }, 0);
+  registry.setStatus(s.id, "running");
+  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "execute");
+  expect(r.text).toContain(`session ${s.name}`);
+  expect(r.offer).toBe("after");
+});
+
+test("step 5 / 4: Run after it does not skip the done check", async () => {
+  const dir = repo();
+  const { ledger, deps, submitted } = rig();
+  put(dir, PLAN, OPEN);
+  await seen(deps, dir, "gold");
+  put(dir, PLAN, DONE);
+  const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "after");
+  expect(r.ok).toBe(false);
+  expect(r.text).toContain("already done");
+  expect(submitted).toHaveLength(0);
+});

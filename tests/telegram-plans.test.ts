@@ -109,11 +109,18 @@ function rig(o: { held?: boolean } = {}) {
     const result = method === "sendMessage" ? { message_id: nextId++, date: 0, chat: { id: payload.chat_id, type: "private" }, text: payload.text } : true;
     return new Response(JSON.stringify({ ok: true, result }), { headers: { "content-type": "application/json" } });
   }) as unknown as typeof globalThis.fetch;
+  const registry = createRegistry();
+  if (o.held) {
+    // The writer is still held on the plan (a resume needs that, see applyPlanAction).
+    const s = registry.add({ id: "o-writer", source: "neo", folder: "/home/gold", task: "write the plan", chatId: ADMIN, createdAt: 0 }, 0);
+    registry.attachControl(s.id, { followUp: () => {}, interrupt: async () => {}, held: () => "plans/a.md" });
+    registry.setStatus(s.id, "running");
+  }
   const edits: Array<{ messageId: number; caption: string; actions: string[] }> = [];
   const editPlan: EditPlanCard = async (at, card) => (edits.push({ messageId: at.messageId, caption: card.caption, actions: card.actions }), true);
   // Draining: a resumed pipeline refuses instead of starting a real worker in the test.
   const reload = { editPlan, lifecycle: { draining: () => true } };
-  const bot = createTelegramBot(cfg, ledger, admin, createRegistry(), createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), openTrustStore(":memory:"), undefined, undefined, undefined, reload, undefined, { botInfo, client: { fetch } });
+  const bot = createTelegramBot(cfg, ledger, admin, registry, createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), openTrustStore(":memory:"), undefined, undefined, undefined, reload, undefined, { botInfo, client: { fetch } });
   let updateId = 1;
   const chat = { id: ADMIN, type: "private" as const, first_name: "Neo" };
   const from = { id: ADMIN, is_bot: false, first_name: "Neo" };

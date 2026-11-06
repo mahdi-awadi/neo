@@ -264,6 +264,9 @@ test("Approve & build with no worker held is an Execute; Done and Drop move the 
   expect(await applyPlanAction({ ...deps, todo }, a.id, "approve")).toEqual({ ok: false, text: "already building as #1" });
   // Done is for a plan being built; the API cannot skip the buttons' rules.
   expect(await applyPlanAction(deps, b.id, "done")).toEqual({ ok: false, text: "a plan that is awaiting cannot be marked done" });
+  // ...and never while steps are open: a build that ended early is not a finished plan.
+  expect((await applyPlanAction(deps, a.id, "done")).text).toContain("2 open steps");
+  put(dir, PLAN, "# Fare list port\n- [x] one\n- [x] two\n");
   expect(await applyPlanAction(deps, a.id, "done")).toEqual({ ok: true, text: "Marked done" });
   expect(ledger.planById(a.id)!.status).toBe("done");
   expect(await applyPlanAction(deps, a.id, "drop")).toEqual({ ok: false, text: "this plan is already done" });
@@ -675,8 +678,9 @@ test("an operator-done plan (it was executed) stays done when its file gains a s
   const plan = ledger.planByPath(dir, PLAN)!;
   const { todo } = fakeTodo(ledger);
   await applyPlanAction({ ...deps, todo }, plan.id, "execute");
-  await applyPlanAction(deps, plan.id, "done");
-  put(dir, PLAN, BODY + "- [ ] more\n");
+  put(dir, PLAN, DONE_BODY); // Done needs every step ticked (roadmap step 5)
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
+  put(dir, PLAN, DONE_BODY + "- [ ] more\n");
   await onRunEndPlans(deps, { project: "gold", folder: dir, chatId: 42 });
   expect(posts).toHaveLength(1);
   expect(ledger.planById(plan.id)!.status).toBe("done");

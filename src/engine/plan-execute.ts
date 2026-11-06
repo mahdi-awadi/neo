@@ -88,6 +88,19 @@ function progressOf(md: string, cfg: PlansCfg): Progress {
   return { done: steps.length - open.length, total: steps.length, gated, finished: steps.length > 0 && gated === open.length };
 }
 
+/** A plan file's progress. A file with boxes counts its own. One with no boxes (the W1/W2 plans: "progress
+ *  is ticked in the spec's §N") takes the progress of the specs it names that have boxes; with none, it
+ *  has no progress and is never finished. `folder` is where the spec paths resolve. */
+export function planProgress(folder: string, md: string, cfg: PlansCfg): Progress {
+  const own = progressOf(md, cfg);
+  if (own.total > 0) return own;
+  const specs = specRefs(md)
+    .filter(isSpec)
+    .map((ref) => progressOf(readText(join(folder, ref), cfg.maxBytes) ?? "", cfg))
+    .filter((p) => p.total > 0);
+  return specs.length ? sumProgress(specs) : own;
+}
+
 /** The plans of a spec, added up: finished when every one is. */
 function sumProgress(plans: Progress[]): Progress {
   return plans.reduce((a, p) => ({ done: a.done + p.done, total: a.total + p.total, gated: a.gated + p.gated, finished: a.finished && p.finished }), { done: 0, total: 0, gated: 0, finished: true });
@@ -98,10 +111,10 @@ function sumProgress(plans: Progress[]): Progress {
  *  by the plans that name it, when it has at least one and every one is finished. */
 export function finishedUnit(cfg: PlansCfg, folder: string, path: string, content: string, git: GitRunner = defaultGit): Progress | undefined {
   if (!isSpec(path)) {
-    const p = progressOf(content, cfg);
+    const p = planProgress(folder, content, cfg);
     return p.finished ? p : undefined;
   }
-  const plans = plansOfSpec(folder, path, cfg, git).map((p) => progressOf(readText(join(folder, p), cfg.maxBytes) ?? "", cfg));
+  const plans = plansOfSpec(folder, path, cfg, git).map((p) => planProgress(folder, readText(join(folder, p), cfg.maxBytes) ?? "", cfg));
   const sum = sumProgress(plans);
   return plans.length > 0 && sum.finished ? sum : undefined;
 }
@@ -132,8 +145,9 @@ export type ExecuteVerdict =
 const ACTIVE: TodoStatus[] = ["queued", "running", "retry", "waiting"];
 const TODO_STATE: Record<string, string> = { queued: "queued", running: "running", retry: "waiting to retry", waiting: "waiting on a decision" };
 
-/** Decide one Execute (ADR-0034). `anyway`: the operator's Run anyway, which skips only the done check. */
-export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: boolean; now?: number } = {}): ExecuteVerdict {
+/** Decide one Execute (ADR-0034). `anyway`: the operator's Run anyway, which skips only the done check.
+ *  `after`: the operator's Run after it, which skips only the busy check (the queue runs it behind). */
+export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: boolean; after?: boolean; now?: number } = {}): ExecuteVerdict {
   const git = deps.git ?? defaultGit;
   const { cfg, ledger } = deps;
   const now = opts.now ?? Date.now();
@@ -155,7 +169,7 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
   let target = plan.path;
   let unit: string[];
   if (isSpec(plan.path)) {
-    const plans = plansOfSpec(folder, plan.path, cfg, git).map((path) => ({ path, progress: progressOf(readText(join(folder, path), cfg.maxBytes) ?? "", cfg) }));
+    const plans = plansOfSpec(folder, plan.path, cfg, git).map((path) => ({ path, progress: planProgress(folder, readText(join(folder, path), cfg.maxBytes) ?? "", cfg) }));
     unit = [plan.path, ...plans.map((p) => p.path)];
     const candidates = opts.anyway ? plans : plans.filter((p) => !p.progress.finished);
     if (candidates.length > 1) return { kind: "choose", spec: plan.path, plans: candidates };
@@ -171,9 +185,11 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
 
   // The file is the truth (rule 1): read it now, not the row's last count.
   if (!opts.anyway) {
-    const progress = progressOf(readText(join(folder, target), cfg.maxBytes) ?? "", cfg);
+    const progress = planProgress(folder, readText(join(folder, target), cfg.maxBytes) ?? "", cfg);
     if (progress.finished) return { kind: "done", path: target, progress };
   }
+
+  if (opts.after) return { kind: "run", path: target, folder, notes: [...notes, "after the work that holds it"] };
 
   // Already in hand anywhere in this repository (rule 2).
   const inUnit = (path: string | undefined) => path !== undefined && unit.includes(path);
@@ -228,8 +244,8 @@ export function verdictText(v: Exclude<ExecuteVerdict, { kind: "run" }>): string
     }
     case "busy":
       return v.where.startsWith("session ")
-        ? `⏳ ${v.path}: ${v.where}. Nothing new started.`
-        : `⏳ ${v.path} is already ${v.where}. Nothing new started.`;
+        ? `⏳ ${v.path}: ${v.where}. Nothing new started. Tap Run after it to queue the build behind it.`
+        : `⏳ ${v.path} is already ${v.where}. Nothing new started. Tap Run after it to queue the build behind it.`;
     case "choose":
       return `📄 ${v.spec} has ${v.plans.length} open plans. Nothing started — Execute the plan you want:\n${v.plans.map((p) => `• ${p.path} (${p.progress.done}/${p.progress.total})`).join("\n")}`;
   }

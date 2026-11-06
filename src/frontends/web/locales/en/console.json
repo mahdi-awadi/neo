@@ -313,6 +313,7 @@
       "changes": "Changes",
       "execute": "Execute",
       "anyway": "Run anyway",
+      "after": "Run after it",
       "stop": "Stop",
       "done": "Done",
       "drop": "Drop"
