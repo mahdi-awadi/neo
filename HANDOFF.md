@@ -6,6 +6,13 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-06: plan edits coalesce into one card (ADR-0088, `74163d7`, on dev, restart-gated)
+
+A running worker's plan edits no longer post a Telegram file per save (eticket-v3 reached v36). Mid-run: sent once
+when first written; an approval plan's revision at most once per `plans.reviseMinIntervalMinutes` (5); other edits
+only redraw the caption; quick/standard orders stream nothing unless held. The run end flushes the newest version
+once (also for the watch's own plans git cannot see). Live after the operator's `/reload`. Not pushed.
+
 # HANDOFF — 2026-11-03: Codex writer conflict queue hold (ADR-0082, local source only)
 
 Ownership errors now have a separate non-retryable `session_conflict` outcome. The same todo is
