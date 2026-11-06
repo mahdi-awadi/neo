@@ -104,3 +104,28 @@ test("the reasons are filled from the item's facts (todo as #N, the policy hash 
   expect(whyEn(un, now)).toBe("");
   expect(badgeLabel("acceptance")).toBe("Waiting for your check");
 });
+
+// ── WCCA W2 T26 (ADR-0086): loop and incident kinds explain themselves in EN and AR ──────────────────
+import { LOOP_KINDS, INCIDENT_KINDS } from "../src/engine/needs-you";
+
+test("T26: each loop and incident kind has a badge, reason and next step in both catalogues, and its facts fill the reason", () => {
+  const facts: Record<string, Record<string, string | number>> = {
+    loop_observing: { loop: "docs-sweep" },
+    incident_source_refused: { project: "gold", key: "sentry:gold" },
+  };
+  for (const k of [...LOOP_KINDS, ...INCIDENT_KINDS]) {
+    for (const cat of [en, ar] as unknown as Array<{ att: Record<string, Record<string, string>> }>) {
+      for (const section of ["kind", "why", "next"]) expect(cat.att[section]![k]?.trim().length, `${section}.${k}`).toBeGreaterThan(0);
+    }
+    const e = explainAttention(row({ source: k === "loop_observing" ? "loop" : "incident", kind: k, key: "x", title: "t", facts: facts[k] ?? { incident: 12, project: "gold", fingerprint: "fp", state: "open", events: 14 } }));
+    expect(e.badge).toBe(k);
+    expect(e.reasonOk, k).toBe(true);
+    expect(whyEn(e, 10_000)).not.toContain("?");
+  }
+  expect(whyEn(explainAttention(row({ source: "incident", kind: "incident_reopened", key: "incident:12", title: "t", facts: { incident: 12, project: "gold", fingerprint: "fp", state: "open", events: 14 } })), 1)).toContain("12");
+  expect(explainAttention(row({ source: "incident", kind: "incident_stuck", key: "i", title: "t", facts: { project: "gold" } })).reasonOk).toBe(false);
+  for (const k of ["golive", "resolve", "deployed"]) {
+    expect((en as { attention: Record<string, string> }).attention[k]).toBeTruthy();
+    expect((ar as { attention: Record<string, string> }).attention[k]).toBeTruthy();
+  }
+});

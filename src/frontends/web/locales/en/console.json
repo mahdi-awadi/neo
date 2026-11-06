@@ -317,7 +317,10 @@
     "failed": "That action did not reach Neo — try again.",
     "accept": "accept",
     "reject": "reject",
-    "reverify": "re-verify"
+    "reverify": "re-verify",
+    "golive": "go live",
+    "resolve": "resolve",
+    "deployed": "deployed"
   },
   "pj": {
     "pick": "Pick a project to see its dashboard.",
@@ -498,7 +501,14 @@
       "policy_changed": "Verification policy changed",
       "acceptance": "Waiting for your check",
       "verify_unavailable": "Could not verify",
-      "verdict_stale": "Changed after verification"
+      "verdict_stale": "Changed after verification",
+      "loop_observing": "Loop in observe mode",
+      "incident_reopened": "Incident came back",
+      "incident_no_todo": "Incident without a todo",
+      "incident_stuck": "Incident stuck",
+      "incident_no_test": "Fix without a test",
+      "incident_undeployed": "Fix not deployed",
+      "incident_source_refused": "Incident source refused"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -535,7 +545,14 @@
       "policy_changed": "This project's verification policy changed (new policy {{hash}}). Neo keeps the accepted policy until you accept this one.",
       "acceptance": "Todo {{todo}} is ready, but {{unmet}} acceptance items wait for your check: {{items}}.",
       "verify_unavailable": "Todo {{todo}} could not be verified: {{reason}}.",
-      "verdict_stale": "Todo {{todo}} changed after it was verified: {{reason}}."
+      "verdict_stale": "Todo {{todo}} changed after it was verified: {{reason}}.",
+      "loop_observing": "Loop {{loop}} ran in observe mode: it read and reported but changed nothing.",
+      "incident_reopened": "Incident {{incident}} in {{project}} ({{events}} events) came back after its fix.",
+      "incident_no_todo": "Incident {{incident}} in {{project}} ({{events}} events) is {{state}} and no todo works on it.",
+      "incident_stuck": "Incident {{incident}} in {{project}} is {{state}}: the sweep tried and gave up.",
+      "incident_no_test": "Incident {{incident}} in {{project}} has a fix but no regression test.",
+      "incident_undeployed": "Incident {{incident}} in {{project}} has a verified fix that is not deployed yet.",
+      "incident_source_refused": "The incident source {{key}} for {{project}} is refused by the data policy."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -572,7 +589,14 @@
       "policy_changed": "Accept makes the next orders use the new policy. Snooze or dismiss keeps the old one.",
       "acceptance": "Accept marks the todo done. Reject fails it.",
       "verify_unavailable": "Re-verify checks the folder again under the accepted policy.",
-      "verdict_stale": "Re-verify checks the folder again at its current state."
+      "verdict_stale": "Re-verify checks the folder again at its current state.",
+      "loop_observing": "Go live lets the next fire act for real. Snooze or dismiss keeps it in observe mode.",
+      "incident_reopened": "→ todo queues a bug fix with the incident details. Resolve closes the incident.",
+      "incident_no_todo": "→ todo queues a bug fix with the incident details. Resolve closes the incident.",
+      "incident_stuck": "→ todo queues a new bug fix. Resolve closes the incident.",
+      "incident_no_test": "Ask the worker for a regression test, or snooze or dismiss this item.",
+      "incident_undeployed": "Deployed starts the observe window. Resolve closes the incident.",
+      "incident_source_refused": "Change the data policy for this source, or snooze or dismiss this item."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",

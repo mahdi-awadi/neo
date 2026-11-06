@@ -19,6 +19,10 @@ import { attentionClass } from "./needs-you";
 import { factsOf } from "./attention-facts";
 import { headOf } from "./git-read";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
+import { effectiveLoops } from "./loops";
+import { setLoopObserve } from "./loop-fire";
+import { incidentBrief, operatorStep, type IncidentRow } from "./incidents";
+import { DEFAULT_INCIDENTS_CFG } from "./diagnose-cfg";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
 
 /** Bound on the worktree status read and remove. */
@@ -28,8 +32,8 @@ const REMOVE_CONFIRM_MS = 5 * 60_000;
 /** Ignored files named by name in the warning (git collapses an ignored folder to one line). */
 const REMOVE_NAMED_MAX = 20;
 
-export type AttentionAction = "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify";
-const ACTIONS: AttentionAction[] = ["remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify"];
+export type AttentionAction = "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify" | "golive" | "resolve" | "deployed";
+const ACTIONS: AttentionAction[] = ["remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed"];
 export const isAttentionAction = (s: string): s is AttentionAction => (ACTIONS as string[]).includes(s);
 
 /** The Telegram button labels (engine text, like the plan buttons); snooze names its configured hours. */
@@ -41,6 +45,9 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "accept": return "accept";
     case "reject": return "reject";
     case "reverify": return "re-verify";
+    case "golive": return "go live";
+    case "resolve": return "resolve";
+    case "deployed": return "deployed";
     default: return "dismiss";
   }
 }
@@ -54,6 +61,19 @@ const VERIFY_ACTIONS: Record<string, AttentionAction[]> = {
   verdict_stale: ["reverify", "snooze", "dismiss"],
 };
 const VERIFY_TAPS: ReadonlySet<AttentionAction> = new Set(["accept", "reject", "reverify"]);
+
+/** The loop and incident kinds' taps (WCCA W2 spec 8.2). `→ todo` on an incident item has no brief template:
+ *  its brief is the incident's own (`incidentBrief`). */
+const W2_ACTIONS: Record<string, AttentionAction[]> = {
+  loop_observing: ["golive", "snooze", "dismiss"],
+  incident_reopened: ["todo", "resolve", "snooze"],
+  incident_no_todo: ["todo", "resolve", "snooze", "dismiss"],
+  incident_stuck: ["todo", "resolve", "snooze"],
+  incident_no_test: ["snooze", "dismiss"],
+  incident_undeployed: ["deployed", "resolve", "snooze"],
+  incident_source_refused: ["snooze", "dismiss"],
+};
+const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
 /** What a leftover worktree item knows (the git scan's facts, spec §8.6). */
 interface WorktreeFacts {
@@ -77,6 +97,8 @@ const worktreeFacts = (row: Pick<AttentionRow, "kind" | "detail">): WorktreeFact
 export function attentionActions(row: Pick<AttentionRow, "kind" | "detail">): AttentionAction[] {
   const verify = VERIFY_ACTIONS[row.kind];
   if (verify) return [...verify];
+  const w2 = W2_ACTIONS[row.kind];
+  if (w2) return [...w2];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -99,6 +121,8 @@ export interface AttentionActionDeps {
   currentPolicyHash?: (folder: string) => string | undefined;
   /** The verification limits the default resolver reads the policy with. */
   verifyCfg?: VerifyCfg;
+  /** The observe window an operator's `deployed` tap opens (config incidents.observeDays). Default: DEFAULT_INCIDENTS_CFG. */
+  incidentsCfg?: () => { observeDays: number };
 }
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
@@ -131,7 +155,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   if (!row) return { ok: false, text: `no attention item #${id}`, drop: true };
   if (row.resolvedAt !== undefined) return { ok: false, text: `#${id} is already resolved`, drop: true };
   // A verification tap only works on the kinds that offer it (one rule set for every surface).
-  if (VERIFY_TAPS.has(action) && !attentionActions(row).includes(action)) return { ok: false, text: `${action} does not apply to ${row.kind}` };
+  if ((VERIFY_TAPS.has(action) || W2_TAPS.has(action)) && !attentionActions(row).includes(action)) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   switch (action) {
     case "accept":
     case "reject":
@@ -141,6 +165,15 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         return await verifyTap(deps, row, action, now);
       } catch (e) {
         faults.report("attention.verifyTap", e, { id, action });
+        return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    case "golive":
+    case "resolve":
+    case "deployed":
+      try {
+        return w2Tap(deps, row, action, now);
+      } catch (e) {
+        faults.report("attention.w2Tap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
     case "snooze":
@@ -242,6 +275,39 @@ async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "
   return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
 }
 
+/** golive / resolve / deployed (spec 8.2). `golive` turns the loop's observe override off (which resolves its item);
+ *  `resolve` and `deployed` run the incident's operator step: a refusal returns `ok: false` and keeps the buttons. */
+function w2Tap(deps: AttentionActionDeps, row: AttentionRow, action: "golive" | "resolve" | "deployed", now: number): AttentionActionResult {
+  const { ledger } = deps;
+  if (action === "golive") {
+    const name = typeof factsOf(row).loop === "string" ? String(factsOf(row).loop) : row.key;
+    const loop = effectiveLoops(ledger).find((l) => l.name === name);
+    if (!loop) return { ok: false, text: `no loop named ${name}` };
+    setLoopObserve({ store: ledger, ledger, now }, loop, false, "operator");
+    ledger.updateAttention(row.id, { resolvedAt: now });
+    return { ok: true, text: `${name} is live — its next fire acts for real` };
+  }
+  const inc = incidentOf(ledger, row);
+  if (!inc) return { ok: false, text: `#${row.id} names no incident` };
+  const cfg = (deps.incidentsCfg ?? (() => DEFAULT_INCIDENTS_CFG))();
+  const step = operatorStep(inc, action, { observeDays: cfg.observeDays }, now);
+  if ("refusal" in step) return { ok: false, text: step.refusal };
+  ledger.transaction(() => {
+    ledger.updateIncident(inc.id, step.patch, now);
+    ledger.recordEvent(step.event.kind, { folder: inc.folder, at: now, data: step.event.data });
+    ledger.updateAttention(row.id, { resolvedAt: now });
+  });
+  return { ok: true, text: action === "resolve" ? `incident #${inc.id} resolved` : `incident #${inc.id} marked deployed — observed for ${cfg.observeDays} days` };
+}
+
+/** The incident an item is about: its `incident` fact, else the id in its `incident:<id>` key. */
+function incidentOf(ledger: Ledger, row: AttentionRow): IncidentRow | undefined {
+  const f = factsOf(row).incident;
+  const fromKey = /^incident:(\d+)$/.exec(row.key)?.[1];
+  const n = typeof f === "number" ? f : fromKey !== undefined ? Number(fromKey) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? ledger.incidentById(n) : undefined;
+}
+
 /** The cause of a project note: its operator message and that message's thread, when both are known. */
 function noteCause(ledger: Ledger, row: AttentionRow): { msgId: number; threadId: number } | undefined {
   if (row.source !== "note" || row.causeMsgId === undefined) return undefined;
@@ -275,7 +341,9 @@ async function toTodo(deps: AttentionActionDeps, row: AttentionRow): Promise<Att
   if (existing?.status === "failed" && deps.todo) return { ok: true, text: deps.todo.retry(existing.id) };
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher || !deps.trace) return { ok: false, text: "the todo queue is unavailable — → todo needs it" };
-  const brief = attentionBrief(row);
+  const inc = row.source === "incident" ? incidentOf(ledger, row) : undefined;
+  if (row.source === "incident" && !inc) return { ok: false, text: `#${row.id} names no incident` };
+  const brief = inc ? incidentBrief(inc) : attentionBrief(row);
   if (!brief) return { ok: false, text: `no brief template for ${row.kind}` };
   if (queueing.has(row.id)) return { ok: false, text: `#${row.id} is being queued` };
   queueing.add(row.id);
@@ -287,7 +355,7 @@ async function toTodo(deps: AttentionActionDeps, row: AttentionRow): Promise<Att
     // never "the thread's first todo" — the one in this folder that was not there before the submit.
     const before = ledger.newestTodoInThread(cause.threadId, row.folder)?.id ?? 0;
     const engineSize = attentionSize(row.kind, launcher.deps.sizes ?? DEFAULT_SIZES_CFG);
-    const text = await deps.todo.submit({ project: row.folder, brief, workClass: "interactive", cause, engineSize }, launcher.deps, launcher.replyChat);
+    const text = await deps.todo.submit({ project: row.folder, brief, workClass: "interactive", cause, engineSize, ...(inc ? { workKind: "bug" as const, incidentId: inc.id } : {}) }, launcher.deps, launcher.replyChat);
     const made = ledger.newestTodoInThread(cause.threadId, row.folder);
     const todo = made && made.id > before ? made : undefined;
     if (!todo || todo.status === "cancelled") return { ok: false, text }; // refused or held: nothing runs

@@ -163,3 +163,18 @@ test("a todo waiting for your check can be pinned (it is in the active set) and 
   expect(pin(led, `todo:${t.id}`, "pinned", 6)).toMatchObject({ ok: true });
   expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10).map((i) => i.ref)).toEqual([`todo:${t.id}`]);
 });
+
+// ── WCCA W2 T26 (ADR-0086, spec 8.2): loop and incident kinds need the operator ─────────────────────
+import { LOOP_KINDS, INCIDENT_KINDS } from "../src/engine/needs-you";
+
+test("T26: the loop and incident kinds are classed needs-you and listed", () => {
+  expect([...LOOP_KINDS]).toEqual(["loop_observing"]);
+  expect([...INCIDENT_KINDS].sort()).toEqual(["incident_no_test", "incident_no_todo", "incident_reopened", "incident_source_refused", "incident_stuck", "incident_undeployed"]);
+  const led = openLedger(":memory:");
+  const ids = [...LOOP_KINDS, ...INCIDENT_KINDS].map((k) => {
+    expect(CLASSED_KINDS.has(k)).toBe(true);
+    expect(attentionClass(k)).toBe("needs_you");
+    return led.insertAttention(item({ source: k === "loop_observing" ? "loop" : "incident", kind: k, key: `k:${k}`, title: `${k} item` }), 1);
+  });
+  expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10).map((i) => i.attentionId).sort()).toEqual([...ids].sort());
+});

@@ -355,3 +355,125 @@ test("ledger.newestPolicy is the newest saved row of the folder by created_at", 
   r.ledger.savePolicy("/home/other", "z", {}, 99);
   expect(r.ledger.newestPolicy("/home/gold")?.hash).toBe("b");
 });
+
+// ── WCCA W2 T26 (ADR-0086, spec 8.2): loop and incident items and their taps ─────────────────────────
+import { LOOPS } from "../src/engine/loops";
+import { LOOP_KINDS, INCIDENT_KINDS } from "../src/engine/needs-you";
+
+function w2Rig(opts: { queue?: boolean } = {}) {
+  const ledger = openLedger(":memory:");
+  const trace = createTrace({ ledger, registry: createRegistry() });
+  const { q, submitted } = fakeQueue(ledger);
+  const submits: Array<Record<string, unknown>> = [];
+  const todo = { ...(q as object), submit: async (p: Record<string, unknown> & { project: string; brief: string; cause?: { msgId: number; threadId: number } }) => {
+    submits.push(p);
+    submitted.push(p.brief);
+    const t = ledger.addTodo({ project: basename(p.project), folder: p.project, brief: p.brief, workClass: "interactive", createdBy: "operator", cause: p.cause }, 1000);
+    return `queued #${t.id}`;
+  } } as unknown as TodoQueue;
+  const inc = (state: "open" | "fix_verified" | "resolved" = "open") => {
+    const row = ledger.upsertIncidentFromSource({ project: "gold", folder: "/home/gold", source: "command", env: "dev", fingerprint: "fp", title: "boom", count: 14, firstSeen: 100, lastSeen: 200 }, 1000).row;
+    if (state !== "open") ledger.updateIncident(row.id, { state, ...(state === "fix_verified" ? { fixVerifiedAt: 1100 } : {}) }, 1100);
+    return row;
+  };
+  const item = (kind: string, key: string, facts: Record<string, string | number>, source: "incident" | "loop" = "incident") =>
+    raise(ledger, { project: "gold", folder: "/home/gold", source, kind, key, title: `${kind} ${key}`, severity: "normal", facts }, 1000);
+  return { ledger, submits, submitted, inc, item, deps: { ledger, todo: opts.queue === false ? undefined : todo, trace, snoozeMs: 24 * H } };
+}
+
+test("T26: each loop and incident kind offers exactly its spec 8.2 actions, with labels", () => {
+  const acts = (kind: string) => attentionActions({ kind, detail: undefined });
+  expect(acts("loop_observing")).toEqual(["golive", "snooze", "dismiss"]);
+  expect(acts("incident_reopened")).toEqual(["todo", "resolve", "snooze"]);
+  expect(acts("incident_no_todo")).toEqual(["todo", "resolve", "snooze", "dismiss"]);
+  expect(acts("incident_stuck")).toEqual(["todo", "resolve", "snooze"]);
+  expect(acts("incident_no_test")).toEqual(["snooze", "dismiss"]);
+  expect(acts("incident_undeployed")).toEqual(["deployed", "resolve", "snooze"]);
+  expect(acts("incident_source_refused")).toEqual(["snooze", "dismiss"]);
+  for (const k of [...LOOP_KINDS, ...INCIDENT_KINDS]) expect(acts(k).length).toBeGreaterThan(0);
+  for (const a of ["golive", "resolve", "deployed"]) expect(isAttentionAction(a)).toBe(true);
+  expect(attentionLabel("golive", 24)).toBe("go live");
+  expect(attentionLabel("resolve", 24)).toBe("resolve");
+  expect(attentionLabel("deployed", 24)).toBe("deployed");
+});
+
+test("T26: golive sets the loop's observe override off, records it and resolves the item", async () => {
+  const r = w2Rig();
+  const name = LOOPS[0]!.name;
+  r.ledger.setObserve(name, true);
+  const id = r.item("loop_observing", name, { loop: name }, "loop");
+  const out = await applyAttentionAction(r.deps, id, "golive", 5000);
+  expect(out).toMatchObject({ ok: true, drop: true });
+  expect(r.ledger.getObserve(name)).toBe(false);
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeDefined();
+});
+
+test("T26: golive on an unknown loop is refused and keeps the buttons; a tap the kind does not offer is refused", async () => {
+  const r = w2Rig();
+  const id = r.item("loop_observing", "no-such-loop", { loop: "no-such-loop" }, "loop");
+  expect(await applyAttentionAction(r.deps, id, "golive", 1)).toMatchObject({ ok: false });
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeUndefined();
+  const other = r.item("incident_no_test", "incident:1", { incident: 1 });
+  expect(await applyAttentionAction(r.deps, other, "golive", 1)).toMatchObject({ ok: false });
+  expect(await applyAttentionAction(r.deps, other, "resolve", 1)).toMatchObject({ ok: false });
+});
+
+test("T26: resolve moves the incident to resolved by the operator, records incident_state and resolves the item", async () => {
+  const r = w2Rig();
+  const inc = r.inc();
+  const id = r.item("incident_no_todo", `incident:${inc.id}`, { incident: inc.id });
+  const out = await applyAttentionAction(r.deps, id, "resolve", 7000);
+  expect(out).toMatchObject({ ok: true, drop: true });
+  expect(r.ledger.incidentById(inc.id)).toMatchObject({ state: "resolved", resolvedBy: "operator", resolvedAt: 7000 });
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeDefined();
+  expect(r.ledger.listEvents({ kind: "incident_state" }).map((e) => e.data)).toEqual([expect.objectContaining({ id: inc.id, from: "open", to: "resolved" })]);
+});
+
+test("T26: deployed on a fix_verified incident moves it to deployed; on an open incident it is refused and keeps the buttons", async () => {
+  const r = w2Rig();
+  const ok = r.inc("fix_verified");
+  const id = r.item("incident_undeployed", `incident:${ok.id}`, { incident: ok.id });
+  expect(await applyAttentionAction(r.deps, id, "deployed", 9000)).toMatchObject({ ok: true, drop: true });
+  expect(r.ledger.incidentById(ok.id)).toMatchObject({ state: "deployed", deployedBy: "operator", deployedAt: 9000 });
+  expect(r.ledger.incidentById(ok.id)!.observedUntil).toBeGreaterThan(9000);
+  const r2 = w2Rig();
+  const open = r2.inc();
+  const id2 = r2.item("incident_undeployed", `incident:${open.id}`, { incident: open.id });
+  const out = await applyAttentionAction(r2.deps, id2, "deployed", 9000);
+  expect(out.ok).toBe(false);
+  expect(out.drop).toBeUndefined();
+  expect(r2.ledger.incidentById(open.id)!.state).toBe("open");
+  expect(r2.ledger.attentionById(id2)!.resolvedAt).toBeUndefined();
+});
+
+test("T26: resolve with a missing incident is refused; observeDays comes from the deps config", async () => {
+  const r = w2Rig();
+  const id = r.item("incident_stuck", "incident:999", { incident: 999 });
+  expect(await applyAttentionAction(r.deps, id, "resolve", 1)).toMatchObject({ ok: false });
+  const inc = r.inc("fix_verified");
+  const id2 = r.item("incident_undeployed", `incident:${inc.id}`, { incident: inc.id });
+  await applyAttentionAction({ ...r.deps, incidentsCfg: () => ({ observeDays: 2 }) }, id2, "deployed", 1000);
+  expect(r.ledger.incidentById(inc.id)!.observedUntil).toBe(1000 + 2 * 86_400_000);
+});
+
+test("T26: → todo on incident_no_todo queues a bug todo with the incident id; a second tap shows the existing todo", async () => {
+  const r = w2Rig();
+  const inc = r.inc();
+  const id = r.item("incident_no_todo", `incident:${inc.id}`, { incident: inc.id });
+  const first = await applyAttentionAction(r.deps, id, "todo", 2000);
+  expect(first.ok).toBe(true);
+  expect(r.submits).toHaveLength(1);
+  expect(r.submits[0]).toMatchObject({ workKind: "bug", incidentId: inc.id });
+  expect(r.submitted[0]).toContain(`incident #${inc.id}`);
+  expect(r.submitted[0]).toContain('"boom"');
+  const second = await applyAttentionAction(r.deps, id, "todo", 3000);
+  expect(second.text).toContain("already todo #");
+  expect(r.submits).toHaveLength(1);
+});
+
+test("T26: → todo on an incident item whose incident is gone is refused", async () => {
+  const r = w2Rig();
+  const id = r.item("incident_stuck", "incident:42", { incident: 42 });
+  expect(await applyAttentionAction(r.deps, id, "todo", 1)).toMatchObject({ ok: false });
+  expect(r.submits).toHaveLength(0);
+});

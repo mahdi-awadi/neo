@@ -14,6 +14,13 @@ export type AttentionClass = "needs_you" | "housekeeping";
 /** The kinds the verification step raises (source `verify`, WCCA W1 spec 7.2). Every one waits on the operator. */
 export const VERIFY_KINDS = ["policy_changed", "acceptance", "verify_unavailable", "verdict_stale"] as const;
 
+/** The loop kind (source `loop`, WCCA W2 spec 8.2): a loop that fired in observe mode waits on a go-live. */
+export const LOOP_KINDS = ["loop_observing"] as const;
+/** The incident kinds (source `incident`, spec 8.2). Every one waits on the operator. */
+export const INCIDENT_KINDS = [
+  "incident_reopened", "incident_no_todo", "incident_stuck", "incident_no_test", "incident_undeployed", "incident_source_refused",
+] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -30,6 +37,13 @@ const CLASS: Record<string, AttentionClass> = {
   acceptance: "needs_you", // a todo ready but waiting for your check
   verify_unavailable: "needs_you",
   verdict_stale: "needs_you",
+  loop_observing: "needs_you", // an observed loop waits for your go-live (ADR-0086)
+  incident_reopened: "needs_you",
+  incident_no_todo: "needs_you",
+  incident_stuck: "needs_you",
+  incident_no_test: "needs_you",
+  incident_undeployed: "needs_you",
+  incident_source_refused: "needs_you",
   // An agent or the engine handles these; they never raise the badge.
   pr_open: "housekeeping",
   pr_review_requested: "housekeeping",
