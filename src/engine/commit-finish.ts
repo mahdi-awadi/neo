@@ -21,7 +21,7 @@ export interface CommitFinishCfg {
 
 export const DEFAULT_COMMIT_FINISH_CFG: CommitFinishCfg = {
   enabled: true,
-  ignore: ["HANDOFF.md", "**/HANDOFF.md", "data/handoffs/**"],
+  ignore: ["HANDOFF.md", "**/HANDOFF.md", "data/handoffs/**", ".neo/evidence/**", ".neo/scratch/**"],
   holdMaxMs: 30 * 60_000,
 };
 

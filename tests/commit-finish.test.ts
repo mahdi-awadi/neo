@@ -190,3 +190,7 @@ test("review: the repository hold is bounded by holdMaxMs, so a hung run never w
   expect(commitFinishInFlight(dir)).toBe(false);
   expect(cf.end()).toEqual({ kind: "still", files: ["b.ts"] }); // the outcome is still read at the end
 });
+
+test("the default ignore covers the verification scratch folders (ADR-0085)", () => {
+  expect(DEFAULT_COMMIT_FINISH_CFG.ignore).toEqual(expect.arrayContaining([".neo/evidence/**", ".neo/scratch/**"]));
+});

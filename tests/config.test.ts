@@ -437,7 +437,7 @@ test("github scan defaults and per-project settings from config.json (bad fields
 });
 
 test("AC6: commitFinish defaults on with the handoff notes ignored; config.json can turn it off; bad values fail closed", () => {
-  expect(loadConfig(dir()).commitFinish).toEqual({ enabled: true, ignore: ["HANDOFF.md", "**/HANDOFF.md", "data/handoffs/**"], holdMaxMs: 1_800_000 });
+  expect(loadConfig(dir()).commitFinish).toEqual({ enabled: true, ignore: ["HANDOFF.md", "**/HANDOFF.md", "data/handoffs/**", ".neo/evidence/**", ".neo/scratch/**"], holdMaxMs: 1_800_000 });
   const off = dir();
   writeFileSync(join(off, "config.json"), JSON.stringify({ commitFinish: { enabled: false, ignore: ["dist/**"], holdMaxMs: 60_000 } }));
   expect(loadConfig(off).commitFinish).toEqual({ enabled: false, ignore: ["dist/**"], holdMaxMs: 60_000 });
