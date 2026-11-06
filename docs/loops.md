@@ -190,6 +190,61 @@ live, then enable it when you want it.
 A loop with `report: "goal"` sends the goal command's whole output once, when the goal is met, and
 never the worker's text. Without it, a scheduled loop sends the worker's text, as before.
 
+## Gates, script-only loops and quiet loops (W2, ADR-0086)
+
+Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
+
+- **Gate.** A loop may have a `gate`: a check that runs before the worker and decides whether the loop fires.
+  A command gate is `gateCommand` (a shell one-liner run in the loop folder through `runCommand`, bounded by
+  `gateTimeoutMs`, default `loops.gateTimeoutMs`). The exit convention: **exit 0 with output** = fire, and the output
+  goes into the prompt as a `## Gate output (what changed)` section; **exit 0 with no output** or **exit 1** = nothing
+  to do (no worker, no cost); **any other exit, a timeout or a spawn error** = a gate error (no fire, reported once
+  per day). A gate never throws. A built-in gate is `gateBuiltin`; an operator-authored loop may name only
+  `incident-sweep`.
+- **Script-only loop.** A loop with a gate and an empty prompt runs no worker. The gate is the whole action; a fire
+  writes a `loop_runs` row and sends the gate output as the report. Skips of busy and throttle checks do not apply.
+- **`at` trigger.** `triggerKind: "at"` with `atTime` (an ISO 8601 time in the future) fires once, then the loop
+  is disabled.
+- **Caps.** `maxTokens` (per fire), `dailyFires` and `dailyTokens` (per day, scheduled fires). A spent cap skips the
+  fire and tells the operator once per day. The loop budget also counts judge tokens, and the denials of the worker
+  are summed.
+- **Silence token.** `loops.silentToken` (for example `NEO_SILENT`, off by default): a scheduled worker that answers
+  with exactly that word sends nothing. `loops.quietAlertAfter` sends one alert after N quiet fires in a row
+  (0 = never).
+- **Denials.** `loops.reportDenials: true` adds one line per fire naming the tools the governor denied.
+- **Preamble.** `preamble: true` gives the worker the big dispatch preamble (with the loop push rule) instead of the
+  loop standing rules. `askOperator: true` (and `loops.askOperator`) lets the worker ask the operator.
+- **Observe mode.** A new loop starts in observe mode (`loops.observeNewLoops`, default `true`; the one W2 default
+  that changes behaviour). An observe fire is read-only: no edits, no shell. The worker writes what it would change
+  and the report is tagged `🔎 observe`. `/loop <name> live` lets the loop act; `/loop <name> observe` puts it back.
+  The list shows `observe` and `script` marks. A loop that carries `observe` in its own definition is not changed by
+  the config default.
+- **Run rows.** Every fire writes a `loop_runs` row (how, mode, gate mark, outcome, tokens, cost, denials), kept
+  `loops.runsKeepDays` days.
+
+### Built-in gates
+
+| Gate | Used by | Fires when |
+|---|---|---|
+| `memory-scope` | `dream` | the company folder is in `memory.scopes` |
+| `open-decisions` | `secretary` | there is an open decision |
+| `incident-sweep` | `error-sweep` | `incidents.enabled`, verify mode not `off` and the bug flow on for the project, the daily todo cap has room, and an open incident is picked (in observe mode it only lists what it would queue) |
+| `incident-actions` | `incident-actions` | never wakes a worker: it reconciles the attention items for live incidents (`incidents.actionGraceDays`) and reports that |
+
+### Error sweep and incident actions
+
+`error-sweep` is script-only now: nightly (03:30) the `incident-sweep` gate (it needs `incidents.enabled` and `verify.bug` on) picks the top `incidents.sweep.topN`
+open incidents and queues **one bug todo per incident** (never a second one for the same incident), at most
+`maxTodosPerDay`. `incident-actions` (04:15) updates the attention items of incidents that are due. Both are off by default
+(`enabledByDefault: false`) and `incidents.enabled` is `false`. They never push. A custom per-project version:
+`docs/loops/error-sweep.example.json`. Sources, states and the data policy (production is never read by default,
+`observability.prodTelemetry: "never"`): `docs/CONFIG.md` -> `incidents`.
+
+### Bisect
+
+A worker that must find the commit that broke something follows `docs/loops/bisect.prompt.md` (oracle script, then
+`git bisect run` in a detached worktree).
+
 ## Caveats
 
 - **Goal design is the hard part.** Verifiable goals work great; LLM-judge goals are brittle.

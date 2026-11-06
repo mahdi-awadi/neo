@@ -1480,3 +1480,23 @@ Verified done: the engine assigns the verdict (2026-11-06, ADR-0085, ledger v19)
   operator's step, each with fresh approval (ADR-0081).
 
 Restart-gated.
+
+Find the bug (2026-11-06, ADR-0086, ledger v20) — built on `dev`, not live.
+
+- A bug fix now starts with a suspected cause and ends with a supported one. The `cause` tool records the suspect and
+  its observations; the cause gate in the governor denies a code edit before a cause exists (a test file is allowed).
+  Only the engine marks a cause supported: when a reproduction (a test that fails at the base commit and passes at
+  the head) passes through the verification hub. A test that passes on the base blocks the order: "reproduction not
+  established". Config: `verify.bug`.
+- Loops gained gates (a command or a built-in, the exit convention in `docs/loops.md`), script-only loops with no
+  worker, the `at` trigger, caps (`maxTokens`, `dailyFires`, `dailyTokens`), observe mode (`/loop <name>
+  live|observe`), a silence token, a quiet alert, a denials line, and a `loop_runs` row per fire.
+- Incidents: sources (engine faults, project commands, trackers), a state machine derived from facts, one bug todo
+  per incident, `/incidents`, `/incident`, the `incident-sweep` and `incident-actions` built-in gates, and the
+  `what_changed` tool. Production telemetry is never read by default (ADR-0087, proposed).
+- Everything is off by default except one: `loops.observeNewLoops` is `true`, so a new loop starts read-only.
+  Config keys: `loops`, `verify.bug`, `whatChanged`, `incidents`, `observability`, `bisect` in `docs/CONFIG.md`.
+- T30, T31 and T32 are not built: they wait on operator decisions 4 and 5. The restart, any merge or push, and the
+  rollout (spec §14) are the operator's, each with fresh approval (ADR-0081).
+
+Restart-gated.

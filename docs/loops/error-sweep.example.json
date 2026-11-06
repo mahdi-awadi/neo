@@ -1,0 +1,10 @@
+{
+  "name": "error-sweep-example",
+  "summary": "Nightly: queue one bug todo per new incident of this project, no worker (ADR-0086). Starts in observe mode",
+  "folder": "/home/neo",
+  "triggerKind": "cron",
+  "cronExpr": "30 3 * * *",
+  "gateBuiltin": "incident-sweep",
+  "enabledByDefault": false,
+  "observe": true
+}

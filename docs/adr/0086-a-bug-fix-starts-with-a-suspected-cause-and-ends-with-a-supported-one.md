@@ -1,7 +1,7 @@
 # A bug fix starts with a suspected cause and ends with a supported one
 
-**Status:** accepted (2026-11-06; world-class plan W2, approved with the plan, todo #1181). Designed, not built. Every
-part is off by default; one deliberate exception is named in Decision 9.
+**Status:** accepted (2026-11-06; world-class plan W2, approved with the plan, todo #1181). Built on `dev` at ed2e994 (T1-T29), not live (ADR-0054).
+Every part is off by default; one deliberate exception is named in Decision 9.
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w2-find-the-bug.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w2.md`.
 Related: ADR-0004 (a loop prompt is a standing brief), ADR-0006 (governor hook), ADR-0009 (a fixed procedure is an
 engine job), ADR-0016 (derived thread state), ADR-0018 (attention items), ADR-0043 (project notes), ADR-0054 (done
