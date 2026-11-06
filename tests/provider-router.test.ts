@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { route } from "../src/engine/provider-router";
 import type { NeoConfig } from "../src/config";
-import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES } from "../src/config";
+import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import type { Order, Provider } from "../src/types";
 
 function cfg(over: Partial<{ ownWork: Provider; customerWork: Provider }> = {}): NeoConfig {
@@ -29,7 +29,8 @@ function cfg(over: Partial<{ ownWork: Provider; customerWork: Provider }> = {}):
     meetingLink: "",
     businessName: "",
     loopSchedulerEnabled: true,
-    dispatchStallMs: 300_000,
+    dispatchStallMs: 0,
+    workerShell: DEFAULT_WORKER_SHELL,
     dispatchGraceMs: 75_000,
     dispatchProgressMs: 600_000,
     dispatchRecoverWindowMs: 86_400_000,

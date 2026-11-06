@@ -12,7 +12,7 @@ import { createUsageMeter } from "../src/engine/usage";
 import { openTrustStore } from "../src/engine/trust";
 import { encodeCwd, transcriptLineCount, firstAssistantCacheReadAfter, trackHandoff } from "../src/engine/context-policy";
 import type { NeoConfig } from "../src/config";
-import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES } from "../src/config";
+import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
 
@@ -41,7 +41,8 @@ function cfg(): NeoConfig {
     meetingLink: "",
     businessName: "",
     loopSchedulerEnabled: true,
-    dispatchStallMs: 300_000,
+    dispatchStallMs: 0,
+    workerShell: DEFAULT_WORKER_SHELL,
     dispatchGraceMs: 75_000,
     dispatchProgressMs: 600_000,
     dispatchRecoverWindowMs: 86_400_000,

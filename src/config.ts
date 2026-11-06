@@ -104,6 +104,15 @@ export interface MemoryCfg {
 export type WorkerPathName =
   | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult" | "review";
 
+/** Worker shell timeouts in ms; 0 = no limit. */
+export interface WorkerShellCfg {
+  defaultTimeoutMs: number;
+  maxTimeoutMs: number;
+}
+
+/** No limit for either Claude Code shell timeout. */
+export const DEFAULT_WORKER_SHELL: WorkerShellCfg = { defaultTimeoutMs: 0, maxTimeoutMs: 0 };
+
 export interface NeoConfig {
   telegramToken: string;
   telegramAllowFrom: number[];
@@ -181,10 +190,13 @@ export interface NeoConfig {
    *  pressure and in its daily hour, and alerts before the disk is full. Its thresholds live in the kit's
    *  config; here only on/off (NEO_DISK_GUARD=0) and the installed kit's folder. */
   diskGuard?: { enabled: boolean; kitDir: string };
-  /** Abort a dispatched sub-run that has produced NO activity for this long (ms). Default 5 min.
-   *  The only automatic abort: a dispatch has no wall-clock limit, so a busy worker streaming
-   *  activity runs until it is done, however long that takes (ADR-0007). */
+  /** Abort a dispatched sub-run that has produced NO activity for this long (ms). Default 0 = OFF
+   *  (operator order 2026-11-06: no limit the operator did not set). When on, a run with a live command
+   *  process or a backgrounded task is never aborted. A dispatch has no wall-clock limit (ADR-0007). */
   dispatchStallMs: number;
+  /** Claude Code's shell timeouts for every worker (BASH_DEFAULT_TIMEOUT_MS / BASH_MAX_TIMEOUT_MS), ms.
+   *  0 = no limit (mapped to the largest timer delay). */
+  workerShell: WorkerShellCfg;
   /** Grace window (ms) after the stall limit fires: the worker is told to commit green work + write
    *  a WIP note before the hard abort. Default 75 s. */
   dispatchGraceMs: number;
@@ -490,7 +502,8 @@ const DEFAULTS = {
   budgetWindowMs: 5 * 60 * 60 * 1000,
   idleCloseMs: 24 * 60 * 60 * 1000,
   codebaseMemoryIndexTimeoutMs: 5 * 60 * 1000,
-  dispatchStallMs: 5 * 60 * 1000,
+  dispatchStallMs: 0,
+  workerShell: DEFAULT_WORKER_SHELL,
   dispatchGraceMs: 75 * 1000,
   dispatchProgressMs: 10 * 60 * 1000,
   dispatchRecoverWindowMs: 24 * 60 * 60 * 1000,
@@ -678,6 +691,10 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       kitDir: (typeof fileCfg.diskGuard?.kitDir === "string" && fileCfg.diskGuard.kitDir ? fileCfg.diskGuard.kitDir : "~/.local/share/neo/disk").replace(/^~(?=\/|$)/, homedir()),
     },
     dispatchStallMs: fileCfg.dispatchStallMs ?? DEFAULTS.dispatchStallMs,
+    workerShell: {
+      defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
+      maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),
+    },
     dispatchGraceMs: fileCfg.dispatchGraceMs ?? DEFAULTS.dispatchGraceMs,
     dispatchSpinDigests: wholeAtLeast(fileCfg.dispatchSpinDigests, 2, DISPATCH_SPIN_DIGESTS_DEFAULT),
     dispatchSpinPolicy: fileCfg.dispatchSpinPolicy === "wrapup" ? "wrapup" : "alert",
@@ -775,4 +792,9 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     health: { ...DEFAULT_HEALTH, ...(fileCfg.health ?? {}) },
     sqliteBusyTimeoutMs: fileCfg.sqliteBusyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   };
+}
+
+/** A non-negative integer from config, else the default. */
+function nonNegInt(v: unknown, dflt: number): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : dflt;
 }

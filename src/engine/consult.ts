@@ -25,9 +25,6 @@ export { CONSULT_DISALLOWED_TOOLS } from "./worker-profile";
  *  from the dispatch sub-run chat, so a consult order is never a resume candidate for dispatch. */
 export const CONSULT_CHAT = -3;
 
-/** Used only when config carries no `dispatchStallMs` (never in the daemon: loadConfig fills it). */
-const STALL_MS_FALLBACK = 5 * 60_000;
-
 /** The fixed engine frame a consult run gets (spec §3.5): the asker, the need, the question as quoted
  *  data, the catalogue's matches, and the rules. Engine text only — the asker writes none of the rules. */
 export function consultPrompt(job: { asker: string; need: Need; question: string; matches: readonly ToolMatch[]; answerMaxChars: number }): string {
@@ -109,10 +106,12 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
 
     // The stall bound: no streamed event for the dispatch stall limit → the consult gives up. The
     // heartbeat (every SDK event) keeps a busy run alive, and the turn cap bounds that one.
-    const stallMs = cfg.dispatchStallMs > 0 ? cfg.dispatchStallMs : STALL_MS_FALLBACK;
+    // 0 = off (the default): no stall bound; the turn cap bounds the run.
+    const stallMs = cfg.dispatchStallMs > 0 ? cfg.dispatchStallMs : 0;
     let lastBeat = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stalled = new Promise<"stall">((resolve) => {
+      if (stallMs <= 0) return;
       const check = (): void => {
         const quiet = Date.now() - lastBeat;
         if (quiet >= stallMs) resolve("stall");

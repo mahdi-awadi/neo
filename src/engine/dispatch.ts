@@ -28,7 +28,7 @@ import type { CauseGateCtx, CauseRow } from "./cause";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, SessionInfo } from "../types";
-import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg } from "../config";
+import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg, WorkerShellCfg } from "../config";
 import type { Priority } from "./priority";
 import { askOperatorTool } from "./ask-operator-tool";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
@@ -92,6 +92,8 @@ import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { memoryTools } from "./memory-tool";
 import { profileDeps } from "./worker-profile";
+import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
+import type { RunningCall } from "./tool-calls";
 import { patientApproval } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
@@ -215,8 +217,12 @@ export interface DispatchDeps {
   ) => Promise<{ chatId: number; messageId: number } | undefined>;
   /** Abort a sub-run with NO activity for this long (ms) — the only automatic abort: a dispatch has
    *  no wall-clock limit, so a busy worker runs until it finishes (ADR-0007). Default
-   *  DISPATCH_STALL_MS_DEFAULT (5m). */
+   *  DISPATCH_STALL_MS_DEFAULT (0 = off: no stall abort). Never aborts a run with a live command process. */
   dispatchStallMs?: number;
+  /** Worker shell timeouts (Claude Code BASH_*_TIMEOUT_MS). Absent = no limit. Reaches every worker via profileDeps. */
+  workerShell?: WorkerShellCfg;
+  /** The /proc reader the stall check uses to see a live command process. Tests inject a fake. */
+  procFs?: ProcFs;
   /** Progress-digest interval (ms) for a running dispatch, to the operator and the live dispatcher;
    *  sent only when there was activity since the last one. 0 turns digests off. Default
    *  DISPATCH_PROGRESS_MS_DEFAULT (10m). */
@@ -358,8 +364,15 @@ export interface TodoEnd {
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
 const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
 
-/** Liveness stall limit (ms) — 5 minutes of NO activity aborts a sub-run. */
-export const DISPATCH_STALL_MS_DEFAULT = 300_000;
+/** True when a running tool call is still working: a backgrounded task, or a command process that carries the
+ *  call's marker. Such a call is activity, so the stall limit never aborts it. */
+export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs): boolean {
+  return calls.some((c) => c.taskId !== undefined || markedPids(fs, c.toolUseId).length > 0);
+}
+
+/** Liveness stall limit (ms). 0 = off (operator order, 2026-11-06): no limit the operator did not set. When it is
+ *  set, a run with a live command process or a backgrounded task still counts as active. */
+export const DISPATCH_STALL_MS_DEFAULT = 0;
 /** Wrap-up grace window (ms) — 75 seconds between the limit firing and the hard abort. */
 export const DISPATCH_GRACE_MS_DEFAULT = 75_000;
 
@@ -479,14 +492,14 @@ const CHALLENGE_PARAGRAPH =
   "each option and its effect, your pick and why. One decision per card; no jargon.\n\n";
 
 /** The stall monitor's facts, said once (every size's stay-alive paragraph). */
-const ABORT_SENTENCE = "Neo ABORTS a run after ~5 min with no streamed step.";
+const ABORT_SENTENCE = "A foreground call is cut off and its command dies.";
 const NO_TIMEOUT = "never wrap a real test in `timeout`";
 
 /** Stay alive (big and standard). */
 const ALIVE_PARAGRAPH =
   `REQUIRED — stay alive, never blocked. ${ABORT_SENTENCE} Start ` +
-  "long checks (vet/test/lint loops, builds, image pulls, CI waits) in the background (background Bash " +
-  `or a subagent), each module its own log; ${NO_TIMEOUT}. Keep working and read each ` +
+  "long commands (push, scans, test or lint loops, builds, pulls, CI waits) with `run_in_background` " +
+  `(or a subagent), each module its own log; ${NO_TIMEOUT}. Keep working and read each ` +
   "result when ready; with nothing left, POLL in FOREGROUND steps under 90 s. No Monitor. Single-shot: never end your turn while a " +
   "check runs or its result is unread.\n\n";
 
@@ -547,7 +560,7 @@ function quickBrief(task: string): string {
     "REQUIRED — ask the operator (ask_operator) only for a real decision (product/UX policy, cost, an irreversible, prod or " +
     "external action): for a non-technical reader, in the operator's language, one decision per card. Otherwise do the " +
     "standard fix and report it.\n\n" +
-    `REQUIRED — stay alive: ${ABORT_SENTENCE} Run long checks in the background (background Bash or a subagent) and read ` +
+    `REQUIRED — stay alive: ${ABORT_SENTENCE} Run long commands with \`run_in_background\` (or a subagent) and read ` +
     `each result before you end; ${NO_TIMEOUT}.\n\n` +
     "The order:\n" +
     task
@@ -684,12 +697,13 @@ export async function dispatchToProject(
   const workClass = opts.workClass ?? DEFAULT_WORK_CLASS;
   // Worker-profile view (model/effort/skills/env by path) — absent deps.workers/workerEnv means
   // every profileDeps() call below is a no-op (empty profile ?? {}), preserving today's behavior.
-  const workerCfg: Pick<NeoConfig, "workers" | "workerEnv"> = {
+  const workerCfg: Pick<NeoConfig, "workers" | "workerEnv"> & Partial<Pick<NeoConfig, "workerShell">> = {
     workers: deps.workers ?? ({} as Record<WorkerPathName, WorkerProfile>),
     workerEnv: deps.workerEnv ?? {},
+    workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "providers" | "models" | "governor">> = {
+    Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workerShell">> = {
     ...workerCfg,
     providers: deps.providers ? { ...deps.providers } : undefined,
     models: deps.models,
@@ -1716,13 +1730,15 @@ export async function dispatchToProject(
     // The same tick sends the progress digest.
     const sleep = (ms: number) => new Promise<"tick">((res) => setTimeout(() => res("tick"), ms));
     const doneOrTick = (ms: number) => Promise.race([run.done.then((r) => ({ done: r })), sleep(ms)]);
-    const checkMs = Math.max(1, Math.floor(Math.min(stallMs, progressMs > 0 ? progressMs : stallMs) / 4));
+    // The tick follows the stall limit and the digest interval that are ON (0 = off). Both off: no tick at all.
+    const tickBase = Math.min(...[stallMs, progressMs].filter((v) => v > 0));
+    const checkMs = Number.isFinite(tickBase) ? Math.max(1, Math.floor(tickBase / 4)) : 0;
     let result: RunResult;
     let timedOut = false;
     try {
       let limit: "stall" | undefined;
       for (;;) {
-        const settled = await doneOrTick(checkMs);
+        const settled = checkMs > 0 ? await doneOrTick(checkMs) : { done: await run.done };
         if (settled !== "tick") {
           result = settled.done;
           break;
@@ -1770,7 +1786,9 @@ export async function dispatchToProject(
         // being hung — it is the worker doing what it was told. Its clock is the operator's, so the
         // stall window never runs while the block is set.
         if (deps.registry.get(session.id)?.blockedOn) lastActivityAt = t;
-        if (t - lastActivityAt >= stallMs) limit = "stall";
+        // A running command with a live process, or a backgrounded task, is activity: never abort it.
+        if (stallMs > 0 && t - lastActivityAt >= stallMs && runningCallAlive(run.tools?.running() ?? [], deps.procFs ?? realProcFs)) lastActivityAt = t;
+        if (stallMs > 0 && t - lastActivityAt >= stallMs) limit = "stall";
         if (!limit) continue;
         // State the evidence BEFORE acting on it, so a wrong abort is diagnosable from the log
         // alone — including the cheap "this looks like a command sitting on an interactive prompt"

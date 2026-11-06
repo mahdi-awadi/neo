@@ -71,9 +71,9 @@ test("dispatch has no wall-clock ceiling knob (ADR-0007)", () => {
   expect(c.dispatchTimeoutMaxMs).toBeUndefined();
 });
 
-test("dispatch liveness + reporting knobs default per spec (stall 5m, grace 75s, digest 10m, recovery 24h)", () => {
+test("dispatch liveness + reporting knobs default per spec (stall off, grace 75s, digest 10m, recovery 24h)", () => {
   const c = loadConfig("/nonexistent-dir");
-  expect(c.dispatchStallMs).toBe(300_000);
+  expect(c.dispatchStallMs).toBe(0);
   expect(c.dispatchGraceMs).toBe(75_000);
   expect(c.dispatchProgressMs).toBe(600_000);
   expect(c.dispatchRecoverWindowMs).toBe(86_400_000);

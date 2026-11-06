@@ -53,3 +53,13 @@ export function mcpEnvRefs(servers: Record<string, unknown> | undefined): string
 export function reportableEngineKeys(o: EnvScrubOptions): string[] {
   return [...o.engineKeys].filter((k) => !o.relayKeys.has(k) && !o.inherit.has(k)).sort();
 }
+
+/** The largest delay a Node timer accepts (ms); a larger one fires at once. */
+export const MAX_SHELL_TIMEOUT_MS = 2_147_483_647;
+
+/** Claude Code's shell timeout env for a worker. 0 (or absent) = no limit, the largest allowed delay; any value
+ *  is clamped to it. Pure. */
+export function shellTimeoutEnv(cfg?: { defaultTimeoutMs: number; maxTimeoutMs: number }): { BASH_DEFAULT_TIMEOUT_MS: string; BASH_MAX_TIMEOUT_MS: string } {
+  const ms = (v: number | undefined): string => String(v && v > 0 ? Math.min(Math.floor(v), MAX_SHELL_TIMEOUT_MS) : MAX_SHELL_TIMEOUT_MS);
+  return { BASH_DEFAULT_TIMEOUT_MS: ms(cfg?.defaultTimeoutMs), BASH_MAX_TIMEOUT_MS: ms(cfg?.maxTimeoutMs) };
+}

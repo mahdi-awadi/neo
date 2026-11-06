@@ -42,7 +42,7 @@ import type { Order, OrderSource, Provider, SessionControl } from "../types";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
 import type { CauseGateCtx } from "./cause";
-import { mcpEnvRefs, scrubWorkerEnv, type EnvScrubOptions } from "./worker-env";
+import { mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScrubOptions } from "./worker-env";
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
@@ -242,6 +242,8 @@ export interface RunDeps {
   env?: Record<string, string>;
   /** Removes engine-held keys from the worker env (ADR-0050 §7). Absent = the daemon's default. */
   envScrub?: EnvScrubOptions;
+  /** Worker shell timeouts (config `workerShell`), ms; 0 = no limit. Absent = no limit. */
+  workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number };
   /** `governor.outOfFolderWrites` for this run (ADR-0012). Engine-side only — never sent to the
    *  SDK. Absent = "ask"; a customer-sourced order is always "ask". */
   outOfFolderWrites?: OutOfFolderWrites;
@@ -1281,7 +1283,7 @@ function resolvedRunDeps(deps: RunDeps, provider: WorkerModelProvider, handlers?
   }
   // Every worker is marked, so a Claude Code hook can tell it from the operator's own session: the
   // security guard blocks a worker from secret files but only warns the operator (ADR-0024).
-  return { ...deps, model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV } };
+  return { ...deps, model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell) } };
 }
 
 // Only-defined keys survive into the SDK options (so absent fields aren't sent as undefined).
@@ -1298,7 +1300,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     maxTurns: deps.maxTurns || undefined,
     agents: deps.agents,
     // The keys this run's MCP server configs reference by `${NAME}` stay in the env (ADR-0062).
-    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, mcpEnvRefs(deps.mcpServers)) : undefined,
+    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv())]) : undefined,
     // A fork needs a session to fork from: never sent without `resume`.
     forkSession: deps.forkSession && deps.resume ? true : undefined,
     settingSources: deps.settingSources,

@@ -1350,9 +1350,9 @@ test("briefWithProjectDocs preamble requires superpowers and the rest, then the 
   // (a background Bash command or a subagent), one log per module; the worker keeps going and reads
   // the result when it is ready, and never ends its turn while a check runs unread.
   expect(low).not.toContain("never park on a background wait"); // the old rule forbade exactly this
-  expect(low).toContain("in the background"); // long checks start in the background...
+  expect(low).toContain("`run_in_background`"); // long commands start in the background (2026-11-06 order)...
   expect(low).toContain("subagent"); // ...as a background Bash command or a subagent
-  expect(low).toContain("vet/test/lint"); // what counts as long: module loops, builds, pulls, CI
+  expect(low).toContain("test or lint loops"); // what counts as long: push, scans, module loops, builds, pulls, CI
   expect(low).toContain("own log"); // each module its own log
   expect(low).toContain("keep working"); // the worker does not sit and wait
   expect(low).toContain("never end your turn while a check"); // ...but reads every result first
@@ -1403,10 +1403,10 @@ test("the dispatch preamble stays terse — every worker pays for it on every ru
   expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + briefWithProjectDocs("")).length).toBeLessThan(6750);
 });
 
-test("the preamble keeps the operator's standing wording: the planner on the highest effort, long checks in background Bash", () => {
+test("the preamble keeps the operator's standing wording: the planner on the highest effort, long commands with run_in_background", () => {
   const out = briefWithProjectDocs("");
   expect(out).toContain("`planner` subagent (strongest model, highest effort)");
-  expect(out).toContain("in the background (background Bash or a subagent)");
+  expect(out).toContain("with `run_in_background` (or a subagent)");
 });
 
 test("the preamble names project_notes ask and tools_for for a missing fact, tool or key (ADR-0050)", () => {

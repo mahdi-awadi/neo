@@ -17,7 +17,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer">>;
+  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "workerShell">>;
 
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
@@ -52,6 +52,7 @@ export function profileDeps(
   const d: RunDeps = { ...base };
   if (cfg.providers?.ownWork && d.provider === undefined) d.provider = cfg.providers.ownWork;
   delete d.env;
+  if (cfg.workerShell && d.workerShell === undefined) d.workerShell = cfg.workerShell;
   // `models.*` names Claude ids, so it is applied on the Claude SDK only. Pinning one onto a Codex
   // run would just be dropped downstream as a foreign model, leaving the Codex default to apply
   // invisibly — the same bug one layer down. The Codex adapter keeps owning its own model.

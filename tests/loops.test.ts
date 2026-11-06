@@ -8,7 +8,7 @@ import { encodeCwd } from "../src/engine/context-policy";
 import type { LoopInput } from "../src/engine/loop-validate";
 import type { RunResult, RunDeps } from "../src/engine/session-runner";
 import type { NeoConfig } from "../src/config";
-import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES } from "../src/config";
+import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 
 const okRun = (sid = "s"): RunResult => ({ ok: true, sessionId: sid, summary: "", costUsd: 0 });
 const defMethods = { listLoopDefs: () => [], saveLoopDef: () => {}, deleteLoopDef: () => {}, listCacheObservations: () => [], modelWindows: () => ({}) };
@@ -189,7 +189,8 @@ function loopCfg(over: Partial<NeoConfig> = {}): NeoConfig {
     meetingLink: "",
     businessName: "",
     loopSchedulerEnabled: true,
-    dispatchStallMs: 300_000,
+    dispatchStallMs: 0,
+    workerShell: DEFAULT_WORKER_SHELL,
     dispatchGraceMs: 75_000,
     dispatchProgressMs: 600_000,
     dispatchRecoverWindowMs: 86_400_000,
