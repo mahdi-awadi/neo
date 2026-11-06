@@ -188,3 +188,6 @@ Squash-rebased (7fdc2c8..bc5a677 → one commit), own 429 retry dropped for the 
 handoff cap + digit-normalised signatures, polling exit only on 401/409, inbox Send idempotent on
 `draft_version`, Telegram tests through the flood gate (client.fetch), `pipeline.handoff` contained.
 **Restart pending** (operator-gated).
+
+## 2026-11-06 — todo #1181 done
+- World-class plan revision 3 committed `ad678ae` on `fix/codex-session-writer-conflict` (local, no push). Nothing in progress.
