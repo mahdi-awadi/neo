@@ -1231,18 +1231,18 @@ parallel after F. After T17, lane α (T18–T21) and lane β (T22–T24) run sid
 is test-first and is committed with its box ticked here.
 
 - [x] T1 (F) Domain core: claim, verdict, evidence types and the verdict table — files: `src/engine/verdict.ts`, `src/engine/dispatch.ts` (`TodoEnd.verdict` only); tests: `tests/verdict.test.ts` (F.4)
-- [ ] T2 (F) Ledger v19 and its methods — files: `src/engine/ledger-migrations.ts`, `src/engine/ledger.ts`; tests: `tests/ledger-migrations.test.ts` (v18 test pinned), `tests/ledger-verification.test.ts` (F.1, F.2)
+- [x] T2 (F) Ledger v19 and its methods — files: `src/engine/ledger-migrations.ts`, `src/engine/ledger.ts`; tests: `tests/ledger-migrations.test.ts` (v18 test pinned), `tests/ledger-verification.test.ts` (F.1, F.2)
 - [x] T3 (F) Config: `verify`, `noProgress`, `verbatimOrder`, `workers.review` — files: `src/engine/verify-cfg.ts`, `src/config.ts`, `src/engine/commit-finish.ts`, `docs/CONFIG.md`; tests: `tests/verify-cfg.test.ts`, `tests/config.test.ts` (F.3)
 
 **Checkpoint:** tsc + tests green, commit
 
-- [ ] T4 (P) The `report` claim schema and normaliser — files: `src/engine/report-tool.ts`; tests: `tests/report-tool.test.ts` (1.1.1–1.1.6, 1.1.9)
-- [ ] T5 (P) Verification policy: read at a commit, aliases frozen, accepted before use — files: `src/engine/verify-policy.ts`; tests: `tests/verify-policy.test.ts` (1.2.1–1.2.3, 1.2.5, 1.2.6, 1.2.8)
-- [ ] T6 (P) Verification profiles by work kind — files: `src/engine/verify-profile.ts`; tests: `tests/verify-profile.test.ts` (1.5.1, 1.5.2)
-- [ ] T7 (P) Diff lint — files: `src/engine/diff-lint.ts`; tests: `tests/diff-lint.test.ts` (1.7.1–1.7.8)
+- [x] T4 (P) The `report` claim schema and normaliser — files: `src/engine/report-tool.ts`; tests: `tests/report-tool.test.ts` (1.1.1–1.1.6, 1.1.9)
+- [x] T5 (P) Verification policy: read at a commit, aliases frozen, accepted before use — files: `src/engine/verify-policy.ts`; tests: `tests/verify-policy.test.ts` (1.2.1–1.2.3, 1.2.5, 1.2.6, 1.2.8)
+- [x] T6 (P) Verification profiles by work kind — files: `src/engine/verify-profile.ts`; tests: `tests/verify-profile.test.ts` (1.5.1, 1.5.2)
+- [x] T7 (P) Diff lint — files: `src/engine/diff-lint.ts`; tests: `tests/diff-lint.test.ts` (1.7.1–1.7.8)
 - [ ] T8 (P) Acceptance items with governor-checked auto checks — files: `src/engine/acceptance.ts`; tests: `tests/acceptance.test.ts` (1.9.1, 1.9.4)
-- [ ] T9 (P) Detached verification worktrees, force-removed — files: `src/engine/lane-worktree.ts`; tests: `tests/lane-worktree.test.ts` (parts of 1.4.1, 1.4.10)
-- [ ] T10 (P) Held-out read fence in the governor — files: `src/engine/governor.ts`; tests: `tests/governor-heldout.test.ts` (1.10.3)
+- [x] T9 (P) Detached verification worktrees, force-removed — files: `src/engine/lane-worktree.ts`; tests: `tests/lane-worktree.test.ts` (parts of 1.4.1, 1.4.10)
+- [x] T10 (P) Held-out read fence in the governor — files: `src/engine/governor.ts`; tests: `tests/governor-heldout.test.ts` (1.10.3)
 - [ ] T11 (P) Brief sections, history stripping, recovery note — files: `src/engine/brief-sections.ts`, `src/engine/history/extract.ts`, `src/engine/todo-retry.ts` (+ its one caller line); tests: `tests/brief-sections.test.ts`, the history-extract and todo-retry tests, the unchanged ceiling tests (1.13.3–1.13.5)
 - [ ] T12 (P) Fresh-context reviewer — files: `src/engine/review.ts`; tests: `tests/review.test.ts` (1.8.1–1.8.4)
 - [ ] T13 (P) Tokens per verified-solved task — files: `src/engine/verify-metrics.ts`; tests: `tests/verify-metrics.test.ts` (1.12.1, 1.12.2)
