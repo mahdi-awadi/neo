@@ -29,6 +29,7 @@ import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
+import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
 import { DISPATCH_SPIN_DIGESTS_DEFAULT, TOOL_LOOP_EXEMPT_DEFAULT, TOOL_LOOP_LIMIT_DEFAULT } from "./engine/dispatch-report";
@@ -338,6 +339,8 @@ export interface NeoConfig {
   /** Restart-gated work (spec §8.4, `/gated`): the branch prefixes that count as work waiting to
    *  merge. Optional like `plans`; `loadConfig` always fills it. */
   restart?: RestartCfg;
+  /** The bounded command runner every engine-run command uses (timeout, output cap, kill grace). */
+  runCommand?: RunCommandCfg;
   /** The repo scan (spec §7): how often git + GitHub are read for every tracked repo, and how long one
    *  git/gh call may take. Optional like `plans`; `loadConfig` always fills it. */
   github?: GithubCfg;
@@ -455,6 +458,7 @@ export const DEFAULT_MODELS: ModelsCfg = {
 export const DEFAULT_WEB_FEED_WINDOW = 500;
 
 const DEFAULTS = {
+  runCommand: DEFAULT_RUN_COMMAND_CFG,
   providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider },
   subscriptionInteractiveReservePct: 0.2,
   workRoot: "/home",
@@ -708,6 +712,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
+    runCommand: readRunCommandCfg(fileCfg.runCommand),
     github: readGithubCfg(fileCfg.github),
     projects: readProjectsCfg(fileCfg.projects),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",

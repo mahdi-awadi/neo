@@ -14,6 +14,7 @@ import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } fr
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys } from "./config";
 import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
+import { DEFAULT_RUN_COMMAND_CFG, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows, sessionContext } from "./engine/context-policy";
 import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } from "./engine/producers/engine";
@@ -276,6 +277,8 @@ async function main(): Promise<void> {
     const wcfg = (cfg.tools ?? DEFAULT_TOOLS_CFG).workerEnv;
     const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys, inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
     setDefaultEnvScrub(scrub);
+    setRunCommandScrub(scrub);
+    setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
     const names = scrub.mode === "report" ? reportableEngineKeys(scrub) : [];
     if (names.length) ledger.recordEvent("worker_env_report", { data: { names } });
   }
