@@ -1,0 +1,288 @@
+/** The loop fire controller (W2 spec 3.4, 4.1, 4.2, 4.4; ADR-0086). One place that decides what a fire does before
+ *  and after the worker: observe mode, the daily cap, the gate, the `loop_runs` row, the quiet counter, the
+ *  denials line. Pure of Telegram: it returns the text to send, the caller sends it. `preFire` never throws. */
+import { basename } from "node:path";
+import type { NeoConfig } from "../config";
+import { READONLY_DENY } from "./goal";
+import type { Ledger, LoopRunEnd, NewLoopRun } from "./ledger";
+import { gateSection, runGate } from "./loop-gate";
+import type { LoopsCfg } from "./loop-cfg";
+import type { LoopOutcome } from "./loop-runner";
+import type { FireHow, FireMode, GateMark, LoopRunOutcome } from "./loop-types";
+import { isScriptOnly, type LoopDef } from "./loops";
+import { raise } from "./attention";
+import type { runCommand } from "./run-command";
+import type { LoopStateStore } from "./scheduler";
+import type { RunTokens } from "./session-runner";
+
+export { READONLY_DENY };
+
+const DAY_MS = 86_400_000;
+const PRUNE_EVERY = 50;
+export const LOOP_OBSERVING = "loop_observing";
+
+export const OBSERVE_NOTE =
+  "[Neo · observe mode] This loop has not been approved to act. You are read-only this time: no edits, no shell. " +
+  "Investigate, then write as your reply exactly what you would change and why (files, commands, expected result). " +
+  "The operator reads it and decides whether this loop may act.";
+
+export interface FireStore extends LoopStateStore {
+  startLoopRun(r: NewLoopRun): number;
+  endLoopRun(id: number, end: LoopRunEnd): void;
+  loopDaySpend(name: string, dayStart: number): { fires: number; tokens: number };
+  getObserve(name: string): boolean | undefined;
+  setObserve(name: string, on: boolean): void;
+  quietRuns(name: string): number;
+  setQuietRuns(name: string, n: number): void;
+  noticeDay(name: string, kind: "cap" | "gate"): string | undefined;
+  setNoticeDay(name: string, kind: "cap" | "gate", day: string): void;
+  pruneLoopRuns?(before: number): number;
+}
+
+export interface FireDeps {
+  loops: LoopsCfg;
+  cfg?: NeoConfig;
+  store?: FireStore;
+  ledger?: Ledger;
+  run?: typeof runCommand;
+  now: () => number;
+}
+
+export type FirePlan =
+  | { kind: "skip"; outcome: LoopOutcome; notice?: string; runId?: number }
+  | { kind: "done"; outcome: LoopOutcome; report?: string; alert?: string; runId?: number }
+  | { kind: "worker"; loop: LoopDef; observe: boolean; readOnly: boolean; runId?: number };
+
+export interface FireEnd { outcome: LoopOutcome; delivered: boolean }
+
+const STORE_METHODS = [
+  "startLoopRun", "endLoopRun", "loopDaySpend", "getObserve", "setObserve", "quietRuns", "setQuietRuns", "noticeDay", "setNoticeDay",
+] as const;
+const LEDGER_METHODS = ["transaction", "attentionRows", "insertAttention", "updateAttention", "setPin", "recordEvent"] as const;
+
+function hasMethods(x: unknown, names: readonly string[]): boolean {
+  if (!x || typeof x !== "object") return false;
+  return names.every((n) => typeof (x as Record<string, unknown>)[n] === "function");
+}
+/** A store with the T4 loop-run methods, or undefined (a plain test store: no rows, no caps, no counter). */
+export function asFireStore(x: unknown): FireStore | undefined {
+  return hasMethods(x, STORE_METHODS) && hasMethods(x, ["getLastRun", "setLastRun", "isEnabled", "setEnabled"]) ? (x as FireStore) : undefined;
+}
+/** What `raise` and the loop events need, or undefined. */
+export function asLedger(x: unknown): Ledger | undefined {
+  return hasMethods(x, LEDGER_METHODS) ? (x as Ledger) : undefined;
+}
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+/** Server-local YYYY-MM-DD (the cron clock). */
+export function dayKey(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+/** Server-local midnight of the day containing `at`. */
+export function dayStart(at: number): number {
+  const d = new Date(at);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+export function effectiveObserve(loop: LoopDef, store?: FireStore): boolean {
+  return store?.getObserve(loop.name) ?? loop.observe ?? false;
+}
+
+const totalOf = (t?: RunTokens): number => (t ? t.input + t.output + t.cacheRead + t.cacheCreation : 0);
+const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const project = (loop: LoopDef): string => basename(loop.folder);
+
+function stopped(detail: string): LoopOutcome {
+  return { met: false, iterations: 0, reason: "stopped", lastDetail: detail, spentUsd: 0 };
+}
+
+let startedRuns = 0;
+
+/** Best-effort: a ledger fault never stops a fire. */
+function guarded<T>(fn: () => T): T | undefined {
+  try { return fn(); } catch { return undefined; }
+}
+
+function startRow(d: FireDeps, loop: LoopDef, how: FireHow, mode: FireMode, observe: boolean): number | undefined {
+  const store = d.store;
+  if (!store) return undefined;
+  const at = d.now();
+  const id = guarded(() => store.startLoopRun({ loop: loop.name, folder: loop.folder, how, mode, observe, startedAt: at, gate: "none" }));
+  startedRuns++;
+  if (startedRuns % PRUNE_EVERY === 0 && store.pruneLoopRuns) {
+    guarded(() => store.pruneLoopRuns!(at - d.loops.runsKeepDays * DAY_MS));
+  }
+  return id;
+}
+
+function endRow(d: FireDeps, id: number | undefined, e: Omit<LoopRunEnd, "endedAt">): void {
+  if (id === undefined || !d.store) return;
+  guarded(() => d.store!.endLoopRun(id, { endedAt: d.now(), ...e }));
+}
+
+function event(d: FireDeps, kind: string, loop: LoopDef, data: Record<string, unknown>): void {
+  const l = d.ledger;
+  if (!l) return;
+  guarded(() => l.recordEvent(kind, { folder: loop.folder, data: { loop: loop.name, ...data }, at: d.now() }));
+}
+
+/** At most one notice per local day per kind for a scheduled fire; a manual fire always gets it. */
+function noticeDue(d: FireDeps, loop: LoopDef, how: FireHow, kind: "cap" | "gate"): boolean {
+  if (how === "manual") return true;
+  const store = d.store;
+  const today = dayKey(d.now());
+  if (store && store.noticeDay(loop.name, kind) === today) return false;
+  if (store) store.setNoticeDay(loop.name, kind, today);
+  return true;
+}
+
+function modeOf(loop: LoopDef): FireMode {
+  if (!isScriptOnly(loop)) return "worker";
+  return loop.gate?.kind === "builtin" ? "builtin" : "script";
+}
+
+function overCap(loop: LoopDef, spend: { fires: number; tokens: number }): boolean {
+  const b = loop.bounds;
+  return (b.dailyFires !== undefined && spend.fires >= b.dailyFires) || (b.dailyTokens !== undefined && spend.tokens >= b.dailyTokens);
+}
+
+export async function preFire(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan> {
+  try {
+    return await plan(loop, how, d);
+  } catch (e) {
+    // Fail closed: nothing runs, and the message says why.
+    return { kind: "skip", outcome: stopped(`fire controller: ${errMsg(e)}`), notice: `🔁 ${loop.name}: gate error — fire controller: ${errMsg(e)}` };
+  }
+}
+
+async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan> {
+  const store = d.store;
+  const observe = effectiveObserve(loop, store);
+  const mode = modeOf(loop);
+
+  if (how === "scheduled" && store && (loop.bounds.dailyFires !== undefined || loop.bounds.dailyTokens !== undefined)) {
+    const spend = store.loopDaySpend(loop.name, dayStart(d.now()));
+    if (overCap(loop, spend)) {
+      const id = startRow(d, loop, how, mode, observe);
+      endRow(d, id, { outcome: "capped", detail: "paused at the daily cap" });
+      event(d, "loop_cap_paused", loop, { fires: spend.fires, tokens: spend.tokens });
+      const notice = noticeDue(d, loop, how, "cap")
+        ? `🔁 ${loop.name}: paused at its daily cap (${spend.fires} fires · ${spend.tokens} tokens) until tomorrow`
+        : undefined;
+      return { kind: "skip", outcome: stopped("paused at the daily cap"), ...(notice ? { notice } : {}), ...(id !== undefined ? { runId: id } : {}) };
+    }
+  }
+
+  const runId = startRow(d, loop, how, mode, observe);
+  const withId = runId !== undefined ? { runId } : {};
+  const gate = loop.gate;
+  if (!gate) return { kind: "worker", loop: workerLoop(loop, observe, undefined), observe, readOnly: observe, ...withId };
+
+  if (mode === "script" && observe && gate.kind === "command") {
+    const report = `🔎 observe · would run: ${gate.command.join(" ")}`;
+    endRow(d, runId, { outcome: "done", gate: "not_run", gateDetail: "observe: not run" });
+    return { kind: "done", outcome: stopped("observe: not run"), report, ...withId };
+  }
+
+  const g = await runGate(loop, { observe, how }, { loops: d.loops, ...(d.cfg ? { cfg: d.cfg } : {}), ...(d.ledger ? { ledger: d.ledger } : {}), ...(d.run ? { run: d.run } : {}) });
+
+  if (mode === "worker") {
+    if (g.fire) {
+      endRow(d, runId, { outcome: "error", gate: "fire" }); // provisional; finishFire/failFire overwrite
+      return { kind: "worker", loop: workerLoop(loop, observe, g.context), observe, readOnly: observe, ...withId };
+    }
+    if (g.error) {
+      const notice = errorNotice(d, loop, how, `gate error — ${g.detail}`, g.detail);
+      endRow(d, runId, { outcome: "gate-error", gate: "error", gateDetail: g.detail });
+      return { kind: "skip", outcome: stopped(g.detail), ...(notice ? { notice } : {}), ...withId };
+    }
+    endRow(d, runId, { outcome: "gated", gate: "skip", gateDetail: g.detail });
+    return { kind: "skip", outcome: stopped(g.detail), ...withId };
+  }
+
+  // script or built-in
+  if (g.fire) {
+    endRow(d, runId, { outcome: "done", gate: "fire", output: !!g.context });
+    return { kind: "done", outcome: { ...stopped("done"), met: true }, ...(g.context ? { report: g.context } : {}), ...withId };
+  }
+  if (g.error) {
+    const alert = errorNotice(d, loop, how, `script failed — ${g.detail}`, g.detail);
+    endRow(d, runId, { outcome: "error", gate: "error", gateDetail: g.detail, detail: g.detail });
+    return { kind: "done", outcome: stopped(g.detail), ...(alert ? { alert } : {}), ...withId };
+  }
+  endRow(d, runId, { outcome: "done", gate: "skip", gateDetail: g.detail });
+  return { kind: "done", outcome: stopped(g.detail), ...withId };
+}
+
+/** Records `loop_gate_error`; returns the line to send when one is due (once a local day when scheduled). */
+function errorNotice(d: FireDeps, loop: LoopDef, how: FireHow, text: string, detail: string): string | undefined {
+  event(d, "loop_gate_error", loop, { detail, how });
+  return noticeDue(d, loop, how, "gate") ? `🔁 ${loop.name}: ${text}` : undefined;
+}
+
+function workerLoop(loop: LoopDef, observe: boolean, context: string | undefined): LoopDef {
+  if (!observe && !context) return loop;
+  const prompt = (observe ? `${OBSERVE_NOTE}\n\n` : "") + loop.prompt + (context ? `\n\n${gateSection(context)}` : "");
+  return { ...loop, prompt, ...(observe ? { bounds: { ...loop.bounds, maxIterations: 1 } } : {}) };
+}
+
+function denialsLine(loop: LoopDef, denials: Record<string, number>): string {
+  const entries = Object.entries(denials).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const n = entries.reduce((s, [, c]) => s + c, 0);
+  const parts = entries.map(([t, c]) => (c > 1 ? `${t} ×${c}` : t));
+  return `#${project(loop)} loop ${loop.name}: ${n} actions were denied (${parts.join(", ")})`;
+}
+
+export function finishFire(
+  loop: LoopDef, plan: Extract<FirePlan, { kind: "worker" }>, end: FireEnd, d: FireDeps,
+): { alert?: string; denialsLine?: string } {
+  const o = end.outcome;
+  endRow(d, plan.runId, {
+    outcome: o.reason as LoopRunOutcome, iterations: o.iterations, ...(o.tokens ? { tokens: o.tokens } : {}),
+    costUsd: o.spentUsd, ...(o.denials ? { denials: o.denials } : {}), output: end.delivered,
+  });
+  const res: { alert?: string; denialsLine?: string } = {};
+
+  const store = d.store;
+  if (store) {
+    guarded(() => {
+      const quiet = !end.delivered && !o.met;
+      const prev = store.quietRuns(loop.name);
+      if (!quiet) { if (prev !== 0) store.setQuietRuns(loop.name, 0); return; }
+      const n = prev + 1;
+      const after = d.loops.quietAlertAfter;
+      if (after > 0 && n >= after) {
+        res.alert = `🔁 ${loop.name}: ${n} fires produced nothing and never met the goal (${totalOf(o.tokens)} tokens). Check its prompt or turn it off: /loop ${loop.name} off`;
+        event(d, "loop_quiet_alert", loop, { fires: n });
+        store.setQuietRuns(loop.name, 0);
+      } else store.setQuietRuns(loop.name, n);
+    });
+  }
+
+  if (d.loops.reportDenials && o.denials && Object.values(o.denials).some((c) => c > 0)) res.denialsLine = denialsLine(loop, o.denials);
+
+  if (plan.observe && d.ledger) {
+    const ledger = d.ledger;
+    guarded(() => raise(ledger, {
+      project: project(loop), folder: loop.folder, source: "loop", kind: LOOP_OBSERVING, key: loop.name,
+      title: `${loop.name} ran in observe mode`, severity: "normal", facts: { loop: loop.name },
+    }, d.now()));
+  }
+  return res;
+}
+
+export function failFire(loop: LoopDef, plan: Extract<FirePlan, { kind: "worker" }>, err: unknown, d: FireDeps): void {
+  endRow(d, plan.runId, { outcome: "error", detail: errMsg(err) });
+  event(d, "loop_fire_error", loop, { detail: errMsg(err) });
+}
+
+export function setLoopObserve(
+  d: { store: FireStore; ledger: Ledger; now: number }, loop: LoopDef, on: boolean, by: "operator",
+): void {
+  d.store.setObserve(loop.name, on);
+  d.ledger.recordEvent(on ? "loop_observe_on" : "loop_observe_off", { folder: loop.folder, data: { loop: loop.name, by }, at: d.now });
+  if (on) return;
+  const row = d.ledger.attentionRows(project(loop), "loop").find((r) => r.kind === LOOP_OBSERVING && r.key === loop.name && r.resolvedAt === undefined);
+  if (row) d.ledger.updateAttention(row.id, { resolvedAt: d.now });
+}
