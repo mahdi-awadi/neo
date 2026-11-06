@@ -83,6 +83,7 @@ export const incidentSweepGate: BuiltinGate = async (loop, ctx, d) => {
     for (const row of picked) {
       try {
         const cause = d.trace?.root({ origin: "loop", title: `incident #${row.id}`, project, folder: loop.folder });
+        const before = ledger.todosForIncident(row.id).length;
         const reply = await d.todo.submit(
           {
             project: loop.folder, brief: incidentBrief(row), workClass: "background", workKind: "bug",
@@ -90,7 +91,8 @@ export const incidentSweepGate: BuiltinGate = async (loop, ctx, d) => {
           },
           launcher.deps, launcher.replyChat,
         );
-        ledger.updateIncident(row.id, { sweepAttempts: row.sweepAttempts + 1 }, now);
+        // Only a todo that was really made is an attempt: a held or refused submit made none.
+        if (ledger.todosForIncident(row.id).length > before) ledger.updateIncident(row.id, { sweepAttempts: row.sweepAttempts + 1 }, now);
         lines.push(`#${row.id} → ${reply.split("\n")[0]!.trim()}`);
       } catch (e) {
         lines.push(`#${row.id} → failed: ${errMsg(e)}`);
@@ -128,7 +130,7 @@ function refusedSources(cfg: NeoConfig, loopFolder: string): Array<{ project: st
   return out;
 }
 
-export const incidentActionsGate: BuiltinGate = (loop, _ctx, d) => {
+export const incidentActionsGate: BuiltinGate = (loop, ctx, d) => {
   try {
     const cfg = d.cfg;
     const ledger = incidentLedger(d);
@@ -143,6 +145,8 @@ export const incidentActionsGate: BuiltinGate = (loop, _ctx, d) => {
     } catch {
       drafts = "error"; // a read failed: reconcileAll changes nothing
     }
+    // Observe mode writes nothing (loops spec): the reconcile is skipped.
+    if (ctx.observe) return { fire: false, detail: drafts === "error" ? "observe: could not read" : `observe: ${drafts.length} action item(s) would be open` };
     reconcileAll(ledger, "incident", drafts, now);
     return RECONCILED;
   } catch (e) {

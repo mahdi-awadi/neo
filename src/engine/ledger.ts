@@ -889,8 +889,9 @@ export interface Ledger {
   recordDeploySeen(project: string, folder: string, from: string | undefined, to: string, at: number, branch?: string): void;
   /** The project's deploy changes, newest first. */
   deployHistory(project: string, limit: number): Array<{ from?: string; to: string; at: number }>;
-  /** Events of the given kinds in [since, until), oldest first, at most `limit`; optional folder and `data.project`. */
-  eventsInWindow(opts: { kinds: string[]; folder?: string; project?: string; since: number; until: number; limit: number }): EngineEvent[];
+  /** Events of the given kinds in [since, until), oldest first, at most `limit`; optional folder and `data.project`.
+   *  `newestFirst` keeps the NEWEST `limit` rows instead, returned newest first. */
+  eventsInWindow(opts: { kinds: string[]; folder?: string; project?: string; since: number; until: number; limit: number; newestFirst?: boolean }): EngineEvent[];
   /** Tool actions of a folder in [since, until) with one of `verdicts`, oldest first. */
   toolActionsInWindow(folder: string, since: number, until: number, verdicts: string[], limit: number): WindowToolAction[];
   /** Orders of a folder created in [since, until), oldest first, with their verdict and head sha. */
@@ -2904,7 +2905,7 @@ export function openLedger(
       }
       return out;
     },
-    eventsInWindow({ kinds, folder, project, since, until, limit }) {
+    eventsInWindow({ kinds, folder, project, since, until, limit, newestFirst }) {
       if (kinds.length === 0) return [];
       const where = [`kind IN (${kinds.map(() => "?").join(", ")})`, "at >= ?", "at < ?"];
       const params: Array<string | number> = [...kinds, since, until];
@@ -2912,7 +2913,7 @@ export function openLedger(
       if (project !== undefined) { where.push("json_extract(data, '$.project') = ?"); params.push(project); }
       params.push(limit);
       return (
-        db.query(`SELECT kind, at, order_id, session_id, folder, data FROM events WHERE ${where.join(" AND ")} ORDER BY at, rowid LIMIT ?`).all(...params) as Parameters<typeof mapEventRow>[0][]
+        db.query(`SELECT kind, at, order_id, session_id, folder, data FROM events WHERE ${where.join(" AND ")} ORDER BY ${newestFirst ? "at DESC, rowid DESC" : "at, rowid"} LIMIT ?`).all(...params) as Parameters<typeof mapEventRow>[0][]
       ).map(mapEventRow);
     },
     toolActionsInWindow(folder, since, until, verdicts, limit) {

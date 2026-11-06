@@ -8,17 +8,19 @@ import type { Ledger, LoopRunEnd, NewLoopRun } from "./ledger";
 import { gateSection, runGate } from "./loop-gate";
 import type { LoopsCfg } from "./loop-cfg";
 import type { LoopOutcome } from "./loop-runner";
-import type { FireHow, FireMode, GateMark, LoopRunOutcome } from "./loop-types";
-import { isScriptOnly, type LoopDef } from "./loops";
+import { isScriptOnly, type FireHow, type FireMode, type GateMark, type LoopRunOutcome } from "./loop-types";
+import type { LoopDef } from "./loops";
 import { raise } from "./attention";
 import type { runCommand } from "./run-command";
 import type { LoopStateStore } from "./scheduler";
-import type { RunTokens } from "./session-runner";
+import { totalTokens } from "./session-runner";
 
 export { READONLY_DENY };
 
 const DAY_MS = 86_400_000;
 const PRUNE_EVERY = 50;
+/** The detail a built-in sweep gate gives when its own daily cap is spent. */
+const PAUSED_AT_CAP = "paused at the daily cap";
 export const LOOP_OBSERVING = "loop_observing";
 
 export const OBSERVE_NOTE =
@@ -73,12 +75,9 @@ export function asLedger(x: unknown): Ledger | undefined {
   return hasMethods(x, LEDGER_METHODS) ? (x as Ledger) : undefined;
 }
 
-const pad = (n: number): string => String(n).padStart(2, "0");
 /** Server-local YYYY-MM-DD (the cron clock). */
-export function dayKey(at: number): string {
-  const d = new Date(at);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+export { dayKey } from "./local-day";
+import { dayKey } from "./local-day";
 /** Server-local midnight of the day containing `at`. */
 export { dayStart } from "./local-day";
 import { dayStart } from "./local-day";
@@ -87,7 +86,6 @@ export function effectiveObserve(loop: LoopDef, store?: FireStore): boolean {
   return store?.getObserve(loop.name) ?? loop.observe ?? false;
 }
 
-const totalOf = (t?: RunTokens): number => (t ? t.input + t.output + t.cacheRead + t.cacheCreation : 0);
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const project = (loop: LoopDef): string => basename(loop.folder);
 
@@ -164,8 +162,9 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
     if (overCap(loop, spend)) {
       const id = startRow(d, loop, how, mode, observe);
       endRow(d, id, { outcome: "capped", detail: "paused at the daily cap" });
-      event(d, "loop_cap_paused", loop, { fires: spend.fires, tokens: spend.tokens });
-      const notice = noticeDue(d, loop, how, "cap")
+      const due = noticeDue(d, loop, how, "cap");
+      if (due) event(d, "loop_cap_paused", loop, { fires: spend.fires, tokens: spend.tokens });
+      const notice = due
         ? `🔁 ${loop.name}: paused at its daily cap (${spend.fires} fires · ${spend.tokens} tokens) until tomorrow`
         : undefined;
       return { kind: "skip", outcome: stopped("paused at the daily cap"), ...(notice ? { notice } : {}), ...(id !== undefined ? { runId: id } : {}) };
@@ -210,13 +209,20 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
     return { kind: "done", outcome: stopped(g.detail), ...(alert ? { alert } : {}), ...withId };
   }
   endRow(d, runId, { outcome: "done", gate: "skip", gateDetail: g.detail });
+  // A manual fire with nothing to do says why. A scheduled one stays quiet, except the sweep's cap pause,
+  // which reaches the operator once a day.
+  if (how === "manual") return { kind: "skip", outcome: stopped(g.detail), ...withId };
+  if (g.detail.startsWith(PAUSED_AT_CAP) && noticeDue(d, loop, how, "cap")) {
+    return { kind: "skip", outcome: stopped(g.detail), notice: `🔁 ${loop.name}: ${g.detail}`, ...withId };
+  }
   return { kind: "done", outcome: stopped(g.detail), ...withId };
 }
 
 /** Records `loop_gate_error`; returns the line to send when one is due (once a local day when scheduled). */
 function errorNotice(d: FireDeps, loop: LoopDef, how: FireHow, text: string, detail: string): string | undefined {
-  event(d, "loop_gate_error", loop, { detail, how });
-  return noticeDue(d, loop, how, "gate") ? `🔁 ${loop.name}: ${text}` : undefined;
+  const due = noticeDue(d, loop, how, "gate");
+  if (due) event(d, "loop_gate_error", loop, { detail, how });
+  return due ? `🔁 ${loop.name}: ${text}` : undefined;
 }
 
 function workerLoop(loop: LoopDef, observe: boolean, context: string | undefined): LoopDef {
@@ -251,7 +257,7 @@ export function finishFire(
       const n = prev + 1;
       const after = d.loops.quietAlertAfter;
       if (after > 0 && n >= after) {
-        res.alert = `🔁 ${loop.name}: ${n} fires produced nothing and never met the goal (${totalOf(o.tokens)} tokens). Check its prompt or turn it off: /loop ${loop.name} off`;
+        res.alert = `🔁 ${loop.name}: ${n} fires produced nothing and never met the goal (${totalTokens(o.tokens)} tokens). Check its prompt or turn it off: /loop ${loop.name} off`;
         event(d, "loop_quiet_alert", loop, { fires: n });
         store.setQuietRuns(loop.name, 0);
       } else store.setQuietRuns(loop.name, n);

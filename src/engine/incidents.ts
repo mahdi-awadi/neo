@@ -20,6 +20,8 @@ export interface IncidentFacts {
   fix?: { orderId: string; headSha: string; at: number; causeId?: number; testPath?: string };
   /** The project's deployed sha now, and whether it holds the fix. */
   deploy?: { sha: string; at: number; contains: boolean };
+  /** When rule 1 last reopened the incident: only an order that finished after this can fix it again. */
+  reopenedAt?: number;
   /** The last successful read of the incident's source. */
   sourceOkAt?: number;
   /** A linked todo is queued, running, retry or awaiting acceptance. */
@@ -81,9 +83,9 @@ export function advanceIncident(
     }
   }
   // 2. A verified fix.
-  if (row.state === "open" && f.fix) return step(row, "fix_verified", "a linked order is ready", fixPatch(f.fix));
+  if (row.state === "open" && f.fix && f.fix.at > (f.reopenedAt ?? -1)) return step(row, "fix_verified", "a linked order is ready", fixPatch(f.fix));
   // 3. A newer fix replaces the recorded one.
-  if (row.state === "fix_verified" && f.fix && f.fix.at > (row.fixVerifiedAt ?? 0) && f.fix.headSha !== row.fixSha) {
+  if (row.state === "fix_verified" && f.fix && f.fix.at > Math.max(row.fixVerifiedAt ?? 0, f.reopenedAt ?? 0) && f.fix.headSha !== row.fixSha) {
     return step(row, "fix_verified", "a newer fix is ready", fixPatch(f.fix));
   }
   // 4. The deployed code holds the fix.

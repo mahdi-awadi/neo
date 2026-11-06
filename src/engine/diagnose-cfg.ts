@@ -122,8 +122,8 @@ export const DEFAULT_INCIDENTS_CFG: IncidentsCfg = {
   projects: {},
 };
 
-const DEFAULT_SOURCE_TIMEOUT_MS = 60_000;
-const DEFAULT_SOURCE_MAX_ITEMS = 200;
+export const DEFAULT_SOURCE_TIMEOUT_MS = 60_000;
+export const DEFAULT_SOURCE_MAX_ITEMS = 200;
 
 /** Only the fields present and valid; a bad one is left out so a merge keeps the other level's value. */
 function sweepPartial(raw: unknown): Partial<IncidentSweepCfg> {

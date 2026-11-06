@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openLedger, type Ledger, type SourceIssueRow } from "../src/engine/ledger";
-import { createIncidentTick, fixContained } from "../src/engine/incident-tick";
+import { createIncidentTick, fixContained, incidentSourceMetaKey } from "../src/engine/incident-tick";
 import { DEFAULT_INCIDENTS_CFG, type IncidentSourceCfg } from "../src/engine/diagnose-cfg";
 import type { NeoConfig } from "../src/config";
 import type { RunCommandResult } from "../src/engine/run-command";
@@ -114,7 +114,7 @@ describe("ingest", () => {
     expect(r1).toHaveLength(1);
     expect(r1[0]).toMatchObject({ project: "p", folder: join(workRoot, "p"), state: "open", events: 3, source: "command", env: "dev" });
     expect(led.listEvents({ kind: "incident_opened" })).toHaveLength(1);
-    expect(led.getMeta("incident-source:p:command")?.value).toMatchObject({ lastReadAt: T0, lastOkAt: T0, invalid: 0 });
+    expect(led.getMeta(incidentSourceMetaKey("p", cmdSource()))?.value).toMatchObject({ lastReadAt: T0, lastOkAt: T0, invalid: 0 });
     now.t += DAY;
     out = line({ count: 9, lastSeen: now.t - 1000 });
     await tick();
@@ -165,11 +165,24 @@ describe("ingest", () => {
     expect(led.listIncidents({ limit: 10 })).toEqual([]);
   });
 
-  test("a prod source is read with prodTelemetry redacted", async () => {
+  test("a prod source is not read even with prodTelemetry redacted (no redaction built yet)", async () => {
     const now = { t: T0 };
-    const { led, tick } = make({ now, cfg: cfgOf({ sources: [cmdSource({ env: "prod" })] }, "redacted"), run: async () => ok(line()) });
+    let ran = 0;
+    const { led, tick } = make({ now, cfg: cfgOf({ sources: [cmdSource({ env: "prod" })] }, "redacted"), run: async () => (ran++, ok(line())) });
+    await tick();
+    expect(ran).toBe(0);
+    expect(led.listIncidents({ limit: 10 })).toEqual([]);
+    expect(led.listEvents({ kind: "incident_source_refused" })).toHaveLength(1);
+  });
+
+  test("a truncated read creates incidents but does not set lastOkAt", async () => {
+    const now = { t: T0 };
+    const { led, tick } = make({ now, cfg: cfgOf({ sources: [cmdSource()] }), run: async () => ({ ...ok(line()), truncated: true }) });
     await tick();
     expect(led.listIncidents({ limit: 10 })).toHaveLength(1);
+    const meta = led.getMeta(incidentSourceMetaKey("p", cmdSource()))!.value as Record<string, unknown>;
+    expect(meta.lastReadAt).toBe(T0);
+    expect(meta.lastOkAt).toBeUndefined();
   });
 
   test("a failing source records one error a day and keeps lastOkAt", async () => {
@@ -186,7 +199,7 @@ describe("ingest", () => {
     now.t += DEFAULT_INCIDENTS_CFG.readEveryMs;
     await tick();
     expect(led.listEvents({ kind: "incident_source_error" })).toHaveLength(1);
-    const meta = led.getMeta("incident-source:p:command")!.value as Record<string, unknown>;
+    const meta = led.getMeta(incidentSourceMetaKey("p", cmdSource()))!.value as Record<string, unknown>;
     expect(meta.lastOkAt).toBe(T0);
     expect(typeof meta.error).toBe("string");
   });
@@ -257,7 +270,7 @@ function readyFix(led: Ledger, incId: number, headSha: string, at: number, withV
   return t;
 }
 const setDeploy = (led: Ledger, project: string, sha: string, at: number) => led.setMeta(`deploy:${project}`, { at, sha, branch: "main", undeployed: 0 }, at);
-const setSourceOk = (led: Ledger, at: number) => led.setMeta("incident-source:p:command", { lastReadAt: at, lastOkAt: at, invalid: 0 }, at);
+const setSourceOk = (led: Ledger, at: number) => led.setMeta(incidentSourceMetaKey("p", cmdSource()), { lastReadAt: at, lastOkAt: at, invalid: 0 }, at);
 
 describe("derive from facts", () => {
   test("open -> fix_verified from a ready order of a linked todo; a failed verdict changes nothing (2.8.2)", async () => {
@@ -287,7 +300,7 @@ describe("derive from facts", () => {
     const fixSha = commit(d, "tests/a.test.ts", "t", "fix");
     const fixTodo = readyFix(led, row.id, fixSha, 100);
     led.updateTodo(fixTodo.id, { status: "done" });
-    const { tick } = make({ led, now });
+    const { tick } = make({ led, now, cfg: cfgOf({ sources: [cmdSource()], readEveryMs: 1e15 }) });
     await tick(); // fix_verified
     expect(led.incidentById(row.id)!.state).toBe("fix_verified");
     setDeploy(led, "p", base, T0); // deployed code does not hold the fix
@@ -305,7 +318,7 @@ describe("derive from facts", () => {
     expect(led.incidentById(row.id)!.state).toBe("deployed");
     // window over but the source has not been read OK after it: stays deployed
     now.t = dep.observedUntil! + H;
-    led.setMeta("incident-source:p:command", { lastReadAt: now.t, lastOkAt: dep.observedUntil! - H, error: "x", invalid: 0 }, now.t);
+    led.setMeta(incidentSourceMetaKey("p", cmdSource()), { lastReadAt: now.t, lastOkAt: dep.observedUntil! - H, error: "x", invalid: 0 }, now.t);
     await tick();
     expect(led.incidentById(row.id)!.state).toBe("deployed");
     // read OK after the window: observed, then resolved (test path set, no open todo)
@@ -347,6 +360,42 @@ describe("derive from facts", () => {
     const items = led.listOpenAttention({ now: T0 }).filter((i) => i.kind === "incident_reopened");
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ severity: "high", project: "p", source: "incident" });
+  });
+
+  test("a reopened incident does not take the old ready order again (edge 17)", async () => {
+    const now = { t: T0 };
+    const led = mem();
+    const row = seedRow(led, join(workRoot, "p"), { lastSeen: T0 - DAY });
+    readyFix(led, row.id, "abc", 100);
+    led.updateIncident(row.id, { state: "deployed", fixSha: "abc", fixVerifiedAt: 100, deployedAt: T0 - 3 * H, deployedSha: "abc", deployedBy: "engine", observedUntil: T0 + DAY, lastSeen: T0 - H }, T0 - 1);
+    const { tick } = make({ led, now });
+    await tick();
+    await tick();
+    await tick();
+    expect(led.incidentById(row.id)).toMatchObject({ state: "open", reopenedCount: 1 });
+    expect(led.incidentById(row.id)!.fixSha).toBeUndefined();
+    // a NEWER ready order after the reopen is taken
+    now.t += H;
+    readyFix(led, row.id, "def", now.t + 5);
+    await tick();
+    expect(led.incidentById(row.id)).toMatchObject({ state: "fix_verified", fixSha: "def" });
+  });
+
+  test("two sources of one project and kind keep separate read state (edge 14)", async () => {
+    const now = { t: T0 };
+    const led = mem();
+    const row = seedRow(led, join(workRoot, "p"), { lastSeen: T0 - 20 * DAY });
+    led.updateIncident(row.id, { state: "deployed", fixSha: "abc", deployedAt: T0 - 10 * DAY, deployedSha: "abc", deployedBy: "engine", observedUntil: T0 - DAY, lastSeen: T0 - 20 * DAY }, T0 - 1);
+    const good = cmdSource({ command: ["good"] });
+    const bad = cmdSource({ command: ["bad"] });
+    const { tick } = make({
+      led, now, cfg: cfgOf({ sources: [good, bad] }),
+      run: async (cmd) => (cmd[0] === "good" ? ok("") : { ...ok(""), exit: 1 }),
+    });
+    await tick();
+    expect(led.getMeta(incidentSourceMetaKey("p", good))?.value).toMatchObject({ lastOkAt: T0 });
+    expect((led.getMeta(incidentSourceMetaKey("p", bad))?.value as Record<string, unknown>).lastOkAt).toBeUndefined();
+    expect(led.incidentById(row.id)!.state).toBe("deployed"); // the failing source blocks "observed"
   });
 
   test("a resolved row reopens on a new sighting, but other rules do not touch it", async () => {

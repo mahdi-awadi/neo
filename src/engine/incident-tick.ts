@@ -3,14 +3,16 @@
 // from facts the ledger and git already hold (a `ready` order, a deployed sha, a successful source read),
 // reopens regressions and sends the cross-project ticket. A state never comes from a claim, a merge or a
 // branch name. Single-flight; never throws (a fault is reported, the next call starts clean).
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { faults } from "./fault";
 import { git as defaultGit, isAncestor, type GitRunner } from "./git-read";
-import { resolveProject } from "./dispatch";
+import { resolveProject } from "./project-folder";
 import { advanceIncident, incidentDrafts, OPEN_INCIDENT_TODO, type IncidentFacts, type IncidentRow } from "./incidents";
 import { readCommandSource, readEngineFaults, sourceAllowed, type SourceRead } from "./incident-sources";
-import { DEFAULT_INCIDENTS_CFG, DEFAULT_OBSERVABILITY_CFG, type IncidentSourceCfg } from "./diagnose-cfg";
+import { DEFAULT_INCIDENTS_CFG, DEFAULT_OBSERVABILITY_CFG, DEFAULT_SOURCE_MAX_ITEMS, DEFAULT_SOURCE_TIMEOUT_MS, type IncidentSourceCfg } from "./diagnose-cfg";
 import { raise } from "./attention";
+import { dayKey } from "./local-day";
 import { SOURCES_DEFAULTS } from "./history/defaults";
 import { DEFAULT_RUN_COMMAND_CFG, type runCommand } from "./run-command";
 import { quoteData, type ProjectNotes } from "./project-notes";
@@ -52,10 +54,12 @@ export function fixContained(folder: string, fixSha: string, deployedSha: string
   return atDeploy !== undefined && atDeploy === blob(fixSha);
 }
 
-const localDay = (ms: number): string => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+/** The ledger meta key of one source's read state. The id is a hash of what makes the source that source (kind,
+ *  env, command), so two sources of one project and kind never share a `lastOkAt` (edge 14). */
+export function incidentSourceMetaKey(project: string, s: IncidentSourceCfg): string {
+  const id = createHash("sha256").update(JSON.stringify([s.kind, s.env, s.command ?? null])).digest("hex").slice(0, 12);
+  return `incident-source:${project}:${s.kind}:${id}`;
+}
 
 interface SourceMeta { lastReadAt: number; lastOkAt?: number; error?: string; invalid: number }
 
@@ -64,16 +68,28 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
   let running = false;
   let lastIngestAt: number | undefined;
 
-  const sourceMetaKey = (project: string, kind: string) => `incident-source:${project}:${kind}`;
-  const readSourceMeta = (project: string, kind: string): SourceMeta | undefined => {
-    const v = d.ledger.getMeta(sourceMetaKey(project, kind))?.value;
+  const readSourceMeta = (project: string, s: IncidentSourceCfg): SourceMeta | undefined => {
+    const v = d.ledger.getMeta(incidentSourceMetaKey(project, s))?.value;
     return v && typeof v === "object" ? (v as SourceMeta) : undefined;
   };
+  const projectOf = (s: IncidentSourceCfg): string => (s.kind === "engine-faults" ? basename(d.neoFolder) : s.project);
+  /** The last OK read of an incident's sources: the OLDEST across every source of its project and kind, and none
+   *  when any of them has never read OK, so a healthy source cannot vouch for a failing one. */
+  function sourceOkAt(row: IncidentRow, cfg: NeoConfig): number | undefined {
+    const mine = (cfg.incidents ?? DEFAULT_INCIDENTS_CFG).sources.filter((s) => s.kind === row.source && projectOf(s) === row.project);
+    let oldest: number | undefined;
+    for (const s of mine) {
+      const ok = readSourceMeta(row.project, s)?.lastOkAt;
+      if (ok === undefined) return undefined;
+      oldest = oldest === undefined ? ok : Math.min(oldest, ok);
+    }
+    return oldest;
+  }
 
   /** Record an event at most once per source per local day (§7.1: refused and error notices). */
   function onceADay(eventKind: string, project: string, sourceKind: string, folder: string, data: Record<string, unknown>, now: number): void {
     const key = `incident-notice:${project}:${sourceKind}:${eventKind}`;
-    const day = localDay(now);
+    const day = dayKey(now);
     if (d.ledger.getMeta(key)?.value === day) return;
     d.ledger.setMeta(key, day, now);
     d.ledger.recordEvent(eventKind, { folder, at: now, data: { project, source: sourceKind, ...data } });
@@ -84,12 +100,12 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     if (s.kind === "engine-faults") {
       return readEngineFaults({
         ledger: d.ledger, since: now - inc.engineFaults.lookbackDays * DAY_MS, until: now,
-        exclude: inc.engineFaults.excludeComponents, lineageDepth: SOURCES_DEFAULTS.lineageDepth, maxItems: s.maxItems ?? 200,
+        exclude: inc.engineFaults.excludeComponents, lineageDepth: (cfg.history?.sources ?? SOURCES_DEFAULTS).lineageDepth, maxItems: s.maxItems ?? DEFAULT_SOURCE_MAX_ITEMS,
       });
     }
     if (!folder) return { ok: false, error: `no project folder for ${project}` };
     return readCommandSource(s, {
-      run: d.run, folder, timeoutMs: s.timeoutMs ?? 60_000, maxOutputChars: DEFAULT_RUN_COMMAND_CFG.maxOutputChars, maxItems: s.maxItems ?? 200,
+      run: d.run, folder, timeoutMs: s.timeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS, maxOutputChars: DEFAULT_RUN_COMMAND_CFG.maxOutputChars, maxItems: s.maxItems ?? DEFAULT_SOURCE_MAX_ITEMS,
     });
   }
 
@@ -107,11 +123,14 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
           return;
         }
         const read = await readSource(s, project, folder, cfg, now);
-        const prev = readSourceMeta(project, s.kind);
-        const meta: SourceMeta = read.ok
+        const prev = readSourceMeta(project, s);
+        // A cut read (output cap, scan limit, maxItems) did not see everything: it cannot vouch for "no new sighting".
+        const meta: SourceMeta = read.ok && !read.truncated
           ? { lastReadAt: now, lastOkAt: now, invalid: read.invalid }
+          : read.ok
+          ? { lastReadAt: now, ...(prev?.lastOkAt !== undefined ? { lastOkAt: prev.lastOkAt } : {}), invalid: read.invalid }
           : { lastReadAt: now, ...(prev?.lastOkAt !== undefined ? { lastOkAt: prev.lastOkAt } : {}), error: read.error, invalid: 0 };
-        d.ledger.setMeta(sourceMetaKey(project, s.kind), meta, now);
+        d.ledger.setMeta(incidentSourceMetaKey(project, s), meta, now);
         if (!read.ok) {
           onceADay("incident_source_error", project, s.kind, folder ?? d.neoFolder, { error: read.error }, now);
           return;
@@ -141,16 +160,18 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     const inc = cfg.incidents ?? DEFAULT_INCIDENTS_CFG;
     const contained = new Map<string, boolean>(); // one git answer per (folder, fix, deploy, test) per call
     for (const row of d.ledger.listIncidents({ limit: DERIVE_ROW_LIMIT })) {
-      faults.guard("incident.derive", () => deriveOne(row, inc, contained, now), { project: row.project });
+      faults.guard("incident.derive", () => deriveOne(row, cfg, inc, contained, now), { project: row.project });
     }
   }
 
-  function factsFor(row: IncidentRow, contained: Map<string, boolean>): IncidentFacts & { linkedTodos: number } {
+  function factsFor(row: IncidentRow, cfg: NeoConfig, contained: Map<string, boolean>): IncidentFacts & { linkedTodos: number } {
     const todos = d.ledger.todosForIncident(row.id);
     const facts: IncidentFacts & { linkedTodos: number } = {
       openTodo: todos.some((t) => OPEN_INCIDENT_TODO.has(t.status)), linkedTodos: todos.length,
     };
-    const ok = readSourceMeta(row.project, row.source)?.lastOkAt;
+    const reopened = d.ledger.getMeta(`incident-reopened:${row.id}`)?.value;
+    if (typeof reopened === "number") facts.reopenedAt = reopened;
+    const ok = sourceOkAt(row, cfg);
     if (ok !== undefined) facts.sourceOkAt = ok;
     if (row.state === "open" || row.state === "fix_verified") {
       const fix = d.ledger.incidentFixFacts(row.id);
@@ -175,13 +196,14 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     return facts;
   }
 
-  function deriveOne(row: IncidentRow, inc: NonNullable<NeoConfig["incidents"]>, contained: Map<string, boolean>, now: number): void {
-    const facts = factsFor(row, contained);
+  function deriveOne(row: IncidentRow, cfg: NeoConfig, inc: NonNullable<NeoConfig["incidents"]>, contained: Map<string, boolean>, now: number): void {
+    const facts = factsFor(row, cfg, contained);
     const step = advanceIncident(row, facts, { observeDays: inc.observeDays, reopenGraceMs: inc.reopenGraceMs }, now);
     if (!step) return;
     d.ledger.updateIncident(row.id, step.patch, now);
     d.ledger.recordEvent(step.event.kind, { folder: row.folder, at: now, data: step.event.data });
     if (!step.reopened) return;
+    d.ledger.setMeta(`incident-reopened:${row.id}`, now, now); // no column for it (v20 is frozen)
     const after = d.ledger.incidentById(row.id);
     if (!after) return;
     const draft = incidentDrafts([after], new Map([[row.id, facts]]), [], inc, now).find((x) => x.kind === "incident_reopened");

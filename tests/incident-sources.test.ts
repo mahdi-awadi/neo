@@ -22,7 +22,11 @@ describe("sourceAllowed", () => {
     const r = sourceAllowed(S({ env: "prod" }), "never");
     expect(r.ok).toBe(false);
   });
-  test("prod + redacted is allowed", () => expect(sourceAllowed(S({ env: "prod" }), "redacted")).toEqual({ ok: true }));
+  test("prod + redacted is still refused: no redaction exists until T31, so it acts as never", () => {
+    const r = sourceAllowed(S({ env: "prod" }), "redacted");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.why).toContain("redact");
+  });
   test("tracker waits for decision 5", () => {
     const r = sourceAllowed(S({ kind: "tracker" }), "redacted");
     expect(r).toEqual({ ok: false, why: "the tracker source waits for operator decision 5" });
@@ -126,6 +130,15 @@ describe("readEngineFaults", () => {
     expect(r.issues).toHaveLength(2);
     expect(r.truncated).toBe(true);
     expect(r.issues[0].title).toMatch(/withheld/);
+  });
+  test("reads the NEWEST events and says so when the scan limit cut the read", () => {
+    let seen: any;
+    const many = Array.from({ length: 5000 }, (_, i) => ev("a", "x", i + 1));
+    const r = readEngineFaults({ ...rig([]), ledger: { eventsInWindow: (o: any) => ((seen = o), many), historyLineage: () => new Map() } as any });
+    expect(seen.newestFirst).toBe(true);
+    expect(r.ok && r.truncated).toBe(true);
+    const small = readEngineFaults(rig([ev("a", "x", 1)]));
+    expect(small.ok && small.truncated).toBe(false);
   });
   test("a ledger error is a failed read", () => {
     const d = rig([]);

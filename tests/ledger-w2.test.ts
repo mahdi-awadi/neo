@@ -298,3 +298,12 @@ test("toolActionsInWindow, ordersInWindow, autoApprovalsInWindow respect since, 
   expect(led.autoApprovalsInWindow("/f", 0, 1e15, 10)[0]).toMatchObject({ reason: "r1" });
   expect(led.autoApprovalsInWindow("/f", 0, 1, 10)).toEqual([]);
 });
+
+test("eventsInWindow newestFirst keeps the newest rows under the limit", () => {
+  const led = openLedger(":memory:");
+  for (let i = 1; i <= 5; i++) led.recordEvent("engine_fault", { at: i * 10, data: { component: "c", message: String(i) } });
+  const oldest = led.eventsInWindow({ kinds: ["engine_fault"], since: 0, until: 1000, limit: 2 });
+  expect(oldest.map((e) => e.at)).toEqual([10, 20]);
+  const newest = led.eventsInWindow({ kinds: ["engine_fault"], since: 0, until: 1000, limit: 2, newestFirst: true });
+  expect(newest.map((e) => e.at)).toEqual([50, 40]);
+});

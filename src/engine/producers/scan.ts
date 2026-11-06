@@ -132,8 +132,9 @@ async function runProbes(d: ScanDeps, folder: string, project: string, cfg: Scan
   else d.ledger.deleteMeta(`probe:${project}`);
   if (deploy) {
     // A new deployed sha (a probe without an error) is one `deploy_seen` event; the same sha again is none.
-    const prev = d.ledger.getMeta(`deploy:${project}`)?.value as DeployMeta | undefined;
-    if (!deploy.error && deploy.sha && deploy.sha !== prev?.sha) d.ledger.recordDeploySeen(project, folder, prev?.sha, deploy.sha, now, deploy.branch);
+    // The last RECORDED deploy, not the last probe's meta: a failed probe writes meta with no sha.
+    const last = d.ledger.deployHistory(project, 1)[0]?.to;
+    if (!deploy.error && deploy.sha && deploy.sha !== last) d.ledger.recordDeploySeen(project, folder, last, deploy.sha, now, deploy.branch);
     d.ledger.setMeta(`deploy:${project}`, deploy, now);
   }
   else d.ledger.deleteMeta(`deploy:${project}`);

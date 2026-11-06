@@ -26,7 +26,13 @@ const FAULT_SCAN_LIMIT = 5000;
 
 export function sourceAllowed(s: IncidentSourceCfg, prodTelemetry: "never" | "redacted"): { ok: true } | { ok: false; why: string } {
   if (s.kind === "tracker") return { ok: false, why: "the tracker source waits for operator decision 5" };
-  if (s.env === "prod" && prodTelemetry !== "redacted") return { ok: false, why: "prod telemetry is off (observability.prodTelemetry is not \"redacted\")" };
+  // "redacted" needs the redaction layer (T31, operator decision 5), which does not exist yet: until then it
+  // behaves as "never". A prod read with no redaction would put customer data in the ledger.
+  if (s.env === "prod") {
+    return { ok: false, why: prodTelemetry === "redacted"
+      ? "prod telemetry is set to \"redacted\", but the redaction layer is not built yet (T31): treated as \"never\""
+      : "prod telemetry is off (observability.prodTelemetry is \"never\")" };
+  }
   return { ok: true };
 }
 
@@ -120,7 +126,7 @@ export function readEngineFaults(d: {
   exclude: string[]; lineageDepth: number; maxItems: number;
 }): SourceRead {
   try {
-    const events = d.ledger.eventsInWindow({ kinds: ["engine_fault"], since: d.since, until: d.until, limit: FAULT_SCAN_LIMIT });
+    const events = d.ledger.eventsInWindow({ kinds: ["engine_fault"], since: d.since, until: d.until, limit: FAULT_SCAN_LIMIT, newestFirst: true });
     const faults = events
       .map((e) => ({ e, component: e.data?.component, message: e.data?.message }))
       .filter((x): x is { e: typeof x.e; component: string; message: string } => typeof x.component === "string" && typeof x.message === "string")
@@ -147,7 +153,7 @@ export function readEngineFaults(d: {
       }
     }
     const all = [...groups.values()];
-    return { ok: true, issues: all.slice(0, d.maxItems), invalid: 0, truncated: all.length > d.maxItems };
+    return { ok: true, issues: all.slice(0, d.maxItems), invalid: 0, truncated: all.length > d.maxItems || events.length >= FAULT_SCAN_LIMIT };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }

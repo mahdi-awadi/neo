@@ -115,6 +115,20 @@ test("deployedVersionPath unset → the default path", async () => {
   expect((await viewOf(d))!.git.undeployed).toBe(0);
 });
 
+test("success → failure → success of one sha records ONE deploy_seen (AC 2.5.8)", async () => {
+  const { work, dir, shas } = repo();
+  const routes: Record<string, { status?: number; body: string }> = { "/v": { body: JSON.stringify({ version: shas[1] }) } };
+  const url = serve(routes);
+  const d = scanDeps(work, dir, { gold: { deployedVersionUrl: `${url}/v` } });
+  await runScan(d);
+  routes["/v"] = { status: 500, body: "boom" };
+  await runScan(d);
+  expect(deployMeta(d)?.error).toBeTruthy();
+  routes["/v"] = { body: JSON.stringify({ version: shas[1] }) };
+  await runScan(d);
+  expect(d.ledger.deployHistory("gold", 10)).toHaveLength(1);
+});
+
 test("URL down → undeployed absent + the error in meta; the view names it, never guesses", async () => {
   const { work, dir } = repo();
   const d = scanDeps(work, dir, { gold: { deployedVersionUrl: deadUrl() } });

@@ -106,6 +106,16 @@ describe("incident-sweep", () => {
     expect(f.submits).toHaveLength(3);
   });
 
+  test("a submit that makes no todo (held or refused) does not count as an attempt", async () => {
+    const led = openLedger(":memory:");
+    const a = seed(led, "a");
+    const f = fake(led);
+    const held = { ...(f.todo as any), submit: async () => "held: the project is paused" };
+    const r = await run(true, led, cfgOf(), { ...f, todo: held as never });
+    expect(r).toMatchObject({ fire: true });
+    expect(led.incidentById(a.id)!.sweepAttempts).toBe(0);
+  });
+
   test("observe lists the incidents and queues and writes nothing (2.9.5)", async () => {
     const led = openLedger(":memory:");
     const a = seed(led, "a");
@@ -181,6 +191,14 @@ describe("incident-actions", () => {
     expect(items.map((i) => i.kind)).toEqual(["incident_no_todo"]);
     led.addTodo({ project: "shop", folder: FOLDER, brief: "b", workClass: "background", createdBy: "company", incidentId: a.id }, later);
     expect(await act(led, later + 1000)).toEqual({ fire: false, detail: "reconciled" });
+    expect(openItems(led, "incident")).toEqual([]);
+  });
+
+  test("observe mode writes no action item", async () => {
+    const led = openLedger(":memory:");
+    seed(led, "a");
+    const r = await incidentActionsGate(loop("incident-actions"), { observe: true, how: "scheduled" }, { cfg: cfgOf(), ledger: led as never, now: () => T0 + 4 * DAY });
+    expect(r).toMatchObject({ fire: false });
     expect(openItems(led, "incident")).toEqual([]);
   });
 
