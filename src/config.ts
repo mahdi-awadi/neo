@@ -29,6 +29,7 @@ import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
+import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
@@ -96,7 +97,7 @@ export interface MemoryCfg {
 }
 
 export type WorkerPathName =
-  | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult";
+  | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult" | "review";
 
 export interface NeoConfig {
   telegramToken: string;
@@ -341,6 +342,12 @@ export interface NeoConfig {
   restart?: RestartCfg;
   /** The bounded command runner every engine-run command uses (timeout, output cap, kill grace). */
   runCommand?: RunCommandCfg;
+  /** Verified-done (W1 spec §10): modes, retries, clean-checkout verification. Default mode `off`. */
+  verify?: VerifyCfg;
+  /** Repeated-failing-command detector (W1 spec §10). Off by default. */
+  noProgress?: NoProgressCfg;
+  /** Keep the operator's order text verbatim in the brief (W1 spec §10). Off by default. */
+  verbatimOrder?: VerbatimOrderCfg;
   /** The repo scan (spec §7): how often git + GitHub are read for every tracked repo, and how long one
    *  git/gh call may take. Optional like `plans`; `loadConfig` always fills it. */
   github?: GithubCfg;
@@ -555,6 +562,8 @@ const DEFAULTS = {
     // worker-profile.ts and its turn cap in notes.questions.consultMaxTurns; the empty default keeps the
     // pinned model until the operator sets one here.
     consult: {},
+    // The verification review pass (W1 spec §10); empty keeps the pinned model.
+    review: {},
   } satisfies Record<WorkerPathName, WorkerProfile>,
   workerEnv: {} as Record<string, string>,
   // QUALITY INVARIANT: scopes:[] is the pin — the memory system is a total no-op until an
@@ -713,6 +722,9 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
+    verify: readVerifyCfg(fileCfg.verify, dir),
+    noProgress: readNoProgressCfg(fileCfg.noProgress),
+    verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
     github: readGithubCfg(fileCfg.github),
     projects: readProjectsCfg(fileCfg.projects),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
