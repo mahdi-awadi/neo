@@ -444,7 +444,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const dir = cwd ?? wt;
     if (!dir) return { ev: { ...ev, exit: null, note: "unavailable: no worktree" }, output: "" };
     if (i.signal?.aborted) return { ev: { ...ev, exit: null, note: "unavailable: aborted" }, output: "" };
-    if (kind !== "setup" && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: BUDGET_NOTE }, output: "" };
+    if (kind !== "setup" && cfg.totalTimeoutMs > 0 && d.now() - t0 > cfg.totalTimeoutMs) return { ev: { ...ev, exit: null, note: BUDGET_NOTE }, output: "" };
     const r = await d.run(argv, { cwd: dir, timeoutMs: timeoutMs ?? cfg.checkTimeoutMs, maxOutputChars: cfg.maxOutputChars, env: cwd ? envIn(cwd) : env, ...(i.signal ? { signal: i.signal } : {}) });
     const text = r.stdout + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "");
     const done: Evidence = {

@@ -65,7 +65,7 @@ export function createTodoSummarizer(deps: {
         order,
         { onMessage: (m) => void (text += `${m}\n`), onEscalation: async () => "deny" },
         {
-          model: deps.model, effort: deps.cfg.effort, maxTurns: 1, settingSources: [], skills: [],
+          model: deps.model, effort: deps.cfg.effort, maxTurns: deps.cfg.maxTurns, settingSources: [], skills: [],
           disallowedTools: [...TAINTED_DISALLOWED_TOOLS], abortController: abort,
         },
       );

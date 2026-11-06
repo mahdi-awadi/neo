@@ -6,6 +6,7 @@
 // refreshes when the repo's HEAD moved, because the binary rebuilds a project's DB on any change and
 // can lose it in a crash; it hands dispatch the exact project name (ADR-0028).
 // Spec: docs/superpowers/specs/2026-07-21-dispatch-mandatory-codebase-memory-design.md
+import { engineTimeouts, limitMs, startLimitTimer } from "./limits";
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
@@ -48,15 +49,15 @@ export interface IndexStore {
 
 /** The folder's committed state — its HEAD sha — or undefined when it is not a git repo. The index is a
  *  map of committed code; a worker reads its own uncommitted work directly. */
-export function gitHead(folder: string): string | undefined {
-  const r = spawnSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5_000 });
+export function gitHead(folder: string, timeoutMs: number = engineTimeouts().revParseMs): string | undefined {
+  const r = spawnSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8", timeout: limitMs(timeoutMs) });
   const sha = r.status === 0 ? r.stdout.trim() : "";
   return /^[0-9a-f]{7,64}$/.test(sha) ? sha : undefined;
 }
 
 /** Newline-delimited JSON-RPC 2.0 op timeouts. */
 export const CM_LIST_TIMEOUT_MS_DEFAULT = 15_000;
-export const CM_INDEX_TIMEOUT_MS_DEFAULT = 300_000;
+export const CM_INDEX_TIMEOUT_MS_DEFAULT = 0; // 0 = no limit
 
 /** Canonicalise a folder path for comparison/caching (symlink- and trailing-slash-insensitive). */
 function canonical(folder: string): string {
@@ -133,14 +134,14 @@ async function callTool(
   const dec = new TextDecoder();
   let buf = "";
   let timedOut = false;
-  const timer = setTimeout(() => {
+  const timer = startLimitTimer(timeoutMs, () => {
     timedOut = true;
     try {
       proc.kill();
     } catch {
       /* already gone */
     }
-  }, timeoutMs);
+  }); // 0 = no limit, no timer
   const send = (obj: unknown) => {
     proc.stdin.write(JSON.stringify(obj) + "\n");
     proc.stdin.flush();
@@ -182,7 +183,7 @@ async function callTool(
     if (res.result?.isError) throw new Error(res.result?.content?.[0]?.text ?? "tool error");
     return res.result?.content?.[0]?.text ?? "";
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     try {
       proc.kill();
     } catch {

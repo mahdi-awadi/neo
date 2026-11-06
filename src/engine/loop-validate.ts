@@ -8,8 +8,6 @@ import { CUSTOM_BUILTIN_GATES, type BuiltinGateName, type LoopGate } from "./loo
 
 /** Bounds of the gate fields (a fact about the validator, not tuning). */
 const GATE_COMMAND_MAX = 2000;
-const GATE_TIMEOUT_MIN_MS = 1000;
-const GATE_TIMEOUT_MAX_MS = 600_000;
 /** A script-only loop has no goal; it stores one that is already met. */
 const SCRIPT_ONLY_GOAL: LoopDef["goal"] = { kind: "command", command: ["true"] };
 
@@ -82,8 +80,8 @@ export function validateLoopInput(
   // Gate: a command run in the loop folder, or a named built-in (custom loops may name only some).
   let gate: LoopGate | undefined;
   if (input.gateCommand !== undefined && input.gateBuiltin !== undefined) return { error: "set gateCommand or gateBuiltin, not both" };
-  if (input.gateTimeoutMs !== undefined && (!Number.isInteger(input.gateTimeoutMs) || input.gateTimeoutMs < GATE_TIMEOUT_MIN_MS || input.gateTimeoutMs > GATE_TIMEOUT_MAX_MS)) {
-    return { error: `gateTimeoutMs must be a whole number from ${GATE_TIMEOUT_MIN_MS} to ${GATE_TIMEOUT_MAX_MS}` };
+  if (input.gateTimeoutMs !== undefined && (!Number.isInteger(input.gateTimeoutMs) || input.gateTimeoutMs < 0)) {
+    return { error: "gateTimeoutMs must be a whole number of ms, 0 or more (0 = no limit)" };
   }
   if (input.gateCommand !== undefined) {
     const cmd = typeof input.gateCommand === "string" ? input.gateCommand.trim() : "";

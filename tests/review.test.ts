@@ -56,7 +56,7 @@ test("AC 1.8.1 the run is fresh, read-only, in the worktree, with only the neo r
   expect(deps.forkSession).toBeUndefined();
   expect(deps.settingSources).toEqual([]);
   expect(deps.disallowedTools).toEqual([...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY]);
-  expect(deps.maxTurns).toBe(DEFAULT_VERIFY_CFG.review.maxTurns);
+  expect(deps.maxTurns).toBeUndefined(); // review.maxTurns 0 = no SDK turn cap
   expect(Object.keys(deps.mcpServers ?? {})).toEqual(["neo"]);
   expect(deps.abortController).toBeDefined();
   expect(await handlers.onEscalation("anything")).toBe("deny");

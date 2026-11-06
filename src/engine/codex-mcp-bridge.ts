@@ -1,6 +1,7 @@
 // A per-run local transport for Neo's in-process MCP server. The capability never enters argv.
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
+import { engineTimeouts, limitMs } from './limits';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 
 
@@ -132,10 +133,10 @@ export function codexBinaryPath(): string {
 }
 
 /** Read names only; never log the JSON, which can contain credentials in server definitions. */
-export async function discoverCodexMcpServers(binary: string, cwd: string, env: NodeJS.ProcessEnv): Promise<Array<{ name: string; type: string }>> {
+export async function discoverCodexMcpServers(binary: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number = engineTimeouts().codexMcpListMs): Promise<Array<{ name: string; type: string }>> {
   const { execFile } = await import('node:child_process');
   const result = await new Promise<string>((resolve, reject) => {
-    execFile(binary, ['mcp', 'list', '--json'], { cwd, env, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
+    execFile(binary, ['mcp', 'list', '--json'], { cwd, env, timeout: limitMs(timeoutMs), maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
       if (error) reject(new Error('Cannot safely determine configured Codex MCP servers'));
       else resolve(stdout);
     });

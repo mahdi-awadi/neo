@@ -25,8 +25,8 @@ test("defaults match spec section 10", () => {
   expect(c.staleRetries).toBe(1);
   expect(c.worktreeRoot).toBe(join(tmpdir(), "neo-verify"));
   expect(c.maxConcurrent).toBe(1);
-  expect(c.checkTimeoutMs).toBe(1_800_000);
-  expect(c.totalTimeoutMs).toBe(3_600_000);
+  expect(c.checkTimeoutMs).toBe(0);
+  expect(c.totalTimeoutMs).toBe(0);
   expect([c.maxOutputChars, c.excerptChars, c.excerptKeepDays]).toEqual([200_000, 4000, 90]);
   expect(c.failFast).toBe(false);
   expect(c.policyFiles).toContain("bunfig.toml");
@@ -36,10 +36,10 @@ test("defaults match spec section 10", () => {
   expect(c.evidenceDir).toBe(join(NEO, "data/evidence"));
   expect(c.captures).toEqual({ maxFiles: 24, maxBytes: 10_485_760 });
   expect(c.review).toEqual({
-    enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 40,
-    timeoutMs: 900_000, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
+    enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 0,
+    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
   });
-  expect(c.securitySignals).toEqual({ enabled: true, scanPath: join(homedir(), ".claude/security/scan.sh"), timeoutMs: 300_000 });
+  expect(c.securitySignals).toEqual({ enabled: true, scanPath: join(homedir(), ".claude/security/scan.sh"), timeoutMs: 0 });
   expect(c.heldOut.root).toBe(join(NEO, "company/heldout"));
   expect(c.pathKinds.docs).toContain("docs/**");
   expect(c.projects).toEqual({});

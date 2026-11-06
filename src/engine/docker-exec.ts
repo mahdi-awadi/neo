@@ -3,17 +3,19 @@
 // running exec instance whose command equals the client's (Docker Engine API over the local socket)
 // and kills its host pid tree. An ambiguous match (identical running execs) kills nothing.
 
+import { engineTimeouts, limitMs } from "./limits";
+
 /** The Docker Engine API, read-only GETs. Injectable for tests. */
 export interface DockerApi {
   get(path: string): Promise<unknown>;
 }
 
 /** The API over a unix socket (Bun's `fetch` `unix` option). A missing socket → undefined answers. */
-export function dockerApiOverSocket(socket: string, timeoutMs = 5000): DockerApi {
+export function dockerApiOverSocket(socket: string, timeoutMs: number = engineTimeouts().dockerApiMs): DockerApi {
   return {
     async get(path) {
       try {
-        const res = await fetch(`http://docker${path}`, { unix: socket, signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
+        const res = await fetch(`http://docker${path}`, { unix: socket, ...(limitMs(timeoutMs) !== undefined ? { signal: AbortSignal.timeout(limitMs(timeoutMs)!) } : {}) } as RequestInit);
         return res.ok ? await res.json() : undefined;
       } catch {
         return undefined;

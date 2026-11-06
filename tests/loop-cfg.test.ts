@@ -3,7 +3,7 @@ import { DEFAULT_LOOPS_CFG, readLoopsCfg } from "../src/engine/loop-cfg";
 
 test("loops: defaults, with observeNewLoops true as the one behaviour default", () => {
   expect(readLoopsCfg(undefined)).toEqual({
-    gateTimeoutMs: 60_000, gateMaxOutputChars: 4000, silentToken: "", quietAlertAfter: 0,
+    gateTimeoutMs: 60_000, goalTimeoutMs: 0, gateMaxOutputChars: 4000, silentToken: "", quietAlertAfter: 0,
     reportDenials: false, observeNewLoops: true, askOperator: false, runsKeepDays: 90,
   });
   expect(DEFAULT_LOOPS_CFG.observeNewLoops).toBe(true);

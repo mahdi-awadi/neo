@@ -604,7 +604,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     async attentionAction(id, action) {
       const { ledger, registry, todo, trace, cfg } = opts.engine;
-      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify }, id, action, Date.now());
+      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}) }, id, action, Date.now());
       opts.bus?.mirror("web", { kind: "notice", text: `attention #${id}: ${r.text} (web console)` });
       return r;
     },

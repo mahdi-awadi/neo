@@ -2,6 +2,7 @@
  *  one set of rules for the Telegram buttons, the console and `/attention`. `→ todo` builds the brief
  *  from the item's template, roots an `attention` thread, and queues it through the project's todo
  *  queue as the operator's own work; a second tap shows the existing todo, never a second one. */
+import { engineTimeouts } from "./limits";
 import type { AttentionRow, Ledger } from "./ledger";
 import type { TodoQueue } from "./todo-queue";
 import { ENGINE_CHAT_ID, type Trace } from "./trace";
@@ -25,8 +26,6 @@ import { incidentBrief, operatorStep, type IncidentRow } from "./incidents";
 import { DEFAULT_INCIDENTS_CFG } from "./diagnose-cfg";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
 
-/** Bound on the worktree status read and remove. */
-const REMOVE_TIMEOUT_MS = 30_000;
 /** A remove that deletes ignored files needs a second tap within this window. */
 const REMOVE_CONFIRM_MS = 5 * 60_000;
 /** Ignored files named by name in the warning (git collapses an ignored folder to one line). */
@@ -116,6 +115,8 @@ export interface AttentionActionDeps {
   trace?: Trace;
   /** How long `snooze` hides an item (config attention.snoozeHours). */
   snoozeMs: number;
+  /** Bound on the worktree status read and remove (config `engineTimeouts.worktreeRemoveMs`, default 30 s; 0 = none). */
+  worktreeRemoveMs?: number;
   /** The hash the folder's policy resolves to at its CURRENT HEAD (spec 7.2). Default: read it through
    *  verify-policy's resolver. `undefined` (HEAD or file unreadable) falls back to the newest saved row. */
   currentPolicyHash?: (folder: string) => string | undefined;
@@ -211,7 +212,8 @@ async function removeWorktree(deps: AttentionActionDeps, row: AttentionRow, now:
   const session = deps.registry?.findByFolder(f.path);
   if (session) return { ok: false, text: `in use by ${session.name}` };
   const run = deps.exec ?? exec;
-  const status = await run(["git", "-C", f.path, "status", "--porcelain", "--ignored", "--untracked-files=normal"], { timeoutMs: REMOVE_TIMEOUT_MS, env: { GIT_OPTIONAL_LOCKS: "0" } });
+  const removeMs = deps.worktreeRemoveMs ?? engineTimeouts().worktreeRemoveMs; // config engineTimeouts.worktreeRemoveMs
+  const status = await run(["git", "-C", f.path, "status", "--porcelain", "--ignored", "--untracked-files=normal"], { timeoutMs: removeMs, env: { GIT_OPTIONAL_LOCKS: "0" } });
   if (status.code !== 0) return { ok: false, text: `could not read ${f.path}: ${status.err.trim()}` };
   const lines = status.out.split("\n").filter(Boolean);
   if (lines.some((l) => !l.startsWith("!! "))) return { ok: false, text: `${f.path} has uncommitted changes now — → todo instead` };
@@ -229,7 +231,7 @@ async function removeWorktree(deps: AttentionActionDeps, row: AttentionRow, now:
       return { ok: false, text: `tap remove again within ${REMOVE_CONFIRM_MS / 60_000} min to also delete the ignored files in ${f.path}: ${shown}` };
     }
   }
-  const r = await run(["git", "-C", row.folder, "worktree", "remove", f.path], { timeoutMs: REMOVE_TIMEOUT_MS });
+  const r = await run(["git", "-C", row.folder, "worktree", "remove", f.path], { timeoutMs: removeMs });
   if (r.code !== 0) return { ok: false, text: `git refused: ${r.err.trim()}` };
   deps.ledger.deleteMeta(key);
   deps.ledger.updateAttention(row.id, { resolvedAt: now });

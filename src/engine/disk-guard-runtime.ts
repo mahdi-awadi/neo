@@ -7,6 +7,7 @@
  *  detached child. Always an argv, never a shell. */
 import { spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statfsSync } from "node:fs";
+import { engineTimeouts, limitMs } from "./limits";
 import { join } from "node:path";
 import type { Ledger } from "./ledger";
 import { diskUse, loadDiskConfig, type Sh } from "../../tools/disk/cleanup";
@@ -60,8 +61,8 @@ export function startTierA(
   throw new Error(`systemd-run failed: ${r.error ?? "unknown error"}`);
 }
 
-const systemdRun = (argv: string[]): { ok: boolean; missing?: boolean; error?: string } => {
-  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: 15_000 });
+const systemdRun = (argv: string[], timeoutMs: number = engineTimeouts().diskKitMs): { ok: boolean; missing?: boolean; error?: string } => {
+  const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8", timeout: limitMs(timeoutMs) });
   if (r.error) return { ok: false, missing: (r.error as NodeJS.ErrnoException).code === "ENOENT", error: r.error.message };
   return r.status === 0 ? { ok: true } : { ok: false, error: (r.stderr || r.stdout || `exit ${r.status}`).trim().slice(0, 300) };
 };

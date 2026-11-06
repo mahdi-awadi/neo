@@ -1,24 +1,26 @@
 /** One bounded command runner (world-class plan W0.4): every command the engine runs itself goes through
  *  here. Never throws; kills the whole process group on timeout/abort; caps captured output; runs the
  *  child with a scrubbed env (fail closed: no secrets unless a name is on the allow-list). */
+import { nonNegMs, startLimitTimer } from "./limits";
 import { scrubWorkerEnv, type EnvScrubOptions } from "./worker-env";
 
 export interface RunCommandCfg {
+  /** 0 = no limit. */
   timeoutMs: number;
   maxOutputChars: number;
   killGraceMs: number;
 }
 
-export const DEFAULT_RUN_COMMAND_CFG: RunCommandCfg = { timeoutMs: 600_000, maxOutputChars: 200_000, killGraceMs: 5_000 };
+export const DEFAULT_RUN_COMMAND_CFG: RunCommandCfg = { timeoutMs: 0, maxOutputChars: 200_000, killGraceMs: 5_000 };
 
-/** Config `runCommand`: a field that is not a positive finite number keeps its default. */
+/** Config `runCommand`: a field that is not a positive finite number keeps its default; `timeoutMs` also takes 0 (= no limit, the default). */
 export function readRunCommandCfg(raw: unknown): RunCommandCfg {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const pick = (k: keyof RunCommandCfg): number => {
     const v = r[k];
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : DEFAULT_RUN_COMMAND_CFG[k];
   };
-  return { timeoutMs: pick("timeoutMs"), maxOutputChars: pick("maxOutputChars"), killGraceMs: pick("killGraceMs") };
+  return { timeoutMs: nonNegMs(r.timeoutMs, DEFAULT_RUN_COMMAND_CFG.timeoutMs), maxOutputChars: pick("maxOutputChars"), killGraceMs: pick("killGraceMs") };
 }
 
 export interface RunCommandResult {
@@ -65,6 +67,7 @@ export function runCommandBaseEnv(): Record<string, string> {
 
 export interface RunCommandOpts {
   cwd: string;
+  /** 0 = no limit (no timer). Absent = the configured `runCommand.timeoutMs`. */
   timeoutMs?: number;
   maxOutputChars?: number;
   env?: Record<string, string>;
@@ -132,13 +135,13 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
     signalGroup("SIGTERM");
     killTimer = setTimeout(() => signalGroup("SIGKILL"), cfgDefault.killGraceMs);
   };
-  const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
+  const timer = startLimitTimer(timeoutMs, () => { timedOut = true; stop(); }); // 0 = no limit, no timer
   const onAbort = (): void => stop();
   if (opts.signal?.aborted) stop();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
 
   const [exited, out, err] = await Promise.all([proc.exited, capture(proc.stdout, max), capture(proc.stderr, max)]);
-  clearTimeout(timer);
+  if (timer) clearTimeout(timer);
   if (killTimer) clearTimeout(killTimer);
   opts.signal?.removeEventListener("abort", onAbort);
   // Anything left in the group after a normal exit is not waited for; a stopped run kills it all.

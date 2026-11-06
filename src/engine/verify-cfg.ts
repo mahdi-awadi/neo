@@ -2,6 +2,7 @@
 // Each reader is total: a bad value keeps that field's default, never throws.
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { nonNegMs } from "./limits";
 
 export type VerifyMode = "off" | "observe" | "enforce";
 const MODES: readonly VerifyMode[] = ["off", "observe", "enforce"];
@@ -40,6 +41,7 @@ export interface VerifyCfg {
   staleRetries: number;
   worktreeRoot: string;
   maxConcurrent: number;
+  /** ms; 0 = no limit (default). One check, and the whole verification run. */
   checkTimeoutMs: number;
   totalTimeoutMs: number;
   maxOutputChars: number;
@@ -88,8 +90,8 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   staleRetries: 1,
   worktreeRoot: join(tmpdir(), "neo-verify"),
   maxConcurrent: 1,
-  checkTimeoutMs: 1_800_000,
-  totalTimeoutMs: 3_600_000,
+  checkTimeoutMs: 0,
+  totalTimeoutMs: 0,
   maxOutputChars: 200_000,
   excerptChars: 4000,
   gitTimeoutMs: 60_000,
@@ -110,10 +112,10 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   captureLocales: ["ar", "en"],
   rtlLocales: ["ar"],
   review: {
-    enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 40,
-    timeoutMs: 900_000, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
+    enabled: true, minSize: "standard", maxDeficiencies: 10, maxTurns: 0,
+    timeoutMs: 0, diffMaxChars: 60_000, attempts: 2, loadProjectRules: false,
   },
-  securitySignals: { enabled: true, scanPath: RAW_DEFAULTS.scanPath, timeoutMs: 300_000 },
+  securitySignals: { enabled: true, scanPath: RAW_DEFAULTS.scanPath, timeoutMs: 0 },
   heldOut: { root: RAW_DEFAULTS.heldOutRoot },
   pathKinds: { docs: ["**/*.md", "**/*.mdx", "**/*.txt", "**/*.rst", "docs/**"] },
   bug: {
@@ -226,8 +228,8 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     staleRetries: nonNegInt(r.staleRetries, d.staleRetries),
     worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : join(tmpdir(), "neo-verify"), // read time: the process TMPDIR now, not at module load
     maxConcurrent: posInt(r.maxConcurrent, d.maxConcurrent),
-    checkTimeoutMs: posNum(r.checkTimeoutMs, d.checkTimeoutMs),
-    totalTimeoutMs: posNum(r.totalTimeoutMs, d.totalTimeoutMs),
+    checkTimeoutMs: nonNegMs(r.checkTimeoutMs, d.checkTimeoutMs),
+    totalTimeoutMs: nonNegMs(r.totalTimeoutMs, d.totalTimeoutMs),
     maxOutputChars: posNum(r.maxOutputChars, d.maxOutputChars),
     excerptChars: posNum(r.excerptChars, d.excerptChars),
     gitTimeoutMs: posNum(r.gitTimeoutMs, d.gitTimeoutMs),
@@ -248,8 +250,8 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
       enabled: bool(rv.enabled, d.review.enabled),
       minSize: MIN_SIZES.includes(rv.minSize as ReviewMinSize) ? (rv.minSize as ReviewMinSize) : d.review.minSize,
       maxDeficiencies: posInt(rv.maxDeficiencies, d.review.maxDeficiencies),
-      maxTurns: posInt(rv.maxTurns, d.review.maxTurns),
-      timeoutMs: posNum(rv.timeoutMs, d.review.timeoutMs),
+      maxTurns: nonNegInt(rv.maxTurns, d.review.maxTurns),
+      timeoutMs: nonNegMs(rv.timeoutMs, d.review.timeoutMs),
       diffMaxChars: posNum(rv.diffMaxChars, d.review.diffMaxChars),
       attempts: posInt(rv.attempts, d.review.attempts),
       loadProjectRules: bool(rv.loadProjectRules, d.review.loadProjectRules),
@@ -257,7 +259,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     securitySignals: {
       enabled: bool(sec.enabled, d.securitySignals.enabled),
       scanPath: expandHome(nonEmpty(sec.scanPath, RAW_DEFAULTS.scanPath)),
-      timeoutMs: posNum(sec.timeoutMs, d.securitySignals.timeoutMs),
+      timeoutMs: nonNegMs(sec.timeoutMs, d.securitySignals.timeoutMs),
     },
     heldOut: { root: underNeo(nonEmpty(obj(r.heldOut).root, RAW_DEFAULTS.heldOutRoot), neoFolder) },
     pathKinds: { docs: strList(obj(r.pathKinds).docs, d.pathKinds.docs) },

@@ -39,6 +39,7 @@ import type { Registry } from "./registry";
 import { budgetHoldMessage, heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
+import { stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunResult } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
@@ -1672,7 +1673,7 @@ export async function dispatchToProject(
           }
           runRef?.close?.();
         },
-        ...(stopHookOn && finish ? { onStop: finish.atStop, stopHookTimeoutS: Math.ceil(verifyCfgNow!.totalTimeoutMs / 1000) + 60 } : {}),
+        ...(stopHookOn && finish ? { onStop: finish.atStop, stopHookTimeoutS: stopHookTimeoutS(verifyCfgNow!.totalTimeoutMs) } : {}),
         onActivity: (label) => {
           lastActivityAt = now();
           if (label !== "waiting" && label !== "replying") lastActivity = label;

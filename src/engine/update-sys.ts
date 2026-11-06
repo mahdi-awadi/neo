@@ -1,5 +1,6 @@
 // The real `UpdateSys` (ADR-0009): processes, HTTP, files, and an MCP stdio probe. Kept thin — every
 // rule lives in updater.ts and the update-* sources, which are tested against a fake of this port.
+import { startLimitTimer } from "./limits";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -24,16 +25,16 @@ export async function exec(cmd: string[], opts: { cwd?: string; timeoutMs?: numb
     return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) }; // missing binary / cwd
   }
   let timedOut = false;
-  const timer = setTimeout(() => {
+  const timer = startLimitTimer(opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, () => { // 0 = no limit, no timer
     timedOut = true;
     proc.kill();
-  }, opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS);
+  });
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout as ReadableStream).text(),
     new Response(proc.stderr as ReadableStream).text(),
     proc.exited,
   ]);
-  clearTimeout(timer);
+  if (timer) clearTimeout(timer);
   return timedOut ? { code: 124, out, err: `${err}\n[timed out after ${opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS}ms]` } : { code, out, err };
 }
 

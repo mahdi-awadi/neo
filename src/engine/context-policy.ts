@@ -2,6 +2,7 @@
 // transcript JSONL (same source of truth as usage.ts) and decides, at safe boundaries only,
 // whether to keep it, hand off + clear it, or clear it immediately. Fail OPEN on read errors:
 // a measurement problem must never destroy a session.
+import { startLimitTimer, timerMs } from "./limits";
 import type { IntegrationGap } from "./producers/restart";
 import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -105,6 +106,7 @@ export interface ContextPolicyCfg {
   handoffOrientationMaxSteps: number;
   maxTurns: number;
   maxAgeMs: number;
+  /** ms; 0 = no limit (default): the handoff turn is never interrupted on a clock. */
   handoffTimeoutMs: number;
   /** RATIO (0-1): occupancy above which a resume idle past the effective cache TTL is treated as
    *  stale enough to hand off (avoids paying a cold, unwarmed-cache resume on a fat transcript). */
@@ -589,7 +591,8 @@ export function handoffPreamble(
 
 /** The longest a folder is held as "handing off": the handoff turn's own bound, twice. */
 export function handoffHoldMs(cfg: Pick<ContextPolicyCfg, "handoffTimeoutMs">): number {
-  return 2 * cfg.handoffTimeoutMs;
+  // 0 = the handoff turn has no bound, so the hold has none either (never a 0 ms hold).
+  return timerMs(cfg.handoffTimeoutMs > 0 ? 2 * cfg.handoffTimeoutMs : 0);
 }
 
 // One handoff per folder at a time (ADR-0021). A gate about to reuse or replace a folder's session
@@ -856,7 +859,7 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<"timeout">((res) => {
-      timer = setTimeout(() => res("timeout"), cfg.handoffTimeoutMs);
+      timer = startLimitTimer(cfg.handoffTimeoutMs, () => res("timeout")); // 0 = no limit, no timer
     });
     const settled = await Promise.race([run.done, timeout]);
     if (settled === "timeout") {

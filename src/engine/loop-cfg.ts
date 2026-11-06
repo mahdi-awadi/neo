@@ -1,7 +1,11 @@
+import { nonNegMs } from "./limits";
 // Config reader for loops (W2 spec §11): `loops`. Total: a bad value keeps that field's default, never throws.
 
 export interface LoopsCfg {
+  /** ms; 0 = no limit. A gate command without its own `timeoutMs`. */
   gateTimeoutMs: number;
+  /** ms; 0 = no limit (default). The goal command / judge of a BUILT-IN loop (a custom loop sets its own). */
+  goalTimeoutMs: number;
   gateMaxOutputChars: number;
   /** "" = off; else a word the worker may answer with to mean "nothing to say". */
   silentToken: string;
@@ -16,6 +20,7 @@ export interface LoopsCfg {
 
 export const DEFAULT_LOOPS_CFG: LoopsCfg = {
   gateTimeoutMs: 60_000,
+  goalTimeoutMs: 0,
   gateMaxOutputChars: 4000,
   silentToken: "",
   quietAlertAfter: 0,
@@ -34,7 +39,8 @@ export function readLoopsCfg(raw: unknown): LoopsCfg {
   const r = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const d = DEFAULT_LOOPS_CFG;
   return {
-    gateTimeoutMs: posNum(r.gateTimeoutMs, d.gateTimeoutMs),
+    gateTimeoutMs: nonNegMs(r.gateTimeoutMs, d.gateTimeoutMs),
+    goalTimeoutMs: nonNegMs(r.goalTimeoutMs, d.goalTimeoutMs),
     gateMaxOutputChars: posNum(r.gateMaxOutputChars, d.gateMaxOutputChars),
     silentToken: r.silentToken === "" || (typeof r.silentToken === "string" && SILENT_TOKEN.test(r.silentToken)) ? (r.silentToken as string) : d.silentToken,
     quietAlertAfter: nonNegInt(r.quietAlertAfter, d.quietAlertAfter),

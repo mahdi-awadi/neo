@@ -293,6 +293,14 @@ describe("verify: engine-side failures are unavailable (AC 1.4.7, verification h
     expect(v.reason).toBe("verification budget exceeded");
     expect(v.evidence.some((e) => e.note === "skipped: total time budget")).toBe(true);
   });
+  test("totalTimeoutMs 0 = no total budget: the clock never skips a check", async () => {
+    const r = mkRepo([run("one", "exit 0"), run("two", "exit 0")]);
+    let t = 0;
+    const h = harness({ totalTimeoutMs: 0 }, { now: () => (t += 600_000) });
+    const v = await verify(input(r, h), h.deps);
+    expect(v.evidence.some((e) => e.note === "skipped: total time budget")).toBe(false);
+    expect(v.reason).not.toBe("verification budget exceeded");
+  });
   test("finding 8: over budget with a failed check that ran -> fail", async () => {
     const r = mkRepo([run("one", "exit 1"), run("two", "exit 0")]);
     let t = 0;

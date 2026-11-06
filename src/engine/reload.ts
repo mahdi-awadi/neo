@@ -8,6 +8,7 @@
 // Deterministic and clock/sleep-injected (no AI, no real timers in tests).
 import type { SessionInfo } from "../types";
 import type { Ledger, OpenSessionRow } from "./ledger";
+import { engineTimeouts, startLimitTimer } from "./limits";
 import type { Registry } from "./registry";
 import type { MemoryCfg } from "../config";
 import { memoryEnabledFor } from "./memory";
@@ -129,7 +130,7 @@ export async function drainAndPersist(opts: {
   };
 }
 
-/** Default bound on a frontend's stop hook — a hung Bot API call must never block the exit. */
+/** Default bound on a frontend's stop hook (config `engineTimeouts.stopFrontendsMs`) — a hung Bot API call must never block the exit. */
 export const STOP_FRONTENDS_TIMEOUT_MS = 5_000;
 
 /**
@@ -142,7 +143,8 @@ export const STOP_FRONTENDS_TIMEOUT_MS = 5_000;
  * instead of imposing a shorter, drift-prone stop timeout that SIGKILLs mid-drain.
  */
 export function shutdownFailsafeMs(drainMs: number, stopFrontendsMs: number = STOP_FRONTENDS_TIMEOUT_MS): number {
-  return drainMs + stopFrontendsMs * 2;
+  // 0 = the frontend stop has no bound of its own; the failsafe still counts the default for it.
+  return drainMs + (stopFrontendsMs > 0 ? stopFrontendsMs : STOP_FRONTENDS_TIMEOUT_MS) * 2;
 }
 
 /**
@@ -158,14 +160,14 @@ export async function stopFrontends(
   hooks: Array<() => Promise<unknown>>,
   opts: { timeoutMs?: number } = {},
 ): Promise<void> {
-  const timeoutMs = opts.timeoutMs ?? STOP_FRONTENDS_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? engineTimeouts().stopFrontendsMs;
   for (const hook of hooks) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         hook(),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs);
+          timer = startLimitTimer(timeoutMs, resolve); // 0 = no bound
         }),
       ]);
     } catch {

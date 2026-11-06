@@ -67,7 +67,7 @@ test("criterion 7: read-only tools, a neo server with only tools_for + memory_se
   expect(await handlers.onEscalation("anything else")).toBe("deny");
   expect(deps.forkSession).toBe(true);
   expect(deps.resume).toBe("sdk-parent");
-  expect(deps.maxTurns).toBe(12); // notes.questions.consultMaxTurns
+  expect(deps.maxTurns).toBeUndefined(); // notes.questions.consultMaxTurns 0 = no cap
   expect(deps.projectFence).toBeDefined(); // the project fence applies
   expect(order.folder).toBe(folder);
   expect(order.task).toBe("P");

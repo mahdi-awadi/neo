@@ -101,8 +101,9 @@ test("gateCommand becomes a command gate wrapped in sh -c", () => {
 test("gate refusals", () => {
   expect(validateLoopInput(base({ gateCommand: "  " }), opts)).toEqual({ error: expect.stringContaining("gateCommand") });
   expect(validateLoopInput(base({ gateCommand: "x".repeat(2001) }), opts)).toEqual({ error: expect.stringContaining("gateCommand") });
-  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 999 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
-  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 600001 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
+  expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: -1 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
+  expect("def" in validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 0 }), opts)).toBe(true); // 0 = no limit
+  expect("def" in validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 3_600_000 }), opts)).toBe(true);
   expect(validateLoopInput(base({ gateCommand: "x", gateTimeoutMs: 1500.5 }), opts)).toEqual({ error: expect.stringContaining("gateTimeoutMs") });
   expect(validateLoopInput(base({ gateBuiltin: "memory-scope" as never }), opts)).toEqual({ error: expect.stringContaining("gateBuiltin") });
   expect(validateLoopInput(base({ gateCommand: "x", gateBuiltin: "incident-sweep" }), opts)).toEqual({ error: expect.stringContaining("not both") });

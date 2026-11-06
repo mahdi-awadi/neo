@@ -19,6 +19,7 @@
 //
 // Auth: Claude draws from your Claude subscription; Codex uses Codex SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
+import { stopHookTimeoutS } from "./limits";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
 import { createCodexPlannerRole } from "./codex-planner";
@@ -166,7 +167,7 @@ export interface RunHandlers {
    *  string blocks the stop and becomes the model's next instruction; undefined lets it stop. Claude only
    *  (Codex ignores it). A throw is treated as undefined. */
   onStop?: (i: { backgroundTasks: number; stopHookActive: boolean }) => Promise<string | undefined>;
-  /** The Stop hook's timeout in seconds (spec: ceil(verify.totalTimeoutMs / 1000) + 60). Default from the verify defaults. */
+  /** The Stop hook's timeout in seconds (spec: ceil(verify.totalTimeoutMs / 1000) + 60; no budget = the largest timer delay, `stopHookTimeoutS`). Default from the verify defaults. */
   stopHookTimeoutS?: number;
   /** Fires when the runner considers a turn over — the same moments its in-turn flag (`active()`)
    *  clears: a `result` (or the CLI's `idle`, when it sends session-state events), each Codex turn,
@@ -643,7 +644,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
   };
 }
 
-const DEFAULT_STOP_TIMEOUT_S = Math.ceil(DEFAULT_VERIFY_CFG.totalTimeoutMs / 1000) + 60;
+const DEFAULT_STOP_TIMEOUT_S = stopHookTimeoutS(DEFAULT_VERIFY_CFG.totalTimeoutMs);
 
 /** The Stop hook: a string from `onStop` blocks the stop with that reason; anything else, and any throw, lets it stop. */
 function buildStopHook(onStop: NonNullable<RunHandlers["onStop"]>) {

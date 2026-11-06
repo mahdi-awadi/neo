@@ -4,6 +4,7 @@
 //                 a worker never gets them (both modes).
 //   engine keys = the names Neo's own env file set at start. `report` keeps them and lists their
 //                 names; `strip` removes them, except the `inherit` names (the SDK auth keys).
+import { MAX_TIMER_MS } from "./limits";
 
 export type WorkerEnvMode = "report" | "strip";
 
@@ -54,8 +55,8 @@ export function reportableEngineKeys(o: EnvScrubOptions): string[] {
   return [...o.engineKeys].filter((k) => !o.relayKeys.has(k) && !o.inherit.has(k)).sort();
 }
 
-/** The largest delay a Node timer accepts (ms); a larger one fires at once. */
-export const MAX_SHELL_TIMEOUT_MS = 2_147_483_647;
+/** The largest delay a Node timer accepts (ms); a larger one fires at once. Same value as `MAX_TIMER_MS`. */
+export const MAX_SHELL_TIMEOUT_MS = MAX_TIMER_MS;
 
 /** Claude Code's shell timeout env for a worker. 0 (or absent) = no limit, the largest allowed delay; any value
  *  is clamped to it. Pure. */

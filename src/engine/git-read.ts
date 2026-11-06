@@ -4,19 +4,19 @@
  *  paths — a digest line, a stop point — bounded by a short constant). Undefined / ok:false means
  *  "could not read", never "nothing there". */
 import { spawnSync } from "node:child_process";
+import { engineTimeouts, limitMs } from "./limits";
 import { exec as defaultExec } from "./update-sys";
 import type { ExecResult } from "./updater";
 
-/** Bound on one git read — it must never hold up a report or a heartbeat. */
-const GIT_TIMEOUT_MS = 5_000;
 
 /** Runs one read-only git command in a folder; the seam tests inject. */
 export type GitRunner = (folder: string, args: string[]) => string | undefined;
 
-/** One bounded, read-only git query in `folder`; undefined on any failure. */
-export function git(folder: string, args: string[]): string | undefined {
+/** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
+ *  heartbeat: bounded by `engineTimeouts.gitReadMs` (default 5 s; 0 = no bound). */
+export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs): string | undefined {
   try {
-    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
+    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
     return r.status === 0 ? r.stdout : undefined;
   } catch {
     return undefined;

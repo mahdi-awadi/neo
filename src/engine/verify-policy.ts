@@ -58,8 +58,6 @@ export type PolicyRead =
 
 export const CHECKS_PATH = ".neo/checks.json";
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
-const MIN_TIMEOUT_MS = 1_000;
-const MAX_TIMEOUT_MS = 14_400_000;
 const MAX_SETUP = 5;
 const MAX_CHECKS = 20;
 const MAX_GROUP = 10;
@@ -116,8 +114,8 @@ function specList(v: unknown, where: string, min: number, max: number, seen: Set
         return { error: `${where} "${name}": run needs 1-${MAX_RUN_WORDS} non-empty strings` };
       }
     } else return { error: `${where} "${name}": run must be a string array or a script name` };
-    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || (timeoutMs as number) < MIN_TIMEOUT_MS || (timeoutMs as number) > MAX_TIMEOUT_MS)) {
-      return { error: `${where} "${name}": timeoutMs must be a whole number from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}` };
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 0)) {
+      return { error: `${where} "${name}": timeoutMs must be a whole number of ms, 0 or more (0 = no limit)` };
     }
     out.push({ name, run: run as string[] | string, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
   }
@@ -143,8 +141,8 @@ function reproduceSpec(v: unknown): ReproduceSpec | Err {
   if (marks.length !== 1 || marks[0] === 0) return { error: "reproduce.run needs exactly one {files} or {dirs} word, and not as the first word" };
   const out: ReproduceSpec = { run: run as string[] };
   if (timeoutMs !== undefined) {
-    if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < MIN_TIMEOUT_MS || (timeoutMs as number) > MAX_TIMEOUT_MS) {
-      return { error: `reproduce.timeoutMs must be a whole number from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}` };
+    if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 0) {
+      return { error: "reproduce.timeoutMs must be a whole number of ms, 0 or more (0 = no limit)" };
     }
     out.timeoutMs = timeoutMs as number;
   }

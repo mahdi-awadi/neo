@@ -35,6 +35,7 @@ import {
   type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
 } from "./engine/diagnose-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
+import { DEFAULT_ENGINE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, type EngineTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
@@ -177,7 +178,7 @@ export interface NeoConfig {
   codebaseMemoryBin: string;
   /** Bounded wait (ms) for an engine-side codebase-memory index_repository before a dispatch
    *  proceeds anyway (best-effort). Default 5 min. */
-  codebaseMemoryIndexTimeoutMs: number;
+  codebaseMemoryIndexTimeoutMs: number; // ms; 0 = no limit (default)
   /** Booking link the customer-reply CTA points at, so customers pick a meeting time themselves
    *  (from MEETING_LINK env). Empty → the reply invites them to propose times instead. */
   meetingLink: string;
@@ -359,6 +360,8 @@ export interface NeoConfig {
   restart?: RestartCfg;
   /** The bounded command runner every engine-run command uses (timeout, output cap, kill grace). */
   runCommand?: RunCommandCfg;
+  /** Engine-internal guards + the worktree git bound (ms). See `readEngineTimeoutsCfg`. */
+  engineTimeouts?: EngineTimeoutsCfg;
   /** Verified-done (W1 spec §10): modes, retries, clean-checkout verification. Default mode `off`. */
   verify?: VerifyCfg;
   /** Repeated-failing-command detector (W1 spec §10). Off by default. */
@@ -489,6 +492,7 @@ export const DEFAULT_WEB_FEED_WINDOW = 500;
 
 const DEFAULTS = {
   runCommand: DEFAULT_RUN_COMMAND_CFG,
+  engineTimeouts: DEFAULT_ENGINE_TIMEOUTS,
   providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider },
   subscriptionInteractiveReservePct: 0.2,
   workRoot: "/home",
@@ -501,7 +505,7 @@ const DEFAULTS = {
   budgetWindowUsd: 20,
   budgetWindowMs: 5 * 60 * 60 * 1000,
   idleCloseMs: 24 * 60 * 60 * 1000,
-  codebaseMemoryIndexTimeoutMs: 5 * 60 * 1000,
+  codebaseMemoryIndexTimeoutMs: 0,
   dispatchStallMs: 0,
   workerShell: DEFAULT_WORKER_SHELL,
   dispatchGraceMs: 75 * 1000,
@@ -551,7 +555,7 @@ const DEFAULTS = {
     handoffOrientationMaxSteps: 70,
     maxTurns: 200,
     maxAgeMs: 7 * 24 * 3600 * 1000,
-    handoffTimeoutMs: 180_000,
+    handoffTimeoutMs: 0,
     // ratio: occupancy above which a resume idle past the effective cache TTL is stale enough to
     // hand off (see context-policy.ts ContextPolicyCfg.staleResumePct).
     staleResumePct: 0.35,
@@ -635,7 +639,12 @@ function lowercaseKeys(o: Record<string, string>): Record<string, string> {
  *  `sweetSpotPct`: an operator who set it keeps their line, unless they also set the new name. */
 function contextPolicyFrom(file: (Partial<ContextPolicyCfg> & { handoffPct?: number }) | undefined): ContextPolicyCfg {
   const { handoffPct, ...rest } = file ?? {};
-  return { ...DEFAULTS.contextPolicy, ...(handoffPct !== undefined ? { sweetSpotPct: handoffPct } : {}), ...rest };
+  return {
+    ...DEFAULTS.contextPolicy,
+    ...(handoffPct !== undefined ? { sweetSpotPct: handoffPct } : {}),
+    ...rest,
+    handoffTimeoutMs: nonNegMs(rest.handoffTimeoutMs, DEFAULTS.contextPolicy.handoffTimeoutMs),
+  };
 }
 
 /** A whole number at least `min`, else the default (a bad config value never disables a guard). */
@@ -681,7 +690,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     idleCloseMs: fileCfg.idleCloseMs ?? DEFAULTS.idleCloseMs,
     stitchApiKey: process.env.STITCH_API_KEY ?? "",
     codebaseMemoryBin: process.env.CODEBASE_MEMORY_BIN ?? fileCfg.codebaseMemoryBin ?? "",
-    codebaseMemoryIndexTimeoutMs: fileCfg.codebaseMemoryIndexTimeoutMs ?? DEFAULTS.codebaseMemoryIndexTimeoutMs,
+    codebaseMemoryIndexTimeoutMs: nonNegMs(fileCfg.codebaseMemoryIndexTimeoutMs, DEFAULTS.codebaseMemoryIndexTimeoutMs),
     meetingLink: process.env.MEETING_LINK ?? fileCfg.meetingLink ?? "",
     businessName: process.env.BUSINESS_NAME ?? fileCfg.businessName ?? "",
     loopSchedulerEnabled:
@@ -750,6 +759,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
+    engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
     verify: readVerifyCfg(fileCfg.verify, dir),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),

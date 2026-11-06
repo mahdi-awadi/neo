@@ -6,14 +6,15 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runCommandBaseEnv } from "./run-command";
+import { engineTimeouts, limitMs } from "./limits";
 import { branchOf, branchTip, headOf, uncommittedFrom, type GitRunner } from "./git-read";
 
-const GIT_TIMEOUT_MS = 60_000;
 
-/** One bounded git command in `folder` that may change the repository; undefined on failure. */
-export function gitWrite(folder: string, args: string[]): string | undefined {
+/** One git command in `folder` that may change the repository; undefined on failure. Bounded by
+ *  `engineTimeouts.worktreeGitMs` (default 0 = no bound: it stops verification work). */
+export function gitWrite(folder: string, args: string[], timeoutMs: number = engineTimeouts().worktreeGitMs): string | undefined {
   try {
-    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     return r.status === 0 ? r.stdout : undefined;
   } catch {
     return undefined;
@@ -22,9 +23,9 @@ export function gitWrite(folder: string, args: string[]): string | undefined {
 
 /** `gitWrite` with the SCRUBBED environment (`runCommandBaseEnv`): for a git command that can run repo-chosen
  *  code (a checkout filter, a hook) the engine's secrets must not be in its env. */
-export function gitIsolated(folder: string, args: string[]): string | undefined {
+export function gitIsolated(folder: string, args: string[], timeoutMs: number = engineTimeouts().worktreeGitMs): string | undefined {
   try {
-    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...runCommandBaseEnv(), GIT_TERMINAL_PROMPT: "0" } });
+    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), env: { ...runCommandBaseEnv(), GIT_TERMINAL_PROMPT: "0" } });
     return r.status === 0 ? r.stdout : undefined;
   } catch {
     return undefined;

@@ -8,6 +8,7 @@
  */
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { startLimitTimer } from "./limits";
 import type { NeoConfig } from "../config";
 import type { Order } from "../types";
 import type { AcceptanceItem } from "./acceptance";
@@ -168,7 +169,7 @@ export async function reviewChange(
     const order: Order = { id: crypto.randomUUID(), source: "neo", folder: i.worktree, task: prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
     const abort = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; abort.abort(); }, rc.timeoutMs);
+    const timer = startLimitTimer(rc.timeoutMs, () => { timedOut = true; abort.abort(); }); // 0 = no limit
     const server = d.server
       ? d.server(onReview)
       : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
@@ -176,7 +177,7 @@ export async function reviewChange(
       disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
       mcpServers: { neo: server },
       settingSources: rc.loadProjectRules ? ["project"] : [],
-      maxTurns: rc.maxTurns,
+      ...(rc.maxTurns > 0 ? { maxTurns: rc.maxTurns } : {}), // 0 = no SDK turn cap
       abortController: abort,
     };
     let result: RunResult | undefined;
@@ -185,7 +186,7 @@ export async function reviewChange(
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
     if (result) {
       tokens = addTokens(tokens, result.tokens);

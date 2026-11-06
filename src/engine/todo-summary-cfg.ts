@@ -9,9 +9,11 @@ export interface TodoSummaryCfg {
   effort: EffortLevel;
   /** The run is aborted after this long; the deterministic summary stays. */
   timeoutMs: number;
+  /** The summary run's turn cap (a one-line answer needs one). */
+  maxTurns: number;
 }
 
-export const DEFAULT_TODO_SUMMARY_CFG: TodoSummaryCfg = { ai: true, model: "haiku", effort: "low", timeoutMs: 30_000 };
+export const DEFAULT_TODO_SUMMARY_CFG: TodoSummaryCfg = { ai: true, model: "haiku", effort: "low", timeoutMs: 30_000, maxTurns: 1 };
 
 const EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -24,5 +26,6 @@ export function readTodoSummaryCfg(raw: unknown): TodoSummaryCfg {
     model: typeof r.model === "string" && r.model.trim() ? r.model.trim() : d.model,
     effort: EFFORTS.includes(r.effort as EffortLevel) ? (r.effort as EffortLevel) : d.effort,
     timeoutMs: typeof r.timeoutMs === "number" && Number.isInteger(r.timeoutMs) && r.timeoutMs > 0 ? r.timeoutMs : d.timeoutMs,
+    maxTurns: typeof r.maxTurns === "number" && Number.isInteger(r.maxTurns) && r.maxTurns > 0 ? r.maxTurns : d.maxTurns,
   };
 }

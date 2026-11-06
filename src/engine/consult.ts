@@ -90,7 +90,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
     const abort = new AbortController();
     const base: RunDeps = {
       abortController: abort,
-      maxTurns: notesCfg.questions.consultMaxTurns,
+      ...(notesCfg.questions.consultMaxTurns > 0 ? { maxTurns: notesCfg.questions.consultMaxTurns } : {}), // 0 = no cap
       mcpServers: neoMcpServers(
         { tools: deps.catalogue, memory: cfg.memory, companyFolder: cfg.companyFolder, contextPolicy: cfg.contextPolicy, history: deps.history },
         CONSULT_CHAT,

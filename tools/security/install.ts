@@ -20,8 +20,13 @@ interface HookEntry {
 /** The tools whose input names a path or command the guard checks for secret files. */
 const GUARD_MATCHER = "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Grep|Glob";
 const EDIT_MATCHER = "Edit|Write|MultiEdit|NotebookEdit";
-/** The post-edit hook gives the scan time to finish; scan.sh itself stops at 60 s. */
-const POST_EDIT_TIMEOUT_S = 90;
+/** The post-edit hook's Claude Code timeout in seconds. No fixed limit: the default is one day, and
+ *  `NEO_POST_EDIT_TIMEOUT_S` sets it (a whole number of seconds above 0; anything else keeps the default). */
+const DEFAULT_POST_EDIT_TIMEOUT_S = 86_400;
+export function postEditTimeoutS(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.NEO_POST_EDIT_TIMEOUT_S);
+  return env.NEO_POST_EDIT_TIMEOUT_S !== undefined && Number.isInteger(n) && n > 0 ? n : DEFAULT_POST_EDIT_TIMEOUT_S;
+}
 /** Our entries are recognised by their script, wherever the kit was installed. */
 const OURS = /\/security\/hooks\/(guard|post-edit)\.sh$/;
 /** Files in the source kit that are build notes or host-local state, not part of the installed kit
@@ -32,13 +37,13 @@ const NOT_INSTALLED = new Set(["WIP.md", "host.json", "ssh-identities.json"]);
 const isOurs = (e: HookEntry) => e.hooks?.some((h) => OURS.test(h.command ?? "")) ?? false;
 
 /** `settings` with the kit's hooks, pointing at `kit`. Pure; idempotent; our old entries are replaced. */
-export function mergeHooks(settings: Json, kit: string): Json {
+export function mergeHooks(settings: Json, kit: string, env: Record<string, string | undefined> = process.env): Json {
   const hooks = { ...((settings.hooks as Record<string, HookEntry[]>) ?? {}) };
   const put = (event: string, entry: HookEntry) => {
     hooks[event] = [...(hooks[event] ?? []).filter((e) => !isOurs(e)), entry];
   };
   put("PreToolUse", { matcher: GUARD_MATCHER, hooks: [{ type: "command", command: `bash ${kit}/hooks/guard.sh` }] });
-  put("PostToolUse", { matcher: EDIT_MATCHER, hooks: [{ type: "command", command: `bash ${kit}/hooks/post-edit.sh`, timeout: POST_EDIT_TIMEOUT_S }] });
+  put("PostToolUse", { matcher: EDIT_MATCHER, hooks: [{ type: "command", command: `bash ${kit}/hooks/post-edit.sh`, timeout: postEditTimeoutS(env) }] });
   return { ...settings, hooks };
 }
 

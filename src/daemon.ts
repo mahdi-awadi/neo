@@ -15,6 +15,7 @@ import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
 import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
+import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows, sessionContext } from "./engine/context-policy";
@@ -286,6 +287,7 @@ async function main(): Promise<void> {
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
+    setEngineTimeouts(cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS);
     const names = scrub.mode === "report" ? reportableEngineKeys(scrub) : [];
     if (names.length) ledger.recordEvent("worker_env_report", { data: { names } });
   }
@@ -436,9 +438,9 @@ async function main(): Promise<void> {
     // Own our shutdown deadline instead of leaning on a systemd stop timeout: force-exit after the
     // config-derived failsafe if any bounded phase overruns. Lets the unit use TimeoutStopSec=infinity
     // (defer to the engine) so systemd never SIGKILLs mid-drain — the cause of leaked workers.
-    setTimeout(() => process.exit(1), shutdownFailsafeMs(cfg.drainWindowMs)).unref();
+    setTimeout(() => process.exit(1), shutdownFailsafeMs(cfg.drainWindowMs, (cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS).stopFrontendsMs)).unref();
     console.log(`[reload] ${why}: draining running sessions (≤${cfg.drainWindowMs / 1000}s), saving open sessions…`);
-    void stopFrontends(stopHooks)
+    void stopFrontends(stopHooks, { timeoutMs: (cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS).stopFrontendsMs })
       .then(() => drainAndPersist({ registry, ledger, lifecycle, drainMs: cfg.drainWindowMs, memory: cfg.memory, companyFolder: cfg.companyFolder }))
       .then((r) => console.log(`[reload] drained ${r.drained.length} · interrupted ${r.interrupted.length} · persisted ${r.persisted} — exiting for restart`))
       .catch((e) => console.log(`[reload] drain error: ${e instanceof Error ? e.message : e}`))

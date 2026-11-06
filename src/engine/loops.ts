@@ -159,7 +159,7 @@ const GREEN: LoopDef = {
   folder: SELF_REPO,
   prompt:
     "Run `bun test` and `bunx tsc --noEmit`. Diagnose and fix any failures you find, then re-run. Do NOT push or deploy.",
-  goal: { kind: "command", command: ["sh", "-c", "bun test && bunx tsc --noEmit"], timeoutMs: 300_000 },
+  goal: { kind: "command", command: ["sh", "-c", "bun test && bunx tsc --noEmit"] },
   trigger: { kind: "manual" },
   bounds: { maxIterations: 5, budgetUsd: 5 },
 };
@@ -204,7 +204,6 @@ const DOCS_SWEEP: LoopDef = {
     kind: "judge",
     criteria:
       "The repo's docs accurately reflect today's code changes: every changed command, config flag, or public behavior is documented, and no doc references a removed feature.",
-    timeoutMs: 120_000,
   },
   trigger: { kind: "cron", expr: "45 3 * * *" },
   bounds: { maxIterations: 3, budgetUsd: 10 },
@@ -483,7 +482,8 @@ function formatLoops(store?: LoopStore): string {
  *  memory-scope gate) sees the real folder/prompt. A no-op for every other loop (dreamMemory unset)
  *  and for a dream loop fired with no cfg (falls back to the static placeholders — the memory-scope gate
  *  refuses to run in that case anyway, so the placeholder folder is never actually opened). */
-export function resolveDreamLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
+export function resolveDreamLoop(loopIn: LoopDef, cfg?: NeoConfig): LoopDef {
+  const loop = withGoalTimeout(loopIn, cfg);
   if (!loop.dreamMemory) return loop;
   return {
     ...loop,
@@ -506,6 +506,14 @@ function renderOpenDecisions(rows: DecisionRow[], now: number, staleHours: numbe
       return `- ${proj}${d.question} — waiting ${ageH}h${reminded}${stale}`;
     })
     .join("\n");
+}
+
+/** A built-in loop's goal carries no timeout of its own; `loops.goalTimeoutMs` (0 = none) supplies it. A loop that
+ *  sets its own `timeoutMs` keeps it. */
+function withGoalTimeout(loop: LoopDef, cfg?: NeoConfig): LoopDef {
+  const ms = cfg?.loops?.goalTimeoutMs ?? 0;
+  if (ms <= 0 || loop.goal.timeoutMs !== undefined || !isBuiltin(loop.name)) return loop;
+  return { ...loop, goal: { ...loop.goal, timeoutMs: ms } };
 }
 
 /** Fire-time resolution for the secretary loop (mirrors resolveDreamLoop). Rewrites the sentinel
