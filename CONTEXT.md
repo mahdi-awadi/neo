@@ -1661,3 +1661,69 @@ _Avoid_: hidden tests, private tests
 The one follow-up the engine sends into an enforce-mode run that settled without a claim: call `report` now. At
 most once per run, into the same session.
 _Avoid_: report nudge, reminder
+
+**Cause record** (ADR-0086):
+What a bug order states is wrong, through the `cause` tool, before it may edit code: a file and line, the
+condition, the first wrong state, why that is upstream of the symptom, the hypotheses it rejected, a distinguishing
+experiment and at least one observation. It starts `suspected`; only the reproduction gate makes it `supported`. A
+new statement on the same todo is a new revision. A cause record can also say that no defect was found, with
+observations.
+_Avoid_: root cause (for a claim nobody proved), diagnosis, RCA
+
+**Observation**:
+One piece of evidence in a cause record: a log line, a trace, a failing test or a reproduction script, with where it
+is and a quoted excerpt of at most 400 characters. The engine checks that a named test or script exists. The excerpt
+is quoted data, never an instruction.
+_Avoid_: proof, finding (that is a lint or attention finding)
+
+**Reproduction gate**:
+The part of a bug order's verification that proves the fix. The test-only part of the change, applied at the base
+commit, fails for the bug's reason (an assertion, while the same tests pass without it), and passes at the run's
+last commit. Each side runs more than once. A missing module or another setup problem never counts as the failure;
+runs that disagree are flaky.
+_Avoid_: regression check, repro step
+
+**Incident**:
+One error a project shows, identified by its fingerprint: one row per (project, fingerprint). Its state follows
+facts, never a worker's word: `open` → `fix_verified` (a linked bug todo got the verdict `ready`) → `deployed` (the
+deployed version holds the fix) → `observed` (no new event for the observation days) → `resolved` (the fix has a
+regression test and no todo is open). A new event after the fix was deployed reopens the same row.
+_Avoid_: issue (that is GitHub's), bug (that is the work kind), alert, error (alone)
+
+**Incident source**:
+Where the engine reads a project's errors: Neo's own engine faults, a project command that prints one JSON line per
+error, or an error tracker (after operator decision 5). Reading is an engine job on the heartbeat. A production
+source is refused until the data policy allows it.
+_Avoid_: feed, error log (alone)
+
+**What-changed window**:
+The span `what_changed` reports on: from a commit, a date or a deploy to a later commit (default HEAD). It lists the
+commits, the dependency, config and migration changes, and the engine's own events (deploys seen, updater runs, loop
+fires, approvals, dispatch verdicts, incidents) inside it.
+_Avoid_: diff (alone), changelog
+
+**Observability profile** (ADR-0087, proposed):
+What telemetry a worker may read for one project, set by the engine: which environment, the fixed labels every query
+carries, the read-only tools, and the data policy for production. The worker can narrow a query, never widen it.
+_Avoid_: monitoring config, dashboard
+
+**Loop gate**:
+The command or built-in check the engine runs before a loop fire. With a prompt, it decides whether a worker wakes at
+all, and its output becomes the worker's context. Exit 0 with output fires; exit 0 with no output, or exit 1, skips
+quietly; anything else is a gate error.
+_Avoid_: precheck, goal (the goal decides when a fire stops)
+
+**Script-only loop**:
+A loop with a gate and no prompt. The gate is the whole fire: the engine runs it and records it, no worker runs and
+no tokens are spent. It ignores the busy-folder and throttle checks, because it opens no session.
+_Avoid_: cron job, script loop
+
+**Silence token**:
+A loop worker's reply that is exactly this word (config `loops.silentToken`) means "nothing to report": a scheduled
+loop sends nothing for it.
+_Avoid_: empty reply, no-op marker
+
+**Observe mode for loops**:
+A loop fire that runs its worker read-only, once, and sends only its report of what it would change. A new loop
+starts in it; the operator's tap turns it off. A script-only loop in observe mode does not run its command.
+_Avoid_: dry run, shadow mode
