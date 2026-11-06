@@ -213,7 +213,13 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
   (0 = never).
 - **Denials.** `loops.reportDenials: true` adds one line per fire naming the tools the governor denied.
 - **Preamble.** `preamble: true` gives the worker the big dispatch preamble (with the loop push rule) instead of the
-  loop standing rules. `askOperator: true` (and `loops.askOperator`) lets the worker ask the operator.
+  loop standing rules. `askOperator: true` AND config `loops.askOperator: true` (both default off) let the worker ask the
+  operator: the run gets a `neo` MCP server with ONLY `ask_operator` (no dispatch, todo, notes or relay), and never on an
+  observe fire. The decision carries the loop's project, its folder and the marker `loop:<name>` (its `orderId`). The
+  worker stops; nothing resumes it. Answering the decision only records it (`answerDecision` skips any `loop:` decision:
+  no session resume, no parked todo, no dispatch). The loop's NEXT fire gets an engine-rendered
+  `## Operator answers since the last fire` block: this loop's decisions answered since the mark kept in ledger meta
+  `loop:<name>:answersThrough` (the mark then advances). Escalations stay auto-denied. Either switch off: no `neo` server.
 - **Observe mode.** A new loop starts in observe mode (`loops.observeNewLoops`, default `true`; the one W2 default
   that changes behaviour). An observe fire is read-only: no edits, no shell. The worker writes what it would change
   and the report is tagged `🔎 observe`. `/loop <name> live` lets the loop act; `/loop <name> observe` puts it back.

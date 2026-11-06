@@ -7,6 +7,7 @@ import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { basename, join } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
+import { askOperatorTool, loopDecisionMarker } from "./ask-operator-tool";
 import { runProjectLoop, type Bounds } from "./project-loop";
 import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
@@ -14,7 +15,7 @@ import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { memoryScopeRule, openDecisionsRule } from "./loop-gate";
-import { briefWithProjectDocs } from "./dispatch";
+import { briefWithProjectDocs, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
@@ -105,6 +106,9 @@ export interface LoopDeps {
   plans?: PlanDeps;
   /** Where a fire controller alert goes (default: `reply`). */
   alert?: (text: string) => void | Promise<void>;
+  /** Posts a decision card to the Decisions channel (wired by the daemon on the operator surface). With
+   *  `loops.askOperator` and `LoopDef.askOperator` it lets the loop worker raise decisions (W2 §4.5). */
+  postDecision?: DispatchDeps["postDecision"];
 }
 
 /** A loop fire is engine-started work: it gets its own thread (spec §4.2, background roots). Returns
@@ -584,6 +588,47 @@ function dreamMcpServers(folder: string, cfg: NeoConfig): Record<string, unknown
   return { memory: server };
 }
 
+const ANSWERS_HEADING = "## Operator answers since the last fire";
+const ANSWERS_MAX = 20;
+const ANSWER_CHARS = 500;
+const answersKey = (name: string): string => `loop:${name}:answersThrough`;
+
+/** The engine-rendered block of the operator's answers to THIS loop's decisions since the mark kept in
+ *  ledger meta `loop:<name>:answersThrough` (W2 §4.5). Advances the mark. "" when there is nothing new. */
+function takeLoopAnswers(loop: LoopDef, ledger: Pick<Ledger, "answeredDecisionsFor" | "getMeta" | "setMeta">, now: number): string {
+  const mark = ledger.getMeta(answersKey(loop.name))?.value;
+  const after = typeof mark === "number" ? mark : 0;
+  const rows = ledger.answeredDecisionsFor(loopDecisionMarker(loop.name), after, ANSWERS_MAX);
+  if (rows.length === 0) return "";
+  ledger.setMeta(answersKey(loop.name), Math.max(...rows.map((r) => r.answeredAt ?? after)), now);
+  const lines = rows.map((r) => `- ${r.question}\n  Answer: ${(r.answer ?? "").slice(0, ANSWER_CHARS)}`);
+  return `${ANSWERS_HEADING}\n${lines.join("\n")}`;
+}
+const withAnswers = (base: (p: string) => string, block: string): ((p: string) => string) => (block ? (p) => `${base(p)}\n\n${block}` : base);
+
+/** The loop worker's `neo` server: ONLY `ask_operator` (no dispatch, todo, notes or relay). */
+function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<DispatchDeps["postDecision"]>, chatId: number, trace?: Trace) {
+  const raiseDeps = { ledger, postDecision, ...(trace ? { trace } : {}) };
+  const makeServer = () =>
+    createSdkMcpServer({
+      name: "neo",
+      version: "1.0.0",
+      tools: [
+        askOperatorTool({
+          raise: (p) => raiseOperatorDecision(raiseDeps, p),
+          replyChat: chatId,
+          folder: loop.folder,
+          projectName: basename(loop.folder),
+          loopName: loop.name,
+          causeFor: () => undefined,
+        }),
+      ],
+    });
+  const server = makeServer();
+  registerCodexMcpTools(server, ["ask_operator"], makeServer);
+  return server;
+}
+
 /** cfg-derived extras for a loop run: per-path RunDeps profiles (loop worker + judge), the
  *  freshSession flag, and a context-policy gate on the carried resume id — plus the (possibly
  *  test-injected) GoalCheck, so every run site spreads exactly ONE object into runProjectLoop.
@@ -593,16 +638,23 @@ function dreamMcpServers(folder: string, cfg: NeoConfig): Record<string, unknown
  *  already be folder-resolved (resolveDreamLoop) so the server + diary target the real folder. */
 function loopRunExtras(
   loop: LoopDef,
-  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore },
+  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number },
   readOnly = false,
+  chatId?: number,
 ): {
   runDeps?: RunDeps;
   resolveRunDeps?: () => RunDeps;
   freshSession?: boolean;
   gateResume?: (id: string) => Promise<string | undefined>;
   check: GoalCheck;
+  /** The engine-rendered operator answers for this fire's brief ("" = none). */
+  answers: string;
 } {
   const cfg = deps.cfg;
+  // W2 §4.5: only a loop the operator switched on (config AND the loop) may ask; never an observe fire.
+  const ledger = asLedger(deps.store);
+  const asking = !!(cfg?.loops?.askOperator && loop.askOperator && !readOnly && deps.postDecision && ledger && chatId !== undefined);
+  const answers = asking && ledger ? takeLoopAnswers(loop, ledger, (deps.now ?? Date.now)()) : "";
   // The secretary digest runs on its own worker profile (the latest model, `workers.secretary`);
   // every other loop uses the shared `loop` profile.
   // An observe fire is read-only: every iteration's RunDeps gains READONLY_DENY (W2 §4.1).
@@ -614,10 +666,14 @@ function loopRunExtras(
     const codexDockerSocket = cfg.projects?.[basename(loop.folder)]?.codexDockerSocket;
     const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", codexDockerSocket ? { codexDockerSocket } : {});
     if (loop.dreamMemory) runDeps.mcpServers = dreamMcpServers(loop.folder, cfg);
+    if (asking && ledger && deps.postDecision && chatId !== undefined) {
+      runDeps.mcpServers = { ...runDeps.mcpServers, neo: loopAskServer(loop, ledger, deps.postDecision, chatId, deps.trace) };
+    }
     return runDeps;
   } : undefined;
   const resolveRunDeps = baseRunDeps ? () => readOnlyDeps(baseRunDeps()) : readOnly ? () => readOnlyDeps({}) : undefined;
   return {
+    answers,
     resolveRunDeps,
     freshSession: loop.freshSession,
     gateResume: cfg
@@ -696,7 +752,7 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
   const loop = plan.loop;
   const { line, cause } = loopThread(deps.trace, loop, chatId, deps.cfg);
   await deps.reply(chatId, `🔁 ${loop.name}: starting on ${loop.folder}…`);
-  const { check, ...extras } = loopRunExtras(loop, deps, plan.readOnly);
+  const { check, answers, ...extras } = loopRunExtras(loop, deps, plan.readOnly, chatId);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
   let out: LoopOutcome;
   try {
@@ -713,7 +769,7 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
           void deps.reply(chatId, text);
         },
         shouldStop: deps.shouldStop,
-        brief: loop.preamble ? loopPreambleBrief : (p) => loopBrief(p),
+        brief: withAnswers(loop.preamble ? loopPreambleBrief : (p) => loopBrief(p), answers),
         ...extras,
       },
       { run: deps.run, check },
@@ -760,6 +816,9 @@ export interface ScheduledLoopDeps {
   plans?: PlanDeps;
   /** Where a fire controller alert goes (the daemon passes its operator alert; default: `reply`). */
   alert?: (text: string) => void | Promise<void>;
+  /** Posts a decision card to the Decisions channel (wired by the daemon on the operator surface). With
+   *  `loops.askOperator` and `LoopDef.askOperator` it lets the loop worker raise decisions (W2 §4.5). */
+  postDecision?: DispatchDeps["postDecision"];
   now?: () => number;
 }
 
@@ -795,7 +854,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
   const loop = plan.loop;
   const silentToken = fd.loops.silentToken;
   const { line, cause } = loopThread(deps.trace, loop, deps.chatId, deps.cfg);
-  const { check, ...extras } = loopRunExtras(loop, deps, plan.readOnly);
+  const { check, answers, ...extras } = loopRunExtras(loop, deps, plan.readOnly, deps.chatId);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
   let delivered = false;
   let out: LoopOutcome;
@@ -815,7 +874,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
           void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
         },
         shouldStop: deps.shouldStop,
-        brief: loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined),
+        brief: withAnswers(loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined), answers),
         ...extras,
       },
       { run: deps.run, check },

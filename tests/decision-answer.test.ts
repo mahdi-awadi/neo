@@ -101,3 +101,15 @@ test("answerDecision with no folder resolves the row but seeds no resume (return
   expect(ledger.decisionById(id)).toMatchObject({ status: "answered", answer: "deny" });
   expect(registry.getFocus(CHAT)).toBeUndefined(); // nothing to resume — no folder
 });
+
+test("T30: answering a loop's decision only records it - no resume, no focus, no parked todo", () => {
+  const { registry, ledger, deps } = fixture();
+  addSession(registry, "/home/acme", "idle");
+  const id = ledger.openDecision({ kind: "decision", project: "acme", folder: "/home/acme", orderId: "loop:rem", question: "Ship it?" });
+  let parked = false;
+  const resumed = answerDecision({ ...deps, parked: () => { parked = true; return true; } }, ledger.decisionById(id)!, "Yes", CHAT);
+  expect(resumed).toBeUndefined();
+  expect(parked).toBe(false);
+  expect(registry.getFocus(CHAT)).toBeUndefined();
+  expect(ledger.decisionById(id)).toMatchObject({ status: "answered", answer: "Yes" });
+});

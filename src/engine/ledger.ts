@@ -710,6 +710,9 @@ export interface Ledger {
   setDecisionMessage(id: string, chatId: number, messageId: number): void;
   /** Open (unanswered) decisions/alerts, oldest-first — the secretary digest + /decisions read this. */
   listOpenDecisions(): DecisionRow[];
+  /** Decisions raised under `orderId` and answered after `after` (ms), oldest answer first, at most `limit`
+   *  (≤100). A loop's decisions carry the marker `loop:<name>` as `orderId` (WCCA W2 §4.5). */
+  answeredDecisionsFor(orderId: string, after: number, limit: number): DecisionRow[];
   /** One project's open decisions (by project name or folder), oldest first, at most `limit` (≤100). */
   openDecisionsFor(project: string, folder: string, limit: number): DecisionRow[];
   /** The decision a replied-to channel message belongs to (the operator answered by replying). */
@@ -2308,6 +2311,12 @@ export function openLedger(
         messageId,
         id,
       );
+    },
+    answeredDecisionsFor(orderId, after, limit) {
+      const rows = db
+        .query(`SELECT * FROM decisions WHERE status = 'answered' AND order_id = ? AND answered_at > ? ORDER BY answered_at ASC, rowid ASC LIMIT ?`)
+        .all(orderId, after, clampPage(limit)) as DecisionDbRow[];
+      return rows.map(mapDecisionRow);
     },
     openDecisionsFor(project, folder, limit) {
       const rows = db

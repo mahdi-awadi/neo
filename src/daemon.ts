@@ -624,6 +624,9 @@ async function main(): Promise<void> {
           trace,
           plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
           alert: alertOperator,
+          // W2 T30 (decision 4): a loop the operator switched on (loops.askOperator + the loop's askOperator)
+          // may ask through the one decision poster; without both switches the loop gets no `neo` server.
+          ...(postDecision ? { postDecision } : {}),
         });
       },
       // A script-only loop opens no folder, so the busy-folder and throttle checks do not apply to it.

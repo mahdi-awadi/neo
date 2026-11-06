@@ -677,3 +677,83 @@ test("review 1: a manual observe fire does not cut the worker's report at 220 ch
   });
   expect(replies.some((r) => r.includes(long))).toBe(true);
 });
+
+// ---- T30 (W2, decision 4): ask_operator for loop workers ----
+
+{
+  const askLoop = (over: Partial<LoopDef> = {}): LoopDef => ({ ...remLoop("/home/acme"), askOperator: true, ...over });
+  const cfgWith = (askOperator: boolean): NeoConfig => loopCfg({ loops: { ...DEFAULT_LOOPS_CFG, askOperator } });
+  const posted: Array<{ id: string; folder?: string; project?: string }> = [];
+  const post = async (d: { id: string; folder?: string; project?: string }) => { posted.push(d); return { chatId: 9, messageId: 1 }; };
+  const card = {
+    title: "Ship it?", context: "The nightly check found a drift and a choice is needed.",
+    options: [{ label: "Yes", explanation: "It ships tonight." }, { label: "No", explanation: "It waits." }],
+    recommended: { option: "Yes", reason: "safe" },
+  };
+  async function fireWith(loop: LoopDef, cfg: NeoConfig, led = openLedger(":memory:"), tasks: string[] = []) {
+    const seen: RunDeps[] = [];
+    await startScheduledLoop(loop, {
+      chatId: 1, reply: () => {}, store: led, cfg, postDecision: post as never,
+      run: async (o, _h, d) => { tasks.push(o.task); seen.push(d as RunDeps); return okRun(); },
+      check: async () => ({ met: false, detail: "" }),
+    });
+    return { seen, led };
+  }
+
+  test("T30: both switches on -> the loop worker has a neo server with ONLY ask_operator", async () => {
+    const { seen } = await fireWith(askLoop(), cfgWith(true));
+    const server = seen[0]!.mcpServers?.neo as { instance?: { _registeredTools?: Record<string, unknown> } } | undefined;
+    expect(Object.keys(server?.instance?._registeredTools ?? {})).toEqual(["ask_operator"]);
+  });
+
+  test("T30: either switch off -> no neo server", async () => {
+    expect((await fireWith(askLoop(), cfgWith(false))).seen[0]!.mcpServers?.neo).toBeUndefined();
+    expect((await fireWith(askLoop({ askOperator: false }), cfgWith(true))).seen[0]!.mcpServers?.neo).toBeUndefined();
+    expect((await fireWith({ ...remLoop("/home/acme") }, cfgWith(true))).seen[0]!.mcpServers?.neo).toBeUndefined();
+  });
+
+  test("T30: the raised decision carries the loop's project, folder and marker", async () => {
+    const { seen, led } = await fireWith(askLoop(), cfgWith(true));
+    const h = toolHandler(seen[0]!.mcpServers, "neo", "ask_operator")!;
+    const res = await h(card as never, {});
+    expect(res.content[0]?.text).toContain("next fire");
+    const [d] = led.listOpenDecisions();
+    expect(d).toMatchObject({ project: "acme", folder: "/home/acme", orderId: "loop:rem" });
+    expect(posted.at(-1)?.folder).toBe("/home/acme");
+  });
+
+  test("T30: the next fire's brief has only this loop's answered decisions since the mark, and the mark advances", async () => {
+    const led = openLedger(":memory:");
+    const mk = (marker: string, q: string, a?: string, at = 1000) => {
+      const id = led.openDecision({ kind: "decision", project: "acme", folder: "/home/acme", orderId: marker, question: q });
+      if (a) led.resolveDecision(id, a, at);
+      return id;
+    };
+    mk("loop:rem", "Old one?", "old", 500);
+    led.setMeta("loop:rem:answersThrough", 600, 0);
+    mk("loop:rem", "Ship it?", "Yes", 1000);
+    mk("loop:rem", "Still open?");
+    mk("loop:other", "Other loop?", "nope", 1000);
+    mk("order-1", "Not a loop?", "nope", 1000);
+    const tasks: string[] = [];
+    await fireWith(askLoop(), cfgWith(true), led, tasks);
+    expect(tasks[0]).toContain("## Operator answers since the last fire");
+    expect(tasks[0]).toContain("Ship it?");
+    expect(tasks[0]).toContain("Yes");
+    for (const x of ["Old one?", "Still open?", "Other loop?", "Not a loop?"]) expect(tasks[0]).not.toContain(x);
+    expect(led.getMeta("loop:rem:answersThrough")?.value).toBe(1000);
+    const again: string[] = [];
+    await fireWith(askLoop(), cfgWith(true), led, again);
+    expect(again[0]).not.toContain("Operator answers");
+  });
+
+  test("T30: with a switch off the brief has no answers block and the mark stays", async () => {
+    const led = openLedger(":memory:");
+    const id = led.openDecision({ kind: "decision", orderId: "loop:rem", question: "Q?" });
+    led.resolveDecision(id, "A", 1000);
+    const tasks: string[] = [];
+    await fireWith(askLoop(), cfgWith(false), led, tasks);
+    expect(tasks[0]).not.toContain("Operator answers");
+    expect(led.getMeta("loop:rem:answersThrough")).toBeUndefined();
+  });
+}

@@ -12,6 +12,7 @@ import type { Order, Provider } from "../types";
 import type { Registry } from "./registry";
 import type { Ledger, DecisionRow } from "./ledger";
 import type { MessageRoutes } from "./message-routes";
+import { isLoopDecision } from "./ask-operator-tool";
 
 /** Shown when a reply can't be tied to any project — instead of silently hitting the company. */
 export const UNRESOLVED_REPLY_MESSAGE =
@@ -137,11 +138,14 @@ export function answerDecision(
      *  true — then no operator session is seeded. */
     parked?: (dec: Pick<DecisionRow, "id" | "question">, answer: string) => boolean;
   },
-  dec: Pick<DecisionRow, "id" | "folder" | "question" | "chatId">,
+  dec: Pick<DecisionRow, "id" | "folder" | "question" | "chatId"> & Partial<Pick<DecisionRow, "orderId">>,
   answer: string,
   chatId: number,
 ): { brief: string; homeChat: number } | undefined {
   deps.ledger.resolveDecision(dec.id, answer);
+  // A loop's decision (WCCA W2 §4.5) is only recorded: the answer reaches the loop's next fire, never a
+  // session resume, a parked todo or a dispatch.
+  if (isLoopDecision(dec)) return undefined;
   if (deps.parked?.(dec, answer)) return undefined; // the queued continuation carries the answer
   if (!dec.folder) return undefined;
   // Resume against the ORIGINAL raising chat (the DM the raising session was homed to), NOT the chat
