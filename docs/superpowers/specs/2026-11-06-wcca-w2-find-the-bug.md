@@ -1391,11 +1391,11 @@ In build order. The brief of each task is in `docs/superpowers/plans/2026-11-06-
 and is committed with its box ticked here. Tasks marked **DEC-4** / **DEC-5** wait for operator decision 4 / 5 and are
 not started before it.
 
-- [ ] T1 (F) Domain types: loop types, cause types, verdict unions, the ready reason — files: `src/engine/loop-types.ts`, `src/engine/cause.ts`, `src/engine/verdict.ts`, `src/engine/loops.ts` (`LoopDef` fields only), `src/engine/project-loop.ts` (`Bounds` fields only), `src/engine/governor.ts` (`GovernorCtx.causeGate` type only); tests: `tests/cause.test.ts`, `tests/verdict.test.ts` (F.8)
+- [x] T1 (F) Domain types: loop types, cause types, verdict unions, the ready reason — files: `src/engine/loop-types.ts`, `src/engine/cause.ts`, `src/engine/verdict.ts`, `src/engine/loops.ts` (`LoopDef` fields only), `src/engine/project-loop.ts` (`Bounds` fields only), `src/engine/governor.ts` (`GovernorCtx.causeGate` type only); tests: `tests/cause.test.ts`, `tests/verdict.test.ts` (F.8)
 - [ ] T2 (F) Incident core: state machine, sweep selection, brief, drafts — files: `src/engine/incidents.ts`; tests: `tests/incidents.test.ts` (F.9, 2.9.1, 2.10.1 unit half)
-- [ ] T3 (F) Ledger v20 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (v19 test pinned) (F.1)
+- [x] T3 (F) Ledger v20 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (v19 test pinned) (F.1)
 - [ ] T4 (F) Ledger v20 methods — files: `src/engine/ledger.ts`; tests: `tests/ledger-w2.test.ts` (F.2–F.5)
-- [ ] T5 (F) Config: `loops`, `verify.bug`, `whatChanged`, `incidents`, `observability.prodTelemetry`, `bisect` — files: `src/engine/loop-cfg.ts`, `src/engine/diagnose-cfg.ts`, `src/engine/verify-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/loop-cfg.test.ts`, `tests/diagnose-cfg.test.ts`, `tests/verify-cfg.test.ts`, `tests/config.test.ts` (F.6)
+- [x] T5 (F) Config: `loops`, `verify.bug`, `whatChanged`, `incidents`, `observability.prodTelemetry`, `bisect` — files: `src/engine/loop-cfg.ts`, `src/engine/diagnose-cfg.ts`, `src/engine/verify-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/loop-cfg.test.ts`, `tests/diagnose-cfg.test.ts`, `tests/verify-cfg.test.ts`, `tests/config.test.ts` (F.6)
 - [ ] T6 (F) Session runner: denials, the cause-gate context on both governor paths — files: `src/engine/session-runner.ts`; tests: `tests/session-runner.test.ts`, `tests/governor-hook.test.ts` (F.7)
 
 **Checkpoint F:** tsc + tests green, commit
