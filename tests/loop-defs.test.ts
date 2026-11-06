@@ -118,11 +118,24 @@ test("T8 formatLoops marks observe and script loops", async () => {
   const { handleLoop } = await import("../src/engine/loops");
   const s = memStore();
   createLoop({ name: "so3", summary: "s", folder: "/home/neo", triggerKind: "manual", gateCommand: "ls" } as LoopInput, s);
-  createLoop(inp({ name: "wk3", observe: false }), s);
+  createLoop(inp({ name: "wk3" }), s, undefined, { observeDefault: false });
   const out: string[] = [];
   handleLoop("/loop", 1, { reply: (_c, t) => void out.push(t), store: s as never });
   const lines = out[0].split("\n");
   expect(lines.find((l) => l.startsWith("/loop so3"))).toContain(" · observe · script");
   expect(lines.find((l) => l.startsWith("/loop wk3"))).not.toContain("observe");
   expect(lines.find((l) => l.startsWith("/loop green"))).not.toContain("script");
+});
+
+test("review 7: isScriptOnly lives in the leaf loop-types and loops re-exports it; loop-fire has no runtime import of loops", async () => {
+  const types = await import("../src/engine/loop-types");
+  const loops = await import("../src/engine/loops");
+  expect(loops.isScriptOnly).toBe(types.isScriptOnly);
+  expect(types.isScriptOnly({ prompt: " ", gate: { kind: "builtin", name: "incident-sweep" } })).toBe(true);
+  expect(types.isScriptOnly({ prompt: "x", gate: { kind: "builtin", name: "incident-sweep" } })).toBe(false);
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/engine/loop-fire.ts", import.meta.url), "utf-8");
+  expect(src).not.toMatch(/^import \{[^}]*\bisScriptOnly\b[^}]*\} from "\.\/loops"/m);
+  expect(src).not.toMatch(/^import (?!type)[^\n]*from "\.\/loops"/m);
+  expect(src).not.toContain("const totalOf");
 });

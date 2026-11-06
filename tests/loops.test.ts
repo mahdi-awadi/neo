@@ -650,3 +650,30 @@ test("T20: daemon.ts no longer imports secretaryGateOutcome and passes opensFold
   expect(src).toContain("opensFolder");
   expect(src).toContain("configureLoopBuiltins");
 });
+
+test("review 1: an observed report-goal loop still delivers the worker's report and prefixes the goal output", async () => {
+  const led = openLedger(":memory:");
+  led.setObserve("rem", true);
+  const replies: string[] = [];
+  let n = 0;
+  await startScheduledLoop({ ...remLoop(), report: "goal", bounds: { maxIterations: 2 } }, {
+    chatId: 1, reply: (_c, t) => void replies.push(t), store: led, cfg: withLoops(),
+    run: async (_o, h) => { h.onMessage("I would edit a.ts"); return okRun(); },
+    check: async () => (++n === 1 ? { met: false, detail: "" } : { met: true, detail: "exit 0", output: "goal says hi" }),
+  });
+  expect(replies).toContain("🔎 observe · I would edit a.ts");
+  expect(replies).toContain("🔎 observe · goal says hi");
+});
+
+test("review 1: a manual observe fire does not cut the worker's report at 220 characters", async () => {
+  const led = openLedger(":memory:");
+  led.setObserve("rem", true);
+  const replies: string[] = [];
+  const long = `I would change ${"x".repeat(400)}`;
+  await startLoop(remLoop(), 1, {
+    reply: (_c, t) => void replies.push(t), store: led as never, cfg: withLoops(),
+    run: async (_o, h) => { h.onMessage(long); return okRun(); },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  expect(replies.some((r) => r.includes(long))).toBe(true);
+});

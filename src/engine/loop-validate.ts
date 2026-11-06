@@ -95,6 +95,7 @@ export function validateLoopInput(
   }
 
   const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+  if (prompt && gate?.kind === "builtin") return { error: "a built-in gate runs the loop on its own: leave the prompt empty" };
   if (!prompt && !gate) return { error: "prompt is required unless the loop has a gate" };
   const scriptOnly = !prompt && gate !== undefined;
 

@@ -85,6 +85,8 @@ const DERIVE: Record<string, Derive> = {
 export const CODED_FACTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   history_off: { reason: "history.reason" },
   history_degraded: { reason: "history.reason" },
+  incident_no_todo: { state: "todoDetail.incidentState" },
+  incident_stuck: { state: "todoDetail.incidentState" },
 };
 
 /** The item's facts: the stored ones over the ones its key and title carry. Never throws. */

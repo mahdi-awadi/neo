@@ -15,7 +15,7 @@ import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead, type GitResult 
 import type { ProjectCfg } from "./producers/git";
 import type { ScanMeta } from "./producers/scan";
 import type { DeployMeta, ProbeMeta } from "./producers/probe";
-import { activeTodos, type DashTodo } from "./dashboard";
+import { activeTodos, incidentCounts, incidentLine, type DashTodo, type IncidentCounts } from "./dashboard";
 import { sizeTag } from "./order-size";
 import { describeSession, stateOf } from "./session-status";
 import { listOpen } from "./attention";
@@ -185,6 +185,8 @@ export interface ProjectView {
   needsYou: NeedsYouItem[];
   threads: ThreadSummary[];
   restartGated?: RestartGatedItem[];
+  /** Non-resolved incidents of the project (WCCA W2 §8.3); absent when it has none. */
+  incidents?: IncidentCounts;
   health: ProjectHealth;
 }
 
@@ -413,6 +415,10 @@ export async function projectView(d: ProjectViewDeps, name: string, now: number)
     needsYou: c.needs,
     threads: c.threads,
     ...(restartGated ? { restartGated } : {}),
+    ...part("incidents", name, () => {
+      const inc = incidentCounts(d.ledger, name);
+      return inc ? { incidents: inc } : {};
+    }, {}),
     health: c.health,
   };
 }
@@ -619,6 +625,7 @@ export function renderProject(v: ProjectView, now: number, o: { maxLines: number
   const house = v.attention.filter((a) => a.cls === "housekeeping").length;
   const counts = [...(needs ? [`${needs} need${needs === 1 ? "s" : ""} you`] : []), ...(house ? [`${house} housekeeping`] : [])];
   L.push(v.attention.length || needs ? `attention: ${v.attention.length} open — ${counts.join(" · ")}` : "attention: nothing open");
+  if (v.incidents) L.push(`incidents: ${incidentLine(v.incidents)}`);
   for (const r of v.restartGated ?? []) L.push(`restart-gated: ${todoTitle(r.title)}`);
 
   if (L.length <= o.maxLines) return L.join("\n");

@@ -1,5 +1,5 @@
 /**
- * Loop domain types (W2, spec 3.1). A pure leaf: type-only imports, no behaviour except constants.
+ * Loop domain types (W2, spec 3.1). A pure leaf: type-only imports, no behaviour except constants and `isScriptOnly`.
  */
 import type { RunTokens } from "./session-runner";
 
@@ -28,4 +28,9 @@ export interface LoopRunRow {
   startedAt: number; endedAt?: number; gate: GateMark; gateDetail?: string; outcome?: LoopRunOutcome;
   iterations: number; tokens?: RunTokens; totalTokens: number; costUsd: number;
   denials?: Record<string, number>; output: boolean; detail?: string; threadId?: number;
+}
+
+/** Script-only: no prompt, only a gate (spec 3.2). The fire runs the gate and no worker. */
+export function isScriptOnly(d: { prompt: string; gate?: LoopGate }): boolean {
+  return d.prompt.trim() === "" && d.gate !== undefined;
 }

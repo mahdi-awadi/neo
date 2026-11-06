@@ -132,7 +132,12 @@
       "error": "خطأ",
       "capped": "بلغت الحد",
       "gated": "أوقفتها البوابة",
-      "gate-error": "خطأ في البوابة"
+      "gate-error": "خطأ في البوابة",
+      "goal-met": "تحقق الهدف",
+      "max-iterations": "استنفدت المحاولات",
+      "over-budget": "تجاوزت الميزانية",
+      "stopped": "توقفت",
+      "running": "قيد التشغيل"
     }
   },
   "usage": {
@@ -356,6 +361,7 @@
     "ago": "قبل {{age}}",
     "running": "قيد التشغيل",
     "queued": "في الطابور {{pos}}",
+    "incidents": "{{open}} مفتوحة · {{reopened}} عادت بعد الإصلاح",
     "planLine": "{{status}} · {{steps}} خطوات",
     "fileMissing": "الملف مفقود",
     "health": {
@@ -386,6 +392,7 @@
       "plans": "الخطط",
       "attention": "الانتباه ({{n}})",
       "threads": "المحادثات",
+      "incidents": "الحوادث",
       "restart": "ينتظر إعادة التشغيل",
       "needsYou": "يحتاجك ({{n}})",
       "housekeeping": "صيانة ({{n}})"

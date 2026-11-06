@@ -132,7 +132,12 @@
       "error": "error",
       "capped": "capped",
       "gated": "gated",
-      "gate-error": "gate error"
+      "gate-error": "gate error",
+      "goal-met": "goal met",
+      "max-iterations": "used all iterations",
+      "over-budget": "over budget",
+      "stopped": "stopped",
+      "running": "running"
     }
   },
   "usage": {
@@ -356,6 +361,7 @@
     "ago": "{{age}} ago",
     "running": "running",
     "queued": "queued {{pos}}",
+    "incidents": "{{open}} open · {{reopened}} reopened",
     "planLine": "{{status}} · {{steps}} steps",
     "fileMissing": "file missing",
     "health": {
@@ -386,6 +392,7 @@
       "plans": "Plans",
       "attention": "Attention ({{n}})",
       "threads": "Threads",
+      "incidents": "Incidents",
       "restart": "Restart-gated",
       "needsYou": "Needs you ({{n}})",
       "housekeeping": "Housekeeping ({{n}})"

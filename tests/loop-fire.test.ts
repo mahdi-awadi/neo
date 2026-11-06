@@ -57,7 +57,7 @@ test("2.0.2.1 a gate error twice in a day: one notice, two events; next day a no
   const b = await preFire(l, "scheduled", d);
   expect(a.kind === "skip" && a.notice).toBe("🔁 t: gate error — gate: exit 3: bad");
   expect(b.kind === "skip" && b.notice).toBeUndefined();
-  expect(ledger.listEvents({ kind: "loop_gate_error" }).length).toBe(2);
+  expect(ledger.listEvents({ kind: "loop_gate_error" }).length).toBe(1);
   expect(ledger.lastLoopRun("t")!.outcome).toBe("gate-error");
   expect(ledger.lastLoopRun("t")!.gate).toBe("error");
   at.v += DAY;
@@ -108,7 +108,7 @@ test("2.0.3.3 a capped scheduled fire: row capped, one notice per day; manual st
   expect(a.kind === "skip" && a.notice).toBe("🔁 t: paused at its daily cap (1 fires · 0 tokens) until tomorrow");
   expect(b.kind === "skip" && b.notice).toBeUndefined();
   expect(ledger.lastLoopRun("t")!.outcome).toBe("capped");
-  expect(ledger.listEvents({ kind: "loop_cap_paused" }).length).toBe(2);
+  expect(ledger.listEvents({ kind: "loop_cap_paused" }).length).toBe(1);
   const m = await preFire(l, "manual", d);
   expect(m.kind).toBe("worker");
 });
@@ -242,4 +242,20 @@ test("no store: plans without rows, observe from the definition only", async () 
   const g = await preFire(loopOf({ gate: sh("exit 1") }), "scheduled", d);
   expect(g.kind).toBe("skip");
   if (p.kind === "worker") expect(finishFire(loopOf(), p, { outcome: out(), delivered: false }, d)).toEqual({});
+});
+
+test("review 4: loop_gate_error and loop_cap_paused events are recorded once per loop per day", async () => {
+  const { ledger, d, at } = mk();
+  const g = loopOf({ gate: sh("echo bad >&2; exit 3") });
+  await preFire(g, "scheduled", d);
+  await preFire(g, "scheduled", d);
+  expect(ledger.listEvents({ kind: "loop_gate_error" }).length).toBe(1);
+  const c = loopOf({ name: "c", bounds: { maxIterations: 3, dailyFires: 1 } });
+  await preFire(c, "scheduled", d);
+  await preFire(c, "scheduled", d);
+  await preFire(c, "scheduled", d);
+  expect(ledger.listEvents({ kind: "loop_cap_paused" }).length).toBe(1);
+  at.v += DAY;
+  await preFire(g, "scheduled", d);
+  expect(ledger.listEvents({ kind: "loop_gate_error" }).length).toBe(2);
 });

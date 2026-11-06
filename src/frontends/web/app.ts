@@ -1524,6 +1524,11 @@ function renderProjectPane(v: Any): void {
       (th) => `<div class="tart">${threadChip(th)}<span class="tchip st-${esc(th.state)}">${t(`threads.state.${th.state}`)}</span><span dir="auto">${esc(th.title)}</span><span class="rfo">${esc(age(now - th.updatedAt))}</span></div>`,
     ),
   );
+  // INCIDENTS — the project's non-resolved incidents (WCCA W2 §8.3); numbers stay left-to-right.
+  if (v.incidents) {
+    const inc = v.incidents as Any;
+    h += pjSect("pj.sect.incidents", [`<div class="tart">${tx("pj.incidents", { open: ltr(inc.open), reopened: ltr(inc.reopened) })}</div>`]);
+  }
   // RESTART-GATED — Neo only: built but not running.
   if (v.restartGated) h += pjSect("pj.sect.restart", (v.restartGated as Any[]).map((r) => `<div class="tart"><span dir="auto">${esc(r.title)}</span></div>`));
   $("pjbody").innerHTML = h;
@@ -1568,7 +1573,7 @@ const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailab
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident"];
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay

@@ -10,7 +10,7 @@ import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { runProjectLoop, type Bounds } from "./project-loop";
 import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import type { Trigger } from "./trigger";
-import type { LoopGate } from "./loop-types";
+import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { memoryScopeRule, openDecisionsRule } from "./loop-gate";
@@ -337,10 +337,7 @@ export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
 }
 
-/** Script-only: no prompt, only a gate (spec 3.2). The fire runs the gate and no worker. */
-export function isScriptOnly(d: Pick<LoopDef, "prompt" | "gate">): boolean {
-  return d.prompt.trim() === "" && d.gate !== undefined;
-}
+export { isScriptOnly };
 
 function isLoopDef(x: unknown): x is LoopDef {
   const d = x as Record<string, unknown> | null;
@@ -417,6 +414,9 @@ export function listLoops(store?: LoopStore): LoopInfo[] {
   });
 }
 
+/** Observe mode ends only by the operator's go-live tap (`/loop <name> live`), which records `loop_observe_off`. */
+const OBSERVE_OFF_REFUSAL = "observe can only be turned off by the operator's go-live tap (/loop <name> live)";
+
 type CrudResult = { ok: true; def: LoopDef } | { ok: false; error: string };
 
 export function createLoop(
@@ -425,6 +425,7 @@ export function createLoop(
   root?: string,
   opts?: { observeDefault?: boolean; now?: number },
 ): CrudResult {
+  if (input.observe === false) return { ok: false, error: OBSERVE_OFF_REFUSAL };
   const res = validateLoopInput(input, { existingNames: effectiveLoops(store).map((l) => l.name), root, now: opts?.now });
   if ("error" in res) return { ok: false, error: res.error };
   const def: LoopDef = { ...res.def, observe: input.observe ?? opts?.observeDefault ?? DEFAULT_LOOPS_CFG.observeNewLoops };
@@ -434,6 +435,7 @@ export function createLoop(
 
 export function updateLoop(name: string, input: LoopInput, store: LoopDefStore, root?: string, opts?: { now?: number }): CrudResult {
   if (isBuiltin(name)) return { ok: false, error: "built-in loops can't be edited" };
+  if (input.observe === false) return { ok: false, error: OBSERVE_OFF_REFUSAL };
   const stored = effectiveLoops(store).find((l) => l.name === name);
   if (!stored) return { ok: false, error: `no custom loop "${name}"` };
   const existingNames = effectiveLoops(store)
@@ -705,7 +707,8 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
         goal: loop.goal,
         bounds: loop.bounds,
         onProgress: (m) => {
-          const text = m.length > 220 ? `${m.slice(0, 220)}…` : m;
+          // An observe fire's text is the whole report (what it would change): never cut it.
+          const text = !plan.observe && m.length > 220 ? `${m.slice(0, 220)}…` : m;
           line(text, "progress");
           void deps.reply(chatId, text);
         },
@@ -807,7 +810,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
         onMessage: (t) => {
           if (silentToken && t.trim() === silentToken) return;
           line(t, "text");
-          if (loop.report === "goal") return;
+          if (loop.report === "goal" && !plan.observe) return;
           delivered = true;
           void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
         },
@@ -826,7 +829,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
   const report = out.met ? (out.lastOutput ?? "").trim() : "";
   if (loop.report === "goal" && report) {
     line(report, "text");
-    await deps.reply(deps.chatId, report, project);
+    await deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${report}` : report, project);
     delivered = true;
   }
   const fin = finishFire(loop, plan, { outcome: out, delivered }, fd);

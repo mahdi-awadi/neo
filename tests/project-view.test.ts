@@ -10,7 +10,7 @@ import { createRegistry } from "../src/engine/registry";
 import { reconcile } from "../src/engine/attention";
 import { createGitRead, type GitRead } from "../src/engine/git-read";
 import { readProjectsCfg } from "../src/engine/producers/git";
-import { projectView, projectSummary, projectHealth, type ProjectViewDeps } from "../src/engine/project-view";
+import { projectView, renderProject, projectSummary, projectHealth, type ProjectViewDeps } from "../src/engine/project-view";
 import type { Order } from "../src/types";
 
 const made: string[] = [];
@@ -389,4 +389,17 @@ test("a project note on the dashboard carries its sender", async () => {
   s.ledger.insertAttention({ project: "gold", folder: s.dir, source: "note", kind: "note_finding", key: "prod-ops:D1", title: "stale pnr", severity: "high", fromProject: "prod-ops" }, NOW - 1000);
   const v = (await projectView({ ...s.deps, read: failing }, "gold", NOW))!;
   expect(v.attention.find((a) => a.source === "note")).toMatchObject({ title: "stale pnr", fromProject: "prod-ops" });
+});
+
+// ── WCCA W2 review 8 (S.3): the project view carries the incident counts ──────────────────────────
+test("review 8: projectView carries incident counts only when there are some; the Telegram view prints the line", async () => {
+  const s = setup();
+  s.ledger.recordOrder(order(s.dir));
+  expect((await projectView(s.deps, "gold", NOW))!.incidents).toBeUndefined();
+  const row = s.ledger.upsertIncidentFromSource({ project: "gold", folder: s.dir, source: "engine-faults", env: "dev", fingerprint: "f1", title: "boom", count: 1, firstSeen: 1, lastSeen: 2 }, 2).row;
+  s.ledger.updateIncident(row.id, { reopenedCount: 1 }, 3);
+  const v = (await projectView(s.deps, "gold", NOW))!;
+  expect(v.incidents).toEqual({ open: 1, reopened: 1, byState: { open: 1 } });
+  expect(renderProject(v, NOW, { maxLines: 40 })).toContain("incidents: 1 open · 1 reopened");
+  expect(renderProject({ ...v, incidents: undefined }, NOW, { maxLines: 40 })).not.toContain("incidents:");
 });

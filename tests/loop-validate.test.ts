@@ -109,7 +109,7 @@ test("gate refusals", () => {
 });
 
 test("gateBuiltin incident-sweep is a builtin gate", () => {
-  expect(okDef(validateLoopInput(base({ gateBuiltin: "incident-sweep" }), opts)).gate).toEqual({ kind: "builtin", name: "incident-sweep" });
+  expect(okDef(validateLoopInput(base({ gateBuiltin: "incident-sweep", prompt: "" }), opts)).gate).toEqual({ kind: "builtin", name: "incident-sweep" });
 });
 
 test("prompt is required unless the loop has a gate", () => {
@@ -153,4 +153,9 @@ test("observe, preamble, askOperator are copied only when set", () => {
   const d = okDef(validateLoopInput(base({ observe: false, preamble: true, askOperator: true }), opts));
   expect(d).toMatchObject({ observe: false, preamble: true, askOperator: true });
   expect(validateLoopInput(base({ observe: "yes" as never }), opts)).toEqual({ error: expect.stringContaining("observe") });
+});
+
+test("review 5: a built-in gate together with a prompt is refused (a built-in's context is not a prompt section)", () => {
+  expect(validateLoopInput(base({ gateBuiltin: "incident-sweep", prompt: "do it" }), opts)).toEqual({ error: expect.stringContaining("built-in gate") });
+  expect(okDef(validateLoopInput(base({ gateCommand: "x", prompt: "do it" }), opts)).gate?.kind).toBe("command");
 });

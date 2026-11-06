@@ -127,3 +127,28 @@ test("T8 a gate-only input file (no prompt, no goal) is stored observing, with t
     expect(typeof res.def.observe).toBe("boolean");
   }
 });
+
+test("review 6: create and update cannot turn observe off; only the operator's go-live tap can", () => {
+  const dir = scratch();
+  const ledgerPath = join(dir, "l.db");
+  const mk = (over: Record<string, unknown> = {}) =>
+    fileWith(dir, { name: "obs", summary: "s", folder: "/home/neo", prompt: "p", goalKind: "command", goalCommand: "true", triggerKind: "manual", maxIterations: 1, ...over });
+  expect(applyLoopFile({ file: mk({ observe: false }), ledgerPath, update: false })).toEqual({ ok: false, error: expect.stringContaining("go-live") });
+  const made = applyLoopFile({ file: mk({ observe: true }), ledgerPath, update: false });
+  expect(made.ok).toBe(true);
+  expect(applyLoopFile({ file: mk({ observe: false }), ledgerPath, update: true })).toEqual({ ok: false, error: expect.stringContaining("go-live") });
+  const kept = applyLoopFile({ file: mk({ summary: "t" }), ledgerPath, update: true });
+  expect(kept.ok && kept.def.observe).toBe(true);
+});
+
+test("T33 the shipped error-sweep example validates through the tool with a temp ledger", () => {
+  const dir = scratch();
+  const res = applyLoopFile({ file: join(import.meta.dir, "../docs/loops/error-sweep.example.json"), ledgerPath: join(dir, "l.db"), update: false });
+  expect(res.ok).toBe(true);
+  if (res.ok) {
+    expect(res.def.prompt).toBe("");
+    expect(res.def.gate).toEqual({ kind: "builtin", name: "incident-sweep" });
+    expect(res.def.observe).toBe(true);
+    expect(res.def.enabledByDefault).toBe(false);
+  }
+});

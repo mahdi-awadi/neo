@@ -289,3 +289,56 @@ test("T28: the loop form has LTR gate, at-time and number inputs; rows isolate t
     for (const k of keys) expect(typeof (k.includes(".") ? (loops[k.split(".")[0]!] as Record<string, unknown>)?.[k.split(".")[1]!] : loops[k])).toBe("string");
   }
 });
+
+// ── WCCA W2 review 2: every attention kind's reason renders with no raw placeholder left ───────────────
+import { CODED_FACTS } from "../src/engine/attention-facts";
+
+/** Run the console's own `attentionItemHtml` (sliced out of app.ts) against the real catalogue, with plain stand-ins for the DOM helpers. */
+function attentionRenderer(lang: "en" | "ar"): (it: Record<string, unknown>) => string {
+  const from = APP.indexOf("const VERIFY_BADGES");
+  const src = APP.slice(from, APP.indexOf("/** A console link `#project=", from));
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+  const i18n = createConsoleI18n(lang);
+  const tx = (key: string, vars?: Record<string, unknown>) => i18n.t(key, { ...vars, interpolation: { escapeValue: false } }) as string;
+  const wrap = (s: unknown) => `<bdi>${String(s)}</bdi>`;
+  const body = `${js}\nreturn attentionItemHtml;`;
+  const make = new Function("i18n", "tx", "esc", "ltr", "iso", "age", "SEV_ICON", "CODED_FACTS", body);
+  const fn = make(i18n, tx, String, wrap, wrap, () => "1h", {}, CODED_FACTS) as (it: Record<string, unknown>, chip: string, from: string) => string;
+  return (it) => fn(it, "", "");
+}
+
+test("review 2: each attention badge's reason renders in EN and AR with no {{placeholder}} left, even with no facts", () => {
+  const badges = Object.keys((en as { att: { why: Record<string, string> } }).att.why);
+  expect(badges).toContain("incident_stuck");
+  expect(badges).toContain("loop_observing");
+  for (const lang of ["en", "ar"] as const) {
+    const render = attentionRenderer(lang);
+    for (const badge of badges) {
+      const html = render({ id: 1, badge, title: "t", project: "p", severity: "normal", ageMs: 1, facts: {} });
+      expect(html, `${lang} ${badge}`).not.toContain("{{");
+    }
+  }
+});
+
+test("review 2: the incident and loop reasons name the project, count, state and loop from the facts", () => {
+  const render = attentionRenderer("en");
+  const inc = render({ id: 2, badge: "incident_no_todo", title: "t", project: "acme", ageMs: 1, facts: { incident: 12, project: "acme", events: 7, state: "fix_verified" } });
+  expect(inc).toContain("Incident <bdi>#12</bdi> in <bdi>acme</bdi> (<bdi>7</bdi> events) is fix verified and no todo works on it.");
+  expect(render({ id: 3, badge: "loop_observing", title: "t", project: "acme", ageMs: 1, facts: { loop: "docs-sweep" } })).toContain("Loop <bdi>docs-sweep</bdi> ran");
+  expect(render({ id: 4, badge: "incident_source_refused", title: "t", project: "acme", ageMs: 1, facts: { project: "acme", key: "engine-faults" } })).toContain("source <bdi>engine-faults</bdi> for");
+  const ar = attentionRenderer("ar")({ id: 2, badge: "incident_stuck", title: "t", project: "acme", ageMs: 1, facts: { incident: 12, project: "acme", state: "open" } });
+  expect(ar).not.toContain("{{");
+  expect(ar).not.toContain("open"); // the state reads in Arabic
+});
+
+test("review 2: loops.fire outcome keys exist in both catalogues", () => {
+  for (const o of ["goal-met", "max-iterations", "over-budget", "stopped", "running", "gated", "gate-error", "capped", "done", "error"]) for (const m of [EN, AR]) expect(m.has(`loops.fire.${o}`), o).toBe(true);
+});
+
+test("review 8: the console project page shows the incident line from the catalogue with LTR numbers", () => {
+  const body = APP.slice(APP.indexOf("function renderProjectPane"));
+  expect(body).toContain('"pj.sect.incidents"');
+  expect(body).toContain('tx("pj.incidents", { open: ltr(inc.open), reopened: ltr(inc.reopened) })');
+  for (const key of ["pj.sect.incidents", "pj.incidents"]) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
+  expect(EN.get("pj.incidents")).toBe("{{open}} open · {{reopened}} reopened");
+});
