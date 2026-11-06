@@ -1392,22 +1392,22 @@ and is committed with its box ticked here. Tasks marked **DEC-4** / **DEC-5** wa
 not started before it.
 
 - [x] T1 (F) Domain types: loop types, cause types, verdict unions, the ready reason — files: `src/engine/loop-types.ts`, `src/engine/cause.ts`, `src/engine/verdict.ts`, `src/engine/loops.ts` (`LoopDef` fields only), `src/engine/project-loop.ts` (`Bounds` fields only), `src/engine/governor.ts` (`GovernorCtx.causeGate` type only); tests: `tests/cause.test.ts`, `tests/verdict.test.ts` (F.8)
-- [ ] T2 (F) Incident core: state machine, sweep selection, brief, drafts — files: `src/engine/incidents.ts`; tests: `tests/incidents.test.ts` (F.9, 2.9.1, 2.10.1 unit half)
+- [x] T2 (F) Incident core: state machine, sweep selection, brief, drafts — files: `src/engine/incidents.ts`; tests: `tests/incidents.test.ts` (F.9, 2.9.1, 2.10.1 unit half)
 - [x] T3 (F) Ledger v20 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (v19 test pinned) (F.1)
-- [ ] T4 (F) Ledger v20 methods — files: `src/engine/ledger.ts`; tests: `tests/ledger-w2.test.ts` (F.2–F.5)
+- [x] T4 (F) Ledger v20 methods — files: `src/engine/ledger.ts`; tests: `tests/ledger-w2.test.ts` (F.2–F.5)
 - [x] T5 (F) Config: `loops`, `verify.bug`, `whatChanged`, `incidents`, `observability.prodTelemetry`, `bisect` — files: `src/engine/loop-cfg.ts`, `src/engine/diagnose-cfg.ts`, `src/engine/verify-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/loop-cfg.test.ts`, `tests/diagnose-cfg.test.ts`, `tests/verify-cfg.test.ts`, `tests/config.test.ts` (F.6)
 - [x] T6 (F) Session runner: denials, the cause-gate context on both governor paths — files: `src/engine/session-runner.ts`; tests: `tests/session-runner.test.ts`, `tests/governor-hook.test.ts` (F.7)
 
 **Checkpoint F:** tsc + tests green, commit
 
-- [ ] T7 (P) The `at` trigger; script-only loops skip the busy and throttle checks — files: `src/engine/trigger.ts`, `src/engine/scheduler.ts`; tests: `tests/trigger.test.ts`, `tests/scheduler.test.ts`, `tests/heartbeat.test.ts` (2.0.4.1, 2.0.4.2, 2.0.2.2)
+- [x] T7 (P) The `at` trigger; script-only loops skip the busy and throttle checks — files: `src/engine/trigger.ts`, `src/engine/scheduler.ts`; tests: `tests/trigger.test.ts`, `tests/scheduler.test.ts`, `tests/heartbeat.test.ts` (2.0.4.1, 2.0.4.2, 2.0.2.2)
 - [ ] T8 (P, after T7) Loop definitions: gate, script-only, `at`, caps, observe default, listing — files: `src/engine/loop-validate.ts`, `src/engine/loops.ts` (create/update/list/`isScriptOnly`), `tools/create-loop.ts`; tests: `tests/loop-validate.test.ts`, `tests/loop-defs.test.ts`, `tests/create-loop-tool.test.ts` (2.0.1.4, 2.0.2.4, 2.0.4.3, 2.0.8.1)
 - [ ] T9 (P) Honest budget: judge tokens, token cap, denials, the brief option — files: `src/engine/goal.ts`, `src/engine/loop-runner.ts`, `src/engine/project-loop.ts`; tests: `tests/goal.test.ts`, `tests/loop-runner.test.ts`, `tests/project-loop.test.ts` (2.0.5.1, 2.0.5.2, 2.0.5.4)
 - [ ] T10 (P) Loop gates: the command gate and the moved built-ins — files: `src/engine/loop-gate.ts`; tests: `tests/loop-gate.test.ts` (2.0.1.1, 2.0.1.2, 2.0.1.3 gate half)
-- [ ] T11 (P) The `cause` tool — files: `src/engine/cause-tool.ts`; tests: `tests/cause-tool.test.ts` (2.2.1–2.2.4)
-- [ ] T12 (P) The `reproduce` block of the policy — files: `src/engine/verify-policy.ts`; tests: `tests/verify-policy.test.ts` (2.4.12)
-- [ ] T13 (P) The bug profile — files: `src/engine/verify-profile.ts`; tests: `tests/verify-profile.test.ts` (2.1.1 profile half)
-- [ ] T14 (P) The cause gate and the bisect guard in the governor — files: `src/engine/governor.ts`, `src/engine/bisect-guard.ts`; tests: `tests/governor-cause-gate.test.ts`, `tests/bisect-guard.test.ts` (2.3.1–2.3.5, 2.3.6 first half, 2.11.1, 2.11.2)
+- [x] T11 (P) The `cause` tool — files: `src/engine/cause-tool.ts`; tests: `tests/cause-tool.test.ts` (2.2.1–2.2.4)
+- [x] T12 (P) The `reproduce` block of the policy — files: `src/engine/verify-policy.ts`; tests: `tests/verify-policy.test.ts` (2.4.12)
+- [x] T13 (P) The bug profile — files: `src/engine/verify-profile.ts`; tests: `tests/verify-profile.test.ts` (2.1.1 profile half)
+- [x] T14 (P) The cause gate and the bisect guard in the governor — files: `src/engine/governor.ts`, `src/engine/bisect-guard.ts`; tests: `tests/governor-cause-gate.test.ts`, `tests/bisect-guard.test.ts` (2.3.1–2.3.5, 2.3.6 first half, 2.11.1, 2.11.2)
 - [ ] T15 (P) The bug lines in the verification section — files: `src/engine/brief-sections.ts`; tests: `tests/brief-sections.test.ts`, the unedited ceiling tests (2.7.1, 2.7.2)
 - [ ] T16 (P) `what_changed`: windows, sections, rendering — files: `src/engine/what-changed.ts`; tests: `tests/what-changed.test.ts` (2.5.1–2.5.6)
 - [ ] T17 (P) The scan records `deploy_seen` — files: `src/engine/producers/scan.ts`; tests: `tests/attention-scan.test.ts` or `tests/project-probe.test.ts` (2.5.8)
