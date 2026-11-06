@@ -24,6 +24,36 @@ export interface VerificationSectionInput {
   run: string;
   acceptance: AcceptanceItem[];
   locales: string[];
+  /** W2 (spec §6.3): set for bug-flow orders only; without it the section is W1's, byte for byte. */
+  bug?: BugSectionInput;
+}
+
+export interface BugSectionInput {
+  testGlobs: string[];
+  /** The declared reproduction command; without it the section says Neo cannot prove the fix yet. */
+  reproduce?: string;
+  /** Add the `what_changed` line (the tool is attached to this order). */
+  whatChanged: boolean;
+}
+
+/** At most this many test globs are named in the bug line. A fixed fact of the wording, not a knob. */
+const BUG_GLOBS_NAMED = 3;
+
+/** The bug lines (spec §6.3). Observe mode notes the early edits instead of refusing them. */
+function bugLines(i: VerificationSectionInput, bug: BugSectionInput): string[] {
+  const globs = bug.testGlobs.slice(0, BUG_GLOBS_NAMED).join(", ");
+  const open = globs ? `tests (${globs}), docs and .neo/scratch/` : "tests, docs and .neo/scratch/";
+  const gate = i.mode === "observe" ? "Neo notes code edits made before it." : `Until then Neo refuses code edits; ${open} stay open.`;
+  const proof = bug.reproduce ? ` with \`${bug.reproduce}\`` : "; no reproduce command is declared, so Neo cannot prove it yet";
+  const lines = [
+    `- Bug: find the cause before you change code. Reproduce it, trace it back to the first wrong state, then call \`cause\` (file, line, condition, why it is upstream of the symptom, at least one observation). ${gate}`,
+    `- Prove the fix: your new or changed test must fail on the base commit with an assertion (not a missing import or a setup error) and pass at your last commit. Neo runs both${proof}.`,
+    "- One hypothesis at a time: name the hypothesis each query or experiment tests; list the ones you rejected in `cause`. No defect? Call `cause` with noDefectFound, then `report` `no_change_needed` with evidence.",
+  ];
+  if (bug.whatChanged) {
+    lines.push("- `what_changed` lists commits, dependency, config and migration changes and Neo's events since a commit, a date or the last deploy.");
+  }
+  return lines;
 }
 
 const ACCEPTANCE_WHO: Record<AcceptanceItem["kind"], string> = {
@@ -54,6 +84,7 @@ export function verificationSection(i: VerificationSectionInput): string {
     "- End by calling `report` once: `ready` when committed and checked; `blocked`, `failed`, `dropped` or `handback` with the reason; `no_change_needed` with evidence.",
     "- Never weaken a test, a check or its config to pass. A change to the checks' files counts only after the operator accepts it.",
   ];
+  if (i.bug) lines.push(...bugLines(i, i.bug));
   if (i.required.includes("captures")) {
     lines.push(
       `- UI: captures in .neo/evidence/${i.run}/ with captures.json: an \`after\` shot per locale (${i.locales.join(", ")}; ar is rtl), a \`before\` shot, console errors and failed requests. Numbers stay LTR.`,

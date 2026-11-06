@@ -104,3 +104,56 @@ test("AC 1.13.3: stripEngineBlocks removes both sections", () => {
   expect(stripEngineBlocks(full)).toBe(task);
   expect(stripEngineBlocks(`${task}\n\n${verificationSection({ ...base, frozen: { kind: "none", why: "no_checks", detail: "" } })}`)).toBe(task);
 });
+
+// WCCA W2 T15 (spec §6.3, AC 2.7.1, 2.7.2): the bug lines in the verification section.
+const bug = { testGlobs: ["tests/**", "**/*.test.ts"], reproduce: "bun test tests/repro.test.ts", whatChanged: true };
+
+test("AC 2.7.1: enforce wording, reproduce clause, what_changed line", () => {
+  const s = verificationSection({ ...base, bug });
+  expect(s).toContain("- Bug: find the cause before you change code.");
+  expect(s).toContain("Until then Neo refuses code edits; tests (tests/**, **/*.test.ts), docs and .neo/scratch/ stay open.");
+  expect(s).toContain("Neo runs both with `bun test tests/repro.test.ts`.");
+  expect(s).toContain("One hypothesis at a time");
+  expect(s).toContain("noDefectFound");
+  expect(s).toContain("- `what_changed` lists commits");
+  // after W1's rule lines, before UI/migration/acceptance
+  const full = verificationSection({ ...base, bug, required: ["checks", "captures", "migration"], acceptance: [{ id: "a1", kind: "info", text: "x" } as never] });
+  expect(full.indexOf("Never weaken")).toBeLessThan(full.indexOf("- Bug:"));
+  expect(full.indexOf("One hypothesis")).toBeLessThan(full.indexOf("- UI:"));
+  expect(full.indexOf("- Migration:")).toBeLessThan(full.indexOf("- Acceptance:"));
+  expect(full.indexOf("- `what_changed`")).toBeLessThan(full.indexOf("- UI:"));
+});
+
+test("AC 2.7.1: observe wording", () => {
+  const s = verificationSection({ ...base, mode: "observe", bug });
+  expect(s).toContain("Neo notes code edits made before it.");
+  expect(s).not.toContain("refuses");
+});
+
+test("AC 2.7.1: without reproduce Neo says it cannot prove it yet; what_changed line off", () => {
+  const s = verificationSection({ ...base, bug: { testGlobs: ["tests/**"], whatChanged: false } });
+  expect(s).toContain("no reproduce command is declared, so Neo cannot prove it yet");
+  expect(s).not.toContain("Neo runs both with");
+  expect(s).not.toContain("what_changed");
+});
+
+test("AC 2.7.1: at most three globs are named", () => {
+  const s = verificationSection({ ...base, bug: { testGlobs: ["a/**", "b/**", "c/**", "d/**"], whatChanged: false } });
+  expect(s).toContain("tests (a/**, b/**, c/**)");
+  expect(s).not.toContain("d/**");
+});
+
+test("AC 2.7.2: at most 1800 chars with every optional line but acceptance", () => {
+  const s = verificationSection({
+    ...base, workKind: "migration", frozen: frozen({ heldOut: true }), required: ["checks", "review", "captures", "migration", "heldout"],
+    bug: { testGlobs: ["tests/**/*.test.ts", "src/**/*.spec.ts", "packages/**/__tests__/**"], reproduce: "bun test tests/repro.test.ts", whatChanged: true },
+  });
+  expect(s.length).toBeLessThanOrEqual(1800);
+});
+
+test("AC 2.7.2: without bug the section equals W1's; stripEngineBlocks removes the bug section", () => {
+  const input = { ...base, required: ["checks", "captures"] as RequiredKind[] };
+  expect(verificationSection({ ...input, bug: undefined })).toBe(verificationSection(input));
+  expect(verificationSection(input)).not.toContain("Bug:");
+  expect(stripEngineBlocks(`fix it\n\n${verificationSection({ ...base, bug })}`)).toBe("fix it");
+});
