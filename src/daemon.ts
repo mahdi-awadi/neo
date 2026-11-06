@@ -14,7 +14,7 @@ import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } fr
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys } from "./config";
 import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
-import { DEFAULT_RUN_COMMAND_CFG, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
+import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows, sessionContext } from "./engine/context-policy";
 import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } from "./engine/producers/engine";
@@ -33,7 +33,10 @@ import type { BootRow } from "./engine/ledger";
 import { openLedger, LEDGER_PATH } from "./engine/ledger";
 import { openAdminStore } from "./engine/admin";
 import { createRegistry } from "./engine/registry";
-import { DEFAULT_GOVERNOR_CFG } from "./engine/governor";
+import { DEFAULT_GOVERNOR_CFG, setHeldOutRoots } from "./engine/governor";
+import { createVerifyHub } from "./engine/verify-hub";
+import { reviewChange } from "./engine/review";
+import { gitWrite, sweepLaneWorktrees } from "./engine/lane-worktree";
 import { createMeter, type Meter } from "./engine/budget";
 import { createUsageMeter } from "./engine/usage";
 import { openTrustStore } from "./engine/trust";
@@ -347,6 +350,11 @@ async function main(): Promise<void> {
     report: (component, err) => faults.report(component, err),
   });
   const history = historyRuntime.history;
+  // Verified done (WCCA W1, ADR-0085): one hub for the operator surfaces (the ingress path never gets it). The
+  // held-out suite is fenced from every worker, and verification worktrees a crash left behind go at boot.
+  const verifyHub = createVerifyHub({ ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now });
+  faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
+  faults.guard("verify.bootSweep", () => sweepLaneWorktrees(verifyHub.cfg().worktreeRoot, new Set(), gitWrite, { force: true }));
   console.log(`  history   -> ${!historyCfg.enabled ? "OFF" : historyRuntime.available ? `${historyCfg.dbPath} (search + worker tools)` : "NOT available (history.db could not be opened; see the alert)"}`);
   // Snapshot backups (ADR-0067 Decision 8): each listed SQLite file on its own cron, in a child process (the
   // event loop never waits on the copy), plus the weekly restore drill. One alert per failure streak; the

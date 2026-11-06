@@ -67,6 +67,8 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     projectMessage: undefined,
     // Nor does it search or write the operator's task history (ADR-0067): past work is the operator's.
     history: undefined,
+    // Nor does it get the verification hub (WCCA W1, spec §9.1): no `report` tool, no acceptance items.
+    verify: undefined,
   };
 }
 

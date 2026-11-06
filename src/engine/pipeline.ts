@@ -136,6 +136,8 @@ export interface PipelineDeps {
   tools?: DispatchDeps["tools"];
   /** The task history (ADR-0067): gates `history_search` and `remember`. Operator surfaces only. */
   history?: DispatchDeps["history"];
+  /** The verification hub (WCCA W1, ADR-0085): gates the `report` tool and every verification step. Operator surfaces only. */
+  verify?: DispatchDeps["verify"];
   start?: StartFn;
   /** Injectable clock (registry touch + budget window). Defaults to Date.now. */
   now?: () => number;
@@ -653,6 +655,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
   const pipeline = deps;
   return {
     ...deps,
+    verify: deps.verify, // WCCA W1: the hub reaches dispatch (and the todo queue's launcher) here
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
     projectMessage: (a) => sendProjectMessage(pipeline, a),
     workRoot: deps.cfg.workRoot,

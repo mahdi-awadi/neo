@@ -3,8 +3,12 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
-import type { TodoVerdictEnd, WorkKind } from "./verdict";
-import type { AcceptanceItem } from "./acceptance";
+import { WORK_KINDS, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { ACCEPTANCE_GUIDE, governorAllows, parseAcceptance, type AcceptanceItem } from "./acceptance";
+import { REPORT_ARGS, REPORT_DESCRIPTION, REPORT_TOOL, normalizeClaim, reportReply } from "./report-tool";
+import { WORK_KIND_GUIDE } from "./verify-profile";
+import type { VerifyHub } from "./verify-hub";
+import type { Frozen } from "./verify-policy";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
@@ -12,8 +16,9 @@ import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgErr
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
+import { hasCommit, headOf } from "./git-read";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
+import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, SessionInfo } from "../types";
 import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg } from "../config";
 import type { Priority } from "./priority";
@@ -169,6 +174,10 @@ export interface DispatchDeps {
   /** The task history (ADR-0067). Its PRESENCE gates the `history_search` and `remember` tools: the daemon
    *  wires it on the operator surfaces only (absent while history is off), and the ingress path strips it. */
   history?: TaskHistory;
+  /** The verification hub (WCCA W1, ADR-0085). Its PRESENCE gates the `report` tool, `workKind` and `acceptance`
+   *  on the company tools and every verification step: the daemon wires it on operator surfaces only, and the
+   *  ingress path strips it (customer firewall, spec §9.1). */
+  verify?: VerifyHub;
   postDecision?: (
     /** `ref`: the ref of the decision's thread (trace only) — the card ends with it (spec §4.3). */
     rec: { id: string; project?: string; folder?: string; ref?: string },
@@ -1979,6 +1988,9 @@ export interface NeoToolOpts {
    *  operator project worker can drive a real browser for web/UI testing. Never on the customer
    *  path (browser automation there would let customer-tainted work reach arbitrary URLs). */
   playwright?: boolean;
+  /** Set by `dispatchToProject` for a run whose project mode is not `off` (WCCA W1, spec §6.5): with
+   *  `deps.verify`, an order id, a non-consult profile and a non-customer chat it attaches `report`. */
+  verify?: { mode: "observe" | "enforce"; frozen: Frozen };
 }
 
 /** The deps a consult tool set reads: the catalogue, the memory gate's inputs and the task history (search
@@ -2033,6 +2045,36 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   const sizeArgs = (size: OrderSize | undefined, work: Cause | undefined): { size?: OrderSize; operatorSize?: OrderSize } => {
     const operatorSize = operatorSizeFor(work);
     return { size, ...(operatorSize ? { operatorSize } : {}) };
+  };
+  /** `workKind` + `acceptance` on `dispatch` / `todo add` (WCCA W1, spec §7.4): present only with the hub. The
+   *  acceptance items are parsed with the project's accepted policy programs and the governor; problems refuse the
+   *  whole call (nothing is queued). With mode `off` the items are stored and the reply says they are not checked. */
+  const hub = deps.verify;
+  const VERIFY_ARGS: ZodRawShape = hub
+    ? {
+        workKind: z.enum(WORK_KINDS).optional().describe(WORK_KIND_GUIDE),
+        acceptance: z
+          .array(z.object({ text: z.string(), kind: z.string(), check: z.array(z.string()).optional() }))
+          .optional()
+          .describe(ACCEPTANCE_GUIDE),
+      }
+    : {};
+  const verifyFields = (
+    project: string,
+    args: { workKind?: WorkKind; acceptance?: unknown },
+  ): { refusal: string } | { fields: { workKind?: WorkKind; acceptance?: AcceptanceItem[] }; note: string } => {
+    if (!hub) return { fields: {}, note: "" };
+    const folder = resolveProject(project, deps.workRoot);
+    const parsed = parseAcceptance(args.acceptance, {
+      ...(folder ? { programs: hub.acceptancePrograms(folder) } : {}),
+      allowed: folder ? governorAllows(folder) : () => false,
+    });
+    if (!parsed.ok) return { refusal: `Not queued — fix the acceptance items and call again:\n${parsed.problems.map((p) => `- ${p}`).join("\n")}` };
+    const unchecked = parsed.items.length > 0 && hub.modeFor(basename(folder ?? project)) === "off";
+    return {
+      fields: { ...(args.workKind ? { workKind: args.workKind } : {}), ...(parsed.items.length ? { acceptance: parsed.items } : {}) },
+      note: unchecked ? "\nNote: verification is off for this project, so the acceptance items are stored but not checked." : "",
+    };
   };
   const THREAD_ARG = z
     .string()
@@ -2153,6 +2195,33 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
               },
             ],
           };
+        },
+      ),
+    );
+  }
+  // `report` (WCCA W1, spec §6.5): the worker's one structured claim about how its run ended. Attached only
+  // with the verification hub (operator surfaces), a run that `dispatchToProject` set `verify` for (mode not
+  // `off`), a known order, and never on a consult or a customer chat: the customer firewall, by construction.
+  const verifyOpts = opts.verify;
+  if (!consult && deps.verify && verifyOpts && opts.orderId && replyChat !== CUSTOMER_CHAT) {
+    const hub = deps.verify;
+    const orderId = opts.orderId;
+    tools.push(
+      tool(
+        REPORT_TOOL,
+        REPORT_DESCRIPTION,
+        REPORT_ARGS,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        async (args: any) => {
+          const refuse = (problems: string[]) => ({ isError: true, content: [{ type: "text" as const, text: problems.map((p) => `- ${p}`).join("\n") }] });
+          const n = normalizeClaim(args);
+          if (!n.ok) return refuse(n.problems);
+          const commit = n.claim.ref?.commit;
+          if (commit !== undefined && !hasCommit(opts.folder, commit)) return refuse([`ref.commit ${commit} is not a commit in this repository`]);
+          hub.recordClaim(orderId, opts.folder, n.claim, Date.now());
+          const checks = verifyOpts.frozen.kind === "frozen" ? verifyOpts.frozen.policy.checks.map((c) => c.name) : [];
+          const text = reportReply(n.claim, { headSha: headOf(opts.folder), checks, mode: verifyOpts.mode });
+          return { content: [{ type: "text" as const, text }] };
         },
       ),
     );
@@ -2315,7 +2384,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           "If the project is busy (mid-task), the brief is QUEUED in that project's todo queue and the reply says \"queued as #N for <project>, position P\": it starts by itself when the current task is done, so confirm the number and position to the operator and never re-send or forward it. " +
           "The run has NO time limit — it works until it is done, even for hours; only a worker that goes completely silent (hung) is stopped. While it runs you get a `[dispatch progress]` line every few minutes (FYI — no reply needed), and you ALWAYS get a `[dispatch result]` message when it ends — including when it was cut short, in which case the result says where it stopped (last commit / latest note) so you can dispatch a follow-up that resumes from there. " +
           "Set `team: \"frontend-backend\"` ONLY when the operator wants the work split across a lead-orchestrated backend + frontend subagent team; omit it for a normal single-worker run. " +
-          laneGuide + " " + SIZE_GUIDE,
+          laneGuide + " " + SIZE_GUIDE + (hub ? " " + WORK_KIND_GUIDE + " " + ACCEPTANCE_GUIDE : ""),
         {
           project: z.string().describe('project folder name under the operator\'s project root, e.g. "eticket-v3"'),
           task: z.string().describe("a clear, self-contained brief/prompt for that project to execute"),
@@ -2329,10 +2398,13 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           kind: KIND_ARG,
           size: SIZE_ARG,
           thread: THREAD_ARG,
+          ...VERIFY_ARGS,
         },
-        async (args: { project: string; task: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string }) => {
+        async (args: { project: string; task: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
           const laneError = laneArgError(args.lane, args.kind);
           if (laneError) return { content: [{ type: "text" as const, text: laneError }] };
+          const vf = verifyFields(args.project, args);
+          if ("refusal" in vf) return { content: [{ type: "text" as const, text: vf.refusal }] };
           // The dispatch inherits the class of the worker calling the tool: the company session
           // servicing an operator message dispatches as `interactive`, a scheduler-fired one as
           // `background`. This is the whole of the "class follows the originating trigger" rule.
@@ -2345,9 +2417,9 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           const direct = () =>
             resolveSize({ chosen: sized.size, override: sized.operatorSize, ...(replyChat === CUSTOMER_CHAT ? { forced: "customer" as const } : {}) }, deps.sizes ?? DEFAULT_SIZES_CFG).size;
           const out = deps.todo
-            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized }, deps, replyChat)
-            : await dispatchToProject(args.project, args.task, deps, replyChat, { root: deps.workRoot, team: args.team, workClass, cause, parentOrderId: opts.orderId, size: direct() });
-          return { content: [{ type: "text" as const, text: out }] };
+            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized, ...vf.fields }, deps, replyChat)
+            : await dispatchToProject(args.project, args.task, deps, replyChat, { root: deps.workRoot, team: args.team, workClass, cause, parentOrderId: opts.orderId, size: direct(), ...vf.fields });
+          return { content: [{ type: "text" as const, text: out + vf.note }] };
         },
       ),
       // ADR-0058: the chief of staff stops or backgrounds ONE command of a project's worker when the
@@ -2379,9 +2451,12 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           "The per-project todo queues. Every brief you `dispatch` is a todo (#N): it runs now when the project is free, else it waits in that project's queue and starts BY ITSELF when the current task is done — so never re-send or forward a queued brief, and never push a brief into a project mid-task. " +
             "Actions: `list` (all projects, or one with `project`), `add` (same as dispatch: needs `project` + `task`), `reorder` (`id` + 1-based `position`), `cancel` (`id`, queued or retry todos only), `retry` (`id`: re-run a failed todo, or a waiting retry now — the SAME todo; never dispatch a new brief to redo a failed one; on a RUNNING todo held in a usage-limit wait or an API retry wait — `list` and `sessions` show \"held: limit wait\" or \"held: API retry\" — it resumes that run NOW: the brief goes back into the same session, no second run. Never tell the operator to /kill a held todo: `retry` it), `pause` / `resume` (`project`). " +
             "A todo that stopped for a passing reason (stall, restart, API or account error) is kept as `retry` and re-runs by itself. " +
-            "For `add`, " + laneGuide + " `size`: as in `dispatch` (quick | standard | big; none = big). Returns text.",
+            "For `add`, " + laneGuide + " `size`: as in `dispatch` (quick | standard | big; none = big)." +
+            (hub ? " `workKind` and `acceptance`: as in `dispatch`. `verify` (`id`): check a finished todo's work again at the project's current HEAD." + " " + WORK_KIND_GUIDE + " " + ACCEPTANCE_GUIDE : "") + " Returns text.",
           {
-            action: z.enum(["list", "add", "reorder", "cancel", "retry", "pause", "resume"]),
+            action: hub
+              ? z.enum(["list", "add", "reorder", "cancel", "retry", "pause", "resume", "verify"])
+              : z.enum(["list", "add", "reorder", "cancel", "retry", "pause", "resume"]),
             project: z.string().optional().describe("project folder name, e.g. \"eticket-v3\""),
             id: z.number().int().optional().describe("todo number (#N)"),
             position: z.number().int().min(1).optional().describe("new 1-based queue position, for reorder"),
@@ -2391,8 +2466,9 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             kind: KIND_ARG,
             size: SIZE_ARG,
             thread: THREAD_ARG,
+            ...VERIFY_ARGS,
           },
-          async (args: { action: string; project?: string; id?: number; position?: number; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string }) => {
+          async (args: { action: string; project?: string; id?: number; position?: number; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
             const need = (what: string) => `todo ${args.action} needs ${what}.`;
             const text = await (async () => {
               switch (args.action) {
@@ -2402,12 +2478,16 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                   if (!args.project || !args.task) return need("`project` and `task`");
                   const laneError = laneArgError(args.lane, args.kind);
                   if (laneError) return laneError;
+                  const vf = verifyFields(args.project, args);
+                  if ("refusal" in vf) return vf.refusal;
                   const cause = workCauseFor(args.thread, args.task, args.project);
                   if (typeof cause === "string") return cause;
-                  return todo.submit(
-                    { project: args.project, brief: args.task, team: args.team, workClass: opts.workClass ?? DEFAULT_WORK_CLASS, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sizeArgs(args.size, cause) },
-                    deps,
-                    replyChat,
+                  return (
+                    (await todo.submit(
+                      { project: args.project, brief: args.task, team: args.team, workClass: opts.workClass ?? DEFAULT_WORK_CLASS, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sizeArgs(args.size, cause), ...vf.fields },
+                      deps,
+                      replyChat,
+                    )) + vf.note
                   );
                 }
                 case "reorder":
@@ -2419,6 +2499,10 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                 case "retry":
                   if (args.id === undefined) return need("`id`");
                   return todo.retry(args.id);
+                case "verify":
+                  if (!hub) return `unknown todo action: ${args.action}`;
+                  if (args.id === undefined) return need("`id`");
+                  return todo.reverify(args.id, "company");
                 case "pause":
                   if (!args.project) return need("`project`");
                   return todo.pause(args.project);

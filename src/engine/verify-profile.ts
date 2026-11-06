@@ -10,6 +10,10 @@ import { ORDER_SIZES, type OrderSize } from "./order-size";
 import type { VerifyCfg } from "./verify-cfg";
 import type { ClaimStatus, RequiredKind, WorkKind } from "./verdict";
 
+/** What `dispatch` and `todo add` tell the chief of staff about `workKind` (spec §7.4). Declared kinds only add evidence. */
+export const WORK_KIND_GUIDE =
+  "`workKind` says what the work is, so Neo knows what proof it needs: feature (new behaviour, the default), bug (a fix), chore (upkeep), docs (documents only), ui (screens), migration (database change), contract (an API others rely on), investigate (read-only, nothing to prove). A wrong kind can only add checks, never remove them.";
+
 /** The part of a resolved verification policy this module reads (`ResolvedPolicy` satisfies it). */
 export interface ProfilePaths { tests: string[]; docs: string[]; ui: string[]; migration: string[]; contract: string[] }
 export interface ProfilePolicy { paths: ProfilePaths; heldOut: boolean }
