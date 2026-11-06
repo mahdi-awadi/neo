@@ -451,3 +451,21 @@ test("observe: the todo end is today's; the verification starts after onEnd; one
   expect(differ.ends[0]!.verdict).toBeUndefined();
   expect(differ.d.ledger.orderFacts(differ.id)).toMatchObject({ verdict: "failed" });
 });
+
+test("the pipeline hands config verbatimOrder and the verify hub to every dispatch", async () => {
+  const { dispatchDepsFrom } = await import("../src/engine/pipeline");
+  const verbatimOrder = { enabled: true, maxChars: 123 };
+  const hub = { modeFor: () => "off" } as never;
+  const deps = dispatchDepsFrom({ cfg: { verbatimOrder }, verify: hub } as never);
+  expect(deps.verbatimOrder).toEqual(verbatimOrder);
+  expect(deps.verify).toBe(hub);
+});
+
+test("the pipeline hands config noProgress and the consult runner to every dispatch", async () => {
+  const { dispatchDepsFrom } = await import("../src/engine/pipeline");
+  const noProgress = { enabled: true, repeat: 3, consult: true, maxPerRun: 2, noteMaxChars: 1500, commandPattern: "x" };
+  const consult = (async () => ({ ok: true, text: "" })) as never;
+  const deps = dispatchDepsFrom({ cfg: { noProgress }, consult } as never);
+  expect(deps.noProgress).toEqual(noProgress);
+  expect(deps.consult).toBe(consult);
+});

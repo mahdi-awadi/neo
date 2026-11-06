@@ -1258,14 +1258,14 @@ is test-first and is committed with its box ticked here.
 - [x] T17 (W) Todos carry work kind and acceptance; `TodoQueue.reverify` placeholder — files: `src/engine/todo-queue.ts`, `src/engine/dispatch.ts` (options type only); tests: the todo-queue tests (1.5.6)
 - [x] T18 (W-α) `report` tool, work kind and acceptance on the company tools, hub wiring — files: `src/engine/dispatch.ts`, `src/engine/ingress.ts`, `src/engine/pipeline.ts`, `src/daemon.ts`; tests: `tests/report-wiring.test.ts`, the dispatch/todo tool tests (1.1.7, 1.1.8, 1.9.1, 1.9.5, 1.9.7)
 - [x] T19 (W-α) Verify finish and the Stop hook mechanism — files: `src/engine/verify-finish.ts`, `src/engine/session-runner.ts`; tests: `tests/verify-finish.test.ts`, `tests/session-runner.test.ts` (1.6.2–1.6.5, 1.6.7)
-- [ ] T20 (W-α) Dispatch: start facts, sections, settle sequence, end and observe — files: `src/engine/dispatch.ts`; tests: `tests/dispatch-verify.test.ts` (1.2.9, 1.3.1–1.3.7, 1.4.4, 1.4.8, 1.6.1, 1.6.6, 1.13.1, 1.13.2, F.2)
-- [ ] T21 (W-α) No-progress detector — files: `src/engine/dispatch-report.ts`, `src/engine/consult.ts`, `src/engine/dispatch.ts`; tests: `tests/no-progress.test.ts` (1.11.1–1.11.6)
+- [x] T20 (W-α) Dispatch: start facts, sections, settle sequence, end and observe — files: `src/engine/dispatch.ts`; tests: `tests/dispatch-verify.test.ts` (1.2.9, 1.3.1–1.3.7, 1.4.4, 1.4.8, 1.6.1, 1.6.6, 1.13.1, 1.13.2, F.2)
+- [x] T21 (W-α) No-progress detector — files: `src/engine/dispatch-report.ts`, `src/engine/consult.ts`, `src/engine/dispatch.ts`; tests: `tests/no-progress.test.ts` (1.11.1–1.11.6)
 
 **Checkpoint (lane α):** tsc + tests green, commit
 
 - [x] T22 (W-β) The todo end in enforce mode, `awaiting-acceptance`, boot recovery — files: `src/engine/todo-queue.ts`; tests: `tests/todo-verify.test.ts` (1.3.2, 1.3.7, 1.4.7, 1.4.10, 1.9.3, 1.9.4, 1.9.6)
 - [x] T23 (W-β) Operator surfaces: taps, explanations, needs-you, thread state, dashboard, AR+EN catalogues — files: `src/engine/attention-actions.ts`, `src/engine/attention-explain.ts`, `src/engine/needs-you.ts`, `src/engine/thread-state.ts`, `src/engine/trace.ts`, `src/engine/dashboard.ts`, the console renderer, `src/frontends/web/locales/{en,ar}/console.json`; tests: the attention, needs-you, thread-state and dashboard tests (1.9.6, the tap half of 1.2.7)
-- [ ] T24 (W-β) Re-verify, `/verify`, `/verify policy`, `/usage`, the metrics tool — files: `src/engine/todo-queue.ts` (`reverify`), `src/engine/verify-hub.ts` (`reverify`), `src/engine/commands.ts`, `src/engine/dashboard.ts`, `tools/metrics-snapshot.ts`, `docs/metrics.md`; tests: the hub, commands and metrics-snapshot tests (C.1–C.3, 1.12.3)
+- [x] T24 (W-β) Re-verify, `/verify`, `/verify policy`, `/usage`, the metrics tool — files: `src/engine/todo-queue.ts` (`reverify`), `src/engine/verify-hub.ts` (`reverify`), `src/engine/commands.ts`, `src/engine/dashboard.ts`, `tools/metrics-snapshot.ts`, `docs/metrics.md`; tests: the hub, commands and metrics-snapshot tests (C.1–C.3, 1.12.3)
 
 **Checkpoint (lane β):** tsc + tests green, commit
 

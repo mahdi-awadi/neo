@@ -6,6 +6,8 @@ import { controlTool, DEFAULT_TOOL_CONTROL_CFG, parseToolCallback, type ToolNoti
 import type { ProjectNotes } from "../engine/project-notes";
 import type { Catalogue } from "../engine/tools-catalogue";
 import type { TaskHistory } from "../engine/history/index";
+import type { VerifyHub } from "../engine/verify-hub";
+import type { ConsultRunner } from "../engine/project-notes";
 import { forgetReply } from "../engine/history/operator";
 import { randomBytes } from "node:crypto";
 import { applyAttentionAction, isAttentionAction, attentionLabel, type AttentionAction } from "../engine/attention-actions";
@@ -257,7 +259,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; verify?: VerifyHub; consult?: ConsultRunner },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -540,6 +542,8 @@ export function createTelegramBot(
     notes: reload?.notes, // the project_notes tool (ADR-0043): operator surfaces only
     tools: reload?.tools, // the tool_api relay (ADR-0044): operator surfaces only
     history: reload?.history, // history_search + remember (ADR-0067): operator surfaces only
+    verify: reload?.verify, // W1 verification hub (ADR-0085): operator dispatches only, never ingress
+    consult: reload?.consult, // W1 no-progress diagnosis (ADR-0085 §6.7)
     askApproval: (cid, reason, signal) =>
       new Promise<"allow" | "deny">((resolve) => {
         const token = crypto.randomUUID();

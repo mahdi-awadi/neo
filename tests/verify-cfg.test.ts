@@ -154,3 +154,9 @@ test("verify: git read limits and the failure brief tail are config, not constan
   expect([bad.gitTimeoutMs, bad.gitMaxBytes, bad.briefTailChars]).toEqual([60_000, 268_435_456, 1500]);
   expect(readVerifyCfg({ briefTailChars: 800 }, "/n").briefTailChars).toBe(800);
 });
+
+test("verify.lintLineMax: how many lint findings the result line names (default 3)", () => {
+  expect(readVerifyCfg({}, "/n").lintLineMax).toBe(3);
+  expect(readVerifyCfg({ lintLineMax: -2 }, "/n").lintLineMax).toBe(3);
+  expect(readVerifyCfg({ lintLineMax: 5 }, "/n").lintLineMax).toBe(5);
+});

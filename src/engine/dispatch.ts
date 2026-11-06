@@ -6,7 +6,7 @@
 import { WORK_KINDS, verdictLine, type OrderVerdict, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { verbatimSection, verificationSection } from "./brief-sections";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
-import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
+import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
 import { ACCEPTANCE_GUIDE, governorAllows, parseAcceptance, type AcceptanceItem } from "./acceptance";
 import { REPORT_ARGS, REPORT_DESCRIPTION, REPORT_TOOL, normalizeClaim, reportReply } from "./report-tool";
@@ -20,7 +20,7 @@ import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgErr
 import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
-import { hasCommit, headOf } from "./git-read";
+import { git, hasCommit, headOf } from "./git-read";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, SessionInfo } from "../types";
@@ -45,6 +45,9 @@ import {
   progressDigest,
   digestFingerprint,
   createSpinWatch,
+  createCheckFailureWatch,
+  noProgressNote,
+  type NoProgressHit,
   DISPATCH_SPIN_DIGESTS_DEFAULT,
   TOOL_LOOP_LIMIT_DEFAULT,
   TOOL_LOOP_EXEMPT_DEFAULT,
@@ -96,7 +99,9 @@ import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
 import { repliedContextBrief } from "./reply-routing";
 import { answerable, textAnswerRefusal } from "./decision-settle";
-import { NOTES_TOOL_DESCRIPTION, runNoteAction, type NoteToolArgs, type NoteToolSender, type ProjectNotes } from "./project-notes";
+import { NOTES_TOOL_DESCRIPTION, runNoteAction, type ConsultRunner, type NoteToolArgs, type NoteToolSender, type ProjectNotes } from "./project-notes";
+import { diagnosisPrompt } from "./consult";
+import { firstErrorLine, failureSignature } from "./verify";
 import {
   apiFailureNotice,
   apiHoldMessage,
@@ -184,6 +189,12 @@ export interface DispatchDeps {
   verify?: VerifyHub;
   /** Config `verbatimOrder` (WCCA W1, spec §6.8): the operator's own words ride along in the brief. Absent → off. */
   verbatimOrder?: VerbatimOrderCfg;
+  /** Config `noProgress` (WCCA W1, spec §6.7): a failure repeated `repeat` times gets a fresh read-only diagnosis and a note.
+   *  Absent or `enabled: false` → no change. */
+  noProgress?: NoProgressCfg;
+  /** The read-only consult runner (ADR-0050) the no-progress diagnosis uses. Operator surfaces wire it, ingress strips it
+   *  (and dispatch never uses it on a customer chat); absent → the note goes without a diagnosis. */
+  consult?: ConsultRunner;
   postDecision?: (
     /** `ref`: the ref of the decision's thread (trace only) — the card ends with it (spec §4.3). */
     rec: { id: string; project?: string; folder?: string; ref?: string },
@@ -337,8 +348,6 @@ export interface TodoEnd {
 
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
 const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
-/** The most lint findings one result line names (`lintLine`); the rest are counted. */
-const LINT_LINE_MAX = 3;
 
 /** Liveness stall limit (ms) — 5 minutes of NO activity aborts a sub-run. */
 export const DISPATCH_STALL_MS_DEFAULT = 300_000;
@@ -1271,9 +1280,50 @@ export async function dispatchToProject(
       if (deps.registry.get(session.id)?.blockedOn || deps.ledger.openDecisionsForOrder(order.id).length > 0) return { kind: "no_task_end", why: "decision_open" };
       return undefined;
     };
+    // The no-progress detector (spec §6.7): off unless `noProgress.enabled`. A repeated check failure runs one fresh
+    // read-only consult (operator paths only, never a customer chat) and delivers a note into this run.
+    const npCfg = deps.noProgress?.enabled ? deps.noProgress : undefined;
+    const noProgress = npCfg ? createCheckFailureWatch({ repeat: npCfg.repeat, pattern: npCfg.commandPattern, maxPerRun: npCfg.maxPerRun }) : undefined;
+    const onNoProgress = (hit: NoProgressHit): void => {
+      if (!npCfg) return;
+      void faults.guard("dispatch.noProgress", () => {
+        void (async () => {
+          let diagnosis: string | undefined;
+          if (npCfg.consult && deps.consult && replyChat !== CUSTOMER_CHAT) {
+            try {
+              const stat = (verifyBase ? git(folder, ["diff", "--stat", `${verifyBase}..HEAD`]) : undefined) ?? "";
+              const r = await deps.consult({
+                folder, workClass, ...(cause ? { cause } : {}), ...(todoId !== undefined ? { todoId } : {}),
+                prompt: diagnosisPrompt({ command: hit.command, line: hit.line, brief: task.slice(0, npCfg.noteMaxChars * 4), diffStat: stat.slice(0, npCfg.noteMaxChars), maxChars: npCfg.noteMaxChars }),
+              });
+              if (r.ok && r.answer.trim()) diagnosis = r.answer;
+            } catch {
+              /* a failed consult: the note goes without a diagnosis */
+            }
+          }
+          event("no_progress", { orderId: order.id, folder, data: { project: name, signature: hit.signature, count: hit.count, consulted: diagnosis !== undefined } });
+          if (!runRef || runRef.closed?.() === true || deps.lifecycle?.draining()) return;
+          lastActivityAt = now();
+          runRef.followUp(noProgressNote({ command: hit.command, count: hit.count, line: hit.line, ...(diagnosis ? { diagnosis } : {}), noteMaxChars: npCfg.noteMaxChars }), worker === "codex" ? "after-turn" : "steer");
+        })().catch(() => {});
+      }, { folder });
+    };
     /** The observe-mode verification waits for the todo queue to hear the end (spec §6.3); the head and the tree are read at once. */
     const finishHub = verifyHub && verifying
-      ? { ...verifyHub, verify: (i: HubVerifyInput) => (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i)) }
+      ? {
+          ...verifyHub,
+          verify: async (i: HubVerifyInput) => {
+            const out = await (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i));
+            // A failed verification feeds the same counter as a worker's own failing check (spec §6.7).
+            const sig = noProgress ? failureSignature(out) : undefined;
+            if (noProgress && sig) {
+              const e = out.evidence.find((x) => !x.ok && !x.private);
+              const raw = { command: (e?.cmd ?? [e?.name ?? ""]).join(" "), line: firstErrorLine(e?.excerpt) };
+              if (noProgress.fail(sig, raw)) onNoProgress({ signature: sig, count: noProgress.count(sig), ...raw });
+            }
+            return out;
+          },
+        }
       : undefined;
     const finish: VerifyFinish | undefined =
       verifying && finishHub && projectCfg && verifyCfgNow && (verifyMode === "observe" || verifyMode === "enforce")
@@ -1468,12 +1518,15 @@ export async function dispatchToProject(
           if (!loopExempt.has(toolName) && spin.tool(toolName, createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex"))) {
             spinning(`${name} ran the same ${toolName} call ${loopLimit} times in a row in one turn`, toolName, { reason: "tool_loop", tool: toolName });
           }
+          noProgress?.onToolUse(id, toolName, input);
           watch?.onToolUse(id, toolName, input);
           planWatch?.onToolUse(id, toolName, input);
           guard?.onToolUse(id, toolName, input);
           probe?.onToolUse(id, toolName, input);
         },
-        onToolResult: (id, isError) => {
+        onToolResult: (id, isError, text) => {
+          const hit = noProgress?.onToolResult(id, isError, text);
+          if (hit) onNoProgress(hit);
           watch?.onToolResult(id, isError);
           planWatch?.onToolResult(id, isError);
           guard?.onToolResult(id, isError);
@@ -1802,7 +1855,7 @@ export async function dispatchToProject(
         }
       : undefined;
     const verdictText = todoVerdict ? verdictLine({ verdict: todoVerdict.verdict, reason: todoVerdict.reason, ...(claimNow ? { claim: claimNow.status } : {}), ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}) }, "enforce") : undefined;
-    const lintText = todoVerdict && vEnd?.last ? lintLine(vEnd.last.findings, LINT_LINE_MAX) : undefined;
+    const lintText = todoVerdict && vEnd?.last ? lintLine(vEnd.last.findings, (deps.verify?.cfg() ?? DEFAULT_VERIFY_CFG).lintLineMax) : undefined;
     /** The enforce lines under the result: the verdict, then the lint findings. The dispatcher report carries them too. */
     const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : "";
     const badVerdict = !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);

@@ -32,6 +32,8 @@ export interface VerifyCfg {
   gitMaxBytes: number;
   /** The most output (its end) a failure follow-up quotes per failing item. */
   briefTailChars: number;
+  /** How many diff-lint findings the result line names (the rest are counted). */
+  lintLineMax: number;
   excerptKeepDays: number;
   failFast: boolean;
   policyFiles: string[];
@@ -75,6 +77,7 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   gitTimeoutMs: 60_000,
   gitMaxBytes: 268_435_456,
   briefTailChars: 1500,
+  lintLineMax: 3,
   excerptKeepDays: 90,
   failFast: false,
   policyFiles: [
@@ -146,7 +149,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     reportFinish: bool(r.reportFinish, d.reportFinish),
     stopHook: { enabled: bool(sh.enabled, d.stopHook.enabled), maxContinues: posInt(sh.maxContinues, d.stopHook.maxContinues) },
     staleRetries: nonNegInt(r.staleRetries, d.staleRetries),
-    worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : d.worktreeRoot,
+    worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : join(tmpdir(), "neo-verify"), // read time: the process TMPDIR now, not at module load
     maxConcurrent: posInt(r.maxConcurrent, d.maxConcurrent),
     checkTimeoutMs: posNum(r.checkTimeoutMs, d.checkTimeoutMs),
     totalTimeoutMs: posNum(r.totalTimeoutMs, d.totalTimeoutMs),
@@ -155,6 +158,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     gitTimeoutMs: posNum(r.gitTimeoutMs, d.gitTimeoutMs),
     gitMaxBytes: posNum(r.gitMaxBytes, d.gitMaxBytes),
     briefTailChars: posNum(r.briefTailChars, d.briefTailChars),
+    lintLineMax: posNum(r.lintLineMax, d.lintLineMax),
     excerptKeepDays: posNum(r.excerptKeepDays, d.excerptKeepDays),
     failFast: bool(r.failFast, d.failFast),
     policyFiles: strList(r.policyFiles, d.policyFiles),

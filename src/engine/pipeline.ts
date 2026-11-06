@@ -138,6 +138,9 @@ export interface PipelineDeps {
   history?: DispatchDeps["history"];
   /** The verification hub (WCCA W1, ADR-0085): gates the `report` tool and every verification step. Operator surfaces only. */
   verify?: DispatchDeps["verify"];
+  /** The read-only consult runner (ADR-0050), shared with project notes; the no-progress detector's
+   *  diagnosis (W1 §6.7). Operator surfaces only. */
+  consult?: DispatchDeps["consult"];
   start?: StartFn;
   /** Injectable clock (registry touch + budget window). Defaults to Date.now. */
   now?: () => number;
@@ -656,6 +659,8 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
   return {
     ...deps,
     verify: deps.verify, // WCCA W1: the hub reaches dispatch (and the todo queue's launcher) here
+    consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
+    noProgress: deps.cfg.noProgress,
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
     projectMessage: (a) => sendProjectMessage(pipeline, a),
     workRoot: deps.cfg.workRoot,
@@ -685,6 +690,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     lanes: deps.cfg.lanes,
     sizes: deps.cfg.sizes,
     toolControl: deps.cfg.toolControl,
+    verbatimOrder: deps.cfg.verbatimOrder, // W1 (ADR-0085): the operator's words after the brief; absent/off = today
     ...(chatId !== undefined ? { dispatcher: companyLink(deps, chatId) } : {}),
   };
 }
