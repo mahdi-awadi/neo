@@ -13,7 +13,9 @@ import type { StructuredAsk } from "./structured-question";
 import type { Priority } from "./priority";
 import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
 import { WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
-import type { RunTokens } from "./session-runner";
+import { totalTokens, type RunTokens } from "./session-runner";
+import type { CauseInput, CauseRow, CauseStatus } from "./cause";
+import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./loop-types";
 import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
@@ -828,7 +830,105 @@ export interface Ledger {
   verifiedRows(opts: { folder?: string; since: number; until: number }): VerifiedRow[];
   /** Days to keep verification excerpts (default 90). */
   setVerificationRetention(days: number): void;
+
+  // ---- Find the bug (WCCA W2, ADR-0086, ledger v20) ----
+  /** Record one cause in a transaction. `revision` is 1 + the highest revision among rows with the same `todoId`
+   *  (when set), else the same `orderId`. Status is `no_defect` for a no-defect row, else `suspected`. */
+  recordCause(c: NewCause, at: number): CauseRow;
+  /** The highest-id cause of a todo (when `todoId` is given) or else of an order. A row whose `body` JSON does not
+   *  parse is skipped by every cause reader (fail closed). */
+  latestCause(ref: CauseRef): CauseRow | undefined;
+  /** Every cause of the todo (or else the order), oldest first. Unparseable rows are skipped. */
+  causesFor(ref: CauseRef): CauseRow[];
+  /** One cause by id; undefined when unknown or its body does not parse. */
+  causeById(id: number): CauseRow | undefined;
+  /** True when a `suspected` or `supported` cause exists for the todo (or else the order). */
+  hasSuspectedCause(ref: CauseRef): boolean;
+  /** `suspected` -> `supported`, once. True when a row changed (false for any other status or an unknown id). */
+  markCauseSupported(id: number, verificationId: number, at: number): boolean;
+  /** Create the incident for (project, fingerprint) as `open`, or refresh an existing one's title, excerpt, url,
+   *  trace, counts and seen range. Never changes `state` or the fix fields. One transaction. */
+  upsertIncidentFromSource(i: SourceIssueRow, at: number): { row: IncidentRow; created: boolean };
+  incidentById(id: number): IncidentRow | undefined;
+  incidentByFingerprint(project: string, fingerprint: string): IncidentRow | undefined;
+  /** Newest `updated_at` first, at most `limit`. */
+  listIncidents(opts: { project?: string; states?: IncidentState[]; limit: number }): IncidentRow[];
+  /** Write the given keys (a whitelist of `IncidentRow` fields); a key present with `undefined` writes NULL.
+   *  Always sets `updated_at`. Unknown keys are ignored. */
+  updateIncident(id: number, patch: Partial<IncidentRow>, at: number): void;
+  /** The todos linked to an incident, oldest first. */
+  todosForIncident(id: number): TodoRow[];
+  /** The newest `ready` order (by outcome time) of any todo linked to the incident, with its verification's first
+   *  reproduction test file and cause id when stored; undefined when none. */
+  incidentFixFacts(id: number): IncidentFixFacts | undefined;
+  /** How many incident-linked todos of `project` were created at or after `since`. */
+  incidentTodosMadeSince(project: string, since: number): number;
+  /** How many incidents of `project` were opened in [since, until). */
+  incidentsOpenedInWindow(project: string, since: number, until: number): number;
+  /** Start a loop run row; returns its id. */
+  startLoopRun(r: NewLoopRun): number;
+  /** Close a loop run (`total_tokens` is the sum of `e.tokens`). */
+  endLoopRun(id: number, e: LoopRunEnd): void;
+  /** Fires and tokens of loop `name` started at or after `dayStart`. A fire is a row whose outcome is not `gated`,
+   *  `capped` or `gate-error` (manual fires and still-running rows count). */
+  loopDaySpend(name: string, dayStart: number): { fires: number; tokens: number };
+  lastLoopRun(name: string): LoopRunRow | undefined;
+  /** Runs of a folder started in [since, until), oldest first, at most `limit`. */
+  loopRunsInWindow(folder: string, since: number, until: number, limit: number): LoopRunRow[];
+  /** Delete runs started before `before`; returns how many. */
+  pruneLoopRuns(before: number): number;
+  getObserve(name: string): boolean | undefined;
+  setObserve(name: string, on: boolean): void;
+  /** Consecutive quiet runs; 0 when the loop has no state row. */
+  quietRuns(name: string): number;
+  setQuietRuns(name: string, n: number): void;
+  /** The day (YYYY-MM-DD) the cap or gate notice was last sent. */
+  noticeDay(name: string, kind: "cap" | "gate"): string | undefined;
+  setNoticeDay(name: string, kind: "cap" | "gate", day: string): void;
+  /** Record that a project's deployed sha changed (event `deploy_seen`). */
+  recordDeploySeen(project: string, folder: string, from: string | undefined, to: string, at: number, branch?: string): void;
+  /** The project's deploy changes, newest first. */
+  deployHistory(project: string, limit: number): Array<{ from?: string; to: string; at: number }>;
+  /** Events of the given kinds in [since, until), oldest first, at most `limit`; optional folder and `data.project`. */
+  eventsInWindow(opts: { kinds: string[]; folder?: string; project?: string; since: number; until: number; limit: number }): EngineEvent[];
+  /** Tool actions of a folder in [since, until) with one of `verdicts`, oldest first. */
+  toolActionsInWindow(folder: string, since: number, until: number, verdicts: string[], limit: number): WindowToolAction[];
+  /** Orders of a folder created in [since, until), oldest first, with their verdict and head sha. */
+  ordersInWindow(folder: string, since: number, until: number, limit: number): WindowOrder[];
+  /** Auto-approvals of the folder's orders in [since, until), oldest first. */
+  autoApprovalsInWindow(folder: string, since: number, until: number, limit: number): WindowAutoApproval[];
 }
+
+// ---- Find the bug types (WCCA W2, ADR-0086) ----
+export const DEPLOY_SEEN = "deploy_seen";
+export type CauseRef = { todoId?: number; orderId: string };
+export interface NewCause {
+  orderId: string; todoId?: number; project: string; folder: string; kind: "suspected" | "no_defect";
+  file?: string; line?: number; causeProject?: string; body: CauseInput; headSha?: string;
+}
+/** What a source read yields for one issue (incident-sources.ts re-uses this shape). */
+export interface SourceIssue {
+  fingerprint: string; title: string; count: number; users?: number; firstSeen: number; lastSeen: number;
+  traceId?: string; url?: string; excerpt?: string;
+}
+export interface SourceIssueRow extends SourceIssue {
+  project: string; folder: string; source: string; env: "dev" | "prod"; whatChangedFrom?: string; whatChangedTo?: string;
+}
+// One owner for the incident types (W2): src/engine/incidents.ts. Re-exported for ledger callers.
+export { INCIDENT_STATES, type IncidentState, type IncidentRow } from "./incidents";
+import type { IncidentRow, IncidentState } from "./incidents";
+export interface IncidentFixFacts { orderId: string; headSha: string; at: number; verificationId?: number; testPath?: string; causeId?: number }
+export interface NewLoopRun {
+  loop: string; folder: string; how: FireHow; mode: FireMode; observe: boolean; startedAt: number;
+  gate: GateMark; gateDetail?: string; threadId?: number;
+}
+export interface LoopRunEnd {
+  endedAt: number; outcome: LoopRunOutcome; iterations?: number; tokens?: RunTokens; costUsd?: number;
+  denials?: Record<string, number>; output?: boolean; detail?: string; gate?: GateMark; gateDetail?: string;
+}
+export interface WindowToolAction { orderId: string; tool: string; label: string; verdict: string; at: number }
+export interface WindowOrder { id: string; createdAt: number; verdict?: string; headSha?: string }
+export interface WindowAutoApproval { orderId: string; reason: string; at: number }
 
 export interface OrderStartFacts { todoId?: number; workKind?: WorkKind; baseSha?: string; policyHash?: string; verifyMode?: string }
 export interface OrderEndFacts {
@@ -875,6 +975,8 @@ export interface NewTodo {
   workKind?: WorkKind;
   /** Acceptance items, fixed when the todo is made; none = no items. */
   acceptance?: AcceptanceItem[];
+  /** The incident this todo works on (ledger v20); absent when none. */
+  incidentId?: number;
 }
 
 export interface TodoRow extends NewTodo {
@@ -1154,7 +1256,7 @@ export function openLedger(
     return r ? mapTodoRow(r) : undefined;
   };
 
-  return {
+  const ledger: Ledger = {
     recordOrder(o, opts = {}) {
       // An upsert with the old replace semantics for every column (the SDK session is cleared, as
       // INSERT OR REPLACE did), except the cause: dispatch re-records an order after prepending
@@ -2448,15 +2550,15 @@ export function openLedger(
         .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
       const r = db
         .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
           rec.cause?.msgId ?? null, rec.cause?.threadId ?? null, rec.planId ?? null,
           rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
           rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
-          rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null,
+          rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
         ) as { id: number };
       return todoById(r.id)!;
     },
@@ -2590,7 +2692,263 @@ export function openLedger(
     listTodoPaused() {
       return db.query(`SELECT folder, reason, at FROM todo_paused ORDER BY at LIMIT ?`).all(PAGE_MAX) as Array<{ folder: string; reason: string; at: number }>;
     },
+
+    // ---- Find the bug (WCCA W2, ledger v20) ----
+    recordCause(c, at) {
+      return db.transaction(() => {
+        const prev = (c.todoId !== undefined
+          ? db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE todo_id = ?`).get(c.todoId)
+          : db.query(`SELECT COALESCE(MAX(revision), 0) AS m FROM causes WHERE order_id = ?`).get(c.orderId)) as { m: number };
+        const r = db
+          .query(
+            `INSERT INTO causes (order_id, todo_id, project, folder, revision, kind, status, file, line, cause_project, body, head_sha, recorded_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          )
+          .get(
+            c.orderId, c.todoId ?? null, c.project, c.folder, prev.m + 1, c.kind, c.kind === "no_defect" ? "no_defect" : "suspected",
+            c.file ?? null, c.line ?? null, c.causeProject ?? null, JSON.stringify(c.body), c.headSha ?? null, at,
+          ) as CauseDbRow;
+        return mapCause(r)!;
+      })();
+    },
+    causesFor(ref) {
+      const rows = (ref.todoId !== undefined
+        ? db.query(`SELECT * FROM causes WHERE todo_id = ? ORDER BY id`).all(ref.todoId)
+        : db.query(`SELECT * FROM causes WHERE order_id = ? ORDER BY id`).all(ref.orderId)) as CauseDbRow[];
+      return rows.map(mapCause).filter((x): x is CauseRow => x !== undefined);
+    },
+    latestCause(ref) {
+      const all = ledger.causesFor(ref);
+      return all[all.length - 1];
+    },
+    causeById(id) {
+      const r = db.query(`SELECT * FROM causes WHERE id = ?`).get(id) as CauseDbRow | null;
+      return r ? mapCause(r) : undefined;
+    },
+    hasSuspectedCause(ref) {
+      return ledger.causesFor(ref).some((c) => c.status === "suspected" || c.status === "supported");
+    },
+    markCauseSupported(id, verificationId, at) {
+      const r = db
+        .query(`UPDATE causes SET status = 'supported', supported_at = ?, supported_by = ? WHERE id = ? AND status = 'suspected' RETURNING id`)
+        .get(at, verificationId, id);
+      return r !== null;
+    },
+    upsertIncidentFromSource(i, at) {
+      return db.transaction(() => {
+        const found = db.query(`SELECT id FROM incidents WHERE project = ? AND fingerprint = ?`).get(i.project, i.fingerprint) as { id: number } | null;
+        if (found) {
+          db.query(
+            `UPDATE incidents SET title = ?, excerpt = COALESCE(?, excerpt), url = COALESCE(?, url), trace_id = COALESCE(?, trace_id),
+               events = ?, users = COALESCE(?, users), last_seen = max(last_seen, ?), first_seen = min(first_seen, ?), updated_at = ?
+             WHERE id = ?`,
+          ).run(i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count, i.users ?? null, i.lastSeen, i.firstSeen, at, found.id);
+          return { row: mapIncident(db.query(`SELECT * FROM incidents WHERE id = ?`).get(found.id) as Record<string, unknown>), created: false };
+        }
+        const r = db
+          .query(
+            `INSERT INTO incidents (project, folder, fingerprint, source, env, title, excerpt, url, trace_id, events, users, first_seen, last_seen,
+               what_changed_from, what_changed_to, state, opened_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) RETURNING *`,
+          )
+          .get(
+            i.project, i.folder, i.fingerprint, i.source, i.env, i.title, i.excerpt ?? null, i.url ?? null, i.traceId ?? null, i.count,
+            i.users ?? null, i.firstSeen, i.lastSeen, i.whatChangedFrom ?? null, i.whatChangedTo ?? null, at, at,
+          ) as Record<string, unknown>;
+        return { row: mapIncident(r), created: true };
+      })();
+    },
+    incidentById(id) {
+      const r = db.query(`SELECT * FROM incidents WHERE id = ?`).get(id) as Record<string, unknown> | null;
+      return r ? mapIncident(r) : undefined;
+    },
+    incidentByFingerprint(project, fingerprint) {
+      const r = db.query(`SELECT * FROM incidents WHERE project = ? AND fingerprint = ?`).get(project, fingerprint) as Record<string, unknown> | null;
+      return r ? mapIncident(r) : undefined;
+    },
+    listIncidents({ project, states, limit }) {
+      const where: string[] = [];
+      const params: Array<string | number> = [];
+      if (project !== undefined) { where.push("project = ?"); params.push(project); }
+      if (states) {
+        if (states.length === 0) return [];
+        where.push(`state IN (${states.map(() => "?").join(", ")})`);
+        params.push(...states);
+      }
+      params.push(limit);
+      return (
+        db.query(`SELECT * FROM incidents ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY updated_at DESC, id DESC LIMIT ?`).all(...params) as Array<Record<string, unknown>>
+      ).map(mapIncident);
+    },
+    updateIncident(id, patch, at) {
+      const sets: string[] = ["updated_at = ?"];
+      const params: Array<string | number | null> = [at];
+      for (const [key, col] of Object.entries(INCIDENT_COLUMNS)) {
+        if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+        const v = (patch as Record<string, unknown>)[key];
+        sets.push(`${col} = ?`);
+        params.push(v === undefined || v === null ? null : (v as string | number));
+      }
+      params.push(id);
+      db.query(`UPDATE incidents SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+    },
+    todosForIncident(id) {
+      return (db.query(`SELECT * FROM project_todos WHERE incident_id = ? ORDER BY id`).all(id) as TodoDbRow[]).map(mapTodoRow);
+    },
+    incidentFixFacts(id) {
+      const r = db
+        .query(
+          `SELECT o.id AS order_id, oc.head_sha AS head_sha, oc.at AS at, oc.verification_id AS verification_id
+             FROM project_todos t JOIN orders o ON o.todo_id = t.id JOIN outcomes oc ON oc.order_id = o.id
+            WHERE t.incident_id = ? AND oc.verdict = 'ready' AND oc.head_sha IS NOT NULL
+            ORDER BY oc.at DESC, o.rowid DESC LIMIT 1`,
+        )
+        .get(id) as { order_id: string; head_sha: string; at: number; verification_id: number | null } | null;
+      if (!r) return undefined;
+      const out: IncidentFixFacts = { orderId: r.order_id, headSha: r.head_sha, at: r.at };
+      if (r.verification_id !== null) {
+        out.verificationId = r.verification_id;
+        const ev = ledger.verificationById(r.verification_id)?.evidence ?? [];
+        const repro = ev.find((e) => e.kind === "reproduction" && e.name === "reproduced" && e.ok);
+        const testPath = repro?.ref?.split(",")[0]?.trim();
+        if (testPath) out.testPath = testPath;
+        const m = /^cause:(\d+)$/.exec(ev.find((e) => (e.kind as string) === "cause" && e.ok)?.ref ?? "");
+        if (m) out.causeId = Number(m[1]);
+      }
+      return out;
+    },
+    incidentTodosMadeSince(project, since) {
+      return (db.query(`SELECT count(*) AS n FROM project_todos WHERE incident_id IS NOT NULL AND project = ? AND created_at >= ?`).get(project, since) as { n: number }).n;
+    },
+    incidentsOpenedInWindow(project, since, until) {
+      return (db.query(`SELECT count(*) AS n FROM incidents WHERE project = ? AND opened_at >= ? AND opened_at < ?`).get(project, since, until) as { n: number }).n;
+    },
+    startLoopRun(r) {
+      return (
+        db
+          .query(
+            `INSERT INTO loop_runs (loop, folder, how, mode, observe, started_at, gate, gate_detail, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          )
+          .get(r.loop, r.folder, r.how, r.mode, r.observe ? 1 : 0, r.startedAt, r.gate, r.gateDetail ?? null, r.threadId ?? null) as { id: number }
+      ).id;
+    },
+    endLoopRun(id, e) {
+      db.query(
+        `UPDATE loop_runs SET ended_at = ?, outcome = ?, iterations = ?, tokens = ?, total_tokens = ?, cost_usd = ?, denials = ?, output = ?, detail = ?,
+           gate = COALESCE(?, gate), gate_detail = COALESCE(?, gate_detail) WHERE id = ?`,
+      ).run(
+        e.endedAt, e.outcome, e.iterations ?? 0, e.tokens ? JSON.stringify(e.tokens) : null, totalTokens(e.tokens), e.costUsd ?? 0,
+        e.denials ? JSON.stringify(e.denials) : null, e.output ? 1 : 0, e.detail ?? null, e.gate ?? null, e.gateDetail ?? null, id,
+      );
+    },
+    loopDaySpend(name, dayStart) {
+      const r = db
+        .query(
+          `SELECT count(*) AS fires, COALESCE(SUM(total_tokens), 0) AS tokens FROM loop_runs
+            WHERE loop = ? AND started_at >= ? AND (outcome IS NULL OR outcome NOT IN ('gated', 'capped', 'gate-error'))`,
+        )
+        .get(name, dayStart) as { fires: number; tokens: number };
+      return { fires: r.fires, tokens: r.tokens };
+    },
+    lastLoopRun(name) {
+      const r = db.query(`SELECT * FROM loop_runs WHERE loop = ? ORDER BY started_at DESC, id DESC LIMIT 1`).get(name) as Record<string, unknown> | null;
+      return r ? mapLoopRun(r) : undefined;
+    },
+    loopRunsInWindow(folder, since, until, limit) {
+      return (
+        db.query(`SELECT * FROM loop_runs WHERE folder = ? AND started_at >= ? AND started_at < ? ORDER BY started_at, id LIMIT ?`).all(folder, since, until, limit) as Array<Record<string, unknown>>
+      ).map(mapLoopRun);
+    },
+    pruneLoopRuns(before) {
+      return db.query(`DELETE FROM loop_runs WHERE started_at < ? RETURNING id`).all(before).length;
+    },
+    getObserve(name) {
+      const r = db.query(`SELECT observe FROM loop_state WHERE name = ?`).get(name) as { observe: number | null } | null;
+      return r && r.observe !== null ? r.observe === 1 : undefined;
+    },
+    setObserve(name, on) {
+      db.query(`INSERT INTO loop_state (name, observe) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET observe = excluded.observe`).run(name, on ? 1 : 0);
+    },
+    quietRuns(name) {
+      const r = db.query(`SELECT quiet_runs FROM loop_state WHERE name = ?`).get(name) as { quiet_runs: number } | null;
+      return r?.quiet_runs ?? 0;
+    },
+    setQuietRuns(name, n) {
+      db.query(`INSERT INTO loop_state (name, quiet_runs) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET quiet_runs = excluded.quiet_runs`).run(name, n);
+    },
+    noticeDay(name, kind) {
+      const r = db.query(`SELECT cap_notice_day, gate_notice_day FROM loop_state WHERE name = ?`).get(name) as
+        | { cap_notice_day: string | null; gate_notice_day: string | null }
+        | null;
+      return (kind === "cap" ? r?.cap_notice_day : r?.gate_notice_day) ?? undefined;
+    },
+    setNoticeDay(name, kind, day) {
+      const sql =
+        kind === "cap"
+          ? `INSERT INTO loop_state (name, cap_notice_day) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET cap_notice_day = excluded.cap_notice_day`
+          : `INSERT INTO loop_state (name, gate_notice_day) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET gate_notice_day = excluded.gate_notice_day`;
+      db.query(sql).run(name, day);
+    },
+    recordDeploySeen(project, folder, from, to, at, branch) {
+      ledger.recordEvent(DEPLOY_SEEN, { folder, at, data: { project, from, to, branch } });
+    },
+    deployHistory(project, limit) {
+      const rows = db
+        .query(`SELECT at, data FROM events WHERE kind = ? AND json_extract(data, '$.project') = ? ORDER BY at DESC, rowid DESC LIMIT ?`)
+        .all(DEPLOY_SEEN, project, limit) as Array<{ at: number; data: string | null }>;
+      const out: Array<{ from?: string; to: string; at: number }> = [];
+      for (const r of rows) {
+        const d = parseJson<{ from?: string; to?: string }>(r.data);
+        if (typeof d?.to !== "string") continue;
+        out.push({ ...(typeof d.from === "string" ? { from: d.from } : {}), to: d.to, at: r.at });
+      }
+      return out;
+    },
+    eventsInWindow({ kinds, folder, project, since, until, limit }) {
+      if (kinds.length === 0) return [];
+      const where = [`kind IN (${kinds.map(() => "?").join(", ")})`, "at >= ?", "at < ?"];
+      const params: Array<string | number> = [...kinds, since, until];
+      if (folder !== undefined) { where.push("folder = ?"); params.push(folder); }
+      if (project !== undefined) { where.push("json_extract(data, '$.project') = ?"); params.push(project); }
+      params.push(limit);
+      return (
+        db.query(`SELECT kind, at, order_id, session_id, folder, data FROM events WHERE ${where.join(" AND ")} ORDER BY at, rowid LIMIT ?`).all(...params) as Parameters<typeof mapEventRow>[0][]
+      ).map(mapEventRow);
+    },
+    toolActionsInWindow(folder, since, until, verdicts, limit) {
+      if (verdicts.length === 0) return [];
+      return (
+        db
+          .query(
+            `SELECT order_id, tool, label, verdict, at FROM tool_actions
+              WHERE folder = ? AND at >= ? AND at < ? AND verdict IN (${verdicts.map(() => "?").join(", ")}) ORDER BY at, id LIMIT ?`,
+          )
+          .all(folder, since, until, ...verdicts, limit) as Array<{ order_id: string; tool: string; label: string; verdict: string; at: number }>
+      ).map((r) => ({ orderId: r.order_id, tool: r.tool, label: r.label, verdict: r.verdict, at: r.at }));
+    },
+    ordersInWindow(folder, since, until, limit) {
+      return (
+        db
+          .query(
+            `SELECT o.id AS id, o.created_at AS created_at, oc.verdict AS verdict, oc.head_sha AS head_sha
+               FROM orders o LEFT JOIN outcomes oc ON oc.order_id = o.id
+              WHERE o.folder = ? AND o.created_at >= ? AND o.created_at < ? ORDER BY o.created_at, o.rowid LIMIT ?`,
+          )
+          .all(folder, since, until, limit) as Array<{ id: string; created_at: number; verdict: string | null; head_sha: string | null }>
+      ).map((r) => ({ id: r.id, createdAt: r.created_at, ...(r.verdict ? { verdict: r.verdict } : {}), ...(r.head_sha ? { headSha: r.head_sha } : {}) }));
+    },
+    autoApprovalsInWindow(folder, since, until, limit) {
+      return (
+        db
+          .query(
+            `SELECT a.order_id AS order_id, a.reason AS reason, a.at AS at FROM auto_approvals a JOIN orders o ON o.id = a.order_id
+              WHERE o.folder = ? AND a.at >= ? AND a.at < ? ORDER BY a.at, a.rowid LIMIT ?`,
+          )
+          .all(folder, since, until, limit) as Array<{ order_id: string; reason: string; at: number }>
+      ).map((r) => ({ orderId: r.order_id, reason: r.reason, at: r.at }));
+    },
   };
+  return ledger;
 
   /** Amortised retention for the low-volume decisions queue: only ever drop CLOSED
    *  (answered/dismissed) rows past the keep-window; OPEN rows are never pruned. Runs every
@@ -2940,6 +3298,7 @@ interface TodoDbRow {
   work_kind?: string | null;
   acceptance?: string | null;
   passes?: string | null;
+  incident_id?: number | null;
 }
 
 const SIZE_BYS: readonly SizeBy[] = ["operator", "company", "engine"];
@@ -2988,6 +3347,68 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     workKind: (WORK_KINDS as readonly string[]).includes(r.work_kind ?? "") ? (r.work_kind as WorkKind) : "feature",
     acceptance: parseJson<AcceptanceItem[]>(r.acceptance) ?? [],
     passes: parseJson<AcceptancePasses>(r.passes) ?? {},
+    ...(r.incident_id !== null && r.incident_id !== undefined ? { incidentId: r.incident_id } : {}),
+  };
+}
+
+// ---- Find the bug row mappers (WCCA W2, ledger v20) ----
+interface CauseDbRow {
+  id: number; order_id: string; todo_id: number | null; project: string; folder: string; revision: number; kind: string;
+  status: string; file: string | null; line: number | null; cause_project: string | null; body: string;
+  head_sha: string | null; recorded_at: number; supported_at: number | null; supported_by: number | null;
+}
+/** A cause row, or undefined when its body JSON does not parse (fail closed: such a row is invisible). */
+function mapCause(r: CauseDbRow): CauseRow | undefined {
+  const body = parseJson<CauseInput>(r.body);
+  if (!body || typeof body !== "object") return undefined;
+  return {
+    id: r.id, orderId: r.order_id, ...(r.todo_id !== null ? { todoId: r.todo_id } : {}), project: r.project, folder: r.folder,
+    revision: r.revision, kind: r.kind === "no_defect" ? "no_defect" : "suspected", status: r.status as CauseStatus,
+    ...(r.file !== null ? { file: r.file } : {}), ...(r.line !== null ? { line: r.line } : {}),
+    ...(r.cause_project !== null ? { causeProject: r.cause_project } : {}), body,
+    ...(r.head_sha !== null ? { headSha: r.head_sha } : {}), recordedAt: r.recorded_at,
+    ...(r.supported_at !== null ? { supportedAt: r.supported_at } : {}), ...(r.supported_by !== null ? { supportedBy: r.supported_by } : {}),
+  };
+}
+
+/** IncidentRow keys -> columns: the whitelist `updateIncident` writes through. */
+const INCIDENT_COLUMNS: Record<keyof Omit<IncidentRow, "id" | "project" | "folder" | "fingerprint" | "updatedAt">, string> = {
+  source: "source", env: "env", title: "title", excerpt: "excerpt", url: "url", traceId: "trace_id", events: "events", users: "users",
+  firstSeen: "first_seen", lastSeen: "last_seen", causeId: "cause_id", fixSha: "fix_sha", fixOrderId: "fix_order_id",
+  testPath: "test_path", whatChangedFrom: "what_changed_from", whatChangedTo: "what_changed_to", state: "state",
+  openedAt: "opened_at", fixVerifiedAt: "fix_verified_at", deployedAt: "deployed_at", deployedSha: "deployed_sha",
+  deployedBy: "deployed_by", observedUntil: "observed_until", observedAt: "observed_at", resolvedAt: "resolved_at",
+  resolvedBy: "resolved_by", reopenedCount: "reopened_count", sweepAttempts: "sweep_attempts", ticketNoteId: "ticket_note_id",
+};
+
+function mapIncident(r: Record<string, unknown>): IncidentRow {
+  const out: Record<string, unknown> = {};
+  for (const [k, col] of Object.entries(INCIDENT_COLUMNS)) if (r[col] !== null && r[col] !== undefined) out[k] = r[col];
+  return {
+    ...(out as unknown as IncidentRow), id: r.id as number, project: r.project as string, folder: r.folder as string,
+    fingerprint: r.fingerprint as string, updatedAt: r.updated_at as number,
+  };
+}
+
+function mapLoopRun(r: Record<string, unknown>): LoopRunRow {
+  const tokens = parseJson<RunTokens>(r.tokens as string | null);
+  const denials = parseJson<Record<string, number>>(r.denials as string | null);
+  return {
+    id: r.id as number, loop: r.loop as string, folder: r.folder as string, how: r.how as FireHow, mode: r.mode as FireMode,
+    observe: r.observe === 1, startedAt: r.started_at as number, ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
+    gate: r.gate as GateMark, ...(r.gate_detail !== null ? { gateDetail: r.gate_detail as string } : {}),
+    ...(r.outcome !== null ? { outcome: r.outcome as LoopRunOutcome } : {}), iterations: r.iterations as number,
+    ...(tokens ? { tokens } : {}), totalTokens: r.total_tokens as number, costUsd: r.cost_usd as number,
+    ...(denials ? { denials } : {}), output: r.output === 1, ...(r.detail !== null ? { detail: r.detail as string } : {}),
+    ...(r.thread_id !== null ? { threadId: r.thread_id as number } : {}),
+  };
+}
+
+function mapEventRow(r: { kind: string; at: number; order_id: string | null; session_id: string | null; folder: string | null; data: string | null }): EngineEvent {
+  const data = parseJson<Record<string, unknown>>(r.data);
+  return {
+    kind: r.kind, at: r.at, ...(r.order_id ? { orderId: r.order_id } : {}), ...(r.session_id ? { sessionId: r.session_id } : {}),
+    ...(r.folder ? { folder: r.folder } : {}), ...(data ? { data } : {}),
   };
 }
 
