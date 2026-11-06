@@ -1,0 +1,370 @@
+// verify-hub.ts (W1 T16, ADR-0085): the adapter on DispatchDeps.verify. Real ledger (:memory:), real temp git repos,
+// a fake `run` (commands), a fake `review` and a fake meter.
+import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { openLedger } from "../src/engine/ledger";
+import type { Ledger } from "../src/engine/ledger";
+import type { NeoConfig } from "../src/config";
+import type { RunCommandResult } from "../src/engine/run-command";
+import type { ReviewInput, ReviewResult } from "../src/engine/review";
+import type { Claim } from "../src/engine/verdict";
+import { clearVerifyCache, type VerifyInput } from "../src/engine/verify";
+import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "../src/engine/verify-cfg";
+import { createVerifyHub, freezeAndReconcile } from "../src/engine/verify-hub";
+
+const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
+const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
+
+const policyJson = (cmd: string) => JSON.stringify({ version: 1, checks: [{ name: "unit", run: [cmd] }], paths: { tests: ["tests/**"], docs: ["docs/**"] } });
+
+interface Repo { dir: string; base: string; head: string }
+function mkRepo(policyCmd = "unit-test", extra: Record<string, unknown> = {}): Repo {
+  const dir = tmp("neo-hub-") + "/proj";
+  mkdirSync(join(dir, ".neo"), { recursive: true });
+  sh(dir, "init", "-q", "-b", "dev");
+  sh(dir, "config", "user.email", "t@t");
+  sh(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, ".neo/checks.json"), JSON.stringify({ ...JSON.parse(policyJson(policyCmd)), ...extra }));
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "init");
+  const base = sh(dir, "rev-parse", "HEAD");
+  writeFileSync(join(dir, "src.ts"), "export const x = 1;\n");
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-qm", "change");
+  return { dir, base, head: sh(dir, "rev-parse", "HEAD") };
+}
+const commitPolicy = (r: Repo, cmd: string): string => {
+  writeFileSync(join(r.dir, ".neo/checks.json"), policyJson(cmd));
+  sh(r.dir, "add", "-A");
+  sh(r.dir, "commit", "-qm", "policy");
+  return sh(r.dir, "rev-parse", "HEAD");
+};
+
+const ok = (stdout = ""): RunCommandResult => ({ exit: 0, stdout, stderr: "", timedOut: false, truncated: false, durationMs: 1 });
+
+interface Rig {
+  ledger: Ledger; cfg: VerifyCfg; calls: Array<{ argv: string[]; cwd: string }>; reviews: ReviewInput[];
+  held: { value: boolean }; hub: ReturnType<typeof createVerifyHub>; evidenceDir: string; heldRoot: string; neo: string;
+}
+function rig(over: { cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: string) => RunCommandResult | Promise<RunCommandResult>; review?: ReviewResult; reservedAlways?: boolean } = {}): Rig {
+  const neo = tmp("neo-folder-");
+  const evidenceDir = join(neo, "ev");
+  const heldRoot = join(neo, "held");
+  const cfg: VerifyCfg = { ...DEFAULT_VERIFY_CFG, worktreeRoot: tmp("neo-hubwt-"), evidenceDir, heldOut: { root: heldRoot }, mode: "enforce", ...over.cfg };
+  const ledger = openLedger(":memory:");
+  const calls: Rig["calls"] = [];
+  const reviews: ReviewInput[] = [];
+  const held = { value: over.reservedAlways ?? false };
+  const hub = createVerifyHub({
+    ledger, cfg: () => ({ verify: cfg } as unknown as NeoConfig),
+    run: async (argv, opts) => { calls.push({ argv, cwd: opts.cwd }); return over.run ? over.run(argv, opts.cwd) : ok(); },
+    review: (async (i: ReviewInput) => { reviews.push(i); return over.review ?? { called: true, deficiencies: [], costUsd: 0 }; }) as never,
+    runOrder: (async () => { throw new Error("no real runs in tests"); }) as never,
+    meter: { shouldThrottleBackground: () => held.value, note: () => {} } as never,
+    neoFolder: neo, now: () => Date.now(),
+  });
+  return { ledger, cfg, calls, reviews, held, hub, evidenceDir, heldRoot, neo };
+}
+const claim = (over: Partial<Claim> = {}): Claim => ({ status: "ready", summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [], ...over });
+const policyItems = (l: Ledger) => l.attentionRows("proj", "verify").filter((r) => r.kind === "policy_changed");
+
+function vin(r: Repo, h: Rig, over: Partial<VerifyInput> & { workClass?: "interactive" | "background" } = {}): VerifyInput & { workClass?: "interactive" | "background" } {
+  const frozen = h.hub.freeze(r.dir, r.base, "proj");
+  return { orderId: "ord-hub-0001", project: "proj", folder: r.dir, repoFolder: r.dir, workKind: "chore", size: "quick", brief: "do", baseSha: r.base, frozen, acceptance: [], trigger: "settle", ...over };
+}
+
+afterEach(() => clearVerifyCache());
+
+describe("modeFor and claims", () => {
+  test("modeFor reads the live config; a project's own mode wins", () => {
+    const h = rig({ cfg: { mode: "observe", projects: { proj: { mode: "enforce" } } } });
+    expect(h.hub.modeFor("proj")).toBe("enforce");
+    expect(h.hub.modeFor("other")).toBe("observe");
+    h.cfg.mode = "off";
+    expect(h.hub.modeFor("other")).toBe("off");
+  });
+  test("recordClaim writes the event claim_recorded; latestClaim reads the newest", () => {
+    const h = rig();
+    h.hub.recordClaim("o1", "/f", claim({ summary: "first" }), 1000);
+    h.hub.recordClaim("o1", "/f", claim({ summary: "second" }), 2000);
+    expect(h.ledger.listEvents({ kind: "claim_recorded", orderId: "o1" }).length).toBe(2);
+    expect(h.hub.latestClaim("o1")?.summary).toBe("second");
+    expect(h.hub.latestClaim("none")).toBeUndefined();
+  });
+  test("reverify is not built yet", async () => {
+    const h = rig();
+    expect(await h.hub.reverify("o1", "operator")).toEqual({ ok: false, text: "re-verify is not built yet" });
+  });
+});
+
+describe("freeze and the policy_changed item (AC 1.2.6, 1.2.7)", () => {
+  test("1.2.6: no checks file raises nothing; an unaccepted policy raises one item; a second freeze refreshes the same row", () => {
+    const h = rig();
+    const none = tmp("neo-nocheck-") + "/proj";
+    mkdirSync(none, { recursive: true });
+    sh(none, "init", "-q", "-b", "dev"); sh(none, "config", "user.email", "t@t"); sh(none, "config", "user.name", "t");
+    writeFileSync(join(none, "a"), "a"); sh(none, "add", "-A"); sh(none, "commit", "-qm", "i");
+    const f0 = h.hub.freeze(none, sh(none, "rev-parse", "HEAD"), "proj");
+    expect(f0).toMatchObject({ kind: "none", why: "no_checks" });
+    expect(policyItems(h.ledger)).toHaveLength(0);
+
+    const r = mkRepo();
+    const f1 = h.hub.freeze(r.dir, r.base, "proj");
+    expect(f1).toMatchObject({ kind: "none", why: "unaccepted" });
+    const items = policyItems(h.ledger);
+    expect(items).toHaveLength(1);
+    expect(items[0]!.key).toBe(r.dir);
+    expect(items[0]!.facts).toMatchObject({ hash: (f1 as { resolvedHash: string }).resolvedHash, from: "", lines: "" });
+    const f2 = h.hub.freeze(r.dir, r.base, "proj");
+    expect(f2).toMatchObject({ kind: "none", why: "unaccepted" });
+    expect(policyItems(h.ledger)).toHaveLength(1);
+    expect(policyItems(h.ledger)[0]!.id).toBe(items[0]!.id);
+  });
+
+  test("1.2.6: accepted and equal resolves the item; drift refreshes facts with the diff; invalid carries the error", () => {
+    const h = rig();
+    const r = mkRepo();
+    const first = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, first.resolvedHash, "operator");
+    expect(h.hub.freeze(r.dir, r.base, "proj")).toMatchObject({ kind: "frozen", hash: first.resolvedHash });
+    expect(policyItems(h.ledger).every((x) => x.resolvedAt !== undefined)).toBe(true);
+
+    const sha2 = commitPolicy(r, "other-test");
+    const f = h.hub.freeze(r.dir, sha2, "proj");
+    expect(f).toMatchObject({ kind: "frozen", hash: first.resolvedHash });
+    const open = policyItems(h.ledger).filter((x) => x.resolvedAt === undefined);
+    expect(open).toHaveLength(1);
+    const facts = open[0]!.facts as { hash: string; from: string; lines: string };
+    expect(facts.from).toBe(first.resolvedHash);
+    expect(facts.hash).not.toBe(first.resolvedHash);
+    expect(facts.lines.length).toBeGreaterThan(0);
+    expect(typeof facts.lines).toBe("string");
+
+    writeFileSync(join(r.dir, ".neo/checks.json"), "{ not json");
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "bad");
+    const bad = h.hub.freeze(r.dir, sh(r.dir, "rev-parse", "HEAD"), "proj");
+    expect(bad).toMatchObject({ kind: "frozen", hash: first.resolvedHash });
+    const open2 = policyItems(h.ledger).filter((x) => x.resolvedAt === undefined);
+    expect(open2).toHaveLength(1);
+    expect((open2[0]!.facts as unknown as { error?: string }).error).toBeTruthy();
+  });
+
+  test("1.2.7: the next freeze keeps the old policy; after acceptPolicy the one after freezes the new one", () => {
+    const h = rig();
+    const r = mkRepo();
+    const a = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, a.resolvedHash, "operator");
+    const sha2 = commitPolicy(r, "changed-test");
+    const during = h.hub.freeze(r.dir, sha2, "proj");
+    expect(during).toMatchObject({ kind: "frozen", hash: a.resolvedHash });
+    const newHash = (during as { drift: { hash: string } }).drift.hash;
+    h.ledger.acceptPolicy(r.dir, newHash, "operator");
+    const after = h.hub.freeze(r.dir, sha2, "proj");
+    expect(after).toMatchObject({ kind: "frozen", hash: newHash });
+    expect((after as { drift?: unknown }).drift).toBeUndefined();
+  });
+
+  test("a policy_changed reconcile leaves the todo-keyed verify items alone", () => {
+    const h = rig();
+    const r = mkRepo();
+    h.ledger.insertAttention({ project: "proj", folder: r.dir, source: "verify", kind: "acceptance", key: "todo:7", title: "t", severity: "high" }, 1);
+    h.ledger.insertAttention({ project: "proj", folder: r.dir, source: "verify", kind: "verify_unavailable", key: "todo:8", title: "t", severity: "high" }, 1);
+    h.hub.freeze(r.dir, r.base, "proj");
+    const a = h.ledger.attentionRows("proj", "verify").find((x) => x.key === "todo:7")!;
+    const b = h.ledger.attentionRows("proj", "verify").find((x) => x.key === "todo:8")!;
+    expect(a.resolvedAt).toBeUndefined();
+    expect(b.resolvedAt).toBeUndefined();
+  });
+
+  test("freezeAndReconcile is the free function the hub uses", () => {
+    const h = rig();
+    const r = mkRepo();
+    const f = freezeAndReconcile({ ledger: h.ledger, cfg: h.cfg, now: 5 }, r.dir, r.base, "proj");
+    expect(f.kind).toBe("none");
+    expect(policyItems(h.ledger)).toHaveLength(1);
+  });
+});
+
+describe("verify wiring", () => {
+  function accepted(h: Rig, r: Repo): void {
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+  }
+
+  test("a verification is recorded in the ledger and ends with the event verification_end", async () => {
+    const h = rig();
+    const r = mkRepo();
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h));
+    expect(v.result).toBe("pass");
+    expect(v.id).toBeGreaterThan(0);
+    expect(h.ledger.verificationsForOrder("ord-hub-0001")).toHaveLength(1);
+    expect(h.ledger.listEvents({ kind: "verification_end", orderId: "ord-hub-0001" })).toHaveLength(1);
+  });
+
+  test("acceptance passes are written into the todo's passes with the verification id", async () => {
+    const h = rig();
+    const r = mkRepo();
+    writeFileSync(join(r.dir, ".neo/checks.json"), JSON.stringify({ version: 1, checks: [{ name: "unit", run: ["unit-test"] }, { name: "acc", run: ["acc-check"] }] }));
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "p2");
+    const base = sh(r.dir, "rev-parse", "HEAD");
+    writeFileSync(join(r.dir, "more.ts"), "export const y = 2;\n");
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "c2");
+    const f = h.hub.freeze(r.dir, base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const todo = h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator", acceptance: [{ id: "a1", text: "t", kind: "required-auto", check: ["acc-check"] }] } as never);
+    const v = await h.hub.verify({ ...vin(r, h, { baseSha: base, todoId: todo.id, acceptance: [{ id: "a1", text: "t", kind: "required-auto", check: ["acc-check"] }] }), frozen: h.hub.freeze(r.dir, base, "proj") });
+    expect(v.result).toBe("pass");
+    const passes = h.ledger.todoById(todo.id)!.passes;
+    expect(passes.a1).toMatchObject({ by: "engine", verificationId: v.id });
+  });
+
+  test("a background review held by the interactive reserve is not started: unavailable, budget reserve", async () => {
+    const h = rig({ reservedAlways: true });
+    const r = mkRepo();
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "background" }));
+    expect(v.required).toContain("review");
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("budget reserve");
+    expect(h.reviews).toHaveLength(0);
+  });
+
+  test("an interactive review runs even when the reserve is held", async () => {
+    const h = rig({ reservedAlways: true });
+    const r = mkRepo();
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    expect(h.reviews).toHaveLength(1);
+    expect(v.result).toBe("pass");
+  });
+
+  test("1.8.8: no security report in the worktree reads as signals unavailable; the scan runs as scanPath file <worktree> <files>", async () => {
+    const h = rig();
+    const r = mkRepo();
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    const scan = h.calls.find((c) => c.argv[1] === "file");
+    expect(scan).toBeDefined();
+    expect(scan!.argv[0]).toBe(join(homedir(), ".claude/security/scan.sh"));
+    expect(scan!.argv[2]).toBe(scan!.cwd);
+    expect(scan!.argv.slice(3)).toContain("src.ts");
+    expect(v.evidence.find((e) => e.kind === "signals")?.note).toBe("signals unavailable");
+    expect(h.reviews[0]!.signals?.available).toBe(false);
+  });
+
+  test("1.8.8: the newest write-*.json report is read into the signals", async () => {
+    const h = rig({
+      run: (argv, cwd) => {
+        if (argv[1] === "file") {
+          const dir = join(cwd, ".security/reports");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, "write-20260101-000000.json"), JSON.stringify({ findings: [{ severity: "low", file: "old.ts", line: 1, message: "old" }] }));
+          writeFileSync(join(dir, "write-20260102-000000.json"), JSON.stringify({ incomplete: [], findings: [{ severity: "high", file: "src.ts", line: 3, message: "bad thing" }] }));
+        }
+        return ok();
+      },
+    });
+    const r = mkRepo();
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    expect(v.evidence.find((e) => e.kind === "signals")?.note).toBe("1 findings");
+    expect(h.reviews[0]!.signals).toMatchObject({ available: true, incomplete: false });
+    expect(h.reviews[0]!.signals!.findings[0]).toMatchObject({ severity: "high", file: "src.ts", line: 3, text: "bad thing" });
+  });
+
+  test("a failed scan command is signals unavailable, never clean", async () => {
+    const h = rig({ run: (argv) => (argv[1] === "file" ? { ...ok(), exit: 1 } : ok()) });
+    const r = mkRepo();
+    accepted(h, r);
+    await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    expect(h.reviews[0]!.signals?.available).toBe(false);
+  });
+});
+
+describe("held-out suites, roots and programs", () => {
+  test("heldOutRoots lists the resolved root and its .work", () => {
+    const h = rig();
+    expect(h.hub.heldOutRoots()).toEqual([h.heldRoot, join(h.heldRoot, ".work")]);
+  });
+
+  test("a project's suite is read from <root>/<project>/run.json with an overlay folder; it drives heldOutAvailable", async () => {
+    const h = rig();
+    const r = mkRepo("unit-test", { heldOut: true });
+    const proj = join(h.heldRoot, "proj");
+    mkdirSync(join(proj, "overlay"), { recursive: true });
+    writeFileSync(join(proj, "overlay", "held.test.ts"), "x");
+    writeFileSync(join(proj, "run.json"), JSON.stringify({ run: [["held-run", "a"]], timeoutMs: 1234 }));
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    expect(v.required).toContain("heldout");
+    const ho = h.calls.find((c) => c.argv[0] === "held-run");
+    expect(ho).toBeDefined();
+    expect(ho!.cwd.startsWith(join(h.heldRoot, ".work"))).toBe(true);
+  });
+
+  test("a missing or broken run.json is no suite (and a project name with a path separator is none)", async () => {
+    const h = rig();
+    mkdirSync(join(h.heldRoot, "proj"), { recursive: true });
+    writeFileSync(join(h.heldRoot, "proj", "run.json"), "{ nope");
+    // reached through verify's heldOutAvailable: with no suite the profile never asks for heldout
+    const r = mkRepo();
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }));
+    expect(v.required).not.toContain("heldout");
+    const v2 = await h.hub.verify({ ...vin(r, h, { orderId: "ord-hub-0002", workKind: "feature", size: "big", workClass: "interactive" }), project: "../etc" });
+    expect(v2.required).not.toContain("heldout");
+  });
+
+  test("acceptancePrograms are the accepted policy's programs; undefined when none is accepted", () => {
+    const h = rig();
+    const r = mkRepo();
+    expect(h.hub.acceptancePrograms(r.dir)).toBeUndefined();
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    expect(h.hub.acceptancePrograms(r.dir)).toEqual(["unit-test"]);
+  });
+});
+
+describe("the evidence store and its prune cadence", () => {
+  test("put copies under <evidenceDir>/<orderId>/<file> with the sha256", async () => {
+    const h = rig();
+    const src = join(tmp("neo-cap-"), "shot.png");
+    writeFileSync(src, "pixels");
+    const { createEvidenceStore } = await import("../src/engine/verify-hub");
+    const store = createEvidenceStore(() => h.cfg.evidenceDir);
+    const put = store.put("ord-1", src);
+    expect(put).toEqual({ ref: join(h.evidenceDir, "ord-1", "shot.png"), sha256: createHash("sha256").update("pixels").digest("hex") });
+    expect(readdirSync(join(h.evidenceDir, "ord-1"))).toEqual(["shot.png"]);
+    expect("error" in store.put("../x", src)).toBe(true);
+    expect("error" in store.put("ord-1", join(tmpdir(), "no-such-file-xyz"))).toBe(true);
+  });
+
+  test("every 50 records the store folders older than excerptKeepDays are removed", async () => {
+    const h = rig({ cfg: { excerptKeepDays: 1 } });
+    const r = mkRepo();
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const oldDir = join(h.evidenceDir, "old-order");
+    const newDir = join(h.evidenceDir, "new-order");
+    mkdirSync(oldDir, { recursive: true });
+    mkdirSync(newDir, { recursive: true });
+    writeFileSync(join(oldDir, "a.png"), "x");
+    const past = new Date(Date.now() - 5 * 86_400_000);
+    utimesSync(oldDir, past, past);
+    for (let n = 1; n <= 49; n++) {
+      await h.hub.verify(vin(r, h, { orderId: `ord-prune-${n}` }));
+      expect(existsSync(oldDir)).toBe(true);
+    }
+    await h.hub.verify(vin(r, h, { orderId: "ord-prune-50" }));
+    expect(existsSync(oldDir)).toBe(false);
+    expect(existsSync(newDir)).toBe(true);
+  }, 120_000);
+});

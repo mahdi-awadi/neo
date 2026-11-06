@@ -1,0 +1,282 @@
+/**
+ * The adapter on `DispatchDeps.verify` (WCCA W1, spec 2026-11-06-wcca-w1-verified-done.md §3.10, ADR-0085).
+ *
+ * It binds the pure pieces to the real world: the ledger (policies, verifications, claims, orders), the shared
+ * command runner, the reviewer, the evidence store, the held-out suites and the security kit. Everything it
+ * reads from config is read live at the call, so a config edit takes effect on the next verification.
+ *
+ * Fail closed: a missing producer, a git error or a spawn error never produces `pass` (verify.ts and
+ * verify-producers.ts enforce that; this file only supplies the dependencies).
+ */
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { liveDrafts, reconcile } from "./attention";
+import type { AttentionDraft, Ledger } from "./ledger";
+import type { NeoConfig } from "../config";
+import { VERIFICATION_PRUNE_INTERVAL } from "./ledger";
+import { heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
+import type { reviewChange, ReviewInput, ReviewResult, SecuritySignals } from "./review";
+import type { runCommand } from "./run-command";
+import type { runOrder } from "./session-runner";
+import type { Claim, TodoVerdictEnd, Verification } from "./verdict";
+import { createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
+import { DEFAULT_VERIFY_CFG, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
+import { freezePolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
+import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
+
+/** What `hub.verify` takes: a verification input plus the dispatch's work class (a background one is held by the reserve). */
+export type HubVerifyInput = VerifyInput & { workClass?: WorkClass };
+
+export interface VerifyHub {
+  cfg(): VerifyCfg; // live
+  modeFor(project: string): VerifyMode;
+  freeze(projectFolder: string, sha: string, project: string): Frozen; // + reconciles policy_changed
+  recordClaim(orderId: string, folder: string, claim: Claim, at: number): void; // event claim_recorded
+  latestClaim(orderId: string): Claim | undefined;
+  verify(i: HubVerifyInput): Promise<VerifyOutcome>;
+  /** §7.4: verify an ended order's claim again at its folder's current HEAD (T24). */
+  reverify(orderId: string, by: "operator" | "company"):
+    Promise<{ ok: true; end: TodoVerdictEnd; text: string } | { ok: false; text: string }>;
+  acceptancePrograms(projectFolder: string): string[] | undefined;
+  heldOutRoots(): string[];
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Policy store and the policy_changed item
+
+/** The Ledger's policy rows as the `PolicyStore` the freeze reads and writes. */
+export function ledgerPolicyStore(ledger: Ledger): PolicyStore {
+  return {
+    save: (folder, hash, policy, at) => ledger.savePolicy(folder, hash, policy, at),
+    accepted(folder) {
+      const r = ledger.acceptedPolicy(folder);
+      return r ? { hash: r.hash, policy: r.body as ResolvedPolicy } : undefined;
+    },
+    byHash(folder, hash) {
+      const r = ledger.policyByHash(folder, hash);
+      return r ? (r.body as ResolvedPolicy) : undefined;
+    },
+    accept(folder, hash, by, at) {
+      if (!ledger.policyByHash(folder, hash)) return false;
+      ledger.acceptPolicy(folder, hash, by, at);
+      return true;
+    },
+  };
+}
+
+const POLICY_KIND = "policy_changed";
+/** Attention facts hold strings and numbers only: the policy diff lines join with this. */
+const LINE_SEP = " · ";
+
+/** The `policy_changed` draft a freeze result calls for (§3.3 table), or undefined for none. */
+function policyDraft(f: Frozen, project: string, folder: string, accepted: string | undefined): AttentionDraft | undefined {
+  const base = { project, folder, source: "verify" as const, kind: POLICY_KIND, key: folder, severity: "normal" as const };
+  if (f.kind === "none") {
+    if (f.why === "unaccepted") {
+      return { ...base, title: "A verification policy waits for your accept", detail: f.detail, facts: { hash: f.resolvedHash ?? "", from: accepted ?? "", lines: "" } };
+    }
+    if (f.why === "invalid") {
+      return { ...base, title: "The verification policy is invalid", detail: f.detail, facts: { hash: "", from: accepted ?? "", lines: "", error: f.detail } };
+    }
+    return undefined; // no_checks: nothing to accept
+  }
+  if (f.invalid !== undefined) {
+    return { ...base, title: "The verification policy is invalid", detail: f.invalid, facts: { hash: "", from: f.hash, lines: "", error: f.invalid } };
+  }
+  if (f.drift) {
+    return { ...base, title: "The verification policy changed", detail: f.drift.lines.join(LINE_SEP), facts: { hash: f.drift.hash, from: f.hash, lines: f.drift.lines.join(LINE_SEP) } };
+  }
+  return undefined; // frozen == resolved: the item resolves
+}
+
+/**
+ * The freeze plus the `policy_changed` reconcile (one item per project folder, key = the folder). The
+ * reconcile carries every other live `verify` item of the project (the per-todo items belong to the todo queue)
+ * so it can never resolve them. Shared by the hub and `/verify policy`.
+ */
+export function freezeAndReconcile(
+  d: { ledger: Ledger; cfg: VerifyCfg; now: number },
+  projectFolder: string, sha: string, project: string,
+): Frozen {
+  const store = ledgerPolicyStore(d.ledger);
+  const frozen = freezePolicy(projectFolder, sha, { git: realPolicyGit, store, cfg: d.cfg, now: d.now });
+  const draft = policyDraft(frozen, project, projectFolder, store.accepted(projectFolder)?.hash);
+  const kinds = new Set(d.ledger.attentionRows(project, "verify").map((r) => r.kind));
+  const keep = liveDrafts(d.ledger, "verify", kinds, project).filter((x) => !(x.kind === POLICY_KIND && x.key === projectFolder));
+  reconcile(d.ledger, "verify", project, [...keep, ...(draft ? [draft] : [])], d.now);
+  return frozen;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Paths, evidence store, held-out suites, security signals
+
+/** `~` expands to the home folder; a relative path resolves against Neo's folder. */
+const absPath = (p: string, neoFolder: string): string => {
+  const e = p.replace(/^~(?=\/|$)/, homedir());
+  return isAbsolute(e) ? e : resolve(neoFolder, e);
+};
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const safeName = (s: string): boolean => SAFE_NAME.test(s) && !s.includes("..");
+
+/** `<evidenceDir>/<orderId>/<file>`, with the sha256 of the content. A name clash with other content gets a sha prefix. */
+export function createEvidenceStore(dir: () => string): EvidenceStore {
+  return {
+    put(orderId, file) {
+      if (!safeName(orderId)) return { error: `unsafe order id ${JSON.stringify(orderId)}` };
+      try {
+        const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
+        const folder = join(dir(), orderId);
+        mkdirSync(folder, { recursive: true });
+        let to = join(folder, basename(file));
+        if (existsSync(to) && createHash("sha256").update(readFileSync(to)).digest("hex") !== sha256) to = join(folder, `${sha256.slice(0, 8)}-${basename(file)}`);
+        copyFileSync(file, to);
+        return { ref: to, sha256 };
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+  };
+}
+
+/** The suite for a project: `<root>/<project>/run.json` `{ run: string[][], timeoutMs? }` and an optional `overlay/`. */
+function readSuite(root: string, project: string): HeldOutSuite | undefined {
+  if (!safeName(project)) return undefined;
+  const file = join(root, project, "run.json");
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8")) as { run?: unknown; timeoutMs?: unknown } | null;
+    const run = j?.run;
+    if (!Array.isArray(run) || run.length === 0 || !run.every((a) => Array.isArray(a) && a.length > 0 && a.every((x) => typeof x === "string" && x !== ""))) return undefined;
+    const overlay = join(root, project, "overlay");
+    return {
+      run: run as string[][],
+      ...(typeof j?.timeoutMs === "number" && j.timeoutMs > 0 ? { timeoutMs: j.timeoutMs } : {}),
+      ...(existsSync(overlay) ? { overlayDir: overlay } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+const UNAVAILABLE: SecuritySignals = { available: false, incomplete: false, findings: [] };
+
+/** `scanPath file <worktree> <files>` through `runCommand`, then the newest `write-*.json` report it left (§6.6). */
+async function scanSignals(run: typeof runCommand, cfg: VerifyCfg, neoFolder: string, worktree: string, files: string[], now: number): Promise<SecuritySignals> {
+  const sc = cfg.securitySignals;
+  const r = await run([absPath(sc.scanPath, neoFolder), "file", worktree, ...files], { cwd: worktree, timeoutMs: sc.timeoutMs });
+  // The kit exits non-zero on a blocking finding but still writes the report; only a run that never finished is unavailable.
+  if (r.spawnError || r.timedOut) return UNAVAILABLE;
+  const dir = join(worktree, ".security", "reports");
+  let names: string[];
+  try { names = readdirSync(dir).filter((n) => /^write-.*\.json$/.test(n)).sort().reverse(); } catch { return UNAVAILABLE; }
+  for (const n of names) {
+    const p = join(dir, n);
+    try {
+      if (statSync(p).mtimeMs < now - 1000) continue; // not from this scan
+      const j = JSON.parse(readFileSync(p, "utf8")) as { incomplete?: unknown; findings?: unknown } | null;
+      if (!j || !Array.isArray(j.findings)) return UNAVAILABLE;
+      const findings = (j.findings as Array<Record<string, unknown>>).map((f) => ({
+        severity: String(f.severity ?? "unknown"),
+        ...(typeof f.file === "string" ? { file: f.file } : {}),
+        ...(typeof f.line === "number" ? { line: f.line } : {}),
+        text: String(f.message ?? f.rule ?? ""),
+      }));
+      const incomplete = j.incomplete === true || (Array.isArray(j.incomplete) && j.incomplete.length > 0);
+      return { available: true, incomplete, findings };
+    } catch {
+      return UNAVAILABLE;
+    }
+  }
+  return UNAVAILABLE;
+}
+
+/** Remove evidence-store folders not touched for `keepDays`. Best effort: a failure keeps the folder. */
+function pruneStore(dir: string, keepDays: number, now: number): void {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return; }
+  const cutoff = now - keepDays * 86_400_000;
+  for (const n of names) {
+    const p = join(dir, n);
+    try { if (statSync(p).isDirectory() && statSync(p).mtimeMs < cutoff) rmSync(p, { recursive: true, force: true }); } catch { /* keep it */ }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+
+export function createVerifyHub(d: {
+  ledger: Ledger; cfg: () => NeoConfig; run: typeof runCommand; review: typeof reviewChange; runOrder: typeof runOrder;
+  meter?: Meter; neoFolder: string; now: () => number;
+}): VerifyHub {
+  const live = (): VerifyCfg => d.cfg().verify ?? DEFAULT_VERIFY_CFG;
+  const slot = createVerifySlots(live().maxConcurrent);
+  const store = createEvidenceStore(() => absPath(live().evidenceDir, d.neoFolder));
+  const heldRoot = (): string => absPath(live().heldOut.root, d.neoFolder);
+  let records = 0;
+
+  return {
+    cfg: live,
+    modeFor: (project) => verifyModeFor(live(), project),
+
+    freeze: (folder, sha, project) => freezeAndReconcile({ ledger: d.ledger, cfg: live(), now: d.now() }, folder, sha, project),
+
+    recordClaim(orderId, folder, claim, at) {
+      d.ledger.recordEvent("claim_recorded", { orderId, folder, data: claim as unknown as Record<string, unknown>, at });
+    },
+    latestClaim: (orderId) => d.ledger.latestClaim(orderId),
+
+    async verify(i) {
+      const cfg = live();
+      const workClass = i.workClass ?? DEFAULT_WORK_CLASS;
+      const git = realVerifyGit(cfg);
+      const review = async (ri: ReviewInput): Promise<ReviewResult> => {
+        if (d.meter && heldByReserve(workClass, d.meter, d.now())) {
+          return { called: false, deficiencies: [], costUsd: 0, error: "budget reserve" };
+        }
+        return d.review(ri, { run: d.runOrder, cfg: d.cfg(), ...(d.meter ? { meter: d.meter } : {}), workClass });
+      };
+      const deps: VerifyDeps = {
+        cfg, run: d.run, git,
+        policyAtHead: (folder, sha) => resolvePolicy(folder, sha, realPolicyGit, cfg),
+        heldOutAvailable: (project) => readSuite(heldRoot(), project) !== undefined,
+        producers: makeProducers({
+          git, evidenceStore: store,
+          heldOut: (project) => readSuite(heldRoot(), project),
+          review,
+          securityScan: (worktree, files) => scanSignals(d.run, cfg, d.neoFolder, worktree, files, d.now()),
+        }),
+        slot, now: d.now,
+        record: (v, meta) => record(v, meta, cfg),
+      };
+      return verify(i, deps);
+    },
+
+    async reverify() {
+      return { ok: false, text: "re-verify is not built yet" };
+    },
+
+    acceptancePrograms: (folder) => ledgerPolicyStore(d.ledger).accepted(folder)?.policy.programs,
+
+    heldOutRoots: () => [heldRoot(), join(heldRoot(), ".work")],
+  };
+
+  /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */
+  function record(v: Verification, meta: { folder: string; project: string; todoId?: number }, cfg: VerifyCfg): number {
+    const id = d.ledger.recordVerification({ ...v, folder: meta.folder, project: meta.project, ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}) });
+    const passIds = (v as VerifyOutcome).acceptancePasses ?? [];
+    if (meta.todoId !== undefined && passIds.length > 0) {
+      const t = d.ledger.todoById(meta.todoId);
+      if (t) {
+        const passes = { ...t.passes };
+        for (const pid of passIds) passes[pid] = { by: "engine", at: d.now(), verificationId: id };
+        d.ledger.updateTodo(t.id, { passes });
+      }
+    }
+    d.ledger.recordEvent("verification_end", {
+      orderId: v.orderId, folder: meta.folder,
+      data: { id, project: meta.project, result: v.result, reason: v.reason, trigger: v.trigger, headSha: v.headSha, ...(meta.todoId !== undefined ? { todo: meta.todoId } : {}) },
+    });
+    if (++records % VERIFICATION_PRUNE_INTERVAL === 0) pruneStore(absPath(cfg.evidenceDir, d.neoFolder), cfg.excerptKeepDays, d.now());
+    return id;
+  }
+}
