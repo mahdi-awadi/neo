@@ -181,7 +181,7 @@ export interface BootRow {
 
 /** Where an attention item comes from (spec §7): one producer per source. */
 /** `note`: a project note (ADR-0043) — raised by a worker tool, never by a scan. */
-export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify";
+export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify";
 export type AttentionSeverity = "high" | "normal" | "low";
 
 /** What a producer reports: one finding, identified by (project, kind, key). */

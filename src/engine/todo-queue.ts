@@ -14,8 +14,8 @@ import { answerable } from "./decision-settle";
 import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
 import { heldByReserve, type WorkClass } from "./budget";
-import type { AcceptanceItem } from "./acceptance";
-import type { WorkKind } from "./verdict";
+import { acceptanceState, type AcceptanceItem } from "./acceptance";
+import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
@@ -111,6 +111,16 @@ export interface TodoQueue {
   ): Promise<string>;
   /** Re-verify a todo's work on request (`by` = who asked). Placeholder until T24 builds it. */
   reverify(id: number, by: string): Promise<string>;
+  /** The operator accepts a todo waiting for their check (spec §5): passes for the unmet human items,
+   *  then `done` (the `onDone` hook runs). */
+  acceptTodo(id: number, at: number): Promise<string>;
+  /** The operator rejects a todo waiting for their check: `failed` with `acceptance_rejected`. */
+  rejectTodo(id: number, at: number): Promise<string>;
+  /** A new verdict for a todo that already ended (re-verify, T24): `todoEndFor` decides its new state.
+   *  Allowed for a `failed` or `awaiting-acceptance` todo only. */
+  applyVerdict(id: number, v: TodoVerdictEnd): Promise<string>;
+  /** TEST-ONLY seam: end a running todo's run as dispatch would (the end may carry a verdict). */
+  _finishForTest(end: TodoEnd): Promise<void>;
   /** Release every free, unpaused project's next todo (the daemon tick; also after resume). */
   pump(): Promise<void>;
   /** Boot: a todo still `running` was cut short by the restart — fail it with its stop point. */
@@ -458,12 +468,70 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return files.length;
     }, { folder: t.folder, todo: t.id });
 
+  /** The verdict's state for a todo (spec §5, `todoEndFor`): the end dispatch reported, with `ok` and
+   *  `failure` replaced by what the verdict decides. A transient run failure (stall, reload, api) stays
+   *  as it is, so the ladder keeps the todo as `retry`. */
+  const decideEnd = (t: TodoRow, raw: TodoEnd): { end: TodoEnd; awaiting: boolean } => {
+    const v = raw.verdict!;
+    const r = todoEndFor(v, { failure: raw.failure, transient: classifyEnd(raw.failure).transient }, acceptanceState(t.acceptance, t.passes).complete);
+    const { failure: _drop, ...rest } = raw;
+    if (!r.ok) return { end: { ...rest, ok: false, failure: r.failure }, awaiting: false };
+    const summary = v.verdict === "no_change_needed" && !/no change needed/i.test(raw.summary) ? `no change needed — ${raw.summary}` : raw.summary;
+    return { end: { ...rest, ok: true, summary }, awaiting: "awaitingAcceptance" in r };
+  };
+
+  const itemKey = (t: TodoRow) => `todo:${t.id}`;
+  /** Resolve the todo's open `verify` items (except one kind to keep). Contained. */
+  const settleVerifyItems = (t: TodoRow, at: number, keep?: string): void =>
+    void faults.guard("todo.settleVerifyItems", () => {
+      for (const row of ledger.attentionRows(t.project, "verify")) {
+        if (row.key === itemKey(t) && row.resolvedAt === undefined && row.kind !== keep) ledger.updateAttention(row.id, { resolvedAt: at });
+      }
+    }, { todo: t.id });
+  /** One `acceptance` item for a todo that waits for the operator's check (§7.2). Contained. */
+  const raiseAcceptance = (t: TodoRow): void =>
+    void faults.guard("todo.raiseAcceptance", () => {
+      const unmet = acceptanceState(t.acceptance, t.passes).unmetHuman;
+      raise(ledger, {
+        project: t.project, folder: t.folder, source: "verify", kind: "acceptance", key: itemKey(t), severity: "high",
+        title: `#${t.id} is ready but waits for your check`,
+        detail: unmet.map((i) => i.text).join(" · "),
+        facts: { todo: t.id, unmet: unmet.length, items: unmet.map((i) => i.text).join(" · ") },
+      }, now());
+    }, { todo: t.id });
+  /** The item a failed verdict raises (§7.2): `verify_unavailable` and `verdict_stale` carry a re-verify. */
+  const raiseVerifyFailure = (t: TodoRow, failure: string | undefined, reason: string): void => {
+    const kind = failure === "verify_unavailable" ? "verify_unavailable" : failure === "verdict:stale" ? "verdict_stale" : undefined;
+    if (!kind) return;
+    faults.guard("todo.raiseVerifyFailure", () => {
+      raise(ledger, {
+        project: t.project, folder: t.folder, source: "verify", kind, key: itemKey(t), severity: "high",
+        title: kind === "verify_unavailable" ? `#${t.id} could not be verified` : `#${t.id} changed after it was verified`,
+        detail: reason,
+        facts: { todo: t.id, reason },
+      }, now());
+    }, { todo: t.id });
+  };
+
+  /** Was this running todo cut by a restart while its verification ran (enforce)? Its order started
+   *  verifying (`verify_started`) and never ended (`dispatch_end`). */
+  const cutDuringVerify = (t: TodoRow): boolean => {
+    const id = t.orderId;
+    if (!id || ledger.orderFacts(id).verifyMode !== "enforce") return false;
+    return ledger.listEvents({ kind: "verify_started", orderId: id, limit: 1 }).length > 0 && ledger.listEvents({ kind: "dispatch_end", orderId: id, limit: 1 }).length === 0;
+  };
+
   /** A dispatch run of a todo ended: record it, apply the failure policy, release the next one,
    *  and send the operator ONE line about the transition (none when the queue is empty). */
-  const finish = async (end: TodoEnd, l: TodoLauncher): Promise<void> => {
-    live.delete(end.orderId);
-    const t = ledger.todoByOrder(end.orderId);
+  const finish = async (raw: TodoEnd, l: TodoLauncher): Promise<void> => {
+    live.delete(raw.orderId);
+    const t = ledger.todoByOrder(raw.orderId);
     if (!t || t.status !== "running") return;
+    // Enforce mode (spec §5): an end that carries a verdict is decided by the verdict; one without
+    // (off, observe, or no verdict for this run) keeps today's rule untouched.
+    const decided = raw.verdict ? decideEnd(t, raw) : undefined;
+    const end = decided?.end ?? raw;
+    const awaiting = decided?.awaiting === true;
     // Moved up to big and ended in plan first with no plan of its own awaiting approval (ADR-0072): the
     // same todo runs again, as big, with the full flow. A side lane moved to big was stopped (it has no
     // plan gate): it joins the main queue. A late move found the work already done: it ends as today.
@@ -484,7 +552,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const cls = end.ok ? undefined : classifyEnd(end.failure);
     const again = cls?.transient ? nextRetry(t.attempts, ladder(), now()) : undefined;
     const failure = end.failure ? { failure: end.failure } : {};
-    if (end.ok) {
+    if (awaiting) {
+      ledger.updateTodo(t.id, { status: "awaiting-acceptance", result: end.summary, endedAt: now() });
+      ledger.recordEvent("todo_awaiting_acceptance", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id }, cause: t.cause });
+      raiseAcceptance(t);
+    } else if (end.ok) {
       ledger.updateTodo(t.id, { status: "done", result: cont ? `${end.summary} → continuing as #${cont.id}` : end.summary, endedAt: now() });
       const done = cont ? undefined : ledger.todoById(t.id);
       if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: t.id });
@@ -499,10 +571,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (end.failure === SESSION_CONFLICT_FAILURE && !ledger.todoPaused(t.folder)) {
           ledger.setTodoPaused(t.folder, writerConflictPause(t.id), now());
         }
+        if (decided) raiseVerifyFailure(t, end.failure, raw.verdict!.reason);
       });
     }
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
-    const closed = end.ok && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
+    const closed = end.ok && !awaiting && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
     refresh(launcher()?.deps ?? l.deps, t.cause);
     if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
@@ -515,7 +588,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`
-        : end.ok
+        : awaiting
+          ? `${t.project}: #${t.id} waiting for your check`
+          : end.ok
           ? `${t.project}: done #${t.id}${closed.length ? ` (also closes ${closed.map((x) => `#${x}`).join(", ")}, finished by this run)` : ""}`
           : again
             ? `${t.project}: #${t.id} stopped (${end.failure}) — retry ${t.attempts + 1}/${ladder().length} ${dueIn(again.retryAt - now())}`
@@ -903,6 +978,71 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return "re-verify is not built yet";
     },
 
+    async acceptTodo(id, at) {
+      const t = ledger.todoById(id);
+      if (!t) return `No todo #${id}.`;
+      if (t.status !== "awaiting-acceptance") return `#${id} is not waiting for your check (it is ${t.status}).`;
+      const passes = { ...t.passes };
+      for (const i of acceptanceState(t.acceptance, t.passes).unmetHuman) passes[i.id] = { by: "operator", at };
+      ledger.transaction(() => {
+        ledger.updateTodo(id, { status: "done", passes, endedAt: at });
+        ledger.recordEvent("acceptance_accepted", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id }, cause: t.cause });
+        settleVerifyItems(t, at);
+      });
+      const done = ledger.todoById(id);
+      if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: id });
+      if (t.cause) ledger.closeSupersededTodos(t.cause.threadId, t.folder, id, at);
+      refresh(launcher()?.deps, t.cause);
+      return `#${id} accepted: done.`;
+    },
+
+    async rejectTodo(id, at) {
+      const t = ledger.todoById(id);
+      if (!t) return `No todo #${id}.`;
+      if (t.status !== "awaiting-acceptance") return `#${id} is not waiting for your check (it is ${t.status}).`;
+      ledger.transaction(() => {
+        ledger.updateTodo(id, { status: "failed", failure: "acceptance_rejected", result: "rejected at acceptance", endedAt: at });
+        ledger.recordEvent("acceptance_rejected", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id }, cause: t.cause });
+        settleVerifyItems(t, at);
+      });
+      refresh(launcher()?.deps, t.cause);
+      return `#${id} rejected: failed (acceptance_rejected).`;
+    },
+
+    async applyVerdict(id, v) {
+      const t = ledger.todoById(id);
+      if (!t) return `No todo #${id}.`;
+      if (t.status !== "failed" && t.status !== "awaiting-acceptance") return `#${id} is not failed or waiting for your check (it is ${t.status}).`;
+      const r = todoEndFor(v, { transient: false }, acceptanceState(t.acceptance, t.passes).complete);
+      const at = now();
+      let next: string;
+      if (!r.ok) {
+        ledger.updateTodo(id, { status: "failed", failure: r.failure, result: v.reason, endedAt: at });
+        settleVerifyItems(t, at, r.failure === "verify_unavailable" ? "verify_unavailable" : r.failure === "verdict:stale" ? "verdict_stale" : undefined);
+        raiseVerifyFailure(t, r.failure, v.reason);
+        next = `failed (${r.failure})`;
+      } else if ("awaitingAcceptance" in r) {
+        ledger.updateTodo(id, { status: "awaiting-acceptance", failure: null, result: v.reason, endedAt: at });
+        settleVerifyItems(t, at, "acceptance");
+        raiseAcceptance(t);
+        next = "waiting for your check";
+      } else {
+        ledger.updateTodo(id, { status: "done", failure: null, result: v.reason, endedAt: at });
+        settleVerifyItems(t, at);
+        const done = ledger.todoById(id);
+        if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: id });
+        next = "done";
+      }
+      ledger.recordEvent("verdict_applied", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id, verdict: v.verdict, next }, cause: t.cause });
+      refresh(launcher()?.deps, t.cause);
+      return `#${id}: ${next}.`;
+    },
+
+    async _finishForTest(end) {
+      const l = launcher();
+      if (l) await finish(end, l);
+    },
+
     async pump() {
       promoteDue();
       await pumpAll();
@@ -974,6 +1114,17 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const cut = ledger.listTodos({ statuses: ["running"] });
       for (const t of cut) {
         const head = readCommit(t.folder);
+        // Enforce: the restart cut a verification short (spec §6.3, 1.4.10). It is not a passing reason: a
+        // re-verify answers it, never a worker re-run.
+        if (cutDuringVerify(t)) {
+          const why = `interrupted by an engine restart during verification${head ? ` — stopped at: folder HEAD now ${head}` : ""}`;
+          ledger.updateTodo(t.id, { status: "failed", endedAt: opts.now, result: why, failure: "verify_unavailable" });
+          raiseVerifyFailure(t, "verify_unavailable", why);
+          if (t.lane === "main" && q.onFailure() === "pause" && queued(t.folder).length > 0) ledger.setTodoPaused(t.folder, `#${t.id} cut short by a restart`, opts.now);
+          ledger.recordEvent("todo_interrupted", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id: t.id, verifying: true }, cause: t.cause });
+          refresh(launcher()?.deps, t.cause);
+          continue;
+        }
         const result = `interrupted by an engine restart before it finished${head ? ` — stopped at: folder HEAD now ${head}` : ""}`;
         // A restart is a passing reason (ADR-0027): keep it as `retry` under the same ladder.
         const again = nextRetry(t.attempts, ladder(), opts.now);
