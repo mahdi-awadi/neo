@@ -4,7 +4,7 @@
 report from the ledger (default `data/ledger.db`, last 30 days). It opens the file with
 `readonly: true` and never writes.
 
-It reports, per UTC day and in total: dispatches, ok rate, tokens per dispatch (input plus output,
+It reports, per UTC day and in total: dispatches, ok rate, tokens per dispatch (input + output + cache read + cache creation,
 only for dispatches that carry tokens; the count without is shown), split by work class; window share
 (the highest `rate_limit_sample` utilisation per window type); and interventions per dispatch
 (`decision` rows plus `approval_timeout` events, divided by dispatches). `reopenedIncidents` and

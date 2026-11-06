@@ -384,6 +384,12 @@ export function addTokens(a: RunTokens | undefined, b: RunTokens | undefined): R
   };
 }
 
+/** One number for a token total: input + output + cache read + cache creation (W1 spec §6.9). Every
+ *  token metric (verify-metrics, the metrics snapshot) uses this sum. Absent = 0. */
+export function totalTokens(t: RunTokens | undefined): number {
+  return t ? t.input + t.output + t.cacheRead + t.cacheCreation : 0;
+}
+
 /** Map a Codex `turn.completed` usage block (cached input counts as cache read). */
 export function codexUsageTokens(usage: unknown): RunTokens | undefined {
   if (!usage || typeof usage !== "object") return undefined;

@@ -10,6 +10,7 @@
 // dollars. See docs/metrics.md.
 import { Database } from "bun:sqlite";
 import { LEDGER_PATH } from "../src/engine/ledger";
+import { totalTokens } from "../src/engine/session-runner";
 
 const DAY_MS = 86_400_000;
 const NOTE = "reopenedIncidents and mergedAgentPrsPerWeek are 0 until W2/W3 produce the data.";
@@ -101,7 +102,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
       const cls = typeof d.workClass === "string" ? d.workClass : "unknown";
       const t = d.tokens as Record<string, unknown> | undefined;
       const hasTokens = !!t && typeof t === "object";
-      const sum = hasTokens ? num(t.input) + num(t.output) : 0;
+      const sum = hasTokens ? totalTokens({ input: num(t.input), output: num(t.output), cacheRead: num(t.cacheRead), cacheCreation: num(t.cacheCreation) }) : 0;
       bump(e.at, (b) => {
         const c = b.cls.get(cls) ?? newAcc();
         b.cls.set(cls, c);
