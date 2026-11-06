@@ -24,6 +24,11 @@
   `docs/superpowers/specs/2026-11-06-wcca-w1-verified-done.md` (25/25 ticked), plan
   `docs/superpowers/plans/2026-11-06-wcca-w1.md`, ledger v19. Commits `3b1d8df`…`7e22d90`; the final planner
   review's 19 findings (1 critical) fixed test-first in `b450b4f`. Rollout (spec §13) is the operator's.
+- **W2 done on `dev` (not live until restart; `verify.bug` off by default, new loops start in observe):** ADR-0086,
+  ADR-0087 (proposed), spec `docs/superpowers/specs/2026-11-06-wcca-w2-find-the-bug.md` (T1–T29, T33 ticked), plan
+  `docs/superpowers/plans/2026-11-06-wcca-w2.md`, ledger v20. Commits `3589638`…`9f9f667`; the final planner review
+  (2 high, 9 medium) fixed test-first in `4e3421c`, `7c3838d`, `02637f4`, `9f9f667`. T30 waits on decision 4,
+  T31/T32 on decision 5 (prod incident sources refused until then).
 - Note: ADR-0083 (`bf45749`) moved the big/standard preamble ceilings to 5,900/5,550; use the current test
   values, not the 5,850 written below.
 

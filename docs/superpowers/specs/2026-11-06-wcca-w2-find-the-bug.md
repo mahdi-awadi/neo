@@ -1438,7 +1438,7 @@ not started before it.
 
 **Checkpoint DEC:** each decision-gated task ends with tsc + tests green and its own commit
 
-- [ ] T33 (D) Docs, examples, the end-to-end check, the final planner review — files: `docs/loops.md`, `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/loops/error-sweep.example.json`, `docs/loops/bisect.prompt.md`, `docs/tools/what-changed.md`, `/home/neo/agent/CLAUDE.md` (untracked), the ADR status lines; tests: the full suite, the tools-catalogue test, the review findings fixed test-first (2.9.7 example half, 2.11.3)
+- [x] T33 (D) Docs, examples, the end-to-end check, the final planner review — files: `docs/loops.md`, `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/loops/error-sweep.example.json`, `docs/loops/bisect.prompt.md`, `docs/tools/what-changed.md`, `/home/neo/agent/CLAUDE.md` (untracked), the ADR status lines; tests: the full suite, the tools-catalogue test, the review findings fixed test-first (2.9.7 example half, 2.11.3)
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054). The restart and any
 push or merge wait for the operator's fresh approval (ADR-0081). T30–T32 stay open until their decisions.
