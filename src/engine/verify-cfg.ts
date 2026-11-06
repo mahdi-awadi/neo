@@ -12,6 +12,23 @@ export interface VerifyProjectCfg {
   mode?: VerifyMode;
   checkRetries?: number;
   stopHook?: boolean;
+  /** W2: the find-the-bug flow for this project (overrides `verify.bug.enabled`). */
+  bug?: boolean;
+}
+
+/** W2 spec §11 `verify.bug`: the cause gate and the reproduction classifier. */
+export interface BugCfg {
+  enabled: boolean;
+  causeGate: boolean;
+  reproRuns: number;
+  controlRun: boolean;
+  maxTestFiles: number;
+  testGlobs: string[];
+  failExit: number[];
+  setupPatterns: string[];
+  assertionPatterns: string[];
+  junitMaxBytes: number;
+  causeFileMaxBytes: number;
 }
 
 export interface VerifyCfg {
@@ -52,6 +69,7 @@ export interface VerifyCfg {
   securitySignals: { enabled: boolean; scanPath: string; timeoutMs: number };
   heldOut: { root: string };
   pathKinds: { docs: string[] };
+  bug: BugCfg;
 }
 
 /** Defaults with the path fields in their raw (unresolved) form; `readVerifyCfg` resolves them. */
@@ -98,6 +116,23 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   securitySignals: { enabled: true, scanPath: RAW_DEFAULTS.scanPath, timeoutMs: 300_000 },
   heldOut: { root: RAW_DEFAULTS.heldOutRoot },
   pathKinds: { docs: ["**/*.md", "**/*.mdx", "**/*.txt", "**/*.rst", "docs/**"] },
+  bug: {
+    enabled: false,
+    causeGate: true,
+    reproRuns: 2,
+    controlRun: true,
+    maxTestFiles: 10,
+    testGlobs: ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "test/**", "tests/**", "**/*_test.go", "**/test_*.py", "**/*_test.py"],
+    failExit: [1],
+    setupPatterns: [
+      "Cannot find module", "Cannot find package", "ModuleNotFoundError", "ImportError", "SyntaxError", "error TS\\d+",
+      "is not a function", "is not exported", "does not provide an export named", "has no exported member", "undefined: \\w+",
+      "\\[build failed\\]", "no test files", "No tests found", "collected 0 items", "0 pass\\b[\\s\\S]*0 fail\\b",
+    ],
+    assertionPatterns: ["expect\\(", "AssertionError", "\\bassert", "Expected", "Received", "--- FAIL:", "\\(fail\\)", "✗"],
+    junitMaxBytes: 1_048_576,
+    causeFileMaxBytes: 2_097_152,
+  },
 };
 
 const obj = (v: unknown): Record<string, unknown> =>
@@ -129,9 +164,49 @@ function readProjects(raw: unknown): Record<string, VerifyProjectCfg> {
     if (m) p.mode = m;
     if (typeof r.checkRetries === "number" && Number.isInteger(r.checkRetries) && r.checkRetries >= 0) p.checkRetries = r.checkRetries;
     if (typeof r.stopHook === "boolean") p.stopHook = r.stopHook;
+    if (typeof r.bug === "boolean") p.bug = r.bug;
     out[name] = p;
   }
   return out;
+}
+
+const MAX_PATTERN_CHARS = 200;
+/** A pattern list; any pattern that is too long or does not compile keeps the whole default list. */
+const patternList = (v: unknown, d: string[]): string[] => {
+  const l = strList(v, d);
+  if (l === d) return d;
+  for (const p of l) {
+    if (p.length > MAX_PATTERN_CHARS) return d;
+    try { new RegExp(p); } catch { return d; }
+  }
+  return l;
+};
+const exitList = (v: unknown, d: number[]): number[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every((x) => typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 255)
+    ? (v as number[]).slice()
+    : d;
+
+function readBugCfg(raw: unknown): BugCfg {
+  const r = obj(raw);
+  const d = DEFAULT_VERIFY_CFG.bug;
+  return {
+    enabled: bool(r.enabled, d.enabled),
+    causeGate: bool(r.causeGate, d.causeGate),
+    reproRuns: posInt(r.reproRuns, d.reproRuns),
+    controlRun: bool(r.controlRun, d.controlRun),
+    maxTestFiles: posInt(r.maxTestFiles, d.maxTestFiles),
+    testGlobs: strList(r.testGlobs, d.testGlobs),
+    failExit: exitList(r.failExit, d.failExit),
+    setupPatterns: patternList(r.setupPatterns, d.setupPatterns),
+    assertionPatterns: patternList(r.assertionPatterns, d.assertionPatterns),
+    junitMaxBytes: posNum(r.junitMaxBytes, d.junitMaxBytes),
+    causeFileMaxBytes: posNum(r.causeFileMaxBytes, d.causeFileMaxBytes),
+  };
+}
+
+/** Whether the find-the-bug flow is on for one project: its own `bug` wins over `verify.bug.enabled`. */
+export function bugFor(cfg: VerifyCfg, project: string): boolean {
+  return cfg.projects[project]?.bug ?? cfg.bug.enabled;
 }
 
 /** Config `verify` (spec §10). `neoFolder` anchors relative `evidenceDir` and `heldOut.root`. */
@@ -186,6 +261,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     },
     heldOut: { root: underNeo(nonEmpty(obj(r.heldOut).root, RAW_DEFAULTS.heldOutRoot), neoFolder) },
     pathKinds: { docs: strList(obj(r.pathKinds).docs, d.pathKinds.docs) },
+    bug: readBugCfg(r.bug),
   };
 }
 

@@ -29,6 +29,11 @@ import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
+import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
+import {
+  readWhatChangedCfg, readIncidentsCfg, readObservabilityCfg, readBisectCfg,
+  type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
+} from "./engine/diagnose-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
@@ -348,6 +353,12 @@ export interface NeoConfig {
   noProgress?: NoProgressCfg;
   /** Keep the operator's order text verbatim in the brief (W1 spec §10). Off by default. */
   verbatimOrder?: VerbatimOrderCfg;
+  /** W2 (find-the-bug spec §11). All optional; `loadConfig` always fills them. */
+  loops?: LoopsCfg;
+  whatChanged?: WhatChangedCfg;
+  incidents?: IncidentsCfg;
+  observability?: ObservabilityCfg;
+  bisect?: BisectCfg;
   /** The repo scan (spec §7): how often git + GitHub are read for every tracked repo, and how long one
    *  git/gh call may take. Optional like `plans`; `loadConfig` always fills it. */
   github?: GithubCfg;
@@ -725,6 +736,11 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     verify: readVerifyCfg(fileCfg.verify, dir),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
+    loops: readLoopsCfg(fileCfg.loops),
+    whatChanged: readWhatChangedCfg(fileCfg.whatChanged),
+    incidents: readIncidentsCfg(fileCfg.incidents, (m) => console.warn(m)),
+    observability: readObservabilityCfg(fileCfg.observability),
+    bisect: readBisectCfg(fileCfg.bisect),
     github: readGithubCfg(fileCfg.github),
     projects: readProjectsCfg(fileCfg.projects),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",

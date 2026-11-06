@@ -556,3 +556,21 @@ test("sizes: the defaults when config.json has none; a configured field is read"
   writeFileSync(join(d, "config.json"), JSON.stringify({ sizes: { default: "standard", quick: { maxFiles: 0 } } }));
   expect(loadConfig(d).sizes).toEqual({ ...DEFAULT_SIZES_CFG, default: "standard" });
 });
+
+test("W2 config: loadConfig without the keys exposes the defaults", () => {
+  const c = loadConfig(dir());
+  expect(c.loops?.observeNewLoops).toBe(true);
+  expect(c.loops?.silentToken).toBe("");
+  expect(c.observability?.prodTelemetry).toBe("never");
+  expect(c.whatChanged?.enabled).toBe(false);
+  expect(c.incidents?.sources).toEqual([]);
+  expect(c.bisect?.guard).toBe(false);
+  expect(c.verify?.bug.enabled).toBe(false);
+});
+
+test("W2 config: config.json values are read", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ loops: { observeNewLoops: false }, observability: { prodTelemetry: "redacted" }, bisect: { guard: true } }));
+  const c = loadConfig(d);
+  expect([c.loops?.observeNewLoops, c.observability?.prodTelemetry, c.bisect?.guard]).toEqual([false, "redacted", true]);
+});

@@ -160,3 +160,38 @@ test("verify.lintLineMax: how many lint findings the result line names (default 
   expect(readVerifyCfg({ lintLineMax: -2 }, "/n").lintLineMax).toBe(3);
   expect(readVerifyCfg({ lintLineMax: 5 }, "/n").lintLineMax).toBe(5);
 });
+
+import { bugFor, DEFAULT_VERIFY_CFG as W2_DEFAULTS } from "../src/engine/verify-cfg";
+
+test("verify.bug: defaults (spec §11)", () => {
+  const b = readVerifyCfg(undefined, "/n").bug;
+  expect(b).toMatchObject({ enabled: false, causeGate: true, reproRuns: 2, controlRun: true, maxTestFiles: 10, failExit: [1], junitMaxBytes: 1_048_576, causeFileMaxBytes: 2_097_152 });
+  expect(b.testGlobs).toContain("**/*_test.go");
+  expect(b.setupPatterns).toContain("Cannot find module");
+  expect(b.assertionPatterns).toContain("AssertionError");
+  expect(b).toEqual(W2_DEFAULTS.bug);
+  for (const p of [...b.setupPatterns, ...b.assertionPatterns]) expect(() => new RegExp(p)).not.toThrow();
+});
+
+test("verify.bug: bad values keep their defaults", () => {
+  const d = W2_DEFAULTS.bug;
+  const b = readVerifyCfg({ bug: { enabled: "y", causeGate: 0, reproRuns: -1, controlRun: "n", maxTestFiles: 0, failExit: [0], junitMaxBytes: "x", causeFileMaxBytes: -2, setupPatterns: ["("], assertionPatterns: ["a".repeat(201)], testGlobs: [] } }, "/n").bug;
+  expect(b).toEqual(d);
+  expect(readVerifyCfg({ bug: { failExit: [256] } }, "/n").bug.failExit).toEqual([1]);
+  expect(readVerifyCfg({ bug: { failExit: [1.5] } }, "/n").bug.failExit).toEqual([1]);
+  expect(readVerifyCfg({ bug: "x" }, "/n").bug).toEqual(d);
+});
+
+test("verify.bug: good values are read", () => {
+  const b = readVerifyCfg({ bug: { enabled: true, reproRuns: 3, failExit: [1, 2], setupPatterns: ["boom"] } }, "/n").bug;
+  expect([b.enabled, b.reproRuns, b.failExit, b.setupPatterns]).toEqual([true, 3, [1, 2], ["boom"]]);
+});
+
+test("bugFor: the project's value over the global one", () => {
+  const c = readVerifyCfg({ bug: { enabled: true }, projects: { a: { bug: false }, b: { bug: true }, c: { bug: "x" } } }, "/n");
+  expect(bugFor(c, "a")).toBe(false);
+  expect(bugFor(c, "c")).toBe(true);
+  const off = readVerifyCfg({ projects: { b: { bug: true } } }, "/n");
+  expect(bugFor(off, "b")).toBe(true);
+  expect(bugFor(off, "z")).toBe(false);
+});
