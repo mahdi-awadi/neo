@@ -59,6 +59,14 @@ export interface GovernorCtx {
   mcpSource?: string;
   /** Set for a bug-flow dispatch (ADR-0086); the rule is T14's. */
   causeGate?: CauseGateCtx;
+  /** The folder the worker's shell is in for this call (ADR-0092), absolute. Relative paths and `cd`s start here;
+   *  the fence still judges them against `folder`. Absent = the project folder, as before. */
+  shellFolder?: string;
+}
+
+/** The one choice of where a call's relative paths start: the shell's folder, else the project folder. */
+function startOf(ctx: GovernorCtx): string {
+  return ctx.shellFolder ?? ctx.folder;
 }
 
 /** The OTHER project root `target` lies in (e.g. "/home/eticket-v3"), or undefined when it is in the
@@ -98,8 +106,8 @@ const CROSS = (dir: string) =>
 /** The other project a shell command writes into, or undefined (ADR-0031). Defense in depth: it reads
  *  the usual shapes (git -C / cd + git, --git-dir/--work-tree, redirections, cp/mv/tee/mkdir/sed -i)
  *  through the shared shell reader (bash-walk.ts). */
-function bashForeignWrite(command: string, folder: string, fence: ProjectFence): string | undefined {
-  return walkBash(command, folder, (seg) => {
+function bashForeignWrite(command: string, start: string, folder: string, fence: ProjectFence): string | undefined {
+  return walkBash(command, start, (seg) => {
     // Resolved against the shell's current folder, judged against the SESSION's own project.
     const at = (p: string) => foreignProject(resolve(resolve(seg.cwd), p), folder, fence);
     for (const r of seg.redirects) {
@@ -372,7 +380,7 @@ function causeGateVerdict(tool: string, input: Record<string, unknown>, ctx: Gov
   const failed: Verdict = { deny: causeGateReason(gate.allow) };
   let target: string | undefined;
   try {
-    target = causeGateTarget(tool, input, ctx.folder, gate);
+    target = causeGateTarget(tool, input, startOf(ctx), gate);
   } catch {
     return enforce ? failed : undefined;
   }
@@ -399,12 +407,12 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
 
   // The held-out suite is engine-only (ADR-0085 §9.6): checked before the lane rule and the safe-tool
   // allow, so no worker path reads or writes it. It only ever makes a decision stricter.
-  if (heldOutHit(tool, input, ctx.folder)) return { deny: HELD_OUT_DENY };
+  if (heldOutHit(tool, input, startOf(ctx))) return { deny: HELD_OUT_DENY };
 
   // A side lane (ADR-0057) never interferes with its project's main task: denied, never escalated —
   // the answer is always no. The normal rules below still apply to what the lane allows.
   if (ctx.lane) {
-    const why = laneVerdict(tool, input, { folder: ctx.folder, lane: ctx.lane });
+    const why = laneVerdict(tool, input, { folder: ctx.folder, lane: ctx.lane, start: startOf(ctx) });
     if (why) return { deny: why };
   }
 
@@ -427,7 +435,9 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
 
   if (FENCED_TOOLS.has(tool)) {
     const raw = tool === "NotebookEdit" ? input.notebook_path : input.file_path;
-    const path = typeof raw === "string" ? raw : "";
+    // A relative path starts in the shell's folder (S5, ADR-0092), but is judged against the project folder.
+    const given = typeof raw === "string" ? raw : "";
+    const path = given && ctx.shellFolder ? resolve(ctx.shellFolder, given) : given;
     // Another project is never a plain write (ADR-0031): the operator decides. Checked first, so a
     // symlink inside the folder that leads to another project is judged where it really leads.
     const other = path && ctx.projectFence ? foreignProject(path, ctx.folder, ctx.projectFence) : undefined;
@@ -444,15 +454,15 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
 
   if (tool === "Bash") {
     const command = typeof input.command === "string" ? input.command : "";
-    const other = ctx.projectFence ? bashForeignWrite(command, ctx.folder, ctx.projectFence) : undefined;
+    const other = ctx.projectFence ? bashForeignWrite(command, startOf(ctx), ctx.folder, ctx.projectFence) : undefined;
     if (other) return { escalate: CROSS(other), fenced: true };
     // The opt-in bisect guard (ADR-0086): no bisect in the main checkout, no oracle that decides nothing.
     if (bisectGuard?.enabled) {
-      const why = bisectDeny(command, ctx.folder, bisectGuard);
+      const why = bisectDeny(command, startOf(ctx), bisectGuard);
       if (why) return { deny: why };
     }
     // ADR-0081: prior standing permissions and project trust cannot approve publication.
-    const publication = publicationAction(command, ctx.folder);
+    const publication = publicationAction(command, startOf(ctx));
     if (publication) return {
       escalate: `${publication} needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed. ${command}`,
       fenced: true,

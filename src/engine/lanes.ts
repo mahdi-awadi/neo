@@ -122,8 +122,9 @@ function within(p: string, dir: string): boolean {
  *  write the project's files, run a git write or touch container lifecycle; `read-only` writes only in
  *  the temp dir. `code` works only in its worktree (the session folder): never the main project folder,
  *  never another branch, never a push, never container lifecycle. ADR-0057. */
-export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: { folder: string; lane: SessionLane }): string | undefined {
-  const { lane, folder } = ctx;
+export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: { folder: string; lane: SessionLane; start?: string }): string | undefined {
+  const { lane } = ctx;
+  const folder = ctx.start ?? ctx.folder; // where relative paths and `cd`s start: the shell's folder (ADR-0092)
   const kind = lane.kind;
   const no = (what: string) =>
     `side lane (${kind}): ${what} is not allowed — a side lane must not interfere with the project's main task. ` +

@@ -1803,3 +1803,52 @@ test("causeGate in RunDeps is engine-side only: never in the SDK options", async
   expect("causeGate" in seen).toBe(false);
   expect(JSON.stringify(Object.keys(seen))).not.toContain("causeGate");
 });
+
+// ---- ADR-0092 Task 3: one shell-folder log per query, shared by the hook and canUseTool ----
+const sfPre = (command: string, cwd: string) => ({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "t1", session_id: "s", transcript_path: "", cwd });
+const sfSig = { signal: new AbortController().signal };
+
+test("SF.4 runOrder shares one log between the hook and canUseTool", async () => {
+  const cmd = "echo x > ../../eticket-v3/f";
+  let verdict: { behavior?: string; message?: string } = {};
+  const q = (args: { options: any }) =>
+    (async function* () {
+      await args.options.hooks.PreToolUse[0].hooks[0](sfPre(cmd, "/home/gold/ui"), "t1", sfSig);
+      verdict = await args.options.canUseTool("Bash", { command: cmd }, { toolUseID: "t1", signal: sfSig.signal });
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    })();
+  await runOrder(order("x", "/home/gold"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: q as never, projectFence: { root: "/home" } } as never);
+  expect(verdict.behavior).toBe("deny");
+  expect(verdict.message).toContain("/home/eticket-v3");
+});
+
+test("SF.4b startOrder: a resume-missing restart builds a new log", async () => {
+  const cmd = "echo x > ../../eticket-v3/f";
+  const seen: string[] = [];
+  let n = 0;
+  const q = (args: { prompt: any; options: any }) => {
+    const call = ++n;
+    const gen = (async function* () {
+      yield { type: "system", subtype: "init", session_id: "s" };
+      if (call === 1) {
+        await args.options.hooks.PreToolUse[0].hooks[0](sfPre(cmd, "/home/gold/ui"), "t1", sfSig);
+        const v = await args.options.canUseTool("Bash", { command: cmd }, { toolUseID: "t1", signal: sfSig.signal });
+        seen.push(v.behavior);
+        yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: abc"], session_id: "s" };
+        return;
+      }
+      for await (const _ of args.prompt as AsyncIterable<any>) {
+        const v = await args.options.canUseTool("Bash", { command: cmd }, { toolUseID: "t1", signal: sfSig.signal });
+        seen.push(v.behavior);
+        yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+      }
+    })();
+    return Object.assign(gen, { interrupt: async () => {} });
+  };
+  const h = startOrder(order("x", "/home/gold"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: q as never, resume: "abc", projectFence: { root: "/home" } } as never);
+  await new Promise((r) => setTimeout(r, 200));
+  h.close?.();
+  await h.done.catch(() => {});
+  expect(seen[0]).toBe("deny");
+  expect(seen[1]).toBe("allow");
+});

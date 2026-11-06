@@ -20,7 +20,7 @@ export interface CheckpointWatch {
   onToolUse(id: string | undefined, name: string, input: unknown): void;
   onToolResult(id: string | undefined, isError: boolean): void;
   /** The deny reason for this tool call while armed; undefined = no opinion. */
-  steer(toolName: string, input: unknown): string | undefined;
+  steer(toolName: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined;
   armed(): Armed | undefined;
   disarm(): void;
   /** The latest measured occupancy (undefined until a turn on a known window). */
@@ -56,11 +56,11 @@ const isCommit = (name: string, input: unknown): boolean => name === "Bash" && C
 /** True for the tools a worker needs to write its handoff note: reading, `Write`/`Edit` of Neo's note
  *  for the folder (outside the repo, ADR-0029 — never the project's own HANDOFF.md), and a `Bash` made
  *  only of read/add/commit git commands. */
-export function steerAllows(folder: string, toolName: string, input: unknown): boolean {
+export function steerAllows(folder: string, toolName: string, input: unknown, shellFolder?: string): boolean {
   if (NOTE_SAFE_TOOLS.has(toolName)) return true;
   if (NOTE_WRITE_TOOLS.has(toolName)) {
     const fp = (input as { file_path?: unknown } | undefined)?.file_path;
-    return typeof fp === "string" && resolve(folder, fp) === neoNotePath(folder);
+    return typeof fp === "string" && resolve(shellFolder ?? folder, fp) === neoNotePath(folder); // a relative path starts in the shell (ADR-0092)
   }
   if (toolName !== "Bash") return false;
   const cmd = commandOf(input);
@@ -125,8 +125,8 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
       if (!commits.delete(id)) return;
       if (!isError) checkpoint();
     },
-    steer(toolName, input) {
-      if (!armedState || steerAllows(o.folder, toolName, input)) return undefined;
+    steer(toolName, input, call) {
+      if (!armedState || steerAllows(o.folder, toolName, input, call?.shellFolder)) return undefined;
       return checkpointSteer(armedState.occupancy, o.folder);
     },
     armed: () => armedState,

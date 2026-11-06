@@ -21,10 +21,10 @@ export const WRITE_TOOLS: Record<string, string> = { Write: "file_path", Edit: "
 export const READ_TOOLS = new Set(["Read", "Glob", "Grep", "NotebookRead", "ListMcpResources", "ReadMcpResource", "TodoWrite", "WebSearch"]);
 
 export interface PlanWatch {
-  onToolUse(id: string | undefined, tool: string, input: unknown): void;
+  onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void;
   onToolResult(id: string | undefined, isError: boolean): void;
   /** The STOP reason while the worker is held, else undefined (no opinion). */
-  steer(tool: string, input: unknown): string | undefined;
+  steer(tool: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined;
   /** The path of the plan the worker is held at, else undefined (ADR-0052: dispatch reads it). */
   held(): string | undefined;
   /** Settles when every card this watch started posting has landed (or failed). */
@@ -52,17 +52,18 @@ export function createPlanWatch(
   const everHeld = new Set<number>(); // every plan id this watch held
 
   /** `file` as a plan path relative to the run's folder, else undefined. */
-  const planPath = (file: unknown): string | undefined => {
+  const planPath = (file: unknown, shellFolder?: string): string | undefined => {
     if (typeof file !== "string" || !file) return undefined;
     const folder = run().folder;
-    const rel = relative(folder, resolve(folder, file));
+    // A relative path starts in the shell's folder (ADR-0092).
+    const rel = relative(folder, resolve(shellFolder ?? folder, file));
     if (!rel || rel.startsWith("..") || rel.startsWith(sep)) return undefined;
     return deps.cfg.paths.some((g) => new Bun.Glob(g).match(rel)) ? rel : undefined;
   };
 
-  const writtenPath = (tool: string, input: unknown): string | undefined => {
+  const writtenPath = (tool: string, input: unknown, shellFolder?: string): string | undefined => {
     const field = WRITE_TOOLS[tool];
-    return field && input && typeof input === "object" ? planPath((input as Record<string, unknown>)[field]) : undefined;
+    return field && input && typeof input === "object" ? planPath((input as Record<string, unknown>)[field], shellFolder) : undefined;
   };
 
   /** Still waiting for the operator: sent or unsent, gate `approval`. */
@@ -107,8 +108,8 @@ export function createPlanWatch(
   };
 
   return {
-    onToolUse(id, tool, input) {
-      const path = writtenPath(tool, input);
+    onToolUse(id, tool, input, shellFolder) {
+      const path = writtenPath(tool, input, shellFolder);
       if (path && id) pending.set(id, path);
     },
     onToolResult(id, isError) {
@@ -117,12 +118,12 @@ export function createPlanWatch(
       pending.delete(id);
       if (!isError) faults.guard("planWatch.written", () => written(path));
     },
-    steer(tool, input) {
+    steer(tool, input, call) {
       // Never throws: a throw here would also skip the context checkpoint's steer for this call.
       return faults.guard("planWatch.steer", () => {
         const plan = holding();
         if (!plan) return undefined;
-        if (READ_TOOLS.has(tool) || tool.startsWith("mcp__neo__") || writtenPath(tool, input)) return undefined;
+        if (READ_TOOLS.has(tool) || tool.startsWith("mcp__neo__") || writtenPath(tool, input, call?.shellFolder)) return undefined;
         return stopReason(deps, plan);
       });
     },

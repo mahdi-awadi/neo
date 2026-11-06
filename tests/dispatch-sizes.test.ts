@@ -478,3 +478,18 @@ test("review (AC 13): a run moved to big that ends with its plan waiting says so
   expect(ends[0]!.summary).toContain(PLAN_WAITS_TEXT);
   expect(replies.find((r) => r.text.startsWith("proj finished:"))!.text).toContain(PLAN_WAITS_TEXT);
 });
+
+test("a quick dispatch passes the call's id and shell folder to its guard (ADR-0092)", async () => {
+  const { root, dir } = project();
+  mkdirSync(join(dir, "ui"));
+  writeFileSync(join(dir, "ui", "package.json"), '{ "version": "1.0.0" }\n');
+  const { d } = makeDeps();
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "bump it", d, 1, { start: start as never, root, size: "quick" });
+  await settle();
+  const input = { command: "sed -i 's/1.0.0/1.0.1/' package.json" };
+  const why = ctl.h!.contextSteer?.("Bash", input, { id: "t1", shellFolder: join(dir, "ui") });
+  expect(typeof why).toBe("string");
+  expect(() => ctl.h!.onToolUse?.("t1", "Bash", input, join(dir, "ui"))).not.toThrow();
+  expect(ctl.h!.contextSteer?.("Bash", input, { id: "t1", shellFolder: join(dir, "ui") })).toBeUndefined(); // no second move
+});

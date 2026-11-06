@@ -1566,7 +1566,7 @@ export async function dispatchToProject(
           watch?.onUsage(model, usage);
           probe?.onUsage();
         },
-        onToolUse: (id, toolName, input) => {
+        onToolUse: (id, toolName, input, shellFolder) => {
           workSinceDigest = true;
           // Polling a background job with the same input is waiting, not looping.
           if (!loopExempt.has(toolName) && spin.tool(toolName, createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex"))) {
@@ -1574,8 +1574,8 @@ export async function dispatchToProject(
           }
           noProgress?.onToolUse(id, toolName, input);
           watch?.onToolUse(id, toolName, input);
-          planWatch?.onToolUse(id, toolName, input);
-          guard?.onToolUse(id, toolName, input);
+          planWatch?.onToolUse(id, toolName, input, shellFolder);
+          guard?.onToolUse(id, toolName, input, shellFolder);
           probe?.onToolUse(id, toolName, input);
         },
         onToolResult: (id, isError, text) => {
@@ -1591,7 +1591,7 @@ export async function dispatchToProject(
         // A big run's guard has no opinion (it only measures at the end): it is not a steer.
         contextSteer:
           watch || planWatch || steering
-            ? (tool, input) => planWatch?.steer(tool, input) ?? steering?.steer(tool, input) ?? (commitBrief ? undefined : watch?.steer(tool, input))
+            ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call) ?? (commitBrief ? undefined : watch?.steer(tool, input, call))
             : undefined,
         onTurnComplete: (result) => {
           lastActivityAt = now();

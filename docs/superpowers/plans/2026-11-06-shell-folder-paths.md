@@ -93,7 +93,7 @@ and with it the project fence, the held-out fence and the cause gate.
   branch of Tasks 2, 4, 5 it selects (S3: agent rule; S4: fallback on/off; S5: file-tool paths follow the shell or
   not).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add spike/shell-folder-probe.ts docs/sdk-notes.md
@@ -154,7 +154,7 @@ test("SF.2 the log notes by tool-use id, stays bounded, drops on result, never t
 
 - [x] **Step 4: Run the tests to see them pass** — `bun test tests/shell-folder.test.ts` → PASS.
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(governor): shell folder resolver and per-run record (ADR-0092)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(governor): shell folder resolver and per-run record (ADR-0092)"`
 
 ### Task 3: The hook notes, `canUseTool` reads, the stream observers get the folder
 
@@ -174,7 +174,7 @@ test("SF.2 the log notes by tool-use id, stays bounded, drops on result, never t
   `buildCanUseTool`'s third callback argument gains `toolUseID?: string; agentID?: string`; the event kind
   `shell_folder_unknown` (data `{ tool }`).
 
-- [ ] **Step 1: Write the failing tests** (`tests/governor-shell-folder.test.ts`)
+- [x] **Step 1: Write the failing tests** (`tests/governor-shell-folder.test.ts`)
 
 ```ts
 const FENCE = { root: "/home" };
@@ -212,9 +212,9 @@ test("SF.18 a Bash call with no noted folder records shell_folder_unknown once p
   expects a deny whose message names `/home/eticket-v3`. A second test: in `startOrder`, a resume-missing restart
   builds a new log (the second query's `canUseTool` for `"t1"` finds no folder and allows the same command).
 
-- [ ] **Step 2: Run them to see them fail** — `bun test tests/governor-shell-folder.test.ts tests/session-runner.test.ts`.
+- [x] **Step 2: Run them to see them fail** — `bun test tests/governor-shell-folder.test.ts tests/session-runner.test.ts`.
 
-- [ ] **Step 3: Implement the wiring (spec §3.3)**
+- [x] **Step 3: Implement the wiring (spec §3.3)**
 
   - `governorCtxFor` adds `shellFolder` when defined.
   - Hook: `const at = more?.shells?.note(toolUseId ?? input.tool_use_id, (input as { cwd?: unknown }).cwd, input.agent_id)`,
@@ -226,7 +226,7 @@ test("SF.18 a Bash call with no noted folder records shell_folder_unknown once p
     `query()` call and pass `{ shells }`. Their `onToolUse` wrapper passes `shells.of(id) ?? order.folder` as the
     4th argument; their `onToolResult` wrapper calls `shells.drop(id)` after the observers.
 
-- [ ] **Step 4: Run the tests** — the two files PASS; then the full `bun test` (background) and `bunx tsc --noEmit`
+- [x] **Step 4: Run the tests** — the two files PASS; then the full `bun test` (background) and `bunx tsc --noEmit`
   are green, and `tests/governor-hook.test.ts`, `tests/approval-resilience.test.ts`, the Codex dispatch tests
   (SF.19) pass unedited.
 
@@ -246,7 +246,7 @@ test("SF.18 a Bash call with no noted folder records shell_folder_unknown once p
 - Produces: private `startOf(ctx: GovernorCtx): string`; `bashForeignWrite(command: string, start: string, folder: string, fence: ProjectFence)`;
   `laneVerdict(tool, input, ctx: { folder: string; lane: SessionLane; start?: string })`.
 
-- [ ] **Step 1: Write the failing tests** (`decide` directly; paths that do not exist, as the fence tests use)
+- [x] **Step 1: Write the failing tests** (`decide` directly; paths that do not exist, as the fence tests use)
 
 ```ts
 const ctx = (shellFolder?: string): GovernorCtx => ({ folder: "/home/gold", outOfFolderWrites: "allow", projectFence: { root: "/home" }, ...(shellFolder ? { shellFolder } : {}) });
@@ -284,9 +284,9 @@ test("SF.7 the cause gate reads from the shell folder", () => {
   the governor half of SF.16 per S5 (Write `file_path: "package.json"`, shell `/home/gold/ui`: the fence and the
   in-folder test see `/home/gold/ui/package.json`).
 
-- [ ] **Step 2: Run them to see them fail** — `bun test tests/governor-shell-folder.test.ts`.
+- [x] **Step 2: Run them to see them fail** — `bun test tests/governor-shell-folder.test.ts`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
   `startOf(ctx)` is the one choice of start. `bashForeignWrite(command, start, folder, fence)` walks from `start`
   and calls `foreignProject(resolve(seg.cwd, p), folder, fence)`. `decide` passes `startOf(ctx)` to `heldOutHit`,
@@ -294,7 +294,7 @@ test("SF.7 the cause gate reads from the shell folder", () => {
   a relative file-tool path is made absolute with `resolve(startOf(ctx), path)` before the fence, `insideFolder`
   and `heldOutHit`; otherwise file-tool paths stay as they are.
 
-- [ ] **Step 4: Run the tests** — the new file PASSES; `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
+- [x] **Step 4: Run the tests** — the new file PASSES; `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
   `tests/bisect-guard.test.ts`, `tests/publication-policy.test.ts` pass unedited; full `bun test` and `bunx tsc --noEmit` green.
 
 - [ ] **Step 5: Commit** — `git commit -m "fix(governor): fence, held-out, cause gate, lanes, bisect and publication read from the shell folder (ADR-0092)"`
@@ -314,7 +314,7 @@ test("SF.7 the cause gate reads from the shell folder", () => {
   `SizeGuard.steer(tool: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined`;
   `SizeGuard.onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void`.
 
-- [ ] **Step 1: Write the failing tests** (reuse the file's `fakeFiles`, `guard`, `abs`, `FOLDER` helpers)
+- [x] **Step 1: Write the failing tests** (reuse the file's `fakeFiles`, `guard`, `abs`, `FOLDER` helpers)
 
 ```ts
 test("SF.11 touchOf reads a Bash write from the shell folder (the old reading is kept as a test)", () => {
@@ -350,9 +350,9 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
   - Per S5: the plan-watch half of SF.16 (a relative plan path written from a shell sub-folder is matched against
     the plan paths from that folder) — only if S5 says file paths follow the shell.
 
-- [ ] **Step 2: Run them to see them fail** — `bun test tests/size-guard.test.ts tests/dispatch-sizes.test.ts`.
+- [x] **Step 2: Run them to see them fail** — `bun test tests/size-guard.test.ts tests/dispatch-sizes.test.ts`.
 
-- [ ] **Step 3: Implement (spec §3.4)**
+- [x] **Step 3: Implement (spec §3.4)**
 
   `touchOf`: `const start = o.shellFolder ?? o.folder`; the Bash walk starts at `start`; `at(p)` uses `start` for a
   relative file-tool path only per S5; `add()` still tests against `realish(resolve(o.folder))`. In the guard: a
@@ -363,7 +363,7 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
   planWatch?.steer(tool, input) ?? steering?.steer(tool, input, call) ?? (commitBrief ? undefined : watch?.steer(tool, input))`
   and `guard?.onToolUse(id, toolName, input, shellFolder)`.
 
-- [ ] **Step 4: Run the tests** — both files PASS; every existing size-guard, size-measure, size-tools and dispatch
+- [x] **Step 4: Run the tests** — both files PASS; every existing size-guard, size-measure, size-tools and dispatch
   test passes unedited; full `bun test` and `bunx tsc --noEmit` green.
 
 - [ ] **Step 5: Commit** — `git commit -m "fix(sizes): the upgrade guard counts the file the shell really writes (gold #1190, ADR-0092)"`

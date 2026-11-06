@@ -435,3 +435,60 @@ test("review: end says when a run moved to big ends with its plan waiting for Ap
   const c = guard("big");
   expect(c.sg.end({ planAwaiting: true }).planWaits).toBeUndefined();
 });
+
+// ---- ADR-0092 Task 5: the guard counts the file the shell really writes ----
+
+test("SF.11 touchOf reads a Bash write from the shell folder (the old reading is kept as a test)", () => {
+  const files = fakeFiles({ "ui/package.json": '{ "version": "1.0.0" }\n' });
+  const input = { command: "sed -i 's/1.0.0/1.0.1/' package.json" };
+  expect(touchOf("Bash", input, { folder: FOLDER, shellFolder: abs("ui"), files }).paths).toEqual([{ path: "ui/package.json", lines: 0, created: false }]);
+  expect(touchOf("Bash", input, { folder: FOLDER, files }).paths).toEqual([{ path: "package.json", lines: 0, created: true }]);
+});
+
+test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (deps), never big", () => {
+  const { sg, ups } = guard("quick", { files: fakeFiles({ "ui/package.json": '{ "version": "1.0.0" }\n' }) });
+  const input = { command: "sed -i 's/1.0.0/1.0.1/' package.json" };
+  const call = { id: "t1", shellFolder: abs("ui") };
+  expect(typeof sg.steer("Bash", input, call)).toBe("string"); // the one up-steer
+  expect(ups).toEqual([expect.objectContaining({ from: "quick", to: "standard", rule: "deps", path: "ui/package.json" })]);
+  expect(sg.planFirst()).toBe(false);
+  expect(sg.steer("Bash", input, call)).toBeUndefined(); // the same call then runs
+});
+
+test("SF.13 a touch the stream built first is replaced by the hook's", () => {
+  const { sg, ups } = guard("quick");
+  const run = (id: string, tool: string, input: unknown, shellFolder?: string) => {
+    const why = sg.steer(tool, input, { id, ...(shellFolder ? { shellFolder } : {}) });
+    sg.onToolUse(id, tool, input, shellFolder);
+    sg.onToolResult(id, false);
+    return why;
+  };
+  // The stream reports the call first (project folder), then the hook's folder arrives.
+  const input = { command: "echo x >> notes.txt" };
+  sg.onToolUse("t1", "Bash", input, FOLDER);
+  expect(sg.steer("Bash", input, { id: "t1", shellFolder: abs("ui") })).toBeUndefined();
+  sg.onToolResult("t1", false);
+  expect(run("t2", "Write", { file_path: abs("ui/notes.txt"), content: "x\n" })).toBeUndefined(); // the same file
+  for (const n of [1, 2, 3, 4]) expect(run(`n${n}`, "Write", { file_path: abs(`ui/a${n}.ts`), content: "x\n" })).toBeUndefined();
+  expect(ups).toEqual([]);
+});
+
+test("SF.14 two identical calls in flight from two shell folders count two files", () => {
+  const { sg, ups } = guard("quick");
+  const input = { command: "echo x >> notes.txt" };
+  sg.steer("Bash", input, { id: "t1", shellFolder: abs("ui") });
+  sg.steer("Bash", input, { id: "t2", shellFolder: abs("api") });
+  sg.onToolUse("t1", "Bash", input, abs("ui"));
+  sg.onToolUse("t2", "Bash", input, abs("api"));
+  sg.onToolResult("t1", false);
+  sg.onToolResult("t2", false);
+  for (const n of [1, 2, 3]) {
+    const f = { file_path: abs(`b${n}.ts`), content: "x\n" };
+    expect(sg.steer("Write", f, { id: `w${n}` })).toBeUndefined();
+    sg.onToolUse(`w${n}`, "Write", f);
+    sg.onToolResult(`w${n}`, false);
+  }
+  const f4 = { file_path: abs("b4.ts"), content: "x\n" };
+  expect(typeof sg.steer("Write", f4, { id: "w4" })).toBe("string");
+  expect(ups).toHaveLength(1);
+});

@@ -28,6 +28,7 @@ import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-
 import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
 import { basename } from "node:path";
+import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
 import {
   Codex,
@@ -184,13 +185,14 @@ export interface RunHandlers {
   /** Raw stream facts for the context checkpoint watch (ADR-0021): each assistant message's model +
    *  usage, each tool call, and each tool result. Observers only — never change the run. */
   onUsage?: (model: string | undefined, usage: Record<string, number>) => void;
-  onToolUse?: (id: string | undefined, name: string, input: unknown) => void;
+  /** `shellFolder`: the folder the call's shell was in (ADR-0092); the project folder when the CLI did not say. */
+  onToolUse?: (id: string | undefined, name: string, input: unknown, shellFolder?: string) => void;
   onToolResult?: (id: string | undefined, isError: boolean, text?: string) => void;
   /** An SDK `task_*` system message (ADR-0058): the task the CLI runs a tool call as. */
   onTask?: (m: Record<string, unknown>) => void;
   /** Consulted by the governor hook BEFORE the governor: a returned reason DENIES the tool call with
    *  that reason (an armed context checkpoint, ADR-0021); undefined = no opinion. Claude only. */
-  contextSteer?: (toolName: string, input: unknown) => string | undefined;
+  contextSteer?: (toolName: string, input: unknown, call?: { id?: string; shellFolder: string }) => string | undefined;
   /** Structured diagnostic events (session lifecycle). The engine wires this to ledger.recordEvent;
    *  a bare worker leaves it unset. NEVER carries message bodies — kinds + small metadata only. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
@@ -504,7 +506,7 @@ export const NATIVE_ASK_STEER =
   "Not sent: AskUserQuestion cannot carry what the operator needs to decide. Raise this decision with the ask_operator tool instead, written for a non-technical reader: a plain title, a context (what is happening and why a choice is needed), 2–5 options each with a short label and an explanation of what happens if it is picked, and the recommended option with a one-line reason. One decision per call; then check-point and STOP.";
 
 /** The one place a governor context is built, so the hook and canUseTool judge alike. Undefined fields are omitted. */
-export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx }): GovernorCtx {
+export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string }): GovernorCtx {
   return {
     folder: o.folder,
     outOfFolderWrites: o.outOfFolderWrites,
@@ -512,7 +514,13 @@ export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFold
     ...(o.lane ? { lane: o.lane } : {}),
     ...(o.mcpSource ? { mcpSource: o.mcpSource } : {}),
     ...(o.causeGate ? { causeGate: o.causeGate } : {}),
+    ...(o.shellFolder ? { shellFolder: o.shellFolder } : {}),
   };
+}
+
+/** Per-query call facts the hook and canUseTool share (ADR-0092): where each call's shell stood. */
+export interface CallGovernance {
+  shells?: ShellFolderLog;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -526,10 +534,12 @@ export function buildCanUseTool(
   projectFence?: ProjectFence,
   lane?: SessionLane,
   causeGate?: CauseGateCtx,
+  more?: CallGovernance,
 ) {
+  let unknownReported = false; // shell_folder_unknown: once per run
   // Customer work never gets the operator's standing write approval (ADR-0012).
   const writes: OutOfFolderWrites = source === "customer" ? "ask" : outOfFolderWrites;
-  return async (tool: string, input: Record<string, unknown>, sdk?: { signal?: AbortSignal; mcpServer?: { name?: string; source?: string } }) => {
+  return async (tool: string, input: Record<string, unknown>, sdk?: { signal?: AbortSignal; mcpServer?: { name?: string; source?: string }; toolUseID?: string; agentID?: string }) => {
     // An observer: a throwing handler must never change the decision.
     const report = (verdict: "allow" | "auto" | "escalate" | "deny"): void => {
       try {
@@ -556,7 +566,12 @@ export function buildCanUseTool(
         return { behavior: "deny", message: NATIVE_ASK_STEER };
       }
       const mcpSource = sdk?.mcpServer?.source;
-      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate }));
+      const at = more?.shells?.of(sdk?.toolUseID, sdk?.agentID);
+      if (tool === "Bash" && !at && more?.shells && !unknownReported) {
+        unknownReported = true;
+        handlers.onEvent?.("shell_folder_unknown", { tool });
+      }
+      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at }));
       if ("allow" in verdict) {
         report("allow");
         return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
@@ -618,12 +633,18 @@ function markedBash(tool: string, input: unknown, toolUseId: string | undefined)
 //
 // An armed context checkpoint (ADR-0021) speaks first, through `steer`: its reason DENIES the call,
 // telling the worker to write its handoff note and end the turn. A throwing steer has no opinion.
-export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane, causeGate?: CauseGateCtx) {
+export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolderWrites = "ask", steer?: RunHandlers["contextSteer"], projectFence?: ProjectFence, lane?: SessionLane, causeGate?: CauseGateCtx, more?: CallGovernance) {
   return async (input: HookInput, toolUseId: string | undefined, _opts: { signal: AbortSignal }): Promise<GovernorHookOutput> => {
     if (input.hook_event_name !== "PreToolUse") return {};
+    let at: string | undefined;
+    try {
+      at = more?.shells?.note(toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, (input as { cwd?: unknown }).cwd, (input as { agent_id?: string }).agent_id);
+    } catch {
+      at = undefined;
+    }
     let steered: string | undefined;
     try {
-      steered = steer?.(input.tool_name, input.tool_input);
+      steered = steer?.(input.tool_name, input.tool_input, { id: toolUseId ?? (input as { tool_use_id?: string }).tool_use_id, shellFolder: at ?? folder });
     } catch {
       steered = undefined;
     }
@@ -631,7 +652,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     let reason: string;
     try {
       const mcpSource = (input as { mcp_server?: { source?: string } }).mcp_server?.source;
-      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate }));
+      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
       if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId) ?? {};
@@ -670,6 +691,7 @@ function sdkOptions(
   projectFence?: ProjectFence,
   lane?: SessionLane,
   causeGate?: CauseGateCtx,
+  more?: CallGovernance,
 ): Record<string, unknown> {
   // The hook and canUseTool must judge alike, so the customer rule is applied once, here too.
   const writes: OutOfFolderWrites = order.source === "customer" ? "ask" : outOfFolderWrites;
@@ -692,12 +714,24 @@ function sdkOptions(
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
     settings: WORKER_SETTINGS,
-    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate),
+    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, more),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
     hooks: {
-      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate)] }],
+      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, more)] }],
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
+    },
+  };
+}
+
+/** The handlers with the stream observers told each call's shell folder, and the record dropped on the result. */
+function withShellFolders(handlers: RunHandlers, shells: ShellFolderLog, projectFolder: string): RunHandlers {
+  return {
+    ...handlers,
+    onToolUse: (id, name, input) => handlers.onToolUse?.(id, name, input, shells.of(id) ?? projectFolder),
+    onToolResult: (id, isError, text) => {
+      handlers.onToolResult?.(id, isError, text);
+      shells.drop(id);
     },
   };
 }
@@ -1332,9 +1366,11 @@ async function runClaudeOrder(
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
   const run = (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
-    const options = sdkOptions(order, handlers, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate);
+    const shells = createShellFolderLog();
+    const h = withShellFolders(handlers, shells, order.folder);
+    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells });
     if (d.abortController) options.abortController = d.abortController;
-    return consumeStream(query({ prompt: order.task, options }), handlers);
+    return consumeStream(query({ prompt: order.task, options }), h);
   };
   const first = await run(deps);
   if (!first.resumeMissing || !deps.resume) return first;
@@ -1421,15 +1457,17 @@ function startClaudeOrder(
   // Wraps (never replaces) the caller's own handlers.
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
   const toolCalls = createToolCalls();
+  let shells = createShellFolderLog(); // one per query(): a restart starts a new one
   const tracked: RunHandlers = {
     ...handlers,
     onToolUse: (id, name, input) => {
       toolCalls.onToolUse(id, name, input);
-      handlers.onToolUse?.(id, name, input);
+      handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder);
     },
     onToolResult: (id, isError, text) => {
       toolCalls.onToolResult(id, text);
       handlers.onToolResult?.(id, isError, text);
+      shells.drop(id);
     },
     onTask: (m) => {
       toolCalls.onTask(m);
@@ -1465,7 +1503,8 @@ function startClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate) });
+    shells = createShellFolderLog();
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells }) });
     return consumeStream(queryObj, tracked);
   };
 

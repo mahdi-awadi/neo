@@ -270,8 +270,10 @@ export function commandHeads(words: string[]): string[] {
 /** What one tool call changes or runs, from its input (spec §5.1). Paths are folder-relative; a path
  *  outside the folder is not the project's change and is dropped. Bash writes count 0 lines (the commit
  *  measure counts them). `service` is the guard's to set. */
-export function touchOf(tool: string, input: unknown, o: { folder: string; files?: GuardFiles }): Touch {
+export function touchOf(tool: string, input: unknown, o: { folder: string; shellFolder?: string; files?: GuardFiles }): Touch {
   const files = o.files ?? realGuardFiles;
+  // Where the call's relative paths start: the shell's folder (ADR-0092). The change is still the project's (`root`).
+  const start = o.shellFolder ?? o.folder;
   const inp = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const root = realish(resolve(o.folder));
   const paths = new Map<string, { path: string; lines: number; created: boolean }>();
@@ -284,7 +286,7 @@ export function touchOf(tool: string, input: unknown, o: { folder: string; files
     if (had) had.lines += lines(abs);
     else paths.set(rel, { path: rel, lines: lines(abs), created: !files.exists(abs) });
   };
-  const at = (p: unknown): string | undefined => (typeof p === "string" && p ? resolve(o.folder, p) : undefined);
+  const at = (p: unknown): string | undefined => (typeof p === "string" && p ? resolve(start, p) : undefined);
   const old = (abs: string) => files.read(abs, READ_MAX_BYTES) ?? "";
   /** One Edit's lines: the multiset difference × the matches when it replaces all. */
   const editLines = (text: string, e: Record<string, unknown>): number => {
@@ -303,7 +305,7 @@ export function touchOf(tool: string, input: unknown, o: { folder: string; files
     });
   } else if (tool === "NotebookEdit" && target) add(target, () => linesOf(str(inp.new_source)).length);
   else if (tool === "Bash" && typeof inp.command === "string") {
-    walkBash(inp.command, o.folder, (seg) => {
+    walkBash(inp.command, start, (seg) => {
       touch.commands.push(...commandHeads(seg.words));
       // `sed -i SCRIPT FILE…`: writeTargets names every word; the script (no -e/-f given) is not a file.
       const script = seg.words[0] === "sed" && !seg.words.some((w) => /^(?:-e|-f|--expression|--file)/.test(w)) ? seg.words.slice(1).find((w) => !w.startsWith("-")) : undefined;
@@ -357,8 +359,8 @@ export interface SizeEnd {
 export interface SizeGuard {
   size(): OrderSize;
   /** The steer: a deny reason or undefined (no opinion). It never throws and never allows. */
-  steer(tool: string, input: unknown): string | undefined;
-  onToolUse(id: string | undefined, tool: string, input: unknown): void;
+  steer(tool: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined;
+  onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void;
   onToolResult(id: string | undefined, isError: boolean): void;
   /** Another part of the engine found the order bigger (the plan gate held a plan). No deny. */
   raise(to: OrderSize, facts: Pick<SizeUp, "rule"> & Partial<SizeUp>): void;
@@ -389,13 +391,15 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
   let sofar = { files: new Map<string, number>(), services: new Set<string>() };
   const pending = new Map<string, Touch>();
   const seen = new Map<string, Touch>();
+  // The same, by tool-use id: two identical calls from two shell folders are two touches (ADR-0092).
+  const seenById = new Map<string, Touch>();
   const ctx = { project: o.project, folder: o.folder };
 
   const hasFile = (rel: string) => files.exists(join(o.folder, rel));
   const ignored = (p: string) => rules.ignore.some((g) => g.match(p));
-  const key = (tool: string, input: unknown) => `${tool}\0${JSON.stringify(input) ?? ""}`;
-  const build = (tool: string, input: unknown): Touch => {
-    const t = touchOf(tool, input, { folder: o.folder, files });
+  const key = (tool: string, input: unknown, shellFolder?: string) => `${tool}\0${shellFolder ?? ""}\0${JSON.stringify(input) ?? ""}`;
+  const build = (tool: string, input: unknown, shellFolder?: string): Touch => {
+    const t = touchOf(tool, input, { folder: o.folder, ...(shellFolder ? { shellFolder } : {}), files });
     for (const p of t.paths) {
       const service = serviceOf(p.path, rules, hasFile);
       if (service) p.service = service;
@@ -435,17 +439,27 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
     return typeof file === "string" && MARKDOWN.match(relative(o.folder, resolve(o.folder, file)));
   };
 
-  const judge = (tool: string, input: unknown): string | undefined => {
+  const judge = (tool: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined => {
     if (sideStop) return READ_TOOLS.has(tool) ? undefined : sideStopSteer(last!);
     if (planFirst) {
       if (!o.planApproved()) return planFirstLets(tool, input) ? undefined : planFirstSteer(last!);
       planFirst = false;
     }
     if (size === "big") return undefined;
-    const touch = build(tool, input);
-    seen.delete(key(tool, input));
-    seen.set(key(tool, input), touch);
+    const touch = build(tool, input, call?.shellFolder);
+    seen.delete(key(tool, input, call?.shellFolder));
+    seen.set(key(tool, input, call?.shellFolder), touch);
     if (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value!);
+    if (call?.id) {
+      seenById.delete(call.id);
+      seenById.set(call.id, touch);
+      if (seenById.size > SEEN_MAX) seenById.delete(seenById.keys().next().value!);
+      // The stream may have reported this call first, with the project folder: the hook's folder replaces it.
+      if (pending.has(call.id)) {
+        if (touch.paths.length) pending.set(call.id, touch);
+        else pending.delete(call.id);
+      }
+    }
 
     let judged;
     if (touch.commit && o.baseline) {
@@ -472,19 +486,19 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
 
   return {
     size: () => size,
-    steer(tool, input) {
+    steer(tool, input, call) {
       // Closed on error, unlike the hook's open path for a throwing steer (spec §5.4).
       try {
-        return judge(tool, input);
+        return judge(tool, input, call);
       } catch (err) {
         faults.report("sizeGuard", err, ctx);
         return GUARD_ERROR_TEXT;
       }
     },
-    onToolUse(id, tool, input) {
+    onToolUse(id, tool, input, shellFolder) {
       if (!id || size === "big") return;
       faults.guard("sizeGuard.onToolUse", () => {
-        const touch = seen.get(key(tool, input)) ?? build(tool, input);
+        const touch = seenById.get(id) ?? seen.get(key(tool, input, shellFolder)) ?? build(tool, input, shellFolder);
         if (touch.paths.length) pending.set(id, touch);
       }, ctx);
     },
