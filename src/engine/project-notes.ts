@@ -184,7 +184,7 @@ export type NoteToolSender = SenderCtx & { sessionId: string; orderId: string; w
 
 /** One consult run (ADR-0050 §6): a read-only one-shot run in `folder` that answers `prompt`, forking
  *  the SDK session `forkFrom` when given. Never a registry session. */
-export type ConsultRunner = (job: { folder: string; forkFrom?: string; prompt: string; cause?: Cause; workClass: WorkClass }) => Promise<{
+export type ConsultRunner = (job: { folder: string; forkFrom?: string; prompt: string; cause?: Cause; workClass: WorkClass; todoId?: number }) => Promise<{
   answer: string;
   ok: boolean;
   reason?: string;

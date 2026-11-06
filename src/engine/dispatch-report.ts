@@ -12,6 +12,7 @@
 import { git, uncommittedFrom } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
+import { checkSignature, firstErrorLine } from "./verify";
 
 /** Where an interrupted dispatch stopped — what the dispatcher needs to resume it. */
 export interface StopPoint {
@@ -250,4 +251,65 @@ export function createSpinWatch(o: { digests: number; toolLoopLimit: number }) {
       callAlerted = false;
     },
   };
+}
+
+/** One no-progress trigger (spec §6.7): the signature that reached `repeat`, how often, and the raw command and line. */
+export interface NoProgressHit {
+  signature: string;
+  count: number;
+  command: string;
+  line: string;
+}
+
+/** Counts check-failure signatures in one run, no AI (spec §6.7). A signature is `normalize(command) + "\0" +
+ *  firstErrorLine(output)` (verify.ts `checkSignature`, the one shape `failureSignature` uses too). Sources: a
+ *  worker Bash call whose command matches `pattern` and whose result is an error, and every failed verification
+ *  (`fail`). Occurrences need not be consecutive. A signature triggers when it first reaches `repeat`, and at most
+ *  `maxPerRun` triggers fire in the run. */
+export function createCheckFailureWatch(o: { repeat: number; pattern: string; maxPerRun?: number }) {
+  const re = new RegExp(o.pattern);
+  const counts = new Map<string, number>();
+  const raw = new Map<string, { command: string; line: string }>();
+  const calls = new Map<string, string>(); // tool-use id → a matching Bash command
+  let fired = 0;
+  const max = o.maxPerRun ?? Number.POSITIVE_INFINITY;
+  /** Count one sighting; the hit when it is a new trigger. */
+  const see = (signature: string, seen: { command: string; line: string }): NoProgressHit | undefined => {
+    const count = (counts.get(signature) ?? 0) + 1;
+    counts.set(signature, count);
+    raw.set(signature, seen);
+    if (count !== o.repeat || fired >= max) return undefined;
+    fired++;
+    return { signature, count, ...seen };
+  };
+  return {
+    onToolUse(id: string | undefined, name: string, input: unknown): void {
+      if (!id || name !== "Bash") return;
+      const command = (input as { command?: unknown } | null)?.command;
+      if (typeof command === "string" && re.test(command)) calls.set(id, command);
+    },
+    onToolResult(id: string | undefined, isError: boolean, text?: string): NoProgressHit | undefined {
+      if (!id) return undefined;
+      const command = calls.get(id);
+      calls.delete(id);
+      if (!command || !isError) return undefined;
+      return see(checkSignature(command, text), { command, line: firstErrorLine(text) });
+    },
+    /** A failed verification's signature (or any other source). True when it is a new trigger. */
+    fail(signature: string, seen?: { command: string; line: string }): boolean {
+      const [command = "", line = ""] = signature.split("\0");
+      return see(signature, seen ?? { command, line }) !== undefined;
+    },
+    count: (signature: string): number => counts.get(signature) ?? 0,
+    /** The raw command and line last seen for a signature. */
+    raw: (signature: string): { command: string; line: string } | undefined => raw.get(signature),
+  };
+}
+
+/** The note a no-progress trigger delivers into the worker (spec §6.7); the diagnosis is cut at `noteMaxChars`. */
+export function noProgressNote(p: { command: string; count: number; line: string; diagnosis?: string; noteMaxChars: number }): string {
+  const head = `[Neo · no progress] You ran \`${p.command}\` ${p.count} times and it failed the same way: \`${p.line}\`.`;
+  const dx = p.diagnosis?.trim();
+  const look = dx ? ` A fresh read-only look says: ${dx.length > p.noteMaxChars ? `${dx.slice(0, Math.max(0, p.noteMaxChars - 1))}…` : dx}` : "";
+  return `${head}${look} Change your approach; if you are stuck, end with \`report\` status \`handback\` and say why.`;
 }

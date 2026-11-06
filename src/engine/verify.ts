@@ -535,5 +535,13 @@ export function failureSignature(v: Verification): string | undefined {
   if (v.result !== "fail") return undefined;
   const e = failing(v)[0];
   if (!e) return undefined;
-  return `${normalize((e.cmd ?? [e.name]).join(" "))}\0${normalize(firstErrorLine(e.excerpt))}`;
+  return checkSignature((e.cmd ?? [e.name]).join(" "), e.excerpt);
 }
+
+/** The signature shape of one failing command (§6.7): shared by failed verifications and worker Bash failures. */
+export function checkSignature(command: string, output: string | undefined): string {
+  return `${normalize(command)}\0${normalize(firstErrorLine(output))}`;
+}
+
+/** The raw first error line of an output (what the no-progress note quotes). */
+export { firstErrorLine };
