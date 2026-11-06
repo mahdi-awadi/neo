@@ -4,9 +4,9 @@
 import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { consultPrompt } from "../src/engine/consult";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
+import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, implementerPrompt, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
 import { profileDeps } from "../src/engine/worker-profile";
-import { DEFAULT_MODELS, DEFAULT_PLANNER } from "../src/config";
+import { DEFAULT_IMPLEMENTER, DEFAULT_MODELS, DEFAULT_PLANNER } from "../src/config";
 
 const cfg = (over: Record<string, unknown> = {}) => ({ workers: {} as never, workerEnv: {}, models: DEFAULT_MODELS, ...over });
 
@@ -78,7 +78,7 @@ test("a loop iteration is told it never pushes (a loop cannot ask the operator)"
 test("the preamble stays under the ceiling with a long codebase-memory line", () => {
   const pre = briefWithProjectDocs("");
   // ADR-0081 budgets explicit revocation without removing independent safeguards.
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(6500);
+  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(6750);
 });
 
 test("a loop iteration's brief starts with the standing rules, then the loop's own prompt", () => {
@@ -122,4 +122,34 @@ test("all brief builders carry the Actions cost policy", () => {
     expect(brief).toContain("rerun only failed jobs");
     expect(brief).toContain("loops must not launch them");
   }
+});
+
+// ADR-0083: the Opus lead plans and verifies; the small build steps run on a cheaper `implementer` subagent.
+test("dispatch, project and loop runs get the implementer subagent: Sonnet, pinned, at medium effort", () => {
+  for (const path of ["dispatch", "project", "loop"] as const) {
+    const d = profileDeps(cfg(), path);
+    const impl = (d.agents as Record<string, { model?: string; effort?: string; description: string; prompt: string }>).implementer!;
+    expect(impl.model).toBe(DEFAULT_MODELS.aliases.sonnet);
+    expect(impl.effort).toBe("medium");
+    expect(impl.description.length).toBeGreaterThan(20);
+    expect(impl.prompt).toBe(implementerPrompt());
+    expect(impl.prompt).toContain(QUALITY_RULE);
+    expect(impl.prompt).toContain("Do not commit");
+  }
+  expect(DEFAULT_IMPLEMENTER).toEqual({ model: "sonnet", effort: "medium" });
+});
+
+test("config picks the implementer's model and effort; never on company, consult, judge, ingress or Codex", () => {
+  const d = profileDeps(cfg({ implementer: { model: "haiku", effort: "low" } }), "dispatch");
+  expect((d.agents as Record<string, unknown>).implementer).toMatchObject({ model: DEFAULT_MODELS.aliases.haiku, effort: "low" });
+  for (const path of ["company", "consult", "judge", "ingress"] as const) expect((profileDeps(cfg(), path).agents as Record<string, unknown> | undefined)?.implementer).toBeUndefined();
+  expect(profileDeps(cfg({ providers: { ownWork: "codex", customerWork: "gemini" } }), "dispatch").agents).toBeUndefined();
+});
+
+test("standard and big briefs and loop briefs carry the lead rule once; a quick order does not", () => {
+  for (const b of [briefForSize("standard", "T"), briefForSize("big", "T"), loopBrief("T")]) {
+    expect(b.split(LEAD_RULE)).toHaveLength(2);
+  }
+  expect(briefForSize("quick", "T")).not.toContain(LEAD_RULE);
+  expect(LEAD_RULE).toContain("`implementer`");
 });

@@ -233,6 +233,10 @@ export interface NeoConfig {
    *  review — the strongest model at the highest effort. `model` is a tier alias or an id; the engine pins
    *  an alias to its id through `models.aliases` (ADR-0005). Read by readPlannerCfg. */
   planner?: PlannerCfg;
+  /** ADR-0083: the `implementer` subagent the same runs get — the lead (main worker) hands it one small,
+   *  self-contained build step, so the code-writing tokens run on a cheaper model. Same shape and pinning as
+   *  `planner`. Read by readImplementerCfg. */
+  implementer?: PlannerCfg;
   /** ADR-0059: the AI summary of each new todo (`ai`, `model`, `effort`, `timeoutMs`). Read by readTodoSummaryCfg. */
   todoSummary?: TodoSummaryCfg;
   /** ADR-0067: the task history (hybrid search over past work). Secrets are named by their env variables
@@ -425,13 +429,21 @@ export const DEFAULT_PLANNER: PlannerCfg = { model: "opus", effort: "max" };
 
 const EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
+/** The implementer subagent's model and effort (ADR-0083): the build steps the lead hands off run on Sonnet. */
+export const DEFAULT_IMPLEMENTER: PlannerCfg = { model: "sonnet", effort: "medium" };
+
 /** Config `planner`: a non-blank model and a known effort are kept; anything else is the default. */
-export function readPlannerCfg(raw: unknown): PlannerCfg {
+export function readPlannerCfg(raw: unknown, fallback: PlannerCfg = DEFAULT_PLANNER): PlannerCfg {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
-    model: typeof r.model === "string" && r.model.trim() ? r.model.trim() : DEFAULT_PLANNER.model,
-    effort: EFFORTS.includes(r.effort as EffortLevel) ? (r.effort as EffortLevel) : DEFAULT_PLANNER.effort,
+    model: typeof r.model === "string" && r.model.trim() ? r.model.trim() : fallback.model,
+    effort: EFFORTS.includes(r.effort as EffortLevel) ? (r.effort as EffortLevel) : fallback.effort,
   };
+}
+
+/** Config `implementer` (ADR-0083): the same rules as `planner`, with its own default. */
+export function readImplementerCfg(raw: unknown): PlannerCfg {
+  return readPlannerCfg(raw, DEFAULT_IMPLEMENTER);
 }
 
 export const DEFAULT_MODELS: ModelsCfg = {
@@ -689,6 +701,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     tools: readToolsCfg(fileCfg.tools),
     projectMessage: readProjectMessageCfg(fileCfg.projectMessage),
     planner: readPlannerCfg(fileCfg.planner),
+    implementer: readImplementerCfg(fileCfg.implementer),
     todoSummary: readTodoSummaryCfg(fileCfg.todoSummary),
     history: readHistoryCfg(fileCfg.history),
     backup: readBackupCfg(fileCfg.backup),

@@ -78,6 +78,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `todoSummary` | `{ ai: true, model: "haiku", effort: "low", timeoutMs: 30000 }` | ADR-0059: a model proposes a one-line summary for each new todo; the engine keeps it only if it is one plain line of 8–90 characters with no secret shape, else the deterministic summary stays. The run has no tools, no settings and no MCP servers. `ai: false` turns it off. |
 | `history` | on, see "Task history" | ADR-0067: the task history — hybrid (meaning + words + exact) search over past work. Its keys are in the section "Task history (`history`)" below. |
 | `planner` | `{ model: "opus", effort: "max" }` | ADR-0063: the `planner` subagent every dispatch, project and loop run gets for its DESIGN phase and final review. `model` is a tier alias (pinned to its id through `models.aliases`, ADR-0005) or an id; `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`. A blank model or unknown effort keeps the default. |
+| `implementer` | `{ model: "sonnet", effort: "medium" }` | ADR-0083: the `implementer` subagent the same runs get. The main worker (the lead, on `models.default`) plans, verifies and commits; it hands each build step to this subagent, so code-writing tokens run on the cheaper model. Same value rules as `planner`. Set `model: "opus"` to undo. |
 | `projectMessage` | `{ maxChars: 500, perProjectPerHour: 6 }` | ADR-0061: the chief of staff's `project_message` — a message longer than `maxChars` is refused (new work goes through dispatch), and at most `perProjectPerHour` messages are delivered to one project in an hour. A value that is not a positive whole number keeps its default. |
 | `apiLimitWakeJitterMs` | `30000` | ADR-0060: each early-woken run first waits a random 0..this ms, so they do not all re-send at once. A negative or non-number keeps the default. |
 | `apiCooldownMs` | `60000` (60s) | Engine-wide hold on **new** background work after a throttle report, so retries + the scheduler can't amplify a rate-limit storm. |
@@ -246,6 +247,9 @@ reading the guardrail. Guardrail: watch ledger loop `goal-met` rate, iterations-
 whether resumed sessions recover from handoff notes without re-asking, for two weeks; any
 regression → remove the override (a config flip). Code-writing paths (`company`, `project`,
 `dispatch`, `loop`) are NOT eligible — see the design spec's quality guarantee.
+Exception (ADR-0083, operator order): on those paths the main worker stays on `models.default` and
+hands each build step to the `implementer` subagent (config `implementer`, Sonnet by default). Do not
+use `CLAUDE_CODE_SUBAGENT_MODEL` for this: it can move the `planner` off Opus too.
 
 ## Worker SDK provider
 

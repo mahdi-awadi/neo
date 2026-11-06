@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { filterSdkEnv, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
-import { readPlannerCfg } from "../config";
-import { plannerPrompt } from "./standing-rules";
+import { readImplementerCfg, readPlannerCfg } from "../config";
+import { implementerPrompt, plannerPrompt } from "./standing-rules";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
  *  no shell, no helper agents, no slash commands. The read tools and the consult `neo` server stay.
@@ -17,7 +17,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner">>;
+  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer">>;
 
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
@@ -81,7 +81,15 @@ export function profileDeps(
   if (PLANNER_PATHS.has(path) && supportsRunConfigField(d.provider, "agents")) {
     const planner = readPlannerCfg(cfg.planner);
     const model = pinnedModel(cfg.models, planner.model) ?? planner.model;
-    d.agents = { planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model, effort: planner.effort }, ...(d.agents ?? {}) };
+    // ADR-0083: the build steps the lead hands off run on the implementer model (Sonnet by default), so
+    // the lead's planning model only plans, decides and verifies.
+    const impl = readImplementerCfg(cfg.implementer);
+    const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
+    d.agents = {
+      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model, effort: planner.effort },
+      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel, effort: impl.effort },
+      ...(d.agents ?? {}),
+    };
   }
   if (PLANNER_PATHS.has(path) && sdkProvider(d.provider) === "codex" && !d.codexPlanner) {
     const model = cfg.workerEnv.NEO_CODEX_PLANNER_MODEL?.trim();
@@ -94,6 +102,10 @@ export function profileDeps(
   if (Object.keys(env).length) d.env = env;
   return d;
 }
+
+/** What the main worker reads to decide when to hand a build step to the implementer (ADR-0083). */
+const IMPLEMENTER_DESCRIPTION =
+  "Builds ONE small, self-contained step on a cheaper model: the code and its tests for a brief that names the files, the change and the tests to make pass. Use it for every implementation step; you plan, verify and commit.";
 
 /** What the main worker reads to decide when to hand off to the planner. */
 const PLANNER_DESCRIPTION =
