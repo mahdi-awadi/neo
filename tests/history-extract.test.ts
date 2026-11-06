@@ -148,3 +148,11 @@ test("hashText is a stable sha-256 hex", () => {
   expect(hashText("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   expect(hashText("abc")).not.toBe(hashText("abd"));
 });
+
+test("engine blocks: the verification and verbatim sections strip to the brief (T11)", async () => {
+  const { verbatimSection, verificationSection } = await import("../src/engine/brief-sections");
+  const sections = `${verbatimSection("do it", 100)}\n\n${verificationSection({
+    mode: "observe", workKind: "bug", frozen: { kind: "none", why: "no_checks", detail: "" }, required: [], run: "abcd1234", acceptance: [], locales: [],
+  })}`;
+  expect(stripEngineBlocks(`${briefWithProjectDocs(TASK)}\n\n${sections}`)).toBe(TASK);
+});

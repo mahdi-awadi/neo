@@ -5,6 +5,7 @@
 // builder breaks that test, not the index.
 import { createHash } from "node:crypto";
 import { CONTINUATION_MARK } from "../todo-title";
+import { VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
 import { normalize } from "./normalize";
 
 /** A sha-256 hex of `text`: the hash of a chunk, a source or a paragraph. */
@@ -79,6 +80,9 @@ export function findIdTokens(text: string): IdToken[] {
 // ── Engine blocks ───────────────────────────────────────────────────────────────────────────────────────
 
 /** Each block the engine puts around a brief, as a text rule (the builder is named for the reader). */
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const between = (start: string, end: string) => new RegExp(`${escapeRe(start)}[\\s\\S]*?${escapeRe(end)}`, "g");
+
 const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
   // memory.ts memorySnapshot: prepended with no separator.
   { builder: "memorySnapshot", re: /\[MEMORY — authoritative ground truth\.[\s\S]*?\[END MEMORY\]/g },
@@ -100,6 +104,9 @@ const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
   { builder: "teamLeadPreamble", re: /You are the LEAD of a two-engineer team[\s\S]*?\nTHE TASK:\n/g },
   // lanes.ts lanePreamble: one line.
   { builder: "lanePreamble", re: /^SIDE LANE \([a-z-]+\) — [^\n]*\(lane "queue"\)\./gm },
+  // brief-sections.ts, appended after the brief (WCCA W1, spec §6.4): built from the exported markers.
+  { builder: "verbatimSection", re: between(VERBATIM_START, VERBATIM_END) },
+  { builder: "verificationSection", re: between(VERIFICATION_START, VERIFICATION_END) },
 ];
 
 /** `text` without the engine blocks, trimmed. */

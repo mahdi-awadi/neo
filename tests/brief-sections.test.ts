@@ -1,0 +1,106 @@
+// WCCA W1 T11 (spec §6.4, §6.8): the per-order verification section and the verbatim section. Pure.
+import { test, expect } from "bun:test";
+import {
+  REPORT_FINISH, VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START, verbatimSection, verificationSection,
+} from "../src/engine/brief-sections";
+import { stripEngineBlocks } from "../src/engine/history/extract";
+import type { Frozen } from "../src/engine/verify-policy";
+import type { RequiredKind } from "../src/engine/verdict";
+
+const cmd = (name: string) => ({ name, argv: [name] });
+const policy = (over: { heldOut?: boolean } = {}) =>
+  ({
+    version: 1, setup: [cmd("install")], checks: [cmd("typecheck"), cmd("unit")], groups: { migration: [], contract: [] },
+    paths: { tests: [], docs: [], ui: [], migration: [], contract: [] }, locales: ["ar", "en"], heldOut: over.heldOut ?? false,
+    files: [], envProbe: [], programs: [],
+  }) as never;
+const frozen = (over: { heldOut?: boolean } = {}): Frozen => ({ kind: "frozen", hash: "h", policy: policy(over) });
+const base = { mode: "enforce" as const, workKind: "feature" as const, frozen: frozen(), required: ["checks"] as RequiredKind[], run: "abcd1234", acceptance: [], locales: ["ar", "en"] };
+
+test("verification section: markers, check names, work kind, the rules", () => {
+  const s = verificationSection(base);
+  expect(s.startsWith(VERIFICATION_START)).toBe(true);
+  expect(s.endsWith(VERIFICATION_END)).toBe(true);
+  expect(s).toContain("install");
+  expect(s).toContain("typecheck");
+  expect(s).toContain("Work kind: feature");
+  expect(s).toContain("`report`");
+  expect(s).toContain("Never weaken a test");
+  expect(s).not.toContain("UI:");
+  expect(s).not.toContain("Migration:");
+  expect(s).not.toContain("Acceptance:");
+});
+
+test("verification section: held-out and reviewer mentions follow the policy and required kinds", () => {
+  expect(verificationSection({ ...base, frozen: frozen({ heldOut: true }) })).toContain("held-out suite");
+  expect(verificationSection(base)).not.toContain("held-out");
+  expect(verificationSection({ ...base, required: ["checks", "review"] })).toContain("fresh reviewer");
+  expect(verificationSection(base)).not.toContain("fresh reviewer");
+});
+
+test("verification section: UI and migration lines only when their kinds are required", () => {
+  const ui = verificationSection({ ...base, workKind: "ui", required: ["checks", "captures"], run: "abcd1234" });
+  expect(ui).toContain("UI:");
+  expect(ui).toContain(".neo/evidence/abcd1234/");
+  expect(ui).toContain("captures.json");
+  expect(ui).toContain("ar, en");
+  expect(ui).not.toContain("Migration:");
+  const mig = verificationSection({ ...base, workKind: "migration", required: ["checks", "migration"] });
+  expect(mig).toContain("Migration:");
+  expect(mig).toContain("migration.compat");
+  expect(mig).not.toContain("UI:");
+});
+
+test("verification section: acceptance line lists each item with who checks it", () => {
+  const s = verificationSection({
+    ...base,
+    required: ["checks", "acceptance"],
+    acceptance: [
+      { id: "a1", text: "it builds", kind: "required-auto" },
+      { id: "a2", text: "looks right", kind: "required-human" },
+      { id: "a3", text: "fyi", kind: "info" },
+    ],
+  });
+  expect(s).toContain("a1 (Neo checks): it builds");
+  expect(s).toContain("a2 (the operator checks): looks right");
+  expect(s).toContain("a3 (note): fyi");
+});
+
+test("verification section: at most 900 chars with every optional line but acceptance", () => {
+  const s = verificationSection({
+    ...base, workKind: "migration", frozen: frozen({ heldOut: true }), required: ["checks", "review", "captures", "migration", "heldout"],
+  });
+  expect(s.length).toBeLessThanOrEqual(900);
+});
+
+test("verification section: no frozen policy says why, no check names, no claim of a clean checkout run", () => {
+  const none = verificationSection({ ...base, frozen: { kind: "none", why: "no_checks", detail: "x" } });
+  expect(none).toContain("no checks are declared for this project");
+  expect(none).not.toContain("typecheck");
+  const wait = verificationSection({ ...base, frozen: { kind: "none", why: "unaccepted", detail: "x" } });
+  expect(wait).toContain("the checks wait for the operator's acceptance");
+  const bad = verificationSection({ ...base, frozen: { kind: "none", why: "invalid", detail: "x" } });
+  expect(bad).toContain("the checks wait for the operator's acceptance");
+});
+
+test("verbatim section: wraps the text; a long text is cut with the marker", () => {
+  const s = verbatimSection("fix the login", 100);
+  expect(s.startsWith(VERBATIM_START)).toBe(true);
+  expect(s.endsWith(VERBATIM_END)).toBe(true);
+  expect(s).toContain("fix the login");
+  const cut = verbatimSection("x".repeat(500), 100);
+  expect(cut).toContain("[… cut at 100 characters]");
+  expect(cut).not.toContain("x".repeat(101));
+});
+
+test("REPORT_FINISH asks for one report and no new work", () => {
+  expect(REPORT_FINISH).toContain("You ended without calling `report`");
+  expect(REPORT_FINISH).toContain("Do not start new work");
+});
+
+test("AC 1.13.3: stripEngineBlocks removes both sections", () => {
+  const task = "fix the login page";
+  const full = `${task}\n\n${verbatimSection("fix the login page", 4000)}\n\n${verificationSection({ ...base, required: ["checks", "captures", "migration"] })}`;
+  expect(stripEngineBlocks(full)).toBe(task);
+  expect(stripEngineBlocks(`${task}\n\n${verificationSection({ ...base, frozen: { kind: "none", why: "no_checks", detail: "" } })}`)).toBe(task);
+});

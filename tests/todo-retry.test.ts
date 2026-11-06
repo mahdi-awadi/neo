@@ -485,3 +485,15 @@ test("boot: a cut-short todo run is reported as kept and re-run by itself, never
   expect(todoReport).not.toContain("resume it");
   expect(plainReport).toContain("resume it from where it stopped");
 });
+
+test("AC 1.13.4: retryBrief names GitHub, keeps the mark first, adds the unreported sentence only for verdict:unreported", () => {
+  const plain = retryBrief({ brief: "B", attempts: 1, result: "x" }, 2);
+  expect(plain.startsWith(RETRY_PREAMBLE_MARK)).toBe(true);
+  expect(plain).toContain("GitHub (open PRs, CI runs, review comments)");
+  expect(plain).not.toContain("ended without a report");
+  expect(retryBrief({ brief: "B", attempts: 1, failure: "stall" }, 2)).not.toContain("ended without a report");
+  const un = retryBrief({ brief: "B", attempts: 1, failure: "verdict:unreported" }, 2);
+  expect(un.startsWith(RETRY_PREAMBLE_MARK)).toBe(true);
+  expect(un).toContain("The last run ended without a report: find out what it did before you continue.");
+  expect(un.endsWith("B")).toBe(true);
+});

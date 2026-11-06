@@ -34,13 +34,15 @@ export const RETRY_PREAMBLE_MARK = "RETRY of a todo that stopped before it finis
 /** The brief a todo that ran before gets: a fixed preamble, then the stored brief unchanged. `attempts`
  *  is the number of automatic retries so far (1 = this is the second run; 0 = the operator re-ran a
  *  failed todo); `max` the number of automatic retries. */
-export function retryBrief(t: { brief: string; attempts: number; result?: string }, max: number): string {
+export function retryBrief(t: { brief: string; attempts: number; result?: string; failure?: string }, max: number): string {
   const which = t.attempts > 0 ? `attempt ${t.attempts + 1} of ${max + 1}` : "re-run on request";
   return (
     `${RETRY_PREAMBLE_MARK} (${which}). ` +
     `The last run stopped: ${t.result?.trim() || "no reason recorded"}. ` +
     "Work is not idempotent: first check what is already done (git log, git status, uncommitted changes, " +
-    "worktrees, the files the task touches) and continue from there. Do not repeat finished steps — " +
+    "worktrees, the files the task touches, GitHub (open PRs, CI runs, review comments) before any outside action) and continue from there. " +
+    (t.failure === "verdict:unreported" ? "The last run ended without a report: find out what it did before you continue. " : "") +
+    "Do not repeat finished steps — " +
     "commits, pushes, migrations, deploys or messages. The original brief follows.\n\n" +
     t.brief
   );
