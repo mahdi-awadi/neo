@@ -12,7 +12,7 @@ import { HELD_OUT_DENY, decide, setBisectGuard, setHeldOutRoots, type GovernorCt
 const FENCE = { root: "/home" };
 const pre = (command: string, cwd?: string, extra: Record<string, unknown> = {}) => ({
   hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command },
-  tool_use_id: "t1", session_id: "s", transcript_path: "", ...(cwd ? { cwd } : {}), ...extra,
+  tool_use_id: "t1", session_id: "s", transcript_path: "", ...(cwd !== undefined ? { cwd } : {}), ...extra,
 });
 const sig = { signal: new AbortController().signal };
 
@@ -56,6 +56,16 @@ test("SF.17 no cwd, or a relative one: the hook's verdicts equal today's", async
       const ev = { ...pre("x", cwd), tool_name: tool, tool_input: input };
       expect(await withLog(ev as never, "t1", sig)).toEqual(await plain(ev as never, "t1", sig));
     }
+  }
+});
+
+test("SF.17 a throwing log changes no verdict", async () => {
+  const boom = () => { throw new Error("log down"); };
+  const shells = { note: boom, of: boom, drop: boom } as never;
+  const plain = buildGovernorHook("/home/gold", "ask", undefined, FENCE);
+  const withLog = buildGovernorHook("/home/gold", "ask", undefined, FENCE, undefined, undefined, { shells });
+  for (const cmd of ["git status", "git push origin main", "echo x > ../../eticket-v3/f"]) {
+    expect(await withLog(pre(cmd, "/home/gold/ui") as never, "t1", sig)).toEqual(await plain(pre(cmd, "/home/gold/ui") as never, "t1", sig));
   }
 });
 
@@ -148,4 +158,32 @@ test("SF.16 (governor half) a relative file-tool path follows the shell folder (
   setHeldOutRoots([ROOT]);
   expect(decide("Read", { file_path: "a.test.ts" }, { folder: "/nonexistent-neo-sf", outOfFolderWrites: "allow", shellFolder: ROOT })).toEqual({ deny: HELD_OUT_DENY });
   expect(decide("Write", { file_path: "package.json", content: "x" }, ctx())).toEqual({ allow: true }); // no shell folder: today's verdict
+});
+
+test("a Grep or Glob with no path searches the shell folder: fenced in the held-out root", () => {
+  setHeldOutRoots([ROOT]);
+  const inRoot: GovernorCtx = { folder: "/nonexistent-neo-sf", outOfFolderWrites: "allow", shellFolder: ROOT };
+  expect(decide("Grep", { pattern: "." }, inRoot)).toEqual({ deny: HELD_OUT_DENY });
+  expect(decide("Glob", { pattern: "**/*.ts" }, inRoot)).toEqual({ deny: HELD_OUT_DENY });
+  const outside: GovernorCtx = { folder: "/nonexistent-neo-sf", outOfFolderWrites: "allow" };
+  expect(decide("Grep", { pattern: "." }, outside)).toEqual({ allow: true });
+  expect(decide("Glob", { pattern: "**/*.ts" }, outside)).toEqual({ allow: true });
+});
+
+test("a relative Glob pattern or Grep glob is joined to the search root for the held-out fence", () => {
+  setHeldOutRoots([ROOT]);
+  const c: GovernorCtx = { folder: "/nonexistent-neo-sf", outOfFolderWrites: "allow", shellFolder: "/nonexistent-neo-sf/company" };
+  expect(decide("Glob", { pattern: "heldout/**/*.ts" }, c)).toEqual({ deny: HELD_OUT_DENY });
+  expect(decide("Grep", { pattern: "x", glob: "heldout/*" }, c)).toEqual({ deny: HELD_OUT_DENY });
+  expect(decide("Glob", { pattern: "other/**/*.ts" }, c)).toEqual({ allow: true });
+});
+
+test("a symlinked shell folder resolves `..` through the link", () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "sf-dots-")));
+  mkdirSync(join(work, "proj"));
+  mkdirSync(join(work, "elsewhere/deep"), { recursive: true });
+  symlinkSync(join(work, "elsewhere/deep"), join(work, "proj/link"));
+  const c: GovernorCtx = { folder: join(work, "proj"), outOfFolderWrites: "allow", projectFence: { root: work }, shellFolder: join(work, "proj/link") };
+  // physically ../f is work/elsewhere/f, another project (logically it would be work/proj/f, inside)
+  expect(decide("Bash", { command: "echo x > ../f" }, c)).toMatchObject({ escalate: expect.stringContaining(join(work, "elsewhere")), fenced: true });
 });

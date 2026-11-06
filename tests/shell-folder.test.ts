@@ -59,3 +59,10 @@ test("SF.2e a bad max falls back to the default; a throwing id cannot escape", (
   expect(log.of("a")).toBe("/a");
   expect(() => log.note({ toString() { throw new Error("x"); } } as never, "/x")).not.toThrow();
 });
+
+test("SF.2b note without a tool-use id records nothing and returns undefined (the hook and canUseTool must agree)", () => {
+  const log = createShellFolderLog();
+  expect(log.note(undefined, "/p/ui")).toBeUndefined();
+  expect(log.note("", "/p/ui")).toBeUndefined();
+  expect(log.note("a", "/p/ui")).toBe("/p/ui");
+});

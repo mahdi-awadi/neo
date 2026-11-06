@@ -45,6 +45,7 @@ export function createPlanWatch(
 ): PlanWatch {
   const now = opts.now ?? Date.now;
   const pending = new Map<string, string>(); // tool-use id -> plan path (relative to the folder)
+  const hooked = new Set<string>(); // ids the governor hook read from its shell folder (bounded; dropped on the result)
   const inFlight = new Set<Promise<unknown>>();
   let held: number | undefined; // the plan id the worker is held on
   const registered: number[] = []; // every plan id this watch registered
@@ -109,10 +110,12 @@ export function createPlanWatch(
 
   return {
     onToolUse(id, tool, input, shellFolder) {
+      if (id && hooked.has(id)) return; // the hook already read this call from its own shell folder: that reading wins
       const path = writtenPath(tool, input, shellFolder);
       if (path && id) pending.set(id, path);
     },
     onToolResult(id, isError) {
+      if (id) hooked.delete(id);
       const path = id ? pending.get(id) : undefined;
       if (!id || path === undefined) return;
       pending.delete(id);
@@ -121,6 +124,14 @@ export function createPlanWatch(
     steer(tool, input, call) {
       // Never throws: a throw here would also skip the context checkpoint's steer for this call.
       return faults.guard("planWatch.steer", () => {
+        if (call?.id) {
+          // The hook's reading of the call replaces the stream's (which may have come first with the project folder).
+          hooked.add(call.id);
+          if (hooked.size > 256) hooked.delete(hooked.values().next().value!);
+          const own = writtenPath(tool, input, call.shellFolder);
+          if (own) pending.set(call.id, own);
+          else pending.delete(call.id);
+        }
         const plan = holding();
         if (!plan) return undefined;
         if (READ_TOOLS.has(tool) || tool.startsWith("mcp__neo__") || writtenPath(tool, input, call?.shellFolder)) return undefined;

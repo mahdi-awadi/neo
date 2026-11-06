@@ -455,10 +455,7 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
       seenById.set(call.id, touch);
       if (seenById.size > SEEN_MAX) seenById.delete(seenById.keys().next().value!);
       // The stream may have reported this call first, with the project folder: the hook's folder replaces it.
-      if (pending.has(call.id)) {
-        if (touch.paths.length) pending.set(call.id, touch);
-        else pending.delete(call.id);
-      }
+      if (pending.has(call.id)) pending.set(call.id, touch);
     }
 
     let judged;
@@ -499,7 +496,8 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
       if (!id || size === "big") return;
       faults.guard("sizeGuard.onToolUse", () => {
         const touch = seenById.get(id) ?? seen.get(key(tool, input, shellFolder)) ?? build(tool, input, shellFolder);
-        if (touch.paths.length) pending.set(id, touch);
+        // Always recorded, even with no paths: the hook's reading (which may find some) replaces it either order.
+        pending.set(id, touch);
       }, ctx);
     },
     onToolResult(id, isError) {

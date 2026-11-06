@@ -5,7 +5,7 @@
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
 import { closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
@@ -66,7 +66,8 @@ export interface GovernorCtx {
 
 /** The one choice of where a call's relative paths start: the shell's folder, else the project folder. */
 function startOf(ctx: GovernorCtx): string {
-  return ctx.shellFolder ?? ctx.folder;
+  // The shell folder is the logical path the CLI reports: through a symlink, `..` goes to the link target's parent.
+  return ctx.shellFolder ? realish(ctx.shellFolder) : ctx.folder;
 }
 
 /** The OTHER project root `target` lies in (e.g. "/home/eticket-v3"), or undefined when it is in the
@@ -193,11 +194,16 @@ export function heldOutHit(tool: string, input: Record<string, unknown>, folder:
       case "NotebookEdit":
         return !!(str("notebook_path") || str("file_path")) && underHeldOut(str("notebook_path") || str("file_path"), folder);
       case "Glob": {
+        // No `path` searches the start folder (the shell's, ADR-0092); a relative pattern is joined to the search root.
+        const root = str("path") || ".";
         const pattern = str("pattern");
-        return (!!str("path") && underHeldOut(str("path"), folder)) || (pattern.startsWith("/") && underHeldOut(pattern, folder));
+        return underHeldOut(root, folder) || (pattern !== "" && underHeldOut(isAbsolute(pattern) ? pattern : join(root, pattern), folder));
       }
-      case "Grep":
-        return !!str("path") && underHeldOut(str("path"), folder);
+      case "Grep": {
+        const root = str("path") || ".";
+        const glob = str("glob");
+        return underHeldOut(root, folder) || (glob !== "" && underHeldOut(isAbsolute(glob) ? glob : join(root, glob), folder));
+      }
       case "Bash":
         return (
           walkBash(str("command"), folder, (seg) => {
@@ -437,7 +443,7 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
     const raw = tool === "NotebookEdit" ? input.notebook_path : input.file_path;
     // A relative path starts in the shell's folder (S5, ADR-0092), but is judged against the project folder.
     const given = typeof raw === "string" ? raw : "";
-    const path = given && ctx.shellFolder ? resolve(ctx.shellFolder, given) : given;
+    const path = given && ctx.shellFolder ? resolve(startOf(ctx), given) : given;
     // Another project is never a plain write (ADR-0031): the operator decides. Checked first, so a
     // symlink inside the folder that leads to another project is judged where it really leads.
     const other = path && ctx.projectFence ? foreignProject(path, ctx.folder, ctx.projectFence) : undefined;

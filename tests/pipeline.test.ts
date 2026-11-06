@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { neoNotePath } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { handleMessage, deliverToCompany } from "../src/engine/pipeline";
 import { applyMemoryOp } from "../src/engine/memory";
@@ -1369,6 +1369,20 @@ test("a fresh start after a handoff gets the note inline and measures its orient
   f.runs[0].h.onUsage?.("claude-opus-5-5", { input_tokens: 1 });
   f.runs[0].h.onToolUse?.("e1", "Edit", { file_path: join(dir, "a.txt") });
   expect(h.ledger.listContextEvents()[0].detail).toEqual({ handoffId, productive: true, steps: 2, success: true });
+});
+
+test("an operator session's checkpoint steer reads a relative note path from the call's shell folder (ADR-0092)", async () => {
+  const dir = gitScratch();
+  const { f, h, base } = sweetHarness(0.1);
+  h.ledger.recordModelWindow("claude-opus-5-5", 1_000_000);
+  await handleMessage(`/open ${dir} build all five phases`, 9, base);
+  const run = f.runs[0].h;
+  run.onUsage?.("claude-opus-5-5", { input_tokens: 2, cache_read_input_tokens: 819_998 });
+  run.onToolUse?.("c1", "Bash", { command: "git commit -m 'phase 2'" });
+  run.onToolResult?.("c1", false);
+  const rel = relative(join(dir, "ui"), neoNotePath(dir));
+  expect(run.contextSteer?.("Write", { file_path: rel }, { id: "w1", shellFolder: join(dir, "ui") })).toBeUndefined();
+  expect(run.contextSteer?.("Write", { file_path: rel }, { id: "w2", shellFolder: dir })).toContain("Neo context checkpoint");
 });
 
 test("a safe checkpoint in the heavy band steers the worker to its note, then a continuation starts fresh", async () => {

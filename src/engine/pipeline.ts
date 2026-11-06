@@ -952,9 +952,9 @@ function startSession(
         watch?.onUsage(model, usage);
         probe?.onUsage();
       },
-      onToolUse: (id, name, input) => {
+      onToolUse: (id, name, input, shellFolder) => {
         watch?.onToolUse(id, name, input);
-        planWatch?.onToolUse(id, name, input);
+        planWatch?.onToolUse(id, name, input, shellFolder);
         probe?.onToolUse(id, name, input);
       },
       onToolResult: (id, isError) => {
@@ -962,7 +962,7 @@ function startSession(
         planWatch?.onToolResult(id, isError);
       },
       // A held plan speaks first (ADR-0036), then an armed context checkpoint (ADR-0021).
-      contextSteer: watch || planWatch ? (tool, input) => planWatch?.steer(tool, input) ?? watch?.steer(tool, input) : undefined,
+      contextSteer: watch || planWatch ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? watch?.steer(tool, input, call) : undefined,
       // A task just finished and the session is at rest, its cache warm: the `settled` boundary.
       onSettled: () => faults.contain("pipeline.contextSettle", () => settleCheck(), ctx),
       onTurnComplete: (result) => {

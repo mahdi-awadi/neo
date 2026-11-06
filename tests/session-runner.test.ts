@@ -1852,3 +1852,47 @@ test("SF.4b startOrder: a resume-missing restart builds a new log", async () => 
   expect(seen[0]).toBe("deny");
   expect(seen[1]).toBe("allow");
 });
+
+// ---- ADR-0092: the stream observers are told each call's shell folder, and the entry is dropped on the result ----
+
+function shellScript(stream: "run" | "start") {
+  const seen: Array<{ id: string | undefined; folder: string | undefined }> = [];
+  const events: string[] = [];
+  const handlers = {
+    onMessage: () => {},
+    onEscalation: async () => "deny" as const,
+    onToolUse: (id: string | undefined, _n: string, _i: unknown, folder?: string) => void seen.push({ id, folder }),
+    onEvent: (k: string) => void events.push(k),
+  };
+  const q = (args: { prompt: any; options: any }) => {
+    const gen = (async function* () {
+      yield { type: "system", subtype: "init", session_id: "s" };
+      if (stream === "start") for await (const _ of args.prompt as AsyncIterable<any>) break;
+      const hook = args.options.hooks.PreToolUse[0].hooks[0];
+      const sig = { signal: new AbortController().signal };
+      const call = { tool_name: "Bash", tool_input: { command: "ls" }, hook_event_name: "PreToolUse" };
+      await hook({ ...call, tool_use_id: "t1", cwd: "/tmp/ui" }, "t1", sig); // the hook sees t1 from /tmp/ui
+      yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } };
+      yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "ls" } }] } }; // no hook cwd
+      yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } };
+      await args.options.canUseTool("Bash", { command: "ls" }, { toolUseID: "t1" }); // dropped: unknown now
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    })();
+    return Object.assign(gen, { interrupt: async () => {} });
+  };
+  return { seen, events, handlers, q };
+}
+
+for (const stream of ["run", "start"] as const) {
+  test(`${stream}Order tells onToolUse the call's shell folder (project folder when unknown) and drops it on the result`, async () => {
+    const s = shellScript(stream);
+    if (stream === "run") {
+      await runOrder(order("t", "/tmp"), s.handlers as never, { query: s.q as never });
+    } else {
+      const run = startOrder(order("t", "/tmp"), s.handlers as never, { query: s.q as never });
+      await run.done;
+    }
+    expect(s.seen).toEqual([{ id: "t1", folder: "/tmp/ui" }, { id: "t2", folder: "/tmp" }]);
+    expect(s.events).toContain("shell_folder_unknown"); // t1's entry was gone after its result
+  });
+}

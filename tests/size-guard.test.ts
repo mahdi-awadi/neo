@@ -492,3 +492,27 @@ test("SF.14 two identical calls in flight from two shell folders count two files
   expect(typeof sg.steer("Write", f4, { id: "w4" })).toBe("string");
   expect(ups).toHaveLength(1);
 });
+
+test("SF.13b a stream-first call whose project-folder reading found nothing is still counted, in either order", () => {
+  for (const streamFirst of [true, false]) {
+    const { sg, ups } = guard("quick");
+    let last: string | undefined;
+    for (let n = 1; n <= 6; n++) {
+      const id = `d${n}`;
+      const input = { command: `echo x > ../d${n}.ts` }; // from ui/ this is F/dN.ts; from F it leaves the project
+      if (streamFirst) sg.onToolUse(id, "Bash", input, FOLDER);
+      last = sg.steer("Bash", input, { id, shellFolder: abs("ui") });
+      if (!streamFirst) sg.onToolUse(id, "Bash", input, abs("ui"));
+      sg.onToolResult(id, false);
+    }
+    expect(typeof last).toBe("string");
+    expect(ups).toHaveLength(1);
+  }
+});
+
+test("SF.16 (size-guard half) a relative Write from a shell sub-folder is counted as ui/package.json", () => {
+  const { sg, ups } = guard("quick", { files: fakeFiles({ "ui/package.json": '{ "version": "1.0.0" }\n' }) });
+  const input = { file_path: "package.json", content: '{ "version": "1.0.1" }\n' };
+  expect(typeof sg.steer("Write", input, { id: "w1", shellFolder: abs("ui") })).toBe("string");
+  expect(ups).toEqual([expect.objectContaining({ to: "standard", rule: "deps", path: "ui/package.json" })]);
+});

@@ -24,7 +24,7 @@ export function shellFolderOf(reported: unknown): string | undefined {
 /** One query's record. The governor hook notes each call's shell folder under its tool-use id; canUseTool and the
  *  stream observers read it back; the call's result drops it. Never throws. */
 export interface ShellFolderLog {
-  /** Records the call's shell folder; returns it, or undefined when `reported` is not usable (nothing recorded). */
+  /** Records the call's shell folder; returns it, or undefined when `reported` is not usable or the id is missing (nothing recorded). */
   note(toolUseId: string | undefined, reported: unknown, agentId?: string): string | undefined;
   of(toolUseId: string | undefined, agentId?: string): string | undefined;
   drop(toolUseId: string | undefined): void;
@@ -36,8 +36,10 @@ export function createShellFolderLog(opts?: { max?: number }): ShellFolderLog {
   return {
     note(toolUseId, reported) {
       try {
+        // No id = nothing for canUseTool to read back; return nothing so both judge from the project folder (spec §3.1).
+        if (typeof toolUseId !== "string" || !toolUseId) return undefined;
         const at = shellFolderOf(reported);
-        if (!at || typeof toolUseId !== "string" || !toolUseId) return at;
+        if (!at) return undefined;
         byId.delete(toolUseId);
         byId.set(toolUseId, at);
         while (byId.size > max) byId.delete(byId.keys().next().value as string);
