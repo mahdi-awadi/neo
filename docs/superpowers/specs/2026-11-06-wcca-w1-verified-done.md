@@ -1250,7 +1250,7 @@ is test-first and is committed with its box ticked here.
 **Checkpoint:** tsc + tests green, commit
 
 - [x] T14 (G) Verification core: worktree, frozen files, checks, evidence, cleanup — files: `src/engine/verify.ts`; tests: `tests/verify.test.ts` (1.2.4, 1.2.7, 1.4.1–1.4.3, 1.4.5–1.4.7, 1.4.9, 1.5.6, 1.7.7)
-- [ ] T15 (G) Evidence producers: acceptance, held-out, captures, migration, contract, signals, review — files: `src/engine/verify.ts`; tests: `tests/verify-producers.test.ts` (1.5.3–1.5.5, 1.5.7, 1.8.5–1.8.7, 1.8.9, 1.9.2, 1.10.1, 1.10.2, 1.10.4)
+- [x] T15 (G) Evidence producers: acceptance, held-out, captures, migration, contract, signals, review — files: `src/engine/verify.ts`; tests: `tests/verify-producers.test.ts` (1.5.3–1.5.5, 1.5.7, 1.8.5–1.8.7, 1.8.9, 1.9.2, 1.10.1, 1.10.2, 1.10.4)
 - [ ] T16 (G) The verify hub and `freezeAndReconcile` — files: `src/engine/verify-hub.ts`; tests: `tests/verify-hub.test.ts` (1.2.6, 1.2.7, 1.8.8)
 
 **Checkpoint:** tsc + tests green, commit
@@ -1263,7 +1263,7 @@ is test-first and is committed with its box ticked here.
 
 **Checkpoint (lane α):** tsc + tests green, commit
 
-- [ ] T22 (W-β) The todo end in enforce mode, `awaiting-acceptance`, boot recovery — files: `src/engine/todo-queue.ts`; tests: `tests/todo-verify.test.ts` (1.3.2, 1.3.7, 1.4.7, 1.4.10, 1.9.3, 1.9.4, 1.9.6)
+- [x] T22 (W-β) The todo end in enforce mode, `awaiting-acceptance`, boot recovery — files: `src/engine/todo-queue.ts`; tests: `tests/todo-verify.test.ts` (1.3.2, 1.3.7, 1.4.7, 1.4.10, 1.9.3, 1.9.4, 1.9.6)
 - [ ] T23 (W-β) Operator surfaces: taps, explanations, needs-you, thread state, dashboard, AR+EN catalogues — files: `src/engine/attention-actions.ts`, `src/engine/attention-explain.ts`, `src/engine/needs-you.ts`, `src/engine/thread-state.ts`, `src/engine/trace.ts`, `src/engine/dashboard.ts`, the console renderer, `src/frontends/web/locales/{en,ar}/console.json`; tests: the attention, needs-you, thread-state and dashboard tests (1.9.6, the tap half of 1.2.7)
 - [ ] T24 (W-β) Re-verify, `/verify`, `/verify policy`, `/usage`, the metrics tool — files: `src/engine/todo-queue.ts` (`reverify`), `src/engine/verify-hub.ts` (`reverify`), `src/engine/commands.ts`, `src/engine/dashboard.ts`, `tools/metrics-snapshot.ts`, `docs/metrics.md`; tests: the hub, commands and metrics-snapshot tests (C.1–C.3, 1.12.3)
 
