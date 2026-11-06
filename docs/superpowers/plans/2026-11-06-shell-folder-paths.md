@@ -383,9 +383,9 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
   any new high or critical finding in the code; never edit `.security/baseline.json`.
 - [x] **Step 3: Final review** — dispatch the `planner` agent to review the whole change against the spec (SF.1–SF.20,
   edge cases 1–12); fix its findings test-first.
-- [ ] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) are green; `git log` shows one
+- [x] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) are green; `git log` shows one
   commit per task.
-- [ ] **Step 5: Commit** — `git commit -m "docs: shell folder (ADR-0092 accepted, CONTEXT term, ADR-0031 note)"`
+- [x] **Step 5: Commit** — `git commit -m "docs: shell folder (ADR-0092 accepted, CONTEXT term, ADR-0031 note)"`
 
 ## Operator steps after the build
 
