@@ -1,0 +1,88 @@
+/**
+ * Verification profile (WCCA W1, spec 2026-11-06-wcca-w1-verified-done.md §3.4 and §4.2): which evidence
+ * an order needs, from its work kind, size, claim and the paths the diff touched. Pure: no I/O.
+ *
+ * The declared work kind and the kinds implied by the diff are UNIONED, so a wrong declared kind can only add
+ * evidence, never remove it. Path matching uses `Bun.Glob`.
+ */
+import type { LaneKind } from "./lanes";
+import { ORDER_SIZES, type OrderSize } from "./order-size";
+import type { VerifyCfg } from "./verify-cfg";
+import type { ClaimStatus, RequiredKind, WorkKind } from "./verdict";
+
+/** The part of a resolved verification policy this module reads (`ResolvedPolicy` satisfies it). */
+export interface ProfilePaths { tests: string[]; docs: string[]; ui: string[]; migration: string[]; contract: string[] }
+export interface ProfilePolicy { paths: ProfilePaths; heldOut: boolean }
+
+export interface ProfileInput {
+  workKind: WorkKind; size: OrderSize; claim: ClaimStatus; laneKind?: LaneKind;
+  touched: string[]; // repo-relative paths changed base..head
+  policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
+}
+
+/** True when `path` matches at least one glob. A malformed glob matches nothing (fail closed to "not a docs/test path"). */
+export function matchesAny(path: string, globs: readonly string[]): boolean {
+  for (const g of globs) {
+    try {
+      if (new Bun.Glob(g).match(path)) return true;
+    } catch {
+      // invalid pattern: ignore it
+    }
+  }
+  return false;
+}
+
+const BASE: Record<WorkKind, RequiredKind[]> = {
+  docs: ["checks"],
+  chore: ["checks"],
+  feature: ["checks", "review"],
+  bug: ["checks", "review"],
+  ui: ["checks", "review", "captures"],
+  migration: ["checks", "review", "migration"],
+  contract: ["checks", "review", "contract"],
+  investigate: [],
+};
+
+/** Work kinds the diff implies, from the project's accepted `paths` (§4.2 step 1). Sorted, unique. */
+export function impliedKinds(touched: string[], paths: ProfilePaths | undefined, docsDefault: string[]): WorkKind[] {
+  const out = new Set<WorkKind>();
+  const docs = paths && paths.docs.length > 0 ? paths.docs : docsDefault;
+  const tests = paths?.tests ?? [];
+  let code = false;
+  let doc = false;
+  for (const p of touched) {
+    if (paths) {
+      if (matchesAny(p, paths.ui)) out.add("ui");
+      if (matchesAny(p, paths.migration)) out.add("migration");
+      if (matchesAny(p, paths.contract)) out.add("contract");
+    }
+    if (matchesAny(p, docs)) doc = true;
+    else if (!matchesAny(p, tests)) code = true;
+  }
+  if (code) out.add("feature");
+  else if (doc) out.add("docs");
+  return [...out].sort();
+}
+
+/** The evidence an order needs (§4.2). Sorted, unique. */
+export function requiredEvidence(i: ProfileInput): RequiredKind[] {
+  const declared: WorkKind =
+    i.laneKind === "read-only" || i.laneKind === "ops" || i.laneKind === "test" ? "investigate" : i.workKind;
+  const kinds = new Set<WorkKind>([declared, ...impliedKinds(i.touched, i.policy?.paths, i.cfg.pathKinds.docs)]);
+  const req = new Set<RequiredKind>();
+  for (const k of kinds) for (const r of BASE[k]) req.add(r);
+
+  const noChange = i.claim === "no_change_needed";
+  // Step 2: an empty change has nothing of this order to check (a no_change_needed claim keeps its checks).
+  if (i.touched.length === 0 && !noChange) req.delete("checks");
+  // Step 3: review only at or above the configured size, when enabled; a no_change_needed claim always gets one.
+  const bigEnough = ORDER_SIZES.indexOf(i.size) >= ORDER_SIZES.indexOf(i.cfg.review.minSize);
+  if (req.has("review") && !(i.cfg.review.enabled && bigEnough)) req.delete("review");
+  if (noChange) req.add("review");
+  // Step 4: held-out suite.
+  const tests = i.policy?.paths.tests ?? [];
+  if (i.policy?.heldOut && i.heldOutAvailable && i.touched.some((p) => !matchesAny(p, tests))) req.add("heldout");
+  // Step 5: required-auto acceptance items.
+  if (i.autoItems > 0) req.add("acceptance");
+  return [...req].sort();
+}
