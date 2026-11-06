@@ -146,3 +146,11 @@ test("loadConfig fills verify, noProgress, verbatimOrder, workers.review", () =>
   expect(c.verbatimOrder).toEqual({ enabled: true, maxChars: 10 });
   expect(c.workers.review.model).toBe("claude-sonnet-5-5");
 });
+
+test("verify: git read limits and the failure brief tail are config, not constants", () => {
+  const c = readVerifyCfg({}, "/n");
+  expect([c.gitTimeoutMs, c.gitMaxBytes, c.briefTailChars]).toEqual([60_000, 268_435_456, 1500]);
+  const bad = readVerifyCfg({ gitTimeoutMs: -1, gitMaxBytes: "x", briefTailChars: 0 }, "/n");
+  expect([bad.gitTimeoutMs, bad.gitMaxBytes, bad.briefTailChars]).toEqual([60_000, 268_435_456, 1500]);
+  expect(readVerifyCfg({ briefTailChars: 800 }, "/n").briefTailChars).toBe(800);
+});

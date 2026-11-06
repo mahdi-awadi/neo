@@ -27,6 +27,11 @@ export interface VerifyCfg {
   totalTimeoutMs: number;
   maxOutputChars: number;
   excerptChars: number;
+  /** Bounded git reads of a verification (diff, show): timeout and the most bytes kept. */
+  gitTimeoutMs: number;
+  gitMaxBytes: number;
+  /** The most output (its end) a failure follow-up quotes per failing item. */
+  briefTailChars: number;
   excerptKeepDays: number;
   failFast: boolean;
   policyFiles: string[];
@@ -64,6 +69,9 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
   totalTimeoutMs: 3_600_000,
   maxOutputChars: 200_000,
   excerptChars: 4000,
+  gitTimeoutMs: 60_000,
+  gitMaxBytes: 268_435_456,
+  briefTailChars: 1500,
   excerptKeepDays: 90,
   failFast: false,
   policyFiles: [
@@ -139,6 +147,9 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     totalTimeoutMs: posNum(r.totalTimeoutMs, d.totalTimeoutMs),
     maxOutputChars: posNum(r.maxOutputChars, d.maxOutputChars),
     excerptChars: posNum(r.excerptChars, d.excerptChars),
+    gitTimeoutMs: posNum(r.gitTimeoutMs, d.gitTimeoutMs),
+    gitMaxBytes: posNum(r.gitMaxBytes, d.gitMaxBytes),
+    briefTailChars: posNum(r.briefTailChars, d.briefTailChars),
     excerptKeepDays: posNum(r.excerptKeepDays, d.excerptKeepDays),
     failFast: bool(r.failFast, d.failFast),
     policyFiles: strList(r.policyFiles, d.policyFiles),
