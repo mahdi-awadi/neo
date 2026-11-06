@@ -20,6 +20,10 @@
 - **W0 done on `dev` (not live until restart):** ADR-0084 + CONTEXT terms `ea2873f`; W0.4 `runCommand`
   `1a64ccf`; W0.7 tokens on results, `rate_limit_sample` events and `tools/metrics-snapshot.ts` `7632a25`.
   W0.2/W0.5/W0.6 closed by decisions; W0.3 done earlier. W0.1: the operator's `/reload` (approved).
+- **W1 done on `dev` (not live until restart; everything off by default):** ADR-0085, spec
+  `docs/superpowers/specs/2026-11-06-wcca-w1-verified-done.md` (25/25 ticked), plan
+  `docs/superpowers/plans/2026-11-06-wcca-w1.md`, ledger v19. Commits `3b1d8df`…`7e22d90`; the final planner
+  review's 19 findings (1 critical) fixed test-first in `b450b4f`. Rollout (spec §13) is the operator's.
 - Note: ADR-0083 (`bf45749`) moved the big/standard preamble ceilings to 5,900/5,550; use the current test
   values, not the 5,850 written below.
 

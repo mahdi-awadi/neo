@@ -1269,7 +1269,7 @@ is test-first and is committed with its box ticked here.
 
 **Checkpoint (lane β):** tsc + tests green, commit
 
-- [ ] T25 (D) Docs, the company's rules, end-to-end check, final planner review — files: `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/metrics.md`, `/home/neo/agent/CLAUDE.md` (untracked); tests: the full suite, the review findings fixed test-first
+- [x] T25 (D) Docs, the company's rules, end-to-end check, final planner review — files: `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/metrics.md`, `/home/neo/agent/CLAUDE.md` (untracked); tests: the full suite, the review findings fixed test-first
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054); the restart and any
 push or merge wait for the operator's fresh approval (ADR-0081).
