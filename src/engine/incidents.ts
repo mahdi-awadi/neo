@@ -1,6 +1,6 @@
 // The incident core (W2 spec 3.12, 7.2, 7.4, 7.5; ADR-0086). Pure: no ledger, no clock, no config module.
 // Config arrives as structural parameters. The tick (T21) reads the facts, calls these, and writes.
-import type { AttentionDraft } from "./ledger";
+import type { AttentionDraft, TodoStatus } from "./ledger";
 
 export const INCIDENT_STATES = ["open", "fix_verified", "deployed", "observed", "resolved"] as const;
 export type IncidentState = (typeof INCIDENT_STATES)[number];
@@ -38,6 +38,10 @@ export interface SweepCfg { topN: number; maxAttempts: number; retryAfterDays: n
 export interface IncidentActionsCfg { actionGraceDays: number; sweep: { maxAttempts: number } }
 
 const DAY_MS = 86_400_000;
+
+/** A linked todo in one of these states can still change the incident; `waiting` (parked on a decision) counts
+ *  as open (spec 3.12). The sweep and the todo queue's dedupe use this one set. */
+export const OPEN_INCIDENT_TODO: ReadonlySet<TodoStatus> = new Set<TodoStatus>(["queued", "running", "retry", "waiting", "awaiting-acceptance"]);
 
 /** Fields rule 1 clears; their old values travel in the `incident_reopened` event. */
 const CLEARED_ON_REOPEN = [

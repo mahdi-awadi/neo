@@ -7,7 +7,7 @@ import { basename } from "node:path";
 import { faults } from "./fault";
 import { git as defaultGit, isAncestor, type GitRunner } from "./git-read";
 import { resolveProject } from "./dispatch";
-import { advanceIncident, incidentDrafts, type IncidentFacts, type IncidentRow } from "./incidents";
+import { advanceIncident, incidentDrafts, OPEN_INCIDENT_TODO, type IncidentFacts, type IncidentRow } from "./incidents";
 import { readCommandSource, readEngineFaults, sourceAllowed, type SourceRead } from "./incident-sources";
 import { DEFAULT_INCIDENTS_CFG, DEFAULT_OBSERVABILITY_CFG, type IncidentSourceCfg } from "./diagnose-cfg";
 import { raise } from "./attention";
@@ -37,7 +37,6 @@ const DAY_MS = 86_400_000;
 const DEPLOY_HISTORY_LIMIT = 200;
 const DERIVE_ROW_LIMIT = 10_000;
 /** A todo in one of these states can still change the incident (a `waiting` one is parked on a decision). */
-const OPEN_TODO: ReadonlySet<TodoStatus> = new Set(["queued", "running", "retry", "waiting", "awaiting-acceptance"]);
 const TICKET_VERDICTS: ReadonlySet<string> = new Set(["handback", "blocked"]);
 /** A git object name: hex only, so a sha can never be read as an option. */
 const SHA = /^[0-9a-f]{4,64}$/i;
@@ -149,7 +148,7 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
   function factsFor(row: IncidentRow, contained: Map<string, boolean>): IncidentFacts & { linkedTodos: number } {
     const todos = d.ledger.todosForIncident(row.id);
     const facts: IncidentFacts & { linkedTodos: number } = {
-      openTodo: todos.some((t) => OPEN_TODO.has(t.status)), linkedTodos: todos.length,
+      openTodo: todos.some((t) => OPEN_INCIDENT_TODO.has(t.status)), linkedTodos: todos.length,
     };
     const ok = readSourceMeta(row.project, row.source)?.lastOkAt;
     if (ok !== undefined) facts.sourceOkAt = ok;

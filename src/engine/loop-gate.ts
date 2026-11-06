@@ -1,6 +1,7 @@
 /** The one loop gate path (W2 spec 3.3, ADR-0086): a bounded command (through `runCommand`, ADR-0084) or a
  *  built-in rule. Never throws; every fault is a gate error (`error: true`), never a fire. */
 import type { NeoConfig } from "../config";
+import { incidentActionsGate, incidentSweepGate } from "./incident-sweep";
 import type { Ledger } from "./ledger";
 import type { LoopsCfg } from "./loop-cfg";
 import type { FireHow, GateResult } from "./loop-types";
@@ -56,6 +57,8 @@ const unavailable = (what: string): GateResult => ({ fire: false, error: true, d
 const BUILTINS: Record<string, BuiltinGate> = {
   "memory-scope": (loop, _ctx, d) => memoryScopeRule(loop, d.cfg),
   "open-decisions": (loop, _ctx, d) => (d.ledger ? openDecisionsRule(loop, d.ledger) : unavailable("open-decisions (no ledger)")),
+  "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
+  "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));

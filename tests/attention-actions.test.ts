@@ -477,3 +477,15 @@ test("T26: → todo on an incident item whose incident is gone is refused", asyn
   expect(await applyAttentionAction(r.deps, id, "todo", 1)).toMatchObject({ ok: false });
   expect(r.submits).toHaveLength(0);
 });
+
+// ── WCCA W2 T24: the three incident kinds have a brief template ───────────────────────────────────
+test("T24: incident_no_todo, incident_reopened and incident_stuck have a standard brief that finds the cause first", () => {
+  for (const kind of ["incident_no_todo", "incident_reopened", "incident_stuck"]) {
+    const b = ATTENTION_BRIEFS[kind];
+    expect(b, kind).toBeDefined();
+    expect(b!.size).toBe("standard");
+    expect(b!.task).toContain("{title}");
+    expect(b!.task.toLowerCase()).toContain("cause");
+    expect(b!.doneWhen).toContain("regression test");
+  }
+});

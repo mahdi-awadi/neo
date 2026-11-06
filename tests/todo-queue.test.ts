@@ -691,3 +691,39 @@ test("cancel gives up on a failed todo; a done one stays done", () => {
   ledger.updateTodo(d.id, { status: "done", endedAt: 4 });
   expect(queue.cancel(d.id)).toContain("already done");
 });
+
+// ── WCCA W2 T24 (ADR-0086): a todo linked to an incident ──────────────────────────────────────────
+function incidentIn(ledger: ReturnType<typeof setup>["ledger"], root: string, fp = "fp1") {
+  return ledger.upsertIncidentFromSource(
+    { fingerprint: fp, title: "Boom", count: 3, firstSeen: 1, lastSeen: 2, project: "eticket-v3", folder: join(root, "eticket-v3"), source: "command", env: "dev" } as never,
+    1,
+  ).row;
+}
+
+test("T24: submit stores incidentId on a todo that runs now and on one that queues", async () => {
+  const { ledger, queue, deps, root } = setup();
+  const a = incidentIn(ledger, root, "a");
+  const b = incidentIn(ledger, root, "b");
+  await queue.submit({ project: "eticket-v3", brief: "fix a", workClass: "background", workKind: "bug", incidentId: a.id }, deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "fix b", workClass: "background", workKind: "bug", incidentId: b.id }, deps, 1);
+  expect(ledger.todosForIncident(a.id).map((t) => t.status)).toEqual(["running"]);
+  expect(ledger.todosForIncident(b.id).map((t) => t.status)).toEqual(["queued"]);
+  expect(ledger.todosForIncident(b.id)[0]!.incidentId).toBe(b.id);
+});
+
+test("T24: a fingerprint with an open todo is skipped, a waiting one counts, a finished one does not", async () => {
+  const { ledger, queue, deps, root } = setup();
+  const a = incidentIn(ledger, root);
+  const p = { project: "eticket-v3", brief: "fix", workClass: "background" as const, workKind: "bug" as const, incidentId: a.id };
+  await queue.submit(p, deps, 1);
+  const first = ledger.todosForIncident(a.id)[0]!;
+  const again = await queue.submit(p, deps, 1);
+  expect(again).toContain(`#${first.id}`);
+  expect(ledger.todosForIncident(a.id)).toHaveLength(1);
+  ledger.updateTodo(first.id, { status: "waiting" });
+  await queue.submit(p, deps, 1);
+  expect(ledger.todosForIncident(a.id)).toHaveLength(1);
+  ledger.updateTodo(first.id, { status: "failed", endedAt: 5 });
+  await queue.submit(p, deps, 1);
+  expect(ledger.todosForIncident(a.id)).toHaveLength(2);
+});

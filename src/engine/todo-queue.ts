@@ -10,6 +10,7 @@ import { canStartSide, DEFAULT_LANES_CFG, mergeBrief, type LaneKind, type LanesC
 import { sweepLaneWorktrees } from "./lane-worktree";
 import { basename } from "node:path";
 import { PAGE_MAX, type Cause, type Ledger, type NewTodo, type TodoRow } from "./ledger";
+import { OPEN_INCIDENT_TODO } from "./incidents";
 import { answerable } from "./decision-settle";
 import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
@@ -105,6 +106,8 @@ export interface TodoQueue {
       workKind?: WorkKind;
       /** Acceptance items, already validated by the tool layer; stored on the todo. */
       acceptance?: AcceptanceItem[];
+      /** The incident this todo fixes (WCCA W2, ADR-0086); stored on the todo. One open todo per incident. */
+      incidentId?: number;
     },
     deps: DispatchDeps,
     replyChat: number,
@@ -915,6 +918,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     async submit(p, deps, replyChat) {
       lastSeen = { deps, replyChat };
       promoteDue();
+      // One open todo per incident (project + fingerprint): a `waiting` one counts as open.
+      if (p.incidentId !== undefined) {
+        const open = ledger.todosForIncident(p.incidentId).find((t) => OPEN_INCIDENT_TODO.has(t.status));
+        if (open) return `incident #${p.incidentId} already has an open todo (#${open.id}, ${open.status}) — no second one was made.`;
+      }
       const folder = resolveProject(p.project, deps.workRoot ?? q.dispatchOpts?.root, q.dispatchOpts?.desks ?? DESKS_DIR);
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
       const traced = { cause: p.cause, parentOrderId: p.parentOrderId };
@@ -932,7 +940,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         deps.sizes ?? DEFAULT_SIZES_CFG,
       );
       const sizeFields = { size: sized.size, sizeBy: sized.by };
-      const verifyFields = { ...(p.workKind ? { workKind: p.workKind } : {}), ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}) };
+      const verifyFields = {
+        ...(p.workKind ? { workKind: p.workKind } : {}),
+        ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}),
+        ...(p.incidentId !== undefined ? { incidentId: p.incidentId } : {}),
+      };
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, forced }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;

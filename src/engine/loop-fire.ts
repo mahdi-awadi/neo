@@ -80,10 +80,8 @@ export function dayKey(at: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 /** Server-local midnight of the day containing `at`. */
-export function dayStart(at: number): number {
-  const d = new Date(at);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-}
+export { dayStart } from "./local-day";
+import { dayStart } from "./local-day";
 
 export function effectiveObserve(loop: LoopDef, store?: FireStore): boolean {
   return store?.getObserve(loop.name) ?? loop.observe ?? false;

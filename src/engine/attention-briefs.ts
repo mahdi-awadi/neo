@@ -79,6 +79,22 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
     task: "The operator gave this project the same kind of task again and again: {title}. Read those past todos and how they were done. Write the steps down once: as a skill in this project's `.claude/skills/`, or, when other projects would use it too, send Neo a `project_notes` request for a shared recipe card.",
     doneWhen: "the skill is committed in this project, or the recipe request is sent to Neo, and the item names which",
   },
+  // Incidents (WCCA W2, ADR-0086): the worker gets the incident's own brief on `→ todo`; these templates serve the generic path.
+  incident_no_todo: {
+    size: "standard",
+    task: "An error keeps happening and nobody is fixing it: {title}. Find the cause first (record it with the cause tool), write a regression test that fails before your fix, then fix it.",
+    doneWhen: "the fix is verified (`ready`) with a regression test",
+  },
+  incident_reopened: {
+    size: "standard",
+    task: "An error came back after its fix: {title}. Find the cause first, since the first fix did not hold; write a regression test that fails before your fix, then fix it.",
+    doneWhen: "the fix is verified (`ready`) with a regression test",
+  },
+  incident_stuck: {
+    size: "standard",
+    task: "The error sweep gave up on this error after its attempts: {title}. Find the cause first (say so if it is in another project), write a regression test that fails before your fix, then fix it.",
+    doneWhen: "the fix is verified (`ready`) with a regression test",
+  },
   // GitHub (ADR-0059): `{name}` placeholders are the item's facts (attention-facts.ts).
   pr_open: {
     size: "standard",
