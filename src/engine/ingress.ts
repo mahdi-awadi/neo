@@ -9,6 +9,7 @@ import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
+import { CUSTOMER_ENV, NO_DISPATCHER } from "./customer-session";
 
 /** The title of an ingress brief's thread — fixed, so no customer text reaches the operator's thread list. */
 export const INGRESS_TITLE = "ingress brief";
@@ -39,10 +40,10 @@ export const TAINTED_DISALLOWED_TOOLS = [
   "KillShell",
 ];
 
-/** Env for a TAINTED brief: Claude Code auto-memory OFF (ADR-0020). The company folder sits in
+/** Env for a TAINTED brief (an alias of the customer env, ADR-0093: one source): Claude Code auto-memory OFF (ADR-0020). The company folder sits in
  *  the /home/neo repo, so auto-memory would load the operator's own MEMORY.md (prod hosts, open
  *  bugs, deals) into a run whose prompt is customer text. Isolation means no history AND no memory. */
-export const TAINTED_ENV = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+export const TAINTED_ENV = CUSTOMER_ENV;
 
 export type IngressDeps = DispatchDeps & {
   cfg: NeoConfig;
@@ -74,6 +75,15 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     // Nor a diagnosis consult or the no-progress detector (W1 §6.7): customer work never spawns a run.
     consult: undefined,
     noProgress: undefined,
+    // Nor does it ask the operator (ADR-0093): no decision card, plan card, plan edit or file send. One strip point.
+    postDecision: undefined,
+    postPlan: undefined,
+    editPlan: undefined,
+    sendFile: undefined,
+    // Every escalation of a customer run is denied; the fence is never approvable on this path.
+    askApproval: async () => "deny",
+    // A customer run has no dispatcher session: its results go to the operator's notice stream only.
+    dispatcher: NO_DISPATCHER,
   };
 }
 

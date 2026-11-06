@@ -35,7 +35,7 @@ export function gitIsolated(folder: string, args: string[], timeoutMs: number = 
 export interface LaneWorktree {
   /** The worktree folder: the lane session's own folder. */
   path: string;
-  /** `side/<key>`. */
+  /** `side/<key>` (or `<branchPrefix><key>`, e.g. `customer/<key>`). */
   branch: string;
   /** The main checkout's branch the worktree started from (the merge target). */
   base: string;
@@ -45,12 +45,18 @@ export interface LaneWorktree {
 
 /** Make the worktree for side lane `key` of `projectFolder`; an `error` (never a guess) when the main
  *  checkout is detached, the branch exists, or git fails. */
-export function createLaneWorktree(projectFolder: string, key: string, root: string, run: GitRunner = gitWrite): LaneWorktree | { error: string } {
+export function createLaneWorktree(
+  projectFolder: string,
+  key: string,
+  root: string,
+  run: GitRunner = gitWrite,
+  opts?: { branchPrefix?: string },
+): LaneWorktree | { error: string } {
   const base = branchOf(projectFolder, run);
   const baseSha = headOf(projectFolder, run);
   if (!base || !baseSha) return { error: `cannot read the branch of ${projectFolder}` };
   if (base === "HEAD") return { error: `${projectFolder} has a detached HEAD — no branch to start a side branch from` };
-  const branch = `side/${key}`;
+  const branch = `${opts?.branchPrefix ?? "side/"}${key}`;
   const path = join(resolve(root), `${basename(projectFolder)}-side-${key}`);
   try {
     mkdirSync(resolve(root), { recursive: true });

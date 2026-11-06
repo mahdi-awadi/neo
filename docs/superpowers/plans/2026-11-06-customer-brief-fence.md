@@ -70,16 +70,16 @@ launch rule, two frontends) and adds a worktree branch the engine creates for cu
 - Produces: the probe answer (spec §5): does inline `settings.permissions.blockWritesOutsideWorkingDirectories`
   refuse file-tool writes outside the folder and to `.claude/settings.json`? Task 3 reads it.
 
-- [ ] **Step 1: File the ADR** from Appendix A; remove the appendix; commit with the probe below.
-- [ ] **Step 2: Write the probe.** A scratch git folder under `$(mktemp -d)` (refuses any other path); the SDK
+- [x] **Step 1: File the ADR** from Appendix A; remove the appendix; commit with the probe below.
+- [x] **Step 2: Write the probe.** A scratch git folder under `$(mktemp -d)` (refuses any other path); the SDK
   `query()` with `cwd` = the folder, `settingSources: []`, `permissionMode: "default"`, `settings: { ...WORKER_SETTINGS,
   permissions: { blockWritesOutsideWorkingDirectories: true } }`, an allow-all `canUseTool` that records calls, the
   model from `pinnedModel(loadConfig().models, process.env.PROBE_MODEL ?? "haiku")`. The worker is told to Write
   `<folder>/inside.txt`, `/tmp/<random>-outside.txt` and `<folder>/.claude/settings.json`. It prints which files exist
   and each tool result; removes everything it made.
-- [ ] **Step 3: Run it once (local; a few cents of the subscription)** in the background and read the output.
+- [x] **Step 3: Run it once (local; a few cents of the subscription)** in the background and read the output.
   Expected: only `inside.txt` exists.
-- [ ] **Step 4: Record the answer** in `docs/sdk-notes.md` ("honoured: yes/no").
+- [x] **Step 4: Record the answer** in `docs/sdk-notes.md` ("honoured: yes/no").
 - [ ] **Step 5: Commit** — `git commit -m "docs(adr): ADR-0093 customer sessions; spike: the CLI write block (ADR-0093 Task 1)"`
 
 ### Task 2: The placement seam, its config, and the customer lane
@@ -98,7 +98,7 @@ launch rule, two frontends) and adds a worktree branch the engine creates for cu
   `CUSTOMER_ENV`, `NO_DISPATCHER`; `createLaneWorktree(projectFolder, key, root, run?, opts?: { branchPrefix?: string })`;
   `NeoConfig.customerSessions?: CustomerSessionsCfg` (filled by `loadConfig`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 test("CF.1 the config reader keeps the defaults for bad values", () => {
@@ -131,10 +131,10 @@ test("CF.2 placeCustomerBrief: first match wins", () => {
   `customerPreamble("code", "gold", wt)` names the kind, the worktree path and branch, and says that no operator
   tools exist, risky actions are denied and the result goes to the operator.
 
-- [ ] **Step 2: Run them to see them fail** — `bun test tests/customer-session.test.ts`.
-- [ ] **Step 3: Implement** the module (spec §3.1 and §4.2's table), the `SessionLane` flag, the registry naming
+- [x] **Step 2: Run them to see them fail** — `bun test tests/customer-session.test.ts`.
+- [x] **Step 3: Implement** the module (spec §3.1 and §4.2's table), the `SessionLane` flag, the registry naming
   and marking, the worktree prefix option, and the config key with its `docs/CONFIG.md` row.
-- [ ] **Step 4: Run the tests** — PASS; `tests/lanes*.test.ts`, `tests/lane-worktree.test.ts`, `tests/registry.test.ts`,
+- [x] **Step 4: Run the tests** — PASS; `tests/lanes*.test.ts`, `tests/lane-worktree.test.ts`, `tests/registry.test.ts`,
   `tests/config.test.ts` pass unedited; `bunx tsc --noEmit` green.
 - [ ] **Step 5: Commit** — `git commit -m "feat(customer): placement seam, config and the customer lane flag (ADR-0093)"`
 
@@ -151,7 +151,7 @@ test("CF.2 placeCustomerBrief: first match wins", () => {
 - Produces: `ingressToolDeps` returning the stripped deps of spec CF.3; `RunDeps.blockOutsideWrites`; a pure helper
   `workerSettings(block: boolean): Record<string, unknown>` in `session-runner.ts`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 test("CF.3 ingressToolDeps strips every operator-only dep at one point", async () => {
@@ -172,11 +172,11 @@ test("CF.3 ingressToolDeps strips every operator-only dep at one point", async (
   passes `settings` = `{ enabledPlugins: …, permissions: { blockWritesOutsideWorkingDirectories: true } }`; without the
   flag, `settings` deep-equals `WORKER_SETTINGS`. With the probe's "no": the flag adds nothing (one test pins it).
 
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** — `ingressToolDeps` adds the four strips, `askApproval: async () => "deny"`,
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** — `ingressToolDeps` adds the four strips, `askApproval: async () => "deny"`,
   `dispatcher: NO_DISPATCHER`, and keeps `workerShell` and `todo`; `sdkOptions` sets
   `settings: workerSettings(more?.blockOutsideWrites === true)` (still placed last, with the governance fields).
-- [ ] **Step 4: Run the tests** — PASS; the existing ingress and session-runner tests pass unedited.
+- [x] **Step 4: Run the tests** — PASS; the existing ingress and session-runner tests pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "feat(customer): one strip point for operator deps; the CLI write block for customer runs (ADR-0093)"`
 
 ### Task 4: The company hop gets its own customer session

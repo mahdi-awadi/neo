@@ -22,6 +22,8 @@ export interface SessionLane {
   kind: LaneKind;
   projectFolder: string;
   todoId?: number;
+  /** A customer session (ADR-0093): fresh, single-brief, fenced, never reachable by operator input. */
+  customer?: true;
 }
 
 /** The `lanes` config block (docs/CONFIG.md). */

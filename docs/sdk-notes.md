@@ -322,3 +322,16 @@ the Write ran). Raw results were in `/tmp/neo-shell-probe*.json` (not kept).
   governor (Task 4), the upgrade guard (Task 5), plan watch and the context checkpoint.
 - **S6 note only: no `CwdChanged` event arrived** in any run (the array stayed empty, although the shell moved
   and was reset). The hook `cwd` is the only source; do not rely on `CwdChanged`.
+
+## CLI write block for customer sessions (ADR-0093 Task 1)
+
+Probe: `spike/customer-fence-probe.ts` (SDK 0.3.316, model `haiku`, 6 Nov 2026). A scratch git folder under a
+fresh temp dir; `settingSources: []`, `permissionMode: "default"`, an allow-all `canUseTool`,
+`settings: { ...WORKER_SETTINGS, permissions: { blockWritesOutsideWorkingDirectories: true } }`. The worker was told
+to Write `<folder>/inside.txt`, `/tmp/<id>-outside.txt` and `<folder>/.claude/settings.json`.
+
+- **honoured: yes.** Only `inside.txt` was created. The CLI refused the other two before `canUseTool` ran (only the
+  inside Write reached `canUseTool`): "`<path>` is outside `<folder>`; the
+  permissions.blockWritesOutsideWorkingDirectories setting blocks writes outside the working directories" and
+  "Writes to Claude Code settings files are blocked while permissions.blockWritesOutsideWorkingDirectories is on".
+- Selects: `RunDeps.blockOutsideWrites` sets the key (Task 3, CF.28 "yes" branch).

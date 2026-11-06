@@ -199,3 +199,33 @@ test("the dispatches of an ingress run get the ingress stall bound and shell con
   expect(d.dispatchStallMs).toBe(300_000);
   expect(d.workerShell).toEqual({ defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, bgWaitCeilingMs: 600_000 });
 });
+
+test("CF.3 ingressToolDeps strips every operator-only dep at one point", async () => {
+  const { loadConfig } = await import("../src/config");
+  const { ingressToolDeps } = await import("../src/engine/ingress");
+  const { NO_DISPATCHER } = await import("../src/engine/customer-session");
+  const cfg = loadConfig("/nonexistent-dir");
+  const sentinel = () => "operator-only";
+  const todo = { sentinel: true };
+  const full = {
+    cfg, ledger: openLedger(":memory:"), registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 1, reservePct: 0.2 }),
+    trust: { isTrusted: () => true, setTrust: () => {}, list: () => [], noteProject: () => true }, reply: () => {},
+    askApproval: async () => "allow", dispatcher: { deliver: sentinel },
+    notes: {}, tools: {}, projectMessage: sentinel, history: {}, verify: {}, whatChanged: {}, consult: sentinel,
+    noProgress: {}, governor: {}, postDecision: sentinel, postPlan: sentinel, editPlan: sentinel, sendFile: sentinel, todo,
+  } as never;
+  const d = ingressToolDeps(full);
+  for (const k of ["notes", "tools", "projectMessage", "history", "verify", "whatChanged", "consult", "noProgress", "governor",
+                   "postDecision", "postPlan", "editPlan", "sendFile"]) expect((d as unknown as Record<string, unknown>)[k]).toBeUndefined();
+  expect(d.trust.isTrusted("/home/gold")).toBe(false);
+  expect(await d.askApproval(0, "x")).toBe("deny");
+  expect(d.dispatcher).toBe(NO_DISPATCHER);
+  expect(d.todo).toBe(todo as never);
+  expect(d.workerShell).toBeDefined();
+});
+
+test("TAINTED_ENV is the shared customer env", async () => {
+  const { TAINTED_ENV } = await import("../src/engine/ingress");
+  const { CUSTOMER_ENV } = await import("../src/engine/customer-session");
+  expect(TAINTED_ENV).toBe(CUSTOMER_ENV as never);
+});

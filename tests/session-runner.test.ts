@@ -1896,3 +1896,40 @@ for (const stream of ["run", "start"] as const) {
     expect(s.events).toContain("shell_folder_unknown"); // t1's entry was gone after its result
   });
 }
+
+// ADR-0093 Task 3: the CLI's own write block for customer runs (the probe, docs/sdk-notes.md: honoured: yes).
+test("CF.28 workerSettings adds the CLI write block only when asked", () => {
+  const { workerSettings, WORKER_SETTINGS: W } = require("../src/engine/session-runner");
+  expect(workerSettings(false)).toEqual(W);
+  expect(workerSettings(true)).toEqual({
+    enabledPlugins: { "telegram@claude-plugins-official": false },
+    permissions: { blockWritesOutsideWorkingDirectories: true },
+  });
+});
+
+test("CF.28 a run with blockOutsideWrites passes the setting to the SDK; without it the settings are WORKER_SETTINGS", async () => {
+  let seen: { settings?: unknown } = {};
+  const q = (args: { prompt: unknown; options: typeof seen }) => {
+    seen = args.options;
+    return (async function* () {
+      yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+    })();
+  };
+  const h = { onMessage: () => {}, onEscalation: async () => "deny" as const };
+  await runOrder(order(), h, { query: q as never, blockOutsideWrites: true });
+  expect(seen.settings).toEqual({
+    enabledPlugins: { "telegram@claude-plugins-official": false },
+    permissions: { blockWritesOutsideWorkingDirectories: true },
+  });
+  await runOrder(order(), h, { query: q as never });
+  expect(seen.settings).toEqual({ enabledPlugins: { "telegram@claude-plugins-official": false } });
+});
+
+test("CF.28 a long-running customer run passes the setting too", async () => {
+  const { q, seenOptions } = scriptedQuery([{ type: "result", subtype: "success", result: "done", total_cost_usd: 0 }], Promise.resolve());
+  const run = startOrder(order("x"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: q as never, blockOutsideWrites: true });
+  while (seenOptions.length === 0) await new Promise((r) => setTimeout(r, 1));
+  expect((seenOptions[0] as { settings?: { permissions?: unknown } }).settings?.permissions).toEqual({ blockWritesOutsideWorkingDirectories: true });
+  run.close();
+  await run.done;
+});

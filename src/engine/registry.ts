@@ -7,6 +7,7 @@ import { basename } from "node:path";
 import type { Cause } from "./ledger";
 import type { BlockedOn, Order, Provider, SessionControl, SessionInfo } from "../types";
 import type { SessionLane } from "./lanes";
+import { customerSessionName } from "./customer-session";
 
 /** Statuses for a session that is still live (followable / killable). */
 const OPEN: ReadonlySet<SessionInfo["status"]> = new Set(["running", "idle"]);
@@ -133,8 +134,11 @@ export function createRegistry(): Registry {
       const lane = opts?.lane;
       const session: SessionInfo = {
         id: order.id,
-        name: uniqueName(lane ? `${basename(lane.projectFolder)}-side-${lane.kind}` : basename(order.folder)),
+        name: uniqueName(
+          lane?.customer ? customerSessionName(basename(lane.projectFolder)) : lane ? `${basename(lane.projectFolder)}-side-${lane.kind}` : basename(order.folder),
+        ),
         ...(lane ? { lane } : {}),
+        ...(lane?.customer ? { customerDriven: true as const } : {}),
         sdkSessionId: "",
         order,
         status: "running",
