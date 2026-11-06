@@ -146,6 +146,65 @@ function insideFolder(filePath: string, folder: string): boolean {
   }
 }
 
+/** Why a worker is refused the held-out suite folder (ADR-0085 §9.6). */
+export const HELD_OUT_DENY = "The held-out suite is engine-only: workers may not read or write it.";
+
+let heldOutRoots: string[] = [];
+
+/** Set the held-out suite roots (the daemon calls this at boot). Each is resolved with `realish`; an empty
+ *  root is dropped (it would match everything). No roots = the fence is inert. */
+export function setHeldOutRoots(roots: string[]): void {
+  heldOutRoots = roots.filter((r) => r.trim() !== "").map((r) => realish(resolve(r)));
+}
+
+/** True when `p` (resolved against `base`) lies at or under a held-out root. */
+function underHeldOut(p: string, base: string): boolean {
+  const t = realish(resolve(resolve(base), p));
+  return heldOutRoots.some((r) => t === r || t.startsWith(r + sep));
+}
+
+/** True when this tool call reaches the held-out suite folder: a file tool's path, or any path-like word,
+ *  redirect or current folder of a Bash segment (through the shared shell reader). Inert with no roots.
+ *  Tool level only (ADR-0085): code that reads the folder indirectly is not caught. Fails closed. */
+export function heldOutHit(tool: string, input: Record<string, unknown>, folder: string): boolean {
+  if (heldOutRoots.length === 0) return false;
+  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  try {
+    switch (tool) {
+      case "Read":
+      case "Write":
+      case "Edit":
+      case "MultiEdit":
+        return !!str("file_path") && underHeldOut(str("file_path"), folder);
+      case "NotebookRead":
+      case "NotebookEdit":
+        return !!(str("notebook_path") || str("file_path")) && underHeldOut(str("notebook_path") || str("file_path"), folder);
+      case "Glob": {
+        const pattern = str("pattern");
+        return (!!str("path") && underHeldOut(str("path"), folder)) || (pattern.startsWith("/") && underHeldOut(pattern, folder));
+      }
+      case "Grep":
+        return !!str("path") && underHeldOut(str("path"), folder);
+      case "Bash":
+        return (
+          walkBash(str("command"), folder, (seg) => {
+            if (underHeldOut(seg.cwd, folder)) return true;
+            if (seg.redirects.some((r) => underHeldOut(r, seg.cwd))) return true;
+            for (const w of seg.words) {
+              const word = w.replace(/^--[\w-]+=/, "");
+              if (word && underHeldOut(word, seg.cwd)) return true; // every word: a bare name resolves under the root only if it names it
+            }
+            return undefined;
+          }) === true
+        );
+      default:
+        return false;
+    }
+  } catch {
+    return true;
+  }
+}
+
 export function decide(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   // The SDK's structured-question tool can't be serviced headlessly: its options never reach
   // the operator's channel and there's no path to feed an answer back. Deny it and steer the
@@ -156,6 +215,10 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
         "Neo has no structured-question UI here. Ask the operator in plain text instead, written for a non-technical reader in their language: say what is happening and why a choice is needed, list the options numbered with what each one does and its risk, and say which you recommend and why. No code names or ADR numbers unless explained. Their reply arrives as a normal follow-up message. Do not assume a default — wait for the answer.",
     };
   }
+
+  // The held-out suite is engine-only (ADR-0085 §9.6): checked before the lane rule and the safe-tool
+  // allow, so no worker path reads or writes it. It only ever makes a decision stricter.
+  if (heldOutHit(tool, input, ctx.folder)) return { deny: HELD_OUT_DENY };
 
   // A side lane (ADR-0057) never interferes with its project's main task: denied, never escalated —
   // the answer is always no. The normal rules below still apply to what the lane allows.
