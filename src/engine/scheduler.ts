@@ -34,29 +34,42 @@ export interface TickDeps<T extends SchedulableLoop> {
   /** Does this loop open its folder (a worker session)? A script-only loop does not, so the busy-folder
    *  and throttle checks are skipped for it. Absent ⇒ true (today's behaviour). */
   opensFolder?: (def: T) => boolean;
+  /** Can this loop's fire conflict with a live session in its folder? A read-only fire (observe mode)
+   *  cannot, so it never waits for a busy folder. Absent ⇒ true. The throttle still applies. */
+  conflictsWithSession?: (def: T) => boolean;
+  /** Since when each loop has been skipped busy (name → first skip). Owned by the caller so it
+   *  survives between ticks; with `onStarved` it makes starvation visible. */
+  busySince?: Map<string, number>;
+  /** Called ONCE per busy streak when a loop has been skipped busy for longer than its period. */
+  onStarved?: (def: T, busyForMs: number) => void;
 }
 
 /** Minimal shape `folderBusy` needs from the registry — decoupled from the concrete Registry type
  *  so this file (and its tests) never have to import registry.ts. */
 export interface FolderLookup {
-  findByFolder(folder: string): { status: string } | undefined;
+  findByFolder(folder: string): { id: string; status: string } | undefined;
+  getControl(id: string): { active?: () => boolean } | undefined;
 }
 
-/** Folder-busy predicate for `TickDeps.isFolderBusy`, company-folder aware. The company default
- *  project is ALWAYS registered — idle, not running — from startup (registerDefaultProject), so a
- *  plain presence check ("is ANY open session registered for this folder") would see the company
- *  folder as permanently busy and starve any loop scheduled against it (e.g. memory-dream) forever.
- *  For the company folder specifically, only a RUNNING session counts as busy; every other folder
- *  keeps the original presence semantics unchanged — an OPEN session (running OR idle) counts as
- *  busy, same as before this function existed (daemon.ts's inline `findByFolder(folder) !==
- *  undefined`). Callers must resolve a loop's folder (see loops.ts's resolveDreamLoop) BEFORE
- *  calling this — comparing against the unresolved "company" sentinel would never match
- *  `companyFolder` and this function would silently fall through to the presence branch. */
-export function folderBusy(registry: FolderLookup, folder: string, companyFolder: string): boolean {
+/** Folder-busy predicate for `TickDeps.isFolderBusy`. A folder is busy only while a session in it is
+ *  MID-TURN (working). A live session's registry status stays "running" for its whole life, between
+ *  turns too (types.ts), so status alone cannot tell working from idle; the control handle's
+ *  `active()` is the one signal for that (the same one liveness.ts reads). Counting an open idle
+ *  session as busy starved every loop on /home/neo: on 6 Nov 2026 the security, docs and error
+ *  sweeps never ran. A session with no worker attached yet ("starting": indexing, context gate) is
+ *  busy — the engine is still preparing it. A session that is not "running" is never busy. This also
+ *  covers the always-registered idle company default project (memory-dream), with no special case.
+ *  Callers must resolve a loop's folder (loops.ts resolveDreamLoop) BEFORE calling this. */
+export function folderBusy(registry: FolderLookup, folder: string): boolean {
   const session = registry.findByFolder(folder);
-  if (!session) return false;
-  if (folder === companyFolder) return session.status === "running";
-  return true;
+  if (!session || session.status !== "running") return false;
+  const control = registry.getControl(session.id);
+  return !control || control.active?.() === true;
+}
+
+/** How long a loop may be skipped busy before that is starvation: its own interval, else a day (cron). */
+function starveAfterMs(t: Trigger): number {
+  return t.kind === "interval" ? t.everyMs : 24 * 60 * 60 * 1000;
 }
 
 export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): void {
@@ -65,9 +78,14 @@ export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): voi
     if (!enabled) continue;
     if (!isDue(def.trigger, deps.store.getLastRun(def.name), deps.now)) continue;
     if (deps.opensFolder?.(def) ?? true) {
-      if (deps.isFolderBusy(def.folder)) continue;
+      // A busy skip is NOT a run (lastRun stays), so the loop is retried at the next tick.
+      if ((deps.conflictsWithSession?.(def) ?? true) && deps.isFolderBusy(def.folder)) {
+        noteBusySkip(deps, def);
+        continue;
+      }
       if (deps.throttled()) continue;
     }
+    deps.busySince?.delete(def.name);
     deps.store.setLastRun(def.name, deps.now); // record before starting → no double-fire
     if (def.trigger.kind === "at") deps.store.setEnabled(def.name, false); // one-shot: never again
     // Isolate each loop: a synchronous throw OR a rejecting promise from start() must be caught and
@@ -80,5 +98,18 @@ export function tickScheduler<T extends SchedulableLoop>(deps: TickDeps<T>): voi
     } catch (err) {
       deps.onError?.(def, err);
     }
+  }
+}
+
+function noteBusySkip<T extends SchedulableLoop>(deps: TickDeps<T>, def: T): void {
+  const since = deps.busySince;
+  if (!since) return;
+  const first = since.get(def.name);
+  if (first === undefined) return void since.set(def.name, deps.now);
+  const busyFor = deps.now - first;
+  // Negative marks a streak already reported, so it is reported once.
+  if (first >= 0 && busyFor > starveAfterMs(def.trigger)) {
+    since.set(def.name, -1);
+    deps.onStarved?.(def, busyFor);
   }
 }

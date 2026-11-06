@@ -58,6 +58,7 @@ import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, res
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { createIncidentTick } from "./engine/incident-tick";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
+import { effectiveObserve } from "./engine/loop-fire";
 import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
@@ -581,6 +582,7 @@ async function main(): Promise<void> {
   configureLoopBuiltins({ cfg: () => cfg, ledger, now: Date.now, todo, trace });
   // The incident tick (W2 §3.15): the tick reads `incidents.enabled` itself, so off = a no-op step.
   const incidentTick = createIncidentTick({ ledger, cfg: () => cfg, run: runCommand, neoFolder, workRoot: cfg.workRoot, now: Date.now, notes });
+  const loopBusySince = new Map<string, number>(); // loop → first busy skip of the current streak
   const tickLoops = (): void => {
     tickScheduler({
       // built-in ∪ custom, re-read each tick (no restart for new loops) — folder-resolved
@@ -593,7 +595,15 @@ async function main(): Promise<void> {
       // Company-folder aware: the always-on default project is registered IDLE forever, so a
       // plain presence check would starve any loop scheduled against the company folder — see
       // scheduler.ts's folderBusy for the full reasoning.
-      isFolderBusy: (folder) => folderBusy(registry, folder, cfg.companyFolder),
+      isFolderBusy: (folder) => folderBusy(registry, folder),
+      // Busy = a session in the folder is MID-TURN; a session sitting between turns does not block.
+      // A read-only (observe) fire cannot conflict with a live session, so it never waits for one.
+      conflictsWithSession: (d) => !effectiveObserve(d, ledger),
+      busySince: loopBusySince,
+      onStarved: (def, ms) => {
+        ledger.recordEvent("loop_starved", { folder: def.folder, data: { loop: def.name, busyForMs: ms } });
+        alertOperator(`⚠️ loop "${def.name}" has been skipped for ${Math.round(ms / 60_000)} min: a session in ${def.folder} stays mid-turn`);
+      },
       // Skip this tick when the budget meter OR a fresh API throttle says stop.
       throttled: () => meter.shouldThrottleBackground() || cooldown.activeAt(Date.now()),
       now: Date.now(),

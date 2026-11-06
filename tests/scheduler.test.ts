@@ -104,14 +104,14 @@ test("a loop whose start REJECTS asynchronously is caught (onError), no unhandle
 
 test("folderBusy: no session registered for the folder → not busy", () => {
   const registry = createRegistry();
-  expect(folderBusy(registry, "/company", "/company")).toBe(false);
+  expect(folderBusy(registry, "/company")).toBe(false);
 });
 
 test("folderBusy: the COMPANY folder with only an IDLE session → NOT busy (the always-on default project must never starve a company-scheduled loop)", () => {
   const registry = createRegistry();
   const s = registry.add({ id: "c", source: "neo", folder: "/company", task: "", chatId: -1, createdAt: 0 }, 0);
   registry.setStatus(s.id, "idle");
-  expect(folderBusy(registry, "/company", "/company")).toBe(false);
+  expect(folderBusy(registry, "/company")).toBe(false);
 });
 
 test("folderBusy: the COMPANY folder with a RUNNING session → busy", () => {
@@ -119,14 +119,79 @@ test("folderBusy: the COMPANY folder with a RUNNING session → busy", () => {
   const s = registry.add({ id: "c", source: "neo", folder: "/company", task: "", chatId: -1, createdAt: 0 }, 0);
   // registry.add() starts a session as "running" by default.
   expect(s.status).toBe("running");
-  expect(folderBusy(registry, "/company", "/company")).toBe(true);
+  expect(folderBusy(registry, "/company")).toBe(true);
 });
 
-test("folderBusy: a NON-company folder with an IDLE session is STILL busy — presence semantics unchanged for every other loop", () => {
+test("folderBusy: a closed (idle-status) session in any folder is not busy", () => {
   const registry = createRegistry();
   const s = registry.add({ id: "p", source: "neo", folder: "/home/acme", task: "", chatId: 1, createdAt: 0 }, 0);
   registry.setStatus(s.id, "idle");
-  expect(folderBusy(registry, "/home/acme", "/company")).toBe(true);
+  expect(folderBusy(registry, "/home/acme")).toBe(false);
+});
+
+// --- Busy means MID-TURN (roadmap step 10). An open session between turns keeps status "running" for
+// its whole life; counting it as busy starved every loop on 6 Nov 2026. ---
+
+const ctl = (active: boolean) => ({ active: () => active }) as never;
+
+test("folderBusy: an open session sitting BETWEEN turns does not block", () => {
+  const registry = createRegistry();
+  const s = registry.add({ id: "p", source: "neo", folder: "/home/neo", task: "", chatId: 1, createdAt: 0 }, 0);
+  registry.attachControl(s.id, ctl(false));
+  expect(folderBusy(registry, "/home/neo")).toBe(false);
+});
+
+test("folderBusy: a session MID-TURN blocks", () => {
+  const registry = createRegistry();
+  const s = registry.add({ id: "p", source: "neo", folder: "/home/neo", task: "", chatId: 1, createdAt: 0 }, 0);
+  registry.attachControl(s.id, ctl(true));
+  expect(folderBusy(registry, "/home/neo")).toBe(true);
+});
+
+test("tickScheduler: a loop that cannot conflict with a session (conflictsWithSession=false) runs beside a busy folder", () => {
+  const started: string[] = [];
+  tickScheduler({
+    loops: [loop()], store: memStore(), isFolderBusy: () => true, throttled: () => false, now: 10_000,
+    conflictsWithSession: () => false, start: (d) => started.push(d.name),
+  });
+  expect(started).toEqual(["l"]);
+});
+
+test("tickScheduler: a writing loop (conflictsWithSession=true) is skipped while busy, and retried at the next tick", () => {
+  const started: string[] = [];
+  const store = memStore();
+  let busy = true;
+  const deps = () => ({
+    loops: [loop()], store, isFolderBusy: () => busy, throttled: () => false,
+    conflictsWithSession: () => true, start: (d: SchedulableLoop) => started.push(d.name),
+  });
+  tickScheduler({ ...deps(), now: 10_000 });
+  expect(started).toEqual([]);
+  expect(store.getLastRun("l")).toBeUndefined(); // a busy skip is NOT a run
+  busy = false;
+  tickScheduler({ ...deps(), now: 70_000 });
+  expect(started).toEqual(["l"]);
+});
+
+test("tickScheduler: a loop skipped busy for longer than its period reports starvation once per streak", () => {
+  const starved: Array<[string, number]> = [];
+  const busySince = new Map<string, number>();
+  let busy = true;
+  const tick = (now: number) =>
+    tickScheduler({
+      loops: [loop({ trigger: { kind: "interval", everyMs: 1000 } })], store: memStore(), isFolderBusy: () => busy, throttled: () => false,
+      now, busySince, onStarved: (d, ms) => starved.push([d.name, ms]), start: () => undefined,
+    });
+  tick(10_000); // first busy skip: streak starts
+  tick(10_500); // 500ms < period
+  expect(starved).toEqual([]);
+  tick(11_500); // 1500ms > 1000ms period
+  expect(starved).toEqual([["l", 1500]]);
+  tick(12_500); // same streak: not reported again
+  expect(starved.length).toBe(1);
+  busy = false;
+  tick(13_000); // fires: streak cleared
+  expect(busySince.has("l")).toBe(false);
 });
 
 // --- Daemon-level wiring: resolve the loop's folder BEFORE the busy check ------------------------
@@ -228,7 +293,7 @@ test("scheduler wiring: memory-dream fires against an IDLE company session, but 
   tickScheduler({
     loops: [dreamLoop],
     store: memStore({ "memory-dream": { enabled: true } }),
-    isFolderBusy: (folder) => folderBusy(registry, folder, cfg.companyFolder),
+    isFolderBusy: (folder) => folderBusy(registry, folder),
     throttled: () => false,
     now: 10_000,
     start: (d) => started.push(d.name),
@@ -237,11 +302,12 @@ test("scheduler wiring: memory-dream fires against an IDLE company session, but 
 
   // Now the company session is mid-turn (a live operator conversation).
   registry.setStatus(session.id, "running");
+  registry.attachControl(session.id, ctl(true));
   started = [];
   tickScheduler({
     loops: [dreamLoop],
     store: memStore({ "memory-dream": { enabled: true } }), // fresh store — lastRun would otherwise block re-fire
-    isFolderBusy: (folder) => folderBusy(registry, folder, cfg.companyFolder),
+    isFolderBusy: (folder) => folderBusy(registry, folder),
     throttled: () => false,
     now: 20_000,
     start: (d) => started.push(d.name),

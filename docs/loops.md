@@ -289,3 +289,14 @@ updater** (ADR-0009, `src/engine/updater.ts`): an `interval` trigger (`updates.e
 24 h) checked on the daemon heartbeat with the loop runtime's own `isDue`. It uses no worker and
 no budget. Its last run is read from the ledger. It is steered with `/updates`, not `/loop`. See
 `docs/CONFIG.md` → "Toolchain updates".
+
+## When a loop waits for a busy folder (roadmap step 10)
+
+A folder is busy for a loop only while a session in it is **mid-turn** (`SessionControl.active()`, the
+signal `liveness.ts` uses). An open session sitting between turns does not block, because its registry
+status stays `running` for its whole life. A session still starting (no worker attached) counts as busy.
+A loop never waits for a session it cannot conflict with: a script-only loop (`opensFolder` false) and a
+read-only fire (observe mode, `conflictsWithSession` false). The budget throttle still applies to
+read-only fires. A busy skip is not a run: `lastRun` stays unset, so the loop is retried at the next
+tick (60 s). If a loop stays skipped busy for longer than its period (its interval; 24 h for a cron), the
+scheduler records a `loop_starved` event and alerts the operator once for that streak.
