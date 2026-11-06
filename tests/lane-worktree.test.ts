@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createLaneWorktree, endLaneWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
+import { createDetachedWorktree, createLaneWorktree, endLaneWorktree, removeWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
 
 const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
 function repo(): string {
@@ -97,4 +97,53 @@ test("sweep at boot: a clean orphan worktree is removed, a dirty one kept and re
   expect(out.removed).toEqual([clean.path]);
   expect(out.dirty).toEqual([{ path: dirty.path, paths: ["d.txt"] }]);
   expect(existsSync(live.path)).toBe(true);
+});
+
+// ADR-0085: detached verification worktrees, force-removed.
+test("detached: a worktree at the given sha, HEAD detached, outside the repo; an existing path is an error", () => {
+  const p = repo();
+  const sha = sh(p, "rev-parse", "HEAD");
+  writeFileSync(join(p, "b.txt"), "b\n");
+  sh(p, "add", "-A");
+  sh(p, "commit", "-qm", "two");
+  const r = root();
+  const wt = createDetachedWorktree(p, sha, r, "k1");
+  if ("error" in wt) throw new Error(wt.error);
+  expect(wt.path).toBe(join(r, "proj-verify-k1"));
+  expect(sh(wt.path, "rev-parse", "HEAD")).toBe(sha);
+  expect(sh(wt.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
+  expect(existsSync(join(wt.path, "b.txt"))).toBe(false);
+  expect(createDetachedWorktree(p, sha, r, "k1")).toMatchObject({ error: expect.any(String) });
+  expect(createDetachedWorktree(p, "0".repeat(40), r, "k2")).toMatchObject({ error: expect.any(String) });
+});
+
+test("remove: a dirty worktree is kept without force and removed with force", () => {
+  const p = repo();
+  const wt = createDetachedWorktree(p, sh(p, "rev-parse", "HEAD"), root(), "k");
+  if ("error" in wt) throw new Error(wt.error);
+  writeFileSync(join(wt.path, "dirty.txt"), "x\n");
+  expect(removeWorktree(p, wt.path, { force: false })).toBe(false);
+  expect(existsSync(wt.path)).toBe(true);
+  expect(removeWorktree(p, wt.path, { force: true })).toBe(true);
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sh(p, "worktree", "list")).not.toContain("verify-k");
+});
+
+test("sweep force: removes a dirty non-live verification worktree, keeps live ones, leaves a non-git folder", () => {
+  const p = repo();
+  const r = root();
+  const sha = sh(p, "rev-parse", "HEAD");
+  const a = createDetachedWorktree(p, sha, r, "a");
+  const b = createDetachedWorktree(p, sha, r, "b");
+  if ("error" in a || "error" in b) throw new Error("create failed");
+  writeFileSync(join(a.path, "dirty.txt"), "x\n");
+  spawnSync("mkdir", ["-p", join(r, "plain")]);
+  const plain = sweepLaneWorktrees(r, new Set([b.path]));
+  expect(plain.removed).toEqual([]);
+  expect(plain.dirty.map((d) => d.path)).toEqual([a.path]);
+  const res = sweepLaneWorktrees(r, new Set([b.path]), undefined, { force: true });
+  expect(res.removed).toEqual([a.path]);
+  expect(existsSync(a.path)).toBe(false);
+  expect(existsSync(b.path)).toBe(true);
+  expect(existsSync(join(r, "plain"))).toBe(true);
 });

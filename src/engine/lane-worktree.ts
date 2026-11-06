@@ -87,8 +87,30 @@ export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: Gi
   return { ...base, removed, branchDeleted };
 }
 
-/** Boot: remove each clean worktree under `root` that no live lane uses; report the dirty ones. */
-export function sweepLaneWorktrees(root: string, live: ReadonlySet<string>, run: GitRunner = gitWrite): { removed: string[]; dirty: Array<{ path: string; paths: string[] }> } {
+/** A detached worktree of `repoFolder` at `sha` for one verification (ADR-0085), at
+ *  `<root>/<repo>-verify-<key>`. An existing path is an error, never reused; the run folder is never touched. */
+export function createDetachedWorktree(repoFolder: string, sha: string, root: string, key: string, run: GitRunner = gitWrite): { path: string } | { error: string } {
+  const path = join(resolve(root), `${basename(repoFolder)}-verify-${key}`);
+  if (existsSync(path)) return { error: `${path} already exists` };
+  try {
+    mkdirSync(resolve(root), { recursive: true });
+  } catch {
+    return { error: `cannot create ${root}` };
+  }
+  if (run(repoFolder, ["worktree", "add", "--detach", "--", path, sha]) === undefined) return { error: `git worktree add failed for ${sha}` };
+  return { path };
+}
+
+/** Remove a worktree through its main repository; with `force`, dirty or locked too, then prune. */
+export function removeWorktree(repoFolder: string, path: string, opts: { force?: boolean } = {}, run: GitRunner = gitWrite): boolean {
+  const args = opts.force ? ["worktree", "remove", "--force", "--force", "--", path] : ["worktree", "remove", "--", path];
+  const ok = run(repoFolder, args) !== undefined;
+  if (opts.force) run(repoFolder, ["worktree", "prune"]);
+  return ok;
+}
+
+/** Boot: remove each clean worktree under `root` that no live lane uses; report the dirty ones. With `force`, dirty ones go too. */
+export function sweepLaneWorktrees(root: string, live: ReadonlySet<string>, run: GitRunner = gitWrite, opts: { force?: boolean } = {}): { removed: string[]; dirty: Array<{ path: string; paths: string[] }> } {
   const removed: string[] = [];
   const dirty: Array<{ path: string; paths: string[] }> = [];
   let names: string[] = [];
@@ -103,7 +125,7 @@ export function sweepLaneWorktrees(root: string, live: ReadonlySet<string>, run:
     const status = run(path, ["status", "--porcelain", "--untracked-files=all"]);
     if (status === undefined) continue; // not a git worktree: never touched
     const paths = uncommittedFrom(status, "");
-    if (paths.length) {
+    if (paths.length && !opts.force) {
       dirty.push({ path, paths });
       continue;
     }
@@ -111,7 +133,7 @@ export function sweepLaneWorktrees(root: string, live: ReadonlySet<string>, run:
     // the main repository, found from the worktree's common dir).
     const common = run(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
     const mainRepo = common ? resolve(common, "..") : undefined;
-    if (mainRepo && run(mainRepo, ["worktree", "remove", "--", path]) !== undefined) removed.push(path);
+    if (mainRepo && removeWorktree(mainRepo, path, { force: opts.force === true }, run)) removed.push(path);
   }
   return { removed, dirty };
 }
