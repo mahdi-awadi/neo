@@ -71,3 +71,75 @@ test("activeTodos and todoDetail carry size, sizeBy and sizeUp; an old row reads
   expect(d.size).toBe("big");
   expect(d.sizeUp).toBeUndefined();
 });
+
+// ── WCCA W1 T23 (ADR-0085, spec 7.3): the detail sheet carries the verification ───────────────────────
+import { activeTodos } from "../src/engine/dashboard";
+
+function verified() {
+  const { led, add } = setup();
+  const t = add("ship the login", {
+    workKind: "bug",
+    acceptance: [
+      { id: "a1", text: "login works", kind: "required-human" },
+      { id: "a2", text: "tests pass", kind: "required-auto" },
+      { id: "a3", text: "logo noted", kind: "info" },
+    ],
+  });
+  led.recordOrder({ id: "o1", source: "neo", folder: "/home/gold", task: "t", chatId: -2, createdAt: 1 });
+  led.updateTodo(t.id, { orderId: "o1", status: "awaiting-acceptance", endedAt: 300, passes: { a2: { by: "engine", at: 250 } } } as never);
+  led.recordOutcome("o1", "done", "s", 290);
+  led.setOrderEnd("o1", {
+    claim: { status: "ready", summary: "login fixed", ran: [], changed: [], ref: null, risks: [], assumptions: [] },
+    verdict: "ready", verdictReason: "checks pass at 1a2b3c4",
+  });
+  const vid = led.recordVerification({
+    orderId: "o1", folder: "/home/gold", project: "gold", todoId: t.id, trigger: "settle", workKind: "bug", required: ["checks"],
+    headSha: "1a2b3c4d5e6f", policyHash: "ph123", envId: "env-1", result: "pass", reason: "ok", findings: [], startedAt: 10, endedAt: 20,
+    evidence: [
+      { kind: "check", name: "unit", source: "engine", ok: true, exit: 0, durationMs: 1200, excerpt: "42 tests pass" },
+      { kind: "heldout", name: "secret-suite", source: "engine", ok: true, exit: 0, durationMs: 50, excerpt: "SECRET OUTPUT", private: true },
+    ],
+  });
+  led.setOrderEnd("o1", { verificationId: vid });
+  return { led, id: t.id };
+}
+
+test("a todo waiting for your check shows its work kind, verdict, claim, last check and acceptance items", () => {
+  const { led, id } = verified();
+  const d = todoDetail(led, id, 400)!;
+  expect(d.status).toBe("awaiting-acceptance");
+  expect(d.workKind).toBe("bug");
+  expect(d.verdict).toBe("ready");
+  expect(d.verdictReason).toBe("checks pass at 1a2b3c4");
+  expect(d.claim).toEqual({ status: "ready", summary: "login fixed" });
+  expect(d.verification).toMatchObject({ result: "pass", headSha: "1a2b3c4d5e6f", policyHash: "ph123", envId: "env-1" });
+  expect(d.verification!.evidence[0]).toMatchObject({ name: "unit", ok: true, exit: 0, durationMs: 1200, excerpt: "42 tests pass" });
+  expect(d.acceptance).toEqual([
+    { id: "a1", text: "login works", kind: "required-human", passed: false },
+    { id: "a2", text: "tests pass", kind: "required-auto", passed: true },
+    { id: "a3", text: "logo noted", kind: "info", passed: false },
+  ]);
+  expect(d.actions).toEqual([]);
+});
+
+test("private (held-out) evidence never reaches the sheet, not even its name or output", () => {
+  const { led, id } = verified();
+  const json = JSON.stringify(todoDetail(led, id, 400));
+  expect(json).not.toContain("secret-suite");
+  expect(json).not.toContain("SECRET OUTPUT");
+});
+
+test("a todo with no verification still has a work kind, no verdict, and no acceptance rows", () => {
+  const { led, add } = setup();
+  const t = add("plain");
+  const d = todoDetail(led, t.id, 200)!;
+  expect(d).toMatchObject({ workKind: "feature", acceptance: [] });
+  expect(d.verdict).toBeUndefined();
+  expect(d.verification).toBeUndefined();
+  expect(d.claim).toBeUndefined();
+});
+
+test("the dashboard lists a todo waiting for your check (never hidden, never plain done)", () => {
+  const { led, id } = verified();
+  expect(activeTodos(led, "/home/gold", 400).map((x) => [x.id, x.status])).toEqual([[id, "awaiting-acceptance"]]);
+});

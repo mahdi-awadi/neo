@@ -3,6 +3,8 @@
 // data + the action endpoints; no command typing. Deterministic, AI-free.
 import type { LaneKind } from "./lanes";
 import type { OrderSize, SizeBy, SizeUp } from "./order-size";
+import type { AcceptanceKind } from "./acceptance";
+import type { ClaimStatus, EvidenceKind, OrderVerdict, VerificationResult, WorkKind } from "./verdict";
 import { readdirSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Registry } from "./registry";
@@ -106,7 +108,7 @@ const BRIEF_MAX = 4000;
 export interface DashTodo {
   id: number;
   project: string;
-  status: "running" | "queued" | "retry" | "waiting" | "failed";
+  status: "running" | "queued" | "retry" | "waiting" | "failed" | "awaiting-acceptance";
   /** The decision a `waiting` todo resumes on (ADR-0029). */
   waitingOn?: string;
   position: number;
@@ -151,6 +153,8 @@ export function activeTodos(ledger: Ledger, folder?: string, now: number = Date.
     ...ledger.listTodos({ ...where, statuses: ["running", "queued"] }),
     ...ledger.listTodos({ ...where, statuses: ["retry"] }),
     ...ledger.listTodos({ ...where, statuses: ["waiting"] }),
+    // Ready but waiting for the operator's check (ADR-0085): never pruned, never read as done.
+    ...ledger.listTodos({ ...where, statuses: ["awaiting-acceptance"] }),
     ...ledger.listTodos({ ...where, statuses: ["failed"], limit: FAILED_SHOWN }),
   ];
   return rows.map((t) => {
@@ -217,6 +221,56 @@ export interface TodoDetail {
   size: OrderSize;
   sizeBy?: SizeBy;
   sizeUp?: SizeUp;
+  /** Verification (WCCA W1 spec 7.3, ADR-0085). */
+  workKind: WorkKind;
+  /** The verdict of the todo's last order, and why. */
+  verdict?: OrderVerdict;
+  verdictReason?: string;
+  /** What the worker claimed. */
+  claim?: { status: ClaimStatus; summary: string };
+  /** The check the verdict rests on. Private (held-out) evidence is left out. */
+  verification?: DetailVerification;
+  /** The acceptance items with their state. */
+  acceptance: Array<{ id: string; text: string; kind: AcceptanceKind; passed: boolean }>;
+}
+
+export interface DetailVerification {
+  result: VerificationResult;
+  headSha: string;
+  policyHash?: string;
+  envId: string;
+  evidence: Array<{ kind: EvidenceKind; name: string; ok: boolean; exit?: number | null; durationMs?: number; excerpt?: string; note?: string }>;
+}
+
+/** The last verification of the todo's order and the verdict facts, as the sheet shows them. Plain reads. */
+function verificationOf(ledger: Ledger, t: TodoRow): Pick<TodoDetail, "verdict" | "verdictReason" | "claim" | "verification"> {
+  if (!t.orderId) return {};
+  const f = ledger.orderFacts(t.orderId);
+  const claim = f.claim ?? ledger.latestClaim(t.orderId);
+  const v = f.verificationId !== undefined ? ledger.verificationById(f.verificationId) : ledger.verificationsForOrder(t.orderId).at(-1);
+  return {
+    ...(f.verdict ? { verdict: f.verdict } : {}),
+    ...(f.verdictReason ? { verdictReason: cap(f.verdictReason) } : {}),
+    ...(claim ? { claim: { status: claim.status, summary: claim.summary } } : {}),
+    ...(v
+      ? {
+          verification: {
+            result: v.result,
+            headSha: v.headSha,
+            ...(v.policyHash ? { policyHash: v.policyHash } : {}),
+            envId: v.envId,
+            // Held-out (private) evidence stays in the ledger: not its name, not its output.
+            evidence: v.evidence.filter((e) => !e.private).map((e) => ({
+              kind: e.kind, name: e.name, ok: e.ok,
+              ...(e.exit !== undefined ? { exit: e.exit } : {}),
+              ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
+              ...(e.excerpt ? { excerpt: cap(e.excerpt) } : {}),
+              ...(e.note ? { note: e.note } : {}),
+            })),
+          },
+        }
+      : {}),
+  };
 }
 
 const cap = (s: string): string => (s.length > BRIEF_MAX ? `${s.slice(0, BRIEF_MAX - 1)}…` : s);
@@ -257,6 +311,9 @@ export function todoDetail(ledger: Ledger, id: number, now: number = Date.now())
     actions,
     pinned: ledger.listPins().some((p) => p.ref === `todo:${t.id}` && p.state === "pinned"),
     ...sizeOf(t),
+    workKind: t.workKind,
+    ...verificationOf(ledger, t),
+    acceptance: t.acceptance.map((i) => ({ id: i.id, text: i.text, kind: i.kind, passed: t.passes[i.id] !== undefined })),
   };
 }
 

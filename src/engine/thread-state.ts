@@ -11,12 +11,14 @@ export function deriveThreadState(f: {
   pendingApprovals: number;
   /** Todos queued|running plus sessions in-turn under this thread's cause. */
   activeWork: number;
+  /** Todos in this thread that are ready but wait for the operator's check (`awaiting-acceptance`, ADR-0085). */
+  awaitingAcceptance?: number;
   /** The newest ended order/todo in this thread. */
   lastEnd?: "ok" | "failed";
   closedByOperator: boolean;
 }): ThreadState {
   if (f.closedByOperator) return "done";
-  if (f.openDecisions > 0 || f.pendingApprovals > 0) return "waiting"; // waiting on the operator beats work
+  if (f.openDecisions > 0 || f.pendingApprovals > 0 || (f.awaitingAcceptance ?? 0) > 0) return "waiting"; // waiting on the operator beats work
   if (f.activeWork > 0) return "open";
   return f.lastEnd === "failed" ? "failed" : "done";
 }

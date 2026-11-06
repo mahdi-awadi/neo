@@ -103,7 +103,9 @@ export function badgeLabel(badge: string): string {
 }
 
 /** Facts that are references, shown as "#N". */
-const REFS = new Set(["pr", "issue", "alert", "decision"]);
+const REFS = new Set(["pr", "issue", "alert", "decision", "todo"]);
+/** A policy hash is shown by its first characters; the console does the same. */
+export const HASH_SHOWN = 12;
 
 /** True when the item has every fact its reason template names (the EN and AR templates name the same ones):
  *  a reason with a gap is not shown — the item's own title stands in (an older row, before its next scan). */
@@ -123,7 +125,7 @@ export function whyEn(e: Pick<AttentionExplain, "badge" | "facts">, now: number)
     if (v === undefined || v === "") return "?";
     const coded = codedEn(e.badge, k, v);
     if (coded !== undefined) return coded;
-    return REFS.has(k) ? `#${v}` : k === "pct" ? `${v}%` : String(v);
+    return REFS.has(k) ? `#${v}` : k === "pct" ? `${v}%` : k === "hash" ? String(v).slice(0, HASH_SHOWN) : String(v);
   });
 }
 

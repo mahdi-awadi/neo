@@ -435,3 +435,22 @@ test("T17: reverify is a placeholder until T24", async () => {
   const s = setup();
   expect(await s.queue.reverify(1, "company")).toBe("re-verify is not built yet");
 });
+
+// ── WCCA W1 T23 (ADR-0085): a side lane that ends waiting for your check says so, never "done" ─────────
+test("a side todo that ends awaiting-acceptance reports 'waiting for your check', not 'done side'", async () => {
+  const s = setup();
+  await s.submit("eticket-v3", "build the big feature");
+  await settle();
+  await s.queue.submit(
+    { project: "eticket-v3", brief: "create a dev super-admin user", workClass: "interactive", lane: "side", kind: "ops", acceptance: [{ id: "a1", text: "the user can log in", kind: "required-human" }] },
+    s.deps, 1,
+  );
+  await settle();
+  const side = s.ledger.listTodos({ lane: "side" })[0]!;
+  await s.queue._finishForTest({ orderId: side.orderId!, ok: true, summary: "user created", verdict: { verdict: "ready", reason: "checks passed", claim: "ready" } });
+  expect(s.ledger.todoById(side.id)!.status).toBe("awaiting-acceptance");
+  const line = s.replies.find((r) => r.includes(`side #${side.id}`));
+  expect(line).toBeDefined();
+  expect(line).toContain("waiting for your check");
+  expect(line).not.toContain("done side");
+});

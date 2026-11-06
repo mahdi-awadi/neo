@@ -697,7 +697,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     refresh(launcher()?.deps ?? l.deps, t.cause);
     const kind = t.laneKind ?? "side";
-    const head = end.ok
+    // Ready but waiting for the operator's check (ADR-0085): not done, and never silent.
+    const awaiting = ledger.todoById(t.id)?.status === "awaiting-acceptance";
+    const head = awaiting
+      ? `${t.project}: side #${t.id} (${kind}) waiting for your check`
+      : end.ok
       ? `${t.project}: done side #${t.id} (${kind})`
       : again
         ? `${t.project}: side #${t.id} (${kind}) stopped (${end.failure}) — retry ${t.attempts + 1}/${ladder().length} ${dueIn(again.retryAt - now())}`
@@ -709,7 +713,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       cont ? (cont.status === "waiting" ? `side #${cont.id} waits for your answer` : `continuing as side #${cont.id} with your answer`) : "",
     ].filter(Boolean).join("; ");
     // A plain good end says nothing more: its result already went to the operator and the dispatcher.
-    if (!end.ok || tail) await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, tail ? `${head} — ${tail}` : head, t.project, undefined, todoLine(t));
+    if (!end.ok || awaiting || tail) await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, tail ? `${head} — ${tail}` : head, t.project, undefined, todoLine(t));
     await pumpSides(launcher() ?? l);
   };
 
@@ -837,6 +841,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // Parked continuations (ADR-0029): each waits on one decision.
     for (const t of ledger.listTodos({ folder, statuses: ["waiting"] })) {
       lines.push(`  ⏸ #${t.id} ${sizeTag(t)} waiting on decision #${(t.waitingOn ?? "?").slice(0, 8)} — ${todoLabel(t)}`);
+    }
+    // Ready, but waiting for the operator's check (ADR-0085): accept or reject on the attention item.
+    for (const t of ledger.listTodos({ folder, statuses: ["awaiting-acceptance"] })) {
+      lines.push(`  ✋ #${t.id} ${sizeTag(t)} waiting for your check — ${todoLabel(t)}`);
     }
     // Kept work (ADR-0027): waiting retries, then failed todos with how to re-run them.
     for (const t of ledger.listTodos({ folder, statuses: ["retry"] })) {
@@ -1162,7 +1170,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (ledger.listTodos({ folder, limit: 1 }).length === 0 && !ledger.todoPaused(folder)) return `${project}: the todo queue is empty.`;
         return renderProject(folder, true);
       }
-      const folders = [...new Set(ledger.listTodos({ statuses: ["running", "queued", "retry", "waiting", "failed"] }).map((t) => t.folder))];
+      const folders = [...new Set(ledger.listTodos({ statuses: ["running", "queued", "retry", "waiting", "failed", "awaiting-acceptance"] }).map((t) => t.folder))];
       if (folders.length === 0) return "No todos — every project queue is empty.";
       return folders.map((f) => renderProject(f, false)).join("\n\n");
     },

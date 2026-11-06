@@ -16,6 +16,7 @@ import { exec } from "./update-sys";
 import type { ExecResult } from "./updater";
 import type { Registry } from "./registry";
 import { attentionClass } from "./needs-you";
+import { factsOf } from "./attention-facts";
 
 /** Bound on the worktree status read and remove. */
 const REMOVE_TIMEOUT_MS = 30_000;
@@ -24,14 +25,32 @@ const REMOVE_CONFIRM_MS = 5 * 60_000;
 /** Ignored files named by name in the warning (git collapses an ignored folder to one line). */
 const REMOVE_NAMED_MAX = 20;
 
-export type AttentionAction = "remove" | "todo" | "snooze" | "dismiss";
-const ACTIONS: AttentionAction[] = ["remove", "todo", "snooze", "dismiss"];
+export type AttentionAction = "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify";
+const ACTIONS: AttentionAction[] = ["remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify"];
 export const isAttentionAction = (s: string): s is AttentionAction => (ACTIONS as string[]).includes(s);
 
 /** The Telegram button labels (engine text, like the plan buttons); snooze names its configured hours. */
 export function attentionLabel(action: AttentionAction, snoozeHours: number): string {
-  return action === "todo" ? "→ todo" : action === "snooze" ? `snooze ${snoozeHours}h` : action === "remove" ? "remove" : "dismiss";
+  switch (action) {
+    case "todo": return "→ todo";
+    case "snooze": return `snooze ${snoozeHours}h`;
+    case "remove": return "remove";
+    case "accept": return "accept";
+    case "reject": return "reject";
+    case "reverify": return "re-verify";
+    default: return "dismiss";
+  }
 }
+
+/** The verification kinds' taps (WCCA W1 spec 7.2): each kind offers its own set and no → todo (it has no
+ *  brief template — the fix is the tap itself). */
+const VERIFY_ACTIONS: Record<string, AttentionAction[]> = {
+  policy_changed: ["accept", "snooze", "dismiss"],
+  acceptance: ["accept", "reject", "snooze"],
+  verify_unavailable: ["reverify", "snooze", "dismiss"],
+  verdict_stale: ["reverify", "snooze", "dismiss"],
+};
+const VERIFY_TAPS: ReadonlySet<AttentionAction> = new Set(["accept", "reject", "reverify"]);
 
 /** What a leftover worktree item knows (the git scan's facts, spec §8.6). */
 interface WorktreeFacts {
@@ -53,6 +72,8 @@ const worktreeFacts = (row: Pick<AttentionRow, "kind" | "detail">): WorktreeFact
 /** The buttons an item offers, in order: a clean leftover worktree whose branch is pushed or merged
  *  can be removed; every item can become a todo, be snoozed or dismissed. */
 export function attentionActions(row: Pick<AttentionRow, "kind" | "detail">): AttentionAction[] {
+  const verify = VERIFY_ACTIONS[row.kind];
+  if (verify) return [...verify];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -85,7 +106,7 @@ export interface AttentionActionResult {
 
 export async function applyAttentionAction(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number): Promise<AttentionActionResult> {
   const r = await apply(deps, id, action, now);
-  return r.ok && action !== "todo" ? { ...r, drop: true } : r;
+  return r.ok && action !== "todo" && r.drop === undefined ? { ...r, drop: true } : r;
 }
 
 async function apply(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number): Promise<AttentionActionResult> {
@@ -93,7 +114,19 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   const row = ledger.attentionById(id);
   if (!row) return { ok: false, text: `no attention item #${id}`, drop: true };
   if (row.resolvedAt !== undefined) return { ok: false, text: `#${id} is already resolved`, drop: true };
+  // A verification tap only works on the kinds that offer it (one rule set for every surface).
+  if (VERIFY_TAPS.has(action) && !attentionActions(row).includes(action)) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   switch (action) {
+    case "accept":
+    case "reject":
+    case "reverify":
+      // Contained (ADR-0010): a fault in the queue or the ledger is the tap's answer, never a throw.
+      try {
+        return await verifyTap(deps, row, action, now);
+      } catch (e) {
+        faults.report("attention.verifyTap", e, { id, action });
+        return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
     case "snooze":
       snooze(ledger, id, now + deps.snoozeMs);
       return { ok: true, text: `#${id} snoozed for ${Math.round(deps.snoozeMs / 3_600_000)}h` };
@@ -152,6 +185,41 @@ async function removeWorktree(deps: AttentionActionDeps, row: AttentionRow, now:
   deps.ledger.deleteMeta(key);
   deps.ledger.updateAttention(row.id, { resolvedAt: now });
   return { ok: true, text: `removed worktree ${f.path}` };
+}
+
+/** The todo a verification item is about: its `todo` fact, else the id in its `todo:<id>` key. */
+function itemTodoId(row: AttentionRow): number | undefined {
+  const f = factsOf(row).todo;
+  const fromKey = /^todo:(\d+)$/.exec(row.key)?.[1];
+  const n = typeof f === "number" ? f : fromKey !== undefined ? Number(fromKey) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+/** accept / reject / reverify (spec 7.2). `accept` on `policy_changed` accepts the hash in the item's facts
+ *  while the ledger still holds that policy; a hash it no longer knows asks for `/verify policy` (which
+ *  refreshes the item) and accepts nothing. The todo taps go to the todo queue, which settles the item. */
+async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "accept" | "reject" | "reverify", now: number): Promise<AttentionActionResult> {
+  const { ledger } = deps;
+  if (row.kind === "policy_changed") {
+    const hash = factsOf(row).hash;
+    if (typeof hash !== "string" || hash === "" || !ledger.policyByHash(row.folder, hash)) {
+      return { ok: false, text: `the policy for ${row.project} changed again — run /verify policy ${row.project} to refresh this item` };
+    }
+    ledger.transaction(() => {
+      ledger.acceptPolicy(row.folder, hash, "operator", now);
+      ledger.recordEvent("policy_accepted", { folder: row.folder, data: { folder: row.folder, hash, by: "operator" } });
+      ledger.updateAttention(row.id, { resolvedAt: now });
+    });
+    return { ok: true, text: `accepted the verification policy of ${row.project} (${hash.slice(0, 12)})` };
+  }
+  const id = itemTodoId(row);
+  if (id === undefined) return { ok: false, text: `#${row.id} names no todo` };
+  if (!deps.todo) return { ok: false, text: "the todo queue is unavailable — this tap needs it" };
+  if (action === "accept") return { ok: true, text: await deps.todo.acceptTodo(id, now) };
+  if (action === "reject") return { ok: true, text: await deps.todo.rejectTodo(id, now) };
+  const text = await deps.todo.reverify(id, "operator");
+  // The verdict settles the item itself; keep the buttons only while it is still open.
+  return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
 }
 
 /** The cause of a project note: its operator message and that message's thread, when both are known. */

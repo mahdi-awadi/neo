@@ -72,3 +72,35 @@ test("review: a live row re-fed by a failed read keeps its stored facts", () => 
   reconcile(led, "git", "p", [{ project: "p", folder: "/p", source: "git", kind: "stale_branch", key: "b", title: "t", severity: "normal", facts: { branch: "b", days: 3, base: "main" } }], 1);
   expect(liveDrafts(led, "git", new Set(["stale_branch"]))[0]!.facts).toEqual({ branch: "b", days: 3, base: "main" });
 });
+
+// ── WCCA W1 T23 (ADR-0085): the four verification kinds explain themselves in EN and AR ─────────────
+import { badgeLabel, whyEn } from "../src/engine/attention-explain";
+import { VERIFY_KINDS } from "../src/engine/needs-you";
+import en from "../src/frontends/web/locales/en/console.json";
+import ar from "../src/frontends/web/locales/ar/console.json";
+
+test("each verification kind has a badge, a reason and a next step in both catalogues", () => {
+  for (const k of VERIFY_KINDS) {
+    for (const cat of [en, ar] as unknown as Array<{ att: Record<string, Record<string, string>> }>) {
+      for (const section of ["kind", "why", "next"]) expect(cat.att[section]![k]?.trim().length, `${section}.${k}`).toBeGreaterThan(0);
+    }
+    expect(explainAttention(row({ source: "verify", kind: k, key: "todo:1", title: "x" })).badge).toBe(k);
+  }
+  for (const k of ["accept", "reject", "reverify"]) {
+    expect((en as { attention: Record<string, string> }).attention[k]).toBeTruthy();
+    expect((ar as { attention: Record<string, string> }).attention[k]).toBeTruthy();
+  }
+});
+
+test("the reasons are filled from the item's facts (todo as #N, the policy hash short); a missing fact falls back to the title", () => {
+  const now = 10_000;
+  const acc = explainAttention(row({ source: "verify", kind: "acceptance", key: "todo:7", title: "#7 is ready", facts: { todo: 7, unmet: 2, items: "login works · logo is crisp" } }));
+  expect(acc.reasonOk).toBe(true);
+  expect(whyEn(acc, now)).toBe("Todo #7 is ready, but 2 acceptance items wait for your check: login works · logo is crisp.");
+  const pol = explainAttention(row({ source: "verify", kind: "policy_changed", key: "/home/adminli", title: "policy changed", facts: { hash: "0123456789abcdef0123" } }));
+  expect(whyEn(pol, now)).toContain("(new policy 0123456789ab)");
+  const un = explainAttention(row({ source: "verify", kind: "verify_unavailable", key: "todo:3", title: "#3 could not be verified", facts: { todo: 3 } }));
+  expect(un.reasonOk).toBe(false);
+  expect(whyEn(un, now)).toBe("");
+  expect(badgeLabel("acceptance")).toBe("Waiting for your check");
+});

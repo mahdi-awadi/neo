@@ -575,7 +575,9 @@ function renderTodos(): void {
                 ? t("queue.retryWait", { n: x.attempts, age: age(Math.max(0, (x.retryAt || Date.now()) - Date.now())) })
                 : x.status === "failed"
                   ? t("queue.failed")
-                  : t("queue.waiting", { id: (x.waitingOn || "").slice(0, 8) })
+                  : x.status === "awaiting-acceptance"
+                    ? t("queue.awaitingAcceptance")
+                    : t("queue.waiting", { id: (x.waitingOn || "").slice(0, 8) })
           : x.status === "running" && x.limitResumesAt
           ? tx("queue.limitWait", { time: ltr(resumeAt(x.limitResumesAt)) }) // ADR-0047: still running, waiting out a limit
           : x.status === "running" && x.apiResumesAt
@@ -586,9 +588,11 @@ function renderTodos(): void {
             ? t("queue.retryWait", { n: x.attempts, age: age(Math.max(0, (x.retryAt || Date.now()) - Date.now())) })
             : x.status === "failed"
               ? t("queue.failed")
-              : x.status === "waiting"
-                ? t("queue.waiting", { id: (x.waitingOn || "").slice(0, 8) })
-                : ltr(x.position + ".");
+              : x.status === "awaiting-acceptance"
+                ? t("queue.awaitingAcceptance")
+                : x.status === "waiting"
+                  ? t("queue.waiting", { id: (x.waitingOn || "").slice(0, 8) })
+                  : ltr(x.position + ".");
       // ADR-0059: the todo's summary. ADR-0065: the row is one tap target that opens the todo's detail.
       row.innerHTML = todoRowHtml(x, `<span>${lead}</span>`);
       // ADR-0027: kept work — a failed todo or a waiting retry can be re-run (the same todo). ADR-0060: a run
@@ -1519,8 +1523,12 @@ function renderProjectPane(v: Any): void {
 }
 /** The facts a description template may name (ADR-0059). A fact an item lacks reads `att.unknown`. */
 /** Facts that are references: shown as "#N". */
-const ATT_REFS = new Set(["pr", "issue", "alert", "decision"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path"];
+/** The kinds the verification step raises (ADR-0085): they carry their own taps, not a worker brief. */
+const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailable", "verdict_stale"]);
+/** A policy hash shows its first characters, as Telegram's text does. */
+const HASH_SHOWN = 12;
+const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo"]);
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay
@@ -1531,7 +1539,7 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
   // A ref keeps its "#", a percentage its "%", and both stay one left-to-right unit in Arabic (#31, not 31#).
   for (const k of ATT_FACTS) {
     const v = facts[k];
-    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : iso(v);
+    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN)) : iso(v);
   }
   if (typeof facts.since === "number") vars.age = iso(age(Date.now() - facts.since));
   // A coded fact (a history reason code) reads in the operator's language from its own catalogue section.
@@ -1543,9 +1551,12 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
   const links = ((it.links ?? []) as Any[])
     .map((l) => (typeof l.href === "string" && /^https?:\/\//.test(l.href) ? `<a href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${l.kind === "url" ? esc(tx("att.openLink")) : ltr(l.label)}</a>` : ltr(l.label)))
     .join(" · ");
+  // A verification item has no brief: its taps are the next step, and its own catalogue line says what each does.
   const next = it.brief
     ? `<div class="rfo">${esc(tx("att.nextLabel"))} ${esc(tx(`att.next.${badge}`))}</div><details class="rfo"><summary>${esc(tx("att.showBrief"))}</summary><div dir="auto" style="white-space:pre-wrap">${esc(it.brief)}</div></details>`
-    : `<div class="rfo">${esc(tx("att.noBrief"))}</div>`;
+    : VERIFY_BADGES.has(badge)
+      ? `<div class="rfo">${esc(tx(`att.next.${badge}`))}</div>`
+      : `<div class="rfo">${esc(tx("att.noBrief"))}</div>`;
   return (
     `<div style="flex:1 1 100%;min-width:0"><div><span>${SEV_ICON[it.severity] ?? ""}</span> ${ltr("#" + it.id)} <span class="tchip">${esc(tx(`att.kind.${badge}`))}</span> ${iso(it.project ?? "")}${noteChip}${from} <span class="rfo">${esc(age(it.ageMs))}</span></div>` +
     `<div dir="auto"><b>${esc(it.plain ?? it.title)}</b></div>` +
@@ -1894,6 +1905,28 @@ function openTodo(id: number, btn: Element | null): void {
       btn?.removeAttribute("aria-busy");
     });
 }
+/** The last check of a todo: its result, the commit and policy it rests on (shas stay left-to-right), and each
+ *  piece of evidence with its output behind a tap. The engine never sends private (held-out) evidence. */
+function verificationHtml(v: Any): string {
+  const ev = (v.evidence as Any[])
+    .map((e) => {
+      const meta = [
+        esc(tx(e.ok ? "todoDetail.evidenceOk" : "todoDetail.evidenceFail")),
+        ...(e.exit !== undefined && e.exit !== null ? [tx("todoDetail.evidenceExit", { code: ltr(e.exit) })] : []),
+        ...(e.durationMs !== undefined ? [tx("todoDetail.evidenceTime", { ms: ltr(e.durationMs) })] : []),
+      ].join(" · ");
+      const out = e.excerpt ? `<details class="rfo"><summary>${esc(tx("todoDetail.excerpt"))}</summary><pre dir="ltr">${esc(e.excerpt)}</pre></details>` : "";
+      return `<div class="rfo" dir="auto">${iso(e.name)} · ${meta}${e.note ? " · " + iso(e.note) : ""}</div>${out}`;
+    })
+    .join("");
+  return (
+    `<h4>${esc(tx("todoDetail.verification"))}</h4>` +
+    `<div class="rfo">${esc(tx(`todoDetail.resultName.${v.result}`))} · ${esc(tx("todoDetail.checkHead"))} ${ltr(String(v.headSha).slice(0, HASH_SHOWN))}` +
+    (v.policyHash ? ` · ${esc(tx("todoDetail.checkPolicy"))} ${ltr(String(v.policyHash).slice(0, HASH_SHOWN))}` : "") +
+    ` · ${esc(tx("todoDetail.checkEnv"))} ${ltr(v.envId)}</div>` +
+    (ev ? `<h4>${esc(tx("todoDetail.evidence"))}</h4>${ev}` : "")
+  );
+}
 function renderTodoSheet(d: Any): void {
   const now = Date.now();
   const when = (at?: number): string => (at ? `${ltr(clock(at))} · ${tx("todoDetail.ago", { age: iso(age(now - at)) })}` : "");
@@ -1909,9 +1942,17 @@ function renderTodoSheet(d: Any): void {
   if (d.endedAt) rows.push(["todoDetail.ended", when(d.endedAt)]);
   if (d.attempts) rows.push(["todoDetail.attempts", ltr(d.attempts)]);
   if (d.failure) rows.push(["todoDetail.failure", ltr(d.failure)]);
+  // Verification (ADR-0085, spec 7.3): the kind of work, the verdict, the claim, the last check.
+  if (d.workKind) rows.push(["todoDetail.workKind", esc(tx(`todoDetail.workKindName.${d.workKind}`))]);
+  if (d.verdict) rows.push(["todoDetail.verdict", esc(tx(`todoDetail.verdictName.${d.verdict}`)) + (d.verdictReason ? " — " + iso(d.verdictReason) : "")]);
+  if (d.claim) rows.push(["todoDetail.claim", esc(tx(`todoDetail.verdictName.${d.claim.status}`)) + " — " + iso(d.claim.summary)]);
   let h = `<h2 id="tdtitle" dir="auto">${esc(d.title)}</h2><dl>${rows.map(([k, v]) => `<dt>${esc(tx(k))}</dt><dd>${v}</dd>`).join("")}</dl>`;
   if (d.result) h += `<h4>${esc(tx("todoDetail.result"))}</h4><pre dir="auto">${esc(d.result)}</pre>`;
   if ((d.attention ?? []).length) h += `<h4>${esc(tx("todoDetail.items"))}</h4>` + (d.attention as Any[]).map((a) => `<div class="rfo" dir="auto">${ltr("#" + a.id)} ${esc(a.title)}</div>`).join("");
+  if (d.verification) h += verificationHtml(d.verification);
+  if ((d.acceptance ?? []).length) {
+    h += `<h4>${esc(tx("todoDetail.acceptance"))}</h4>` + (d.acceptance as Any[]).map((a) => `<div class="rfo" dir="auto">${a.passed ? "✓" : "○"} ${iso(a.text)} · ${esc(tx(`todoDetail.acceptKind.${a.kind}`))} · ${esc(tx(a.passed ? "todoDetail.acceptDone" : "todoDetail.acceptOpen"))}</div>`).join("");
+  }
   h += `<details><summary>${esc(tx("todoDetail.brief"))}</summary><pre dir="auto">${esc(d.brief)}</pre></details><div class="acts" id="tdacts"></div>`;
   $("tdbody").innerHTML = h;
   const acts = $("tdacts");

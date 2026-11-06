@@ -226,3 +226,92 @@ test("→ todo on a dirty item submits it as an engine size: quick by default, t
     expect(seen[0]).toMatchObject({ engineSize: want });
   }
 });
+
+// ── WCCA W1 T23 (ADR-0085): the verification kinds' taps ──────────────────────────────────────────
+import { attentionActions, attentionLabel, isAttentionAction } from "../src/engine/attention-actions";
+import { raise } from "../src/engine/attention";
+
+function verifyRig() {
+  const ledger = openLedger(":memory:");
+  const calls: string[] = [];
+  const todo = {
+    acceptTodo: async (id: number, at: number) => (calls.push(`accept:${id}:${at}`), `#${id} accepted: done.`),
+    rejectTodo: async (id: number, at: number) => (calls.push(`reject:${id}:${at}`), `#${id} rejected.`),
+    reverify: async (id: number, by: string) => (calls.push(`reverify:${id}:${by}`), "re-verify is not built yet"),
+    launcher: () => undefined,
+  } as unknown as TodoQueue;
+  const item = (kind: string, key: string, facts: Record<string, string | number> = {}) =>
+    raise(ledger, { project: "gold", folder: "/home/gold", source: "verify", kind, key, title: `${kind} ${key}`, severity: "high", facts }, 1000);
+  return { ledger, calls, item, deps: { ledger, todo, snoozeMs: 24 * H } };
+}
+
+test("the verification kinds offer their own taps, in order, and no → todo (T23, spec 7.2)", () => {
+  const acts = (kind: string) => attentionActions({ kind, detail: undefined });
+  expect(acts("policy_changed")).toEqual(["accept", "snooze", "dismiss"]);
+  expect(acts("acceptance")).toEqual(["accept", "reject", "snooze"]);
+  expect(acts("verify_unavailable")).toEqual(["reverify", "snooze", "dismiss"]);
+  expect(acts("verdict_stale")).toEqual(["reverify", "snooze", "dismiss"]);
+  for (const a of ["accept", "reject", "reverify"]) expect(isAttentionAction(a)).toBe(true);
+  expect(attentionLabel("accept", 24)).toBe("accept");
+  expect(attentionLabel("reject", 24)).toBe("reject");
+  expect(attentionLabel("reverify", 24)).toBe("re-verify");
+});
+
+test("accept / reject on an acceptance item call the todo queue and drop the buttons", async () => {
+  const r = verifyRig();
+  const id = r.item("acceptance", "todo:7", { todo: 7 });
+  const a = await applyAttentionAction(r.deps, id, "accept", 5000);
+  expect(a).toMatchObject({ ok: true, drop: true });
+  expect(r.calls).toEqual(["accept:7:5000"]);
+  const id2 = r.item("acceptance", "todo:8", { todo: 8 });
+  await applyAttentionAction(r.deps, id2, "reject", 6000);
+  expect(r.calls).toEqual(["accept:7:5000", "reject:8:6000"]);
+});
+
+test("a tap the item's kind does not offer is refused (accept on a stale-verdict item, reject on a policy item)", async () => {
+  const r = verifyRig();
+  const stale = r.item("verdict_stale", "todo:3", { todo: 3 });
+  expect(await applyAttentionAction(r.deps, stale, "accept", 1)).toMatchObject({ ok: false });
+  const pol = r.item("policy_changed", "/home/gold", { hash: "h1" });
+  expect(await applyAttentionAction(r.deps, pol, "reject", 1)).toMatchObject({ ok: false });
+  expect(r.calls).toEqual([]);
+});
+
+test("reverify calls the todo queue as the operator and keeps the item (placeholder text until T24)", async () => {
+  const r = verifyRig();
+  const id = r.item("verify_unavailable", "todo:9", { todo: 9, reason: "no runner" });
+  const out = await applyAttentionAction(r.deps, id, "reverify", 1);
+  expect(r.calls).toEqual(["reverify:9:operator"]);
+  expect(out.text).toContain("not built yet");
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeUndefined();
+});
+
+test("a todo-side tap without a todo id fact or without a queue is refused, never thrown", async () => {
+  const r = verifyRig();
+  const noFact = r.item("acceptance", "todo:oops", {});
+  expect(await applyAttentionAction(r.deps, noFact, "accept", 1)).toMatchObject({ ok: false });
+  const id = r.item("acceptance", "todo:4", { todo: 4 });
+  expect(await applyAttentionAction({ ledger: r.ledger, snoozeMs: H }, id, "accept", 1)).toMatchObject({ ok: false });
+});
+
+test("accept on policy_changed accepts the hash in the item's facts, records policy_accepted, resolves the item (AC 1.2.7 tap half)", async () => {
+  const r = verifyRig();
+  r.ledger.savePolicy("/home/gold", "h-new", { checks: [] }, 10);
+  const id = r.item("policy_changed", "/home/gold", { hash: "h-new", from: "h-old", lines: "checks: +lint" });
+  expect(r.ledger.acceptedPolicy("/home/gold")).toBeUndefined();
+  const out = await applyAttentionAction(r.deps, id, "accept", 2000);
+  expect(out).toMatchObject({ ok: true, drop: true });
+  expect(r.ledger.acceptedPolicy("/home/gold")?.hash).toBe("h-new");
+  expect(r.ledger.listEvents({ kind: "policy_accepted", limit: 5 })[0]?.data).toMatchObject({ folder: "/home/gold", hash: "h-new", by: "operator" });
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBe(2000);
+});
+
+test("accept on policy_changed refuses a hash the ledger no longer knows (the item refreshes, nothing is accepted)", async () => {
+  const r = verifyRig();
+  const id = r.item("policy_changed", "/home/gold", { hash: "gone" });
+  const out = await applyAttentionAction(r.deps, id, "accept", 1);
+  expect(out.ok).toBe(false);
+  expect(out.text).toContain("/verify policy");
+  expect(r.ledger.acceptedPolicy("/home/gold")).toBeUndefined();
+  expect(r.ledger.attentionById(id)!.resolvedAt).toBeUndefined();
+});

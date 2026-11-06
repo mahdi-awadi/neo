@@ -139,3 +139,27 @@ test("a hidden needs-you item that resolves and comes back is on the list again"
   reconcile(led, "engine", "p", [draft], 5); // back: a new occurrence
   expect(needsYou({ ledger: led, keepPatterns: KEEP }, 6).map((i) => i.ref)).toEqual([`att:${id}`]);
 });
+
+// ── WCCA W1 T23 (ADR-0085, AC 1.9.6): the four verification kinds need the operator ────────────────
+import { VERIFY_KINDS } from "../src/engine/needs-you";
+
+test("the four verification kinds are classed needs-you, in the table, and each shows in the list with its project", () => {
+  expect([...VERIFY_KINDS].sort()).toEqual(["acceptance", "policy_changed", "verdict_stale", "verify_unavailable"]);
+  const led = openLedger(":memory:");
+  const ids = VERIFY_KINDS.map((k) => {
+    expect(CLASSED_KINDS.has(k)).toBe(true);
+    expect(attentionClass(k)).toBe("needs_you");
+    return led.insertAttention(item({ source: "verify", kind: k, key: `todo:${k}`, title: `${k} item` }), 1);
+  });
+  const got = needsYou({ ledger: led, keepPatterns: KEEP }, 10);
+  expect(got.map((i) => i.attentionId).sort()).toEqual([...ids].sort());
+  expect(got.every((i) => i.kind === "attention" && i.action === "open" && i.project === "p")).toBe(true);
+});
+
+test("a todo waiting for your check can be pinned (it is in the active set) and stays out of the list until pinned", () => {
+  const led = openLedger(":memory:");
+  const t = led.addTodo({ project: "p", folder: "/home/p", brief: "ship it", workClass: "interactive", createdBy: "operator" }, 1);
+  led.updateTodo(t.id, { status: "awaiting-acceptance", endedAt: 5 });
+  expect(pin(led, `todo:${t.id}`, "pinned", 6)).toMatchObject({ ok: true });
+  expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10).map((i) => i.ref)).toEqual([`todo:${t.id}`]);
+});

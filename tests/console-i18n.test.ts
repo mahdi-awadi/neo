@@ -239,3 +239,24 @@ test("review: reason templates hold no bare # or %: the value carries them, isol
   expect(APP).toContain('ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`)');
   expect(APP).toContain('it.reasonOk === false ? esc(it.title)');
 });
+
+// ── WCCA W1 T23 (ADR-0085): the verification strings, EN and AR, numbers and shas left-to-right ─────────
+import { ORDER_VERDICTS, WORK_KINDS } from "../src/engine/verdict";
+
+test("verification families are complete in EN and AR: verdicts, work kinds, results, acceptance kinds, status labels, taps", () => {
+  for (const v of ORDER_VERDICTS) for (const m of [EN, AR]) expect(m.has(`todoDetail.verdictName.${v}`), v).toBe(true);
+  for (const k of WORK_KINDS) for (const m of [EN, AR]) expect(m.has(`todoDetail.workKindName.${k}`), k).toBe(true);
+  for (const r of ["pass", "fail", "blocked", "unavailable"]) for (const m of [EN, AR]) expect(m.has(`todoDetail.resultName.${r}`), r).toBe(true);
+  for (const k of ["required-auto", "required-human", "info"]) for (const m of [EN, AR]) expect(m.has(`todoDetail.acceptKind.${k}`), k).toBe(true);
+  for (const key of ["queue.awaitingAcceptance", "threads.todoStatus.awaiting-acceptance", "todoDetail.status.awaiting-acceptance", "attention.accept", "attention.reject", "attention.reverify"]) {
+    for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
+  }
+});
+
+test("the todo sheet and the attention items put shas, counts and durations in isolated LTR runs", () => {
+  const start = APP.indexOf("function verificationHtml");
+  const body = APP.slice(start, APP.indexOf("function renderTodoSheet"));
+  for (const use of ["ltr(String(v.headSha).slice(0, HASH_SHOWN))", "ltr(String(v.policyHash).slice(0, HASH_SHOWN))", "ltr(v.envId)", "ltr(e.exit)", "ltr(e.durationMs)", '<pre dir="ltr">']) expect(body).toContain(use);
+  expect(APP).toContain('k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN))');
+  expect(APP).toContain('t("queue.awaitingAcceptance")');
+});

@@ -165,7 +165,8 @@
       "standard": "standard",
       "big": "big"
     },
-    "sizeMoved": "moved up from {{from}}"
+    "sizeMoved": "moved up from {{from}}",
+    "awaitingAcceptance": "✋ waiting for your check"
   },
   "recent": {
     "title": "Recent orders",
@@ -272,7 +273,8 @@
       "waiting": "waiting on a decision",
       "done": "done",
       "failed": "failed",
-      "cancelled": "cancelled"
+      "cancelled": "cancelled",
+      "awaiting-acceptance": "waiting for your check"
     },
     "planStatus": {
       "draft": "draft",
@@ -312,7 +314,10 @@
     "todo": "#{{id}} → todo",
     "snooze": "snooze {{hours}}h",
     "dismiss": "dismiss",
-    "failed": "That action did not reach Neo — try again."
+    "failed": "That action did not reach Neo — try again.",
+    "accept": "accept",
+    "reject": "reject",
+    "reverify": "re-verify"
   },
   "pj": {
     "pick": "Pick a project to see its dashboard.",
@@ -489,7 +494,11 @@
       "other": "Item",
       "history_off": "History search off",
       "history_degraded": "History search degraded",
-      "backup_failed": "Backup failed"
+      "backup_failed": "Backup failed",
+      "policy_changed": "Verification policy changed",
+      "acceptance": "Waiting for your check",
+      "verify_unavailable": "Could not verify",
+      "verdict_stale": "Changed after verification"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -522,7 +531,11 @@
       "other": "Raised by a scan of this project.",
       "history_off": "Meaning search over the task history is off: {{reason}}. Only word and id matches work.",
       "history_degraded": "Meaning search over the task history has been down for {{age}}: {{reason}}.",
-      "backup_failed": "The snapshot backup of {{path}} failed: {{reason}}."
+      "backup_failed": "The snapshot backup of {{path}} failed: {{reason}}.",
+      "policy_changed": "This project's verification policy changed (new policy {{hash}}). Neo keeps the accepted policy until you accept this one.",
+      "acceptance": "Todo {{todo}} is ready, but {{unmet}} acceptance items wait for your check: {{items}}.",
+      "verify_unavailable": "Todo {{todo}} could not be verified: {{reason}}.",
+      "verdict_stale": "Todo {{todo}} changed after it was verified: {{reason}}."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -555,7 +568,11 @@
       "other": "No worker task fits this item. Snooze or dismiss it.",
       "history_off": "A worker follows the step the item names (the embedder install or the key), then checks that meaning search is on.",
       "history_degraded": "A worker finds why the embedder or the shared index does not answer and brings it back.",
-      "backup_failed": "A worker reads why the backup failed, fixes the cause and runs the backup again."
+      "backup_failed": "A worker reads why the backup failed, fixes the cause and runs the backup again.",
+      "policy_changed": "Accept makes the next orders use the new policy. Snooze or dismiss keeps the old one.",
+      "acceptance": "Accept marks the todo done. Reject fails it.",
+      "verify_unavailable": "Re-verify checks the folder again under the accepted policy.",
+      "verdict_stale": "Re-verify checks the folder again at its current state."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",
@@ -624,7 +641,8 @@
       "waiting": "waiting on a decision",
       "failed": "failed",
       "done": "done",
-      "cancelled": "cancelled"
+      "cancelled": "cancelled",
+      "awaiting-acceptance": "waiting for your check"
     },
     "size": "Size",
     "sizeBy": {
@@ -652,6 +670,55 @@
       "module": "a new module",
       "proto": "an API contract (proto)",
       "deps": "dependencies"
+    },
+    "workKind": "Work kind",
+    "verdict": "Verdict",
+    "reason": "Reason",
+    "claim": "The worker's claim",
+    "verification": "Last check",
+    "checkHead": "Checked at",
+    "checkPolicy": "Policy",
+    "checkEnv": "Environment",
+    "checkNone": "Not checked yet.",
+    "evidence": "Evidence",
+    "evidenceOk": "passed",
+    "evidenceFail": "failed",
+    "evidenceExit": "exit {{code}}",
+    "evidenceTime": "{{ms}} ms",
+    "excerpt": "Show the output",
+    "acceptance": "Acceptance items",
+    "acceptDone": "passed",
+    "acceptOpen": "not yet",
+    "workKindName": {
+      "feature": "feature",
+      "bug": "bug fix",
+      "chore": "chore",
+      "docs": "docs",
+      "ui": "user interface",
+      "migration": "migration",
+      "contract": "contract",
+      "investigate": "investigation"
+    },
+    "verdictName": {
+      "ready": "ready",
+      "blocked": "blocked",
+      "failed": "failed",
+      "dropped": "dropped",
+      "no_change_needed": "no change needed",
+      "handback": "handed back",
+      "unreported": "no report",
+      "stale": "changed after the check"
+    },
+    "resultName": {
+      "pass": "passed",
+      "fail": "failed",
+      "blocked": "blocked",
+      "unavailable": "could not run"
+    },
+    "acceptKind": {
+      "required-auto": "checked by Neo",
+      "required-human": "checked by you",
+      "info": "for information"
     }
   },
   "history": {

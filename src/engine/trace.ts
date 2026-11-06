@@ -206,6 +206,8 @@ export function createTrace(deps: {
       openDecisions: facts.openDecisions,
       // Only a running session can be waiting on an approval (ADR-0038).
       pendingApprovals: inThread.filter((s) => s.status === "running" && s.blockedOn?.kind === "approval").length,
+      // A todo that is ready but waits for the operator's check (ADR-0085) is theirs to move, not work.
+      awaitingAcceptance: ledger.listTodos({ statuses: ["awaiting-acceptance"] }).filter((t) => t.cause?.threadId === threadId).length,
       activeWork: facts.activeTodos + inThread.length,
       lastEnd: facts.lastEnd,
       closedByOperator: facts.closedByOperator,

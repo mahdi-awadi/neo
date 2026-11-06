@@ -11,6 +11,9 @@ import { todoLabel } from "./todo-title";
 
 export type AttentionClass = "needs_you" | "housekeeping";
 
+/** The kinds the verification step raises (source `verify`, WCCA W1 spec 7.2). Every one waits on the operator. */
+export const VERIFY_KINDS = ["policy_changed", "acceptance", "verify_unavailable", "verdict_stale"] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -23,6 +26,10 @@ const CLASS: Record<string, AttentionClass> = {
   note_question: "needs_you",
   history_off: "needs_you", // meaning search cannot start until the operator acts (ADR-0067)
   backup_failed: "needs_you",
+  policy_changed: "needs_you", // verification policy: only the operator accepts it (ADR-0085)
+  acceptance: "needs_you", // a todo ready but waiting for your check
+  verify_unavailable: "needs_you",
+  verdict_stale: "needs_you",
   // An agent or the engine handles these; they never raise the badge.
   pr_open: "housekeeping",
   pr_review_requested: "housekeeping",

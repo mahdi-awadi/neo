@@ -247,3 +247,15 @@ test("boot: without verify_started, or in observe, or after dispatch_end, today'
   s3.queue.recover({ now: 9_000, lastCommit: () => undefined });
   expect(s3.ledger.todoById(c.id)!.status).toBe("retry");
 });
+
+// ── WCCA W1 T23: the Telegram /todo list shows a todo that waits for your check ─────────────────────
+test("/todo list shows '✋ waiting for your check' for an awaiting todo, in the all-projects list too", async () => {
+  const s = setup();
+  const t = await s.add("do it", { acceptance: [HUMAN] });
+  await s.end(t, { verdict: ready });
+  expect(s.queue.list()).toContain(`✋ #${t.id}`);
+  expect(s.queue.list()).toContain("waiting for your check");
+  expect(s.queue.list("alpha")).toContain(`✋ #${t.id}`);
+  await s.queue.acceptTodo(t.id, 5_000);
+  expect(s.queue.list("alpha")).not.toContain("✋");
+});

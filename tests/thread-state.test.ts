@@ -25,3 +25,28 @@ test("waiting on the operator beats open work, and closed by operator beats ever
 test("active work beats an old failure", () => {
   expect(deriveThreadState({ ...base, activeWork: 1, lastEnd: "failed" })).toBe("open");
 });
+
+// ── WCCA W1 T23 (ADR-0085, AC 1.9.6): a todo waiting for the operator's check makes its thread waiting ──
+import { openLedger } from "../src/engine/ledger";
+import { createRegistry } from "../src/engine/registry";
+import { createTrace } from "../src/engine/trace";
+
+test("awaitingAcceptance beats open work and an old failure, like an open decision; closed by operator still wins", () => {
+  expect(deriveThreadState({ ...base, awaitingAcceptance: 1 })).toBe("waiting");
+  expect(deriveThreadState({ ...base, awaitingAcceptance: 1, activeWork: 2, lastEnd: "failed" })).toBe("waiting");
+  expect(deriveThreadState({ ...base, awaitingAcceptance: 1, closedByOperator: true })).toBe("done");
+  expect(deriveThreadState({ ...base, awaitingAcceptance: 0, lastEnd: "ok" })).toBe("done");
+});
+
+test("trace derives waiting for a thread whose todo awaits acceptance, and leaves it once accepted", () => {
+  const led = openLedger(":memory:");
+  const trace = createTrace({ ledger: led, registry: createRegistry(), now: () => 1000 });
+  const root = trace.inbound({ chatId: 7, text: "build the wallet", surface: "telegram" });
+  const t = led.addTodo({ project: "gold", folder: "/home/gold", brief: "build", workClass: "interactive", createdBy: "operator", cause: root }, 1000);
+  led.updateTodo(t.id, { status: "awaiting-acceptance", endedAt: 1100 });
+  trace.refreshThread(root.threadId);
+  expect(led.threadById(root.threadId)?.state).toBe("waiting");
+  led.updateTodo(t.id, { status: "done", endedAt: 1200 });
+  trace.refreshThread(root.threadId);
+  expect(led.threadById(root.threadId)?.state).toBe("done");
+});
