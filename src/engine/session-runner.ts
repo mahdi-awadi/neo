@@ -337,6 +337,81 @@ export interface RunResult {
   resumeMissing?: boolean;
   /** Another writer owns this saved Codex thread. Never retry as an API outage or start fresh. */
   sessionConflict?: boolean;
+  /** Token totals for the whole run (Claude: the latest cumulative `modelUsage`; Codex: summed per-turn
+   *  usage). Absent when the provider reported none. */
+  tokens?: RunTokens;
+}
+
+/** Token counts for a run. The metric the plan reports in (W0.7) — never dollars. */
+export interface RunTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreation: number;
+}
+
+function tokenField(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/** Sum the SDK result message's `modelUsage` entries into one token total. Returns undefined when
+ *  there is no usable entry, so a missing report is absent, never zero or NaN. */
+export function sumModelUsage(modelUsage: unknown): RunTokens | undefined {
+  if (!modelUsage || typeof modelUsage !== "object") return undefined;
+  let total: RunTokens | undefined;
+  for (const u of Object.values(modelUsage as Record<string, unknown>)) {
+    if (!u || typeof u !== "object") continue;
+    const e = u as Record<string, unknown>;
+    total = addTokens(total, {
+      input: tokenField(e.inputTokens),
+      output: tokenField(e.outputTokens),
+      cacheRead: tokenField(e.cacheReadInputTokens),
+      cacheCreation: tokenField(e.cacheCreationInputTokens),
+    });
+  }
+  return total;
+}
+
+/** Add two token totals; either side may be absent. */
+export function addTokens(a: RunTokens | undefined, b: RunTokens | undefined): RunTokens | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheCreation: a.cacheCreation + b.cacheCreation,
+  };
+}
+
+/** Map a Codex `turn.completed` usage block (cached input counts as cache read). */
+export function codexUsageTokens(usage: unknown): RunTokens | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const u = usage as Record<string, unknown>;
+  return {
+    input: tokenField(u.input_tokens),
+    output: tokenField(u.output_tokens),
+    cacheRead: tokenField(u.cached_input_tokens),
+    cacheCreation: tokenField(u.cache_write_input_tokens),
+  };
+}
+
+/** At most one `rate_limit_sample` ledger event per window type per this long. W4.1 will make it a
+ *  config knob; until then it is this documented constant. */
+export const rateLimitSampleEveryMs = 15 * 60_000;
+const lastRateLimitSample = new Map<string, number>();
+
+/** True when this window type is due a sample; records the sample time when it is. */
+export function takeRateLimitSample(type: string, now: number): boolean {
+  const last = lastRateLimitSample.get(type);
+  if (last !== undefined && now - last < rateLimitSampleEveryMs) return false;
+  lastRateLimitSample.set(type, now);
+  return true;
+}
+
+/** Test seam: forget the sample times. */
+export function resetRateLimitSamples(): void {
+  lastRateLimitSample.clear();
 }
 
 /** A live, long-running session: push follow-ups, interrupt, await the final result. */
@@ -590,6 +665,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
   let lastApiError: ApiErrorKind | undefined; // the error of the LAST turn only (for the final return)
   let resumeMissing = false; // the SDK rejected our resume id — recoverable by starting fresh
   const toolShortById = new Map<string, string>(); // tool_use id -> short name, to gate its later result
+  // modelUsage on a Claude result is CUMULATIVE for this query() (SDK: "read the latest result rather than
+  // summing"), like total_cost_usd — so the latest usable report wins; a result without one keeps it.
+  let tokens: RunTokens | undefined;
 
   try {
     for await (const msg of queryObj) {
@@ -648,7 +726,20 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
         handlers.onSessionState?.(msg.state);
       } else if (msg.type === "rate_limit_event") {
         const info = msg.rate_limit_info as RateLimitInfo | undefined;
-        if (info) handlers.onRateLimit?.(info);
+        if (info) {
+          handlers.onRateLimit?.(info);
+          const type = info.rateLimitType ?? "unknown";
+          if (takeRateLimitSample(type, Date.now())) {
+            observe(() =>
+              handlers.onEvent?.("rate_limit_sample", {
+                type,
+                utilization: info.utilization ?? null,
+                resetsAt: info.resetsAt ?? null,
+                status: info.status ?? null,
+              }),
+            );
+          }
+        }
       } else if (msg.type === "result") {
         // is_error marks an API failure that the SDK could not recover from — the subtype is still
         // "success", so it MUST be read too or a throttled turn passes as a completed one.
@@ -675,6 +766,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
         costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : 0;
         handlers.onCost?.(costUsd);
         reportContextWindows(msg.modelUsage, handlers.onContextWindow);
+        tokens = sumModelUsage(msg.modelUsage) ?? tokens;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
         // watchdog must not treat this as silence or a grinding activity (F1).
         handlers.onActivity?.("waiting");
@@ -696,7 +788,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
     }
   }
 
-  return { ok, sessionId, summary, costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined };
+  return { ok, sessionId, summary, costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...(tokens ? { tokens } : {}) };
 }
 
 /** Report each `modelUsage` entry's `contextWindow` under its canonical model id. The key is the
@@ -1019,6 +1111,7 @@ async function consumeCodexTurn(
   let summary = "";
   let apiError: ApiErrorKind | undefined;
   let sessionConflict = false;
+  let tokens: RunTokens | undefined; // Codex usage is per turn: summed over the turns of this run
 
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
@@ -1047,6 +1140,7 @@ async function consumeCodexTurn(
           }
         }
       } else if (event.type === "turn.completed") {
+        tokens = addTokens(tokens, codexUsageTokens(event.usage));
         ok = !sessionConflict;
         handlers.onActivity?.("waiting");
         const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
@@ -1077,7 +1171,7 @@ async function consumeCodexTurn(
     else handlers.onEvent?.("worker_error", { provider: "codex", error: reason });
   }
 
-  return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
+  return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}), ...(tokens ? { tokens } : {}) };
 }
 
 function createTextTurnQueue(first: string) {

@@ -1615,7 +1615,7 @@ export async function dispatchToProject(
         sessionId: result.sessionId || undefined,
         folder,
         // workClass + costUsd together are what lets the meter report interactive vs background spend.
-        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(checkpointLost ? { checkpointLost: true } : {}) },
+        data: { project: name, workClass, ok, timedOut, costUsd: result.costUsd, apiError: result.apiError, ...(result.tokens ? { tokens: result.tokens } : {}), ...(checkpointLost ? { checkpointLost: true } : {}) },
       });
       let note: string | undefined;
       try {
