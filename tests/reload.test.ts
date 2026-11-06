@@ -29,6 +29,10 @@ test("the shutdown failsafe is derived from the drain window, never a hand-picke
   expect(shutdownFailsafeMs(drainMs + 30_000) - failsafe).toBe(30_000);
 });
 
+test("the shutdown failsafe is capped at the largest timer delay (a larger one fires at once)", () => {
+  expect(shutdownFailsafeMs(2_000_000_000, 5_000_000_000)).toBe(2_147_483_647);
+});
+
 const MEMORY_CFG: MemoryCfg = {
   scopes: [] as string[],
   snapshotMaxPct: 0.004,

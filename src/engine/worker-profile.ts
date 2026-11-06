@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { filterSdkEnv, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
-import { readImplementerCfg, readPlannerCfg } from "../config";
+import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg } from "../config";
 import { implementerPrompt, plannerPrompt } from "./standing-rules";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
@@ -17,7 +17,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "workerShell">>;
+  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "workerShell" | "ingress">>;
 
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
@@ -52,7 +52,11 @@ export function profileDeps(
   const d: RunDeps = { ...base };
   if (cfg.providers?.ownWork && d.provider === undefined) d.provider = cfg.providers.ownWork;
   delete d.env;
-  if (cfg.workerShell && d.workerShell === undefined) d.workerShell = cfg.workerShell;
+  // The customer/ingress path keeps bounds (its own config, fail-closed default); every operator path has none.
+  if (d.workerShell === undefined) {
+    const shell = path === "ingress" ? (cfg.ingress?.workerShell ?? DEFAULT_INGRESS.workerShell) : cfg.workerShell;
+    if (shell) d.workerShell = shell;
+  }
   // `models.*` names Claude ids, so it is applied on the Claude SDK only. Pinning one onto a Codex
   // run would just be dropped downstream as a foreign model, leaving the Codex default to apply
   // invisibly — the same bug one layer down. The Codex adapter keeps owning its own model.

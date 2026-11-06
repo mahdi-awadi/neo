@@ -9,10 +9,13 @@ file="$(printf '%s' "$input" | bun -e 'const j=JSON.parse(await Bun.stdin.text()
 [[ -n "$file" && -f "$file" ]] || exit 0
 dir="$(dirname "$file")"
 repo="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || echo "$dir")"
-# No fixed limit (#1194): NEO_SCAN_TIMEOUT_S (seconds, 0 or unset = none) is the only cut.
-limit="${NEO_SCAN_TIMEOUT_S:-0}"; [[ "$limit" =~ ^[0-9]{1,7}$ ]] || limit=0
+# A write-time scan bound cuts no work: on the bound the edit goes on with a warning. It is a guard for the
+# agent's edit loop, so it has its own setting: NEO_POST_EDIT_SCAN_TIMEOUT_S (seconds, default 60, 0 = none).
+# Push and full scans keep NEO_SCAN_TIMEOUT_S (no limit by default); that setting never reaches this hook.
+limit="${NEO_POST_EDIT_SCAN_TIMEOUT_S:-60}"; [[ "$limit" =~ ^[0-9]{1,7}$ ]] || limit=60
 t=(); ((limit > 0)) && t=(timeout "$limit")
-out="$("${t[@]}" bash "$kit/scan.sh" file "$repo" "$file" 2>&1)"; rc=$?
+# The scan's own containers get the same bound, so a cut scan leaves nothing running.
+out="$(NEO_SCAN_TIMEOUT_S="$limit" "${t[@]}" bash "$kit/scan.sh" file "$repo" "$file" 2>&1)"; rc=$?
 if [[ $rc -eq 1 ]]; then
   { echo "Security scan found NEW high/critical issues in $file — fix them before continuing:"; echo "$out"; } >&2
   exit 2

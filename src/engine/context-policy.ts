@@ -106,7 +106,7 @@ export interface ContextPolicyCfg {
   handoffOrientationMaxSteps: number;
   maxTurns: number;
   maxAgeMs: number;
-  /** ms; 0 = no limit (default): the handoff turn is never interrupted on a clock. */
+  /** ms; engine guard, default 180000: a stuck handoff must not hold the folder. 0 = no limit (the operator's choice). */
   handoffTimeoutMs: number;
   /** RATIO (0-1): occupancy above which a resume idle past the effective cache TTL is treated as
    *  stale enough to hand off (avoids paying a cold, unwarmed-cache resume on a fat transcript). */

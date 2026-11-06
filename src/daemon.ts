@@ -15,7 +15,7 @@ import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
 import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
-import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts } from "./engine/limits";
+import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows, sessionContext } from "./engine/context-policy";
@@ -288,6 +288,7 @@ async function main(): Promise<void> {
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
     setEngineTimeouts(cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS);
+    if (cfg.updates.timeouts) setUpdateTimeouts(cfg.updates.timeouts);
     const names = scrub.mode === "report" ? reportableEngineKeys(scrub) : [];
     if (names.length) ledger.recordEvent("worker_env_report", { data: { names } });
   }

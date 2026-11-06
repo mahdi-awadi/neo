@@ -19,8 +19,8 @@ test("config.json overrides idleCloseMs", () => {
   expect(loadConfig(d).idleCloseMs).toBe(1000);
 });
 
-test("codebaseMemoryIndexTimeoutMs defaults to 0 (no limit)", () => {
-  expect(loadConfig(dir()).codebaseMemoryIndexTimeoutMs).toBe(0);
+test("codebaseMemoryIndexTimeoutMs defaults to 300000 (engine guard)", () => {
+  expect(loadConfig(dir()).codebaseMemoryIndexTimeoutMs).toBe(300_000);
 });
 
 test("config.json overrides codebaseMemoryIndexTimeoutMs", () => {
@@ -145,7 +145,7 @@ test("contextPolicy defaults per spec", () => {
     handoffOrientationMaxSteps: 70,
     maxTurns: 200,
     maxAgeMs: 604_800_000,
-    handoffTimeoutMs: 0,
+    handoffTimeoutMs: 180_000,
     staleResumePct: 0.35,
     cacheTtlFallbackMs: 3_600_000,
     cacheTtlMinObservations: 5,
@@ -468,7 +468,7 @@ test("project notes limits default, config.json overrides them, a bad value keep
     maxPerSenderPerDay: 30, maxOpenPerPair: 50, blockMax: 8, blockMaxChars: 1500, sentLookbackDays: 14,
     listMax: 30, keepResolvedDays: 180, gitTimeoutMs: 10000,
     questions: {
-      enabled: true, answerWaitMs: 240000, consultMaxTurns: 0, forkMaxOccupancyPct: 60, maxOpenPerPair: 1,
+      enabled: true, answerWaitMs: 240000, consultMaxTurns: 12, forkMaxOccupancyPct: 60, maxOpenPerPair: 1,
       maxPerOrderPerHour: 6, backgroundMaxPerOrder: 2, maxConcurrentConsults: 2, questionMaxChars: 1500, answerMaxChars: 4000,
     },
     live: { deliverMaxChars: 6000, holdMaxMs: 86400000 },

@@ -4,6 +4,7 @@
 // own git worktree, runs `bunx tsc --noEmit` + `bun test`, and only when both are green
 // fast-forwards the base branch. The running daemon keeps its SDK until the operator restarts it.
 import type { ItemResult, RunContext, UpdateSource, UpdateSys } from "./updater";
+import { updateTimeouts } from "./limits";
 import { breakingLines, compareVersions, notesBetween } from "./updater";
 
 export const SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
@@ -13,8 +14,6 @@ const CHANGELOG_URL = "https://raw.githubusercontent.com/anthropics/claude-agent
 const MODEL_ID_PATTERN = "claude-(opus|sonnet|haiku|fable)-[0-9][a-z0-9.-]*";
 const OUTPUT_TAIL_LINES = 30;
 
-const MIN = 60_000;
-const TIMEOUTS = { git: 2 * MIN, install: 5 * MIN, tsc: 10 * MIN, test: 20 * MIN };
 
 export interface SdkSourceDeps {
   sys: UpdateSys;
@@ -28,7 +27,7 @@ const tail = (s: string) => s.trim().split("\n").slice(-OUTPUT_TAIL_LINES).join(
 
 export function sdkSource(d: SdkSourceDeps): UpdateSource {
   const { sys, repo, baseBranch } = d;
-  const git = (args: string[], cwd = repo) => sys.exec(["git", ...args], { cwd, timeoutMs: TIMEOUTS.git });
+  const git = (args: string[], cwd = repo) => sys.exec(["git", ...args], { cwd, timeoutMs: updateTimeouts().gitMs });
 
   /** The pin on the base branch (not the working tree: the live checkout may be on another branch). */
   const currentPin = async (): Promise<string | undefined> => {
@@ -51,7 +50,7 @@ export function sdkSource(d: SdkSourceDeps): UpdateSource {
   };
 
   const modelIds = async (cwd: string): Promise<string[]> => {
-    const r = await sys.exec(["grep", "-rhoE", MODEL_ID_PATTERN, `node_modules/${SDK_PACKAGE}`], { cwd, timeoutMs: TIMEOUTS.git });
+    const r = await sys.exec(["grep", "-rhoE", MODEL_ID_PATTERN, `node_modules/${SDK_PACKAGE}`], { cwd, timeoutMs: updateTimeouts().gitMs });
     return [...new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean))].sort();
   };
 
@@ -85,11 +84,11 @@ export function sdkSource(d: SdkSourceDeps): UpdateSource {
 
     const add = await git(["worktree", "add", "-b", branch, wt, baseBranch]);
     if (add.code !== 0) return fail("git worktree add", add);
-    const install = await sys.exec(["bun", "add", "--exact", `${SDK_PACKAGE}@${to}`], { cwd: wt, timeoutMs: TIMEOUTS.install });
+    const install = await sys.exec(["bun", "add", "--exact", `${SDK_PACKAGE}@${to}`], { cwd: wt, timeoutMs: updateTimeouts().installMs });
     if (install.code !== 0) return fail("bun add", install);
-    const tsc = await sys.exec(["bunx", "tsc", "--noEmit"], { cwd: wt, timeoutMs: TIMEOUTS.tsc });
+    const tsc = await sys.exec(["bunx", "tsc", "--noEmit"], { cwd: wt, timeoutMs: updateTimeouts().tscMs });
     if (tsc.code !== 0) return fail("bunx tsc --noEmit", tsc);
-    const tests = await sys.exec(["bun", "test"], { cwd: wt, timeoutMs: TIMEOUTS.test });
+    const tests = await sys.exec(["bun", "test"], { cwd: wt, timeoutMs: updateTimeouts().testMs });
     if (tests.code !== 0) return fail("bun test", tests);
     // `bun test` prints its summary on stderr.
     const passLine = `${tests.out}\n${tests.err}`.split("\n").find((l) => /^\s*\d+ pass/.test(l))?.trim();

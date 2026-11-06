@@ -60,7 +60,9 @@ export const MAX_SHELL_TIMEOUT_MS = MAX_TIMER_MS;
 
 /** Claude Code's shell timeout env for a worker. 0 (or absent) = no limit, the largest allowed delay; any value
  *  is clamped to it. Pure. */
-export function shellTimeoutEnv(cfg?: { defaultTimeoutMs: number; maxTimeoutMs: number }): { BASH_DEFAULT_TIMEOUT_MS: string; BASH_MAX_TIMEOUT_MS: string } {
+export function shellTimeoutEnv(cfg?: { defaultTimeoutMs: number; maxTimeoutMs: number; bgWaitCeilingMs?: number }): { BASH_DEFAULT_TIMEOUT_MS: string; BASH_MAX_TIMEOUT_MS: string; CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: string } {
   const ms = (v: number | undefined): string => String(v && v > 0 ? Math.min(Math.floor(v), MAX_SHELL_TIMEOUT_MS) : MAX_SHELL_TIMEOUT_MS);
-  return { BASH_DEFAULT_TIMEOUT_MS: ms(cfg?.defaultTimeoutMs), BASH_MAX_TIMEOUT_MS: ms(cfg?.maxTimeoutMs) };
+  // The background-wait ceiling is the one setting where Claude Code's own "0" means "wait indefinitely".
+  const bg = typeof cfg?.bgWaitCeilingMs === "number" && cfg.bgWaitCeilingMs > 0 ? String(Math.min(Math.floor(cfg.bgWaitCeilingMs), MAX_SHELL_TIMEOUT_MS)) : "0";
+  return { BASH_DEFAULT_TIMEOUT_MS: ms(cfg?.defaultTimeoutMs), BASH_MAX_TIMEOUT_MS: ms(cfg?.maxTimeoutMs), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: bg };
 }

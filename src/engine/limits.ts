@@ -21,13 +21,15 @@ export function startLimitTimer(ms: number | undefined, fn: () => void): ReturnT
   return l === undefined ? undefined : setTimeout(fn, l);
 }
 
-/** A config reader: a finite number >= 0 (floored) is kept, 0 meaning no limit; anything else is the default. */
+/** A config reader: a finite number >= 0 (floored, capped at the largest timer delay) is kept, 0 meaning no limit;
+ *  anything else is the default. */
 export function nonNegMs(v: unknown, dflt: number): number {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : dflt;
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), MAX_TIMER_MS) : dflt;
 }
 
 /** Config `engineTimeouts` (ms). The first seven are engine-internal guards that keep the daemon from blocking
- *  on a stuck call; `worktreeGitMs` bounds the git calls of verification worktrees, so it defaults to no limit. */
+ *  on a stuck call. `worktreeGitMs` is one of them: it bounds a synchronous git call on the daemon thread (a hang
+ *  would freeze the whole engine), so it keeps 60 s; 0 still means no bound if the operator sets it. */
 export interface EngineTimeoutsCfg {
   gitReadMs: number;
   revParseMs: number;
@@ -41,7 +43,7 @@ export interface EngineTimeoutsCfg {
 
 export const DEFAULT_ENGINE_TIMEOUTS: EngineTimeoutsCfg = {
   gitReadMs: 5_000, revParseMs: 5_000, worktreeRemoveMs: 30_000, dockerApiMs: 5_000,
-  codexMcpListMs: 10_000, diskKitMs: 15_000, stopFrontendsMs: 5_000, worktreeGitMs: 0,
+  codexMcpListMs: 10_000, diskKitMs: 15_000, stopFrontendsMs: 5_000, worktreeGitMs: 60_000,
 };
 
 let engineNow: EngineTimeoutsCfg = DEFAULT_ENGINE_TIMEOUTS;
@@ -73,7 +75,42 @@ export function readEngineTimeoutsCfg(raw: unknown): EngineTimeoutsCfg {
     dockerApiMs: nonNegMs(r.dockerApiMs, d.dockerApiMs),
     codexMcpListMs: nonNegMs(r.codexMcpListMs, d.codexMcpListMs),
     diskKitMs: nonNegMs(r.diskKitMs, d.diskKitMs),
-    stopFrontendsMs: nonNegMs(r.stopFrontendsMs, d.stopFrontendsMs),
+    // >= 1: the shutdown failsafe is built from it, so 0 must not let the process exit before the drain.
+    stopFrontendsMs: typeof r.stopFrontendsMs === "number" && Number.isFinite(r.stopFrontendsMs) && r.stopFrontendsMs >= 1 ? Math.floor(r.stopFrontendsMs) : d.stopFrontendsMs,
     worktreeGitMs: nonNegMs(r.worktreeGitMs, d.worktreeGitMs),
   };
+}
+
+/** Config `updates.timeouts` (ms): the updater's bounds on its own git, install, build, test, probe and download
+ *  calls. They are engine guards (a stuck update must not hold the updater), so they keep their values; `0` = no bound. */
+export interface UpdateTimeoutsCfg {
+  gitMs: number; installMs: number; tscMs: number; testMs: number;
+  mcpQueryMs: number; mcpInstallMs: number; mcpPullMs: number;
+  pluginListMs: number; pluginMarketplaceMs: number; pluginUpdateMs: number; pluginVerifyMs: number;
+  execMs: number; fetchMs: number; downloadMs: number;
+}
+
+export const DEFAULT_UPDATE_TIMEOUTS: UpdateTimeoutsCfg = {
+  gitMs: 2 * 60_000, installMs: 5 * 60_000, tscMs: 10 * 60_000, testMs: 20 * 60_000,
+  mcpQueryMs: 60_000, mcpInstallMs: 5 * 60_000, mcpPullMs: 10 * 60_000,
+  pluginListMs: 60_000, pluginMarketplaceMs: 5 * 60_000, pluginUpdateMs: 5 * 60_000, pluginVerifyMs: 2 * 60_000,
+  execMs: 60_000, fetchMs: 30_000, downloadMs: 10 * 60_000,
+};
+
+let updateNow: UpdateTimeoutsCfg = DEFAULT_UPDATE_TIMEOUTS;
+
+/** The daemon sets it once at start; the updater modules read it at call time. */
+export function setUpdateTimeouts(c: UpdateTimeoutsCfg): void {
+  updateNow = c;
+}
+
+export function updateTimeouts(): UpdateTimeoutsCfg {
+  return updateNow;
+}
+
+export function readUpdateTimeoutsCfg(raw: unknown): UpdateTimeoutsCfg {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const out = { ...DEFAULT_UPDATE_TIMEOUTS };
+  for (const k of Object.keys(out) as Array<keyof UpdateTimeoutsCfg>) out[k] = nonNegMs(r[k], DEFAULT_UPDATE_TIMEOUTS[k]);
+  return out;
 }

@@ -11,7 +11,7 @@ import { branchOf, branchTip, headOf, uncommittedFrom, type GitRunner } from "./
 
 
 /** One git command in `folder` that may change the repository; undefined on failure. Bounded by
- *  `engineTimeouts.worktreeGitMs` (default 0 = no bound: it stops verification work). */
+ *  `engineTimeouts.worktreeGitMs` (default 60 s: a synchronous call on the daemon thread). */
 export function gitWrite(folder: string, args: string[], timeoutMs: number = engineTimeouts().worktreeGitMs): string | undefined {
   try {
     const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });

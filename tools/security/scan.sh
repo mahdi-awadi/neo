@@ -142,7 +142,7 @@ osv_go_lock="${NEO_SEC_OSV_LOCK:-/tmp/neo-sec-osv-go.lock}" # one Go analysis at
 
 run_osv() {
   local mem limit wait tags fd line failed=()
-  mem="$(cfg_int osvMemoryMb 8192)"; limit="${scan_timeout_env:-$(cfg_nn osvTimeoutSec 0)}"; wait="$(cfg_int osvLockWaitSec 600)"
+  mem="$(cfg_int osvMemoryMb 8192)"; limit="${scan_timeout_env:-$(cfg_nn osvTimeoutSec 0)}"; wait="$(cfg_nn osvLockWaitSec 0)"
   # Without a limit the image starts the script through `env` (no timer); with one, through `timeout N`.
   local osv_entry=env osv_pre=(); ((limit > 0)) && { osv_entry=timeout; osv_pre=("$limit"); }
   tags="$(cfg_get osvGoTags)"
@@ -155,7 +155,8 @@ run_osv() {
     echo "could not list the Go modules" >> "$work/osv-go.err"
   else
     exec {fd}>"$osv_go_lock"
-    if flock -w "$wait" "$fd"; then
+    # osvLockWaitSec 0 (default) waits for the lock without a limit; N > 0 waits N seconds, then the plain scan.
+    if { ((wait > 0)) && flock -w "$wait" "$fd"; } || { ((wait == 0)) && flock "$fd"; }; then
       # No swap: an analysis too big for the limit fails fast (full severity) instead of thrashing the host.
       # GOMEMLIMIT makes osv's in-process govulncheck collect harder before it reaches the limit.
       docker run --rm --memory "${mem}m" --memory-swap "${mem}m" -e GOMEMLIMIT="$((mem * 85 / 100))MiB" \
@@ -203,7 +204,9 @@ run_tests() {
   local cmd; cmd="$(cfg_get testCmd)"
   [[ -n "$cmd" ]] || return 0
   echo "[security] security tests: $cmd"
-  (cd "$repo" && timeout 600 bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
+  # No fixed limit (#1194): NEO_SCAN_TESTCMD_TIMEOUT_S (whole seconds, 0/unset/invalid = none) bounds the test command.
+  local tl="${NEO_SCAN_TESTCMD_TIMEOUT_S:-0}" tt=(); [[ "$tl" =~ ^[0-9]{1,7}$ ]] || tl=0; ((tl > 0)) && tt=(timeout "$tl")
+  (cd "$repo" && "${tt[@]}" bash -c "$cmd") || { echo "[security] BLOCK: security tests failed ($cmd)"; return 1; }
 }
 
 report() { # label

@@ -381,7 +381,7 @@ test("SF.12 gold #1190: from ui/, a package.json bump moves quick to standard (d
 - [x] **Step 1: Write the docs** (plain English, short sentences; numbers and paths as code).
 - [x] **Step 2: Security check** — run `/security-scan` on the branch's changes (governor = input handling); fix
   any new high or critical finding in the code; never edit `.security/baseline.json`.
-- [ ] **Step 3: Final review** — dispatch the `planner` agent to review the whole change against the spec (SF.1–SF.20,
+- [x] **Step 3: Final review** — dispatch the `planner` agent to review the whole change against the spec (SF.1–SF.20,
   edge cases 1–12); fix its findings test-first.
 - [ ] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) are green; `git log` shows one
   commit per task.

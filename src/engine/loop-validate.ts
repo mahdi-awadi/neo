@@ -5,6 +5,7 @@ import type { LoopDef } from "./loops";
 import { isValidCron } from "./trigger";
 import { MIN_INTERVAL_MS } from "./heartbeat";
 import { CUSTOM_BUILTIN_GATES, type BuiltinGateName, type LoopGate } from "./loop-types";
+import { MAX_TIMER_MS } from "./limits";
 
 /** Bounds of the gate fields (a fact about the validator, not tuning). */
 const GATE_COMMAND_MAX = 2000;
@@ -98,7 +99,7 @@ export function validateLoopInput(
   const scriptOnly = !prompt && gate !== undefined;
 
   // No fixed goal timeout (#1194): none unless the loop sets one; `loops.goalTimeoutMs` supplies the default at run time.
-  const timeoutMs = input.goalTimeoutMs;
+  const timeoutMs = input.goalTimeoutMs !== undefined ? Math.min(input.goalTimeoutMs, MAX_TIMER_MS) : undefined; // a larger delay fires at once
   const timeoutField = timeoutMs !== undefined ? { timeoutMs } : {};
   let goal: LoopDef["goal"];
   if (scriptOnly && input.goalKind === undefined) {

@@ -246,7 +246,7 @@ export interface RunDeps {
   /** Removes engine-held keys from the worker env (ADR-0050 §7). Absent = the daemon's default. */
   envScrub?: EnvScrubOptions;
   /** Worker shell timeouts (config `workerShell`), ms; 0 = no limit. Absent = no limit. */
-  workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number };
+  workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number; bgWaitCeilingMs?: number };
   /** `governor.outOfFolderWrites` for this run (ADR-0012). Engine-side only — never sent to the
    *  SDK. Absent = "ask"; a customer-sourced order is always "ask". */
   outOfFolderWrites?: OutOfFolderWrites;
@@ -1583,6 +1583,7 @@ function startClaudeOrder(
         }
       },
       logOf: (toolUseId) => toolCalls.logOf(toolUseId),
+      liveBackground: () => toolCalls.liveBackground(),
     },
     done,
   };

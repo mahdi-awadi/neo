@@ -24,7 +24,9 @@ SEC_GITLEAKS_CTR="neo-sec-gitleaks-$SEC_KIT_ID"
 sec_warm() { # name image → 0 when the container is up
   local name="$1" image="$2" want="$2|$SEC_KIT" fd rc=1
   exec {fd}>"/tmp/$name.lock"
-  flock -w 60 "$fd" || { exec {fd}>&-; return 1; } # two hooks at once: one starts it, the other waits
+  # NEO_SCAN_LOCK_WAIT_S (whole seconds): 0, unset or invalid = wait for the lock without a limit (#1194).
+  local lw="${NEO_SCAN_LOCK_WAIT_S:-0}"; [[ "$lw" =~ ^[0-9]{1,7}$ ]] || lw=0
+  { ((lw > 0)) && flock -w "$lw" "$fd"; } || { ((lw == 0)) && flock "$fd"; } || { exec {fd}>&-; return 1; } # two hooks at once: one starts it, the other waits
   if [[ "$(docker inspect -f '{{index .Config.Labels "neo.sec"}}|{{.State.Running}}' "$name" 2>/dev/null)" == "$want|true" ]]; then rc=0
   else
     docker rm -f "$name" >/dev/null 2>&1

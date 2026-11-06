@@ -94,6 +94,7 @@ import type { TodoQueue } from "./todo-queue";
 import { memoryTools } from "./memory-tool";
 import { profileDeps } from "./worker-profile";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
+import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
 import type { RunningCall } from "./tool-calls";
 import { patientApproval } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
@@ -284,6 +285,8 @@ export interface DispatchDeps {
   workerEnv?: Record<string, string>;
   /** Graceful-reload gate: while draining, dispatch refuses new sub-runs (see engine/reload.ts). */
   lifecycle?: { draining(): boolean };
+  /** The reload drain window (ms): with a lifecycle, the liveness tick runs at least four times within it. */
+  drainWindowMs?: number;
   /** Shared API-throttle gate (engine/api-retry.ts): while a throttle is fresh, a NEW sub-run is
    *  held rather than started, so retries + the loop scheduler can't amplify the storm. */
   cooldown?: ApiCooldown;
@@ -365,10 +368,19 @@ export interface TodoEnd {
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
 const BAD_VERDICTS: readonly OrderVerdict[] = ["failed", "blocked", "stale", "unreported"];
 
-/** True when a running tool call is still working: a backgrounded task, or a command process that carries the
- *  call's marker. Such a call is activity, so the stall limit never aborts it. */
-export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs): boolean {
-  return calls.some((c) => c.taskId !== undefined || markedPids(fs, c.toolUseId).length > 0);
+/** True when the worker has work going on that is not its own output: a running call whose command process
+ *  carries the call's marker, or a backgrounded task that has not ended. Such work is activity, so the stall
+ *  limit never aborts it. A task id alone is not proof: every foreground call has one. */
+export function runningCallAlive(calls: readonly RunningCall[], fs: ProcFs, background: readonly unknown[] = []): boolean {
+  return background.length > 0 || calls.some((c) => markedPids(fs, c.toolUseId).length > 0);
+}
+
+/** The liveness tick (ms; 0 = no tick): a quarter of the stall limit and of the digest interval that are ON, and,
+ *  when a reload lifecycle is present, of the drain window, so a drain is noticed in time with the stall off. */
+export function livenessCheckMs(o: { stallMs: number; progressMs: number; drainWindowMs?: number; lifecycle: boolean }): number {
+  const bases = [o.stallMs, o.progressMs, ...(o.lifecycle ? [o.drainWindowMs && o.drainWindowMs > 0 ? o.drainWindowMs : DRAIN_WINDOW_MS_DEFAULT] : [])].filter((v) => v > 0);
+  const base = Math.min(...bases);
+  return Number.isFinite(base) ? Math.max(1, Math.floor(base / 4)) : 0;
 }
 
 /** Liveness stall limit (ms). 0 = off (operator order, 2026-11-06): no limit the operator did not set. When it is
@@ -443,9 +455,9 @@ export function codebaseMemoryLine(index: { project?: string }): string {
   }
   return (
     `REQUIRED — use the \`codebase-memory\` MCP FIRST. The engine has indexed this project as \`${index.project}\` (fresh at its HEAD). ` +
-    `Pass project="${index.project}" to get_architecture for the module layout, then search_code / query_graph to find the code that matters. ` +
-    "Do NOT call `list_projects`, `index_status` or `index_repository`. A git worktree of this repo uses the same index for structure; " +
-    "read the files you changed directly. Read source files directly ONLY for what the map doesn't cover — never as your default way in."
+    `Pass it as \`project\` to get_architecture, then search_code / query_graph for the code that matters. ` +
+    "Do NOT call `list_projects`, `index_status` or `index_repository`. A worktree uses the same index; " +
+    "read the files you changed directly. Read other source ONLY where the map doesn't cover — never as your default way in."
   );
 }
 
@@ -493,16 +505,13 @@ const CHALLENGE_PARAGRAPH =
   "each option and its effect, your pick and why. One decision per card; no jargon.\n\n";
 
 /** The stall monitor's facts, said once (every size's stay-alive paragraph). */
-const ABORT_SENTENCE = "A foreground call is cut off and its command dies.";
-const NO_TIMEOUT = "never wrap a real test in `timeout`";
+const NO_TIMEOUT = "Never pass `timeout` to a shell call, and never wrap a real test in `timeout`.";
 
 /** Stay alive (big and standard). */
 const ALIVE_PARAGRAPH =
-  `REQUIRED — stay alive, never blocked. ${ABORT_SENTENCE} Start ` +
-  "long commands (push, scans, test or lint loops, builds, pulls, CI waits) with `run_in_background` " +
-  `(or a subagent), each module its own log; ${NO_TIMEOUT}. Keep working and read each ` +
-  "result when ready; with nothing left, POLL in FOREGROUND steps under 90 s. No Monitor. Single-shot: never end your turn while a " +
-  "check runs or its result is unread.\n\n";
+  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (push, scans, test or lint loops, builds, pulls, CI waits) ` +
+  "with `run_in_background` (or a subagent), each its own log; keep working, then POLL in FOREGROUND steps under 90 s. " +
+  "No Monitor. Single-shot: never end your turn while a check runs or its result is unread.\n\n";
 
 /** The dispatch preamble: the standing rules every dispatched worker gets (operator rules 2026-09-18 and
  *  2026-10-29, ADR-0063). Concise — every brief pays for it; the rule sentences live in standing-rules.ts.
@@ -561,8 +570,8 @@ function quickBrief(task: string): string {
     "REQUIRED — ask the operator (ask_operator) only for a real decision (product/UX policy, cost, an irreversible, prod or " +
     "external action): for a non-technical reader, in the operator's language, one decision per card. Otherwise do the " +
     "standard fix and report it.\n\n" +
-    `REQUIRED — stay alive: ${ABORT_SENTENCE} Run long commands with \`run_in_background\` (or a subagent) and read ` +
-    `each result before you end; ${NO_TIMEOUT}.\n\n` +
+    `REQUIRED — stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent), poll, and read ` +
+    "each result before you end.\n\n" +
     "The order:\n" +
     task
   );
@@ -1732,8 +1741,7 @@ export async function dispatchToProject(
     const sleep = (ms: number) => new Promise<"tick">((res) => setTimeout(() => res("tick"), ms));
     const doneOrTick = (ms: number) => Promise.race([run.done.then((r) => ({ done: r })), sleep(ms)]);
     // The tick follows the stall limit and the digest interval that are ON (0 = off). Both off: no tick at all.
-    const tickBase = Math.min(...[stallMs, progressMs].filter((v) => v > 0));
-    const checkMs = Number.isFinite(tickBase) ? Math.max(1, Math.floor(tickBase / 4)) : 0;
+    const checkMs = livenessCheckMs({ stallMs, progressMs, drainWindowMs: deps.drainWindowMs, lifecycle: deps.lifecycle !== undefined });
     let result: RunResult;
     let timedOut = false;
     try {
@@ -1788,7 +1796,7 @@ export async function dispatchToProject(
         // stall window never runs while the block is set.
         if (deps.registry.get(session.id)?.blockedOn) lastActivityAt = t;
         // A running command with a live process, or a backgrounded task, is activity: never abort it.
-        if (stallMs > 0 && t - lastActivityAt >= stallMs && runningCallAlive(run.tools?.running() ?? [], deps.procFs ?? realProcFs)) lastActivityAt = t;
+        if (stallMs > 0 && t - lastActivityAt >= stallMs && runningCallAlive(run.tools?.running() ?? [], deps.procFs ?? realProcFs, run.tools?.liveBackground?.() ?? [])) lastActivityAt = t;
         if (stallMs > 0 && t - lastActivityAt >= stallMs) limit = "stall";
         if (!limit) continue;
         // State the evidence BEFORE acting on it, so a wrong abort is diagnosable from the log

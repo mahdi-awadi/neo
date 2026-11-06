@@ -8,7 +8,7 @@
 // Deterministic and clock/sleep-injected (no AI, no real timers in tests).
 import type { SessionInfo } from "../types";
 import type { Ledger, OpenSessionRow } from "./ledger";
-import { engineTimeouts, startLimitTimer } from "./limits";
+import { engineTimeouts, MAX_TIMER_MS, startLimitTimer } from "./limits";
 import type { Registry } from "./registry";
 import type { MemoryCfg } from "../config";
 import { memoryEnabledFor } from "./memory";
@@ -144,7 +144,7 @@ export const STOP_FRONTENDS_TIMEOUT_MS = 5_000;
  */
 export function shutdownFailsafeMs(drainMs: number, stopFrontendsMs: number = STOP_FRONTENDS_TIMEOUT_MS): number {
   // 0 = the frontend stop has no bound of its own; the failsafe still counts the default for it.
-  return drainMs + (stopFrontendsMs > 0 ? stopFrontendsMs : STOP_FRONTENDS_TIMEOUT_MS) * 2;
+  return Math.min(drainMs + (stopFrontendsMs > 0 ? stopFrontendsMs : STOP_FRONTENDS_TIMEOUT_MS) * 2, MAX_TIMER_MS);
 }
 
 /**

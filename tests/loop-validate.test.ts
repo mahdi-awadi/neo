@@ -167,3 +167,8 @@ test("a custom loop with no goal timeout gets no timer; an explicit one is kept"
   const e = validateLoopInput(base({ goalTimeoutMs: 5000 }), opts);
   expect("def" in e && e.def.goal.timeoutMs).toBe(5000);
 });
+
+test("goalTimeoutMs above the largest timer delay is capped", () => {
+  const e = validateLoopInput(base({ goalTimeoutMs: 9e15 }), opts);
+  expect("def" in e && e.def.goal.timeoutMs).toBe(2_147_483_647);
+});

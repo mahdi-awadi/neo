@@ -48,7 +48,7 @@ const commitPolicy = (r: Repo, cmd: string): string => {
 const ok = (stdout = ""): RunCommandResult => ({ exit: 0, stdout, stderr: "", timedOut: false, truncated: false, durationMs: 1 });
 
 interface Rig {
-  ledger: Ledger; cfg: VerifyCfg; calls: Array<{ argv: string[]; cwd: string }>; reviews: ReviewInput[];
+  ledger: Ledger; cfg: VerifyCfg; calls: Array<{ argv: string[]; cwd: string }>; reviews: ReviewInput[]; signals: Array<AbortSignal | undefined>;
   held: { value: boolean }; hub: ReturnType<typeof createVerifyHub>; evidenceDir: string; heldRoot: string; neo: string;
 }
 function rig(over: { cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: string) => RunCommandResult | Promise<RunCommandResult>; review?: ReviewResult; reservedAlways?: boolean } = {}): Rig {
@@ -59,16 +59,17 @@ function rig(over: { cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: strin
   const ledger = openLedger(":memory:");
   const calls: Rig["calls"] = [];
   const reviews: ReviewInput[] = [];
+  const signals: Array<AbortSignal | undefined> = [];
   const held = { value: over.reservedAlways ?? false };
   const hub = createVerifyHub({
     ledger, cfg: () => ({ verify: cfg } as unknown as NeoConfig),
     run: async (argv, opts) => { calls.push({ argv, cwd: opts.cwd }); return over.run ? over.run(argv, opts.cwd) : ok(); },
-    review: (async (i: ReviewInput) => { reviews.push(i); return over.review ?? { called: true, deficiencies: [], costUsd: 0 }; }) as never,
+    review: (async (i: ReviewInput, rd: { signal?: AbortSignal }) => { reviews.push(i); signals.push(rd.signal); return over.review ?? { called: true, deficiencies: [], costUsd: 0 }; }) as never,
     runOrder: (async () => { throw new Error("no real runs in tests"); }) as never,
     meter: { shouldThrottleBackground: () => held.value, note: () => {} } as never,
     neoFolder: neo, now: () => Date.now(),
   });
-  return { ledger, cfg, calls, reviews, held, hub, evidenceDir, heldRoot, neo };
+  return { ledger, cfg, calls, reviews, signals, held, hub, evidenceDir, heldRoot, neo };
 }
 const claim = (over: Partial<Claim> = {}): Claim => ({ status: "ready", summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [], ...over });
 const policyItems = (l: Ledger) => l.attentionRows("proj", "verify").filter((r) => r.kind === "policy_changed");
@@ -233,6 +234,15 @@ describe("verify wiring", () => {
     expect(v.result).toBe("unavailable");
     expect(v.reason).toContain("budget reserve");
     expect(h.reviews).toHaveLength(0);
+  });
+
+  test("the verification's abort signal reaches the review run", async () => {
+    const h = rig();
+    const r = mkRepo();
+    accepted(h, r);
+    const ctl = new AbortController();
+    await h.hub.verify({ ...vin(r, h, { workKind: "feature", size: "big", workClass: "interactive" }), signal: ctl.signal });
+    expect(h.signals).toEqual([ctl.signal]);
   });
 
   test("an interactive review runs even when the reserve is held", async () => {

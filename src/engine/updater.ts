@@ -6,6 +6,7 @@
 // the real one), so every rule here is unit-tested.
 import type { Ledger } from "./ledger";
 import { isDue } from "./trigger";
+import type { UpdateTimeoutsCfg } from "./limits";
 
 export type UpdateCategory = "sdk" | "plugins" | "mcp";
 export const UPDATE_CATEGORIES: readonly UpdateCategory[] = ["sdk", "plugins", "mcp"];
@@ -107,6 +108,8 @@ export interface UpdatesCfg {
   npmGlobals: Record<string, string>;
   /** Where the `codebase-memory-mcp` binary is released: GitHub `owner/name` + this host's asset. */
   codebaseMemory: { repo: string; asset: string };
+  /** Bounds on the updater's own git/install/build/test/fetch calls (engine guards; see `UpdateTimeoutsCfg`). */
+  timeouts?: UpdateTimeoutsCfg;
 }
 
 export interface Updater {

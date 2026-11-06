@@ -154,6 +154,8 @@ export async function reviewChange(
     run: typeof runOrder; cfg: NeoConfig; meter?: Pick<Meter, "note">; workClass: WorkClass;
     /** Test seam: builds the `neo` server around the review callback. Default: a real in-process server. */
     server?: (onReview: (d: Deficiency[]) => void) => unknown;
+    /** The verification's abort signal (`/kill`, a reload drain): it stops the running review. */
+    signal?: AbortSignal;
   },
 ): Promise<ReviewResult> {
   const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
@@ -165,10 +167,12 @@ export async function reviewChange(
   let got: Deficiency[] | undefined;
   const onReview = (list: Deficiency[]): void => { got ??= list; };
 
-  for (let attempt = 0; attempt < Math.max(1, rc.attempts) && got === undefined; attempt++) {
+  for (let attempt = 0; attempt < Math.max(1, rc.attempts) && got === undefined && d.signal?.aborted !== true; attempt++) {
     const order: Order = { id: crypto.randomUUID(), source: "neo", folder: i.worktree, task: prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
     const abort = new AbortController();
     let timedOut = false;
+    const onAbort = (): void => abort.abort();
+    d.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = startLimitTimer(rc.timeoutMs, () => { timedOut = true; abort.abort(); }); // 0 = no limit
     const server = d.server
       ? d.server(onReview)
@@ -187,6 +191,7 @@ export async function reviewChange(
       error = e instanceof Error ? e.message : String(e);
     } finally {
       if (timer) clearTimeout(timer);
+      d.signal?.removeEventListener("abort", onAbort);
     }
     if (result) {
       tokens = addTokens(tokens, result.tokens);

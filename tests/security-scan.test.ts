@@ -262,3 +262,73 @@ describe("security scan: osv with Go call analysis (ADR-0066)", () => {
     expect(out).toMatch(/HIGH\s+go\.mod\s+\[osv:GO-2026-0001\] golang\.org\/x\/net/);
   });
 });
+
+describe("security scan: no fixed limit on tests, locks or the write-time hook (#1194)", () => {
+  test("the project's testCmd has no time limit by default; NEO_SCAN_TESTCMD_TIMEOUT_S bounds it", () => {
+    const free = setup(["src/a.ts"], { testCmd: "sleep 2" });
+    expect(free.run("push", free.repo).stdout.toString()).not.toContain("security tests failed");
+    const cut = setup(["src/a.ts"], { testCmd: "sleep 5" }, { NEO_SCAN_TESTCMD_TIMEOUT_S: "1" });
+    expect(cut.run("push", cut.repo).stdout.toString()).toContain("security tests failed");
+    const junk = setup(["src/a.ts"], { testCmd: "sleep 1" }, { NEO_SCAN_TESTCMD_TIMEOUT_S: "x; touch /tmp/y" });
+    expect(junk.run("push", junk.repo).stdout.toString()).not.toContain("security tests failed");
+  }, 30000);
+
+  test("osvLockWaitSec 0 (the default) waits for the Go lock instead of giving up", async () => {
+    const s = setup(["src/a.ts"]);
+    const holder = Bun.spawn(["flock", s.lock, "sleep", "2"]);
+    await Bun.sleep(300);
+    const r = s.run("push", s.repo);
+    holder.kill();
+    expect(s.log().split("\n").find((l) => l.includes("/kit/osv-go.sh"))).toBeDefined();
+    expect(r.stderr.toString()).not.toContain("held the host lock");
+  }, 30000);
+
+  test("NEO_SCAN_LOCK_WAIT_S bounds the warm-container lock; the default waits for it", async () => {
+    const kit = join(import.meta.dir, "..", "tools", "security");
+    const id = Bun.spawnSync(["bash", "-c", `printf '%s' "${kit}" | sha1sum | cut -c1-8`]).stdout.toString().trim();
+    const lock = `/tmp/neo-sec-semgrep-${id}.lock`;
+    const started = (s: ReturnType<typeof setup>) => s.log().includes("run -d --name neo-sec-semgrep");
+    const bounded = setup(["src/a.ts"], {}, { NEO_SCAN_LOCK_WAIT_S: "1" });
+    let holder = Bun.spawn(["flock", lock, "sleep", "4"]);
+    await Bun.sleep(300);
+    bounded.run("file", bounded.repo, join(bounded.repo, "src/a.ts"));
+    holder.kill();
+    expect(started(bounded)).toBe(false);
+    const waiting = setup(["src/a.ts"]);
+    holder = Bun.spawn(["flock", lock, "sleep", "2"]);
+    await Bun.sleep(300);
+    waiting.run("file", waiting.repo, join(waiting.repo, "src/a.ts"));
+    holder.kill();
+    expect(started(waiting)).toBe(true);
+  }, 30000);
+});
+
+describe("post-edit hook: bounded scan, warns and lets the edit continue (#1194)", () => {
+  const HOOK = join(import.meta.dir, "..", "tools", "security", "hooks", "post-edit.sh");
+  function hook(extraEnv: Record<string, string>) {
+    const s = setup(["src/a.ts"]);
+    const bin = mkdtempSync(join(tmpdir(), "neo-sec-tbin-"));
+    const tlog = join(bin, "timeout.log");
+    writeFileSync(join(bin, "timeout"), `#!/usr/bin/env bash\necho "$1" >> "${tlog}"\nif [[ -n "\${FAKE_TIMEOUT_FIRES:-}" && ! -f "${tlog}.n" ]]; then touch "${tlog}.n"; exit 124; fi\nshift; exec "$@"\n`);
+    chmodSync(join(bin, "timeout"), 0o755);
+    const dockerDir = join(s.lock, "..");
+    const r = Bun.spawnSync(["bash", HOOK], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { file_path: join(s.repo, "src/a.ts") } })),
+      env: { ...process.env, PATH: `${bin}:${dockerDir}:${process.env.PATH}`, FAKE_DOCKER_LOG: s.lock + ".log", NEO_SEC_OSV_LOCK: s.lock, ...extraEnv },
+    });
+    return { r, limits: existsSync(tlog) ? readFileSync(tlog, "utf8").split("\n").filter(Boolean) : [] };
+  }
+  test("the scan is bounded at 60 s by default, NEO_POST_EDIT_SCAN_TIMEOUT_S changes it", () => {
+    expect(hook({}).limits[0]).toBe("60");
+    expect(hook({ NEO_POST_EDIT_SCAN_TIMEOUT_S: "7" }).limits[0]).toBe("7");
+    expect(hook({ NEO_POST_EDIT_SCAN_TIMEOUT_S: "x" }).limits[0]).toBe("60");
+  });
+  test("a scan that hits the bound warns and exits 0 (the edit continues)", () => {
+    const { r } = hook({ FAKE_TIMEOUT_FIRES: "1" });
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr.toString()).toContain("timed out");
+  });
+  test("NEO_SCAN_TIMEOUT_S does not leak into the write-time bound", () => {
+    expect(hook({ NEO_SCAN_TIMEOUT_S: "999" }).limits[0]).toBe("60");
+  });
+});

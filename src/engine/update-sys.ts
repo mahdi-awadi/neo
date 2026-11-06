@@ -1,14 +1,14 @@
 // The real `UpdateSys` (ADR-0009): processes, HTTP, files, and an MCP stdio probe. Kept thin — every
 // rule lives in updater.ts and the update-* sources, which are tested against a fake of this port.
-import { startLimitTimer } from "./limits";
+import { limitMs, startLimitTimer, updateTimeouts } from "./limits";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExecResult, McpLaunch, UpdateSys } from "./updater";
 
-const FETCH_TIMEOUT_MS = 30_000;
-const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
-const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
+/** An abort signal for a bound in ms; 0 = no bound = no signal. */
+const bound = (ms: number): AbortSignal | undefined => (limitMs(ms) === undefined ? undefined : AbortSignal.timeout(limitMs(ms)!));
+
 /** GitHub's API refuses requests without a User-Agent. */
 const HEADERS = { "user-agent": "neo-updater", accept: "application/json, text/plain, */*" };
 /** The MCP protocol version the probe offers; servers answer with the one they speak. */
@@ -25,7 +25,7 @@ export async function exec(cmd: string[], opts: { cwd?: string; timeoutMs?: numb
     return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) }; // missing binary / cwd
   }
   let timedOut = false;
-  const timer = startLimitTimer(opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, () => { // 0 = no limit, no timer
+  const timer = startLimitTimer(opts.timeoutMs ?? updateTimeouts().execMs, () => { // 0 = no limit, no timer
     timedOut = true;
     proc.kill();
   });
@@ -35,7 +35,7 @@ export async function exec(cmd: string[], opts: { cwd?: string; timeoutMs?: numb
     proc.exited,
   ]);
   if (timer) clearTimeout(timer);
-  return timedOut ? { code: 124, out, err: `${err}\n[timed out after ${opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS}ms]` } : { code, out, err };
+  return timedOut ? { code: 124, out, err: `${err}\n[timed out after ${opts.timeoutMs ?? updateTimeouts().execMs}ms]` } : { code, out, err };
 }
 
 /** Start an MCP stdio server, `initialize`, `tools/list`, stop it. */
@@ -110,7 +110,7 @@ export function realUpdateSys(): UpdateSys {
     exec,
     async fetchText(url) {
       try {
-        const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+        const res = await fetch(url, { headers: HEADERS, signal: bound(updateTimeouts().fetchMs) });
         return res.ok ? await res.text() : undefined;
       } catch {
         return undefined;
@@ -118,7 +118,7 @@ export function realUpdateSys(): UpdateSys {
     },
     async download(url, dest) {
       try {
-        const res = await fetch(url, { headers: { "user-agent": HEADERS["user-agent"] }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+        const res = await fetch(url, { headers: { "user-agent": HEADERS["user-agent"] }, signal: bound(updateTimeouts().downloadMs) });
         if (!res.ok) return false;
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, new Uint8Array(await res.arrayBuffer()));

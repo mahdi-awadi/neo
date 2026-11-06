@@ -11,9 +11,8 @@
 import { basename, join } from "node:path";
 import type { ItemResult, McpLaunch, RunContext, UpdateSource, UpdateSys } from "./updater";
 import { breakingLines, compareVersions } from "./updater";
+import { updateTimeouts } from "./limits";
 
-const MIN = 60_000;
-const TIMEOUTS = { query: MIN, install: 5 * MIN, pull: 10 * MIN };
 
 /** A server entry as written in `~/.claude.json` / `.mcp.json`. */
 export interface ServerConfig {
@@ -104,7 +103,7 @@ interface Found {
 
 export function mcpSource(d: McpSourceDeps): UpdateSource {
   const { sys } = d;
-  const exec = (cmd: string[], timeoutMs = TIMEOUTS.query) => sys.exec(cmd, { timeoutMs });
+  const exec = (cmd: string[], timeoutMs = updateTimeouts().mcpQueryMs) => sys.exec(cmd, { timeoutMs });
   const json = <T>(text: string | undefined): T | undefined => {
     try {
       return text ? (JSON.parse(text) as T) : undefined;
@@ -152,11 +151,11 @@ export function mcpSource(d: McpSourceDeps): UpdateSource {
     if (compareVersions(to, from) <= 0) return { ...base, from, outcome: "up_to_date" };
     if (ctx.busy) return { ...base, from, to, outcome: "deferred", detail: "a session is running — applied when the engine is idle" };
     if (!ctx.autoApply) return { ...base, from, to, outcome: "available", detail: "auto-apply is off for mcp" };
-    const inst = await exec(["npm", "i", "-g", `${pkg}@${to}`], TIMEOUTS.install);
+    const inst = await exec(["npm", "i", "-g", `${pkg}@${to}`], updateTimeouts().mcpInstallMs);
     if (inst.code !== 0) return { ...base, from, to, outcome: "failed", detail: (inst.err || inst.out).trim().slice(-300) };
     const bad = await probe(f.launch);
     if (bad) {
-      await exec(["npm", "i", "-g", `${pkg}@${from}`], TIMEOUTS.install);
+      await exec(["npm", "i", "-g", `${pkg}@${from}`], updateTimeouts().mcpInstallMs);
       return { ...base, from, to, outcome: "rolled_back", detail: `${bad} — ${from} reinstalled` };
     }
     return { ...base, from, to, outcome: "applied", detail: "verified; new sessions start it", undo: { kind: "npm-global", pkg, version: from, launch: f.launch } };
@@ -174,7 +173,7 @@ export function mcpSource(d: McpSourceDeps): UpdateSource {
     if (!old) return { ...base, outcome: "floating", detail: "image not pulled on this host — docker pulls it at first launch" };
     if (ctx.busy) return { ...base, from: short(old), outcome: "deferred", detail: "a session is running — pulled when the engine is idle" };
     if (!ctx.autoApply) return { ...base, from: short(old), outcome: "skipped", detail: "auto-apply is off for mcp" };
-    const pull = await exec(["docker", "pull", image], TIMEOUTS.pull);
+    const pull = await exec(["docker", "pull", image], updateTimeouts().mcpPullMs);
     if (pull.code !== 0) return { ...base, from: short(old), outcome: "failed", detail: (pull.err || pull.out).trim().slice(-300) };
     const now = await imageId(image);
     if (!now || now === old) return { ...base, from: short(old), outcome: "up_to_date" };
@@ -288,7 +287,7 @@ export function mcpSource(d: McpSourceDeps): UpdateSource {
       const u = (last.undo ?? {}) as { kind?: string; pkg?: string; version?: string; image?: string; oldId?: string; bak?: string; launch?: McpLaunch };
       const base: Omit<ItemResult, "outcome"> = { category: "mcp", id: last.id, from: last.to, to: last.from };
       if (u.kind === "npm-global" && u.pkg && u.version) {
-        const r = await exec(["npm", "i", "-g", `${u.pkg}@${u.version}`], TIMEOUTS.install);
+        const r = await exec(["npm", "i", "-g", `${u.pkg}@${u.version}`], updateTimeouts().mcpInstallMs);
         return r.code === 0 ? { ...base, outcome: "rolled_back", detail: `${u.version} reinstalled` } : { ...base, outcome: "failed", detail: (r.err || r.out).trim().slice(-300) };
       }
       if (u.kind === "docker" && u.image && u.oldId) {

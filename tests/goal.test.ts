@@ -161,3 +161,24 @@ test("judgeGoal has no tokens key when the run reports none, and a command goal 
   expect("tokens" in (await check())).toBe(false);
   expect("tokens" in (await commandGoal({ command: ["true"], cwd: "/tmp" })())).toBe(false);
 });
+
+test("commandGoal: an explicit timeoutMs 0 stays no limit even when runCommand.timeoutMs is set", async () => {
+  const { setRunCommandCfg, DEFAULT_RUN_COMMAND_CFG } = await import("../src/engine/run-command");
+  setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, timeoutMs: 80 });
+  try {
+    const free = await commandGoal({ command: ["sh", "-c", "sleep 0.3"], cwd: process.cwd(), timeoutMs: 0 })();
+    expect(free.met).toBe(true);
+    const dflt = await commandGoal({ command: ["sh", "-c", "sleep 0.3"], cwd: process.cwd() })();
+    expect(dflt.met).toBe(false);
+  } finally {
+    setRunCommandCfg(DEFAULT_RUN_COMMAND_CFG);
+  }
+});
+
+test("judgeGoal: a huge timeoutMs is capped, not an instant timer", async () => {
+  const check = judgeGoal({
+    criteria: "x", cwd: "/p", timeoutMs: 9e15,
+    run: async (_o, h) => { await Bun.sleep(30); h.onMessage("VERDICT: DONE — ok"); return { ok: true, sessionId: "s", summary: "", costUsd: 0 }; },
+  });
+  expect((await check()).met).toBe(true);
+});

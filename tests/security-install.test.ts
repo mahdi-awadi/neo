@@ -25,7 +25,7 @@ describe("security kit install", () => {
     const post = after.hooks.PostToolUse!;
     expect(post).toHaveLength(1);
     expect(post[0]!.matcher).toBe("Edit|Write|MultiEdit|NotebookEdit");
-    expect(post[0]!.hooks[0]).toMatchObject({ command: `bash ${KIT}/hooks/post-edit.sh`, timeout: 86_400 });
+    expect(post[0]!.hooks[0]).toMatchObject({ command: `bash ${KIT}/hooks/post-edit.sh`, timeout: 90 });
     expect(before.hooks.PreToolUse).toHaveLength(1); // input not mutated
   });
 

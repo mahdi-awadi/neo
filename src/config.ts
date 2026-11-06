@@ -35,7 +35,7 @@ import {
   type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
 } from "./engine/diagnose-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
-import { DEFAULT_ENGINE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, type EngineTimeoutsCfg } from "./engine/limits";
+import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
@@ -105,14 +105,28 @@ export interface MemoryCfg {
 export type WorkerPathName =
   | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult" | "review";
 
-/** Worker shell timeouts in ms; 0 = no limit. */
+/** Worker shell timeouts in ms; 0 = no limit. `bgWaitCeilingMs` is Claude Code's
+ *  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (how long a print-mode run waits for background tasks); 0 = wait indefinitely. */
 export interface WorkerShellCfg {
   defaultTimeoutMs: number;
   maxTimeoutMs: number;
+  bgWaitCeilingMs: number;
 }
 
-/** No limit for either Claude Code shell timeout. */
-export const DEFAULT_WORKER_SHELL: WorkerShellCfg = { defaultTimeoutMs: 0, maxTimeoutMs: 0 };
+/** No limit for either Claude Code shell timeout, and no ceiling on waiting for background tasks. */
+export const DEFAULT_WORKER_SHELL: WorkerShellCfg = { defaultTimeoutMs: 0, maxTimeoutMs: 0, bgWaitCeilingMs: 0 };
+
+/** The customer/ingress path (customer-driven work must not run unbounded; the operator has not decided its
+ *  limits): its own shell bounds (the Claude CLI's stock 2 min / 10 min, and a 10 min background wait) and a stall bound. */
+export interface IngressCfg {
+  workerShell: WorkerShellCfg;
+  stallMs: number;
+}
+
+export const DEFAULT_INGRESS: IngressCfg = {
+  workerShell: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, bgWaitCeilingMs: 600_000 },
+  stallMs: 300_000,
+};
 
 export interface NeoConfig {
   telegramToken: string;
@@ -178,7 +192,7 @@ export interface NeoConfig {
   codebaseMemoryBin: string;
   /** Bounded wait (ms) for an engine-side codebase-memory index_repository before a dispatch
    *  proceeds anyway (best-effort). Default 5 min. */
-  codebaseMemoryIndexTimeoutMs: number; // ms; 0 = no limit (default)
+  codebaseMemoryIndexTimeoutMs: number; // ms; engine guard, default 300000; 0 = no limit
   /** Booking link the customer-reply CTA points at, so customers pick a meeting time themselves
    *  (from MEETING_LINK env). Empty → the reply invites them to propose times instead. */
   meetingLink: string;
@@ -198,6 +212,8 @@ export interface NeoConfig {
   /** Claude Code's shell timeouts for every worker (BASH_DEFAULT_TIMEOUT_MS / BASH_MAX_TIMEOUT_MS), ms.
    *  0 = no limit (mapped to the largest timer delay). */
   workerShell: WorkerShellCfg;
+  /** Bounds for the customer/ingress path (see IngressCfg); absent = the bounded defaults. */
+  ingress?: IngressCfg;
   /** Grace window (ms) after the stall limit fires: the worker is told to commit green work + write
    *  a WIP note before the hard abort. Default 75 s. */
   dispatchGraceMs: number;
@@ -449,6 +465,7 @@ export const DEFAULT_UPDATES: UpdatesCfg = {
   // The one npm-global MCP server Neo launches (dispatch.ts PLAYWRIGHT_MCP).
   npmGlobals: { "playwright-mcp": "@playwright/mcp" },
   codebaseMemory: { repo: "DeusData/codebase-memory-mcp", asset: "codebase-memory-mcp-linux-amd64.tar.gz" },
+  timeouts: DEFAULT_UPDATE_TIMEOUTS,
 };
 
 /** The shipped model pin (ADR-0005). Exported so anything building a `NeoConfig` — `DEFAULTS`
@@ -505,9 +522,10 @@ const DEFAULTS = {
   budgetWindowUsd: 20,
   budgetWindowMs: 5 * 60 * 60 * 1000,
   idleCloseMs: 24 * 60 * 60 * 1000,
-  codebaseMemoryIndexTimeoutMs: 0,
+  codebaseMemoryIndexTimeoutMs: 300_000,
   dispatchStallMs: 0,
   workerShell: DEFAULT_WORKER_SHELL,
+  ingress: DEFAULT_INGRESS,
   dispatchGraceMs: 75 * 1000,
   dispatchProgressMs: 10 * 60 * 1000,
   dispatchRecoverWindowMs: 24 * 60 * 60 * 1000,
@@ -555,7 +573,7 @@ const DEFAULTS = {
     handoffOrientationMaxSteps: 70,
     maxTurns: 200,
     maxAgeMs: 7 * 24 * 3600 * 1000,
-    handoffTimeoutMs: 0,
+    handoffTimeoutMs: 180_000,
     // ratio: occupancy above which a resume idle past the effective cache TTL is stale enough to
     // hand off (see context-policy.ts ContextPolicyCfg.staleResumePct).
     staleResumePct: 0.35,
@@ -699,10 +717,19 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       enabled: process.env.NEO_DISK_GUARD === "0" ? false : (fileCfg.diskGuard?.enabled ?? true),
       kitDir: (typeof fileCfg.diskGuard?.kitDir === "string" && fileCfg.diskGuard.kitDir ? fileCfg.diskGuard.kitDir : "~/.local/share/neo/disk").replace(/^~(?=\/|$)/, homedir()),
     },
-    dispatchStallMs: fileCfg.dispatchStallMs ?? DEFAULTS.dispatchStallMs,
+    dispatchStallMs: nonNegMs(fileCfg.dispatchStallMs, DEFAULTS.dispatchStallMs),
     workerShell: {
       defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
       maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),
+      bgWaitCeilingMs: nonNegInt(fileCfg.workerShell?.bgWaitCeilingMs, DEFAULTS.workerShell.bgWaitCeilingMs),
+    },
+    ingress: {
+      workerShell: {
+        defaultTimeoutMs: nonNegInt(fileCfg.ingress?.workerShell?.defaultTimeoutMs, DEFAULT_INGRESS.workerShell.defaultTimeoutMs),
+        maxTimeoutMs: nonNegInt(fileCfg.ingress?.workerShell?.maxTimeoutMs, DEFAULT_INGRESS.workerShell.maxTimeoutMs),
+        bgWaitCeilingMs: nonNegInt(fileCfg.ingress?.workerShell?.bgWaitCeilingMs, DEFAULT_INGRESS.workerShell.bgWaitCeilingMs),
+      },
+      stallMs: nonNegInt(fileCfg.ingress?.stallMs, DEFAULT_INGRESS.stallMs),
     },
     dispatchGraceMs: fileCfg.dispatchGraceMs ?? DEFAULTS.dispatchGraceMs,
     dispatchSpinDigests: wholeAtLeast(fileCfg.dispatchSpinDigests, 2, DISPATCH_SPIN_DIGESTS_DEFAULT),
@@ -797,6 +824,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       autoApply: { ...DEFAULT_UPDATES.autoApply, ...(fileCfg.updates?.autoApply ?? {}) },
       npmGlobals: { ...DEFAULT_UPDATES.npmGlobals, ...(fileCfg.updates?.npmGlobals ?? {}) },
       codebaseMemory: { ...DEFAULT_UPDATES.codebaseMemory, ...(fileCfg.updates?.codebaseMemory ?? {}) },
+      timeouts: readUpdateTimeoutsCfg(fileCfg.updates?.timeouts),
     },
     faults: { ...DEFAULT_FAULTS, ...(fileCfg.faults ?? {}) },
     health: { ...DEFAULT_HEALTH, ...(fileCfg.health ?? {}) },

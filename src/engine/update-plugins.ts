@@ -6,9 +6,8 @@
 import { join } from "node:path";
 import type { ItemResult, RunContext, UpdateSource, UpdateSys } from "./updater";
 import { breakingLines, notesBetween } from "./updater";
+import { updateTimeouts } from "./limits";
 
-const MIN = 60_000;
-const TIMEOUTS = { list: MIN, marketplace: 5 * MIN, update: 5 * MIN, verify: 2 * MIN };
 /** Release-note files a plugin may ship, first match wins. */
 const NOTES_FILES = ["CHANGELOG.md", "RELEASE-NOTES.md", "RELEASE_NOTES.md", "CHANGES.md"];
 
@@ -75,13 +74,13 @@ export function pluginsSource(d: PluginsSourceDeps): UpdateSource {
 
   /** Validate the manifest and load the plugin's inventory. Returns why it failed, or undefined. */
   const verify = async (id: string, path: string): Promise<string | undefined> => {
-    const v = await claude(["validate", path, "--json"], TIMEOUTS.verify);
+    const v = await claude(["validate", path, "--json"], updateTimeouts().pluginVerifyMs);
     const report = lastJson<{ success?: boolean; manifest?: { errors?: unknown[] } }>(v.out);
     if (v.code !== 0 || report?.success !== true) {
       const errs = report?.manifest?.errors?.map(String).join("; ");
       return `validate failed${errs ? `: ${errs}` : ""}`;
     }
-    const det = await claude(["details", id], TIMEOUTS.verify);
+    const det = await claude(["details", id], updateTimeouts().pluginVerifyMs);
     if (det.code !== 0) return `details failed: ${(det.err || det.out).trim().slice(0, 200)}`;
     return undefined;
   };
@@ -97,7 +96,7 @@ export function pluginsSource(d: PluginsSourceDeps): UpdateSource {
   const updateOne = async (p: ListedPlugin, ctx: RunContext): Promise<ItemResult> => {
     const base: Omit<ItemResult, "outcome"> = { category: "plugins", id: p.id, from: p.version };
     const old = entryOf(p.id);
-    const r = await claude(["update", p.id, "--json"], TIMEOUTS.update);
+    const r = await claude(["update", p.id, "--json"], updateTimeouts().pluginUpdateMs);
     const res = lastJson<{ outcome?: string; updateOutcome?: string; newVersion?: string; message?: string }>(r.out);
     if (r.code !== 0 || res?.outcome !== "ok") {
       return { ...base, outcome: "failed", detail: (res?.message ?? (r.err || r.out)).trim().slice(0, 300) };
@@ -134,7 +133,7 @@ export function pluginsSource(d: PluginsSourceDeps): UpdateSource {
   return {
     category: "plugins",
     async run(ctx) {
-      const list = await claude(["list", "--json"], TIMEOUTS.list);
+      const list = await claude(["list", "--json"], updateTimeouts().pluginListMs);
       const all = lastJson<ListedPlugin[]>(list.out);
       if (list.code !== 0 || !Array.isArray(all)) return [{ category: "plugins", id: "plugins", outcome: "failed", detail: "claude plugin list failed" }];
       const targets = all.filter((p) => p.enabled && p.scope === "user" && (!ctx.only || ctx.only === p.id || ctx.only === "plugins"));
@@ -142,7 +141,7 @@ export function pluginsSource(d: PluginsSourceDeps): UpdateSource {
       if (ctx.busy) return targets.map((p) => ({ category: "plugins" as const, id: p.id, outcome: "deferred" as const, from: p.version, detail: "a session is running — applied when the engine is idle" }));
       // Availability is only known by updating (the catalogs carry a source ref, not a version).
       if (!ctx.autoApply) return targets.map((p) => ({ category: "plugins" as const, id: p.id, outcome: "skipped" as const, from: p.version, detail: "auto-apply is off for plugins" }));
-      await claude(["marketplace", "update"], TIMEOUTS.marketplace);
+      await claude(["marketplace", "update"], updateTimeouts().pluginMarketplaceMs);
       const out: ItemResult[] = [];
       for (const p of targets) out.push(await updateOne(p, ctx));
       return out;

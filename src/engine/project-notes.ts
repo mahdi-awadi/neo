@@ -33,7 +33,7 @@ export interface QuestionsCfg {
   enabled: boolean;
   /** How long `ask` holds the asking worker for the answer (the answer wait). */
   answerWaitMs: number;
-  /** The turn cap of one consult run (read by the consult runner); 0 = no cap (default). */
+  /** The turn cap of one consult run (read by the consult runner); engine guard, default 12; 0 = no cap. */
   consultMaxTurns: number;
   /** A consult forks the target's last session only at or below this context occupancy (%). */
   forkMaxOccupancyPct: number;
@@ -87,7 +87,7 @@ export const DEFAULT_NOTES_CFG: NotesCfg = {
   maxPerSenderPerDay: 30, maxOpenPerPair: 50, blockMax: 8, blockMaxChars: 1500, sentLookbackDays: 14,
   listMax: 30, keepResolvedDays: 180, gitTimeoutMs: 10_000,
   questions: {
-    enabled: true, answerWaitMs: 240_000, consultMaxTurns: 0, forkMaxOccupancyPct: 60, maxOpenPerPair: 1,
+    enabled: true, answerWaitMs: 240_000, consultMaxTurns: 12, forkMaxOccupancyPct: 60, maxOpenPerPair: 1,
     maxPerOrderPerHour: 6, backgroundMaxPerOrder: 2, maxConcurrentConsults: 2, questionMaxChars: 1500, answerMaxChars: 4000,
   },
   live: { deliverMaxChars: 6000, holdMaxMs: 86_400_000 },

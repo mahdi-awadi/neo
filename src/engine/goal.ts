@@ -4,6 +4,7 @@
 // and the engine only parses its strict last line (docs/loops.md).
 import { runOrder, type RunDeps, type RunTokens } from "./session-runner";
 import { runCommand } from "./run-command";
+import { limitMs, startLimitTimer } from "./limits";
 import type { Order } from "../types";
 
 /** `output`: a command goal's whole stdout (capped at GOAL_OUTPUT_MAX), for a loop that reports its
@@ -24,7 +25,7 @@ export type Goal =
  * A non-zero exit (or a timeout) means not-met — which keeps the loop going. */
 export function commandGoal(opts: { command: string[]; cwd: string; timeoutMs?: number }): GoalCheck {
   return async () => {
-    const r = await runCommand(opts.command, { cwd: opts.cwd, ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
+    const r = await runCommand(opts.command, { cwd: opts.cwd, ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) });
     if (r.spawnError !== undefined) return { met: false, detail: `spawn error: ${r.spawnError}` };
     if (r.timedOut) return { met: false, detail: `timed out after ${opts.timeoutMs ?? "the default"}ms` };
     const tail = `${r.stdout}${r.stderr}`.trim().split("\n").filter(Boolean).at(-1) ?? "";
@@ -75,8 +76,8 @@ export function judgeGoal(opts: {
     };
     let text = "";
     let timedOut = false;
-    const abort = opts.timeoutMs ? new AbortController() : undefined;
-    const timer = abort ? setTimeout(() => ((timedOut = true), abort.abort()), opts.timeoutMs) : undefined;
+    const abort = limitMs(opts.timeoutMs) !== undefined ? new AbortController() : undefined; // 0 or absent = no limit
+    const timer = abort ? startLimitTimer(opts.timeoutMs, () => ((timedOut = true), abort.abort())) : undefined;
     const base = opts.runDeps ?? { disallowedTools: READONLY_DENY };
     let result;
     try {
@@ -86,7 +87,7 @@ export function judgeGoal(opts: {
         abort ? { ...base, abortController: abort } : base,
       );
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
     const cost = {
       ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),

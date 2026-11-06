@@ -172,26 +172,26 @@ describe("context policy handoff", () => {
     await runHandoff(s, { ...cfg, handoffTimeoutMs: 0 }, { registry, ledger, start: start as never });
     expect(interrupted).toBe(false);
   });
-  test("config default is 0 and a bad value is the default", () => {
-    expect(loadConfig("/nonexistent-dir").contextPolicy.handoffTimeoutMs).toBe(0);
+  test("config default is the engine guard 180000; 0 stays allowed; a bad value is the default", () => {
+    expect(loadConfig("/nonexistent-dir").contextPolicy.handoffTimeoutMs).toBe(180_000);
   });
 });
 
 describe("notes.questions.consultMaxTurns", () => {
   test("default 0, 0 and a value kept, a bad value is the default", () => {
-    expect(DEFAULT_NOTES_CFG.questions.consultMaxTurns).toBe(0);
+    expect(DEFAULT_NOTES_CFG.questions.consultMaxTurns).toBe(12); // engine guard
     expect(readNotesCfg({ questions: { consultMaxTurns: 0 } }).questions.consultMaxTurns).toBe(0);
     expect(readNotesCfg({ questions: { consultMaxTurns: 20 } }).questions.consultMaxTurns).toBe(20);
-    expect(readNotesCfg({ questions: { consultMaxTurns: -2 } }).questions.consultMaxTurns).toBe(0);
-    expect(readNotesCfg({ questions: { consultMaxTurns: "x" } }).questions.consultMaxTurns).toBe(0);
+    expect(readNotesCfg({ questions: { consultMaxTurns: -2 } }).questions.consultMaxTurns).toBe(12);
+    expect(readNotesCfg({ questions: { consultMaxTurns: "x" } }).questions.consultMaxTurns).toBe(12);
     expect(readNotesCfg({ questions: { answerWaitMs: 0 } }).questions.answerWaitMs).toBe(DEFAULT_NOTES_CFG.questions.answerWaitMs);
   });
 });
 
 describe("codebaseMemoryIndexTimeoutMs", () => {
-  test("default 0; a 0 index timeout starts no kill timer", async () => {
+  test("default 300000 (engine guard); a 0 index timeout starts no kill timer", async () => {
     const cfg = loadConfig("/nonexistent-dir");
-    expect(cfg.codebaseMemoryIndexTimeoutMs).toBe(0);
+    expect(cfg.codebaseMemoryIndexTimeoutMs).toBe(300_000);
     const dir = mkdtempSync(join(tmpdir(), "neo-cbm-"));
     const bin = join(dir, "fake-cbm");
     writeFileSync(bin, `#!/usr/bin/env bun
@@ -220,7 +220,7 @@ describe("engineTimeouts + todoSummary.maxTurns config", () => {
     const c = loadConfig("/nonexistent-dir");
     expect(c.engineTimeouts).toEqual({
       gitReadMs: 5000, revParseMs: 5000, worktreeRemoveMs: 30000, dockerApiMs: 5000,
-      codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 0,
+      codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000,
     });
     expect(c.todoSummary?.maxTurns).toBe(1);
   });
@@ -256,10 +256,10 @@ describe("post-edit hook timeout", () => {
     const s = mergeHooks({}, "/kit", env) as { hooks: Record<string, Array<{ hooks: Array<{ timeout?: number; command: string }> }>> };
     return s.hooks.PostToolUse![0]!.hooks[0]!.timeout;
   };
-  test("NEO_POST_EDIT_TIMEOUT_S sets it; a bad value and no value give the large default", () => {
+  test("NEO_POST_EDIT_TIMEOUT_S sets it; a bad value and no value give the 90 s default", () => {
     expect(timeoutOf({ NEO_POST_EDIT_TIMEOUT_S: "120" })).toBe(120);
-    expect(timeoutOf({})).toBe(86_400);
-    expect(timeoutOf({ NEO_POST_EDIT_TIMEOUT_S: "x" })).toBe(86_400);
-    expect(timeoutOf({ NEO_POST_EDIT_TIMEOUT_S: "-5" })).toBe(86_400);
+    expect(timeoutOf({})).toBe(90);
+    expect(timeoutOf({ NEO_POST_EDIT_TIMEOUT_S: "x" })).toBe(90);
+    expect(timeoutOf({ NEO_POST_EDIT_TIMEOUT_S: "-5" })).toBe(90);
   });
 });

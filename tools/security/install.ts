@@ -20,9 +20,10 @@ interface HookEntry {
 /** The tools whose input names a path or command the guard checks for secret files. */
 const GUARD_MATCHER = "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Grep|Glob";
 const EDIT_MATCHER = "Edit|Write|MultiEdit|NotebookEdit";
-/** The post-edit hook's Claude Code timeout in seconds. No fixed limit: the default is one day, and
- *  `NEO_POST_EDIT_TIMEOUT_S` sets it (a whole number of seconds above 0; anything else keeps the default). */
-const DEFAULT_POST_EDIT_TIMEOUT_S = 86_400;
+/** The post-edit hook's Claude Code timeout in seconds. It runs on every edit, so it is a guard: the default
+ *  is 90 s (30 s above the 60 s scan bound, `NEO_POST_EDIT_SCAN_TIMEOUT_S`), and `NEO_POST_EDIT_TIMEOUT_S`
+ *  sets it (a whole number of seconds above 0; anything else keeps the default). */
+const DEFAULT_POST_EDIT_TIMEOUT_S = 90;
 export function postEditTimeoutS(env: Record<string, string | undefined> = process.env): number {
   const n = Number(env.NEO_POST_EDIT_TIMEOUT_S);
   return env.NEO_POST_EDIT_TIMEOUT_S !== undefined && Number.isInteger(n) && n > 0 ? n : DEFAULT_POST_EDIT_TIMEOUT_S;

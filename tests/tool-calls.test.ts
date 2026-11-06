@@ -43,3 +43,18 @@ test("the marker: one exported env per call, added once", () => {
   expect(markCommand("toolu_1", markCommand("toolu_1", "git push"))).toBe("export NEO_TOOL_USE_ID=toolu_1; git push");
   expect(markCommand("bad id;rm -rf /", "x")).toBe("x"); // an id that is not a plain token is never put in a shell
 });
+
+test("liveBackground lists backgrounded calls whose task has not ended; a foreground call's task is not one", () => {
+  const c = createToolCalls(() => 0);
+  c.onToolUse("fg", "Bash", { command: "ls" });
+  c.onTask({ subtype: "task_started", task_id: "t-fg", tool_use_id: "fg" });
+  c.onToolResult("fg", "file list");
+  expect(c.liveBackground()).toEqual([]);
+  c.onToolUse("bg", "Bash", { command: "sleep 900", run_in_background: true });
+  c.onTask({ subtype: "task_started", task_id: "t-bg", tool_use_id: "bg" });
+  c.onToolResult("bg", "Command running in background with ID: t-bg. Output is being written to: /tmp/claude-0/x/tasks/t-bg.output. If it is still running");
+  expect(c.running()).toEqual([]);
+  expect(c.liveBackground()).toEqual([{ toolUseId: "bg", taskId: "t-bg", log: "/tmp/claude-0/x/tasks/t-bg.output" }]);
+  c.onTask({ subtype: "task_notification", task_id: "t-bg", tool_use_id: "bg", status: "completed", output_file: "/tmp/claude-0/x/tasks/t-bg.output" });
+  expect(c.liveBackground()).toEqual([]);
+});

@@ -248,3 +248,16 @@ test("T22: a no-defect record asks the reviewer to judge its observations", () =
   expect(p).toContain("## Cause record");
   expect(p).toContain("judge its observations");
 });
+
+test("a verification's abort signal stops the running review (and a signal already aborted starts none)", async () => {
+  const ctl = new AbortController();
+  const h = harness([async () => { ctl.abort(); await Bun.sleep(5); return ok(); }]);
+  await reviewChange(input(), { ...h.d, signal: ctl.signal });
+  expect(h.seen[0].deps.abortController?.signal.aborted).toBe(true);
+  const gone = new AbortController();
+  gone.abort();
+  const h2 = harness([(cb) => (cb([]), ok())]);
+  const r = await reviewChange(input(), { ...h2.d, signal: gone.signal });
+  expect(h2.seen).toHaveLength(0);
+  expect(r.called).toBe(false);
+});

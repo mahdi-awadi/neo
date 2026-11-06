@@ -176,3 +176,26 @@ test("the customer/ingress path never gets ask_operator: its run handlers carry 
   expect(seen).toBeDefined();
   expect(seen?.askOperator).toBeFalsy();
 });
+
+test("an ingress run carries the bounded shell config; an operator dispatch run carries no-limit values", async () => {
+  const { loadConfig } = await import("../src/config");
+  const { profileDeps } = await import("../src/engine/worker-profile");
+  const { shellTimeoutEnv } = await import("../src/engine/worker-env");
+  const cfg = loadConfig("/nonexistent-dir");
+  const MAX = "2147483647";
+  const ing = shellTimeoutEnv(profileDeps(cfg, "ingress").workerShell);
+  expect(ing).toEqual({ BASH_DEFAULT_TIMEOUT_MS: "120000", BASH_MAX_TIMEOUT_MS: "600000", CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "600000" });
+  const op = shellTimeoutEnv(profileDeps(cfg, "dispatch").workerShell);
+  expect(op).toEqual({ BASH_DEFAULT_TIMEOUT_MS: MAX, BASH_MAX_TIMEOUT_MS: MAX, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0" });
+  // a config without the block still fails closed to the bounded values on the ingress path
+  expect(shellTimeoutEnv(profileDeps({ workers: {}, workerEnv: {} } as never, "ingress").workerShell).BASH_MAX_TIMEOUT_MS).toBe("600000");
+});
+
+test("the dispatches of an ingress run get the ingress stall bound and shell config", async () => {
+  const { loadConfig } = await import("../src/config");
+  const { ingressToolDeps } = await import("../src/engine/ingress");
+  const cfg = loadConfig("/nonexistent-dir");
+  const d = ingressToolDeps({ cfg, ledger: openLedger(":memory:"), registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 1, reservePct: 0.2 }), trust: openTrustStore(":memory:"), reply: () => {}, askApproval: async () => "deny" } as never);
+  expect(d.dispatchStallMs).toBe(300_000);
+  expect(d.workerShell).toEqual({ defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, bgWaitCeilingMs: 600_000 });
+});

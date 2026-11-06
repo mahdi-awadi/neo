@@ -6,6 +6,7 @@
  *  it). A consult is never a registry session and never saves its SDK session: it answers, then it is
  *  gone. It is bounded by the dispatch stall limit: a run that goes silent is aborted and frees its slot. */
 
+import { nonNegMs } from "./limits";
 import type { NeoConfig } from "../config";
 import type { Ledger } from "./ledger";
 import type { Order } from "../types";
@@ -107,7 +108,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
     // The stall bound: no streamed event for the dispatch stall limit → the consult gives up. The
     // heartbeat (every SDK event) keeps a busy run alive, and the turn cap bounds that one.
     // 0 = off (the default): no stall bound; the turn cap bounds the run.
-    const stallMs = cfg.dispatchStallMs > 0 ? cfg.dispatchStallMs : 0;
+    const stallMs = nonNegMs(cfg.dispatchStallMs, 0); // bad = off; capped at the largest timer delay
     let lastBeat = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stalled = new Promise<"stall">((resolve) => {

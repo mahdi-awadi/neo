@@ -1556,9 +1556,24 @@ Operator order: no limit on any task or job he never gave; every limit is config
   (`NEO_SCAN_TIMEOUT_S`, `semgrepTimeoutSec`, `osvTimeoutSec`, all default none; the 60 s hook cut is gone).
 - **`engineTimeouts`.** The engine's own call bounds are one config block (`0` = none).
 - **Kept as safety bounds (configurable):** the engine guards `engineTimeouts` (git reads, docker API, worktree
-  remove...), `verify.gitTimeoutMs` (60 s, verification git reads), `update-sys` `DEFAULT_EXEC_TIMEOUT_MS`,
-  semgrep's per-rule bound (`NEO_SEMGREP_RULE_TIMEOUT_S`, 20 s) and the rule-pack download
-  (`NEO_RULES_FETCH_TIMEOUT_S`, 30 s).
+  remove...), `verify.gitTimeoutMs` (60 s, verification git reads), the updater bounds (now config
+  `updates.timeouts`), semgrep's per-rule bound (`NEO_SEMGREP_RULE_TIMEOUT_S`, 20 s), the rule-pack download
+  (`NEO_RULES_FETCH_TIMEOUT_S`, 30 s), the backup `timeoutMs` (`backup/cfg.ts`) and the loop gate default (60 s,
+  `loops.gateTimeoutMs`).
+
+**Review fixes (same day).** The principle: a limit on the WORK (a worker's command, a check, a scan) defaults to
+none; a bound that keeps the ENGINE from freezing, or lets other work go on, is an engine guard that keeps a value
+and stays configurable. Fixes: `engineTimeouts.worktreeGitMs` back to 60 s (synchronous git on the daemon thread);
+`contextPolicy.handoffTimeoutMs` 180 s, `codebaseMemoryIndexTimeoutMs` 300 s and `notes.questions.consultMaxTurns` 12
+restored as guards. The stall monitor (when on) judges a worker alive by a running call with a live marked process or
+a live background task (`ToolCallsTracker.liveBackground`), no longer by a task id alone. The preamble tells workers
+never to pass `timeout` to a shell call and to use `run_in_background` and poll (and is shorter than before).
+`workerShell.bgWaitCeilingMs` sets `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`. The customer/ingress path keeps bounds
+(`ingress.workerShell`, `ingress.stallMs`). The verification's abort signal now stops its review run. Timers are
+capped at the largest delay (`nonNegMs`, goal judge, loop goal, failsafe); a loop's explicit goal `timeoutMs: 0` stays
+no limit; `stopFrontendsMs` must be 1 or more; with the stall off the liveness tick still follows the drain window.
+The `DEFAULT_EXEC_TIMEOUT_MS` line above was wrong to call that value configurable then: it is now
+`updates.timeouts.execMs`.
 
 ## 2026-11-06 — shell folder (ADR-0092, roadmap step 4)
 

@@ -1,6 +1,6 @@
 // The customer-work ingress: run a Gemini-authored brief on the company (default project) and
 // return its result. Used by the gateway over HTTP. Customer-driven, so risky tools auto-deny.
-import type { NeoConfig } from "../config";
+import { DEFAULT_INGRESS, type NeoConfig } from "../config";
 import type { Order } from "../types";
 import { runOrder, type RunResult } from "./session-runner";
 import { CUSTOMER_CHAT, neoMcpServers, type DispatchDeps } from "./dispatch";
@@ -55,7 +55,7 @@ export type IngressDeps = DispatchDeps & {
  *  stripped here explicitly, for this run and its dispatches. */
 export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
   return {
-    ...deps, workRoot: deps.cfg.workRoot, trust: denyAllTrust(), dispatchProgressMs: deps.cfg.dispatchProgressMs, dispatchStallMs: deps.cfg.dispatchStallMs, dispatchGraceMs: deps.cfg.dispatchGraceMs, apiRetryLadderMs: deps.cfg.apiRetryLadderMs, apiRetryJitterFrac: deps.cfg.apiRetryJitterFrac, contextPolicy: deps.cfg.contextPolicy, workers: deps.cfg.workers, models: deps.cfg.models, providers: deps.cfg.providers, workerEnv: deps.cfg.workerEnv, workerShell: deps.cfg.workerShell,
+    ...deps, workRoot: deps.cfg.workRoot, trust: denyAllTrust(), dispatchProgressMs: deps.cfg.dispatchProgressMs, dispatchStallMs: (deps.cfg.ingress ?? DEFAULT_INGRESS).stallMs, dispatchGraceMs: deps.cfg.dispatchGraceMs, apiRetryLadderMs: deps.cfg.apiRetryLadderMs, apiRetryJitterFrac: deps.cfg.apiRetryJitterFrac, contextPolicy: deps.cfg.contextPolicy, workers: deps.cfg.workers, models: deps.cfg.models, providers: deps.cfg.providers, workerEnv: deps.cfg.workerEnv, workerShell: (deps.cfg.ingress ?? DEFAULT_INGRESS).workerShell,
     // Customer-driven: dispatches run as source "neo", so strip the operator's standing
     // write approval here explicitly — they keep the fence (ADR-0012).
     governor: undefined,

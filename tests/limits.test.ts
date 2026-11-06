@@ -38,16 +38,21 @@ test("nonNegMs: a finite number >= 0 is kept (floored), anything else is the def
   expect(lim.nonNegMs("3", 7)).toBe(7);
   expect(lim.nonNegMs(Number.NaN, 7)).toBe(7);
   expect(lim.nonNegMs(undefined, 7)).toBe(7);
+  expect(lim.nonNegMs(9e15, 7)).toBe(2_147_483_647); // above the largest timer delay: capped, never an instant timer
 });
 
 test("readEngineTimeoutsCfg: defaults, values, bad values", () => {
   expect(lim.readEngineTimeoutsCfg(undefined)).toEqual({
     gitReadMs: 5000, revParseMs: 5000, worktreeRemoveMs: 30000, dockerApiMs: 5000,
-    codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 0,
+    codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000,
   });
   const c = lim.readEngineTimeoutsCfg({ gitReadMs: 100, worktreeGitMs: 60000, diskKitMs: -1, dockerApiMs: "x" });
   expect(c.gitReadMs).toBe(100);
   expect(c.worktreeGitMs).toBe(60000);
   expect(c.diskKitMs).toBe(15000);
   expect(c.dockerApiMs).toBe(5000);
+  // stopFrontendsMs keeps the failsafe from exiting before the drain: 0 or a bad value is the default
+  expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: 0 }).stopFrontendsMs).toBe(5000);
+  expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: "x" }).stopFrontendsMs).toBe(5000);
+  expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: 1200 }).stopFrontendsMs).toBe(1200);
 });

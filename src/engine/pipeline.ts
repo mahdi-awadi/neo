@@ -669,6 +669,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     github: deps.cfg.github,
     dispatchProgressMs: deps.cfg.dispatchProgressMs,
     dispatchStallMs: deps.cfg.dispatchStallMs,
+    drainWindowMs: deps.cfg.drainWindowMs,
     dispatchGraceMs: deps.cfg.dispatchGraceMs,
     dispatchSpinDigests: deps.cfg.dispatchSpinDigests,
     dispatchSpinPolicy: deps.cfg.dispatchSpinPolicy,
