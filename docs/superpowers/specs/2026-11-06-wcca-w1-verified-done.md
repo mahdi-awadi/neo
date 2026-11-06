@@ -1249,13 +1249,13 @@ is test-first and is committed with its box ticked here.
 
 **Checkpoint:** tsc + tests green, commit
 
-- [ ] T14 (G) Verification core: worktree, frozen files, checks, evidence, cleanup — files: `src/engine/verify.ts`; tests: `tests/verify.test.ts` (1.2.4, 1.2.7, 1.4.1–1.4.3, 1.4.5–1.4.7, 1.4.9, 1.5.6, 1.7.7)
+- [x] T14 (G) Verification core: worktree, frozen files, checks, evidence, cleanup — files: `src/engine/verify.ts`; tests: `tests/verify.test.ts` (1.2.4, 1.2.7, 1.4.1–1.4.3, 1.4.5–1.4.7, 1.4.9, 1.5.6, 1.7.7)
 - [ ] T15 (G) Evidence producers: acceptance, held-out, captures, migration, contract, signals, review — files: `src/engine/verify.ts`; tests: `tests/verify-producers.test.ts` (1.5.3–1.5.5, 1.5.7, 1.8.5–1.8.7, 1.8.9, 1.9.2, 1.10.1, 1.10.2, 1.10.4)
 - [ ] T16 (G) The verify hub and `freezeAndReconcile` — files: `src/engine/verify-hub.ts`; tests: `tests/verify-hub.test.ts` (1.2.6, 1.2.7, 1.8.8)
 
 **Checkpoint:** tsc + tests green, commit
 
-- [ ] T17 (W) Todos carry work kind and acceptance; `TodoQueue.reverify` placeholder — files: `src/engine/todo-queue.ts`, `src/engine/dispatch.ts` (options type only); tests: the todo-queue tests (1.5.6)
+- [x] T17 (W) Todos carry work kind and acceptance; `TodoQueue.reverify` placeholder — files: `src/engine/todo-queue.ts`, `src/engine/dispatch.ts` (options type only); tests: the todo-queue tests (1.5.6)
 - [ ] T18 (W-α) `report` tool, work kind and acceptance on the company tools, hub wiring — files: `src/engine/dispatch.ts`, `src/engine/ingress.ts`, `src/engine/pipeline.ts`, `src/daemon.ts`; tests: `tests/report-wiring.test.ts`, the dispatch/todo tool tests (1.1.7, 1.1.8, 1.9.1, 1.9.5, 1.9.7)
 - [ ] T19 (W-α) Verify finish and the Stop hook mechanism — files: `src/engine/verify-finish.ts`, `src/engine/session-runner.ts`; tests: `tests/verify-finish.test.ts`, `tests/session-runner.test.ts` (1.6.2–1.6.5, 1.6.7)
 - [ ] T20 (W-α) Dispatch: start facts, sections, settle sequence, end and observe — files: `src/engine/dispatch.ts`; tests: `tests/dispatch-verify.test.ts` (1.2.9, 1.3.1–1.3.7, 1.4.4, 1.4.8, 1.6.1, 1.6.6, 1.13.1, 1.13.2, F.2)
