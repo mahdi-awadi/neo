@@ -1462,3 +1462,21 @@ Order sizes: quick, standard or big; the engine only moves a size up (2026-10-31
 - Config key `sizes` (`docs/CONFIG.md`); `sizes.enabled: false` brings back the old flow.
 
 Restart-gated.
+
+Verified done: the engine assigns the verdict (2026-11-06, ADR-0085, ledger v19) — built on `dev`, not live.
+
+- Before, a run that ended without an error made its todo `done`, on the worker's own word. Now a run can
+  end `ready`, `failed`, `unreported`, `no_change_needed` or `awaiting-acceptance`, and the engine decides
+  which: it runs the project's own checks (`.neo/checks.json`, frozen per project and accepted by the
+  operator) at one revision in a clean worktree. A changed policy raises a `policy_changed` item and is
+  never applied silently.
+- The worker reports through a `report` tool. `enforce` mode sends a failing check back into the same
+  session up to `checkRetries` times; `observe` verifies after the run and changes nothing. The chief of
+  staff sets `workKind` and, only for a real condition, `acceptance` items. Also built: held-out suites, the
+  diff review and security signals, `/verify` and `/verify policy`, a no-progress detector, the verbatim
+  order, and tokens per verified-solved task in `/usage` and the metrics tool.
+- Everything is off by default (`verify.mode: "off"`, `noProgress.enabled: false`, `verbatimOrder.enabled:
+  false`). Config keys: `docs/CONFIG.md`. Rollout (observe, then enforce per project, spec §13) is the
+  operator's step, each with fresh approval (ADR-0081).
+
+Restart-gated.

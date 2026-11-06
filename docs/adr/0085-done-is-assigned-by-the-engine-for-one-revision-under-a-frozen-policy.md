@@ -1,6 +1,6 @@
 # Done is assigned by the engine, for one revision, under a frozen policy
 
-**Status:** accepted (2026-11-06; the operator approved the W1 spec, todo #1181). World-class plan W1.
+**Status:** accepted (2026-11-06; the operator approved the W1 spec, todo #1181). World-class plan W1. Built on `dev` at `7c8d393` (T1-T24; T25 docs on top), **not live**: it needs the engine restart, and every part is off by default (ADR-0054).
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w1-verified-done.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w1.md`.
 Related: ADR-0007 (settled runs), ADR-0024 (security kit), ADR-0027 (todo retries), ADR-0036 (plan gate),
 ADR-0037 (commit finish), ADR-0050 (consult runs), ADR-0057 (side lanes), ADR-0072 (order sizes), ADR-0083 (lead
