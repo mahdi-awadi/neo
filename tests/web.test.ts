@@ -760,3 +760,18 @@ test("the inbox explains that customer drafting is unavailable on Codex", async 
   expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining("zero-tool") });
   expect(inbox.get(item.id)?.status).toBe("new");
 });
+
+// --- WCCA W2 T28: POST /api/loop/observe ---
+test("T28: POST /api/loop/observe is admin-gated and flips the observe override", async () => {
+  const a = app({ start: fakeStart() });
+  const denied = await a.instance.fetch(new Request("http://neo.test/api/loop/observe", { method: "POST", body: JSON.stringify({ name: "tidy", on: false }) }));
+  expect(denied.status).toBe(401);
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const post = (path: string, body: unknown) =>
+    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+  await post("/api/loop/create", { name: "tidy", summary: "t", folder: "/home/neo", prompt: "p", goalKind: "command", goalCommand: "true", triggerKind: "manual", maxIterations: 1 });
+  expect(await (await post("/api/loop/observe", { name: "tidy", on: false })).json()).toMatchObject({ ok: true });
+  expect(a.ledger.getObserve("tidy")).toBe(false);
+  expect(await (await post("/api/loop/observe", { name: "nope", on: false })).json()).toMatchObject({ ok: false });
+  expect((await post("/api/loop/observe", { on: false })).status).toBe(400);
+});

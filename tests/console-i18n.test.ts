@@ -272,3 +272,20 @@ test("T27 every todoDetail cause/incident key exists in both catalogues", () => 
   const keys = ["todoDetail.cause", "todoDetail.incident", "todoDetail.causeRevision", "todoDetail.causeProject", ...["suspected", "supported", "no_defect"].map((s) => `todoDetail.causeStatus.${s}`), ...["open", "fix_verified", "deployed", "observed", "resolved"].map((s) => `todoDetail.incidentState.${s}`)];
   for (const key of keys) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
 });
+
+// ── WCCA W2 T28: the loop form and rows ──────────────────────────────────────────────────────────────
+test("T28: the loop form has LTR gate, at-time and number inputs; rows isolate the last fire; keys in EN and AR", () => {
+  for (const id of ["lc-gate", "lc-at", "lc-df", "lc-dt", "lc-mt"]) expect(APP).toMatch(new RegExp(`id="${id}"[^>]*dir="ltr"`));
+  expect(APP).toMatch(/id="lc-at" type="datetime-local"/);
+  expect(APP).toContain("loops.triggerAt");
+  expect(APP).toContain("ltr(clock(l.lastFire.at))");
+  expect(APP).toContain("ltr(l.lastFire.tokens)");
+  expect(APP).toContain('"/api/loop/observe"');
+  expect(APP).toContain("loopsObserveDefault");
+  expect(APP).toContain('new Set(["pr", "issue", "alert", "decision", "todo", "incident"])');
+  const keys = ["gate", "triggerAt", "atTime", "observe", "dailyFires", "dailyTokens", "maxTokens", "preamble", "chipObserve", "chipScriptOnly", "goLive", "lastFire", "fire.error"];
+  for (const l of ["en", "ar"]) {
+    const loops = (JSON.parse(readFileSync(join(WEB, "locales", l, "console.json"), "utf8")) as { loops: Record<string, unknown> }).loops;
+    for (const k of keys) expect(typeof (k.includes(".") ? (loops[k.split(".")[0]!] as Record<string, unknown>)?.[k.split(".")[1]!] : loops[k])).toBe("string");
+  }
+});

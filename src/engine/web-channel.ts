@@ -32,6 +32,8 @@ import {
   type LoopInfo,
 } from "./loops";
 import type { LoopInput } from "./loop-validate";
+import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
+import { asFireStore, asLedger, setLoopObserve as setLoopObserveFor } from "./loop-fire";
 import { dashboardSnapshot, todoDetail, type DashState, type TodoDetail } from "./dashboard";
 import { snippetHtml, TELEGRAM_MAX } from "./format";
 import { feedLine, reasonHtml, type LineTone } from "./feed-line";
@@ -139,10 +141,12 @@ export interface WebChannel {
   deleteLoop(name: string): { ok: boolean; error?: string };
   /** Enable/disable a loop's schedule. */
   setLoopEnabled(name: string, on: boolean): void;
+  /** Turn a loop's observe override on or off (the go-live button; W2 T28). Refused for an unknown loop. */
+  setLoopObserve(name: string, on: boolean): { ok: boolean; error?: string };
   /** Switch the worker SDK used for new own-work sessions. */
   setSdk(provider: string): { ok: boolean; error?: string; sdk: WorkerSdkState };
   /** Structured snapshot for the dashboard (projects · usage · loops · recent · repos · todos). */
-  state(): DashState;
+  state(): DashState & { loopsObserveDefault: boolean };
   /** A Queue-tab action (`cancel 12`, `up 12`, `pause eticket-v3`, `resume eticket-v3`, or "" to
    *  list) — runs the shared /todo command, so the console and Telegram share one set of rules. */
   todo(args: string): { ok: boolean; text: string };
@@ -236,6 +240,8 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     for (const l of listeners) l(e, id);
   });
 
+  /** A new loop starts in observe mode unless `loops.observeNewLoops` says otherwise (W2 T28). */
+  const loopsObserveDefault = (): boolean => (opts.engine.cfg.loops ?? DEFAULT_LOOPS_CFG).observeNewLoops;
   // Loops started here send the plans they wrote (ADR-0019) — only where a card can be posted.
   const loopPlans = opts.engine.postPlan ? planDepsFrom(opts.engine, opts.engine.cfg.plans) : undefined;
 
@@ -470,7 +476,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       if (loop) launchLoop(loop, opts.chatId, { reply: (_c, t) => message(t), store: opts.engine.ledger, cfg: opts.engine.cfg, trace: opts.engine.trace, plans: loopPlans });
     },
     createLoop(input) {
-      const r = defCreateLoop(input, opts.engine.ledger, opts.engine.cfg.workRoot);
+      const r = defCreateLoop(input, opts.engine.ledger, opts.engine.cfg.workRoot, { observeDefault: loopsObserveDefault() });
       if (r.ok) emit({ type: "loops", items: listLoops(opts.engine.ledger) });
       return r.ok ? { ok: true } : { ok: false, error: r.error };
     },
@@ -488,6 +494,16 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       opts.engine.ledger.setEnabled(name, on);
       emit({ type: "loops", items: listLoops(opts.engine.ledger) });
     },
+    setLoopObserve(name, on) {
+      const loop = matchLoop(name, opts.engine.ledger);
+      const store = asFireStore(opts.engine.ledger);
+      const ledger = asLedger(opts.engine.ledger);
+      if (!loop) return { ok: false, error: "no such loop" };
+      if (!store || !ledger) return { ok: false, error: "observe control is unavailable" };
+      setLoopObserveFor({ store, ledger, now: Date.now() }, loop, on, "operator");
+      emit({ type: "loops", items: listLoops(opts.engine.ledger) });
+      return { ok: true };
+    },
     setSdk(provider) {
       const result = createWorkerSdkSelection(opts.engine.cfg, opts.engine.ledger, opts.engine.registry).set(provider);
       if (result.ok) emit({ type: "sdk", sdk: result.sdk });
@@ -495,7 +511,9 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     state() {
       const deploy = opts.deployGap?.();
-      return dashboardSnapshot({
+      return {
+        loopsObserveDefault: loopsObserveDefault(),
+        ...dashboardSnapshot({
         ...(deploy ? { deploy } : {}),
         ...(opts.build ? { build: opts.build } : {}),
         registry: opts.engine.registry,
@@ -506,7 +524,8 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         sdkProvider: opts.engine.cfg.providers.ownWork,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
         ...(opts.engine.cfg.decisionSettle ? { keepPatterns: opts.engine.cfg.decisionSettle.keepPatterns } : {}),
-      });
+        }),
+      };
     },
     threads(f, page) {
       const trace = opts.engine.trace;

@@ -555,6 +555,14 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json({ ok: true });
     }
 
+    if (req.method === "POST" && path === "/api/loop/observe") {
+      const body = (await req.json().catch(() => ({}))) as { name?: unknown; on?: unknown };
+      if (typeof body.name !== "string" || typeof body.on !== "boolean") {
+        return Response.json({ ok: false, error: "name + on (boolean) required" }, { status: 400, headers: { "cache-control": "no-store" } });
+      }
+      return Response.json(channel.setLoopObserve(body.name, body.on), { headers: { "cache-control": "no-store" } });
+    }
+
     if (req.method === "GET" && path === "/stream") {
       const stream = new ReadableStream({
         start(controller) {

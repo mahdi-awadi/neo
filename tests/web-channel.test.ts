@@ -989,3 +989,35 @@ test('selecting Codex in the console routes the next direct project open to Code
   expect(provider).toBe('codex');
   f.finish({ ok: true, sessionId: 'codex-id', summary: 'done', costUsd: 0 });
 });
+
+// --- WCCA W2 T28: the console loop form (observe default, go live) ---
+import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
+
+const t28Input = { name: "tidy", summary: "t", folder: "/home/neo", prompt: "p", goalKind: "command" as const, goalCommand: "true", triggerKind: "manual" as const, maxIterations: 1 };
+
+test("T28: a console-created loop is observed by default and honours loops.observeNewLoops: false", () => {
+  const a = createWebChannel({ engine: engine(fakeStart().start), chatId: 42 });
+  expect(a.createLoop(t28Input).ok).toBe(true);
+  expect(a.state().loops.find((l) => l.name === "tidy")?.observe).toBe(true);
+  expect(a.state().loopsObserveDefault).toBe(true);
+
+  const eng = { ...engine(fakeStart().start), cfg: { ...cfg(), loops: { ...DEFAULT_LOOPS_CFG, observeNewLoops: false } } };
+  const b = createWebChannel({ engine: eng, chatId: 42 });
+  expect(b.createLoop(t28Input).ok).toBe(true);
+  expect(b.state().loops.find((l) => l.name === "tidy")?.observe).toBe(false);
+  expect(b.state().loopsObserveDefault).toBe(false);
+});
+
+test("T28: setLoopObserve flips the override, refreshes the loops event, refuses an unknown loop", () => {
+  const ch = createWebChannel({ engine: engine(fakeStart().start), chatId: 42 });
+  const events: WebEvent[] = [];
+  ch.subscribe((e) => events.push(e));
+  ch.createLoop(t28Input);
+  expect(ch.setLoopObserve("tidy", false)).toEqual({ ok: true });
+  expect(ch.state().loops.find((l) => l.name === "tidy")?.observe).toBe(false);
+  const last = events.filter((e) => e.type === "loops").pop() as { items: Array<{ name: string; observe: boolean }> };
+  expect(last.items.find((i) => i.name === "tidy")?.observe).toBe(false);
+  expect(ch.setLoopObserve("tidy", true).ok).toBe(true);
+  expect(ch.state().loops.find((l) => l.name === "tidy")?.observe).toBe(true);
+  expect(ch.setLoopObserve("nope", false).ok).toBe(false);
+});

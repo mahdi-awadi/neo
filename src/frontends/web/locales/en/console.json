@@ -114,7 +114,26 @@
     "on": "on",
     "off": "off",
     "delete": "Delete",
-    "confirmDelete": "Delete loop {{name}}?"
+    "confirmDelete": "Delete loop {{name}}?",
+    "gate": "gate command (runs first; empty = none)",
+    "triggerAt": "trigger: at a time",
+    "atTime": "run at (local time)",
+    "observe": "observe (read-only until you go live)",
+    "dailyFires": "fires per day (optional)",
+    "dailyTokens": "tokens per day (optional)",
+    "maxTokens": "max tokens per fire (optional)",
+    "preamble": "send the project preamble",
+    "chipObserve": "observe",
+    "chipScriptOnly": "script-only",
+    "goLive": "go live",
+    "lastFire": "last fire {{at}} · {{outcome}} · {{tokens}} tokens",
+    "fire": {
+      "done": "done",
+      "error": "error",
+      "capped": "capped",
+      "gated": "gated",
+      "gate-error": "gate error"
+    }
   },
   "usage": {
     "title": "Subscription usage",

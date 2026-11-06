@@ -400,10 +400,17 @@ function renderLoops(): void {
     `<textarea id="lc-prompt" class="itx" dir="auto" data-compose="text" placeholder="${ph("loops.prompt")}"></textarea>` +
     `<select id="lc-gk" class="lci"><option value="command">${t("loops.goalCommand")}</option><option value="judge">${t("loops.goalJudge")}</option></select>` +
     `<input id="lc-gv" placeholder="${ph("loops.goalValue")}" class="lci">` +
-    `<select id="lc-tk" class="lci"><option value="manual">${t("loops.triggerManual")}</option><option value="interval">${t("loops.triggerInterval")}</option><option value="cron">${t("loops.triggerCron")}</option></select>` +
+    `<select id="lc-tk" class="lci"><option value="manual">${t("loops.triggerManual")}</option><option value="interval">${t("loops.triggerInterval")}</option><option value="cron">${t("loops.triggerCron")}</option><option value="at">${t("loops.triggerAt")}</option></select>` +
     `<input id="lc-tv" placeholder="${ph("loops.triggerValue")}" class="lci">` +
+    `<label class="ls">${t("loops.atTime")}</label><input id="lc-at" type="datetime-local" dir="ltr" class="lci">` +
+    `<input id="lc-gate" dir="ltr" placeholder="${ph("loops.gate")}" class="lci">` +
     `<input id="lc-mi" type="number" value="3" placeholder="${ph("loops.maxIterations")}" class="lci">` +
     `<input id="lc-bud" type="number" placeholder="${ph("loops.budget")}" class="lci">` +
+    `<input id="lc-df" type="number" min="0" dir="ltr" placeholder="${ph("loops.dailyFires")}" class="lci">` +
+    `<input id="lc-dt" type="number" min="0" dir="ltr" placeholder="${ph("loops.dailyTokens")}" class="lci">` +
+    `<input id="lc-mt" type="number" min="0" dir="ltr" placeholder="${ph("loops.maxTokens")}" class="lci">` +
+    `<label class="ls"><input id="lc-obs" type="checkbox"${S.loopsObserveDefault === false ? "" : " checked"}> ${t("loops.observe")}</label>` +
+    `<label class="ls"><input id="lc-pre" type="checkbox"> ${t("loops.preamble")}</label>` +
     `<button class="btn" data-act="create-loop">${t("loops.create")}</button>` +
     `<div id="lc-err" class="ls" style="color:var(--danger)"></div>`;
   v.appendChild(form);
@@ -420,7 +427,25 @@ function renderLoops(): void {
     const row = document.createElement("div");
     row.className = "lrow";
     const badge = " · " + tx(l.custom ? "loops.custom" : "loops.builtin");
-    row.innerHTML = `<div class="lm"><div class="lt">${esc(l.name)}</div><div class="ls">${esc(l.summary)} · ${esc(l.triggerDesc || "")}${esc(badge)}</div></div>`;
+    const fire = l.lastFire
+      ? `<div class="ls">${tx("loops.lastFire", { at: ltr(clock(l.lastFire.at)), outcome: iso(tx(`loops.fire.${l.lastFire.outcome}`, { defaultValue: String(l.lastFire.outcome) })), tokens: ltr(l.lastFire.tokens) })}</div>`
+      : "";
+    row.innerHTML = `<div class="lm"><div class="lt">${esc(l.name)}</div><div class="ls">${esc(l.summary)} · ${esc(l.triggerDesc || "")}${esc(badge)}</div>${fire}</div>`;
+    const chip = (key: string): void => {
+      const c = document.createElement("span");
+      c.className = "chip";
+      c.textContent = tx(key);
+      row.appendChild(c);
+    };
+    if (l.observe) chip("loops.chipObserve");
+    if (l.scriptOnly) chip("loops.chipScriptOnly");
+    if (l.observe) {
+      const live = document.createElement("button");
+      live.className = "chip ok";
+      live.textContent = tx("loops.goLive");
+      live.onclick = () => void act(live, "/api/loop/observe", { name: l.name, on: false }).then(loadState);
+      row.appendChild(live);
+    }
     const run = document.createElement("button");
     run.className = "run";
     run.textContent = tx("loops.run");
@@ -452,12 +477,27 @@ function submitLoop(btn: Element | null): void {
     summary: val("lc-sum"),
     folder: val("lc-folder"),
     prompt: val("lc-prompt"),
-    goalKind: val("lc-gk"),
     triggerKind: val("lc-tk"),
     maxIterations: Number(val("lc-mi")) || 1,
+    observe: ($("lc-obs") as HTMLInputElement).checked,
+    preamble: ($("lc-pre") as HTMLInputElement).checked,
   };
-  if (body.goalKind === "command") body.goalCommand = val("lc-gv");
-  else body.goalCriteria = val("lc-gv");
+  const gate = val("lc-gate").trim();
+  if (gate) body.gateCommand = gate;
+  // A gated loop may have no goal at all (a script-only loop); otherwise the goal is as before.
+  if (val("lc-gv").trim() || !gate) {
+    body.goalKind = val("lc-gk");
+    if (body.goalKind === "command") body.goalCommand = val("lc-gv");
+    else body.goalCriteria = val("lc-gv");
+  }
+  if (body.triggerKind === "at") {
+    const when = new Date(val("lc-at"));
+    if (!Number.isNaN(when.getTime())) body.atTime = when.toISOString();
+  }
+  for (const [id, key] of [["lc-df", "dailyFires"], ["lc-dt", "dailyTokens"], ["lc-mt", "maxTokens"]] as const) {
+    const n = val(id);
+    if (n) body[key] = Number(n);
+  }
   if (body.triggerKind === "interval") body.intervalMinutes = Number(val("lc-tv")) || 0;
   if (body.triggerKind === "cron") body.cronExpr = val("lc-tv");
   const bud = val("lc-bud");
@@ -1527,8 +1567,8 @@ function renderProjectPane(v: Any): void {
 const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailable", "verdict_stale"]);
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
-const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items"];
+const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay
