@@ -13,7 +13,7 @@ import { reconcileScan } from "../attention";
 import type { AttentionCfg } from "./engine";
 import { gitDrafts, type ProjectCfg } from "./git";
 import { DEFAULT_GITHUB_CFG, githubDrafts } from "./github";
-import { probeDeploy, probeHealth, type Fetcher } from "./probe";
+import { probeDeploy, probeHealth, type DeployMeta, type Fetcher } from "./probe";
 
 const HOUR = 3_600_000;
 
@@ -130,7 +130,12 @@ async function runProbes(d: ScanDeps, folder: string, project: string, cfg: Scan
   ]);
   if (health) d.ledger.setMeta(`probe:${project}`, health, now);
   else d.ledger.deleteMeta(`probe:${project}`);
-  if (deploy) d.ledger.setMeta(`deploy:${project}`, deploy, now);
+  if (deploy) {
+    // A new deployed sha (a probe without an error) is one `deploy_seen` event; the same sha again is none.
+    const prev = d.ledger.getMeta(`deploy:${project}`)?.value as DeployMeta | undefined;
+    if (!deploy.error && deploy.sha && deploy.sha !== prev?.sha) d.ledger.recordDeploySeen(project, folder, prev?.sha, deploy.sha, now, deploy.branch);
+    d.ledger.setMeta(`deploy:${project}`, deploy, now);
+  }
   else d.ledger.deleteMeta(`deploy:${project}`);
 }
 

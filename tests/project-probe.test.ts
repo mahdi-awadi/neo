@@ -329,3 +329,44 @@ test("the scan's gone pass deletes probe:/deploy: rows of configured projects it
   expect(d.ledger.getMeta("probe:gone")).toBeUndefined();
   expect(d.ledger.getMeta("deploy:gone")).toBeUndefined();
 });
+
+// T17 (AC 2.5.8): the scan records each new deployed sha as a deploy_seen event.
+test("deploy_seen: the same sha twice → one event; a new sha → a second with from = the old sha", async () => {
+  const { work, dir, shas } = repo();
+  let sha = shas[0]!;
+  const fetch: Fetcher = async () => new Response(JSON.stringify({ version: sha }));
+  const d = scanDeps(work, dir, { gold: { deployedVersionUrl: "http://h.test/v", deployBranch: "main" } }, { fetch });
+  await runScan(d);
+  await runScan(d);
+  expect(d.ledger.deployHistory("gold", 10)).toEqual([{ to: shas[0]!, at: NOW }]);
+  sha = shas[1]!;
+  await runScan(d);
+  expect(d.ledger.deployHistory("gold", 10)).toEqual([
+    { from: shas[0]!, to: shas[1]!, at: NOW },
+    { to: shas[0]!, at: NOW },
+  ]);
+});
+
+test("deploy_seen: a failed probe records nothing", async () => {
+  const { work, dir } = repo();
+  const d = scanDeps(work, dir, { gold: { deployedVersionUrl: deadUrl() } });
+  await runScan(d);
+  expect(deployMeta(d)?.error).toBeDefined();
+  expect(d.ledger.deployHistory("gold", 10)).toEqual([]);
+});
+
+test("deploy_seen: an unknown sha (probe error) records nothing", async () => {
+  const { work, dir } = repo();
+  const fetch: Fetcher = async () => new Response(JSON.stringify({ version: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" }));
+  const d = scanDeps(work, dir, { gold: { deployedVersionUrl: "http://h.test/v" } }, { fetch });
+  await runScan(d);
+  expect(deployMeta(d)?.error).toMatch(/not in this repo/);
+  expect(d.ledger.deployHistory("gold", 10)).toEqual([]);
+});
+
+test("deploy_seen: a project with no deployedVersionUrl records nothing", async () => {
+  const { work, dir } = repo();
+  const d = scanDeps(work, dir, { gold: {} });
+  await runScan(d);
+  expect(d.ledger.deployHistory("gold", 10)).toEqual([]);
+});
