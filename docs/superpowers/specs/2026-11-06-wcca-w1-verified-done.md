@@ -1251,7 +1251,7 @@ is test-first and is committed with its box ticked here.
 
 - [x] T14 (G) Verification core: worktree, frozen files, checks, evidence, cleanup — files: `src/engine/verify.ts`; tests: `tests/verify.test.ts` (1.2.4, 1.2.7, 1.4.1–1.4.3, 1.4.5–1.4.7, 1.4.9, 1.5.6, 1.7.7)
 - [x] T15 (G) Evidence producers: acceptance, held-out, captures, migration, contract, signals, review — files: `src/engine/verify.ts`; tests: `tests/verify-producers.test.ts` (1.5.3–1.5.5, 1.5.7, 1.8.5–1.8.7, 1.8.9, 1.9.2, 1.10.1, 1.10.2, 1.10.4)
-- [ ] T16 (G) The verify hub and `freezeAndReconcile` — files: `src/engine/verify-hub.ts`; tests: `tests/verify-hub.test.ts` (1.2.6, 1.2.7, 1.8.8)
+- [x] T16 (G) The verify hub and `freezeAndReconcile` — files: `src/engine/verify-hub.ts`; tests: `tests/verify-hub.test.ts` (1.2.6, 1.2.7, 1.8.8)
 
 **Checkpoint:** tsc + tests green, commit
 
