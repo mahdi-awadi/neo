@@ -408,3 +408,71 @@ describe("describePolicy: the operator sees what will run before accepting (revi
     expect((f as { detail: string }).detail).toContain("bunx tsc --noEmit");
   });
 });
+
+describe("reproduce block (T12, AC 2.4.12)", () => {
+  const W1_HASH = "fcadcccb572ea02d74fae886fb9b593dd0efd181c7b5460374d122f1dd56a05d";
+  test("the W1 example policy hash is pinned (old policies never drift)", () => {
+    const r = resolvePolicy("/f", "abc1234", fakeGit(baseFiles()), cfg);
+    expect(r.kind === "ok" && r.hash).toBe(W1_HASH);
+  });
+
+  const REPRO = { run: ["bun", "test", "{files}"], junit: ".neo/scratch/junit.xml" };
+  const withRepro = (r: unknown) => JSON.stringify({ ...EXAMPLE, reproduce: r });
+  const refuses = (name: string, r: unknown) =>
+    test(`refuses ${name}`, () => { expect("error" in parseChecksFile(withRepro(r))).toBe(true); });
+  refuses("no placeholder", { run: ["bun", "test", "x"] });
+  refuses("two placeholders", { run: ["bun", "test", "{files}", "{dirs}"] });
+  refuses("placeholder first", { run: ["{files}", "bun"] });
+  refuses("a single word", { run: ["{files}"] });
+  refuses("an empty word", { run: ["bun", "", "{files}"] });
+  refuses("41 words", { run: ["bun", ...Array(39).fill("a"), "{files}"] });
+  refuses("a bad regex", { ...REPRO, setupPatterns: ["("] });
+  refuses("a bad assertion regex", { ...REPRO, assertionPatterns: ["["] });
+  refuses("21 patterns", { ...REPRO, assertionPatterns: Array(21).fill("a") });
+  refuses("a 201-char pattern", { ...REPRO, assertionPatterns: ["a".repeat(201)] });
+  refuses("failExit [0]", { ...REPRO, failExit: [0] });
+  refuses("failExit 256", { ...REPRO, failExit: [256] });
+  refuses("failExit 1.5", { ...REPRO, failExit: [1.5] });
+  refuses("11 failExit", { ...REPRO, failExit: Array(11).fill(1) });
+  refuses("junit ../x", { ...REPRO, junit: "../x" });
+  refuses("absolute junit", { ...REPRO, junit: "/x" });
+  refuses("junit over 300 chars", { ...REPRO, junit: "a".repeat(301) });
+  refuses("timeout too small", { ...REPRO, timeoutMs: 5 });
+  refuses("non-object", "x");
+
+  test("accepts {dirs} and a full block", () => {
+    const r = parseChecksFile(withRepro({ run: ["go", "test", "{dirs}"], timeoutMs: 5000, failExit: [1, 2], setupPatterns: ["a+"], assertionPatterns: ["b"], junit: "o/j.xml" }));
+    expect("error" in r).toBe(false);
+  });
+
+  const withFiles = (r: unknown) => okPolicy(fakeGit(baseFiles({ ".neo/checks.json": withRepro(r) })));
+  test("a valid block resolves, changes the hash and adds run[0] to programs", () => {
+    const plain = okPolicy(fakeGit(baseFiles()));
+    const p = withFiles({ run: ["pytest", "{files}"] });
+    expect(p.reproduce).toEqual({ run: ["pytest", "{files}"] });
+    expect(p.programs).toContain("pytest");
+    expect(policyHash(p)).not.toBe(policyHash(plain));
+    expect("reproduce" in plain).toBe(false);
+  });
+  test("an invalid block makes the policy invalid", () => {
+    const r = resolvePolicy("/f", "abc1234", fakeGit(baseFiles({ ".neo/checks.json": withRepro({ run: ["a", "b"] }) })), cfg);
+    expect(r.kind).toBe("invalid");
+  });
+  test("policyDiff reports added, removed and changed", () => {
+    const plain = okPolicy(fakeGit(baseFiles()));
+    const a = withFiles({ run: ["bun", "test", "{files}"] });
+    const b = withFiles({ run: ["bun", "test", "--bail", "{files}"] });
+    expect(policyDiff(plain, a).some((l) => l.startsWith("reproduce added: "))).toBe(true);
+    expect(policyDiff(a, plain).some((l) => l.startsWith("reproduce removed: "))).toBe(true);
+    expect(policyDiff(a, b).some((l) => l.startsWith("reproduce changed: ") && l.includes(" → "))).toBe(true);
+    expect(policyDiff(a, a).filter((l) => l.startsWith("reproduce"))).toEqual([]);
+  });
+  test("describePolicy shows an LTR-isolated, cut reproduce line", () => {
+    const p = withFiles({ run: ["bun", "test", "{files}"] });
+    expect(describePolicy(p)).toContain("reproduce: ");
+    expect(describePolicy(p)).toContain("bun test {files}");
+    expect(describePolicy(okPolicy(fakeGit(baseFiles())))).not.toContain("reproduce");
+    const long = withFiles({ run: ["bun", "x".repeat(400), "{files}"] });
+    expect(describePolicy(long, 5000)).toContain("…");
+  });
+});

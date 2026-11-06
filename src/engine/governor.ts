@@ -4,13 +4,15 @@
 // firewall). Wired into the SDK twice, through this ONE function: a PreToolUse hook (runs before a
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
-import { readFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
+import { bisectCall, lintOracle } from "./bisect-guard";
 import { publicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
 import { laneVerdict, type SessionLane } from "./lanes";
+import { matchesAny } from "./verify-profile";
 
 /** `governor.outOfFolderWrites`: the operator's standing answer to an out-of-folder file write
  *  (ADR-0012). "allow" = no escalation; "ask" = a fence escalation (ADR-0011). */
@@ -208,6 +210,156 @@ export function heldOutHit(tool: string, input: Record<string, unknown>, folder:
   }
 }
 
+// ---- The bisect guard (W2 spec 3.7, 2.11; ADR-0086) ----
+
+export interface BisectGuard {
+  enabled: boolean;
+  oracleMaxBytes: number;
+  /** Told of every refusal (the daemon records `bisect_refused`). A throw is ignored. */
+  onRefuse?: (finding: string, cwd: string) => void;
+}
+
+let bisectGuard: BisectGuard | undefined;
+
+/** Turn the bisect guard on or off (the daemon calls this at boot). No argument = off. */
+export function setBisectGuard(g?: BisectGuard): void {
+  bisectGuard = g;
+}
+
+/** "main" when the first folder at or above `from` that holds `.git` has a `.git` directory, "linked"
+ *  for a `.git` file (a linked worktree), undefined when there is none. */
+function worktreeKind(from: string): "main" | "linked" | undefined {
+  let dir = resolve(from);
+  for (;;) {
+    try {
+      return statSync(join(dir, ".git")).isDirectory() ? "main" : "linked";
+    } catch {
+      /* no .git here: look higher */
+    }
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+/** The oracle file's text, read at most `max + 1` bytes; undefined when it cannot be read. */
+function readOracle(path: string, max: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.alloc(max + 1);
+    return buf.subarray(0, readSync(fd, buf, 0, max + 1, 0)).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+const BISECT_WORKTREE = "run bisect in a separate worktree: git worktree add --detach <path> <bad>";
+
+/** A deny reason when this shell command breaks the bisect guard; undefined otherwise. Fails closed. */
+function bisectDeny(command: string, folder: string, guard: BisectGuard): string | undefined {
+  const refuse = (finding: string, cwd: string, reason: string): string => {
+    try {
+      guard.onRefuse?.(finding, cwd);
+    } catch {
+      /* an observer must never change the verdict */
+    }
+    return reason;
+  };
+  try {
+    return walkBash(command, folder, (seg) => {
+      const call = bisectCall(seg);
+      if (!call) return undefined;
+      if (worktreeKind(call.repo) === "main") return refuse("main_worktree", seg.cwd, BISECT_WORKTREE);
+      if (call.oracle === undefined) return undefined;
+      const finding = lintOracle(readOracle(resolve(seg.cwd, call.oracle), guard.oracleMaxBytes), guard.oracleMaxBytes);
+      return finding ? refuse(finding, seg.cwd, `bisect oracle refused (${finding}): ${call.oracle} must run a real check that can tell a good commit from a bad one.`) : undefined;
+    });
+  } catch {
+    return refuse("guard_error", folder, "bisect guard could not read this command");
+  }
+}
+
+// ---- The cause gate (W2 spec 5.2; ADR-0086) ----
+
+/** Why a code write is refused before a suspected cause is recorded. A deny never escalates. */
+export function causeGateReason(allow: readonly string[]): string {
+  return `This is a bug fix: before you change code, record the suspected cause with the \`cause\` tool (file, line, condition, the first wrong state, why it is upstream of the symptom, and at least one observation). You may already write a reproduction test (${allow.slice(0, 3).join(", ")}), docs, and files under .neo/scratch/.`;
+}
+
+/** The first path this call writes that lies inside the gate root and matches no allow glob; for a
+ *  write whose targets cannot be read (`git apply`, `git am`, `patch`) a "(hidden targets: …)" marker.
+ *  Undefined for any call that writes nothing the gate guards. Pure apart from `realish`. */
+export function causeGateTarget(tool: string, input: Record<string, unknown>, folder: string, gate: CauseGateCtx): string | undefined {
+  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  const root = realish(resolve(gate.root));
+  const guarded = (p: string, base: string): string | undefined => {
+    if (!p) return undefined;
+    const t = realish(resolve(resolve(base), p));
+    if (t !== root && !t.startsWith(root + sep)) return undefined; // outside the root: the fence rules judge it
+    return matchesAny(relative(root, t), gate.allow) ? undefined : relative(root, t) || ".";
+  };
+  switch (tool) {
+    case "Write":
+    case "Edit":
+    case "MultiEdit":
+      return guarded(str("file_path"), folder);
+    case "NotebookEdit":
+      return guarded(str("notebook_path") || str("file_path"), folder);
+    case "Bash":
+      return walkBash(str("command"), folder, (seg) => {
+        for (const r of seg.redirects) {
+          const hit = guarded(r, seg.cwd);
+          if (hit) return hit;
+        }
+        const hidden = `(hidden targets: ${seg.words.join(" ").slice(0, 80)})`;
+        const git = gitCall(seg);
+        if (git) {
+          if (git.sub === "apply" || git.sub === "am") return hidden;
+          if (git.sub === "checkout" || git.sub === "restore") {
+            const at = git.args.indexOf("--");
+            for (const p of at < 0 ? [] : git.args.slice(at + 1)) {
+              const hit = guarded(p, seg.cwd);
+              if (hit) return hit;
+            }
+          }
+          return undefined;
+        }
+        if (seg.words[0]!.split("/").pop() === "patch") return hidden;
+        for (const p of writeTargets(seg)) {
+          const hit = guarded(p, seg.cwd);
+          if (hit) return hit;
+        }
+        return undefined;
+      });
+    default:
+      return undefined;
+  }
+}
+
+/** The cause gate's verdict for one call: a deny, or undefined for "no opinion". Observe never denies.
+ *  A throw in the target reader, `open` or `onBlock` fails closed in enforce (deny). */
+function causeGateVerdict(tool: string, input: Record<string, unknown>, ctx: GovernorCtx, gate: CauseGateCtx): Verdict | undefined {
+  const enforce = gate.mode === "enforce";
+  const failed: Verdict = { deny: causeGateReason(gate.allow) };
+  let target: string | undefined;
+  try {
+    target = causeGateTarget(tool, input, ctx.folder, gate);
+  } catch {
+    return enforce ? failed : undefined;
+  }
+  if (target === undefined) return undefined;
+  try {
+    if (gate.open()) return undefined;
+    gate.onBlock?.(tool, target);
+  } catch {
+    return enforce ? failed : undefined;
+  }
+  return enforce ? failed : undefined;
+}
+
 export function decide(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   // The SDK's structured-question tool can't be serviced headlessly: its options never reach
   // the operator's channel and there's no path to feed an answer back. Deny it and steer the
@@ -228,6 +380,13 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
   if (ctx.lane) {
     const why = laneVerdict(tool, input, { folder: ctx.folder, lane: ctx.lane });
     if (why) return { deny: why };
+  }
+
+  // The cause gate (ADR-0086): a bug order edits no code before a suspected cause is recorded. Only
+  // for a run that carries the gate; it only ever denies, so it can make a decision stricter.
+  if (ctx.causeGate) {
+    const why = causeGateVerdict(tool, input, ctx, ctx.causeGate);
+    if (why) return why;
   }
 
   if (SAFE_TOOLS.has(tool)) return { allow: true };
@@ -261,6 +420,11 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
     const command = typeof input.command === "string" ? input.command : "";
     const other = ctx.projectFence ? bashForeignWrite(command, ctx.folder, ctx.projectFence) : undefined;
     if (other) return { escalate: CROSS(other), fenced: true };
+    // The opt-in bisect guard (ADR-0086): no bisect in the main checkout, no oracle that decides nothing.
+    if (bisectGuard?.enabled) {
+      const why = bisectDeny(command, ctx.folder, bisectGuard);
+      if (why) return { deny: why };
+    }
     // ADR-0081: prior standing permissions and project trust cannot approve publication.
     const publication = publicationAction(command, ctx.folder);
     if (publication) return {

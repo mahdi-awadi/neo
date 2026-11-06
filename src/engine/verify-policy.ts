@@ -7,6 +7,16 @@ import { git } from "./git-read";
 import type { VerifyCfg } from "./verify-cfg";
 
 export interface CheckSpec { name: string; run: string[] | string; timeoutMs?: number }
+export interface ReproduceSpec {
+  /** 2-40 words; exactly one is "{files}" or "{dirs}" (never the first). */
+  run: string[];
+  timeoutMs?: number;
+  failExit?: number[];
+  setupPatterns?: string[];
+  assertionPatterns?: string[];
+  /** A repo-relative path the run writes a JUnit XML report to. */
+  junit?: string;
+}
 export interface ChecksFileV1 {
   version: 1;
   setup?: CheckSpec[];
@@ -17,6 +27,7 @@ export interface ChecksFileV1 {
   heldOut?: boolean;
   dependsOn?: string[];
   envProbe?: string[][];
+  reproduce?: ReproduceSpec;
 }
 export interface ResolvedCommand { name: string; argv: string[]; alias?: string; timeoutMs?: number }
 export interface ResolvedPolicy {
@@ -29,6 +40,8 @@ export interface ResolvedPolicy {
   heldOut: boolean;
   files: Array<{ path: string; sha256: string; content: string }>;
   envProbe: string[][];
+  /** Present only when declared, so the hash of every older policy is unchanged. */
+  reproduce?: ReproduceSpec;
   /** First word of every command (acceptance checks may use only these). */
   programs: string[];
 }
@@ -53,6 +66,11 @@ const MAX_GROUP = 10;
 const MAX_DEPENDS = 20;
 const MAX_ENV_PROBE = 5;
 const MAX_RUN_WORDS = 40;
+const MAX_FAIL_EXIT = 10;
+const MAX_PATTERNS = 20;
+const MAX_PATTERN_CHARS = 200;
+const MAX_JUNIT_CHARS = 300;
+const PLACEHOLDERS = ["{files}", "{dirs}"];
 const PATH_KEYS = ["tests", "docs", "ui", "migration", "contract"] as const;
 
 type Err = { error: string };
@@ -102,6 +120,45 @@ function specList(v: unknown, where: string, min: number, max: number, seen: Set
       return { error: `${where} "${name}": timeoutMs must be a whole number from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}` };
     }
     out.push({ name, run: run as string[] | string, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
+  }
+  return out;
+}
+
+function patternList(v: unknown, where: string): string[] | Err {
+  if (!Array.isArray(v) || v.length > MAX_PATTERNS) return { error: `${where} must be at most ${MAX_PATTERNS} regexes` };
+  for (const x of v) {
+    if (typeof x !== "string" || x === "" || x.length > MAX_PATTERN_CHARS) return { error: `${where}: each regex must be 1-${MAX_PATTERN_CHARS} characters` };
+    try { new RegExp(x); } catch { return { error: `${where}: "${x}" is not a valid regex` }; }
+  }
+  return v as string[];
+}
+
+function reproduceSpec(v: unknown): ReproduceSpec | Err {
+  if (!isObj(v)) return { error: "reproduce must be an object" };
+  const { run, timeoutMs, failExit, setupPatterns, assertionPatterns, junit } = v;
+  if (!Array.isArray(run) || run.length < 2 || run.length > MAX_RUN_WORDS || run.some((w) => typeof w !== "string" || w === "")) {
+    return { error: `reproduce.run needs 2-${MAX_RUN_WORDS} non-empty strings` };
+  }
+  const marks = run.map((w, i) => (PLACEHOLDERS.includes(w as string) ? i : -1)).filter((i) => i >= 0);
+  if (marks.length !== 1 || marks[0] === 0) return { error: "reproduce.run needs exactly one {files} or {dirs} word, and not as the first word" };
+  const out: ReproduceSpec = { run: run as string[] };
+  if (timeoutMs !== undefined) {
+    if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < MIN_TIMEOUT_MS || (timeoutMs as number) > MAX_TIMEOUT_MS) {
+      return { error: `reproduce.timeoutMs must be a whole number from ${MIN_TIMEOUT_MS} to ${MAX_TIMEOUT_MS}` };
+    }
+    out.timeoutMs = timeoutMs as number;
+  }
+  if (failExit !== undefined) {
+    if (!Array.isArray(failExit) || failExit.length > MAX_FAIL_EXIT || failExit.some((n) => !Number.isInteger(n) || n < 1 || n > 255)) {
+      return { error: `reproduce.failExit must be at most ${MAX_FAIL_EXIT} whole numbers from 1 to 255` };
+    }
+    out.failExit = failExit as number[];
+  }
+  if (setupPatterns !== undefined) { const r = patternList(setupPatterns, "reproduce.setupPatterns"); if ("error" in r) return r; out.setupPatterns = r; }
+  if (assertionPatterns !== undefined) { const r = patternList(assertionPatterns, "reproduce.assertionPatterns"); if ("error" in r) return r; out.assertionPatterns = r; }
+  if (junit !== undefined) {
+    if (typeof junit !== "string" || junit.length > MAX_JUNIT_CHARS || !safeRel(junit)) return { error: `reproduce.junit must be a safe repo-relative path of at most ${MAX_JUNIT_CHARS} characters` };
+    out.junit = junit;
   }
   return out;
 }
@@ -161,6 +218,7 @@ export function parseChecksFile(text: string): ChecksFileV1 | Err {
     }
     out.envProbe = e as string[][];
   }
+  if (o.reproduce !== undefined) { const r = reproduceSpec(o.reproduce); if ("error" in r) return r; out.reproduce = r; }
   return out;
 }
 
@@ -219,6 +277,7 @@ export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg:
     }
     return out;
   };
+  if (parsed.reproduce) programs.add(parsed.reproduce.run[0]!);
   const setup = resolve(parsed.setup); if ("error" in setup) return { kind: "invalid", error: setup.error };
   const checks = resolve(parsed.checks); if ("error" in checks) return { kind: "invalid", error: checks.error };
   const migration = resolve(parsed.groups?.migration); if ("error" in migration) return { kind: "invalid", error: migration.error };
@@ -249,6 +308,7 @@ export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg:
     heldOut: parsed.heldOut ?? false,
     files,
     envProbe: parsed.envProbe ?? [],
+    ...(parsed.reproduce ? { reproduce: parsed.reproduce } : {}),
     programs: [...programs].sort(),
   };
   return { kind: "ok", policy, hash: policyHash(policy) };
@@ -297,6 +357,12 @@ export function policyDiff(from: ResolvedPolicy, to: ResolvedPolicy): string[] {
   ] as Array<[string, unknown, unknown]>) {
     if (canonical(a) !== canonical(b)) out.push(`${label} changed`);
   }
+  const ra = from.reproduce;
+  const rb = to.reproduce;
+  const rl = (r: ReproduceSpec) => canonical(r);
+  if (!ra && rb) out.push(`reproduce added: ${rl(rb)}`);
+  else if (ra && !rb) out.push(`reproduce removed: ${rl(ra)}`);
+  else if (ra && rb && rl(ra) !== rl(rb)) out.push(`reproduce changed: ${rl(ra)} → ${rl(rb)}`);
   return out;
 }
 
@@ -319,6 +385,7 @@ export function describePolicy(p: ResolvedPolicy, maxChars: number = DESCRIBE_MA
   for (const c of p.groups.migration) lines.push(cmd("migration", c));
   for (const c of p.groups.contract) lines.push(cmd("contract", c));
   for (const e of p.envProbe) lines.push(`env probe: ${ltrIsolate(cut(e.join(" ")))}`);
+  if (p.reproduce) lines.push(`reproduce: ${ltrIsolate(cut(p.reproduce.run.join(" ")))}${p.reproduce.junit !== undefined ? ` (junit ${ltrIsolate(p.reproduce.junit)})` : ""}`);
   if (p.files.length) lines.push(`policy files: ${ltrIsolate(cut(p.files.map((f) => f.path).join(", ")))}`);
   const text = lines.join("\n");
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 1))}…`;
