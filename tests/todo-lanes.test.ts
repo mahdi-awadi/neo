@@ -401,3 +401,37 @@ test("cancel on a running side todo names the side session to /kill, never the p
   expect(s.queue.cancel(side.id)).toContain("/kill eticket-v3-side-ops");
   expect(s.queue.up(side.id)).toContain("not queued");
 });
+
+// WCCA W1 T17 (AC 1.5.6, todo side): the todo carries its work kind and acceptance items.
+import { dispatchWorkKind } from "../src/engine/todo-queue";
+
+test("T17: a todo stores its work kind and acceptance; the default is feature with no items", async () => {
+  const s = setup();
+  const items = [{ id: "a1", text: "the page loads", kind: "required-auto" as const, check: ["bun", "test"] }];
+  await s.queue.submit({ project: "eticket-v3", brief: "fix the bug", workClass: "interactive", workKind: "bug", acceptance: items }, s.deps, 1);
+  await s.queue.submit({ project: "eticket-v3", brief: "plain next", workClass: "interactive" }, s.deps, 1);
+  const [a, b] = s.ledger.listTodos({});
+  expect(a).toMatchObject({ workKind: "bug", acceptance: items });
+  expect(b).toMatchObject({ workKind: "feature", acceptance: [] });
+});
+
+test("T17: a queued side todo stores them too", async () => {
+  const s = setup();
+  await s.submit("eticket-v3", "build the big feature");
+  await settle();
+  await s.queue.submit({ project: "eticket-v3", brief: "check it", workClass: "interactive", lane: "side", kind: "ops", workKind: "docs" }, s.deps, 1);
+  const side = s.ledger.listTodos({ lane: "side" })[0]!;
+  expect(side).toMatchObject({ workKind: "docs", laneKind: "ops" });
+});
+
+test("T17: the dispatch work kind is investigate for read-only, ops and test side lanes only", () => {
+  const row = (over: Record<string, unknown>) => ({ workKind: "feature", lane: "main", laneKind: undefined, ...over }) as never;
+  for (const k of ["read-only", "ops", "test"]) expect(dispatchWorkKind(row({ lane: "side", laneKind: k, workKind: "bug" }))).toBe("investigate");
+  expect(dispatchWorkKind(row({ lane: "side", laneKind: "code", workKind: "bug" }))).toBe("bug");
+  expect(dispatchWorkKind(row({ workKind: "ui" }))).toBe("ui");
+});
+
+test("T17: reverify is a placeholder until T24", async () => {
+  const s = setup();
+  expect(await s.queue.reverify(1, "company")).toBe("re-verify is not built yet");
+});

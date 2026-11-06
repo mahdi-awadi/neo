@@ -14,6 +14,8 @@ import { answerable } from "./decision-settle";
 import { reviewedPath } from "./plan-review";
 import type { Registry } from "./registry";
 import { heldByReserve, type WorkClass } from "./budget";
+import type { AcceptanceItem } from "./acceptance";
+import type { WorkKind } from "./verdict";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
@@ -99,10 +101,16 @@ export interface TodoQueue {
       size?: OrderSize;
       operatorSize?: OrderSize;
       engineSize?: OrderSize;
+      /** What kind of work it is (WCCA W1); none = `feature`. Already validated by the tool layer. */
+      workKind?: WorkKind;
+      /** Acceptance items, already validated by the tool layer; stored on the todo. */
+      acceptance?: AcceptanceItem[];
     },
     deps: DispatchDeps,
     replyChat: number,
   ): Promise<string>;
+  /** Re-verify a todo's work on request (`by` = who asked). Placeholder until T24 builds it. */
+  reverify(id: number, by: string): Promise<string>;
   /** Release every free, unpaused project's next todo (the daemon tick; also after resume). */
   pump(): Promise<void>;
   /** Boot: a todo still `running` was cut short by the restart — fail it with its stop point. */
@@ -133,6 +141,13 @@ export interface TodoQueue {
 
 /** The title rule lives in todo-title.ts (the ledger migrations use it too); re-exported for callers. */
 export { todoLabel, todoTitle };
+
+/** The work kind a todo runs as (spec §3.10): a side lane of kind read-only, ops or test is `investigate`,
+ *  whatever the todo says; every other todo keeps its own kind. */
+export function dispatchWorkKind(t: Pick<TodoRow, "workKind" | "lane" | "laneKind">): WorkKind {
+  return t.lane === "side" && t.laneKind && INVESTIGATE_LANES.has(t.laneKind) ? "investigate" : t.workKind;
+}
+const INVESTIGATE_LANES: ReadonlySet<string> = new Set(["read-only", "ops", "test"]);
 
 /** True when the project's session cannot take a brief now: preparing (running, no live handle yet),
  *  closing, in a turn, holding a follow-up, or held at a big plan (ADR-0052). Mirrors dispatch's
@@ -349,6 +364,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ...(t.lane === "side" && t.laneKind ? { lane: { kind: t.laneKind, todoId: t.id } } : {}),
       size: t.size,
       todoId: t.id,
+      workKind: dispatchWorkKind(t),
+      acceptance: t.acceptance,
       hooks: {
         quietStart: quiet,
         onLaunched: (orderId, mode) => {
@@ -794,6 +811,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         deps.sizes ?? DEFAULT_SIZES_CFG,
       );
       const sizeFields = { size: sized.size, sizeBy: sized.by };
+      const verifyFields = { ...(p.workKind ? { workKind: p.workKind } : {}), ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}) };
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, forced }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;
@@ -807,7 +825,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           sideNote = ` (not as a side lane: ${can.queue})`;
         } else {
           const t = addTodo(
-            { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, lane: "side", laneKind: sideKind, ...sizeFields },
+            { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, lane: "side", laneKind: sideKind, ...sizeFields, ...verifyFields },
             now(),
           );
           sizeSet(t);
@@ -842,7 +860,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         return dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced });
       }
       const t = addTodo(
-        { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, ...sizeFields },
+        { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, ...sizeFields, ...verifyFields },
         now(),
       );
       sizeSet(t);
@@ -879,6 +897,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // The size it runs at: a brief delivered into a live session went out big (ADR-0072, fail closed).
       const ran = ledger.todoById(t.id) ?? t;
       return `${r.text} (todo #${t.id})${sideNote} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
+    },
+
+    async reverify() {
+      return "re-verify is not built yet";
     },
 
     async pump() {

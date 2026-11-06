@@ -3,7 +3,8 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
-import type { TodoVerdictEnd } from "./verdict";
+import type { TodoVerdictEnd, WorkKind } from "./verdict";
+import type { AcceptanceItem } from "./acceptance";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
@@ -648,6 +649,11 @@ export async function dispatchToProject(
     size?: OrderSize;
     /** The todo this dispatch runs (its lines name `#id`). A side lane's `lane.todoId` also counts. */
     todoId?: number;
+    /** What kind of work this order is (WCCA W1; spec §3.10). Set by the todo queue; not used yet
+     *  (T20 reads it). Absent = `feature`. */
+    workKind?: WorkKind;
+    /** The acceptance items fixed when the todo was made (WCCA W1). Not used yet (T20 reads it). */
+    acceptance?: AcceptanceItem[];
   } = {},
 ): Promise<string> {
   const now = opts.now ?? (() => Date.now());
