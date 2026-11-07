@@ -123,3 +123,37 @@ describe("/memory find", () => {
     await r.later; expect(run("/memory find", [], { history }).text).toContain("Usage");
   });
 });
+
+describe("/memory tidy <project> (W7 §9.3, §9.7)", () => {
+  const repos = (dir: string) => [{ project: "alpha", dir }];
+  test("writes the request and fires the loop; the reply says it started", async () => {
+    const dir = folder("alpha", { "a.md": note("user", "x") }, "- [a](a.md)\n");
+    let fired = 0;
+    const ledger = openLedger(":memory:");
+    const r = run("/memory tidy ALPHA", repos(dir), { ledger, memoryTidy: { fire: async () => { fired++; } } });
+    expect(r.text).toBe("memory tidy of alpha started");
+    expect(fired).toBe(1);
+    expect((ledger.getMeta("memory-tidy:request")?.value as any).project).toBe("alpha");
+  });
+  test("without the fire hook the request waits for the next fire", () => {
+    const dir = folder("alpha", { "a.md": note("user", "x") });
+    const ledger = openLedger(":memory:");
+    const r = run("/memory tidy alpha", repos(dir), { ledger });
+    expect(r.text).toContain("requested");
+    expect((ledger.getMeta("memory-tidy:request")?.value as any).project).toBe("alpha");
+  });
+  test("unknown project, auto-memory off, missing name, and non-admin write nothing", () => {
+    const dir = folder("alpha", { "a.md": note("user", "x") });
+    const ledger = openLedger(":memory:");
+    expect(run("/memory tidy nope", repos(dir), { ledger }).text).toBe("No tracked project named nope.");
+    expect(run("/memory tidy alpha", [{ project: "alpha", dir: undefined }], { ledger }).text).toBe("alpha · auto-memory is off.");
+    expect(run("/memory tidy", repos(dir), { ledger }).text).toContain("Usage:");
+    expect(run("/memory tidy alpha", repos(dir), { ledger, isAdmin: () => false }).text).toBe("Admin only — this command changes the auto-memory.");
+    expect(ledger.getMeta("memory-tidy:request")).toBeUndefined();
+  });
+  test("a throwing fire does not throw out of the command", () => {
+    const dir = folder("alpha", { "a.md": note("user", "x") });
+    const r = run("/memory tidy alpha", repos(dir), { memoryTidy: { fire: async () => { throw new Error("boom"); } } });
+    expect(r.text).toBe("memory tidy of alpha started");
+  });
+});

@@ -190,7 +190,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring }): WebChannel {
+export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"] }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -354,6 +354,8 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         trace: opts.engine.trace,
         neoFolder: opts.neoFolder,
         ...(opts.pr?.links ? { prLinks: opts.pr.links } : {}),
+        ...(opts.pr?.memoryTidy ? { memoryTidy: opts.pr.memoryTidy } : {}), // /memory tidy (W7 §9.7)
+        ...(opts.memory ? { memory: opts.memory } : {}), // /memory views and /correct in the chat box, as on Telegram (W7 §11)
         // The task history (ADR-0067): /find, /remember and /forget, as on Telegram.
         ...(opts.engine.history ? { history: opts.engine.history } : {}),
         historySurface: "console",

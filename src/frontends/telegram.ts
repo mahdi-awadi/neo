@@ -679,6 +679,7 @@ export function createTelegramBot(
     gitRead: reload?.gitRead,
     history: reload?.history, // /find, /remember, /forget (ADR-0067)
     ...(reload?.memory ? { memory: reload.memory } : {}), // /memory, /correct (W7 §9)
+    ...(reload?.pr?.memoryTidy ? { memoryTidy: reload.pr.memoryTidy } : {}), // /memory tidy (W7 §9.7)
     isAdmin: (id) => admin.isAdmin(id), // /incidents and /incident are admin-only (W2 §8.1)
     ...(replyTo ? { replyTo } : {}),
   });

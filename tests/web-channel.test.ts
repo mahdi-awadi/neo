@@ -1087,3 +1087,14 @@ test("a console session without a decision poster has no ask_operator", async ()
   await ch.send(`/open ${dir} do it`);
   expect(seen?.askOperator).toBeFalsy();
 });
+
+test("the console chat box answers /memory from the auto-memory view, not 'unavailable' (W7 §11)", async () => {
+  const memory = { repos: () => [{ project: "gold", dir: undefined }], company: "neo" };
+  const ch = createWebChannel({ engine: engine(fakeStart().start), chatId: 42, memory });
+  const events: WebEvent[] = [];
+  ch.subscribe((e) => events.push(e));
+  await ch.send("/memory");
+  const texts = events.filter((e) => e.type === "message").map((e) => (e as { text: string }).text);
+  expect(texts.length).toBeGreaterThan(0);
+  expect(texts.some((t) => /unavailable/i.test(t))).toBe(false);
+});

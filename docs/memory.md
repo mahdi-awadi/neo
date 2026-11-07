@@ -38,6 +38,7 @@ A `near` index raises one housekeeping item. An `over` index raises one needs-yo
 | `/memory show <project> <note>` | The note, quoted as data. The name must be a plain file name in the folder. |
 | `/memory find <words>` | Search the history kind `memory`. |
 | `/memory forget <project> <note> [reason]` | Shows the note and a Remove button. The tap moves the file to the trash folder (`autoMemory.trashDir`), removes its index lines and forgets its history entry. |
+| `/memory tidy <project>` | Admin only. Writes the tidy request and starts the `memory-tidy` loop, as the Tidy button and the `tidy` tap do. Without the loop hook the request waits for the next fire. Unknown project: "No tracked project named X." |
 | `/correct [<project>] <text>` | Saves a correction as a feedback note, an index line under the heading `Operator corrections` and a remembered entry. As a reply to a Neo message, it takes that message's project and thread. Text that looks like a secret writes nothing. |
 
 Numbers in all replies stay left-to-right, also in Arabic.

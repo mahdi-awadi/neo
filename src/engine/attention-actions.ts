@@ -9,7 +9,7 @@ import { ENGINE_CHAT_ID, type Trace } from "./trace";
 import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
-import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
+import { requestMemoryTidy } from "./producers/engine";
 import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps, type RuleDeps } from "./proposals";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
@@ -217,9 +217,8 @@ function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
 /** `tidy`: write the request (ledger meta, read by the `memory-tidy` gate and cleared when the fire ends), then fire
  *  the loop. The item stays open: it resolves when the memory is back under the limit. */
 async function tidyTap(deps: AttentionActionDeps, row: AttentionRow, now: number): Promise<AttentionActionResult> {
-  deps.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: row.key, at: now }, now);
-  if (!deps.memoryTidy) return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
-  await deps.memoryTidy.fire();
+  const fired = await requestMemoryTidy(deps.ledger, row.key, now, deps.memoryTidy);
+  if (!fired) return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
   return { ok: true, text: `memory tidy of ${row.project} started`, drop: false };
 }
 

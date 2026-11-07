@@ -36,6 +36,16 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 /** The ledger meta key that holds the requested memory tidy (`{ project, at }`); the `memory-tidy` loop's gate reads it. */
 export const MEMORY_TIDY_REQUEST_KEY = "memory-tidy:request";
 
+/** Ask for a memory tidy of one project (W7 §9.7): write the request, then fire the `memory-tidy` loop when the daemon
+ *  gave a fire hook. The one path for the console button, the `tidy` tap and `/memory tidy`. The write is synchronous,
+ *  before any await. Returns whether the loop was fired (false: the request waits for the loop's next fire). */
+export async function requestMemoryTidy(ledger: Pick<Ledger, "setMeta">, project: string, now: number, memoryTidy?: { fire: () => Promise<void> }): Promise<boolean> {
+  ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project, at: now }, now);
+  if (!memoryTidy) return false;
+  await memoryTidy.fire();
+  return true;
+}
+
 /** Config `attention` (config.json): how long a state may last before it needs the operator. */
 export interface AttentionCfg {
   queuePausedHours: number;

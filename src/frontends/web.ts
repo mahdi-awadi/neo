@@ -17,7 +17,7 @@ import type { MemoryViewDeps } from "../engine/memory-dir";
 import { listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
 import { memoryPanelView } from "../engine/project-view";
 import { autoMemoryCfgOf } from "../engine/learn-cfg";
-import { MEMORY_TIDY_REQUEST_KEY } from "../engine/producers/engine";
+import { requestMemoryTidy } from "../engine/producers/engine";
 import { customerLauncher, runCompanyBrief, TaintedIsolationUnavailable } from "../engine/ingress";
 import { draftInboxReply, sendInboxReply } from "../engine/inbox-actions";
 import type { Inbox } from "../engine/inbox";
@@ -84,7 +84,7 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}) });
+  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
@@ -637,11 +637,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (!repo?.dir) return refuse("unknown_project", 404);
 
     if (path === "/api/memory/tidy") {
-      deps.engine.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: repo.project, at: Date.now() }, Date.now());
       // The words are the console's (its catalogue); the reply says only whether the loop started or waits.
-      if (!deps.pr?.memoryTidy) return Response.json({ ok: true, queued: true }, NO_STORE);
-      await deps.pr.memoryTidy.fire();
-      return Response.json({ ok: true, queued: false }, NO_STORE);
+      const fired = await requestMemoryTidy(deps.engine.ledger, repo.project, Date.now(), deps.pr?.memoryTidy);
+      return Response.json({ ok: true, queued: !fired }, NO_STORE);
     }
 
     if (typeof body.file !== "string" || !NOTE_FILE.test(body.file) || body.file === "MEMORY.md" || body.file.length > FORGET_FIELD_MAX) return refuse("bad_file", 400);

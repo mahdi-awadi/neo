@@ -32,6 +32,7 @@ import { msgRef, renderTrace, type Trace } from "./trace";
 import { renderPlans } from "./plans";
 import { humanAge } from "./liveness";
 import { faults } from "./fault";
+import { requestMemoryTidy } from "./producers/engine";
 import type { GitRead } from "./git-read";
 import { todoTitle } from "./todo-title";
 import { causeLine } from "./cause";
@@ -117,6 +118,9 @@ export interface CommandDeps {
   projectFolder?: (project: string) => string | undefined;
   /** The auto-memory views (`/memory`, spec §9.3). Absent → `/memory` says it is unavailable. */
   memory?: MemoryViewDeps;
+  /** The `memory-tidy` loop's fire hook (W7 §9.7), as the console button and the `tidy` tap use it. Absent → the
+   *  request waits for the loop's next fire. */
+  memoryTidy?: { fire: () => Promise<void> };
 }
 
 /** What `/memory` reads: the tracked repositories with their auto-memory folder (undefined = auto-memory is off
@@ -338,7 +342,7 @@ const COMMANDS: Command[] = [
   },
   {
     name: "memory",
-    usage: "/memory [<project>] | show <project> <note> | find <words> [p:<project>] | forget <project> <note> [reason]",
+    usage: "/memory [<project>] | show <project> <note> | find <words> [p:<project>] | forget <project> <note> [reason] | tidy <project>",
     summary: "the auto-memory notes: index health per project, one project's notes, one note, a search, or remove a note (admin)",
     run: ({ deps, args, chatId }) => memoryCommand(args, chatId, deps),
   },
@@ -567,7 +571,7 @@ function findCommand(args: string, deps: CommandDeps): CommandResult {
   };
 }
 
-const MEMORY_USAGE = "Usage: /memory [<project>] | /memory show <project> <note> | /memory find <words> [p:<project>] | /memory forget <project> <note> [reason]";
+const MEMORY_USAGE = "Usage: /memory [<project>] | /memory show <project> <note> | /memory find <words> [p:<project>] | /memory forget <project> <note> [reason] | /memory tidy <project>";
 const MEMORY_NONE = "No auto-memory notes yet.";
 const MEMORY_LIST_MAX = 10;
 const memDate = (at: number): string => new Date(at).toISOString().slice(0, 10);
@@ -589,7 +593,7 @@ function memoryCommand(args: string, chatId: number, deps: CommandDeps): Command
     if (!parseFindArgs(rest).query) return { text: MEMORY_USAGE };
     return findCommand(`${rest} k:memory`, deps);
   }
-  if (sub === "tidy") return { text: `/memory ${sub} is not available yet.` };
+  if (sub === "tidy") return memoryTidyCommand(words.slice(1), chatId, deps, mem);
   const fs = mem.fs ?? nodeNoteFs;
   if (sub === "forget") return memoryForgetCard(words.slice(1), chatId, deps, mem, fs);
   const repos = mem.repos();
@@ -667,6 +671,20 @@ const MEMORY_ADMIN_ONLY = "Admin only — this command changes the auto-memory."
 const memoryAdminOk = (deps: CommandDeps, chatId: number): boolean => !deps.isAdmin || deps.isAdmin(chatId);
 const sha256Of = (s: string): string => createHash("sha256").update(s).digest("hex");
 const NOTE_FILE = /^[^/\\\0]+\.md$/;
+
+/** `/memory tidy <project>` — ask the `memory-tidy` loop to run for the project (spec §9.3, §9.7). The loop's fire runs in
+ *  the background; a failed fire is contained and reported, never thrown at the caller. */
+function memoryTidyCommand(words: string[], chatId: number, deps: CommandDeps, mem: MemoryViewDeps): CommandResult {
+  if (!memoryAdminOk(deps, chatId)) return { text: MEMORY_ADMIN_ONLY };
+  if (words.length !== 1) return { text: MEMORY_USAGE };
+  const repo = mem.repos().find((r) => r.project.toLowerCase() === words[0]!.toLowerCase());
+  if (!repo) return { text: `No tracked project named ${words[0]}.` };
+  if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
+  const fire = requestMemoryTidy(deps.ledger, repo.project, Date.now(), deps.memoryTidy)
+    .catch((e) => faults.report("commands.memoryTidy", e, { project: repo.project }));
+  void fire;
+  return { text: deps.memoryTidy ? `memory tidy of ${repo.project} started` : `memory tidy of ${repo.project} requested — it runs at the next memory-tidy fire` };
+}
 
 /** `/memory forget <project> <note> [reason]` — show the note and offer Remove; nothing moves until the tap. */
 function memoryForgetCard(words: string[], chatId: number, deps: CommandDeps, mem: MemoryViewDeps, fs: NoteFs): CommandResult {
