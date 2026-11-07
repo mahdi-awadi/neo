@@ -1,6 +1,6 @@
 # Claude auto-memory is the project memory
 
-**Status:** proposed (2026-10-06). Item 1 of the decision is built; items 2-4 wait for the operator.
+**Status:** accepted; items 2–4 decided by ADR-0100 (2026-11-07).
 
 The governor reported `file write outside the project folder:
 /root/.claude/projects/-home-eticket-v3/memory/project_tvp_hotels_agency_desk.md`. The operator asked

@@ -450,12 +450,13 @@ Claude Code's own per-repository notes: a `MEMORY.md` index plus one topic file 
 `~/.claude/projects/<repo root, path chars as "-">/memory/`. The CLI writes it and loads the index
 (first 200 lines or 25KB) into every session in that repo. All worktrees of a repo share one dir,
 and the operator's own interactive Claude Code sessions use the same dir as Neo workers. It is the
-project memory (ADR-0020). Tainted briefs run with it off.
+project memory (ADR-0020). Tainted briefs run with it off. `/memory` shows it; its notes are the history kind
+`memory`; the engine writes it only on an operator command or tap (ADR-0100).
 _Avoid_: Claude memory, the memory folder, ~/.claude memory
 
 **Neo memory**:
-The engine's Phase 2 memory: capped `§`-entry files in `<folder>/memory/`, a frozen snapshot, FTS
-recall and the dream loop. Off by default (`memory.scopes: []`). It overlaps auto-memory (ADR-0020).
+Retired (ADR-0100). Its code is removed; `memory.*` config keys are ignored. Recall moved to the task history
+(kind `memory`); its dream budgets became memory tidy.
 _Avoid_: curated memory (as a synonym), memory (bare)
 
 **Task history**:
@@ -467,7 +468,8 @@ date, todo, order, thread, commits, plan path). The text and the word index live
 the source of truth, which keeps entries after the ledger prunes them. The vectors live in Neo's own
 collection on the shared Qdrant, a copy that Neo can rebuild (ADR-0067). Customer text is never in it,
 and consult runs are not in it either (they share the customer chat id `-3`, so the firewall excludes
-them). Guide: `docs/history.md`.
+them). It also holds six more kinds (incident, cause, commit, adr, term, memory), and each hit carries its
+provenance (ADR-0099). Guide: `docs/history.md`.
 _Avoid_: memory (bare), recall, knowledge base, `/history` (that is the Telegram alias of `/recent`)
 
 **History entry**:
@@ -1827,3 +1829,46 @@ question, auto card.
 
 **Merge notice**: The one line Neo sends when a linked PR is merged or closed, with its todo, last verdict, rounds and
 the hours from ready to merge. _Avoid_: PR alert, close message.
+
+**Repo source**: A history source read from a tracked repository (its commits, ADR files and glossary terms) or from
+that repository's auto-memory folder, instead of from the ledger. Read from committed content only. _Avoid_: file
+source, document source.
+
+**Repo feed**: The history indexer's second feed beside the change feed: it reads each tracked repository from saved
+cursors (branch tips, HEAD, file signatures) in bounded batches. _Avoid_: git sync, crawler.
+
+**Provenance** (of a hit): Where a hit's text came from and how fresh it is: its origin, the file and commit it was
+read at, when the history stored it, an ADR's status, how a commit is linked to Neo's work, and the code it names
+that changed since. _Avoid_: source (alone), citation.
+
+**Stale reference**: A code location (a path and lines) that a history entry names and that changed, moved or was
+deleted after the entry was written. _Avoid_: outdated hit, broken link.
+
+**Run commits**: The commits one run made, as the engine read them from git at the run's end (or at an operator
+turn's end): non-merge commits between its start and end HEAD, made during the run. _Avoid_: the run's diff,
+change set.
+
+**Neo trailers**: The three lines an order's commits end with: `Neo-Trace`, `Neo-Todo` (or `Neo-Order`) and
+`Neo-Plan`. The engine gives the values and checks them. _Avoid_: commit tags, footer.
+
+**Trailer finish**: The one follow-up that asks a run to add missing Neo trailers to its own local commits.
+_Avoid_: trailer nudge.
+
+**Correction**: One sign that the operator corrected Neo: a Deny tap on an approval, a `/kill`, a `/correct`, or
+(when its window is on) a message right after a result. A pointer, never a copy of text. _Avoid_: feedback (that is
+an auto-memory note type), complaint.
+
+**Typed correction**: A correction the operator writes with `/correct`: kept as a feedback note in the project's
+auto-memory and as a remembered entry. _Avoid_: memory edit.
+
+**Proposal**: A change the engine offers as an attention item with an exact, hash-bound text (a rule line, a check,
+a governor rule, or a memory tidy) that only the operator's tap applies. _Avoid_: suggestion, auto-fix, learned
+rule (before it is applied).
+
+**Memory tidy**: A proposal that shrinks a project's auto-memory (merge, shorten or remove notes, rewrite the index)
+so the index fits its load limit; feedback and user notes are never changed. _Avoid_: dream, consolidation.
+
+**Load limit** (of auto-memory): The part of `MEMORY.md` the CLI loads into a session (first 200 lines or about
+25 KB, config); lines past it are not loaded. _Avoid_: cap, max size.
+
+**Embed priority**: The order of source kinds in which the indexer embeds waiting chunks. _Avoid_: queue order.

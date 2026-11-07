@@ -243,6 +243,20 @@ Built on `dev`, not live. Both loops are script-only built-ins (no worker, no pr
 Neo writes nothing to GitHub: a GitHub write is a publication action and needs the operator's fresh approval
 (`docs/release-policy.md`).
 
+### `memory-tidy` and `corrections-review` (W7, ADR-0100)
+
+Built on `dev`, not live. Restart-gated. Both are built-in loops. Both are **off by default** and run in **observe**
+mode. Each runs in the company folder with read-only tools, one iteration and a fresh session. Each has a gate
+that decides if the loop fires. The worker only proposes. The operator's tap applies. See `docs/memory.md`.
+
+| Loop | Trigger | Gate | Worker tools | Result |
+| --- | --- | --- | --- | --- |
+| `memory-tidy` | `autoMemory.tidy.cron` (empty = none), the Tidy button or tap | A requested project wins. Else the project with the worst index at or over `autoMemory.nearRatio`. None: quiet skip. | `history_search`, `propose_memory_edit` | One `memory_tidy` item with a diff |
+| `corrections-review` | `corrections.review.cron` (`0 9 * * 1`) | Lists groups of at least `corrections.minRepeats` repeated corrections that have a new row. None: quiet skip. | `history_search`, `propose_rule` | One `proposal` item for each valid rule |
+
+Turn one on with `/loop <name> on`. The token guards are `autoMemory.tidy.maxTokens` and
+`corrections.review.maxTokens`.
+
 ### Error sweep and incident actions
 
 `error-sweep` is script-only now: nightly (03:30) the `incident-sweep` gate (it needs `incidents.enabled` and `verify.bug` on) picks the top `incidents.sweep.topN`

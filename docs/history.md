@@ -6,6 +6,7 @@ hit names its source, so you can check it.
 
 - Decision and as-built notes: `docs/adr/0066-*.md`. Terms: `CONTEXT.md` ("Task history").
 - Config: `docs/CONFIG.md` ("Task history", "Snapshot backup"). Backups: `docs/backup.md`.
+- Decision for the why-sources: `docs/adr/0099-*.md`. Memory: `docs/memory.md`.
 - Code: `src/engine/history/`, `src/engine/backup/`, `tools/history/`.
 
 ## What is indexed
@@ -26,7 +27,16 @@ The text and the word index live in `data/history.db` (mode 0600). The vectors l
 | `attention` | `att:31` | GitHub and git attention items. |
 | `decision` | `dec:<uuid>` | A decision card: the question, context, options and answer. |
 | `remembered` | `mem:3` | A fact that you, the company or a worker saved with `remember`. |
+| `incident` | `inc:12` | An incident: title, excerpt, state, its cause, the fix, the test and the deploy shas. A production incident gives only a title unless `sources.prodIncidentText` is on. |
+| `cause` | `cause:3` | A suspected cause or a "no defect" verdict, with its fields. |
+| `commit` | `commit:<project>/<sha>` | One non-merge commit: subject, body, sha, author name and files. Never the e-mail. |
+| `adr` | `adr:<project>/<path>` | One ADR file, with its status. |
+| `term` | `term:<project>/<path>#<slug>` | One term of a `CONTEXT.md`, with its `_Avoid_` line. |
+| `memory` | `memory:<project>/<file>` | One auto-memory note (never `MEMORY.md`). See `docs/memory.md`. |
 | `line` | `line:<message id>` | Streamed worker lines. They stay in the ledger. Search reads them as one more word list. |
+
+The kinds `incident` and `cause` come from the ledger. The kinds `commit`, `adr`, `term` and `memory` come
+from the repo feed (see below).
 
 When the ledger's retention deletes a row, the history keeps it as an **archived entry**. Its hit shows
 "archived".
@@ -92,6 +102,66 @@ Every operator-side worker, the company and consult runs get `history_search`. T
   "bus seats not freeing up", also across Arabic and English.
 - Arabic works with or without harakat, `ال`, `و` and `ب` prefixes, and Arabic-Indic digits.
 - A query is at most 500 characters. A query of only stop words is refused (`query_stopwords`).
+
+## The repo feed (ADR-0099)
+
+The repo feed is the indexer's second feed. It reads each tracked repository from saved cursors, in small
+batches (`history.repos.itemsPerPass` per pass). It reads committed content only: an edit you have not
+committed is not indexed. It reads commits on all branches, ADR files, `CONTEXT.md` terms and the
+repository's auto-memory notes.
+
+- A commit that a branch change drops is marked `unreachable`. It stays searchable. It is restored when a
+  branch reaches it again.
+- An ADR, term or note that is deleted is archived.
+- A repository that git cannot read keeps its entries. The engine counts the failure and writes one
+  `history_repo_error` event per hour.
+- The weekly reconcile (phase `repos`) checks that every entry still has its file.
+- Forget works for `inc:`, `cause:`, `commit:`, `adr:`, `term:` and `memory:` refs. A forgotten ref is not
+  indexed again.
+- With the embedder down, an exact id such as `ADR-0067` or `inc:12` and word searches still answer
+  (keyword-only).
+
+## Provenance (ADR-0099)
+
+Every hit says where its text came from and how fresh it is.
+
+- **Origin and time.** Where the text came from and when the history stored it.
+- **File and commit.** For repo kinds: the file, the commit it was read at and the commit that changed it.
+- **ADR status.** An ADR hit shows its status. A superseded ADR names its successor. An ADR that another
+  ADR says it supersedes shows that mention and keeps its own status.
+- **Commit link.** A commit hit shows how it is linked to Neo's work: by trailer, by the run that made it
+  (`run_commits`), or both. If the two disagree, the hit says so.
+- **Stale reference.** If an entry names code (`src/a.ts:10-12`) and those lines were changed, moved or
+  deleted after the entry was written, the hit shows a warning line. The check uses git at the date of the
+  entry. Search itself makes no git call.
+
+The worker tool text has one provenance line per hit and one warning line per stale or superseded fact. The
+data line is last. `/find` stays within 4,096 characters. The console shows the same facts as badges.
+
+## Run commits and trailers (ADR-0099)
+
+**Run commits.** When a run ends, the engine reads the non-merge commits it made (from its start HEAD to its
+end HEAD) and records them in the ledger (`run_commits`). This is always on (`history.runCommits.enabled`).
+A result entry lists its order's commit shas. An operator-session turn that commits is recorded the same
+way. A git failure writes `run_commits_unreadable`. It never blocks the run.
+
+**Trailers.** Three lines end each commit of an order: `Neo-Trace`, `Neo-Todo` (or `Neo-Order` when there is
+no todo) and `Neo-Plan`. The engine gives the values. The mode is `history.trailers.mode`, or per project in
+`history.trailers.projects`:
+
+| Mode | What happens |
+| --- | --- |
+| `off` | Default. No section, no check. |
+| `ask` | The brief has a section with the exact lines. At the end, one trailer finish asks the run to add missing trailers to its own local commits. The result line names commits still missing. |
+| `require` | As `ask`, and the verification gets the `trailers` evidence. Missing trailers fail an enforced verification. With verification `off`, `require` acts as `ask`. |
+
+A search for `Neo-Todo: 1189` finds todo 1189 and its linked commits.
+
+## The end-to-end check
+
+`bun tools/history/w7-check.ts` runs the whole W7 flow on a temp repository, a temp memory folder and an
+in-memory ledger. It prints one `PASS` or `FAIL` line per check and exits 0 only if all pass. It does not
+touch Neo's ledger, `history.db` or any project.
 
 ## The modes
 

@@ -1,6 +1,6 @@
 # Auto-memory is the one project memory; Neo memory Phase 2 is retired; a repeated correction becomes a proposed rule or check, never a memory line
 
-**Status:** proposed (2026-11-06). Phase W7 of the world-class plan, tasks 7.6 and 7.7, and roadmap decision 9
+**Status:** accepted (2026-11-07; the operator approved the W7 spec; built on `dev` `1e2609a`…`d040d0a` plus the wiring `5014c98`, ledger v22). Proposed 2026-11-06. Phase W7 of the world-class plan, tasks 7.6 and 7.7, and roadmap decision 9
 ("ADR-0020: auto-memory as the one project memory; retire or re-point memory Phase 2"), which the operator accepted
 on 2026-11-06 (`docs/HISTORY.md`, "roadmap decisions"). It folds in the open plans
 `docs/superpowers/plans/2026-07-23-memory-phase2.md` (built, off) and

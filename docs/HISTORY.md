@@ -1606,3 +1606,15 @@ attention kinds, PR metrics and the console block are in. Run heads (start and e
 Neo writes nothing to GitHub; a GitHub write is a publication action. The links, the `pr-reactions` and `dep-updates`
 loops and the dependency grouping are off by default (`pr.*`, loops observed). Checked end to end with fakes
 (`tests/w3-e2e.test.ts`). Built on dev, live after the next reload.
+
+## 2026-11-07 — Index the why (ADR-0099, ADR-0100, W7, ledger v22, `history.db` v3)
+
+The task history now indexes six more kinds: incidents and causes (from the ledger) and commits, ADRs, glossary terms
+and auto-memory notes (from each tracked repository, through a repo feed). Each hit carries its provenance: origin,
+file and commit, ADR status, commit link and stale code references. Each run's commits are recorded (`run_commits`).
+Commit trailers (`Neo-Trace`, `Neo-Todo`/`Neo-Order`, `Neo-Plan`) are off by default (`history.trailers`). Auto-memory
+is the one project memory: `/memory`, `/correct`, `/memory forget`, health items, a console Memory panel and
+`tools/memory/admin.ts`. Neo memory Phase 2 is retired. Repeated corrections can become a proposed rule through the
+`corrections-review` loop, and an over-limit index through `memory-tidy`; both loops are off and observed by default.
+Checked end to end by `bun tools/history/w7-check.ts`. Docs: `docs/history.md`, `docs/memory.md`. Built on dev, live
+after the next reload.

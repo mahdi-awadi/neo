@@ -1,6 +1,6 @@
 # The why is indexed in the task history: ADRs, terms, commits, incidents and causes, each hit with its provenance, and each commit linked to the run that made it
 
-**Status:** proposed (2026-11-06). Phase W7 "Index the why" of the world-class plan
+**Status:** accepted (2026-11-07; the operator approved the W7 spec; built on `dev` `1e2609a`…`d040d0a` plus the wiring `5014c98`, ledger v22). Proposed 2026-11-06. Phase W7 "Index the why" of the world-class plan
 (`docs/superpowers/plans/2026-11-02-world-class-coding-agent.md`, tasks 7.1–7.3), as narrowed by the roadmap of
 2026-11-06 (§3.1: 7.4 cut, 7.5 designed on its own as ADR-0094). Spec:
 `docs/superpowers/specs/2026-11-06-wcca-w7-index-the-why.md`. Plan: `docs/superpowers/plans/2026-11-06-wcca-w7.md`.
