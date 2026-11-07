@@ -269,6 +269,8 @@ test("sdk: newer + green → bumped on a branch in its own worktree, fast-forwar
   expect(cmds).toContain(`${wt}$ bunx tsc --noEmit`);
   expect(cmds).toContain(`${wt}$ bun test`);
   expect(cmds.some((c) => c.startsWith(`${wt}$ git commit`))).toBe(true);
+  // Operator 2026-11-06: commits carry no AI attribution lines.
+  expect(cmds.filter((c) => c.startsWith(`${wt}$ git commit`)).some((c) => /co-authored-by|generated with/i.test(c))).toBe(false);
   expect(cmds).toContain(`${REPO}$ git fetch . chore/agent-sdk-0.3.289:master`); // master not checked out → ff the ref
   expect(cmds).toContain(`${REPO}$ git worktree remove --force ${wt}`);
   // never installs into the live checkout

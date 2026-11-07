@@ -147,13 +147,8 @@ runs in a digest-pinned Docker image; a missing Docker only warns.
 - **AI decides, code enforces.** An AI decision (worker, chief of staff, judge) is always checked and
   enforced by deterministic engine code, with a fail-closed fallback (operator, 2026-10-28).
 - Operator is addressed as **Neo** (not "Mahdi" — that's only the repo-author handle).
-- End commit messages with: `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`.
-  **Name the model that actually wrote the commit** — if you are a different one, say so instead of
-  copying this line. It is a default for the current model, not a template to repeat blindly: this
-  line read "Opus 4.8" long after workers had moved on, so commits across several repos were signed
-  by a model that did not write them. (The worker pin lives in `config.models` — ADR-0005 — but that
-  governs *workers*, and a commit may be authored by an interactive session instead, so the two are
-  related, not the same. Don't update this line just because the pin moved.)
+- Commits and PRs carry no AI attribution lines (operator, 2026-11-06); the global settings key
+  `attribution` (`~/.claude/settings.json`) enforces it.
 
 ## Workflow patterns (field notes — only what fits Neo)
 

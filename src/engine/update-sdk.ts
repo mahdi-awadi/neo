@@ -97,7 +97,7 @@ export function sdkSource(d: SdkSourceDeps): UpdateSource {
     const added = newIds.filter((m) => !oldIds.includes(m));
 
     await git(["add", "package.json", "bun.lock"], wt);
-    // Made by the engine, not a model — so no Co-Authored-By trailer (CLAUDE.md: name the real author).
+    // No attribution trailer: commits carry no AI attribution lines (operator, 2026-11-06; CLAUDE.md).
     const commit = await git(["commit", "-m", `chore(deps): pin ${SDK_PACKAGE} ${from} → ${to}`, "-m", `${why} (ADR-0009): bunx tsc --noEmit and bun test green${passLine ? ` (${passLine})` : ""}.`], wt);
     if (commit.code !== 0) return fail("git commit", commit);
 
