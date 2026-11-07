@@ -151,3 +151,13 @@ test("a commit is a productive action for the probe", () => {
   p.onToolUse("c", "Bash", { command: "git commit -am wip" });
   expect(p.report()).toEqual({ productive: true, steps: 1 });
 });
+
+test("C.4 the watch ignores a helper agent's frame: occupancy is unchanged", () => {
+  const { w } = watch();
+  w.onUsage(OPUS, usage(300_000), true);
+  expect(w.occupancy()).toBeCloseTo(0.3, 6);
+  w.onUsage(OPUS, usage(900_000), false);
+  expect(w.occupancy()).toBeCloseTo(0.3, 6);
+  w.onUsage(OPUS, usage(400_000)); // unmarked frames still count
+  expect(w.occupancy()).toBeCloseTo(0.4, 6);
+});

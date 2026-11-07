@@ -42,7 +42,7 @@ export function windowTokensFor(model: string | undefined, overrides?: Record<st
 
 /** The window for `model` when one is actually known — reported, overridden or a model fact, or a
  *  `default` the operator set — and `undefined` when windowTokensFor would only be guessing. */
-function knownWindowFor(model: string | undefined, overrides?: Record<string, number>): number | undefined {
+export function knownWindowFor(model: string | undefined, overrides?: Record<string, number>): number | undefined {
   const m: Record<string, number> = { ...MODEL_WINDOW_TOKENS, ...overrides };
   if (model !== undefined && model !== "default" && m[model]) return m[model];
   return overrides?.default || undefined;
@@ -287,6 +287,9 @@ interface TranscriptTally {
   firstTs: number;
   lastInputSide: number;
   lastModel?: string;
+  /** Message ids already counted: a response streams as several lines with one id and counts once. */
+  seen?: Set<string>;
+  lastId?: string;
 }
 
 // Transcripts are append-only and grow to tens of MB, and every live session is measured on each
@@ -308,8 +311,19 @@ function foldLines(t: TranscriptTally, text: string): void {
     if (!t.firstTs && Number.isFinite(ts)) t.firstTs = ts;
     const u = obj.type === "assistant" ? obj.message?.usage : undefined;
     if (!u) continue;
+    const side = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    const id = (obj.message as { id?: unknown } | undefined)?.id;
+    if (typeof id === "string" && id) {
+      t.seen ??= new Set();
+      if (t.seen.has(id)) {
+        if (id === t.lastId) t.lastInputSide = Math.max(t.lastInputSide, side); // the same response again: its largest reading
+        continue;
+      }
+      t.seen.add(id);
+      t.lastId = id;
+    } else t.lastId = undefined; // a line without an id counts once
     t.turns++;
-    t.lastInputSide = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    t.lastInputSide = side;
     t.lastModel = obj.message?.model ?? t.lastModel;
   }
 }
@@ -350,7 +364,7 @@ export function sessionContext(
     }
     tallies.set(path, t);
     // A last line with no newline yet still counts now, but is not committed: it is re-read when completed.
-    const view = tail ? { ...t } : t;
+    const view = tail ? { ...t, ...(t.seen ? { seen: new Set(t.seen) } : {}) } : t;
     if (tail) foldLines(view, tail);
     const windowTokens = windowTokensFor(view.lastModel, opts.windowTokensByModel);
     return {

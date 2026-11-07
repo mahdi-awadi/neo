@@ -16,7 +16,8 @@ export interface Armed {
 }
 
 export interface CheckpointWatch {
-  onUsage(model: string | undefined, usage: Record<string, number>): void;
+  /** `mainThread === false` is a helper agent's frame: it reports the helper's own context, so it is ignored. */
+  onUsage(model: string | undefined, usage: Record<string, number>, mainThread?: boolean): void;
   onToolUse(id: string | undefined, name: string, input: unknown): void;
   onToolResult(id: string | undefined, isError: boolean): void;
   /** The deny reason for this tool call while armed; undefined = no opinion. */
@@ -101,7 +102,8 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
   };
 
   return {
-    onUsage(model, usage) {
+    onUsage(model, usage, mainThread) {
+      if (mainThread === false) return;
       const windows = o.windows();
       const window = (model !== undefined ? windows[model] : undefined) ?? windows.default;
       if (!window) return; // a guessed window never drives a checkpoint (ADR-0013)
