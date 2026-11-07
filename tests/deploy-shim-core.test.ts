@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeCommand, type ShimResponse, type Verb } from "../src/engine/deploy-protocol";
+import { encodeCommand, type ErrorCode, type ShimResponse, type Verb } from "../src/engine/deploy-protocol";
 import type { Driver, JobOutcome } from "../tools/deploy/shim/drivers/driver";
 import type { ExecFn, SpawnFn } from "../tools/deploy/shim/exec";
 import { realExec, realSpawnDetached } from "../tools/deploy/shim/exec";
@@ -133,7 +133,7 @@ describe("uid and config checks (AC 5.2.6)", () => {
 });
 
 describe("host-side validation (AC 5.2.7)", () => {
-  const cases: Array<[string, () => ReturnType<typeof runRequest>, string]> = [
+  const cases: Array<[string, () => ReturnType<typeof runRequest>, ErrorCode]> = [
     ["unknown project", () => runRequest(cmd("backup", { opId: "d1.backup.1", project: "nope" }), deps), "unknown_project"],
     ["unconfigured service", () => runRequest(cmd("pull", { opId: "d1.pull.1", project: "shop", images: { cron: IMG } }), deps), "unknown_service"],
     ["image of another repo", () => runRequest(cmd("pull", { opId: "d1.pull.2", project: "shop", images: { worker: IMG } }), deps), "repo_mismatch"],

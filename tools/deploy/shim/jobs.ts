@@ -111,7 +111,7 @@ export async function runJob(opId: string, d: ShimDeps): Promise<void> {
     const runner = jobRunners[verb];
     if (!v.ok || !v.p || !runner) return finish("failed", 78, v.ok ? "verb not available" : v.message);
     const limit = cfgRes.cfg.limits.jobTailChars;
-    const out = await runner(checked.data, v.p, {
+    const out = await runner(checked.data as never, v.p, { // validated above against REQUESTS[verb]; the registry is keyed by verb
       driver: d.drivers[v.p.driver], cfg: cfgRes.cfg,
       ctx: { opId, stateDir: d.stateDir, exec: d.exec, now: d.now },
     });
