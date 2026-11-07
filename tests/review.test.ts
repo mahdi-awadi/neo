@@ -165,7 +165,7 @@ test("the verdict is the tool call, never the prose", async () => {
   expect(r.deficiencies).toEqual([]);
 });
 
-test("AC 1.8.4 two silent runs: called false; tokens and cost summed; meter noted", async () => {
+test("AC 1.8.4 two silent runs: called false; tokens and cost summed; the meter is no longer noted (ADR-0090)", async () => {
   const h = harness([() => ok(), () => ok()]);
   const r = await reviewChange(input(), h.d);
   expect(h.seen).toHaveLength(2);
@@ -173,7 +173,7 @@ test("AC 1.8.4 two silent runs: called false; tokens and cost summed; meter note
   expect(r.called).toBe(false);
   expect(r.tokens).toEqual({ input: 2, output: 4, cacheRead: 6, cacheCreation: 8 });
   expect(r.costUsd).toBeCloseTo(1);
-  expect(h.notes.reduce((a, n) => a + (n.costUsd ?? 0), 0)).toBeCloseTo(1);
+  expect(h.notes).toEqual([]);
 });
 
 test("a call on the second attempt stops the loop and sums both runs", async () => {

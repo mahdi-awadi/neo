@@ -153,7 +153,9 @@ export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg): string {
 export async function reviewChange(
   i: ReviewInput,
   d: {
-    run: typeof runOrder; cfg: NeoConfig; meter?: Pick<Meter, "note">; workClass: WorkClass;
+    run: typeof runOrder; cfg: NeoConfig; workClass: WorkClass;
+    /** Retired (ADR-0090): the runner books the spend; the meter reads the journal. Never called. */
+    meter?: Pick<Meter, "note">;
     /** Test seam: builds the `neo` server around the review callback. Default: a real in-process server. */
     server?: (onReview: (d: Deficiency[]) => void) => unknown;
     /** The verification's abort signal (`/kill`, a reload drain): it stops the running review. */
@@ -182,6 +184,7 @@ export async function reviewChange(
       ? d.server(onReview)
       : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
     const base: RunDeps = {
+      spend: { labels: { source: "review", workClass: d.workClass, folder: i.worktree, project: i.project, orderId: order.id } },
       disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
       mcpServers: { neo: server },
       settingSources: rc.loadProjectRules ? ["project"] : [],
@@ -200,10 +203,7 @@ export async function reviewChange(
     }
     if (result) {
       tokens = addTokens(tokens, result.tokens);
-      if (Number.isFinite(result.costUsd) && result.costUsd > 0) {
-        costUsd += result.costUsd;
-        d.meter?.note?.({ costUsd: result.costUsd });
-      }
+      if (Number.isFinite(result.costUsd) && result.costUsd > 0) costUsd += result.costUsd; // booked by the runner (ADR-0090)
     }
     if (timedOut) error = `review timed out after ${rc.timeoutMs}ms`;
   }

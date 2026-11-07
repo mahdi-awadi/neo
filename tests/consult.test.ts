@@ -188,14 +188,14 @@ test("fix R10: the governor escalates codebase-memory read tools, so a consult (
   expect(Object.keys(f.calls[0]!.deps.mcpServers ?? {})).toEqual(["neo"]);
 });
 
-test("fix R11: each consult's cost reaches the budget meter — also a run the stall bound gave up on", async () => {
+test("W4 T20 (was fix R11): a consult no longer notes its cost on the meter — the runner books it (ADR-0090), also for a run the stall bound gave up on", async () => {
   const folder = scratch("neo-consult-target-");
   const { createMeter } = await import("../src/engine/budget");
   const meter = createMeter({ windowBudgetUsd: 100, reservePct: 0.2 });
   const f = fakeRun({ ok: true, sessionId: "s", summary: "answer", costUsd: 0.25 });
   await createConsultRunner({ runOrder: f.run, cfg: cfgFor(folder), ledger: openLedger(":memory:"), meter })({ folder, prompt: "P", workClass: "interactive" });
   await new Promise((r) => setTimeout(r, 0));
-  expect(meter.spent()).toBeCloseTo(0.25);
+  expect(meter.spent()).toBe(0); // retired: the journal is the record
 
   // A silent run: the consult gives up at the stall limit; its cost is noted when the SDK run ends.
   let finish!: (r: RunResult) => void;
@@ -204,7 +204,7 @@ test("fix R11: each consult's cost reaches the budget meter — also a run the s
   expect(out.ok).toBe(false);
   finish({ ok: true, sessionId: "s", summary: "too late", costUsd: 0.5 });
   await new Promise((r) => setTimeout(r, 0));
-  expect(meter.spent()).toBeCloseTo(0.75);
+  expect(meter.spent()).toBe(0);
 }, 5_000);
 
 test("final review (T8): a stalled consult aborts its SDK run, so the slot reflects reality", async () => {

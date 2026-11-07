@@ -3,9 +3,11 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
-import type { SubagentsCfg } from "./efficiency-cfg";
+import type { BriefsCfg, SubagentsCfg } from "./efficiency-cfg";
+import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
+import { standingRulesBlock } from "./standing-rules";
 import { WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
-import { sizedBrief, verbatimSection, verificationSection } from "./brief-sections";
+import { assembleBrief, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
 import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
@@ -215,6 +217,8 @@ export interface DispatchDeps {
   historyCfg?: HistoryCfg;
   /** Config `subagents` (W4 §7): the team agents' caps. Absent → no caps (today's behaviour). */
   subagents?: SubagentsCfg;
+  /** Config `briefs` (W4 §5, ADR-0091): where the shared rules ride. Read once at dispatch start. Absent → the brief carries them (today). */
+  briefs?: BriefsCfg;
   /** Config `corrections` (W7 T30): `record` and `followUpWindowMs`. Absent → the defaults (recording on). */
   corrections?: CorrectionsCfg;
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
@@ -501,6 +505,11 @@ export function planWaitTail(d: { id: string; question: string }): string {
  *  2026-10-29, ADR-0063). This is a BIG order's preamble (ADR-0072: `briefForSize("big", t)`). */
 export function briefWithProjectDocs(task: string): string {
   return sizedBrief("big", task);
+}
+
+/** The first 12 hex of the rules block's sha256: a run's record of which rules text it started with (spec §5.3). */
+export function rulesHash(): string {
+  return createHash("sha256").update(standingRulesBlock()).digest("hex").slice(0, 12);
 }
 
 /** The dispatch preamble of an order's size (ADR-0072). Big is `briefWithProjectDocs`, byte for byte. */
@@ -798,16 +807,30 @@ export async function dispatchToProject(
   // settled (see the comment down there), so a resumed sub-session never gets a block stacked mid-conversation.
   const laneTask = sideKind ? `${customer ? customerPreamble(sideKind, project, laneWt) : lanePreamble(sideKind, project, laneWt && sideKind === "pr" && opts.lane?.pr ? { ...laneWt, remote: opts.lane.pr.remote } : laneWt)}\n\n${task}` : task;
   const workerTask = teamAgents ? teamLeadPreamble(laneTask) : laneTask;
-  /** The brief at its size; the run swaps it for the big one if its guard cannot be made (fail closed). */
-  const sizedBrief = briefForSize(size, workerTask);
+  // The brief carrier (W4 §5.3, ADR-0091), read ONCE here. A brief delivered into a live session keeps the rules in the
+  // brief: that session's system prompt is already fixed. The parts of the brief are collected here and assembled again
+  // at each moment the ledger records the order, so the record equals what the worker gets.
+  const briefsCfg = deps.briefs ?? BRIEFS_DEFAULTS;
+  const carrier = wasRunning ? "brief" : briefsCfg.carrier;
+  const briefProvider = ownWork === "codex" ? "codex" : "claude";
+  /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
+  const parts: BriefParts = { size, task: workerTask };
+  let systemAppend: string | undefined;
   const order: Order = {
     id: orderId,
     source: "neo",
     folder: laneWt?.path ?? folder,
-    task: sizedBrief,
+    task: "",
     chatId: customer ? CUSTOMER_CHAT : sideKind ? SIDE_CHAT : SUB_CHAT,
     createdAt: now(),
   };
+  /** Assemble the parts into the order's task (and the system append, on the `system` carrier on Claude). */
+  const assemble = (): void => {
+    const a = assembleBrief(parts, carrier, briefProvider);
+    order.task = a.prompt;
+    systemAppend = a.systemAppend;
+  };
+  assemble();
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
   recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
@@ -1064,12 +1087,19 @@ export async function dispatchToProject(
     // undefined), which covers a plain fresh dispatch and a resume the context-policy gate just above cleared or
     // handed off. Never onto a resume that is being KEPT: a block prepended to a live conversation on every repeat
     // dispatch would stack a fresh copy each time.
+    // A resumed Codex thread already holds the rules block in its history (spec §5.3): its input is the body only.
+    if (worker === "codex" && gatedResume !== undefined && carrier === "system") {
+      parts.resumedCodexThread = true;
+      assemble();
+      deps.ledger.recordOrder(order);
+    }
     if (gatedResume === undefined) {
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
       // genuine fresh start only — like the snapshot. No deps.notes (ingress) → none.
       const notesBlock = deps.notes && !sideKind ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
       if (notesBlock) {
-        order.task = notesBlock + order.task;
+        parts.notes = notesBlock;
+        assemble();
         deps.ledger.recordOrder(order);
       }
       // The tools hint (ADR-0044): up to a few catalogue lines that match the raw brief, only on the worker
@@ -1079,15 +1109,17 @@ export async function dispatchToProject(
           ? faults.guard("dispatch.toolsHint", () => deps.tools!.hint(task, { project: name, folder }), { project: name })
           : undefined;
       if (toolsHint) {
-        order.task = toolsHint + order.task;
+        parts.tools = toolsHint;
+        assemble();
         deps.ledger.recordOrder(order);
       }
     } else {
       // A kept resume is a delivery point (ADR-0050 §4): notes from main and answers held while the
       // session sat idle go in front of the brief. (A fresh start lists them in the notes block.)
-      const withHeld = withLiveNotes(deps, session.id, folder, order.task, now());
-      if (withHeld !== order.task) {
-        order.task = withHeld;
+      const held = withLiveNotes(deps, session.id, folder, "", now());
+      if (held) {
+        parts.notes = held;
+        assemble();
         deps.ledger.recordOrder(order);
       }
     }
@@ -1098,7 +1130,8 @@ export async function dispatchToProject(
     if (gatedResume === undefined && policy) {
       const pre = handoffPreamble(folder, deps.ledger, policy, now());
       if (pre) {
-        order.task = `${pre.text}\n\n${order.task}`;
+        parts.handoff = pre.text;
+        assemble();
         deps.ledger.recordOrder(order);
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
       }
@@ -1144,7 +1177,8 @@ export async function dispatchToProject(
 
     if (indexingPrefix) {
       const availableIndex = worker === "codex" ? codebaseMemoryLine({}) : indexingPrefix;
-      order.task = `${availableIndex}\n\n${order.task}`;
+      parts.codebaseLine = availableIndex;
+      assemble();
       faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
     }
 
@@ -1184,8 +1218,9 @@ export async function dispatchToProject(
     // The operator's own words (spec §6.8) first, then the verification rules; the ledger equals what the worker gets.
     const verbatimCfg = deps.verbatimOrder ?? DEFAULT_VERBATIM_ORDER_CFG;
     const operatorWords = verbatimCfg.enabled && replyChat !== CUSTOMER_CHAT && cause && !cause.engine ? operatorMessageAmong(deps.ledger, [cause.msgId]) : undefined;
+    const verbatim = operatorWords ? verbatimSection(operatorWords.content, verbatimCfg.maxChars) : undefined;
+    /** The verification section and the trailers: one part of the brief, after the verbatim words. */
     const sections: string[] = [];
-    if (operatorWords) sections.push(verbatimSection(operatorWords.content, verbatimCfg.maxChars));
     if (verifying && verifyHub && verifyOn) {
       const vcfg = verifyHub.cfg();
       // What the run already changed (a retry's earlier commits) counts; at a first start nothing changed yet, so the
@@ -1225,8 +1260,10 @@ export async function dispatchToProject(
       return trailerSetFor({ orderId: order.id, ...(cause ? { threadId: cause.threadId } : {}), ...(todoId !== undefined ? { todoId } : {}), ...(planId !== undefined ? { planId } : {}) });
     }, { folder });
     if (trailerSet && trailerMode !== "off") sections.push(trailersSection(trailerSet, trailerMode));
-    if (sections.length > 0) {
-      order.task = `${order.task}\n\n${sections.join("\n\n")}`;
+    if (verbatim || sections.length > 0) {
+      if (verbatim) parts.verbatim = verbatim;
+      if (sections.length > 0) parts.verification = sections.join("\n\n");
+      assemble();
       faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
     }
 
@@ -1263,9 +1300,8 @@ export async function dispatchToProject(
     };
     /** A smaller order runs big after all (fail closed): the big preamble in place of the small one. */
     const runBig = (why: string): void => {
-      const big = briefForSize("big", workerTask);
-      const at = order.task.lastIndexOf(sizedBrief);
-      order.task = at >= 0 ? order.task.slice(0, at) + big + order.task.slice(at + sizedBrief.length) : big;
+      parts.size = "big";
+      assemble();
       faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
       forceBig(why, name);
     };
@@ -1472,7 +1508,7 @@ export async function dispatchToProject(
         return !!p && p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
       });
     const startedAt = now();
-    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs } });
+    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash() } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {
@@ -1770,6 +1806,7 @@ export async function dispatchToProject(
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },
+        ...(systemAppend !== undefined ? { systemPrompt: { append: systemAppend, excludeDynamicSections: briefsCfg.excludeDynamicSections } } : {}),
         ...(forkResume && gatedResume === forkResume ? { forkSession: true } : {}),
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
         instructionFiles: runInstructionGuard,

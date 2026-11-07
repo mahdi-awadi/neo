@@ -11,6 +11,8 @@ import { homedir } from "node:os";
 import type { Order, SessionInfo } from "../types";
 import type { Registry } from "./registry";
 import type { Ledger, ContextEventRow } from "./ledger";
+import type { WorkClass } from "./budget";
+import { measureContext, type ContextFacts } from "./context-meter";
 import { instructionEventSink } from "./instruction-files";
 import { runOrder, startOrder, type RunResult, type RunDeps } from "./session-runner";
 import { gitFacts, uncommittedIn } from "./dispatch-report";
@@ -831,6 +833,16 @@ export interface HandoffDeps {
   /** What happens next, given the finished note (ADR-0029): the caller acts on it (queues a
    *  continuation, parks one on a decision) and returns the notice's tail ("continuing as #12"). */
   next?: (note: string) => string | undefined;
+  /** The work class of the session being handed off, for the run's spend label (spec §4.5). Default `interactive`. */
+  workClass?: WorkClass;
+}
+
+/** The journal reader `measureContext` takes, over a ledger: the session's newest context reading, or undefined. */
+export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: string) => ContextFacts | undefined {
+  return (sid) => {
+    const f = ledger.sessionFacts?.(sid);
+    return f ? { ...(f.contextTokens !== undefined ? { contextTokens: f.contextTokens } : {}), ...(f.model ? { model: f.model } : {}), responses: f.apiCalls, firstAt: f.firstAt, lastAt: f.lastAt } : undefined;
+  };
 }
 
 /** Run the handoff turn against the fat session (bounded), then ALWAYS complete the handoff (see
@@ -846,7 +858,7 @@ export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, de
 
 async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
   const now = deps.now ?? (() => Date.now());
-  const sig = sessionContext(session.order.folder, session.sdkSessionId, { windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel) });
+  const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel), now });
   const before = noteStamp(session.order.folder);
   const order: Order = {
     id: crypto.randomUUID(),
@@ -864,7 +876,13 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
     const run = start(
       order,
       { onMessage: () => {}, onEscalation: async () => "deny", ...(sink ? { onEvent: sink } : {}) },
-      { resume: session.sdkSessionId || undefined, effort: "low", ...deps.runDeps },
+      {
+        resume: session.sdkSessionId || undefined,
+        effort: "low",
+        // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
+        spend: { labels: { source: "handoff", workClass: deps.workClass ?? "interactive", folder: order.folder, ...(session.order.id ? { orderId: session.order.id } : {}) } },
+        ...deps.runDeps,
+      },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<"timeout">((res) => {

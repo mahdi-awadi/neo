@@ -46,7 +46,8 @@ export function createTodoSummarizer(deps: {
   now?: () => number;
   /** False skips the run (the deterministic summary stays): the reserve is held or the API is throttled. */
   mayRun?: () => boolean;
-  /** Every run's cost goes on the budget meter, like any other background run. */
+  /** Retired (ADR-0090): the runner books the run's spend under the `summary` label. Kept so the daemon's call compiles
+   *  until T25 drops it. Never called. */
   noteCost?: (costUsd: number) => void;
 }): (t: TodoRow) => Promise<string | undefined> {
   const run = deps.run ?? runOrder;
@@ -69,9 +70,9 @@ export function createTodoSummarizer(deps: {
         {
           model: deps.model, effort: deps.cfg.effort, maxTurns: deps.cfg.maxTurns, settingSources: [], skills: [],
           disallowedTools: [...TAINTED_DISALLOWED_TOOLS], abortController: abort,
+          spend: { labels: { source: "summary", workClass: "background", folder: t.folder } },
         },
       );
-      if (r.costUsd) deps.noteCost?.(r.costUsd);
       // Only a run that went through: an API error's text ("You've hit your limit…") is never a summary.
       if (!r.ok || r.apiError) return undefined;
       return acceptSummary(text.trim() || r.summary);

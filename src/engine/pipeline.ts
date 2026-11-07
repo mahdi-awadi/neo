@@ -11,7 +11,7 @@ import type { FollowUpTiming, Order, OrderSource, SessionInfo } from "../types";
 import type { Cause, Ledger, MessageKind } from "./ledger";
 import type { Registry } from "./registry";
 import { DEFAULT_SIZES_CFG, SIZE_USAGE, parseSizeOverride } from "./order-size";
-import type { Meter } from "./budget";
+import type { Meter, WorkClass } from "./budget";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { parseOrder } from "./orders";
@@ -23,6 +23,7 @@ import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type Dispat
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
+  journalFacts,
   contextWindows,
   decideContext,
   runHandoff,
@@ -43,6 +44,9 @@ import {
   neoNotePath,
   type ContextDecision,
 } from "./context-policy";
+import { measureContext, measureLive, type MeasuredContext } from "./context-meter";
+import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
+import { engineTimeouts } from "./limits";
 import { createCheckpointWatch, createResumeProbe, type CheckpointWatch, type ResumeProbe } from "./context-checkpoint";
 import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
@@ -146,6 +150,9 @@ export interface PipelineDeps {
    *  diagnosis (W1 §6.7). Operator surfaces only. */
   consult?: DispatchDeps["consult"];
   start?: StartFn;
+  /** The transcript archive (W4, spec §6.4): with `transcripts.archive.enabled`, a project session gets the PreCompact
+   *  hook and the compaction record, and the local trim flag. Absent: no hooks. */
+  archive?: ArchiveDeps;
   /** Injectable clock (registry touch + budget window). Defaults to Date.now. */
   now?: () => number;
   /** Test seams for the context policy (default: real transcript measurement + handoff run). */
@@ -296,8 +303,7 @@ async function applyContextPolicy(
   if (!resumeId) return { resumeId: "", idleMs: 0 };
   try {
     const policy = deps.cfg.contextPolicy;
-    const signals = deps.signals ?? sessionContext;
-    const sig = signals(folder, resumeId, { windowTokensByModel: contextWindows(deps.ledger, policy.windowTokensByModel) });
+    const sig = measureSession(deps, folder, resumeId);
     const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
     const decision = decideContext(sig, policy, ttlMs, { boundary: "resume" });
     if (decision.verdict === "keep" || handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId })) {
@@ -334,6 +340,17 @@ async function applyContextPolicy(
   } catch {
     return { resumeId, idleMs: 0 }; // fail open
   }
+}
+
+/** The one context reading of the pipeline's gates (spec §6.2): journal first, transcript second (the `signals` seam
+ *  stands in for the transcript reader). Never throws. */
+function measureSession(deps: PipelineDeps, folder: string, sessionId: string, now: () => number = deps.now ?? (() => Date.now())): MeasuredContext {
+  return measureContext(folder, sessionId, {
+    facts: journalFacts(deps.ledger),
+    ...(deps.signals ? { transcript: deps.signals } : {}),
+    windowTokensByModel: contextWindows(deps.ledger, deps.cfg.contextPolicy.windowTokensByModel),
+    now,
+  });
 }
 
 /**
@@ -696,6 +713,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     noProgress: deps.cfg.noProgress,
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
     subagents: deps.cfg.subagents, // W4 §7: team agents' caps; absent = none
+    briefs: deps.cfg.briefs, // W4 §5 (ADR-0091): the brief carrier; absent = today's brief
     historyCfg: deps.cfg.history, // W7: run commits and trailers settings for dispatched work; absent = the defaults
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
     projectMessage: (a) => sendProjectMessage(pipeline, a),
@@ -797,7 +815,7 @@ function startSession(
   // Every line this run sends belongs to this session: its cause files it (spec §4.2).
   const reply = deps.reply;
   deps = { ...deps, reply: (c, t, p, pr, meta) => reply(c, t, p, pr, { session: registryId, ...meta }) };
-  const { registry, meter, ledger } = deps;
+  const { registry, ledger } = deps;
   const project = registry.get(registryId)?.name; // tag worker output with the project name
   let runRef: SessionRun | undefined; // set below — the retry pushes the brief back into this run
   let apiRetries = 0;
@@ -905,9 +923,31 @@ function startSession(
     const hint = faults.guard("pipeline.toolsHint", () => deps.tools!.hint(order.task, { project: hintName, folder: order.folder }), { project: hintName });
     if (hint) order = { ...order, task: hint + order.task };
   }
+  // What this run is for, and where its spend is booked (spec §4.5): the company is the chief of staff, any other
+  // session a project. The operator's own sessions are interactive.
+  const sessionSource = registry.getDefault()?.id === registryId ? "company" : "project";
+  const spendLabels = { source: sessionSource, workClass: "interactive" as WorkClass, folder, ...(project ? { project } : {}), orderId: order.id } as const;
+  // The transcript archive (spec §6.4) is for project sessions on Claude: dispatch and loop runs have their own paths.
+  const archiveCfg = deps.archive && sessionSource === "project" && runDeps.provider !== "codex" ? deps.archive.cfg() : undefined;
+  const archiveOn = archiveCfg?.archive.enabled === true;
+  const archiveCtx = (sessionId: string): ArchiveCtx => ({ sessionId, folder, project: project ?? basename(folder), orderId: order.id, source: "project" });
+  const runWith: RunDeps = {
+    ...runDeps,
+    ...(runDeps.spend ? {} : { spend: { labels: spendLabels } }),
+    ...(archiveOn && gcAllowed(archiveCfg!, "project") ? { transcriptGc: true } : {}),
+  };
   const run = start(
     order,
     {
+      ...(archiveOn
+        ? {
+            onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i),
+            onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive!, archiveCtx(m.sessionId), m),
+            ...(deps.cfg.context?.compactFacts
+              ? { onSessionStartCompact: (sessionId: string) => faults.guard("pipeline.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg!.factsMaxChars), ctx) }
+              : {}),
+          }
+        : {}),
       onMessage: (t, kind) => {
         registry.noteOutput(registryId, now());
         void deps.reply(chatId, t, project, undefined, { kind: kind === "tool" ? "progress" : "text" });
@@ -1012,7 +1052,7 @@ function startSession(
       // A held plan speaks first (ADR-0036), then an armed context checkpoint (ADR-0021).
       contextSteer: watch || planWatch ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? watch?.steer(tool, input, call) : undefined,
       // A task just finished and the session is at rest, its cache warm: the `settled` boundary.
-      onSettled: () => faults.contain("pipeline.contextSettle", () => settleCheck(), ctx),
+      onSettled: () => faults.contain("pipeline.contextSettle", () => settleLive(), ctx),
       onTurnComplete: (result) => {
         if (result.sessionId) lastSessionId = result.sessionId;
         const kind = result.apiError;
@@ -1052,7 +1092,7 @@ function startSession(
         );
       },
     },
-    runDeps,
+    runWith,
   );
   runRef = run;
   // The operator's own message always wins over an armed checkpoint: it disarms the steer, and the
@@ -1075,7 +1115,7 @@ function startSession(
 
   /** The settled boundary (ADR-0021): hand off now, while the cache is warm, if the session is above
    *  the sweet spot — or complete an armed checkpoint. Closes the run; run.done does the rest. */
-  const settleCheck = (): void => {
+  const settleCheck = (reading?: MeasuredContext): void => {
     if (sdkSwitchRequested) {
       if (!retryPending && (run.queued?.() ?? 0) === 0) run.close();
       return;
@@ -1094,8 +1134,7 @@ function startSession(
       next = { kind: "checkpoint", decision: armed.decision, occupancy: armed.occupancy };
     } else {
       if (!lastSessionId) return;
-      const signals = deps.signals ?? sessionContext;
-      const sig = signals(folder, lastSessionId, { windowTokensByModel: contextWindows(ledger, policy.windowTokensByModel) });
+      const sig = reading ?? measureSession(deps, folder, lastSessionId, now);
       const ttlMs = effectiveCacheTtlMs(ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
       const decision = decideContext(sig, policy, ttlMs, { boundary: "settled" });
       if (decision.verdict === "keep") return;
@@ -1108,6 +1147,25 @@ function startSession(
     trackHandoff(folder, new Promise<void>((r) => (release = r)), handoffHoldMs(policy));
     pendingClose = { ...next, release };
     run.close?.();
+  };
+
+  /** The settle with `context.live` (spec §6.2): the live reading first, bounded; a timeout, an error or no answer falls back
+   *  to the journal or the transcript. One `context_usage` event records a live reading. Off, it is `settleCheck()` itself. */
+  const settleLive = (): void | Promise<void> => {
+    if (!deps.cfg.context?.live || !run.contextUsage || !lastSessionId || sdkSwitchRequested || pendingClose || retryPending || run.closed?.() === true || (run.queued?.() ?? 0) > 0 || watch?.armed()) return settleCheck();
+    const sessionId = lastSessionId;
+    let raw: Awaited<ReturnType<NonNullable<SessionRun["contextUsage"]>>>;
+    return measureLive(
+      async () => (raw = await run.contextUsage!()),
+      () => measureSession(deps, folder, sessionId, now),
+      engineTimeouts().contextUsageMs,
+      (reason) => ledger.recordEvent("context_usage_unavailable", { orderId: order.id, folder, data: { project, sessionId, reason } }),
+    ).then((m) => {
+      if (m.source === "live" && raw) {
+        ledger.recordEvent("context_usage", { orderId: order.id, folder, data: { project, sessionId, totalTokens: raw.totalTokens, maxTokens: raw.maxTokens, model: raw.model, categories: raw.categories } });
+      }
+      settleCheck(m);
+    });
   };
 
   // The run's completion bookkeeping is part of the run's unit of work (ADR-0010): a throw here (a
@@ -1128,7 +1186,6 @@ function startSession(
       registry.setSdkSessionId(registryId, result.sessionId, runDeps.provider);
       ledger.recordSession(order.id, result.sessionId, runDeps.provider);
     }
-    meter.note?.({ costUsd: result.costUsd }, now());
     ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
     recordRunHeads.end(ledger, order.id, order.folder);
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
@@ -1147,7 +1204,10 @@ function startSession(
     // non-forked path scans the lines appended after the pre-resume line count captured at gate
     // time — undefined (unmeasured) also means skip. Best-effort: a broken/unreadable transcript
     // must never misrecord a false miss, so it's skipped rather than recorded as 0.
-    if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && resumePreLines !== undefined) {
+    if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && result.firstCall) {
+      // The stream's first main-thread call is the resume's first turn (spec §6.3): no transcript lines to count.
+      faults.guard("pipeline.cacheObservation", () => ledger.recordCacheObservation(resumeIdleMs, result.firstCall!.cacheRead > 0), ctx);
+    } else if (runDeps.resume && result.sessionId && result.sessionId === runDeps.resume && resumePreLines !== undefined) {
       try {
         const cacheReadFn = deps.cacheRead ?? firstAssistantCacheReadAfter;
         const cacheRead = cacheReadFn(order.folder, result.sessionId, resumePreLines);
@@ -1168,7 +1228,8 @@ function startSession(
         registry,
         ledger,
         runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
-          notify,
+        workClass: "interactive" as WorkClass,
+        notify,
       };
       if (info && pc?.kind === "checkpoint") {
         // The worker wrote its note in its own context at the checkpoint — no extra handoff turn,
@@ -1182,8 +1243,7 @@ function startSession(
         // Any other end of the run (the settle close above, an idle-close, a kill) is a task boundary.
         let decision = pc?.decision;
         if (!decision) {
-          const signals = deps.signals ?? sessionContext;
-          const sig = signals(folder, result.sessionId, { windowTokensByModel: contextWindows(ledger, policy.windowTokensByModel) });
+          const sig = measureSession(deps, folder, result.sessionId, now);
           const ttlMs = effectiveCacheTtlMs(ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
           const d = decideContext(sig, policy, ttlMs, { boundary: "settled" });
           if (d.verdict !== "keep" && !handoffDeferred(folder, d, { ledger, boundary: "settled", occupancy: sig.occupancy, sessionId: result.sessionId })) decision = d;

@@ -74,7 +74,8 @@ export interface ConsultRunnerDeps {
   /** The order is recorded with the asker's cause and closed with a fixed outcome line (never the
    *  answer text: a withheld secret must not reach the ledger by this side door). Never recordSession (the spec's "saveSession"). */
   ledger: Pick<Ledger, "recordOrder" | "recordOutcome"> & Partial<Pick<Ledger, "setOrderStart" | "setOrderEnd" | "recordEvent">>;
-  /** The budget meter the reserve check reads (ruling R11): every consult's cost is noted on it. */
+  /** Retired (ADR-0090): the run's spend is booked by the runner through its labels, and the meter reads the journal.
+   *  Kept so the daemon's call still compiles until T25 drops it. Never called. */
   meter?: Pick<Meter, "note">;
 }
 
@@ -91,6 +92,8 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
     // The consult's own abort: a run the stall bound gives up on is ended, not left spending.
     const abort = new AbortController();
     const base: RunDeps = {
+      // Booked by the runner (ADR-0090): a fork's entry holds only the fork's own spend (the sink reads the parent's total).
+      spend: { labels: { source: "consult", workClass: "background", folder: job.folder, orderId: order.id } },
       abortController: abort,
       ...(notesCfg.questions.consultMaxTurns > 0 ? { maxTurns: notesCfg.questions.consultMaxTurns } : {}), // 0 = no cap
       mcpServers: neoMcpServers(
@@ -133,9 +136,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
       },
       runDeps,
     );
-    // The cost reaches the budget meter when the run ends — also for a run the stall bound gave up on
-    // and aborted (the SDK reports what it spent up to the abort).
-    void run.then((r) => deps.meter?.note?.({ costUsd: r.costUsd }, Date.now())).catch(() => {});
+    void run.catch(() => {}); // a run the stall bound gave up on may still fail later: nobody waits for it
     const settled = (r: { ok: boolean; answer: string; reason?: string }, outcome: string, tokens?: RunResult["tokens"]) => {
       deps.ledger.recordOutcome(order.id, r.ok ? "done" : "failed", outcome);
       if (tokens && job.todoId !== undefined) deps.ledger.setOrderEnd?.(order.id, { tokens });
