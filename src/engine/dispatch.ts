@@ -24,6 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
 import { recordRunHeads } from "./run-heads";
+import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
@@ -109,7 +110,7 @@ import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
-import { QUERY_KINDS } from "./history/defaults";
+import { QUERY_KINDS, type HistoryCfg } from "./history/defaults";
 import { repliedContextBrief } from "./reply-routing";
 import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
@@ -202,6 +203,8 @@ export interface DispatchDeps {
    *  on the company tools and every verification step: the daemon wires it on operator surfaces only, and the
    *  ingress path strips it (customer firewall, spec §9.1). */
   verify?: VerifyHub;
+  /** The `history` config section (W7): run commits read `runCommits` and `trailers` from it. Absent → the defaults. */
+  historyCfg?: HistoryCfg;
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
    *  no tool. The ingress path strips it (customer firewall). */
   whatChanged?: WhatChangedCfg;
@@ -924,6 +927,8 @@ export async function dispatchToProject(
   };
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
   recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
+  // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
+  const runCommits = customer ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   const verifyHub = deps.verify;
@@ -2052,6 +2057,7 @@ export async function dispatchToProject(
       deps.meter.note({ costUsd: result.costUsd }, now());
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
+      runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
       // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
       if (verifying) {
         deps.ledger.setOrderEnd(order.id, {

@@ -53,6 +53,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { refSuffix, type Trace } from "./trace";
 import { faults } from "./fault";
 import { recordRunHeads } from "./run-heads";
+import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
 import type { ApiWaits } from "./api-wait";
@@ -842,7 +843,10 @@ function startSession(
   // Plans (ADR-0019): the HEAD this run started from. Each turn's end (and the run's) sends the plan
   // files changed since; a version already sent is never sent again, so the repeats cost one git read.
   const planStart = deps.postPlan ? headSha(folder) : undefined;
+  // Run commits (W7 spec §8.1): each turn's end records the commits since the last mark under that turn's cause.
+  const runCommits = faults.guard("pipeline.runCommits", () => createRunCommitsRecorder(ledger, runCommitsEnv(deps.cfg.history, project ?? basename(folder)), { orderId: order.id, folder: order.folder }), ctx);
   const sendPlans = (cause: Cause | undefined): void => {
+    runCommits?.mark(cause);
     if (!deps.postPlan) return;
     const run = { project: project ?? basename(folder), folder, startSha: planStart, cause, orderId: order.id, chatId };
     // After the cards this run already started posting (ADR-0036), so a turn end never races them.
