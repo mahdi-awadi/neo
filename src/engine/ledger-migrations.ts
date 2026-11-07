@@ -793,6 +793,57 @@ CREATE INDEX idx_replay_runs_state ON replay_runs (state);
   `);
 }
 
+/** v24 (ADR-0096, W5 spec §11): "hosts and deploys". `hosts` (one row per deploy host: reachability, shim facts,
+ *  freeze), `deploys` (one row per proposed deploy or rollback, with its state machine; a partial unique index
+ *  allows one active and one open row per project and environment) and `policy_rules` (the built-in and operator
+ *  deploy-policy rules). Frozen once shipped. */
+function hostsAndDeploys(db: Database): void {
+  db.run(`
+CREATE TABLE hosts (
+  name TEXT PRIMARY KEY, env TEXT NOT NULL,
+  reachable INTEGER, fails INTEGER NOT NULL DEFAULT 0,
+  last_ok_at INTEGER, last_error TEXT, last_error_at INTEGER,
+  shim_version TEXT, shim_build TEXT, protocol INTEGER, docker_version TEXT, platform TEXT, disk_free_mb INTEGER,
+  status TEXT,
+  frozen INTEGER NOT NULL DEFAULT 0, frozen_reason TEXT, frozen_at INTEGER, acked_by TEXT, acked_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE deploys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL, folder TEXT NOT NULL, env TEXT NOT NULL, host TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL, step TEXT, attempt INTEGER NOT NULL DEFAULT 0,
+  manifest TEXT NOT NULL, manifest_hash TEXT NOT NULL, proposal_key TEXT NOT NULL,
+  sha TEXT NOT NULL, prev_sha TEXT, digests TEXT NOT NULL, prev_digests TEXT,
+  evidence_id INTEGER, policy_hash TEXT, migration_compat TEXT NOT NULL,
+  break_glass INTEGER NOT NULL DEFAULT 0, reason TEXT, cause TEXT,
+  proposed_by TEXT NOT NULL,
+  order_id TEXT, session_id TEXT, thread_id INTEGER, cause_msg_id INTEGER,
+  decision_id TEXT, card_chat_id INTEGER, card_message_id INTEGER,
+  approved_by TEXT, approved_ref TEXT, approved_at INTEGER,
+  ops TEXT,
+  host_job TEXT, restore_point TEXT, baseline TEXT, samples TEXT,
+  outcome TEXT,
+  rollback_of INTEGER,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER
+);
+CREATE UNIQUE INDEX idx_deploys_active ON deploys (project, env)
+  WHERE state IN ('approved','deploying','verifying','rolling_back','needs_operator','rollback_failed');
+CREATE UNIQUE INDEX idx_deploys_open ON deploys (project, env) WHERE state IN ('checking','proposed');
+CREATE INDEX idx_deploys_target ON deploys (project, env, id);
+CREATE INDEX idx_deploys_state ON deploys (state);
+
+CREATE TABLE policy_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_key TEXT NOT NULL UNIQUE, origin TEXT NOT NULL,
+  matcher TEXT NOT NULL, effect TEXT NOT NULL,
+  project TEXT, note TEXT,
+  created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_by TEXT, updated_at INTEGER
+);
+`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -817,6 +868,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 21, name: "own the PR", up: ownThePr },
   { version: 22, name: "index the why", up: indexTheWhy },
   { version: 23, name: "efficiency", up: efficiency },
+  { version: 24, name: "hosts and deploys", up: hostsAndDeploys },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good

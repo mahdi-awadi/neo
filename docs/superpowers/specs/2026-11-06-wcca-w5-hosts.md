@@ -421,7 +421,7 @@ Drivers: `compose` (docker compose with a pin file) and `coolify` (Coolify's loc
 | `bash-walk.ts` | `BashSegment` gains `assigns: Array<{ name: string; value: string }>` (leading `VAR=value` and `env VAR=value`), `stdin: "pipe" \| "redirect" \| undefined`; new pure helpers `sshCall(seg)` (user, host, port, jump hosts, remote words), `copyCall(seg)` (scp/rsync sources and destination), `exportCall(seg)` (export/unset/declare/typeset/readonly/local names). Existing callers and tests unchanged |
 | `governor.ts` | `setPolicy(p?, onMatch?)` (like `setHeldOutRoots`); `decide()` checks `policyHit` after the held-out, lane and cause rules and before `SAFE_TOOLS`; the result is the strictest of the policy verdict and today's verdict |
 | `github-actions-policy.ts` | nothing (the remote-change rule calls `publicationAction` on the remote words) |
-| `ledger-migrations.ts`, `ledger.ts` | v22 and its methods (§11); `AttentionSource` gains `"deploy"`; `recordDeploySeen` gains an optional `extra`; `deployHistory(project, limit, env?)` |
+| `ledger-migrations.ts`, `ledger.ts` | v24 and its methods (§11); `AttentionSource` gains `"deploy"`; `recordDeploySeen` gains an optional `extra`; `deployHistory(project, limit, env?)` |
 | `config.ts`, `producers/git.ts` | readers for `hosts`, `deploy`, `policy`, `neoEnv`; `readProjectsCfg` parses `environments` |
 | `producers/scan.ts`, `producers/probe.ts` | per-environment probes (§8.11) |
 | `incident-tick.ts`, `what-changed.ts`, `project-view.ts` | environment-aware deploy facts (§8.11) |
@@ -1064,7 +1064,7 @@ Deploys per week by final state; change failure rate = (`rolled_back` + `rollbac
 after `up` started) ÷ deploys that reached `up`; median minutes approved → `live`; mean minutes `needs_operator` →
 resolved; automatic rollbacks; refused proposals by reason. `--json` matches.
 
-## 11. Ledger v22 (frozen once shipped)
+## 11. Ledger v24 (frozen once shipped)
 
 ```sql
 CREATE TABLE hosts (
@@ -1207,9 +1207,9 @@ Host jobs have no engine timeout (W, none): a migration is never interrupted. Th
   protocol token, an unknown verb, a fourth token, non-base64url text, an op id outside `OP_ID_RE`, a name outside
   `NAME_RE`, an image without `@sha256:<64 hex>` are each refused with `bad_request`; `parseResponse` refuses non-JSON, a
   wrong `v`, a verb or op id that differs from the request, and output over the cap (never a success).
-- F.2 A v21 ledger with rows (a todo, an order, a verification) migrates to v22 with the same row counts and a
-  `.bak-v21`; the new tables are empty; a second active row for one project and environment throws; a second open row
-  throws; a second `migrate` does nothing. The v21 test pins its list to `version <= 21`.
+- F.2 A v23 ledger with rows (a todo, an order, a verification) migrates to v24 with the same row counts and a
+  `.bak-v23`; the new tables are empty; a second active row for one project and environment throws; a second open row
+  throws; a second `migrate` does nothing. The v23 test pins its list to `version <= 23`.
 - F.3 `transitionDeploy` moves only from a listed state and returns false otherwise; `insertProposal` returns the open row
   for the same proposal key, and otherwise supersedes the open row and inserts, in one transaction; `recordDeploySeen`
   with `extra` stores `env`/`by`; `deployHistory(project, n, "prod")` returns prod rows and env-less rows, newest first.
@@ -1449,7 +1449,7 @@ Host jobs have no engine timeout (W, none): a migration is never interrupted. Th
 
 ## 16. Rollout (after the operator's reload makes the build live; every step that touches a server has its own OK)
 
-1. Reload with everything off: v22 migrates; nothing visible changes. `/gated` names ADR-0095/0096.
+1. Reload with everything off: v24 migrates; nothing visible changes. `/gated` names ADR-0095/0096.
 2. Config, then a reload: the registry (`hosts`, `environments`, every target `owner: "external"`), `neoEnv.enabled:
    true`, `policy.prodRules: "observe"`, `policy.prodShellFolders: ["/home/prod-ops"]`. Run `/audit`. One week: read the
    `policy_match` events, fix the registry's names, count false matches.
@@ -1616,8 +1616,8 @@ operator-gated step (`plans.gatedStepPatterns`), and a list made only of such li
 starts. The rollout (§16) is the operator's and has no boxes.
 
 - [x] T1 (F) Domain types and the shim protocol — plan T1; AC F.1
-- [ ] T2 (F) Ledger v22 migration, three tables (§11) — plan T2; AC F.2
-- [ ] T3 (F) Ledger v22 methods and the W2 fact extensions (§11) — plan T3; AC F.3
+- [x] T2 (F) Ledger v24 migration, three tables (§11) — plan T2; AC F.2
+- [ ] T3 (F) Ledger v24 methods and the W2 fact extensions (§11) — plan T3; AC F.3
 - [ ] T4 (F) Config readers for hosts, environments and the new switches (§13) — plan T4; AC F.4
 - [ ] T5 (F) The project registry and its W6.1 contract (§4) — plan T5; AC F.5, 6.1.1, 6.1.2
 

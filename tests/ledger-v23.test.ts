@@ -12,10 +12,11 @@ const idx = (db: Database, t: string) => (db.query(`PRAGMA index_list(${t})`).al
 
 describe("F.1 migration v23", () => {
   test("v23 is the newest migration, named, and follows v22", () => {
-    const last = MIGRATIONS.at(-1)!;
+    const upTo = MIGRATIONS.filter((x) => x.version <= V);
+    const last = upTo.at(-1)!;
     expect(last.version).toBe(V);
     expect(last.name).toBe("efficiency");
-    expect(MIGRATIONS.at(-2)!.version).toBe(V - 1);
+    expect(upTo.at(-2)!.version).toBe(V - 1);
   });
 
   test("migration 23 upgrades a v22 ledger with rows; backup and reopen", () => {
@@ -31,7 +32,7 @@ describe("F.1 migration v23", () => {
     old.close();
 
     const db = new Database(path);
-    expect(migrate(db, { path })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
+    expect(migrate(db, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
     expect(existsSync(`${path}.bak-v${V - 1}`)).toBe(true);
     expect(tables.map((t) => count(db, t))).toEqual(before);
     for (const t of ["spend", "transcript_archives", "replay_entries", "replay_runs"]) expect(count(db, t)).toBe(0);
@@ -47,7 +48,7 @@ describe("F.1 migration v23", () => {
     db.close();
 
     const again = new Database(path);
-    expect(migrate(again, { path })).toEqual({ from: V, to: V, backup: undefined });
+    expect(migrate(again, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V, to: V, backup: undefined });
     again.close();
   });
 });
