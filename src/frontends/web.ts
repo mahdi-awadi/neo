@@ -169,6 +169,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         meter: deps.engine.meter, trust: deps.engine.trust, usage: deps.usage, trace: deps.engine.trace,
         reply: (_c, text, project) => channel.notify(text, project),
         askApproval: async () => "deny",
+        todo: deps.engine.todo, // a customer dispatch the project cannot take now waits in the queue (ADR-0093)
       });
       return Response.json({ ok: true, result }, { headers: { "cache-control": "no-store" } });
     }

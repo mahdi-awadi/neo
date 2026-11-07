@@ -161,6 +161,8 @@ export interface DashTodo {
   /** A side-lane todo (ADR-0057) and its kind. Absent = the main lane. */
   lane?: "side";
   kind?: LaneKind;
+  /** A customer session's todo (ADR-0093): the console labels it so. */
+  customer?: true;
   /** The order's size (ADR-0072), who set it (absent on rows before ledger v18) and its latest move up. */
   size: OrderSize;
   sizeBy?: SizeBy;
@@ -208,6 +210,7 @@ export function activeTodos(ledger: Ledger, folder?: string, now: number = Date.
       ...(t.waitingOn ? { waitingOn: t.waitingOn } : {}),
       ...(wait ? (wait.limit ? { limitResumesAt: wait.resumesAt } : { apiResumesAt: wait.resumesAt }) : {}),
       ...(t.lane === "side" && t.laneKind ? { lane: "side" as const, kind: t.laneKind } : {}),
+      ...(t.createdBy === "customer" ? { customer: true as const } : {}),
       ...sizeOf(t),
     };
   });
@@ -228,6 +231,8 @@ export interface TodoDetail {
   brief: string;
   lane: "main" | "side";
   kind?: LaneKind;
+  /** A customer session's todo (ADR-0093): the console labels it so. */
+  customer?: true;
   status: TodoRow["status"];
   /** The 1-based place in the main queue; 0 when not queued there. */
   position: number;
@@ -339,6 +344,7 @@ export function todoDetail(ledger: Ledger, id: number, now: number = Date.now())
     brief: cap(t.brief),
     lane: t.lane,
     ...(t.lane === "side" && t.laneKind ? { kind: t.laneKind } : {}),
+    ...(t.createdBy === "customer" ? { customer: true as const } : {}),
     status: t.status,
     position,
     createdAt: t.createdAt,

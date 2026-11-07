@@ -178,6 +178,7 @@
     "sideLanes": "Side lanes",
     "sideRunning": "▷ side · {{kind}} · running {{age}}",
     "sideWaiting": "▷ side · {{kind}} · waits for a side slot",
+    "customerKind": "customer · {{kind}}",
     "kind": {
       "read-only": "read-only",
       "ops": "ops",
@@ -662,6 +663,9 @@
     "unpinned": "Unpinned",
     "hidden": "Taken off the list"
   },
+  "acceptance": {
+    "customerBranch": "A customer session changed code on branch {{branch}} (todo {{todo}}). Read its diff before you accept; accepting queues the merge."
+  },
   "todoDetail": {
     "close": "Close",
     "open": "Open todo #{{id}}",
@@ -672,6 +676,7 @@
     "lane": "Lane",
     "laneMain": "main queue",
     "laneSide": "side lane · {{kind}}",
+    "laneCustomer": "customer session · {{kind}}",
     "state": "State",
     "position": "place {{pos}} in the queue",
     "created": "Created",

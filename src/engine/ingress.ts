@@ -10,6 +10,7 @@ import { faults } from "./fault";
 import type { Cause } from "./ledger";
 import { CUSTOMER_ENV, NO_DISPATCHER } from "./customer-session";
 import type { SessionLane } from "./lanes";
+import type { TodoLauncher } from "./todo-queue";
 
 /** The title of an ingress brief's thread — fixed, so no customer text reaches the operator's thread list. */
 export const INGRESS_TITLE = "ingress brief";
@@ -85,6 +86,13 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     // A customer run has no dispatcher session: its results go to the operator's notice stream only.
     dispatcher: NO_DISPATCHER,
   };
+}
+
+/** The launcher customer todos start with (ADR-0093): the customer chat and the ingress deps, so a queued
+ *  customer brief runs fenced exactly as a direct one — never with the operator's deps. `reply` is where the
+ *  customer run's lines go (the operator's notice stream). */
+export function customerLauncher(base: DispatchDeps, cfg: NeoConfig, reply: DispatchDeps["reply"]): TodoLauncher {
+  return { deps: ingressToolDeps({ ...base, cfg, askApproval: async () => "deny", reply }), replyChat: CUSTOMER_CHAT };
 }
 
 export class TaintedIsolationUnavailable extends Error {

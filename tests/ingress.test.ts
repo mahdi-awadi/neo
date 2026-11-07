@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { runCompanyBrief, denyAllTrust } from "../src/engine/ingress";
+import { runCompanyBrief, denyAllTrust, customerLauncher } from "../src/engine/ingress";
+import { NO_DISPATCHER } from "../src/engine/customer-session";
 import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import { createMeter } from "../src/engine/budget";
@@ -297,4 +298,17 @@ test("CF.6 a tainted brief leaves the company running and its own entry is gone 
   expect(out).toContain("boom");
   expect(registry.getDefault()?.status).toBe("running");
   expect(registry.list().some((s) => s.lane?.customer)).toBe(false);
+});
+
+test("customerLauncher: the customer chat, operator-only deps stripped, nothing trusted, no dispatcher", () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  const base = { ...ingressDeps(registry, ledger), postDecision: (() => {}) as never, trust: { isTrusted: () => true, setTrust: () => {}, list: () => [], noteProject: () => true } };
+  const lines: string[] = [];
+  const l = customerLauncher(base, base.cfg, (_c, t) => void lines.push(t));
+  expect(l.replyChat).toBe(CUSTOMER_CHAT);
+  expect(l.deps.postDecision).toBeUndefined();
+  expect(l.deps.trust.isTrusted("/home/gold")).toBe(false);
+  expect(l.deps.dispatcher).toBe(NO_DISPATCHER);
+  void l.deps.reply(CUSTOMER_CHAT, "hello", "gold");
+  expect(lines).toEqual(["hello"]);
 });

@@ -604,7 +604,7 @@ function renderTodos(): void {
       }
       const row = document.createElement("div");
       row.className = "rrow";
-      const kind = x.lane === "side" ? tx(`queue.kind.${x.kind}`) : "";
+      const kind = x.lane === "side" ? (x.customer ? tx("queue.customerKind", { kind: tx(`queue.kind.${x.kind}`) }) : tx(`queue.kind.${x.kind}`)) : "";
       const lead =
         x.lane === "side"
           ? x.status === "running"
@@ -1979,7 +1979,7 @@ function renderTodoSheet(d: Any): void {
   $("tdhead").innerHTML = `${ltr("#" + d.id)} <span class="tchip">${esc(tx(`todoDetail.status.${d.status}`))}</span>`;
   const rows: Array<[string, string]> = [
     ["todoDetail.project", iso(d.project)],
-    ["todoDetail.lane", d.lane === "side" ? tx("todoDetail.laneSide", { kind: iso(tx(`queue.kind.${d.kind}`)) }) : esc(tx("todoDetail.laneMain"))],
+    ["todoDetail.lane", d.lane === "side" ? tx(d.customer ? "todoDetail.laneCustomer" : "todoDetail.laneSide", { kind: iso(tx(`queue.kind.${d.kind}`)) }) : esc(tx("todoDetail.laneMain"))],
     ["todoDetail.state", esc(tx(`todoDetail.status.${d.status}`)) + (d.position ? " · " + tx("todoDetail.position", { pos: ltr(d.position) }) : "")],
     ["todoDetail.size", sizeRowHtml(d, FMT)],
     ["todoDetail.created", when(d.createdAt)],

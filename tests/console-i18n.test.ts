@@ -342,3 +342,21 @@ test("review 8: the console project page shows the incident line from the catalo
   for (const key of ["pj.sect.incidents", "pj.incidents"]) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
   expect(EN.get("pj.incidents")).toBe("{{open}} open · {{reopened}} reopened");
 });
+
+test("CF.27 the customer-branch strings exist in both catalogues; the Arabic line keeps the branch and todo number left-to-right", async () => {
+  for (const key of ["acceptance.customerBranch", "todoDetail.laneCustomer", "queue.customerKind"]) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
+  const { customerBranchText } = await import("../src/engine/todo-queue");
+  const text = customerBranchText("customer/k1", 12);
+  // Both languages are in the stored text, and each number/branch is an LTR isolate (U+2066 … U+2069).
+  const isolated = (s: string) => s.includes("\u2066customer/k1\u2069") && s.includes("\u2066#12\u2069");
+  const [enPart, arPart] = text.split(" · ");
+  expect(isolated(enPart!)).toBe(true);
+  expect(isolated(arPart!)).toBe(true);
+  expect(arPart).toMatch(/[\u0600-\u06FF]/);
+  expect(text).not.toContain("{{");
+});
+
+test("CF.27 the console labels a customer todo through the catalogue (todo sheet lane and queue row)", () => {
+  expect(APP).toContain('"todoDetail.laneCustomer"');
+  expect(APP).toContain('tx("queue.customerKind"');
+});

@@ -222,7 +222,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   company; `recordSession(order.id, …)` only; remove the entry in `finally`).
 - [x] **Step 4: Run the tests** — PASS; the existing "company left idle" test still passes (the company was idle and
   stays idle).
-- [ ] **Step 5: Commit** — `git commit -m "fix(customer): the ingress run is a customer session of its own, never the company's (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "fix(customer): the ingress run is a customer session of its own, never the company's (ADR-0093)"`
 
 ### Task 5: The project hop always runs as a customer session
 
@@ -262,7 +262,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   session; the reply text of §4.4. The old `if (replyChat === CUSTOMER_CHAT) markCustomerDriven(session.id)` on a
   reused session goes.
 - [x] **Step 4: Run the tests** — PASS; `tests/dispatch*.test.ts` and `tests/todo-lanes.test.ts` pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "fix(customer): a customer dispatch never enters, resumes or reuses an operator session (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "fix(customer): a customer dispatch never enters, resumes or reuses an operator session (ADR-0093)"`
 
 ### Task 6: Never the other way
 
@@ -286,7 +286,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - [x] **Step 3: Implement** the refusals (before any follow-up, resume or focus).
 - [x] **Step 4: Run the tests** — PASS; `tests/pipeline.test.ts`, `tests/commands.test.ts`, `tests/web-channel.test.ts`
   pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "fix(customer): operator input never goes into a customer session (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "fix(customer): operator input never goes into a customer session (ADR-0093)"`
 
 ## Phase B — waiting and the operator's check
 
@@ -304,7 +304,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - Produces: `TodoRow.createdBy: "operator" | "company" | "customer"`; `TodoQueue.setCustomerLauncher(fn: () => TodoLauncher | undefined): void`;
   events `todo_launch_refused` (reason `launcher_origin`) and `todo_waits_launcher`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `CF.17` `ledger.addTodo({ …, createdBy: "customer" })` reads back `"customer"`; `"operator"` and `"company"` as before.
   - `CF.18` `submit({ project: "gold", brief, workClass: "background" }, customerDeps, CUSTOMER_CHAT)`: with the slot
     full (a running customer todo) → one queued todo, `lane: "side"`, `createdBy: "customer"`, `size: "big"`, kind
@@ -317,12 +317,12 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
     launcher's deps (`lastSeen` untouched by customer submits).
   - `CF.21` `toMainLane` on a customer todo sets it `cancelled` with "customer work never runs in the main lane"; a
     running customer todo does not make an operator side brief wait (`lanes.maxSidePerProject: 1`).
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** spec §4.3: the ledger value; `submit`'s customer branch first; `launch` checks
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** spec §4.3: the ledger value; `submit`'s customer branch first; `launch` checks
   `(t.createdBy === "customer") === (l.replyChat === CUSTOMER_CHAT)` before `dispatchToProject`; one
   `launcherFor(t, l)` used by `release` and `releaseSide`; `lastSeen` only for non-customer submits; customer caps
   from `customerSessions`, operator side caps counting operator side todos only.
-- [ ] **Step 4: Run the tests** — PASS; `tests/todo-queue.test.ts`, `tests/todo-lanes.test.ts`, `tests/todo-sizes.test.ts`,
+- [x] **Step 4: Run the tests** — PASS; `tests/todo-queue.test.ts`, `tests/todo-lanes.test.ts`, `tests/todo-sizes.test.ts`,
   `tests/todo-retry.test.ts` pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "feat(customer): customer todos wait in the queue; only the customer path can start one (ADR-0093)"`
 
@@ -338,12 +338,12 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - Consumes: `ingressToolDeps` (Task 3), `setCustomerLauncher` (Task 7).
 - Produces: `customerLauncher(...)` → `{ deps: ingressToolDeps({ ...base, cfg, askApproval: deny, reply }), replyChat: CUSTOMER_CHAT }`.
 
-- [ ] **Step 1: Write the failing tests** — `customerLauncher(operatorDeps, cfg, reply)` has `replyChat === CUSTOMER_CHAT`,
+- [x] **Step 1: Write the failing tests** — `customerLauncher(operatorDeps, cfg, reply)` has `replyChat === CUSTOMER_CHAT`,
   `deps.postDecision === undefined`, `deps.trust.isTrusted(x) === false`, `deps.dispatcher === NO_DISPATCHER`;
   `CF.22`: the wiring test sees telegram set both launchers and both ingress deps carry the queue.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** the helper and the three one-line wirings.
-- [ ] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** the helper and the three one-line wirings.
+- [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
 - [ ] **Step 5: Commit** — `git commit -m "feat(customer): both frontends give customer work the queue and its own launcher (ADR-0093)"`
 
 ### Task 9: A customer branch waits for the operator's check
@@ -359,7 +359,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   `queueHeldMerge`).
 - Produces: the engine acceptance item `{ id: "customer-branch", kind: "required-human", text }`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `CF.23` a customer `code` todo whose end is ok with `lane: { branch: "customer/k1", base: "dev", commits: 2 }` →
     status `awaiting-acceptance`, one acceptance item with id `customer-branch`, a `todo_lane_merge_held` event, and
     no other todo.
@@ -369,9 +369,9 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   - `CF.26` a failed end with `commits: 2` → no merge, no acceptance, the line says the branch is kept.
   - `CF.27` both catalogues have `acceptance.customerBranch` and the customer labels; the rendered Arabic line keeps
     `customer/k1` and `#12` left-to-right (the existing rendered-check helper).
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** spec §4.5.
-- [ ] **Step 4: Run the tests** — PASS; `tests/acceptance.test.ts` and `tests/todo-verify.test.ts` pass unedited.
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** spec §4.5.
+- [x] **Step 4: Run the tests** — PASS; `tests/acceptance.test.ts` and `tests/todo-verify.test.ts` pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "feat(customer): a customer branch is merged only after the operator accepts it (ADR-0093)"`
 
 ### Task 10: Docs, security scan, review

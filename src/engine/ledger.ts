@@ -769,7 +769,7 @@ export interface Ledger {
   /** `retryAt: null` clears it. */
   updateTodo(
     id: number,
-    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "brief" | "lane" | "summary" | "size" | "sizeBy" | "passes">> & {
+    patch: Partial<Pick<TodoRow, "status" | "orderId" | "result" | "startedAt" | "endedAt" | "attempts" | "brief" | "lane" | "summary" | "size" | "sizeBy" | "passes" | "acceptance">> & {
       retryAt?: number | null;
       /** `null` clears the previous attempt's failure classification. */
       failure?: string | null;
@@ -959,7 +959,7 @@ export interface NewTodo {
   brief: string;
   team?: "frontend-backend";
   workClass: "interactive" | "background";
-  createdBy: "operator" | "company";
+  createdBy: "operator" | "company" | "customer";
   /** The message (and thread) this todo came from, when known. */
   cause?: Cause;
   /** The plan an Execute tap made this todo for (ADR-0019). */
@@ -2622,11 +2622,11 @@ export function openLedger(
       const cols: Record<string, string> = {
         status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
         attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
-        lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes",
+        lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes", acceptance: "acceptance",
       };
       const sets = Object.entries(patch)
         .filter(([k, v]) => k in cols && v !== undefined)
-        .map(([k, v]): [string, unknown] => [k, (k === "sizeUp" || k === "passes") && v !== null ? JSON.stringify(v) : v]);
+        .map(([k, v]): [string, unknown] => [k, (k === "sizeUp" || k === "passes" || k === "acceptance") && v !== null ? JSON.stringify(v) : v]);
       if (sets.length === 0) return;
       db.query(`UPDATE project_todos SET ${sets.map(([k]) => `${cols[k]} = ?`).join(", ")} WHERE id = ?`).run(
         ...sets.map(([, v]) => v as string | number | null),
@@ -3334,7 +3334,7 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     brief: r.brief,
     team: r.team === "frontend-backend" ? "frontend-backend" : undefined,
     workClass: r.work_class === "interactive" ? "interactive" : "background",
-    createdBy: r.created_by === "operator" ? "operator" : "company",
+    createdBy: r.created_by === "operator" ? "operator" : r.created_by === "customer" ? "customer" : "company",
     createdAt: r.created_at,
     status: r.status as TodoStatus,
     position: r.position,

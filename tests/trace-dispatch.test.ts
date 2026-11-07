@@ -311,7 +311,7 @@ test("an untainted ingress brief is rooted with a neutral title and its cause tr
   }) as never;
   const customerText = "Customer Ahmed asks: where is my order #7?";
   await runCompanyBrief(customerText, { ...s.deps, cfg: s.cfg, run });
-  expect(dispatched).toContain("dispatched to eticket-v3");
+  expect(dispatched).toContain("started as a customer session (read-only) of"); // ADR-0093: a customer brief runs in its own fenced session
 
   const threads = s.db().query(`SELECT id, origin, title FROM threads WHERE origin = 'ingress'`).all() as Array<{ id: number; origin: string; title: string }>;
   expect(threads).toHaveLength(1);
@@ -325,7 +325,7 @@ test("an untainted ingress brief is rooted with a neutral title and its cause tr
   s.runs[0]!.finish({ ok: true, sessionId: "s1", summary: "order 7 ships tomorrow", costUsd: 0 });
   await settle();
   const inbox = s.db().query(`SELECT cause_msg_id, thread_id FROM dispatcher_inbox`).all();
-  expect(inbox).toEqual([{ cause_msg_id: root, thread_id: root }]);
+  expect(inbox).toEqual([]); // ADR-0093 CF.12: a customer run sends no dispatcher report
   const start = s.db().query(`SELECT msg_id FROM events WHERE kind = 'dispatch_start'`).get();
   expect(start).toEqual({ msg_id: root });
   // No thread title or line anywhere carries the customer's text.

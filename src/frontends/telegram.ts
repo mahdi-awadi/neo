@@ -37,7 +37,7 @@ import { routeReply, answerDecision } from "../engine/reply-routing";
 import { handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
 import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
-import { TaintedIsolationUnavailable, type IngressDeps } from "../engine/ingress";
+import { customerLauncher, TaintedIsolationUnavailable, type IngressDeps } from "../engine/ingress";
 import { deliverChunked, projectHashtag } from "../engine/format";
 import { createFloodGate, isToolStepLine, type FloodGate } from "./telegram-flood";
 import { handleToolCardTap } from "./telegram-tool-cards";
@@ -569,6 +569,15 @@ export function createTelegramBot(
     return chat === undefined ? undefined : { deps: dispatchDepsFrom(pipelineDeps(), chat), replyChat: chat };
   });
 
+  // Customer todos (ADR-0093) start only with the customer launcher: the ingress deps (operator-only deps
+  // stripped, nothing trusted, every escalation denied), the customer chat, lines to the admin DM.
+  reload?.todo?.setCustomerLauncher(() => {
+    const chat = admin.adminId();
+    return chat === undefined
+      ? undefined
+      : customerLauncher(dispatchDepsFrom(pipelineDeps(), chat), cfg, (_cid, text, project) => faults.contain("telegram.send", () => sendWorkerLine(chat, text, { project }), { project }));
+  });
+
   // Deps for running the company to draft a customer reply — identical to the web path: stream
   // progress back to this chat, and auto-deny risky tools (customer work never auto-approves).
   const briefDeps = (chatId: number): IngressDeps => ({
@@ -582,6 +591,7 @@ export function createTelegramBot(
     // operator's chat (the web path likewise ignores the cid and notifies its own channel).
     reply: (_cid, text, project) => faults.contain("telegram.send", () => sendWorkerLine(chatId, text, { project }), { project }),
     askApproval: async () => "deny",
+    todo: reload?.todo, // ADR-0093: the same queue the launcher above serves
     trace, // a tainted (customer) brief is never rooted — ingress decides; an untainted one gets its root
   });
 
