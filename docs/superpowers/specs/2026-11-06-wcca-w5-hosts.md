@@ -1623,7 +1623,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 
 **Checkpoint F:** tsc + tests green, commit
 
-- [ ] T6 (P) Shell reader additions: assignments, stdin, ssh, scp and export calls (§3.17) — plan T6; AC 5.4.2 reader half
+- [x] T6 (P) Shell reader additions: assignments, stdin, ssh, scp and export calls (§3.17) — plan T6; AC 5.4.2 reader half
 - [ ] T7 (P, after T6) The policy matcher: floors, built-in rules, operator rules, modes (§7) — plan T7; AC 5.4.1–5.4.13 matcher level
 - [x] T8 (P) Manifest, hash and migration compatibility (§8.2, §8.6) — plan T8; AC 5.5.3, compatibility rows of 5.5.1
 - [x] T9 (P) The health judge (§8.5) — plan T9; AC 5.5.9 judge level
