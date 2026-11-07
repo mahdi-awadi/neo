@@ -1872,3 +1872,49 @@ so the index fits its load limit; feedback and user notes are never changed. _Av
 25 KB, config); lines past it are not loaded. _Avoid_: cap, max size.
 
 **Embed priority**: The order of source kinds in which the indexer embeds waiting chunks. _Avoid_: queue order.
+
+**Spend entry** (ADR-0090): What one SDK result (a Claude turn) or one Codex turn cost, booked once in the ledger: its
+tokens, the USD proxy, the session, the run and the work class that spent it. It holds the change from the session's
+booked total, never the running total. _Avoid_: cost row, usage row, charge (the window budget's word).
+
+**Booked total**: The last running total booked for an SDK session. The next result of that session is measured from
+it, also after a resume or a fork, so no history is booked twice. _Avoid_: watermark, baseline, cumulative.
+
+**Limit window**: One of the subscription's rate-limit windows (5-hour, 7-day, per-model 7-day), known by its reset
+time. Anthropic reports how much of it is used. _Avoid_: window budget (the engine's own USD device), quota, rate
+limit (that is a refusal).
+
+**Window share**: How much of a limit window is used, as Anthropic reports it: a fraction from 0 to 1, given near the
+limit or with a warning. One per limit window. _Avoid_: utilisation (fine as the SDK field name in code), usage, quota.
+
+**Spend share**: A part of the tokens Neo booked in one limit window: interactive against background, or one source
+against the rest. Measured from spend entries and shown beside the window share. It never estimates how big the window
+is. _Avoid_: window share (that is Anthropic's figure), cost split.
+
+**Window guard**: A throttle on the window share instead of the window budget. While a limit window is at or over the
+reserve line, the engine holds background work. Off, observing or enforcing; it never holds the operator's own work.
+_Avoid_: rate limit (Anthropic's refusal), cap, pause.
+
+**Stable prefix** (ADR-0091): The start of a worker's prompt that is the same for every dispatch: Claude Code's system
+prompt with Neo's rules block appended, holding no folder, order, time or id, so the prompt cache serves it to each new
+session. In a Codex run, it is the rules block at the start of the input. _Avoid_: preamble (the brief-carried form),
+header.
+
+**Transcript archive**: The engine's compressed copy of a worker's transcript, taken just before the SDK compacts it
+and kept for a set time, so the CLI may trim the live file. It is never searched; the task history is the one
+searchable archive. _Avoid_: backup, history, log.
+
+**Docs audit**: The engine's zero-token check of a project's instruction and decision files: a long CLAUDE.md or
+memory index, a rule file without path scopes, an ADR superseded without saying so, a duplicate ADR number, a link to
+a missing file. Its findings are housekeeping items. _Avoid_: docs sweep (the model loop that edits docs), lint.
+
+**Replay cohort**: A named, fixed set of past todos with recorded verdicts. Each is run again from its starting
+commit, under its frozen policy, with the current harness, so a harness change is compared like for like on verdict,
+tokens, interventions and time. _Avoid_: benchmark, test set, eval.
+
+**Replay run**: One cohort entry run again in its own worktree, with no operator surfaces. Its questions get a fixed
+answer and are counted, and nothing leaves the host. _Avoid_: rerun, retry (that is a todo's).
+
+**Return contract**: The shape of the final report every helper agent Neo ships must give: findings or changes as
+`path:line` items, the commands run and their result, what is open, and no pasted files. _Avoid_: summary format,
+output spec.

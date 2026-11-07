@@ -1618,3 +1618,16 @@ is the one project memory: `/memory`, `/correct`, `/memory forget`, health items
 `corrections-review` loop, and an over-limit index through `memory-tidy`; both loops are off and observed by default.
 Checked end to end by `bun tools/history/w7-check.ts`. Docs: `docs/history.md`, `docs/memory.md`. Built on dev, live
 after the next reload.
+
+## 2026-11-07 — Count tokens once, cache the rules, replay like for like (W4, ADR-0090, ADR-0091, ledger v23)
+
+Every SDK result is now booked once in the ledger (`spend` journal): the change from the session's booked total, tagged
+with the session, the run and the work class. The meter, `/usage`, the dashboard, the console and the metrics read that
+journal, so a resumed session no longer counts twice. The standing rules can ride in the cached system prompt
+(`briefs.carrier: "system"`, off by default). The context size comes from the stream and the SDK (`context.live`), and a
+worker transcript is archived before compaction (`transcripts.archive`). Helper agents get config caps and one return
+contract. A zero-token docs audit (`docs-audit` loop) raises housekeeping items, and the docs sweep wakes a model only
+on a day with commits (`docs-changed` gate). Replay cohorts (`/replay`, `tools/replay.ts`) compare harness changes on
+the same past todos. Everything new is off by default. Probe answers: `docs/sdk-notes.md`. Checked end to end by
+`bun tools/w4-check.ts`. Docs: `docs/CONFIG.md`, `docs/loops.md`, `docs/metrics.md`. Built on dev (commits 2520961 to
+737686a), not live; going live is the operator's reload.

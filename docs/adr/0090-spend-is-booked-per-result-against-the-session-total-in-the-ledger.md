@@ -1,7 +1,7 @@
 # Spend is booked once per SDK result, against the session's booked total, in the ledger
 
-**Status:** proposed (2026-11-07). World-class plan W4.1 and review focus 10. It waits for the operator to approve the
-W4 spec. Not built.
+**Status:** accepted (2026-11-07). World-class plan W4.1 and review focus 10. The operator approved the W4 spec and
+plan. Built on `dev` in commits 2520961 to 737686a (W4 T1-T25), not live.
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w4-efficiency.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w4.md`.
 Related: ADR-0001 (the interactive reserve holds background work only), ADR-0013 (context windows from the SDK),
 ADR-0021 (context policy), ADR-0050 (consult forks), ADR-0085 (tokens per verified-solved task), ADR-0086 (loop

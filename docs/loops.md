@@ -224,7 +224,23 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
 | `incident-sweep` | `error-sweep` | `incidents.enabled`, verify mode not `off` and the bug flow on for the project, the daily todo cap has room, and an open incident is picked (in observe mode it only lists what it would queue) |
 | `incident-actions` | `incident-actions` | never wakes a worker: it reconciles the attention items for live incidents (`incidents.actionGraceDays`) and reports that |
 | `pr-reactions` | `pr-reactions` | `pr.links.enabled` and a linked PR has a new failed check at its head or new review text from an allowed author; it queues one round todo per link (ADR-0097) |
+| `docs-audit` | `docs-audit` | never wakes a worker: it audits the folder's docs and raises or resolves housekeeping items (ADR-0090) |
+| `docs-changed` | `docs-sweep` | the last `docsAudit.lookbackHours` hours hold a commit; the commits and audit findings go into the prompt |
 | `dep-updates` | `dep-updates` | `pr.deps.enabled` and dependency-update PRs are open and the set changed (or a "not now" answer is old enough); it raises the one dependency card (ADR-0097) |
+
+### `docs-audit` and the docs sweep's gate (W4, ADR-0090)
+
+Built on `dev`, not live. Config: `docsAudit` in `docs/CONFIG.md`. Both loops are off by default.
+
+- **`docs-audit`** is a script-only loop (nightly, `30 4 * * *`) with the built-in gate `docs-audit`. It uses zero
+  tokens and never edits a file. It checks a long CLAUDE.md, a rule file without path scopes, an ADR superseded without
+  saying so, a duplicate ADR number and a link to a missing file. Each finding becomes a housekeeping item (source
+  `docs`); a finding that is fixed resolves its item. A file it cannot read is recorded once as
+  `docs_audit_unreadable`, and then nothing is resolved. In observe mode it lists what it would raise. An example
+  definition is `docs/loops/docs-audit.example.json`.
+- **`docs-sweep`** now has the built-in gate `docs-changed`. It reads `git log` for the last `docsAudit.lookbackHours`
+  hours. No commit means a quiet skip and no model run. Commits mean a fire, and the gate output (the commits with
+  their files, and the audit findings) goes into the prompt. A folder that is not a git repository is a gate error.
 
 ### PR reactions and dependency updates (W3, ADR-0097)
 

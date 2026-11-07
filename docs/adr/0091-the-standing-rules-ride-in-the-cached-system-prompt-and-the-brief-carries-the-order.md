@@ -1,8 +1,9 @@
 # The standing rules ride in the cached system prompt; the brief carries only the order
 
-**Status:** proposed (2026-11-07). World-class plan W4.2, and plan decision 11 (the preamble ceiling). It is built
-behind a switch that stays off (`briefs.carrier: "brief"`). The operator decides when to switch it, after a replay
-comparison (operator decision D-W4-2 in the spec). Not built.
+**Status:** accepted (2026-11-07). World-class plan W4.2, and plan decision 11 (the preamble ceiling). The operator
+approved the W4 spec and plan. Built on `dev` in commits 2520961 to 737686a (W4 T1-T25), not live. It is behind a
+switch that stays off (`briefs.carrier: "brief"`). The operator decides when to switch it, after a replay comparison
+(operator decision D-W4-2 in the spec).
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w4-efficiency.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w4.md`.
 Related: ADR-0005 (pinned models), ADR-0055 (stay alive), ADR-0063 (standing rules), ADR-0072 (order sizes), ADR-0081
 (publication permission), ADR-0083 (lead and implementer), ADR-0090 (spend journal), ADR-0101 (complete, then act).
