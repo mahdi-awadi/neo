@@ -24,6 +24,7 @@ import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
 import { CUSTOMER_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
+import type { DeployKind, DeployManifest, DeployState, DeployStep, Environment, HealthSample, MigrationCompat } from "./deploy-types";
 
 /** Generous cap on persisted reply-routes — the ledger is the source of truth, so this only bounds
  *  ancient rows the operator will never reply to. One tiny row per sent worker message. */
@@ -188,7 +189,7 @@ export interface BootRow {
 
 /** Where an attention item comes from (spec §7): one producer per source. */
 /** `note`: a project note (ADR-0043) — raised by a worker tool, never by a scan. */
-export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident" | "docs";
+export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident" | "docs" | "deploy";
 export type AttentionSeverity = "high" | "normal" | "low";
 
 /** What a producer reports: one finding, identified by (project, kind, key). */
@@ -1135,9 +1136,55 @@ export interface Ledger {
   noticeDay(name: string, kind: "cap" | "gate"): string | undefined;
   setNoticeDay(name: string, kind: "cap" | "gate", day: string): void;
   /** Record that a project's deployed sha changed (event `deploy_seen`). */
-  recordDeploySeen(project: string, folder: string, from: string | undefined, to: string, at: number, branch?: string): void;
-  /** The project's deploy changes, newest first. */
-  deployHistory(project: string, limit: number): Array<{ from?: string; to: string; at: number }>;
+  recordDeploySeen(
+    project: string, folder: string, from: string | undefined, to: string, at: number, branch?: string,
+    extra?: { env?: Environment; by?: "neo" | "probe"; deployId?: number; digests?: Record<string, string> },
+  ): void;
+  /** The project's deploy changes, newest first. With `env`: rows of that environment plus env-less rows. */
+  deployHistory(project: string, limit: number, env?: Environment): Array<{ from?: string; to: string; at: number }>;
+
+  // ---- Deploys, hosts and policy rules (W5, ADR-0096; ledger v24). Parameterized SQL only. ----
+  /** Propose a deploy in one transaction: the same `proposalKey` as the open row (checking or proposed) gives
+   *  `{ existing }`; otherwise the open row becomes `superseded` and the new row is inserted (default state `checking`).
+   *  A throwing insert rolls the supersede back. */
+  insertProposal(d: NewDeploy, at: number): { row: DeployRow; supersededIds: number[] } | { existing: DeployRow };
+  /** Compare-and-set: move row `id` from one of `from` to `to` and apply `patch` (undefined values are skipped).
+   *  True when exactly one row changed; false when the state moved first or a unique index holds the target. */
+  transitionDeploy(id: number, from: DeployState[], to: DeployState, patch: DeployPatch, at: number): boolean;
+  /** Patch a row only while it is in `state` (state unchanged). True when one row changed. */
+  patchDeploy(id: number, state: DeployState, patch: DeployPatch, at: number): boolean;
+  deployById(id: number): DeployRow | undefined;
+  /** The row holding the host for the target (approved, deploying, verifying, rolling_back, needs_operator, rollback_failed). */
+  activeDeploy(project: string, env: Environment): DeployRow | undefined;
+  /** The row waiting for the revision check or the operator (checking or proposed). */
+  openDeploy(project: string, env: Environment): DeployRow | undefined;
+  /** The target's deploys, newest first. */
+  deploysFor(project: string, env: Environment, limit: number): DeployRow[];
+  /** Every row in one of the states, oldest first. */
+  deploysInStates(states: readonly DeployState[]): DeployRow[];
+  /** Rows created at or after `since`, oldest first (the metrics tool computes the rates). */
+  deployMetrics(since: number): DeployRow[];
+  /** The first contact with a host: inserts the row when missing, never overwrites one. */
+  ensureHostRow(name: string, env: Environment, at: number): void;
+  /** A good read of the host: reachable, `fails` back to 0. Updates an existing row only. */
+  upsertHostStatus(name: string, facts: HostFacts, at: number): void;
+  /** A failed call: `fails` + 1, reachable false. Returns the new `fails` (0 when the host has no row). */
+  recordHostFailure(name: string, error: string, at: number): number;
+  hostRow(name: string): HostRow | undefined;
+  hostRows(): HostRow[];
+  freezeHost(name: string, reason: string, at: number): void;
+  /** The operator acknowledged an unknown host op: unfreezes, records who and when. */
+  ackHost(name: string, by: string, at: number): void;
+  policyRows(): PolicyRuleRow[];
+  /** Insert the built-in rules that do not exist yet (by key). An existing row, and its effect, is never touched. */
+  ensureBuiltinRules(rows: readonly BuiltinRule[], at: number): void;
+  setRuleEffect(key: string, effect: PolicyEffect, by: string, at: number): boolean;
+  /** Add an operator rule; returns its key `op-<n>`. */
+  addOperatorRule(r: NewOperatorRule, at: number): string;
+  /** Remove an operator rule (a built-in is never removed). */
+  removeOperatorRule(key: string): boolean;
+  /** W1: the end time of the newest passing verification of exactly this folder, head sha and policy hash. */
+  passingVerificationAt(folder: string, sha: string, policyHash: string): number | undefined;
   /** Events of the given kinds in [since, until), oldest first, at most `limit`; optional folder and `data.project`.
    *  `newestFirst` keeps the NEWEST `limit` rows instead, returned newest first. */
   eventsInWindow(opts: { kinds: string[]; folder?: string; project?: string; since: number; until: number; limit: number; newestFirst?: boolean }): EngineEvent[];
@@ -1188,6 +1235,110 @@ export interface Ledger {
 
 // ---- Find the bug types (WCCA W2, ADR-0086) ----
 export const DEPLOY_SEEN = "deploy_seen";
+
+// ---- Deploys, hosts and policy rules (W5, ADR-0096) ----
+export type PolicyEffect = "deny" | "ask" | "ask_trusted" | "off";
+export interface DeployRow {
+  id: number; project: string; folder: string; env: Environment; host: string; kind: DeployKind;
+  state: DeployState; step?: DeployStep; attempt: number;
+  manifest: DeployManifest; manifestHash: string; proposalKey: string;
+  sha: string; prevSha?: string; digests: Record<string, string>; prevDigests?: Record<string, string>;
+  evidenceId?: number; policyHash?: string; migrationCompat: MigrationCompat;
+  breakGlass: boolean; reason?: string; cause?: string;
+  proposedBy: string; orderId?: string; sessionId?: string; threadId?: number; causeMsgId?: number;
+  decisionId?: string; cardChatId?: number; cardMessageId?: number;
+  approvedBy?: string; approvedRef?: string; approvedAt?: number;
+  ops?: string[]; hostJob?: string; restorePoint?: string; baseline?: unknown; samples?: HealthSample[];
+  outcome?: string; rollbackOf?: number;
+  createdAt: number; updatedAt: number; startedAt?: number; endedAt?: number;
+}
+/** A new row: no id, attempt or times; `state` defaults to `checking`. */
+export type NewDeploy = Omit<DeployRow, "id" | "state" | "attempt" | "createdAt" | "updatedAt"> & { state?: DeployState };
+/** What a transition or patch may change: any column except the identity and the target. */
+export type DeployPatch = Partial<Omit<DeployRow, "id" | "project" | "folder" | "env" | "createdAt" | "updatedAt" | "state">>;
+export interface HostFacts {
+  shimVersion?: string; shimBuild?: string; protocol?: number; dockerVersion?: string; platform?: string;
+  diskFreeMb?: number; status?: unknown;
+}
+export interface HostRow extends HostFacts {
+  name: string; env: Environment; reachable?: boolean; fails: number; lastOkAt?: number; lastError?: string; lastErrorAt?: number;
+  frozen: boolean; frozenReason?: string; frozenAt?: number; ackedBy?: string; ackedAt?: number; updatedAt: number;
+}
+export interface PolicyRuleRow {
+  id: number; ruleKey: string; origin: "builtin" | "operator"; matcher: unknown; effect: PolicyEffect;
+  project?: string; note?: string; createdBy: string; createdAt: number; updatedBy?: string; updatedAt?: number;
+}
+export interface BuiltinRule { ruleKey: string; matcher: unknown; effect: PolicyEffect; note?: string; project?: string }
+export interface NewOperatorRule { matcher: unknown; effect: PolicyEffect; project?: string; note?: string; createdBy: string }
+
+const DEPLOY_OPEN_SQL = `('checking','proposed')`;
+const DEPLOY_ACTIVE_SQL = `('approved','deploying','verifying','rolling_back','needs_operator','rollback_failed')`;
+type Col = readonly [column: string, enc?: "json" | "bool"];
+/** Patchable/insertable DeployRow fields -> column. JSON columns are stringified, booleans stored as 0/1. */
+const DEPLOY_COLS: Record<string, Col> = {
+  host: ["host"], kind: ["kind"], step: ["step"], attempt: ["attempt"], manifest: ["manifest", "json"], manifestHash: ["manifest_hash"],
+  proposalKey: ["proposal_key"], sha: ["sha"], prevSha: ["prev_sha"], digests: ["digests", "json"], prevDigests: ["prev_digests", "json"],
+  evidenceId: ["evidence_id"], policyHash: ["policy_hash"], migrationCompat: ["migration_compat"], breakGlass: ["break_glass", "bool"],
+  reason: ["reason"], cause: ["cause"], proposedBy: ["proposed_by"], orderId: ["order_id"], sessionId: ["session_id"],
+  threadId: ["thread_id"], causeMsgId: ["cause_msg_id"], decisionId: ["decision_id"], cardChatId: ["card_chat_id"],
+  cardMessageId: ["card_message_id"], approvedBy: ["approved_by"], approvedRef: ["approved_ref"], approvedAt: ["approved_at"],
+  ops: ["ops", "json"], hostJob: ["host_job"], restorePoint: ["restore_point"], baseline: ["baseline", "json"], samples: ["samples", "json"],
+  outcome: ["outcome"], rollbackOf: ["rollback_of"], startedAt: ["started_at"], endedAt: ["ended_at"],
+};
+/** Column/value pairs of a patch or new row. A key outside the table (a typo, or `id`) is ignored; undefined is skipped. */
+function deployAssignments(patch: object): { cols: string[]; vals: Array<string | number | null> } {
+  const cols: string[] = [];
+  const vals: Array<string | number | null> = [];
+  for (const [k, v] of Object.entries(patch)) {
+    const c = DEPLOY_COLS[k];
+    if (!c || v === undefined) continue;
+    cols.push(c[0]);
+    vals.push(c[1] === "json" ? JSON.stringify(v) : c[1] === "bool" ? (v ? 1 : 0) : (v as string | number | null));
+  }
+  return { cols, vals };
+}
+function mapDeploy(r: Record<string, unknown>): DeployRow {
+  const out: Record<string, unknown> = {
+    id: r.id, project: r.project, folder: r.folder, env: r.env, host: r.host, kind: r.kind, state: r.state, attempt: r.attempt,
+    manifest: parseJson(r.manifest as string), manifestHash: r.manifest_hash, proposalKey: r.proposal_key, sha: r.sha,
+    digests: parseJson(r.digests as string) ?? {}, migrationCompat: r.migration_compat, breakGlass: r.break_glass === 1,
+    proposedBy: r.proposed_by, createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+  for (const [k, [col, enc]] of Object.entries(DEPLOY_COLS)) {
+    if (k in out || k === "breakGlass") continue;
+    const raw = r[col];
+    if (raw === null || raw === undefined) continue;
+    const v = enc === "json" ? parseJson(raw as string) : raw;
+    if (v !== undefined) out[k] = v;
+  }
+  return out as unknown as DeployRow;
+}
+const HOST_FACT_COLS: Array<[keyof HostFacts, string]> = [
+  ["shimVersion", "shim_version"], ["shimBuild", "shim_build"], ["protocol", "protocol"], ["dockerVersion", "docker_version"],
+  ["platform", "platform"], ["diskFreeMb", "disk_free_mb"],
+];
+function mapHost(r: Record<string, unknown>): HostRow {
+  const out: Record<string, unknown> = { name: r.name, env: r.env, fails: r.fails, frozen: r.frozen === 1, updatedAt: r.updated_at };
+  if (r.reachable !== null) out.reachable = r.reachable === 1;
+  const opt: Array<[string, string]> = [
+    ["lastOkAt", "last_ok_at"], ["lastError", "last_error"], ["lastErrorAt", "last_error_at"], ["frozenReason", "frozen_reason"],
+    ["frozenAt", "frozen_at"], ["ackedBy", "acked_by"], ["ackedAt", "acked_at"], ...HOST_FACT_COLS.map(([k, c]): [string, string] => [k, c]),
+  ];
+  for (const [k, c] of opt) if (r[c] !== null && r[c] !== undefined) out[k] = r[c];
+  const st = parseJson(r.status as string | null);
+  if (st !== undefined) out.status = st;
+  return out as unknown as HostRow;
+}
+function mapRule(r: Record<string, unknown>): PolicyRuleRow {
+  const out: Record<string, unknown> = {
+    id: r.id, ruleKey: r.rule_key, origin: r.origin, matcher: parseJson(r.matcher as string), effect: r.effect,
+    createdBy: r.created_by, createdAt: r.created_at,
+  };
+  for (const [k, c] of [["project", "project"], ["note", "note"], ["updatedBy", "updated_by"], ["updatedAt", "updated_at"]] as const) {
+    if (r[c] !== null && r[c] !== undefined) out[k] = r[c];
+  }
+  return out as unknown as PolicyRuleRow;
+}
 export type CauseRef = { todoId?: number; orderId: string };
 export interface NewCause {
   orderId: string; todoId?: number; project: string; folder: string; kind: "suspected" | "no_defect";
@@ -3530,13 +3681,22 @@ export function openLedger(
           : `INSERT INTO loop_state (name, gate_notice_day) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET gate_notice_day = excluded.gate_notice_day`;
       db.query(sql).run(name, day);
     },
-    recordDeploySeen(project, folder, from, to, at, branch) {
-      ledger.recordEvent(DEPLOY_SEEN, { folder, at, data: { project, from, to, branch } });
+    recordDeploySeen(project, folder, from, to, at, branch, extra) {
+      ledger.recordEvent(DEPLOY_SEEN, {
+        folder, at,
+        data: {
+          project, from, to, branch,
+          ...(extra?.env !== undefined ? { env: extra.env } : {}), ...(extra?.by !== undefined ? { by: extra.by } : {}),
+          ...(extra?.deployId !== undefined ? { deployId: extra.deployId } : {}), ...(extra?.digests !== undefined ? { digests: extra.digests } : {}),
+        },
+      });
     },
-    deployHistory(project, limit) {
+    deployHistory(project, limit, env) {
+      const envSql = env === undefined ? "" : ` AND (json_extract(data, '$.env') = ? OR json_extract(data, '$.env') IS NULL)`;
+      const params: Array<string | number> = [DEPLOY_SEEN, project, ...(env === undefined ? [] : [env]), limit];
       const rows = db
-        .query(`SELECT at, data FROM events WHERE kind = ? AND json_extract(data, '$.project') = ? ORDER BY at DESC, rowid DESC LIMIT ?`)
-        .all(DEPLOY_SEEN, project, limit) as Array<{ at: number; data: string | null }>;
+        .query(`SELECT at, data FROM events WHERE kind = ? AND json_extract(data, '$.project') = ?${envSql} ORDER BY at DESC, rowid DESC LIMIT ?`)
+        .all(...params) as Array<{ at: number; data: string | null }>;
       const out: Array<{ from?: string; to: string; at: number }> = [];
       for (const r of rows) {
         const d = parseJson<{ from?: string; to?: string }>(r.data);
@@ -3544,6 +3704,131 @@ export function openLedger(
         out.push({ ...(typeof d.from === "string" ? { from: d.from } : {}), to: d.to, at: r.at });
       }
       return out;
+    },
+    insertProposal(d, at) {
+      return db.transaction(() => {
+        const open = db
+          .query(`SELECT * FROM deploys WHERE project = ? AND env = ? AND state IN ${DEPLOY_OPEN_SQL}`)
+          .all(d.project, d.env) as Array<Record<string, unknown>>;
+        const same = open.find((r) => r.proposal_key === d.proposalKey);
+        if (same) return { existing: mapDeploy(same) };
+        const supersededIds: number[] = [];
+        for (const r of open) {
+          db.query(`UPDATE deploys SET state = 'superseded', updated_at = ?, ended_at = ? WHERE id = ?`).run(at, at, r.id as number);
+          supersededIds.push(r.id as number);
+        }
+        const { cols, vals } = deployAssignments(d);
+        const names = ["project", "folder", "env", "state", "created_at", "updated_at", ...cols];
+        const row = db
+          .query(`INSERT INTO deploys (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) RETURNING *`)
+          .get(d.project, d.folder, d.env, d.state ?? "checking", at, at, ...vals) as Record<string, unknown>;
+        return { row: mapDeploy(row), supersededIds };
+      })();
+    },
+    transitionDeploy(id, from, to, patch, at) {
+      if (from.length === 0) return false;
+      const { cols, vals } = deployAssignments(patch);
+      const sets = ["state = ?", "updated_at = ?", ...cols.map((c) => `${c} = ?`)];
+      try {
+        const r = db
+          .query(`UPDATE deploys SET ${sets.join(", ")} WHERE id = ? AND state IN (${from.map(() => "?").join(", ")})`)
+          .run(to, at, ...vals, id, ...from);
+        return r.changes === 1;
+      } catch (e) {
+        if ((e as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE") return false; // the target is held by another row
+        throw e;
+      }
+    },
+    patchDeploy(id, state, patch, at) {
+      const { cols, vals } = deployAssignments(patch);
+      const sets = ["updated_at = ?", ...cols.map((c) => `${c} = ?`)];
+      return db.query(`UPDATE deploys SET ${sets.join(", ")} WHERE id = ? AND state = ?`).run(at, ...vals, id, state).changes === 1;
+    },
+    deployById(id) {
+      const r = db.query(`SELECT * FROM deploys WHERE id = ?`).get(id) as Record<string, unknown> | null;
+      return r ? mapDeploy(r) : undefined;
+    },
+    activeDeploy(project, env) {
+      const r = db.query(`SELECT * FROM deploys WHERE project = ? AND env = ? AND state IN ${DEPLOY_ACTIVE_SQL}`).get(project, env) as Record<string, unknown> | null;
+      return r ? mapDeploy(r) : undefined;
+    },
+    openDeploy(project, env) {
+      const r = db.query(`SELECT * FROM deploys WHERE project = ? AND env = ? AND state IN ${DEPLOY_OPEN_SQL}`).get(project, env) as Record<string, unknown> | null;
+      return r ? mapDeploy(r) : undefined;
+    },
+    deploysFor(project, env, limit) {
+      return (db.query(`SELECT * FROM deploys WHERE project = ? AND env = ? ORDER BY id DESC LIMIT ?`).all(project, env, limit) as Array<Record<string, unknown>>).map(mapDeploy);
+    },
+    deploysInStates(states) {
+      if (states.length === 0) return [];
+      return (db.query(`SELECT * FROM deploys WHERE state IN (${states.map(() => "?").join(", ")}) ORDER BY id`).all(...states) as Array<Record<string, unknown>>).map(mapDeploy);
+    },
+    deployMetrics(since) {
+      return (db.query(`SELECT * FROM deploys WHERE created_at >= ? ORDER BY id`).all(since) as Array<Record<string, unknown>>).map(mapDeploy);
+    },
+    ensureHostRow(name, env, at) {
+      db.query(`INSERT OR IGNORE INTO hosts (name, env, updated_at) VALUES (?, ?, ?)`).run(name, env, at);
+    },
+    upsertHostStatus(name, facts, at) {
+      const sets = ["reachable = 1", "fails = 0", "last_ok_at = ?", "updated_at = ?"];
+      const vals: Array<string | number | null> = [at, at];
+      for (const [k, c] of HOST_FACT_COLS) {
+        const v = facts[k];
+        if (v !== undefined) { sets.push(`${c} = ?`); vals.push(v as string | number); }
+      }
+      if (facts.status !== undefined) { sets.push("status = ?"); vals.push(JSON.stringify(facts.status)); }
+      db.query(`UPDATE hosts SET ${sets.join(", ")} WHERE name = ?`).run(...vals, name);
+    },
+    recordHostFailure(name, error, at) {
+      const r = db
+        .query(`UPDATE hosts SET reachable = 0, fails = fails + 1, last_error = ?, last_error_at = ?, updated_at = ? WHERE name = ? RETURNING fails`)
+        .get(error, at, at, name) as { fails: number } | null;
+      return r?.fails ?? 0;
+    },
+    hostRow(name) {
+      const r = db.query(`SELECT * FROM hosts WHERE name = ?`).get(name) as Record<string, unknown> | null;
+      return r ? mapHost(r) : undefined;
+    },
+    hostRows() {
+      return (db.query(`SELECT * FROM hosts ORDER BY name`).all() as Array<Record<string, unknown>>).map(mapHost);
+    },
+    freezeHost(name, reason, at) {
+      db.query(`UPDATE hosts SET frozen = 1, frozen_reason = ?, frozen_at = ?, updated_at = ? WHERE name = ?`).run(reason, at, at, name);
+    },
+    ackHost(name, by, at) {
+      db.query(`UPDATE hosts SET frozen = 0, acked_by = ?, acked_at = ?, updated_at = ? WHERE name = ?`).run(by, at, at, name);
+    },
+    policyRows() {
+      return (db.query(`SELECT * FROM policy_rules ORDER BY id`).all() as Array<Record<string, unknown>>).map(mapRule);
+    },
+    ensureBuiltinRules(rows, at) {
+      const ins = db.query(
+        `INSERT OR IGNORE INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'builtin', ?, ?, ?, ?, 'engine', ?)`,
+      );
+      db.transaction(() => { for (const r of rows) ins.run(r.ruleKey, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, at); })();
+    },
+    setRuleEffect(key, effect, by, at) {
+      return db.query(`UPDATE policy_rules SET effect = ?, updated_by = ?, updated_at = ? WHERE rule_key = ?`).run(effect, by, at, key).changes === 1;
+    },
+    addOperatorRule(r, at) {
+      return db.transaction(() => {
+        const tmp = `op-pending-${crypto.randomUUID()}`;
+        const row = db
+          .query(`INSERT INTO policy_rules (rule_key, origin, matcher, effect, project, note, created_by, created_at) VALUES (?, 'operator', ?, ?, ?, ?, ?, ?) RETURNING id`)
+          .get(tmp, JSON.stringify(r.matcher), r.effect, r.project ?? null, r.note ?? null, r.createdBy, at) as { id: number };
+        const key = `op-${row.id}`;
+        db.query(`UPDATE policy_rules SET rule_key = ? WHERE id = ?`).run(key, row.id);
+        return key;
+      })();
+    },
+    removeOperatorRule(key) {
+      return db.query(`DELETE FROM policy_rules WHERE rule_key = ? AND origin = 'operator'`).run(key).changes === 1;
+    },
+    passingVerificationAt(folder, sha, policyHash) {
+      const r = db
+        .query(`SELECT MAX(ended_at) AS at FROM verifications WHERE folder = ? AND head_sha = ? AND policy_hash = ? AND result = 'pass'`)
+        .get(folder, sha, policyHash) as { at: number | null } | null;
+      return r?.at ?? undefined;
     },
     eventsInWindow({ kinds, folder, project, since, until, limit, newestFirst }) {
       if (kinds.length === 0) return [];

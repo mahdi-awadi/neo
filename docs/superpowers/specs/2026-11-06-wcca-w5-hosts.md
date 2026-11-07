@@ -1617,7 +1617,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 
 - [x] T1 (F) Domain types and the shim protocol — plan T1; AC F.1
 - [x] T2 (F) Ledger v24 migration, three tables (§11) — plan T2; AC F.2
-- [ ] T3 (F) Ledger v24 methods and the W2 fact extensions (§11) — plan T3; AC F.3
+- [x] T3 (F) Ledger v24 methods and the W2 fact extensions (§11) — plan T3; AC F.3
 - [ ] T4 (F) Config readers for hosts, environments and the new switches (§13) — plan T4; AC F.4
 - [ ] T5 (F) The project registry and its W6.1 contract (§4) — plan T5; AC F.5, 6.1.1, 6.1.2
 
