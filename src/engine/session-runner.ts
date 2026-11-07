@@ -130,7 +130,8 @@ export interface RunHandlers {
   onMessage: (text: string, kind?: "text" | "tool") => void;
   /** Ask the human to approve a risky tool; resolves with their decision. */
   /** `signal` is the SDK's per-call abort (the run was killed/aborted): stop waiting on it. */
-  onEscalation: (reason: string, signal?: AbortSignal) => Promise<"allow" | "deny">;
+  /** `call` names the tool call being escalated (a pointer for the corrections record, W7). */
+  onEscalation: (reason: string, signal?: AbortSignal, call?: { tool: string; input: Record<string, unknown> }) => Promise<"allow" | "deny">;
   /** Reported the SDK's running cost (`total_cost_usd`) as each turn completes. */
   onCost?: (usd: number) => void;
   /** Reported subscription rate-limit info from the SDK's rate_limit_event. */
@@ -619,7 +620,7 @@ export function buildCanUseTool(
         return { behavior: "allow", updatedInput: input };
       }
       report("escalate");
-      const decision = await handlers.onEscalation(verdict.escalate, sdk?.signal);
+      const decision = await handlers.onEscalation(verdict.escalate, sdk?.signal, { tool, input });
       if (decision === "allow") {
         // The operator approved an instruction-file write: the run's instruction check must not report it (ADR-0094).
         if (more?.instructionFiles && more.approvedInstructions) {

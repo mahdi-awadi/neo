@@ -52,6 +52,7 @@ import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import { groupKey } from "./corrections";
 import { createHash } from "node:crypto";
+import { noteCorrection } from "./escalation";
 import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
 
 export interface CommandDeps {
@@ -84,7 +85,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -230,7 +231,7 @@ const COMMANDS: Command[] = [
     name: "kill",
     usage: "/kill <name>",
     summary: "stop a project",
-    run: ({ deps, args }) => ({ text: killSession(args.trim(), deps.registry) }),
+    run: ({ deps, args }) => ({ text: killSession(args.trim(), deps) }),
   },
   {
     name: "trust",
@@ -1031,11 +1032,25 @@ function focusSession(name: string, chatId: number, registry: Registry, mode: "o
     : `▶ addressing ${name} for your next message, then back to the company. (/pin ${name} to keep talking to it.)`;
 }
 
-function killSession(name: string, registry: Registry): string {
+function killSession(name: string, deps: Pick<CommandDeps, "registry" | "ledger" | "now" | "cfg">): string {
+  const { registry } = deps;
   if (!name) return "Usage: /kill <name>";
   const session = registry.findByName(name);
   if (!session) return `Session not found: ${name}`;
   if (registry.getDefault()?.id === session.id) return "🔒 the company is always-on and can't be stopped.";
+  // The operator stopped a project's run: a correction (W7 T30); a pointer, never recorded for customer work.
+  const cause = registry.causeOf(session.id) ?? registry.lastCauseOf(session.id);
+  faults.guard("commands.killCorrection", () =>
+    noteCorrection(
+      { ledger: deps.ledger, cfg: deps.cfg?.corrections, now: deps.now ?? (() => Date.now()) },
+      {
+        kind: "kill", project: session.name, folder: session.order.folder, orderId: session.order.id,
+        ...(deps.ledger.todoByOrder(session.order.id) ? { todoId: deps.ledger.todoByOrder(session.order.id)!.id } : {}),
+        ...(cause ? { threadId: cause.threadId } : {}),
+      },
+      { customer: session.customerDriven === true || session.order.source === "customer" },
+    ),
+  );
   void registry.getControl(session.id)?.interrupt(); // ends the run; supervise records the outcome
   registry.setStatus(session.id, "done");
   registry.remove(session.id);

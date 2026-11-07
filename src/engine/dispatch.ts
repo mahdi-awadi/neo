@@ -101,7 +101,8 @@ import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFil
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
 import type { RunningCall } from "./tool-calls";
-import { patientApproval } from "./escalation";
+import { patientApproval, noteDenyCorrection } from "./escalation";
+import type { CorrectionsCfg } from "./learn-cfg";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
@@ -207,6 +208,8 @@ export interface DispatchDeps {
   verify?: VerifyHub;
   /** The `history` config section (W7): run commits read `runCommits` and `trailers` from it. Absent → the defaults. */
   historyCfg?: HistoryCfg;
+  /** Config `corrections` (W7 T30): `record` and `followUpWindowMs`. Absent → the defaults (recording on). */
+  corrections?: CorrectionsCfg;
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
    *  no tool. The ingress path strips it (customer firewall). */
   whatChanged?: WhatChangedCfg;
@@ -1704,7 +1707,7 @@ export async function dispatchToProject(
         },
         // An escalation SUSPENDS the worker mid-tool with no SDK events at all, so without marking
         // it the stall monitor would abort a worker that is doing exactly what it was told to do.
-        onEscalation: async (reason, signal) => {
+        onEscalation: async (reason, signal, call) => {
           noteRegistry(() => deps.registry.noteBlocked(session.id, { kind: "approval", label: reason, since: now() }));
           try {
             const asking = liveCause();
@@ -1713,6 +1716,21 @@ export async function dispatchToProject(
               say: (text, priority) => void say(text, priority, { cause: asking }),
               record: (kind, data) => event(kind, { orderId: order.id, folder, data: { project: name, ...data } }),
               signal,
+              // The operator's own Deny is a correction (W7 T30); never for customer-driven work.
+              onOperatorDeny: call
+                ? () =>
+                    faults.guard("dispatch.correction", () =>
+                      noteDenyCorrection(
+                        { ledger: deps.ledger, cfg: deps.corrections, now },
+                        {
+                          tool: call.tool, input: call.input, project: name, folder, orderId: order.id,
+                          ...(todoId !== undefined ? { todoId } : {}),
+                          ...(asking ? { threadId: asking.threadId, msgId: asking.msgId } : {}),
+                          customer: customer || order.source === "customer" || session.customerDriven === true,
+                        },
+                      ),
+                    )
+                : undefined,
             });
           } finally {
             lastActivityAt = now(); // the wait was the operator's, not the worker's

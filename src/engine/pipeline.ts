@@ -48,10 +48,12 @@ import { profileDeps } from "./worker-profile";
 import { canResumeWith } from "./sdk-choice";
 import { clearDecisionBlock, describeSession } from "./session-status";
 import type { Priority } from "./priority";
-import { patientApproval } from "./escalation";
+import { patientApproval, noteDenyCorrection, noteCorrection } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { refSuffix, type Trace } from "./trace";
 import { faults } from "./fault";
+import { CUSTOMER_CHAT } from "./chats";
+import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
 import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
 import { createPlanWatch } from "./plan-watch";
@@ -417,6 +419,9 @@ export async function handleMessage(
       await deps.reply(chatId, `⏳ ${addressed.name} is still closing — send that again in a moment`);
       return null;
     }
+    if ((out.kind === "steered" || out.kind === "resumed") && addressed.id !== registry.getDefault()?.id && chatId !== CUSTOMER_CHAT) {
+      noteFollowUp(deps, addressed, cause, now());
+    }
     // Focus intentionally NOT consumed here — the re-send should still reach this project.
     if (out.kind === "reopening") {
       await deps.reply(chatId, `⏳ ${out.live.name} is reopening — send that again in a moment`);
@@ -499,6 +504,22 @@ export type DeliverOutcome =
   | { kind: "reopening"; live: SessionInfo }
   /** A customer session (ADR-0093): operator input never goes into it. Nothing was delivered, resumed or started. */
   | { kind: "refused"; text: string };
+
+/** A message to a project soon after its newest result line is a `follow_up` correction (W7 T30, spec §10.1), when
+ *  `corrections.followUpWindowMs` > 0. A pointer (the message id, the result's order), never the words. */
+function noteFollowUp(deps: PipelineDeps, s: SessionInfo, cause: Cause | undefined, at: number): void {
+  const window = deps.cfg.corrections?.followUpWindowMs ?? CORRECTIONS_DEFAULTS.followUpWindowMs;
+  if (window <= 0) return;
+  faults.guard("pipeline.followUp", () => {
+    const last = deps.ledger.lastResultLineAt(s.name);
+    if (last === undefined || at - last > window) return;
+    noteCorrection(
+      { ledger: deps.ledger, cfg: deps.cfg.corrections, now: () => at },
+      { kind: "follow_up", project: s.name, folder: s.order.folder, orderId: s.order.id, ...(cause ? { threadId: cause.threadId, msgId: cause.msgId } : {}) },
+      { customer: s.customerDriven === true },
+    );
+  });
+}
 
 /** Deliver one message into an open session exactly as the operator's own message is (ADR-0061): the one
  *  path for `handleMessage` and the chief of staff's `project_message`. A live worker gets it as a steer
@@ -673,6 +694,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     whatChanged: deps.cfg.whatChanged, // W2 (ADR-0086): the `what_changed` tool on operator paths; absent/off = no tool
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,
+    corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
     historyCfg: deps.cfg.history, // W7: run commits and trailers settings for dispatched work; absent = the defaults
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
     projectMessage: (a) => sendProjectMessage(pipeline, a),
@@ -909,7 +931,7 @@ function startSession(
       },
       // An escalation suspends the worker mid-tool with no SDK events: mark it so it reads as
       // awaiting-operator rather than silent, and clear it the moment the operator answers.
-      onEscalation: async (reason, signal) => {
+      onEscalation: async (reason, signal, call) => {
         try {
           registry.noteBlocked(registryId, { kind: "approval", label: reason, since: now() });
         } catch {
@@ -921,6 +943,22 @@ function startSession(
             say: (text, priority) => void deps.reply(chatId, text, project, priority),
             record: (kind, data) => ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data: { project, ...data } }),
             signal,
+            // The operator's own Deny is a correction (W7 T30); never for customer-driven work.
+            onOperatorDeny: call
+              ? () =>
+                  faults.guard("pipeline.correction", () => {
+                    const c = runCause();
+                    return noteDenyCorrection(
+                      { ledger, cfg: deps.cfg.corrections, now },
+                      {
+                        tool: call.tool, input: call.input, project: project ?? basename(order.folder), folder: order.folder, orderId: order.id,
+                        ...(ledger.todoByOrder(order.id) ? { todoId: ledger.todoByOrder(order.id)!.id } : {}),
+                        ...(c ? { threadId: c.threadId, msgId: c.msgId } : {}),
+                        customer: order.source === "customer" || chatId === CUSTOMER_CHAT || registry.get(registryId)?.customerDriven === true,
+                      },
+                    );
+                  }, ctx)
+              : undefined,
           });
         } finally {
           try {

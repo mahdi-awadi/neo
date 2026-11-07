@@ -4,9 +4,12 @@
 // /decisions + the secretary digest, and survives a daemon restart (the in-memory Allow/Deny
 // resolver is lost on restart, but the row stays OPEN — no silent loss). Pure + AI-free; the
 // Telegram frontend calls these so the wiring stays thin and unit-testable without a Bot.
-import type { Ledger } from "./ledger";
+import type { Ledger, NewCorrection } from "./ledger";
 import type { Priority } from "./priority";
 import { humanAge } from "./liveness";
+import { correctionPattern, groupKey } from "./corrections";
+import { CORRECTIONS_DEFAULTS, type CorrectionsCfg } from "./learn-cfg";
+import { faults } from "./fault";
 
 export interface EscalationContext {
   /** The escalation reason the governor produced (e.g. "risky shell command: rm -rf ..."). */
@@ -64,6 +67,8 @@ export function patientApproval(
     /** The run's own abort (the SDK's canUseTool signal: /kill, stall-abort). Ends the wait
      *  quietly with deny — the run is gone, so no reminder, no alert. */
     signal?: AbortSignal;
+    /** Called once when the OPERATOR answers Deny. Never for a timeout, an aborted run or an Allow. */
+    onOperatorDeny?: () => void;
   },
 ): Promise<"allow" | "deny"> {
   const { approvalRemindMs, approvalTimeoutMs } = opts.patience;
@@ -117,8 +122,61 @@ export function patientApproval(
       }, approvalTimeoutMs);
     }
     ask(prompt.signal).then(
-      (d) => finish(() => resolve(d)),
+      (d) =>
+        finish(() => {
+          if (d === "deny") {
+            try {
+              opts.onOperatorDeny?.();
+            } catch {
+              /* observer only */
+            }
+          }
+          resolve(d);
+        }),
       (e) => finish(() => reject(e)),
     );
   });
+}
+
+/** What recording a correction needs (WCCA W7 T30, spec §10.1). */
+export interface CorrectionEnv {
+  ledger: Pick<Ledger, "recordCorrection" | "recordEvent">;
+  /** The `corrections` config; absent = the defaults (recording on, no follow-up window). */
+  cfg?: Pick<CorrectionsCfg, "record" | "followUpWindowMs">;
+  now: () => number;
+}
+
+/** Record one operator correction. A pointer, never text. Never throws, never blocks a run (faults.guard); does
+ *  nothing when `corrections.record` is off or for customer-driven work. Returns the row id when one was kept. */
+export function noteCorrection(
+  env: CorrectionEnv,
+  c: Omit<NewCorrection, "groupKey" | "at">,
+  opts: { customer?: boolean } = {},
+): number | undefined {
+  if (opts.customer || !(env.cfg?.record ?? CORRECTIONS_DEFAULTS.record)) return undefined;
+  return faults.guard(
+    "corrections.record",
+    () => {
+      const id = env.ledger.recordCorrection({ ...c, groupKey: groupKey(c), at: env.now() });
+      env.ledger.recordEvent("correction_recorded", {
+        ...(c.orderId ? { orderId: c.orderId } : {}),
+        ...(c.folder ? { folder: c.folder } : {}),
+        data: { id, kind: c.kind, project: c.project },
+      });
+      return id;
+    },
+    { project: c.project },
+  );
+}
+
+/** The operator denied a tool call: file it under the tool and its `correctionPattern`. */
+export function noteDenyCorrection(
+  env: CorrectionEnv,
+  a: {
+    tool: string; input: Record<string, unknown>; project: string; folder: string;
+    orderId?: string; todoId?: number; threadId?: number; msgId?: number; customer?: boolean;
+  },
+): number | undefined {
+  const { customer, tool, input, ...rest } = a;
+  return noteCorrection(env, { kind: "deny", ...rest, tool, pattern: correctionPattern(tool, input, a.folder) }, { customer });
 }
