@@ -1183,7 +1183,7 @@ export function handleLoop(text: string, chatId: number, deps: LoopDeps): boolea
 }
 ```
 
-- [ ] **Step 4: Run the full suite + typecheck**
+- [x] **Step 4: Run the full suite + typecheck**
 
 Run: `bun test && bunx tsc --noEmit`
 Expected: ALL tests PASS, tsc clean across the whole repo (Tasks 1–8 now consistent).
@@ -1330,7 +1330,7 @@ if (loop)
   });
 ```
 
-- [ ] **Step 7: Full verification**
+- [x] **Step 7: Full verification**
 
 Run: `bun test && bunx tsc --noEmit`
 Expected: ALL green, tsc clean.
