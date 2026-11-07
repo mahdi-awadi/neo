@@ -102,39 +102,46 @@ export function parseConcatArrays(out: string): unknown[] | undefined {
   return depth === 0 && !inStr ? rows : undefined;
 }
 
-const botLogin = (login: string, flag: unknown): boolean => flag === true || login.endsWith("[bot]") || login.startsWith("app/");
+/** A bot login in one form: no `app/` prefix, no `[bot]` suffix, lower case. */
+export const botName = (login: string): string => login.toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
+/** The bots GitHub itself runs. `gh pr view --json comments,reviews` gives a bot as `{login}` only (no `is_bot`, no
+ *  `[bot]`), so the config's bot lists and this short list decide who is a bot there. */
+const GITHUB_BOTS = ["github-actions", "dependabot", "copilot"];
+const botLogin = (login: string, flag: unknown, known: ReadonlySet<string>): boolean =>
+  flag === true || login.endsWith("[bot]") || login.startsWith("app/") || known.has(botName(login));
+export const knownBots = (lists: ReadonlyArray<readonly string[]>): Set<string> => new Set([...GITHUB_BOTS, ...lists.flat()].map(botName));
 
-function reviewOf(r: unknown): ReviewFact | undefined {
+function reviewOf(r: unknown, known: ReadonlySet<string>): ReviewFact | undefined {
   if (!isObj(r) || !str(r.id)) return undefined;
   const a = isObj(r.author) ? r.author : {};
   const login = str(a.login);
-  return { id: str(r.id), author: login, association: str(r.authorAssociation) || "NONE", isBot: botLogin(login, a.is_bot), state: str(r.state), body: str(r.body), at: str(r.submittedAt) };
+  return { id: str(r.id), author: login, association: str(r.authorAssociation) || "NONE", isBot: botLogin(login, a.is_bot, known), state: str(r.state), body: str(r.body), at: str(r.submittedAt) };
 }
-function commentOf(r: unknown): CommentFact | undefined {
+function commentOf(r: unknown, known: ReadonlySet<string>): CommentFact | undefined {
   if (!isObj(r) || !str(r.id)) return undefined;
   const a = isObj(r.author) ? r.author : {};
   const login = str(a.login);
-  return { id: str(r.id), author: login, association: str(r.authorAssociation) || "NONE", isBot: botLogin(login, a.is_bot), body: str(r.body), at: str(r.createdAt) };
+  return { id: str(r.id), author: login, association: str(r.authorAssociation) || "NONE", isBot: botLogin(login, a.is_bot, known), body: str(r.body), at: str(r.createdAt) };
 }
-function restCommentOf(r: unknown): CommentFact | undefined {
+function restCommentOf(r: unknown, known: ReadonlySet<string>): CommentFact | undefined {
   if (!isObj(r) || (typeof r.id !== "number" && !str(r.id))) return undefined;
   const u = isObj(r.user) ? r.user : {};
   const login = str(u.login);
   const line = typeof r.line === "number" ? r.line : typeof r.original_line === "number" ? r.original_line : undefined;
   return {
-    id: String(r.id), author: login, association: str(r.author_association) || "NONE", isBot: botLogin(login, u.type === "Bot"),
+    id: String(r.id), author: login, association: str(r.author_association) || "NONE", isBot: botLogin(login, u.type === "Bot", known),
     body: str(r.body), at: str(r.created_at), ...(str(r.path) ? { path: str(r.path) } : {}), ...(line !== undefined ? { line } : {}),
   };
 }
 
 /** The snapshot of one PR from `gh pr view` (state, checks, reviews, conversation) and the inline-comment rows;
  *  undefined when the view is not a PR we can read. */
-export function snapshotOf(repo: string, view: unknown, inline: unknown[]): { snap: PrSnapshot; end: PrEnd | undefined } | undefined {
+export function snapshotOf(repo: string, view: unknown, inline: unknown[], known: ReadonlySet<string> = knownBots([])): { snap: PrSnapshot; end: PrEnd | undefined } | undefined {
   const pr = parsePrList([view], repo)[0];
   if (!pr || !isObj(view)) return undefined;
   const list = <T>(v: unknown, f: (x: unknown) => T | undefined): T[] => (Array.isArray(v) ? v.flatMap((x) => { const y = f(x); return y ? [y] : []; }) : []);
   return {
-    snap: { pr, reviews: list(view.reviews, reviewOf), comments: list(view.comments, commentOf), reviewComments: list(inline, restCommentOf) },
+    snap: { pr, reviews: list(view.reviews, (x) => reviewOf(x, known)), comments: list(view.comments, (x) => commentOf(x, known)), reviewComments: list(inline, (x) => restCommentOf(x, known)) },
     end: parsePrEnd(view),
   };
 }
@@ -177,10 +184,11 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
     const checkedOut = x.checkedOut ?? ((f: string, b: string) => branchCheckedOut(f, b));
     const remoteFor = x.remoteFor ?? ((f: string, r: string) => remoteForRepo(f, r));
     const ownWork = x.ownWork?.() ?? d.cfg?.providers?.ownWork;
+    const bots = knownBots([pr.deps.botLogins, cfg.allowBots]);
     const gh = (folder: string, args: string[]) => bounded(read.gh(folder, args), cfg.callTimeoutMs);
 
     const raiseItem = (link: PrLink, kind: string, title: string, detail: string, facts: Record<string, string | number>): void => {
-      raise(ledger, { project: link.project, folder: link.folder, source: "loop", kind, key: `link:${link.id}`, title, detail, severity: "normal", url: link.url, facts: { pr: link.number, repo: link.repo, ...facts } }, now);
+      raise(ledger, { project: link.project, folder: link.folder, source: "loop", kind, key: `link:${link.id}`, title, detail, severity: "normal", url: link.url, facts: { pr: link.number, repo: link.repo, ...facts } }, now, { reopenOnChange: true });
     };
     const ref = (l: PrLink) => `${l.project}#${l.number}`;
 
@@ -194,7 +202,7 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
         let parsedView: unknown;
         try { parsedView = view.ok ? JSON.parse(view.out) : undefined; } catch { parsedView = undefined; }
         const inline = inlineRead.ok ? parseConcatArrays(inlineRead.out) : undefined;
-        const got = parsedView !== undefined && inline ? snapshotOf(link.repo, parsedView, inline) : undefined;
+        const got = parsedView !== undefined && inline ? snapshotOf(link.repo, parsedView, inline, bots) : undefined;
         if (!got) { notes.push(`${ref(link)}: not readable${(inlineRead.err ?? view.err) ? ` (${inlineRead.err ?? view.err})` : ""}`); continue; }
         const { snap, end } = got;
         // 2b. An ended PR.
@@ -205,7 +213,10 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
         // 2c-d. The local tip and the events.
         const tip = await read.git(link.folder, ["rev-parse", "--verify", "--quiet", `refs/heads/${link.headBranch}`]);
         const localTip = tip.ok ? tip.out.trim() || undefined : undefined;
-        const drafts = eventsOf(link, snap, localTip, cfg);
+        // Ahead: the PR head is an ancestor of the local tip (unpushed work). Behind or diverged: it is not (spec §5.2).
+        const tipDiffers = localTip !== undefined && localTip !== snap.pr.headSha;
+        const tipAhead = tipDiffers && (await read.git(link.folder, ["merge-base", "--is-ancestor", snap.pr.headSha, localTip!])).ok;
+        const drafts = eventsOf(link, snap, localTip, cfg, tipAhead);
         const fresh = ledger.insertPrEvents(link.id, drafts.map(({ text: _t, ...e }) => e), now);
         const withheld = drafts.filter((e) => e.state === "withheld" && fresh.includes(e.key));
         if (withheld.length) {
@@ -232,7 +243,8 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
         }
         if (open) { notes.push(`${ref(link)}: ${OPEN_ROUND}`); continue; }
         // A round queued by an earlier fire that never got its todo is submitted again, before any new round.
-        const pending = link.rounds > 0 && !ledger.todoForRound(link.id, link.rounds)
+        // The delivered round is recorded on the link, not read from the todo row (a pruned row would run it again).
+        const pending = link.rounds > link.deliveredRound
           ? ledger.prEvents(link.id, ["queued"]).filter((e) => e.round === link.rounds) : [];
         if (pending.length === 0 && current.length === 0) continue;
         // 5c. Where it runs (before the round is made: a blocked round leaves its events `new`).
@@ -242,13 +254,22 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
           notes.push(`${ref(link)}: blocked (${where.why})`);
           continue;
         }
+        // A PR lane needs the local branch to equal or contain the PR head (spec §5.4): behind or diverged = no round,
+        // the events stay new, a `pr_diverged` item names both shas. Checked before a round is counted.
+        if (pending.length === 0 && where.kind === "pr" && tipDiffers && !tipAhead) {
+          raiseItem(link, "pr_diverged", `${link.project}#${link.number}: the local branch ${link.headBranch} differs from the PR`,
+            `The local branch is behind the PR head or has diverged from it. No round runs until the branch is reconciled.`,
+            { branch: link.headBranch, local: localTip!.slice(0, 12), remote: snap.pr.headSha.slice(0, 12) });
+          notes.push(`${ref(link)}: local branch differs from the PR head`);
+          continue;
+        }
         let round = link.rounds;
         let events: PrEvent[] = pending;
         if (pending.length === 0) {
           const q = ledger.queueRound(link.id, now, cfg.maxRounds);
           if (!q) continue;
           if ("paused" in q) {
-            raiseItem(link, "pr_paused", `${ref(link)} is paused after ${cfg.maxRounds} rounds`, `Resume it to let Neo react again.`, { rounds: cfg.maxRounds });
+            raiseItem(link, "pr_paused", `${ref(link)} is paused after ${cfg.maxRounds} rounds`, `Resume it to let Neo react again.`, { rounds: cfg.maxRounds, total: link.rounds });
             lines.push(`${ref(link)} paused after ${cfg.maxRounds} rounds`);
             continue;
           }
@@ -289,8 +310,9 @@ export function decideWhere(
   const remote = remoteFor(link.folder, link.repo);
   const blocked = (why: string, detail: string): Where => ({ kind: "blocked", why, detail });
   if (!remote) return blocked("no remote", `No git remote of ${link.folder} names ${link.repo}, so a round cannot push or fetch.`);
-  if (co && co.folder === link.folder) return { kind: "main", remote };
+  // Codex has no governor hook to hold a round's one push, so no round runs under it, in a lane or in the folder.
   if (ownWork === "codex") return blocked("codex", "A PR round needs the Claude worker's governor; Codex runs only read-only side lanes.");
+  if (co && co.folder === link.folder) return { kind: "main", remote };
   if (co) return blocked("worktree", `Branch ${link.headBranch} is checked out in ${co.folder}. Finish or remove that worktree first.`);
   return { kind: "pr", remote };
 }

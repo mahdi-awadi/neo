@@ -945,7 +945,9 @@ test("S.1: /pr pause, resume and forget change the link and answer plainly; refu
   expect((await r.run("/pr pause mirshad 12")).text).toContain("paused");
   expect(r.ledger.prLinkById(a.id)).toMatchObject({ state: "paused", pausedReason: "operator" });
   expect((await r.run("/pr pause mirshad 12")).text).toMatch(/already paused/);
+  r.ledger.updatePrLink(a.id, { rounds: 4 }, 3);
   expect((await r.run("/pr resume mirshad 12")).text).toContain("resumed");
+  expect(r.ledger.prLinkById(a.id)?.roundsBase).toBe(4); // the round budget restarts (final review 11)
   expect(r.ledger.prLinkById(a.id)).toMatchObject({ state: "open" });
   expect(r.ledger.prLinkById(a.id)?.pausedReason).toBeUndefined();
   expect((await r.run("/pr resume mirshad 12")).text).toMatch(/not paused/);

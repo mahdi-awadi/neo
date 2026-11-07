@@ -117,6 +117,62 @@ describe("F.3 pr events and rounds", () => {
   });
 });
 
+describe("round budget and delivered rounds (final review 3, 11)", () => {
+  const ev = (key: string) => ({ key, kind: "ci" as const, state: "new" as const });
+  test("maxRounds counts the rounds since the last resume (roundsBase), not the total", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    led.insertPrEvents(1, [ev("a")], 1);
+    expect(led.queueRound(1, 2, 1)).toEqual({ round: 1 });
+    led.insertPrEvents(1, [ev("b")], 3);
+    expect(led.queueRound(1, 4, 1)).toEqual({ paused: true });
+    led.resumePrLink(1, 5);
+    expect(led.prLinkById(1)).toMatchObject({ state: "open", rounds: 1, roundsBase: 1 });
+    expect(led.queueRound(1, 6, 1)).toEqual({ round: 2 });
+    led.insertPrEvents(1, [ev("c")], 7);
+    expect(led.queueRound(1, 8, 1)).toEqual({ paused: true });
+  });
+  test("a todo made for a round records it as delivered on the link, and it stays after the todo is gone", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    expect(led.prLinkById(1)?.deliveredRound).toBe(0);
+    const t = todo(led, { prLinkId: 1, prRound: 1 });
+    expect(led.prLinkById(1)?.deliveredRound).toBe(1);
+    led.updateTodo(t.id, { status: "done" });
+    expect(led.prLinkById(1)?.deliveredRound).toBe(1);
+  });
+});
+
+describe("releasePrRound (final review 9)", () => {
+  const ev = (key: string) => ({ key, kind: "ci" as const, state: "new" as const });
+  test("a counted round whose todo could not start goes back: events new, rounds and delivered rolled back, the pair free again", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    led.insertPrEvents(1, [ev("a")], 1);
+    expect(led.queueRound(1, 2, 0)).toEqual({ round: 1 });
+    const t = todo(led, { prLinkId: 1, prRound: 1 });
+    led.updateTodo(t.id, { status: "failed" });
+    led.releasePrRound(1, 1, 3);
+    expect(led.prEvents(1).map((e) => [e.state, e.round])).toEqual([["new", undefined]]);
+    expect(led.prLinkById(1)).toMatchObject({ rounds: 0, deliveredRound: 0 });
+    expect(led.todoForRound(1, 1)).toBeUndefined();
+    expect(led.queueRound(1, 4, 0)).toEqual({ round: 1 });
+    expect(() => todo(led, { prLinkId: 1, prRound: 1 })).not.toThrow(); // the failed row no longer holds the pair
+    expect(led.todoById(t.id)?.status).toBe("failed"); // and it is kept
+  });
+  test("a round that is not the newest only frees its events", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    led.insertPrEvents(1, [ev("a")], 1);
+    led.queueRound(1, 2, 0);
+    led.insertPrEvents(1, [ev("b")], 3);
+    led.queueRound(1, 4, 0);
+    led.releasePrRound(1, 1, 5);
+    expect(led.prLinkById(1)?.rounds).toBe(2);
+    expect(led.prEvents(1).map((e) => [e.key, e.state])).toEqual([["a", "new"], ["b", "queued"]]);
+  });
+});
+
 describe("F.4 notice claims", () => {
   test("claim once, clear to claim again, unsent lists claimed-not-sent", () => {
     const led = mem();
@@ -138,6 +194,25 @@ describe("F.4 notice claims", () => {
 });
 
 describe("todos carry the PR round", () => {
+  test("a continuation of a round (prCont) may repeat the pair; todoForRound still names the first", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    const t = todo(led, { prLinkId: 1, prRound: 1 });
+    const c = todo(led, { prLinkId: 1, prRound: 1, prCont: true });
+    expect(c.id).not.toBe(t.id);
+    expect(led.todoForRound(1, 1)?.id).toBe(t.id);
+    expect(() => todo(led, { prLinkId: 1, prRound: 1 })).toThrow(/UNIQUE/);
+  });
+  test("openRoundTodo: a waiting continuation keeps the round open", () => {
+    const led = mem();
+    led.upsertPrLink(base, 1);
+    const t = todo(led, { prLinkId: 1, prRound: 1 });
+    led.updateTodo(t.id, { status: "done" });
+    expect(led.openRoundTodo(1)).toBeUndefined();
+    const c = todo(led, { prLinkId: 1, prRound: 1, prCont: true });
+    led.updateTodo(c.id, { status: "waiting" });
+    expect(led.openRoundTodo(1)?.id).toBe(c.id);
+  });
   test("addTodo writes prLinkId and prRound; a duplicate (link, round) throws the constraint error", () => {
     const led = mem();
     led.upsertPrLink(base, 1);
@@ -158,7 +233,7 @@ describe("todos carry the PR round", () => {
       led.updateTodo(t1.id, { status });
       expect(led.openRoundTodo(1)?.id).toBe(t1.id);
     }
-    for (const status of ["done", "failed", "cancelled", "waiting"] as const) {
+    for (const status of ["done", "failed", "cancelled"] as const) {
       led.updateTodo(t1.id, { status });
       expect(led.openRoundTodo(1)).toBeUndefined();
     }
@@ -183,6 +258,7 @@ describe("F.5 ordersByHeads", () => {
     expect(r.map((c) => c.orderId)).toEqual(["o-new", "o-old"]);
     expect(r[0]).toMatchObject({ orderId: "o-new", todoId: t.id, sdkSessionId: "sess-1", sdkProvider: "subscription", project: "proj", folder: "/f", headSha: "h1" });
     expect(r[0]!.at).toBe(21);
+    expect(r[0]).toMatchObject({ baseSha: "b1", startedAt: 20 }); // the order's own start, for the "its own commits" check
     expect(led.ordersByHeads([])).toEqual([]);
   });
   test("an order with no todo reports project '' and its folder; the thread comes from the order", () => {

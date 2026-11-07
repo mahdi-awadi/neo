@@ -128,6 +128,22 @@ test("raise opens or refreshes ONE item and never resolves the source's others; 
   expect(l.attentionById(id)?.resolvedAt).toBe(600);
 });
 
+test("raise with reopenOnChange: a dismissed item comes back when its facts changed, and only then (final review 17)", () => {
+  const l = openLedger(":memory:");
+  const d = (local: string) => draft({ source: "loop", kind: "pr_diverged", key: "link:1", severity: "normal", title: "diverged", facts: { pr: 12, local, remote: "r1" } });
+  const id = raise(l, d("aaa"), 100, { reopenOnChange: true });
+  dismiss(l, id, 200);
+  raise(l, d("aaa"), 300, { reopenOnChange: true }); // the same finding: the dismissal holds
+  expect(l.attentionById(id)).toMatchObject({ resolvedAt: 200, dismissed: true });
+  expect(raise(l, d("bbb"), 400, { reopenOnChange: true })).toBe(id); // a new finding: raised again
+  expect(l.attentionById(id)).toMatchObject({ dismissed: false });
+  expect(l.attentionById(id)?.resolvedAt).toBeUndefined();
+  expect(l.attentionById(id)?.facts).toMatchObject({ local: "bbb" });
+  dismiss(l, id, 500);
+  raise(l, d("ccc"), 600); // without the option a dismissed item stays closed, as before
+  expect(l.attentionById(id)?.resolvedAt).toBe(500);
+});
+
 test("reconcileScan: a kind whose read failed keeps its live rows; the kinds that were read reconcile", () => {
   const l = openLedger(":memory:");
   reconcile(l, "github", "gold", [draft({ source: "github", kind: "pr_open", key: "12" }), draft({ source: "github", kind: "dependabot", key: "3" })], 100);

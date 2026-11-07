@@ -345,7 +345,7 @@ test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL c
   const link = `INSERT INTO pr_links (repo, number, project, folder, origin, title, url, head_branch, base_branch, state, created_at, updated_at) VALUES ('o/r', 1, 'p', '/f', 'agent', 't', 'u', 'h', 'main', 'open', 1, 1)`;
   db.run(link);
   expect(() => db.run(link)).toThrow();
-  expect(db.query(`SELECT rounds, head_sha, notice_claimed_at FROM pr_links`).get()).toEqual({ rounds: 0, head_sha: null, notice_claimed_at: null });
+  expect(db.query(`SELECT rounds, head_sha, notice_claimed_at, delivered_round, rounds_base FROM pr_links`).get()).toEqual({ rounds: 0, head_sha: null, notice_claimed_at: null, delivered_round: 0, rounds_base: 0 });
   const ev = `INSERT INTO pr_events (link_id, key, kind, state, seen_at) VALUES (1, 'ci:a:1', 'ci', 'new', 1)`;
   db.run(ev);
   expect(() => db.run(ev)).toThrow();
@@ -355,6 +355,7 @@ test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL c
   db.run(todo(1, 1));
   expect(() => db.run(todo(1, 1))).toThrow();
   db.run(todo(2, 1));
+  db.run(todo(2, 1).replace("pr_round)", "pr_round, pr_cont)").replace(/, 2\)$/, ", 2, 1)")); // a continuation (pr_cont) may repeat the pair
   db.run(todo(1, null)); // a todo with no link may repeat a round number
   db.run(todo(1, null));
   const idx = (t: string) => (db.query(`PRAGMA index_list(${t})`).all() as { name: string }[]).map((r) => r.name);

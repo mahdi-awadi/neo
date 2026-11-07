@@ -19,6 +19,7 @@ import { loadConfig } from "../src/config";
 import { runCompanyBrief } from "../src/engine/ingress";
 import { recoverInterruptedDispatches, type DispatcherLink } from "../src/engine/dispatch-report";
 import type { Order } from "../src/types";
+import { engineMarker, registerEngineHandler } from "../src/engine/engine-decisions";
 
 const settle = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 
@@ -594,6 +595,22 @@ test("ADR-0054 B1: the dispatcher records the operator's chat answer through `de
   expect(await tool(servers, "decision")({ id: id8, action: "answer", answer: "no" })).toContain("no open decision");
   // Review #1: recording an answer never steers the operator's NEXT message into the project.
   expect(s.registry.getFocus(7)).toBeUndefined();
+});
+
+test("W3 final review 7: `decision` on an engine card runs the engine handler and never returns a resume brief", async () => {
+  const s = setup();
+  const folder = join(s.root, "eticket-v3");
+  const c = s.inbound("update them all");
+  const seen: Array<{ ref: string; answer: unknown }> = [];
+  registerEngineHandler("chatkind", async (ref, answer) => { seen.push({ ref, answer }); return ""; });
+  const d = s.ledger.openDecision({ kind: "decision", question: "Dependency updates?", folder, orderId: engineMarker("chatkind", "main"), cause: c });
+  const servers = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"), orderId: "co-1", cause: () => c, workCause: () => c });
+  const out = await tool(servers, "decision")({ id: d.slice(0, 8), action: "answer", answer: "update them all" });
+  expect(out).not.toContain("Dispatch this brief");
+  expect(out).toContain("engine");
+  expect(s.ledger.decisionById(d)).toMatchObject({ status: "answered", answer: "update them all" });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(seen).toEqual([{ ref: "main", answer: { typed: "update them all" } }]);
 });
 
 test("ADR-0054 review: `decision` refuses a governor escalation and an alert — their answers are not chat text", async () => {

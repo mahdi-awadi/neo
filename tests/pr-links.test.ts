@@ -25,11 +25,20 @@ const order = (led: Ledger, id: string, o: { at: number; base: string; head: str
 const todo = (led: Ledger, project = "p") => led.addTodo({ project, folder: FOLDER, brief: "b", workClass: "background", createdBy: "operator" });
 
 /** A fake `gh`: replies keyed by the joined args; a missing key fails. Records every call. */
-function fakeRead(replies: Record<string, string | GitResult>): GitRead & { calls: string[] } {
+function fakeRead(replies: Record<string, string | GitResult>): GitRead & { calls: string[]; gitCalls: string[] } {
   const calls: string[] = [];
+  const gitCalls: string[] = [];
   return {
-    calls,
-    git: async () => ({ ok: false, out: "" }),
+    calls, gitCalls,
+    git: async (_f, args) => {
+      const k = args.join(" ");
+      gitCalls.push(k);
+      const r = replies[k];
+      if (r !== undefined) return typeof r === "string" ? { ok: true, out: r } : r;
+      // by default an order's range holds its head, made long after the order started
+      const range = args[0] === "log" ? /^(.+)\.\.(.+)$/.exec(args[args.length - 1]!) : null;
+      return range ? { ok: true, out: `${range[2]} 99999999999\n` } : { ok: false, out: "" };
+    },
     gh: async (_f, args) => {
       const k = args.join(" ");
       calls.push(k);
@@ -46,7 +55,7 @@ function deps(led: Ledger, read: GitRead, over: Partial<LinkSyncDeps> = {}): Lin
 const ID = { folder: FOLDER, project: "p", repo: REPO };
 
 describe("pickOwner (pure)", () => {
-  const c = (orderId: string, over: Partial<OwnerCandidate> = {}): OwnerCandidate => ({ orderId, project: "p", folder: FOLDER, headSha: "h", at: 1, ...over });
+  const c = (orderId: string, over: Partial<OwnerCandidate> = {}): OwnerCandidate => ({ orderId, project: "p", folder: FOLDER, headSha: "h", at: 1, baseSha: "b", startedAt: 0, ...over });
   test("the newest candidate of the project whose head is one of the PR's commits", () => {
     const list = [c("new", { at: 20, headSha: "a" }), c("old", { at: 10, headSha: "a" }), c("other", { at: 30, headSha: "zz" }), c("proj", { at: 40, headSha: "a", project: "q" })];
     expect(pickOwner(["a", "b"], list, "p")?.orderId).toBe("new");
@@ -58,6 +67,39 @@ describe("pickOwner (pure)", () => {
     expect(pickOwner(["a"], list, "p", "/f")?.orderId).toBe("op");
     expect(pickOwner(["a"], list, "p", "/other")).toBeUndefined();
     expect(pickOwner(["a"], list, "p")).toBeUndefined();
+  });
+});
+
+describe("L.1b the link rule needs the order's OWN commits (final review 18)", () => {
+  const LOG = "log --no-merges --format=%H %ct b0..c2";
+  async function link(gitReply: string | GitResult) {
+    const led = openLedger(":memory:");
+    const t = todo(led);
+    order(led, "o1", { at: 10_000, base: "b0", head: "c2", todoId: t.id }); // started at 10 000 ms
+    const read = fakeRead({ "pr view 7 --json commits": commits("c1", "c2"), [LOG]: gitReply });
+    const r = await syncLinks(deps(led, read), { ...ID, open: [pr(7)] });
+    return { led, r, read };
+  }
+  test("a commit made after the order started and in the PR links it", async () => {
+    const { led, read } = await link("c2 11\n"); // 11 s = 11 000 ms
+    expect(led.prLinkByPr(REPO, 7)?.orderId).toBe("o1");
+    expect(read.gitCalls).toContain(LOG);
+  });
+  test("an order that only checked out an existing branch (its commits are older than the order) does not own the PR", async () => {
+    const { led } = await link("c2 5\nc1 4\n");
+    expect(led.prLinkByPr(REPO, 7)).toBeUndefined();
+  });
+  test("an order that only merged a branch (no commit of its own once merges are left out) does not own the PR", async () => {
+    const { led } = await link("");
+    expect(led.prLinkByPr(REPO, 7)).toBeUndefined();
+  });
+  test("its own commit that is not in the PR does not count", async () => {
+    const { led } = await link("zz 11\n");
+    expect(led.prLinkByPr(REPO, 7)).toBeUndefined();
+  });
+  test("an unreadable range fails closed: no link", async () => {
+    const { led } = await link({ ok: false, out: "", err: "bad revision" });
+    expect(led.prLinkByPr(REPO, 7)).toBeUndefined();
   });
 });
 
@@ -267,13 +309,37 @@ describe("L.4 / R.10 lifecycle", () => {
   });
 });
 
+const STATE_7 = "pr view 7 --json state,mergedAt,closedAt,mergeCommit";
+describe("L.5b a stale open list never reopens an ended link (final review 16)", () => {
+  async function ended(): Promise<{ led: Ledger; l: PrLink }> {
+    const led = openLedger(":memory:");
+    const l = led.upsertPrLink({ repo: REPO, number: 7, project: "p", folder: FOLDER, origin: "agent", title: "T", url: "u", headBranch: "b", baseBranch: "main" }, 1);
+    await applyEnd(deps(led, fakeRead({})), l, { state: "MERGED", mergedAt: "2026-11-01T10:00:00Z" });
+    return { led, l };
+  }
+  test("the PR was in the open list but is merged now: not reopened, no second notice", async () => {
+    const { led, l } = await ended();
+    const d = deps(led, fakeRead({ [STATE_7]: JSON.stringify({ state: "MERGED", mergedAt: "2026-11-01T10:00:00Z" }) }));
+    await syncLinks(d, { ...ID, open: [pr(7)] });
+    expect(led.prLinkById(l.id)!.state).toBe("merged");
+    expect(d.notices).toEqual([]);
+  });
+  test("the state cannot be read: the link stays ended and the error is reported", async () => {
+    const { led, l } = await ended();
+    const d = deps(led, fakeRead({}));
+    const r = await syncLinks(d, { ...ID, open: [pr(7)] });
+    expect(led.prLinkById(l.id)!.state).toBe("merged");
+    expect(r.errors.join(" ")).toContain("#7");
+  });
+});
+
 describe("L.5 reopened", () => {
   test("a closed link whose PR is open again goes back to open with its notice fields cleared", async () => {
     const led = openLedger(":memory:");
     const l = led.upsertPrLink({ repo: REPO, number: 7, project: "p", folder: FOLDER, origin: "agent", title: "T", url: "u", headBranch: "b", baseBranch: "main" }, 1);
     await applyEnd(deps(led, fakeRead({})), l, { state: "CLOSED", closedAt: "2026-11-01T10:00:00Z" });
     expect(led.prLinkById(l.id)!.noticeSentAt).toBeDefined();
-    const d = deps(led, fakeRead({}));
+    const d = deps(led, fakeRead({ [STATE_7]: JSON.stringify({ state: "OPEN" }) }));
     await syncLinks(d, { ...ID, open: [pr(7)] });
     const back = led.prLinkById(l.id)!;
     expect(back.state).toBe("open");

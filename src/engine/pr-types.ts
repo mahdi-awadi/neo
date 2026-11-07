@@ -27,6 +27,10 @@ export interface PrLink {
   state: PrLinkState;
   pausedReason?: "operator" | "max_rounds";
   rounds: number;
+  /** The newest round that got a todo (durable: a pruned todo never makes a round run again). */
+  deliveredRound: number;
+  /** `rounds` at the last resume: `maxRounds` counts the rounds since then. */
+  roundsBase: number;
   /** The verdict of the newest round's todo (spec §5.6); absent until a round ends. */
   lastRoundVerdict?: string;
   createdAt: number;
@@ -49,6 +53,9 @@ export interface OwnerCandidate {
   folder: string;
   headSha: string;
   at: number;
+  /** The order's start commit and start time (ms): its own commits are `baseSha..headSha` made after `startedAt`. */
+  baseSha: string;
+  startedAt: number;
 }
 export type PrEventKind = "ci" | "review" | "review_comment" | "comment";
 export type PrEventState = "new" | "queued" | "withheld" | "skipped";

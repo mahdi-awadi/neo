@@ -47,15 +47,17 @@ export function reconcile(
 
 /** One draft against its row (if any): new → insert; open → refresh; resolved → reopen (the same row);
  *  dismissed by the operator → stays closed while it is still there. */
-function upsert(ledger: Ledger, row: AttentionRow | undefined, d: AttentionDraft, now: number): { id: number; opened: boolean } {
+function upsert(ledger: Ledger, row: AttentionRow | undefined, d: AttentionDraft, now: number, reopenOnChange = false): { id: number; opened: boolean } {
   if (!row) return { id: ledger.insertAttention(d, now), opened: true };
   // Facts (ADR-0059) refresh with the rest: a scan-driven item gets them back within one scan of a migration.
   const fields = { folder: d.folder, title: d.title, detail: d.detail ?? null, url: d.url ?? null, severity: d.severity, lastSeen: now, facts: d.facts ? JSON.stringify(d.facts) : null };
+  // A dismissal answers one finding: when the finding changed (`reopenOnChange`: its facts differ) it is raised again.
+  const changed = reopenOnChange && row.dismissed && JSON.stringify(row.facts ?? null) !== JSON.stringify(d.facts ?? null);
   if (row.resolvedAt === undefined) ledger.updateAttention(row.id, fields);
-  else if (row.dismissed) ledger.updateAttention(row.id, { lastSeen: now });
+  else if (row.dismissed && !changed) ledger.updateAttention(row.id, { lastSeen: now });
   else {
     // Back after it resolved: a new occurrence — its old snooze and old todo are not this one's.
-    ledger.updateAttention(row.id, { ...fields, resolvedAt: null, snoozedUntil: null, todoId: null, resolution: null, ackedAt: null, answer: null, deliveredAt: null });
+    ledger.updateAttention(row.id, { ...fields, dismissed: false, resolvedAt: null, snoozedUntil: null, todoId: null, resolution: null, ackedAt: null, answer: null, deliveredAt: null });
     ledger.setPin(`att:${row.id}`, null, now); // nor its old pin or hide (ADR-0065)
     return { id: row.id, opened: true };
   }
@@ -64,11 +66,12 @@ function upsert(ledger: Ledger, row: AttentionRow | undefined, d: AttentionDraft
 
 /** Raise ONE finding seen at a moment (not by a scan) — e.g. files left uncommitted when a todo ended.
  *  Opens or refreshes its item and leaves the source's other items alone; the source's own producer
- *  resolves it later, when its scan no longer sees it. Returns the item id. */
-export function raise(ledger: Ledger, d: AttentionDraft, now: number): number {
+ *  resolves it later, when its scan no longer sees it. Returns the item id. `reopenOnChange`: a dismissed item whose
+ *  facts changed is raised again (a PR item dismissed for one block does not hide the next). */
+export function raise(ledger: Ledger, d: AttentionDraft, now: number, opts: { reopenOnChange?: boolean } = {}): number {
   return ledger.transaction(() => {
     const row = ledger.attentionRows(d.project, d.source).find((r) => r.kind === d.kind && r.key === d.key);
-    return upsert(ledger, row, d, now).id;
+    return upsert(ledger, row, d, now, opts.reopenOnChange).id;
   });
 }
 

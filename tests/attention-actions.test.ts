@@ -587,12 +587,13 @@ test("D.8: deps_handled dismisses the group item and queues nothing; the deps ta
 test("resume: a paused link opens again with no reason and its item resolves; other states refuse", async () => {
   const r = rig();
   const link = r.ledger.upsertPrLink({ repo: "o/mirshad", number: 12, project: "mirshad", folder: "/home/mirshad", origin: "agent", title: "t", url: "u", headBranch: "b", baseBranch: "main" }, 1);
-  r.ledger.updatePrLink(link.id, { state: "paused", pausedReason: "max_rounds" }, 2);
+  r.ledger.updatePrLink(link.id, { state: "paused", pausedReason: "max_rounds", rounds: 3 }, 2);
   const id = r.ledger.insertAttention(draft({ project: "mirshad", folder: "/home/mirshad", source: "loop", kind: "pr_paused", key: `link:${link.id}`, title: "paused", facts: { pr: 12, rounds: 3 } }), 3);
   const res = await applyAttentionAction(r.deps, id, "resume", 10);
   expect(res.ok).toBe(true);
   expect(r.ledger.prLinkById(link.id)).toMatchObject({ state: "open" });
   expect(r.ledger.prLinkById(link.id)?.pausedReason).toBeUndefined();
+  expect(r.ledger.prLinkById(link.id)?.roundsBase).toBe(3); // the round budget restarts (final review 11)
   expect(r.ledger.attentionById(id)?.resolvedAt).toBe(10);
   const wrong = r.ledger.insertAttention(draft({ source: "loop", kind: "pr_comment_withheld", key: "link:1" }), 3);
   expect((await applyAttentionAction(r.deps, wrong, "resume", 10)).ok).toBe(false);

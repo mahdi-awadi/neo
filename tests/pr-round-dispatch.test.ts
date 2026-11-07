@@ -152,6 +152,30 @@ describe("W.1 a PR lane", () => {
   });
 });
 
+describe("W.1b a PR lane that asks the operator (final review 2)", () => {
+  test("the parked continuation carries the link and round; the answer resumes the PR lane, not a refusal", async () => {
+    const s = setup();
+    await s.round(1);
+    await settle();
+    const t = s.ledger.listTodos({})[0]!;
+    const dec = s.ledger.openDecision({ kind: "decision", question: "Keep the flag?", folder: t.folder, orderId: t.orderId! }, 1);
+    s.runs[0]!.finish(ok());
+    await settle(80);
+    const parked = s.ledger.listTodos({ statuses: ["waiting"] })[0]!;
+    expect(parked).toMatchObject({ laneKind: "pr", prLinkId: s.link.id, prRound: 1, waitingOn: dec });
+    // the round stays open while its continuation waits: a second round is not queued
+    expect(s.ledger.openRoundTodo(s.link.id)?.id).toBe(parked.id);
+    expect(s.queue.decisionAnswered(dec, "Keep the flag?", "yes keep it")?.id).toBe(parked.id);
+    await s.queue.pump();
+    await settle(80);
+    expect(s.ledger.todoById(parked.id)?.status).toBe("running");
+    expect(s.runs).toHaveLength(2);
+    expect(s.runs[1]!.task).toContain("yes keep it");
+    expect(s.runs[1]!.deps.lane).toMatchObject({ kind: "pr", pr: { branch: "feat/x", linkId: s.link.id } });
+    expect(s.ledger.todoForRound(s.link.id, 1)?.id).toBe(t.id);
+  });
+});
+
 describe("W.2 a main-queue round", () => {
   test("a round with no lane is a main-lane todo in the project folder, carrying its link and round", async () => {
     const s = setup();
@@ -161,6 +185,32 @@ describe("W.2 a main-queue round", () => {
     expect(s.runs[0]!.folder).toBe(s.project);
     expect(s.runs[0]!.deps.lane).toBeUndefined();
     expect(s.ledger.listTodos({})[0]).toMatchObject({ lane: "main", prLinkId: s.link.id, prRound: 1 });
+  });
+});
+
+describe("W.2b a main-queue round re-checks the branch at launch (final review 9)", () => {
+  test("the folder is on another branch: no run, the todo fails with the branch named, the round is released and its events are new again", async () => {
+    const s = setup();
+    s.ledger.insertPrEvents(s.link.id, [{ key: "comment:c1", kind: "comment", state: "new" }], 5);
+    expect(s.ledger.queueRound(s.link.id, 6, 0)).toEqual({ round: 1 });
+    // the folder is on dev (not feat/x), e.g. the operator switched it while the round waited
+    await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
+    await settle();
+    expect(s.runs).toHaveLength(0);
+    const t = s.ledger.listTodos({})[0]!;
+    expect(t.status).toBe("failed");
+    expect(t.result).toContain("feat/x");
+    expect(t.result).toContain("dev");
+    expect(s.ledger.prEvents(s.link.id).map((e) => e.state)).toEqual(["new"]);
+    expect(s.ledger.prLinkById(s.link.id)).toMatchObject({ rounds: 0, deliveredRound: 0 });
+    expect(sh(s.project, "rev-parse", "--abbrev-ref", "HEAD")).toBe("dev");
+  });
+  test("the folder is on the PR branch: the round runs as before", async () => {
+    const s = setup();
+    sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
+    await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
+    await settle();
+    expect(s.runs).toHaveLength(1);
   });
 });
 
@@ -224,12 +274,14 @@ describe("W.6 Codex", () => {
     expect(s.ledger.listTodos({}).filter((t) => t.status === "queued" || t.status === "running")).toHaveLength(0);
     expect(s.ledger.todoForRound(s.link.id, 1)).toBeUndefined();
   });
-  test("a main-queue round is queued and runs", async () => {
+  test("a main-queue round is refused too: a Codex round has no governor to hold its push (final review 14)", async () => {
     const s = setup({ deps: codex });
-    await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
+    sh(s.project, "checkout", "-q", "-b", "feat/x", "origin/feat/x");
+    const out = await s.queue.submit({ project: "eticket-v3", brief: "round 1", workClass: "background", prLinkId: s.link.id, prRound: 1 } as never, s.deps, 1);
     await settle();
-    expect(s.runs).toHaveLength(1);
-    expect(s.runs[0]!.folder).toBe(s.project);
+    expect(out).toContain("Codex");
+    expect(s.runs).toHaveLength(0);
+    expect(s.ledger.listTodos({})).toHaveLength(0);
   });
 });
 

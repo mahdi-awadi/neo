@@ -36,9 +36,9 @@ function repo(at: string, name: string): string {
 const order = (folder: string) => ({ id: crypto.randomUUID(), source: "neo" as const, folder, task: "t", chatId: 1, createdAt: 1 });
 
 /** Real git; gh answers "no GitHub remote" unless overridden. */
-function reader(gh?: GitRead["gh"]): GitRead {
+function reader(gh?: GitRead["gh"], git?: GitRead["git"]): GitRead {
   const real = createGitRead({ timeoutMs: 10_000 });
-  return { git: real.git, gh: gh ?? (async () => ({ ok: false, out: "", err: "none of the git remotes configured for this repository point to a known GitHub host" })) };
+  return { git: git ?? real.git, gh: gh ?? (async () => ({ ok: false, out: "", err: "none of the git remotes configured for this repository point to a known GitHub host" })) };
 }
 
 function deps(work: string, over: Partial<ScanDeps> = {}): ScanDeps {
@@ -137,7 +137,10 @@ test("L.1 wiring: with links on the scan links a PR whose commits include a Neo 
   const gold = repo(w, "gold");
   const calls: string[] = [];
   const gh = linkGh([12], (a) => (a.join(" ") === "pr view 12 --json commits" ? { ok: true, out: JSON.stringify({ commits: [{ oid: "c1" }, { oid: "c2" }] }) } : { ok: false, out: "", err: "no" }), calls);
-  const d = deps(w, { read: reader(gh), pr: () => prOn });
+  // the order's own commit c2 (made long after the order started) is in the PR
+  const real = createGitRead({ timeoutMs: 10_000 });
+  const git: GitRead["git"] = async (f, a) => (a[0] === "log" && a[1] === "--no-merges" ? { ok: true, out: "c2 99999999999\n" } : real.git(f, a));
+  const d = deps(w, { read: reader(gh, git), pr: () => prOn });
   madeCommits(d, gold, "o1", "c2");
   await runScan(d);
   const l = d.ledger.prLinkByPr("acme/gold", 12);
@@ -165,7 +168,7 @@ test("L.4 wiring: a linked PR missing from the open list is read once and its en
 test("L.5 wiring: a closed link whose PR is open again is open again through the scan", async () => {
   const w = root();
   const gold = repo(w, "gold");
-  const gh = linkGh([12], () => ({ ok: false, out: "", err: "no" }), []);
+  const gh = linkGh([12], (a) => (a.join(" ") === "pr view 12 --json state,mergedAt,closedAt,mergeCommit" ? { ok: true, out: JSON.stringify({ state: "OPEN" }) } : { ok: false, out: "", err: "no" }), []);
   const d = deps(w, { read: reader(gh), pr: () => prOn });
   d.ledger.recordOrder(order(gold));
   const l = d.ledger.upsertPrLink({ repo: "acme/gold", number: 12, project: "gold", folder: gold, origin: "adopted", title: "Fees", url: "u", headBranch: "feat/12", baseBranch: "main" }, 1);

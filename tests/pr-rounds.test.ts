@@ -10,7 +10,7 @@ import type { CheckFact, PrFacts, PrLink } from "../src/engine/pr-types";
 const CFG = DEFAULT_PR_CFG.reactions;
 const link: PrLink = {
   id: 1, repo: "o/r", number: 12, project: "p", folder: "/f", origin: "agent", title: "Fix the thing", url: "https://x/12",
-  headBranch: "feat/x", baseBranch: "main", todoId: 456, state: "open", rounds: 1, createdAt: 1, updatedAt: 1,
+  headBranch: "feat/x", baseBranch: "main", todoId: 456, state: "open", rounds: 1, deliveredRound: 1, roundsBase: 0, createdAt: 1, updatedAt: 1,
 };
 const check = (over: Partial<CheckFact> = {}): CheckFact => ({ name: "test", workflow: "CI", state: "failure", conclusion: "FAILURE", url: "https://x/actions/runs/1/job/9", runId: "1", jobId: "9", ...over });
 const pr = (checks: CheckFact[], over: Partial<PrFacts> = {}): PrFacts => ({

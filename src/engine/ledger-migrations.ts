@@ -633,7 +633,10 @@ function findTheBug(db: Database): void {
 
 /** v21 (ADR-0097, spec §12): PR links, PR events, the todo's PR round and an index on the end HEAD. Only
  *  new tables, two nullable columns and indexes, so existing rows are untouched. The unique index lets
- *  one (link, round) make one todo, whatever crashes between the round's claim and its submit. Frozen once shipped. */
+ *  one (link, round) make one todo, whatever crashes between the round's claim and its submit; a continuation of a
+ *  round's todo (a question or a handoff, `pr_cont`) is exempt. `delivered_round` is the newest round that got a todo
+ *  (durable, so a pruned todo never re-runs a round); `rounds_base` is `rounds` at the last resume, so the round
+ *  budget counts rounds since then. Frozen once shipped. */
 function ownThePr(db: Database): void {
   db.run(`CREATE TABLE pr_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -645,6 +648,7 @@ function ownThePr(db: Database): void {
     todo_id INTEGER, order_id TEXT, sdk_session_id TEXT, sdk_provider TEXT, thread_id INTEGER,
     state TEXT NOT NULL,
     paused_reason TEXT, rounds INTEGER NOT NULL DEFAULT 0, last_round_verdict TEXT,
+    delivered_round INTEGER NOT NULL DEFAULT 0, rounds_base INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     merged_at INTEGER, closed_at INTEGER, merge_sha TEXT,
     notice_claimed_at INTEGER, notice_sent_at INTEGER,
@@ -662,7 +666,8 @@ function ownThePr(db: Database): void {
   db.run(`CREATE INDEX idx_pr_events_state ON pr_events (link_id, state)`);
   db.run(`ALTER TABLE project_todos ADD COLUMN pr_link_id INTEGER`);
   db.run(`ALTER TABLE project_todos ADD COLUMN pr_round INTEGER`);
-  db.run(`CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) WHERE pr_link_id IS NOT NULL`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN pr_cont INTEGER`);
+  db.run(`CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) WHERE pr_link_id IS NOT NULL AND pr_cont IS NULL`);
   db.run(`CREATE INDEX idx_outcomes_head ON outcomes (head_sha)`);
 }
 

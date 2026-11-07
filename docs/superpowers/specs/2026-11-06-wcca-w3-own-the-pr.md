@@ -417,8 +417,10 @@ Event rows never store text. The text goes only into the round's brief.
   `awaiting-acceptance`. Events seen meanwhile stay `new` and go into the next round.
 - **Exactly once.** `project_todos (pr_link_id, pr_round)` has a unique index. `queueRound` marks events and bumps
   `rounds` in one transaction; the todo is submitted after it. A crash between the two leaves `queued` events of a
-  round with no todo; the next fire (and the boot reconcile, §5.7) submits that round. A submit that hits the unique
-  index means it was already made; nothing more happens.
+  round with no todo (`rounds > delivered_round`); the next fire rebuilds the brief and submits that round (boot does
+  not: §5.7). `pr_links.delivered_round` records the newest round that got a todo, so a pruned todo never makes a
+  round run again. A continuation of a round's todo carries `pr_cont` and is exempt from the unique index. A submit
+  that hits the unique index means it was already made; nothing more happens.
 - **No count limit by default.** A new `ci` event needs a new PR head (an operator-approved push) or a new run of the
   same head (an operator-approved re-run, ADR-0080); a review or comment needs an allowed author. `maxRounds > 0`
   pauses a link at that number.
@@ -486,7 +488,8 @@ The rules are part of the brief, so the preamble does not change (its ceiling te
 
 ### 5.7 Boot reconcile (daemon start, before the first fire)
 
-- Rounds with `queued` events and no todo for (link, round) are submitted (the same path as §5.1 step 5c).
+- Rounds are NOT submitted at boot: a round with `queued` events and no todo (`rounds > delivered_round`) is rebuilt
+  and submitted by the gate's next fire, which reads the PR again and writes the brief with the allowed text only.
 - Claimed, unsent notices are re-sent (§9).
 - Leftover PR worktrees are handled by the existing lane sweep (`sweepLaneWorktrees`).
 
@@ -673,6 +676,7 @@ CREATE TABLE pr_links (
   todo_id INTEGER, order_id TEXT, sdk_session_id TEXT, sdk_provider TEXT, thread_id INTEGER,
   state TEXT NOT NULL,                        -- 'open' | 'paused' | 'merged' | 'closed' | 'forgotten'
   paused_reason TEXT, rounds INTEGER NOT NULL DEFAULT 0, last_round_verdict TEXT,
+  delivered_round INTEGER NOT NULL DEFAULT 0, rounds_base INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   merged_at INTEGER, closed_at INTEGER, merge_sha TEXT,
   notice_claimed_at INTEGER, notice_sent_at INTEGER,
@@ -692,7 +696,8 @@ CREATE INDEX idx_pr_events_state ON pr_events (link_id, state);
 
 ALTER TABLE project_todos ADD COLUMN pr_link_id INTEGER;
 ALTER TABLE project_todos ADD COLUMN pr_round INTEGER;
-CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) WHERE pr_link_id IS NOT NULL;
+ALTER TABLE project_todos ADD COLUMN pr_cont INTEGER;
+CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) WHERE pr_link_id IS NOT NULL AND pr_cont IS NULL;
 CREATE INDEX idx_outcomes_head ON outcomes (head_sha);
 ```
 
@@ -923,7 +928,7 @@ call guard; the rest are display caps.
     (`resolveDecision`); the second answer finds it closed.
 28. **GitHub rate limit.** The read fails; the fire records one detail line; nothing changes; the next fire retries.
 29. **A repository without GitHub.** The producer reports `github: false`; no PRs, no links.
-30. **A reload during a fire.** `queued` events without a todo are submitted at boot; nothing is delivered twice.
+30. **A reload during a fire.** `queued` events without a todo (`rounds > delivered_round`) are submitted by the gate's next fire, not at boot; nothing is delivered twice.
 
 ## 17. Rollout (after the operator's reload makes the build live)
 
@@ -1053,4 +1058,4 @@ and is committed with its box ticked here.
 - [x] T19 (W-β) Attention kinds, actions, the digest fold, AR+EN — files: `src/engine/needs-you.ts`, `src/engine/attention-actions.ts`, the catalogues; tests: `tests/needs-you.test.ts`, `tests/attention-actions.test.ts`, `tests/attention-explain.test.ts` (D.2, D.8, S.2)
 - [x] T20 (W-β) Commands, dashboard, console (decision i18n, PR block, RTL) — files: `src/engine/commands.ts`, `src/engine/dashboard.ts`, `src/engine/web-channel.ts`, `src/frontends/web.ts`, `src/frontends/web/app.ts`, `src/frontends/telegram.ts`, the catalogues; tests: the commands, dashboard and console render tests (S.1, S.3, S.4, E.3)
 - [x] T21 (W-γ) Daemon wiring: handlers, built-in deps, boot reconcile — files: `src/daemon.ts`; tests: a daemon wiring test with fakes (R.4 crash half, N.1 boot half)
-- [ ] T22 (D) Docs, CONTEXT terms, the end-to-end check, the final planner review — files: `docs/CONFIG.md`, `docs/loops.md`, `docs/release-policy.md`, `docs/HISTORY.md`, `CONTEXT.md`, `/home/neo/agent/CLAUDE.md` (untracked), the ADR status line; tests: the full suite, the review findings fixed test-first
+- [x] T22 (D) Docs, CONTEXT terms, the end-to-end check, the final planner review — files: `docs/CONFIG.md`, `docs/loops.md`, `docs/release-policy.md`, `docs/HISTORY.md`, `CONTEXT.md`, `/home/neo/agent/CLAUDE.md` (untracked), the ADR status line; tests: the full suite, the review findings fixed test-first

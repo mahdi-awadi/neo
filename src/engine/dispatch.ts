@@ -112,6 +112,7 @@ import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
 import { repliedContextBrief } from "./reply-routing";
+import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
 import { NOTES_TOOL_DESCRIPTION, runNoteAction, type ConsultRunner, type NoteToolArgs, type NoteToolSender, type ProjectNotes } from "./project-notes";
 import { diagnosisPrompt } from "./consult";
@@ -355,7 +356,7 @@ function raisePrDiverged(ledger: Ledger, linkId: number, error: string, shas: { 
       title: `${link.project}#${link.number}: the local branch ${link.headBranch} differs from the PR`,
       detail: `${error}. No round runs until the branch is reconciled.`,
       facts: { pr: link.number, repo: link.repo, branch: link.headBranch, local: shas.local.slice(0, 12), remote: shas.remote.slice(0, 12) },
-    }, at);
+    }, at, { reopenOnChange: true });
   }, { linkId });
 }
 
@@ -3081,6 +3082,16 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             // one-shot focus is set here (that is the frontends' answer path, which sends the next line):
             // the dispatcher dispatches the resume brief itself (ADR-0054 review).
             deps.ledger.resolveDecision(dec.id, args.answer);
+            // An engine card (ADR-0097 §8) goes to its typed handler: it is never a resume brief and never a parked
+            // todo's answer. The handlers are registered once by the daemon; their reply line is said on the card's chat.
+            const handled = answerEngineDecision(
+              { ledger: deps.ledger, raise: async () => { throw new Error("an answer raises no decision"); }, chatId: dec.chatId ?? replyChat, say: (chat, line) => deps.reply(chat, line, dec.project) },
+              dec, args.answer,
+            );
+            if (handled) {
+              deps.ledger.recordEvent("decision_chat_answer", { cause: live, data: { id: dec.id, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });
+              return text(`Recorded the operator's answer to #${dec.id.slice(0, 8)}; the engine carries it out and reports in the chat. Nothing to dispatch.`);
+            }
             const parked = !!todoQueue.decisionAnswered(dec.id, dec.question, args.answer);
             const resumed = !parked && dec.folder ? { brief: repliedContextBrief(dec.question, args.answer) } : undefined;
             deps.ledger.recordEvent("decision_chat_answer", { cause: live, data: { id: dec.id, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });

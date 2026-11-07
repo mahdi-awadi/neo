@@ -54,6 +54,20 @@ export function firewallAllowed(ledger: Ledger, ids: string[]): Set<string> {
   return new Set(ids.filter((id) => orderVerdict(lin.get(id)).verdict === "ok"));
 }
 
+/** Did the order make commits of its own that are on the PR (spec §4.2)? Its end HEAD being a PR commit is not
+ *  enough: an order that only checked out or merged a branch ends on a commit it did not make. Own = a non-merge
+ *  commit in `base..head`, committed after the order started and in the PR's commit list. A failed read says no. */
+async function madeOwnCommits(read: GitRead, c: OwnerCandidate, prShas: readonly string[]): Promise<boolean> {
+  const r = await read.git(c.folder, ["log", "--no-merges", "--format=%H %ct", `${c.baseSha}..${c.headSha}`]);
+  if (!r.ok) return false;
+  const inPr = new Set(prShas);
+  return r.out.split("\n").some((line) => {
+    const [sha, ct] = line.trim().split(" ");
+    const at = Number(ct) * 1000;
+    return !!sha && inPr.has(sha) && Number.isFinite(at) && at >= c.startedAt;
+  });
+}
+
 function parseCommits(out: string): string[] | undefined {
   try {
     const j = JSON.parse(out) as { commits?: unknown };
@@ -119,6 +133,15 @@ export async function syncLinks(
     if (known) {
       if (known.state === "forgotten") continue;
       if (known.state === "merged" || known.state === "closed") {
+        // The open list may be stale (the gate can have ended the PR since it was read): the PR's own state is read
+        // again, and an ended or unreadable PR is never reopened, so its notice cannot go out twice.
+        const again = await d.read.gh(i.folder, ["pr", "view", String(p.number), "--json", "state,mergedAt,closedAt,mergeCommit"]);
+        let now: PrEnd | undefined;
+        if (again.ok) { try { now = parsePrEnd(JSON.parse(again.out)); } catch { now = undefined; } }
+        if (!now) { out.errors.push(`#${p.number}: state not readable before reopening${again.err ? ` (${again.err})` : ""}`); continue; }
+        if (now.state !== "OPEN") continue;
+        const cur = ledger.prLinkById(known.id);
+        if (!cur || (cur.state !== "merged" && cur.state !== "closed")) continue;
         ledger.updatePrLink(known.id, {
           state: "open", mergedAt: null, closedAt: null, mergeSha: null, noticeClaimedAt: null, noticeSentAt: null,
           title: p.title, url: p.url, headBranch: p.headBranch, baseBranch: p.baseBranch, headSha: p.headSha || null,
@@ -138,7 +161,9 @@ export async function syncLinks(
     const mine = cands.filter((c) => c.project === i.project || (c.project === "" && c.folder === i.folder));
     const ids = [...new Set(mine.map((c) => c.orderId))];
     const ok = (d.allowed ?? ((x: string[]) => firewallAllowed(ledger, x)))(ids);
-    const owner = pickOwner(shas, mine.filter((c) => ok.has(c.orderId)), i.project, i.folder);
+    const eligible: OwnerCandidate[] = [];
+    for (const c of mine) if (ok.has(c.orderId) && c.headSha && shas.includes(c.headSha) && await madeOwnCommits(d.read, c, shas)) eligible.push(c);
+    const owner = pickOwner(shas, eligible, i.project, i.folder);
     if (!owner) continue;
     const link = ledger.upsertPrLink({
       repo: i.repo, number: p.number, project: i.project, folder: i.folder, origin: "agent", title: p.title, url: p.url,

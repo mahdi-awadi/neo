@@ -8,15 +8,13 @@
  *   for "main"), through the queue's launcher, as the incident sweep does. No launcher yet: it throws and the
  *   round stays pending for the next fire.
  * - `noticePost`: the merge notice goes out by priority, the Decisions chat for `result`, the admin DM otherwise.
- * - `bootPrReconcile`: spec 5.7. Rounds the last life queued but never submitted are submitted, and claimed,
- *   unsent notices are sent again. Every step is contained: a failure leaves the work to the next fire or sync.
+ * - `bootPrReconcile`: spec 5.7. Claimed, unsent notices are sent again. Rounds are not submitted at boot: the
+ *   gate's next fire rebuilds a pending round. A failure is contained and left to the next fire or sync.
  */
 import { faults } from "./fault";
 import type { Cause, Ledger } from "./ledger";
-import type { PrCfg } from "./pr-cfg";
 import { resendClaimed, type NoticeDeps } from "./pr-notice";
-import { decideWhere, type RoundSubmit } from "./pr-reactions";
-import { roundBrief } from "./pr-rounds";
+import type { RoundSubmit } from "./pr-reactions";
 import { surfaceFor, type Priority } from "./priority";
 import type { TodoQueue } from "./todo-queue";
 
@@ -60,51 +58,19 @@ export function noticePost(d: {
 }
 
 export interface BootPrDeps {
-  ledger: Ledger;
-  cfg: () => PrCfg;
-  submitRound: (r: RoundSubmit) => Promise<string>;
-  cause: (threadId: number) => Cause | undefined;
-  checkedOut: Parameters<typeof decideWhere>[2];
-  remoteFor: Parameters<typeof decideWhere>[3];
-  ownWork: () => string | undefined;
   notice: NoticeDeps;
 }
 
-/** Spec 5.7. The count of rounds handed to the queue and of notices sent. */
-export async function bootPrReconcile(d: BootPrDeps): Promise<{ submitted: number; resent: number }> {
-  let submitted = 0;
+/** Spec 5.7. Claimed, unsent merge notices are sent again; the count. Boot does NOT submit rounds: a round the last
+ *  life counted but never handed to the queue (`rounds > deliveredRound`) is rebuilt and submitted by the gate's
+ *  next fire, which reads the PR again and so writes the brief with the allowed text. A boot brief could only name
+ *  the events, and would send the worker to `gh pr view --comments`, which shows the comments the gate withheld. */
+export async function bootPrReconcile(d: BootPrDeps): Promise<{ resent: number }> {
   let resent = 0;
-  const pr = d.cfg();
-  if (pr.links.enabled) {
-    for (const link of d.ledger.prLinks({ state: "open" })) {
-      try {
-        if (link.rounds < 1 || d.ledger.todoForRound(link.id, link.rounds)) continue;
-        const events = d.ledger.prEvents(link.id, ["queued"]).filter((e) => e.round === link.rounds);
-        if (events.length === 0) continue;
-        const where = decideWhere(link, d.ownWork(), d.checkedOut, d.remoteFor);
-        if (where.kind === "blocked") continue; // the gate raises the `pr_round_blocked` item at its next fire
-        // The stored events hold no third-party text and the commit list is not read here: the brief names the
-        // round and its events; the worker reads the rest with `gh`. The gate builds the full brief when it fires.
-        const brief = roundBrief({
-          link, round: link.rounds, where: where.kind, remote: where.remote, cfg: pr.reactions, commits: [],
-          events: events.map((e) => ({ key: e.key, kind: e.kind, state: "new" as const, ...(e.headSha ? { headSha: e.headSha } : {}), ...(e.author ? { author: e.author } : {}), ...(e.association ? { association: e.association } : {}) })),
-        });
-        const cause = link.threadId !== undefined ? d.cause(link.threadId) : undefined;
-        const todo = link.todoId !== undefined ? d.ledger.todoById(link.todoId) : undefined;
-        await d.submitRound({
-          link, round: link.rounds, brief, where, workKind: todo?.workKind ?? "feature", size: pr.reactions.size,
-          ...(link.threadId !== undefined ? { threadId: link.threadId } : {}), ...(cause ? { cause } : {}),
-        });
-        submitted++; // handed to the queue; one that makes no todo (held) is found again by the gate's next fire
-      } catch (e) {
-        faults.report("prBoot.round", e, { linkId: link.id });
-      }
-    }
-  }
   try {
     resent = await resendClaimed(d.notice);
   } catch (e) {
     faults.report("prBoot.notice", e);
   }
-  return { submitted, resent };
+  return { resent };
 }

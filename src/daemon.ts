@@ -820,15 +820,12 @@ async function main(): Promise<void> {
   }
 
   // Boot reconcile (ADR-0097 spec 5.7), after the operator channel set the todo launcher: a PR round the last life
-  // queued but never submitted is submitted, and a claimed, unsent merge notice is sent again. Contained; the
-  // gate's next fire and the next link sync finish whatever this leaves (both are idempotent).
+  // queued but never submitted is left to the gate's next fire (it rebuilds the brief), and a claimed, unsent merge
+  // notice is sent again. Contained; the next link sync finishes whatever this leaves (idempotent).
   faults.contain(
     "pr.bootReconcile",
-    bootPrReconcile({
-      ledger, cfg: prCfg, submitRound: submitRoundVia(todo), cause: causeOfThread(ledger), checkedOut: branchCheckedOut,
-      remoteFor: remoteForRepo, ownWork: () => cfg.providers.ownWork, notice: prNoticeDeps,
-    }).then((r) => {
-      if (r.submitted || r.resent) console.log(`  pr        -> boot: ${r.submitted} round(s) submitted, ${r.resent} notice(s) re-sent`);
+    bootPrReconcile({ notice: prNoticeDeps }).then((r) => {
+      if (r.resent) console.log(`  pr        -> boot: ${r.resent} notice(s) re-sent`);
     }),
   );
 

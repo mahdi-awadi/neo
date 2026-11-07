@@ -94,56 +94,24 @@ describe("noticePost", () => {
 });
 
 describe("bootPrReconcile", () => {
-  const where = { checkedOut: () => undefined, remoteFor: () => "origin", ownWork: () => "claude" };
-  test("R.4 crash half: a round with queued events and no todo is submitted once at boot", async () => {
+  test("R.4 crash half: boot submits NO round, whatever a crash left; the gate's next fire rebuilds it (final review 8)", async () => {
     const { ledger, link } = fixture();
     crashed(ledger, link.id);
     ledger.insertThread({ id: 9, origin: "loop", title: "t", state: "done", createdAt: 1 });
-    ledger.updatePrLink(link.id, { }, 3);
     const subs: RoundSubmit[] = [];
-    const r = await bootPrReconcile({ ledger, cfg: () => on, submitRound: async (s) => { subs.push(s); return "ok"; }, cause: () => undefined, ...where, notice: noticeDeps(ledger) });
-    expect(r.submitted).toBe(1);
-    expect(subs).toHaveLength(1);
-    expect(subs[0]).toMatchObject({ round: 1, where: { kind: "pr", remote: "origin" }, size: on.reactions.size });
-    expect(subs[0]!.link.id).toBe(link.id);
-    expect(subs[0]!.brief).toContain("PR round 1 for acme/gold#7");
-  });
-  test("a round that already has its todo is not submitted again", async () => {
-    const { ledger, link } = fixture();
-    crashed(ledger, link.id);
-    ledger.addTodo({ project: "gold", folder: "/work/gold", brief: "b", workClass: "background", createdBy: "engine", prLinkId: link.id, prRound: 1 } as never, 4);
-    let n = 0;
-    const r = await bootPrReconcile({ ledger, cfg: () => on, submitRound: async () => { n++; return "ok"; }, cause: () => undefined, ...where, notice: noticeDeps(ledger) });
-    expect([r.submitted, n]).toEqual([0, 0]);
-  });
-  test("a blocked round (no remote) and a paused link are left to the gate; a submit that throws is contained", async () => {
-    const a = fixture();
-    crashed(a.ledger, a.link.id);
-    let n = 0;
-    const blocked = await bootPrReconcile({ ledger: a.ledger, cfg: () => on, submitRound: async () => { n++; return ""; }, cause: () => undefined, ...where, remoteFor: () => undefined, notice: noticeDeps(a.ledger) });
-    expect([blocked.submitted, n]).toEqual([0, 0]);
-    const b = fixture();
-    crashed(b.ledger, b.link.id);
-    b.ledger.updatePrLink(b.link.id, { state: "paused", pausedReason: "operator" }, 5);
-    expect((await bootPrReconcile({ ledger: b.ledger, cfg: () => on, submitRound: async () => { n++; return ""; }, cause: () => undefined, ...where, notice: noticeDeps(b.ledger) })).submitted).toBe(0);
-    const c = fixture();
-    crashed(c.ledger, c.link.id);
-    const thrown = await bootPrReconcile({ ledger: c.ledger, cfg: () => on, submitRound: async () => { throw new Error("no launcher"); }, cause: () => undefined, ...where, notice: noticeDeps(c.ledger) });
-    expect(thrown.submitted).toBe(0);
-  });
-  test("with links off nothing is submitted", async () => {
-    const { ledger, link } = fixture();
-    crashed(ledger, link.id);
-    let n = 0;
-    await bootPrReconcile({ ledger, cfg: () => DEFAULT_PR_CFG, submitRound: async () => { n++; return ""; }, cause: () => undefined, ...where, notice: noticeDeps(ledger) });
-    expect(n).toBe(0);
+    // The old boot took a submitRound: a spy proves nothing is handed to the queue any more.
+    const legacy = { submitRound: async (s: RoundSubmit) => { subs.push(s); return "ok"; }, cause: () => undefined, checkedOut: () => undefined, remoteFor: () => "origin", ownWork: () => "claude" };
+    const r = await bootPrReconcile({ ledger, cfg: () => on, notice: noticeDeps(ledger), ...legacy } as never);
+    expect(subs).toEqual([]);
+    expect(r).toEqual({ resent: 0 });
+    expect(ledger.prLinkById(link.id)).toMatchObject({ rounds: 1, deliveredRound: 0 }); // left pending for the gate
   });
   test("N.1 boot half: a claimed, unsent notice is re-sent once", async () => {
     const { ledger, link } = fixture();
     ledger.updatePrLink(link.id, { state: "merged", mergedAt: 50 }, 6);
     expect(ledger.claimNotice(link.id, 60)).toBe(true);
     const posts: string[] = [];
-    const d = { ledger, cfg: () => on, submitRound: async () => "", cause: () => undefined, ...where, notice: noticeDeps(ledger, posts) };
+    const d = { ledger, cfg: () => on, notice: noticeDeps(ledger, posts) };
     expect((await bootPrReconcile(d)).resent).toBe(1);
     expect(posts).toHaveLength(1);
     expect((await bootPrReconcile(d)).resent).toBe(0);

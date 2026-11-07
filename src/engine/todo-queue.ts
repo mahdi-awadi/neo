@@ -33,7 +33,7 @@ import { DEFAULT_SIZES_CFG, resolveSize, sizeNote, sizeReason, sizeTag, type Ord
 import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG, customerHostFacts, placeCustomerBrief, type CustomerPlacement } from "./customer-session";
-import { git } from "./git-read";
+import { branchOf, git } from "./git-read";
 import { remoteFor } from "./lane-worktree";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { customerMergeBrief } from "./customer-session";
@@ -80,6 +80,8 @@ export interface TodoQueueDeps {
   dispatchOpts?: Partial<DispatchOpts>;
   /** The folder's uncommitted paths, read when a todo ends (spec §8.6). Default: git status. */
   uncommitted?: (folder: string) => string[] | undefined;
+  /** The branch a folder is on, read when a main-queue PR round starts (ADR-0097). Default: git. */
+  branchOf?: (folder: string) => string | undefined;
   /** The retry backoff ladder (ms per retry; its length = the number of automatic retries), read live
    *  so a config reload applies (ADR-0027). Default TODO_RETRY_BACKOFF_MS_DEFAULT. */
   retryBackoffMs?: () => readonly number[];
@@ -366,7 +368,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const continuationOf = (t: TodoRow, brief: string, o: { keepSize?: boolean } = {}): TodoRow => {
     const handoff = t.size === "quick" && !o.keepSize;
     const c = addTodo(
-      { project: t.project, folder: t.folder, brief, team: t.team, workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, lane: t.lane, laneKind: t.laneKind, summary: todoLabel(t), size: handoff ? "standard" : t.size, ...(t.sizeBy ? { sizeBy: t.sizeBy } : {}) },
+      { project: t.project, folder: t.folder, brief, team: t.team, workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, lane: t.lane, laneKind: t.laneKind, summary: todoLabel(t), size: handoff ? "standard" : t.size, ...(t.sizeBy ? { sizeBy: t.sizeBy } : {}),
+        // A PR round's continuation stays that round's: the lane finds its link, the round stays open (ADR-0097).
+        ...(t.prLinkId !== undefined && t.prRound !== undefined ? { prLinkId: t.prLinkId, prRound: t.prRound, prCont: true } : {}) },
       now(),
     );
     const sizeUp: SizeUp | undefined = handoff ? { from: "quick", to: "standard", rule: "handoff", at: now() } : t.sizeUp;
@@ -463,6 +467,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.recordEvent("todo_launch_refused", { folder: t.folder, data: { project: t.project, id: t.id, reason: "launcher_origin" }, cause: t.cause });
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
+    // A main-queue PR round runs in the project folder, which must be on the PR's branch NOW: the operator may have
+    // switched it while the round waited (ADR-0097). Else the round is taken back (events new, round released) and
+    // the todo fails with the branches named; nothing runs on the wrong branch.
+    if (t.prLinkId !== undefined && t.laneKind !== "pr") {
+      const link = ledger.prLinkById(t.prLinkId);
+      const on = (q.branchOf ?? branchOf)(t.folder);
+      if (link && on !== link.headBranch) {
+        const text = `Not started: this PR round needs ${t.folder} on branch ${link.headBranch}, but it is on ${on ?? "no branch"}. The round was taken back; its events wait for the next one.`;
+        ledger.updateTodo(t.id, { status: "failed", endedAt: now(), result: text, failure: "pr_branch" });
+        if (t.prRound !== undefined) ledger.releasePrRound(t.prLinkId, t.prRound, now());
+        ledger.recordEvent("todo_pr_round_failed", { folder: t.folder, data: { project: t.project, id: t.id, link: t.prLinkId, round: t.prRound, reason: text }, cause: t.cause });
+        return { kind: "refused", reason: "pr_branch", text };
+      }
+    }
     waitsNoted.delete(t.id);
     let outcome: "run" | "delivered" | undefined;
     let refused = "";
@@ -545,6 +563,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const r = await launch(next, l, quiet);
       if (r.kind === "run") return { started: ledger.todoById(next.id) };
       if (r.kind === "delivered") return { delivered: ledger.todoById(next.id) };
+      if (r.reason === "pr_branch") {
+        parents.delete(next.id);
+        refresh(l.deps, next.cause);
+        continue;
+      }
       if (r.reason === "not_found") {
         ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
         parents.delete(next.id);
@@ -1123,6 +1146,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const have = ledger.todoForRound(p.prLinkId, p.prRound);
         if (have) return `round ${p.prRound} of PR link #${p.prLinkId} is already queued (todo #${have.id}, ${have.status}) — no second one was made.`;
       }
+      // A PR round never runs under Codex, in a lane or in the folder: no governor hook holds its one push (ADR-0097).
+      if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
       const folder = resolveProject(p.project, deps.workRoot ?? q.dispatchOpts?.root, q.dispatchOpts?.desks ?? DESKS_DIR);
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
       const traced = { cause: p.cause, parentOrderId: p.parentOrderId };
@@ -1235,6 +1260,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (r.reason === "guard_mismatch") {
           ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position: describePosition(t), paused: false, why: "guard_mismatch" }, cause: p.cause });
           return `queued as #${t.id} for ${project} — a session with a different instruction-file guard is open, so this brief waits and starts by itself once it has ended. Do NOT forward it again.`;
+        }
+        // A main-queue PR round found the folder on another branch: `launch` failed the todo and took the round back.
+        if (r.reason === "pr_branch") {
+          refresh(deps, p.cause);
+          return r.text;
         }
         // Held (cooldown, reserve, reload): refused exactly as before — this brief is not kept.
         ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `refused: ${r.reason}` });

@@ -23,7 +23,7 @@ const cfgWith = (r: Partial<PrCfg["reactions"]> = {}, links = true): PrCfg => ({
 
 interface World {
   state: string; head: string; checks: unknown[]; reviews: unknown[]; comments: unknown[]; rest: unknown[] | "fail"; view: "ok" | "fail";
-  tip: string | undefined; logs: Record<string, string>; end?: { mergedAt?: string; mergeCommit?: { oid: string } };
+  tip: string | undefined; rel: "ahead" | "behind" | "diverged"; logs: Record<string, string>; end?: { mergedAt?: string; mergeCommit?: { oid: string } };
 }
 const failing = (jobId: string, name = "test") => ({
   __typename: "CheckRun", name, workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE",
@@ -33,7 +33,7 @@ const owner = { login: "mahdi" };
 
 function rig(o: { cfg?: PrCfg; world?: Partial<World>; extras?: Partial<PrGateExtras>; held?: boolean; provider?: string; workKind?: "bug" } = {}) {
   const led: Ledger = openLedger(":memory:");
-  const world: World = { state: "OPEN", head: HEAD, checks: [], reviews: [], comments: [], rest: [], view: "ok", tip: HEAD, logs: {}, ...o.world };
+  const world: World = { state: "OPEN", head: HEAD, checks: [], reviews: [], comments: [], rest: [], view: "ok", tip: HEAD, rel: "ahead", logs: {}, ...o.world };
   const ghCalls: string[] = [];
   const gitCalls: string[] = [];
   const runCalls: string[][] = [];
@@ -43,6 +43,12 @@ function rig(o: { cfg?: PrCfg; world?: Partial<World>; extras?: Partial<PrGateEx
     git: async (_f, args): Promise<GitResult> => {
       gitCalls.push(args.join(" "));
       if (args[0] === "rev-parse") return world.tip ? { ok: true, out: `${world.tip}\n` } : { ok: false, out: "" };
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        const [a, b] = [args[2], args[3]];
+        if (a === world.head && b === world.tip) return { ok: world.rel === "ahead", out: "" };
+        if (a === world.tip && b === world.head) return { ok: world.rel === "behind", out: "" };
+        return { ok: false, out: "" };
+      }
       if (args[0] === "log") return { ok: true, out: "c2 second\nc1 first\n" };
       return { ok: false, out: "", err: "unexpected git" };
     },
@@ -146,6 +152,19 @@ describe("R.4 a live fire queues exactly one round", () => {
     expect(r.submits).toHaveLength(1);
     expect(r.led.prLinkById(r.link.id)!.rounds).toBe(1);
   });
+  test("a delivered round is never run again once its todo is pruned (final review 3)", async () => {
+    const r = rig({ world: { checks: [failing("9")] } });
+    await r.fire();
+    expect(r.submits.map((s) => s.round)).toEqual([1]);
+    r.led.updateTodo(r.led.todoForRound(r.link.id, 1)!.id, { status: "done", endedAt: 9 });
+    for (let i = 0; i < 1001; i++) {
+      const t = r.led.addTodo({ project: "other", folder: "/other", brief: "b", workClass: "background", createdBy: "operator" }, 3);
+      r.led.updateTodo(t.id, { status: "done", endedAt: 9 });
+    }
+    expect(r.led.todoForRound(r.link.id, 1)).toBeUndefined(); // the row is gone
+    await r.fire();
+    expect(r.submits.map((s) => s.round)).toEqual([1]);
+  });
   test("a held submit (no todo made) is submitted again by the next fire for the same round", async () => {
     const r = rig({ held: true, world: { checks: [failing("9")] } });
     await r.fire();
@@ -183,6 +202,85 @@ describe("R.2 wiring: stale and unpushed", () => {
   });
 });
 
+describe("R.2b wiring: the local tip's relation to the PR head (final review 4, 5)", () => {
+  test("a local tip BEHIND the PR head is not unpushed: a main-queue round delivers the failed check", async () => {
+    const r = rig({ world: { checks: [failing("9")], tip: "localtip0000000", rel: "behind" }, extras: { checkedOut: () => ({ folder: FOLDER }) } });
+    await r.fire();
+    expect(r.submits.map((s) => s.round)).toEqual([1]);
+    expect(r.led.prEvents(r.link.id).map((e) => [e.state, e.reason])).toEqual([["queued", undefined]]);
+  });
+  test("a local tip that DIVERGED is not unpushed either", async () => {
+    const r = rig({ world: { checks: [failing("9")], tip: "localtip0000000", rel: "diverged" }, extras: { checkedOut: () => ({ folder: FOLDER }) } });
+    await r.fire();
+    expect(r.led.prEvents(r.link.id).map((e) => e.state)).toEqual(["queued"]);
+  });
+  test("a PR lane on a branch behind the PR head: no round is counted, events stay new, a pr_diverged item names both shas", async () => {
+    const r = rig({ world: { comments: [{ id: "c1", author: owner, authorAssociation: "OWNER", body: "fix it", createdAt: "" }], tip: "localtip0000000", rel: "behind" } });
+    await r.fire();
+    expect(r.submits).toEqual([]);
+    expect(r.led.prLinkById(r.link.id)!.rounds).toBe(0);
+    expect(r.led.prEvents(r.link.id).map((e) => e.state)).toEqual(["new"]);
+    const items = r.led.attentionRows("mirshad", "loop").filter((i) => i.kind === "pr_diverged");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.facts).toMatchObject({ local: "localtip0000", remote: HEAD.slice(0, 12) });
+    await r.fire();
+    expect(r.led.prLinkById(r.link.id)!.rounds).toBe(0);
+    r.world.tip = HEAD; // reconciled
+    await r.fire();
+    expect(r.submits.map((s) => s.round)).toEqual([1]);
+  });
+  test("a PR lane on a branch ahead of the PR head is fine (its comments deliver)", async () => {
+    const r = rig({ world: { comments: [{ id: "c1", author: owner, authorAssociation: "OWNER", body: "fix it", createdAt: "" }], tip: "localtip0000000", rel: "ahead" } });
+    await r.fire();
+    expect(r.submits.map((s) => s.round)).toEqual([1]);
+  });
+});
+
+describe("R.2c dismissed PR items come back when the finding changes (final review 17)", () => {
+  const stranger = (n: number) => ({ id: `s${n}`, author: { login: `stranger${n}` }, authorAssociation: "NONE", body: "text", createdAt: "" });
+  test("a withheld item dismissed for one author is raised again for a new one", async () => {
+    const r = rig({ world: { comments: [stranger(1)] } });
+    await r.fire();
+    const row = () => r.led.attentionRows("mirshad", "loop").find((i) => i.kind === "pr_comment_withheld")!;
+    r.led.updateAttention(row().id, { resolvedAt: 5, dismissed: true });
+    r.world.comments = [stranger(1), stranger(2)];
+    await r.fire();
+    expect(row().dismissed).toBe(false);
+    expect(row().resolvedAt).toBeUndefined();
+    expect(row().facts).toMatchObject({ count: 2 });
+  });
+  test("a diverged item dismissed at one tip is raised again at another; the same tip stays dismissed", async () => {
+    const r = rig({ world: { comments: [{ id: "c1", author: owner, authorAssociation: "OWNER", body: "fix", createdAt: "" }], tip: "localtip0000000", rel: "behind" } });
+    await r.fire();
+    const row = () => r.led.attentionRows("mirshad", "loop").find((i) => i.kind === "pr_diverged")!;
+    r.led.updateAttention(row().id, { resolvedAt: 5, dismissed: true });
+    await r.fire();
+    expect(row().dismissed).toBe(true);
+    r.world.tip = "othertip0000000";
+    await r.fire();
+    expect(row().dismissed).toBe(false);
+    expect(row().facts).toMatchObject({ local: "othertip0000" });
+  });
+  test("a pause dismissed once is raised again at the next pause (the total rounds differ)", async () => {
+    const r = rig({ cfg: cfgWith({ maxRounds: 1 }) });
+    const c = (n: number) => ({ id: `c${n}`, author: owner, authorAssociation: "OWNER", body: `p${n}`, createdAt: "" });
+    const row = () => r.led.attentionRows("mirshad", "loop").find((i) => i.kind === "pr_paused")!;
+    r.world.comments = [c(1)];
+    await r.fire();
+    r.led.updateTodo(r.led.todoForRound(r.link.id, 1)!.id, { status: "done", endedAt: 9 });
+    r.world.comments = [c(1), c(2)];
+    await r.fire();
+    r.led.updateAttention(row().id, { resolvedAt: 5, dismissed: true });
+    r.led.resumePrLink(r.link.id, 6);
+    await r.fire(); // round 2 runs
+    r.led.updateTodo(r.led.todoForRound(r.link.id, 2)!.id, { status: "done", endedAt: 9 });
+    r.world.comments = [c(1), c(2), c(3)];
+    await r.fire();
+    expect(row().dismissed).toBe(false);
+    expect(row().facts).toMatchObject({ total: 2 });
+  });
+});
+
 describe("R.3 wiring: withheld authors", () => {
   test("an author who is not allowed is withheld; one item names the author and the count, never the text", async () => {
     const r = rig({ world: { comments: [
@@ -198,6 +296,29 @@ describe("R.3 wiring: withheld authors", () => {
     expect(JSON.stringify(items[0])).not.toContain("rm -rf");
     await r.fire();
     expect(r.led.attentionRows("mirshad", "loop").filter((i) => i.kind === "pr_comment_withheld")).toHaveLength(1);
+  });
+});
+
+describe("R.3b bots in conversation comments and reviews (final review 13)", () => {
+  // The real `gh pr view --json comments,reviews` shape: {login} only, no is_bot, no [bot] suffix.
+  const bot = (login: string, association = "NONE") => ({ id: `c-${login}`, author: { login }, authorAssociation: association, body: "automated note", createdAt: "" });
+  test("a bot login with a human-looking association is a bot, not a person: withheld unless listed", async () => {
+    for (const login of ["dependabot", "github-actions", "app/renovate", "renovate[bot]"]) {
+      const r = rig({ world: { comments: [bot(login, "MEMBER")] } });
+      await r.fire();
+      expect(r.submits).toEqual([]);
+      expect(r.led.prEvents(r.link.id).map((e) => [e.state, e.reason])).toEqual([["withheld", "author"]]);
+    }
+  });
+  test("a bot on allowBots is delivered, whatever form the list and the login use", async () => {
+    const r = rig({ cfg: cfgWith({ allowBots: ["github-actions[bot]"] }), world: { comments: [bot("github-actions")], reviews: [{ id: "r1", author: { login: "dependabot" }, authorAssociation: "NONE", state: "CHANGES_REQUESTED", body: "x", submittedAt: "" }] } });
+    await r.fire();
+    expect(r.led.prEvents(r.link.id).map((e) => [e.kind, e.state]).sort()).toEqual([["comment", "queued"], ["review", "withheld"]]);
+  });
+  test("a person (not a known bot) with an allowed association is delivered", async () => {
+    const r = rig({ world: { comments: [{ id: "p1", author: { login: "mahdi" }, authorAssociation: "OWNER", body: "fix", createdAt: "" }] } });
+    await r.fire();
+    expect(r.led.prEvents(r.link.id).map((e) => e.state)).toEqual(["queued"]);
   });
 });
 
@@ -247,9 +368,10 @@ describe("R.6 maxRounds", () => {
     await r.fire();
     expect(r.submits).toHaveLength(2);
     expect(r.led.prEvents(r.link.id, ["new"]).length).toBeGreaterThan(0);
-    r.led.updatePrLink(r.link.id, { state: "open", pausedReason: null }, 3);
-    await r.fire(false, { pr: cfgWith({ maxRounds: 0 }) });
-    expect(r.submits).toHaveLength(3);
+    r.led.resumePrLink(r.link.id, 3);
+    await r.fire(); // the same maxRounds (2): the budget restarted at the resume, so round 3 runs
+    expect(r.submits.map((s) => s.round)).toEqual([1, 2, 3]);
+    expect(r.led.prLinkById(r.link.id)!.state).toBe("open");
   });
 });
 
@@ -287,14 +409,17 @@ describe("§5.4 where a round runs", () => {
     expect(r.led.prEvents(r.link.id, ["new"])).toHaveLength(1);
     expect(r.led.prLinkById(r.link.id)!.rounds).toBe(0);
   });
-  test("Codex as the worker SDK and the branch not in the project folder: blocked; in the project folder: queued", async () => {
+  test("Codex as the worker SDK: blocked wherever the branch is, the project folder too (a Codex round has no governor to hold its push; final review 14)", async () => {
     const a = rig({ world: withComment, provider: "codex" });
     await a.fire();
     expect(a.submits).toEqual([]);
     expect(a.led.attentionRows("mirshad", "loop").filter((i) => i.kind === "pr_round_blocked")).toHaveLength(1);
     const b = rig({ world: withComment, provider: "codex", extras: { checkedOut: () => ({ folder: FOLDER }) } });
     await b.fire();
-    expect(b.submits.map((s) => s.where.kind)).toEqual(["main"]);
+    expect(b.submits).toEqual([]);
+    expect(b.led.attentionRows("mirshad", "loop").filter((i) => i.kind === "pr_round_blocked")).toHaveLength(1);
+    expect(b.led.prLinkById(b.link.id)!.rounds).toBe(0);
+    expect(b.led.prEvents(b.link.id, ["new"])).toHaveLength(1);
   });
   test("no remote names the repository: blocked", async () => {
     const r = rig({ world: withComment, extras: { remoteFor: () => undefined } });

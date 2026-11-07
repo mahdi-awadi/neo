@@ -16,7 +16,7 @@ const H = 3_600_000;
 const en = EN as Catalogue;
 const link = (o: Partial<PrLink> = {}): PrLink => ({
   id: 1, repo: "acme/mirshad", number: 12, project: "mirshad", folder: "/f", origin: "agent", title: "Fix fees", url: "u",
-  headBranch: "h", baseBranch: "main", state: "merged", rounds: 0, createdAt: 1, updatedAt: 1, ...o,
+  headBranch: "h", baseBranch: "main", state: "merged", rounds: 0, deliveredRound: 0, roundsBase: 0, createdAt: 1, updatedAt: 1, ...o,
 });
 
 describe("noticeText", () => {
@@ -90,18 +90,19 @@ describe("N.1 the notice through the link sync", () => {
     repo: "acme/mirshad", number: n, title: `T${n}`, url: "u", isDraft: false, isFork: false, author: { login: "m", isBot: false },
     headBranch: `b${n}`, headSha: `s${n}`, baseBranch: "main", labels: [], checks: [], createdAt: "", updatedAt: "",
   });
-  const read = (state: "MERGED" | "CLOSED"): GitRead => ({
+  const read = (world: { state: "OPEN" | "MERGED" | "CLOSED" }): GitRead => ({
     git: async () => ({ ok: false, out: "" }),
     gh: async (_f, args) => (args.join(" ") === "pr view 12 --json state,mergedAt,closedAt,mergeCommit"
-      ? { ok: true, out: JSON.stringify({ state, mergedAt: new Date(30 * H).toISOString(), closedAt: new Date(30 * H).toISOString(), mergeCommit: { oid: "m1" } }) }
+      ? { ok: true, out: JSON.stringify({ state: world.state, mergedAt: new Date(30 * H).toISOString(), closedAt: new Date(30 * H).toISOString(), mergeCommit: { oid: "m1" } }) }
       : { ok: false, out: "", err: "no" }),
   });
   function setup(post: NoticeDeps["post"], st: "MERGED" | "CLOSED" = "MERGED") {
     const led = openLedger(":memory:");
+    const world: { state: "OPEN" | "MERGED" | "CLOSED" } = { state: st };
     const nd: NoticeDeps = { ledger: led, cfg: () => ({ ...DEFAULT_PR_CFG, links: { enabled: true } }), post, now: () => 50 * H };
-    const sd: LinkSyncDeps = { ledger: led, read: read(st), cfg: nd.cfg, now: () => 50 * H, notice: (l) => sendNotice(nd, l) };
+    const sd: LinkSyncDeps = { ledger: led, read: read(world), cfg: nd.cfg, now: () => 50 * H, notice: (l) => sendNotice(nd, l) };
     const l = led.upsertPrLink({ repo: "acme/mirshad", number: 12, project: "mirshad", folder: FOLDER, origin: "adopted", title: "Fix fees", url: "u", headBranch: "b12", baseBranch: "main" }, 1);
-    return { led, sd, l };
+    return { led, sd, l, world };
   }
   const ID = { folder: FOLDER, project: "mirshad", repo: "acme/mirshad" };
 
@@ -140,9 +141,11 @@ describe("N.1 the notice through the link sync", () => {
   });
   test("a reopened and merged-again link sends one new notice; a closed link says closed", async () => {
     const posts: string[] = [];
-    const { sd, led } = setup(async (t) => { posts.push(t); return true; });
+    const { sd, led, world } = setup(async (t) => { posts.push(t); return true; });
     await syncLinks(sd, { ...ID, open: [] });
+    world.state = "OPEN";
     await syncLinks(sd, { ...ID, open: [pr(12)] }); // open again
+    world.state = "MERGED";
     await syncLinks(sd, { ...ID, open: [] }); // merged again
     expect(posts).toHaveLength(2);
     const c = setup(async (t) => { posts.push(t); return true; }, "CLOSED");

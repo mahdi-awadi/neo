@@ -98,7 +98,7 @@ function steer(verb: string, rest: string[], deps: PrCommandDeps, now: number): 
   }
   if (verb === "resume") {
     if (link.state !== "paused") return { text: `${ref(link)} is ${link.state}, not paused.` };
-    ledger.updatePrLink(link.id, { state: "open", pausedReason: null }, now);
+    ledger.resumePrLink(link.id, now);
     return { text: `${ref(link)} resumed — Neo reacts to it again.` };
   }
   if (link.state === "forgotten") return { text: `${ref(link)} is already forgotten.` };

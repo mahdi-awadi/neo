@@ -130,6 +130,7 @@ describe("2. an agent PR end to end", () => {
     const read: GitRead = {
       git: async (_f, a): Promise<GitResult> => {
         if (a[0] === "rev-parse") return { ok: true, out: `${HEAD}\n` };
+        if (a[0] === "log" && a[1] === "--no-merges") return { ok: true, out: `${HEAD} 99999999999\n` }; // the order's own commit
         if (a[0] === "log") return { ok: true, out: "c1 feat\n" };
         return { ok: false, out: "" };
       },

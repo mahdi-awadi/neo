@@ -28,12 +28,15 @@ export const REDACTED = "[redacted]";
 
 const low = (s: string): string => s.toLowerCase();
 const has = (list: readonly string[], v: string): boolean => list.some((x) => low(x) === low(v));
+/** A bot is listed with or without `app/` and `[bot]`: `dependabot`, `dependabot[bot]` and `app/dependabot` match. */
+const bare = (s: string): string => low(s).replace(/^app\//, "").replace(/\[bot\]$/, "");
+const hasBot = (list: readonly string[], v: string): boolean => list.some((x) => bare(x) === bare(v));
 
 /** The login is not denied, and is listed, or is a listed bot, or is a person with an allowed association. */
 export function allowedAuthor(a: { login: string; association: string; isBot: boolean }, cfg: ReactionsCfg): boolean {
   if (has(cfg.denyLogins, a.login)) return false;
   if (has(cfg.allowLogins, a.login)) return true;
-  if (a.isBot) return has(cfg.allowBots, a.login);
+  if (a.isBot) return hasBot(cfg.allowBots, a.login);
   return cfg.allowAssociations.includes(a.association);
 }
 
@@ -73,16 +76,18 @@ export function logTail(log: string, cfg: Pick<ReactionsCfg, "logTailLines" | "l
   return scrub(out);
 }
 
-/** Event drafts for one snapshot (spec §5.2). `localTip` is the head branch's local tip: a tip that is not the PR
- *  head means earlier round commits wait for a push, so the PR's CI result is old (`skipped: unpushed`). */
-export function eventsOf(link: PrLink, snap: PrSnapshot, localTip: string | undefined, cfg: ReactionsCfg): EventDraft[] {
+/** Event drafts for one snapshot (spec §5.2). `localTip` is the head branch's local tip: a tip that is AHEAD of the
+ *  PR head (`tipAhead`: the PR head is its ancestor) means earlier round commits wait for a push, so the PR's CI
+ *  result is old (`skipped: unpushed`). A tip that is behind or diverged is not unpushed work: the CI result is
+ *  current. `tipAhead` is the caller's `git merge-base --is-ancestor <head> <tip>`; it defaults to true. */
+export function eventsOf(link: PrLink, snap: PrSnapshot, localTip: string | undefined, cfg: ReactionsCfg, tipAhead = true): EventDraft[] {
   void link;
   const out: EventDraft[] = [];
   const { pr } = snap;
   const settled = !pr.checks.some((c) => c.state === "pending");
   if (settled || !cfg.waitForChecks) {
     const fail = new Set(cfg.failConclusions.map((c) => c.toUpperCase()));
-    const unpushed = localTip !== undefined && localTip !== pr.headSha;
+    const unpushed = localTip !== undefined && localTip !== pr.headSha && tipAhead;
     for (const c of pr.checks) {
       if (c.state !== "failure" || !c.conclusion || !fail.has(c.conclusion.toUpperCase())) continue;
       const key = c.jobId ? `ci:${pr.headSha}:${c.jobId}` : `ci:${pr.headSha}:${c.name}:${c.completedAt ?? ""}`;

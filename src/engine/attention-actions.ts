@@ -365,7 +365,7 @@ async function w3Tap(deps: AttentionActionDeps, row: AttentionRow, action: Atten
     if (!link) return { ok: false, text: `#${row.id} names no PR link` };
     if (link.state !== "paused") return { ok: false, text: `${link.project}#${link.number} is ${link.state}, not paused`, drop: true };
     ledger.transaction(() => {
-      ledger.updatePrLink(link.id, { state: "open", pausedReason: null }, now);
+      ledger.resumePrLink(link.id, now);
       ledger.updateAttention(row.id, { resolvedAt: now });
     });
     return { ok: true, text: `${link.project}#${link.number} resumed — Neo reacts to it again` };
