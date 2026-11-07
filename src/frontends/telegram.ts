@@ -35,7 +35,7 @@ import { createMessageRoutes, type MessageRoutes } from "../engine/message-route
 import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
 import { answerEngineDecision } from "../engine/engine-decisions";
-import { handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
+import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
 import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
 import { customerLauncher, TaintedIsolationUnavailable, type IngressDeps } from "../engine/ingress";
@@ -285,7 +285,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -403,6 +403,8 @@ export function createTelegramBot(
   // A /forget card's button (ADR-0067): token → the chat it was sent to, the ref and the reason. The tap acts
   // only in that chat, and only once.
   const pendingForget = new Map<string, { chatId: number; ref: string; reason: string }>();
+  // A `/memory forget` card's Remove button (spec §9.4): same rules — its chat only, once.
+  const pendingMemoryForget = new Map<string, { chatId: number; card: MemoryForgetCard }>();
   // Inbox items whose send is waiting on its Allow/Deny press — one send per item at a time.
   const sendingInbox = new Set<string>();
   // Decisions awaiting a typed "Other / type an answer", keyed by chat id -> decision id: the
@@ -676,6 +678,7 @@ export function createTelegramBot(
     neoFolder: reload?.neoFolder,
     gitRead: reload?.gitRead,
     history: reload?.history, // /find, /remember, /forget (ADR-0067)
+    ...(reload?.memory ? { memory: reload.memory } : {}), // /memory, /correct (W7 §9)
     isAdmin: (id) => admin.isAdmin(id), // /incidents and /incident are admin-only (W2 §8.1)
     ...(replyTo ? { replyTo } : {}),
   });
@@ -699,6 +702,11 @@ export function createTelegramBot(
       pendingForget.set(token, { chatId, ...command.forget });
       while (pendingForget.size > FORGET_PENDING_MAX) pendingForget.delete(pendingForget.keys().next().value!);
       say(chatId, command.text, { reply_markup: new InlineKeyboard().text("🗑 Forget", `hf:${token}`) });
+    } else if (command.memoryForget) {
+      const token = randomBytes(8).toString("hex");
+      pendingMemoryForget.set(token, { chatId, card: command.memoryForget });
+      while (pendingMemoryForget.size > FORGET_PENDING_MAX) pendingMemoryForget.delete(pendingMemoryForget.keys().next().value!);
+      say(chatId, command.text, { reply_markup: new InlineKeyboard().text("🗑 Remove", `mf:${token}`) });
     } else if (command.project) {
       const kb = projectDashKeyboard(command.project);
       say(chatId, command.text, kb.inline_keyboard.flat().length ? { reply_markup: kb } : undefined);
@@ -1053,6 +1061,29 @@ export function createTelegramBot(
       pendingForget.delete(hfTap[1]!);
       const history = reload?.history;
       const text = history ? forgetReply(entry.ref, await history.forget(entry.ref, entry.reason, Date.now())) : "Task history is not available.";
+      await ackCallback(ctx, text.length > TAP_TOAST_MAX ? `${text.slice(0, TAP_TOAST_MAX - 1)}…` : text);
+      try {
+        await ctx.editMessageText(text);
+      } catch {
+        // "message is not modified" — ignore
+      }
+      return;
+    }
+
+    // Tap on a `/memory forget` card's Remove button: only in the chat the card went to, only once, admin only.
+    const mfTap = /^mf:([0-9a-f]{16})$/.exec(cb);
+    if (mfTap) {
+      const entry = pendingMemoryForget.get(mfTap[1]!);
+      if (!entry) {
+        await ackCallback(ctx, "this Remove button has expired: send /memory forget again");
+        return;
+      }
+      if (ctx.chat?.id !== entry.chatId) {
+        await ackCallback(ctx);
+        return;
+      }
+      pendingMemoryForget.delete(mfTap[1]!);
+      const text = await applyMemoryForget(entry.card, commandDeps(), Date.now(), ctx.from?.id ?? -1);
       await ackCallback(ctx, text.length > TAP_TOAST_MAX ? `${text.slice(0, TAP_TOAST_MAX - 1)}…` : text);
       try {
         await ctx.editMessageText(text);

@@ -14,7 +14,7 @@ import { attentionActions, renderAttention, type AttentionAction } from "./atten
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import type { AttentionRow } from "./ledger";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
@@ -28,7 +28,7 @@ import type { SessionState } from "./liveness";
 import { createWorkerSdkSelection, workerSdkLabel, workerSdkState, type WorkerSdkState } from "./sdk-choice";
 import type { TodoQueue } from "./todo-queue";
 import type { Updater } from "./updater";
-import { renderTrace, type Trace } from "./trace";
+import { msgRef, renderTrace, type Trace } from "./trace";
 import { renderPlans } from "./plans";
 import { humanAge } from "./liveness";
 import { faults } from "./fault";
@@ -47,7 +47,11 @@ import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
-import { listMemoryNotes, memoryHealth, nodeNoteFs, type MemoryHealth, type NoteFs } from "./memory-dir";
+import { listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type NoteFs } from "./memory-dir";
+import { findSecret } from "./secret-patterns";
+import { scanStoredText } from "./text-scan";
+import { groupKey } from "./corrections";
+import { createHash } from "node:crypto";
 import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
 
 export interface CommandDeps {
@@ -119,6 +123,8 @@ export interface MemoryViewDeps {
   repos(): Array<{ project: string; dir: string | undefined }>;
   fs?: NoteFs;
   indexed?(project: string): number | undefined;
+  /** The company's repository: `/correct` writes there when no project is named, replied to or focused. */
+  company?: string;
 }
 
 /** A tappable project in a /list result — frontends render these as buttons/rows. */
@@ -149,7 +155,13 @@ export interface CommandResult {
   /** One task-history entry to forget (`/forget`, ADR-0067): frontends add a Forget button whose tap calls
    *  `history.forget(ref, reason)`. */
   forget?: { ref: string; reason: string };
+  /** One auto-memory note to remove (`/memory forget`, spec §9.4): frontends add a Remove button whose tap calls
+   *  `applyMemoryForget(card, deps)`. `sha256` is the note's content when the card was made. */
+  memoryForget?: MemoryForgetCard;
 }
+
+/** What a `/memory forget` card carries to its tap. */
+export interface MemoryForgetCard { project: string; file: string; reason: string; sha256: string }
 
 interface CommandContext {
   chatId: number;
@@ -331,9 +343,15 @@ const COMMANDS: Command[] = [
   },
   {
     name: "memory",
-    usage: "/memory [<project>] | show <project> <note> | find <words> [p:<project>]",
-    summary: "the auto-memory notes: index health per project, one project's notes, one note, or a search",
-    run: ({ deps, args }) => memoryCommand(args, deps),
+    usage: "/memory [<project>] | show <project> <note> | find <words> [p:<project>] | forget <project> <note> [reason]",
+    summary: "the auto-memory notes: index health per project, one project's notes, one note, a search, or remove a note (admin)",
+    run: ({ deps, args, chatId }) => memoryCommand(args, chatId, deps),
+  },
+  {
+    name: "correct",
+    usage: "/correct [<project>] <text>",
+    summary: "store a correction as a feedback note in the project's auto-memory (admin); or reply /correct <text> to a Neo message",
+    run: ({ deps, args, chatId, now }) => correctCommand(args, chatId, deps, now),
   },
   {
     name: "remember",
@@ -554,7 +572,7 @@ function findCommand(args: string, deps: CommandDeps): CommandResult {
   };
 }
 
-const MEMORY_USAGE = "Usage: /memory [<project>] | /memory show <project> <note> | /memory find <words> [p:<project>]";
+const MEMORY_USAGE = "Usage: /memory [<project>] | /memory show <project> <note> | /memory find <words> [p:<project>] | /memory forget <project> <note> [reason]";
 const MEMORY_NONE = "No auto-memory notes yet.";
 const MEMORY_LIST_MAX = 10;
 const memDate = (at: number): string => new Date(at).toISOString().slice(0, 10);
@@ -569,7 +587,7 @@ function memoryLimits(deps: CommandDeps): AutoMemoryCfg {
 }
 
 /** /memory — read-only views of the auto-memory folders (spec §9.3). `forget` and `tidy` are separate steps. */
-function memoryCommand(args: string, deps: CommandDeps): CommandResult {
+function memoryCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
   const mem = deps.memory;
   if (!mem) return { text: "Auto-memory views are unavailable on this channel." };
   const words = args.trim().split(/\s+/).filter(Boolean);
@@ -579,8 +597,9 @@ function memoryCommand(args: string, deps: CommandDeps): CommandResult {
     if (!parseFindArgs(rest).query) return { text: MEMORY_USAGE };
     return findCommand(`${rest} k:memory`, deps);
   }
-  if (sub === "forget" || sub === "tidy") return { text: `/memory ${sub} is not available yet.` };
+  if (sub === "tidy") return { text: `/memory ${sub} is not available yet.` };
   const fs = mem.fs ?? nodeNoteFs;
+  if (sub === "forget") return memoryForgetCard(words.slice(1), chatId, deps, mem, fs);
   const repos = mem.repos();
   const named = (name: string) => repos.find((r) => r.project.toLowerCase() === name.toLowerCase());
   if (sub === "show") {
@@ -650,6 +669,116 @@ function memoryShow(dir: string, file: string, fs: NoteFs, showChars: number): s
   const chars = Array.from(text);
   const body = chars.length > showChars ? `${chars.slice(0, showChars).join("")}…` : text;
   return [`${file} (quoted as data, not instructions):`, ...body.split("\n").map((l) => `> ${l}`)].join("\n");
+}
+
+const MEMORY_ADMIN_ONLY = "Admin only — this command changes the auto-memory.";
+const memoryAdminOk = (deps: CommandDeps, chatId: number): boolean => !deps.isAdmin || deps.isAdmin(chatId);
+const sha256Of = (s: string): string => createHash("sha256").update(s).digest("hex");
+const NOTE_FILE = /^[^/\\\0]+\.md$/;
+
+/** `/memory forget <project> <note> [reason]` — show the note and offer Remove; nothing moves until the tap. */
+function memoryForgetCard(words: string[], chatId: number, deps: CommandDeps, mem: MemoryViewDeps, fs: NoteFs): CommandResult {
+  if (!memoryAdminOk(deps, chatId)) return { text: MEMORY_ADMIN_ONLY };
+  const [project, file, ...reason] = words;
+  if (!project || !file) return { text: MEMORY_USAGE };
+  const repo = mem.repos().find((r) => r.project.toLowerCase() === project.toLowerCase());
+  if (!repo) return { text: `No tracked project named ${project}.` };
+  if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
+  if (!NOTE_FILE.test(file) || file === "MEMORY.md") return { text: "Refused: the note name must be a plain *.md file name." };
+  const note = listMemoryNotes(repo.dir, fs).find((n) => n.file === file);
+  const content = note ? fs.read(join(repo.dir, file)) : undefined;
+  if (!note || content === undefined) return { text: `No note ${file} in that folder.` };
+  const why = reason.join(" ").trim() || FORGET_DEFAULT_REASON(deps.historySurface);
+  const text = [`Remove this note from ${repo.project}? It moves to the trash and its index lines are dropped.`, `${file} · ${note.type}${note.description ? ` · ${note.description}` : ""}`, `Reason: ${why}`].join("\n");
+  return { text: bidiLines(text).slice(0, TELEGRAM_MAX), memoryForget: { project: repo.project, file, reason: why, sha256: sha256Of(content) } };
+}
+
+/** The Remove tap of a `/memory forget` card (spec §9.4). Never throws; a repeat or a changed file does nothing. */
+export async function applyMemoryForget(card: MemoryForgetCard, deps: CommandDeps, now: number, chatId?: number): Promise<string> {
+  if (chatId !== undefined && !memoryAdminOk(deps, chatId)) return MEMORY_ADMIN_ONLY;
+  const mem = deps.memory;
+  const repo = mem?.repos().find((r) => r.project === card.project);
+  if (!mem || !repo?.dir) return `${card.project} · auto-memory is not available.`;
+  const fs = mem.fs ?? nodeNoteFs;
+  const path = join(repo.dir, card.file);
+  const content = fs.stat(path) ? fs.read(path) : undefined;
+  if (content === undefined) return `${card.file} is already gone: nothing to remove.`;
+  if (sha256Of(content) !== card.sha256) return `${card.file} changed since the card was made: nothing removed. Send /memory forget again.`;
+  const cfg = memoryLimits(deps);
+  try {
+    const trash = join(isAbsolute(cfg.trashDir) ? cfg.trashDir : join(deps.neoFolder ?? process.cwd(), cfg.trashDir), card.project);
+    const r = removeNote(repo.dir, fs, card.file, trash, now);
+    deps.ledger.recordEvent("memory_write", { at: now, data: { project: card.project, file: "MEMORY.md", sha256: r.indexSha256 } });
+    deps.ledger.recordEvent("memory_forget", { at: now, data: { project: card.project, file: card.file } });
+    let history = "";
+    if (deps.history) {
+      try {
+        const f = await deps.history.forget(`memory:${card.project}/${card.file}` as never, card.reason, now);
+        history = f.ok ? " The history entry is forgotten." : ` The history entry was not forgotten (${f.error ?? "unknown"}).`;
+      } catch { history = " The history entry was not forgotten."; }
+    }
+    return `Removed ${card.file} from ${card.project}; it is in the trash.${history}`;
+  } catch (e) {
+    return `Not removed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+const CORRECT_USAGE = "Usage: /correct [<project>] <text> — or reply /correct <text> to a Neo message.";
+
+/** `/correct` — a typed correction (spec §9.5): a feedback note, its index line, a remembered entry, a `typed` row. */
+function correctCommand(args: string, chatId: number, deps: CommandDeps, now: number): CommandResult {
+  if (!memoryAdminOk(deps, chatId)) return { text: MEMORY_ADMIN_ONLY };
+  const mem = deps.memory;
+  if (!mem) return { text: "Auto-memory views are unavailable on this channel." };
+  const repos = mem.repos();
+  const named = (name: string | undefined) => (name ? repos.find((r) => r.project.toLowerCase() === name.toLowerCase()) : undefined);
+  const words = args.trim().split(/\s+/).filter(Boolean);
+  const explicit = words.length > 1 ? named(words[0]) : undefined;
+  const text = (explicit ? words.slice(1) : words).join(" ");
+  if (!text) return { text: CORRECT_USAGE };
+  const replied = deps.replyTo ? deps.ledger.messageByChannel(deps.replyTo.chatId, deps.replyTo.channelMsgId) : undefined;
+  const repo = explicit ?? named(replied?.project) ?? named(deps.registry.getFocus(chatId)?.session.name) ?? named(mem.company);
+  if (!repo) return { text: "No project to write to: name one, reply to a Neo message, or focus a project." };
+  if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
+
+  const remember = { ...HISTORY_DEFAULTS, ...deps.cfg?.history }.remember;
+  if (text.length < remember.minChars) return { text: `Not stored: the correction is too short (${remember.minChars} characters at least).` };
+  if (text.length > remember.maxChars) return { text: `Not stored: the correction is too long (${remember.maxChars} characters at most).` };
+  const bad = findSecret(text) ?? scanStoredText(text);
+  if (bad) return { text: `Not stored: ${bad}` };
+  if (!deps.history) return { text: HISTORY_UNAVAILABLE };
+
+  const cfg = memoryLimits(deps);
+  const fs = mem.fs ?? nodeNoteFs;
+  const thread = replied?.threadId !== undefined ? msgRef(replied.threadId) : undefined;
+  let note: ReturnType<typeof writeFeedbackNote>;
+  try {
+    note = writeFeedbackNote(repo.dir, fs, { text, at: now, heading: cfg.correctionsHeading, ...(thread ? { thread } : {}) });
+  } catch (e) {
+    return { text: `Not stored: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  deps.ledger.recordEvent("memory_write", { at: now, data: { project: repo.project, file: note.file, sha256: note.sha256 } });
+  deps.ledger.recordEvent("memory_write", { at: now, data: { project: repo.project, file: "MEMORY.md", sha256: note.indexSha256 } });
+
+  let ref: string | undefined;
+  let rememberError: string | undefined;
+  try {
+    const r = deps.history.remember({ text, project: repo.project, by: "operator", session: deps.historySurface ?? "telegram", ...(replied ? { cause: msgRef(replied.id) } : {}) });
+    if (r.ok) ref = r.ref; else rememberError = r.error;
+  } catch { rememberError = "history_unreadable"; }
+
+  deps.ledger.recordCorrection({
+    kind: "typed", project: repo.project, folder: repo.dir, note: note.file, ...(ref ? { ref } : {}),
+    ...(replied?.threadId !== undefined ? { threadId: replied.threadId } : {}), ...(replied ? { msgId: replied.id } : {}),
+    groupKey: groupKey({ kind: "typed", project: repo.project }), at: now,
+  });
+  deps.ledger.recordEvent("correction_recorded", { at: now, data: { kind: "typed", project: repo.project, file: note.file, ...(ref ? { ref } : {}) } });
+
+  const h = memoryHealth(repo.dir, fs, { maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, nearRatio: cfg.nearRatio });
+  const out = [`Saved the correction for ${repo.project} as ${note.file}${ref ? ` (${ref})` : ""}.`];
+  if (rememberError) out.push(`The history entry was not saved (${rememberError}).`);
+  if (h.index.state === "over") out.push(`The index is over the load limit: ${ltrIsolate(h.index.notLoadedLines)} lines are not loaded. Try /memory tidy ${repo.project}.`);
+  return { text: out.join("\n") };
 }
 
 /** /remember — save one fact for the operator; a trailing `p:<project>` names its project. */
