@@ -1442,7 +1442,7 @@ and is committed with its box ticked here.
 - [ ] T11 (P) Context meter: journal first, live when offered, transcript fallback once per response; the checkpoint watch on the main session only — files: `src/engine/context-meter.ts`, `src/engine/context-policy.ts`, `src/engine/context-checkpoint.ts`; tests: `tests/context-meter.test.ts`, `tests/context-checkpoint.test.ts` appended (C.1, C.2, the unit half of C.3, C.4)
 - [ ] T12 (P) Rules block, order bodies, one brief assembly, one ceilings file — files: `src/engine/standing-rules.ts`, `src/engine/brief-sections.ts`, `src/engine/dispatch.ts` (paragraph constants only), `tests/brief-carrier.test.ts`, `tests/brief-ceilings.test.ts`, the length assertions of four test files (P.1, P.2, P.3, P.7)
 - [ ] T13 (P) Transcript archive: copy, compress, record, prune, task facts, compact facts — files: `src/engine/transcript-archive.ts`; tests: `tests/transcript-archive.test.ts` (C.7, C.8, C.10, the core half of C.11)
-- [ ] T14 (P) Docs audit checks — files: `src/engine/docs-audit.ts`; tests: `tests/docs-audit.test.ts` (D.1)
+- [x] T14 (P) Docs audit checks — files: `src/engine/docs-audit.ts`; tests: `tests/docs-audit.test.ts` (D.1)
 - [ ] T15 (P) Replay core: entries, the replay deps, the comparison and the report — files: `src/engine/replay.ts`, `src/engine/chats.ts`; tests: `tests/replay.test.ts` (R.1, the unit half of R.4, R.7)
 - [ ] T16 (P, after T12) Helper-agent caps and return contracts — files: `src/engine/worker-profile.ts`, `src/engine/agent-teams.ts`; tests: `tests/worker-profile.test.ts`, `tests/agent-teams.test.ts` appended (S.1, S.4)
 
