@@ -24,6 +24,7 @@ import type { LaneKind } from "./lanes";
 import type { OrderSize } from "./order-size";
 import { runCommandBaseEnv, type runCommand } from "./run-command";
 import type { Claim, Evidence, EvidenceKind, LintFinding, RequiredKind, Verification, VerificationResult, VerificationTrigger, WorkKind } from "./verdict";
+import type { TrailerSet } from "./trailers";
 import { lintDiff, parseDiff } from "./diff-lint";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { policyDiff, realPolicyGit, type Frozen, type PolicyRead, type ResolvedCommand, type ResolvedPolicy } from "./verify-policy";
@@ -50,7 +51,16 @@ export interface VerifyInput {
   bug?: boolean;
   /** W2: the latest cause record of the brief; the reproduction and the reviewer read it. */
   cause?: CauseRow;
+  /** W7 §8.5: the trailer mode is `require`; the set the run's commits must carry (frozen at dispatch start). Its presence
+   *  makes `trailers` required evidence. */
+  trailers?: TrailerSet;
+  /** W7 §8.5: the run's trailer check, fed by dispatch (the same `checkTrailers` run as the trailer finish).
+   *  Absent while `trailers` is set means git could not say: the producer is `unavailable`, never a pass. */
+  trailerCheck?: TrailerCheck;
 }
+
+/** The result of `checkTrailers` over the run's own, unpushed, non-merge commits. */
+export interface TrailerCheck { ok: string[]; carried: string[]; missing: string[] }
 
 export interface VerifyGit {
   head(folder: string): string | undefined;
@@ -279,7 +289,7 @@ interface State {
   inputSig: string; cleanups: Array<() => void>;
 }
 
-const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract"];
+const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract", "trailers"];
 const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction"];
 
 /** A verification plus the acceptance items it proved (§6.2 step 8). The ids are on the row's evidence too. */
@@ -358,7 +368,9 @@ function inputSigOf(i: VerifyInput): string {
   // W2: the bug flag and the cause (id and revision) join the signature only when set, so W1 inputs hash as before.
   const bug = i.bug === true ? "\0bug" : "";
   const cause = i.cause ? `\0cause:${i.cause.id}:${i.cause.revision}` : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause).slice(0, 24);
+  // W7: the trailer check joins the signature only when asked for (the commits can be amended with the head unchanged by a pass).
+  const trailers = i.trailers ? `\0trailers:${i.trailerCheck ? i.trailerCheck.missing.join(",") : "?"}` : "";
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -394,6 +406,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     touched, ...(policy ? { policy } : {}), heldOutAvailable: d.heldOutAvailable?.(i.project) ?? false,
     autoItems: i.acceptance.filter((a) => a.kind === "required-auto").length, cfg,
     ...(i.bug !== undefined ? { bug: i.bug } : {}),
+    ...(i.trailers ? { trailers: true } : {}),
   });
   s.findings = collapsePolicyFindings(lintDiff({
     diff,

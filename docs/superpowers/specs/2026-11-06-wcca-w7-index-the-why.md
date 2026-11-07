@@ -1355,7 +1355,7 @@ Removed: `src/engine/memory.ts`, `src/engine/memory-tool.ts`, `src/engine/memory
 - [x] T20 (R) `run-commits.ts` and recording at dispatch run end and operator turn end — files: `src/engine/run-commits.ts`, `src/engine/dispatch.ts`, `src/engine/pipeline.ts`; tests: `tests/run-commits.test.ts` (T.1–T.3, T.10)
 - [x] T21 (R) The trailers section and the commit finish line — files: `src/engine/dispatch.ts`, `src/engine/commit-finish.ts`; tests: `tests/dispatch-trailers.test.ts`, `tests/commit-finish.test.ts` (appended) (T.4, T.5, T.9)
 - [x] T22 (R) The trailer finish, the result line, the events — files: `src/engine/dispatch.ts`, `src/engine/dispatch-report.ts`; tests: `tests/dispatch-trailer-finish.test.ts` (T.7)
-- [ ] T23 (R) W1 evidence `trailers` for `require` — files: `src/engine/verify-profile.ts`, `src/engine/verify-producers.ts`, `src/engine/verify.ts`, `src/engine/dispatch.ts`; tests: `tests/verify-trailers.test.ts` (T.8)
+- [x] T23 (R) W1 evidence `trailers` for `require` — files: `src/engine/verify-profile.ts`, `src/engine/verify-producers.ts`, `src/engine/verify.ts`, `src/engine/dispatch.ts`; tests: `tests/verify-trailers.test.ts` (T.8)
 - [x] T24 (M) `/memory` views — files: `src/engine/commands.ts`; tests: `tests/commands-memory.test.ts` (M.3, M.4)
 - [x] T25 (M) `/memory forget` and `/correct` — files: `src/engine/commands.ts`, `src/frontends/telegram.ts`; tests: `tests/commands-correct.test.ts` (M.5, M.6)
 - [ ] T26 (M) Memory health items and the `tidy` tap — files: `src/engine/producers/engine.ts`, `src/engine/needs-you.ts`, `src/engine/attention-explain.ts`, `src/engine/attention-actions.ts`, `src/daemon.ts` (the scan tick keeps the targets list), locales; tests: `tests/memory-health-items.test.ts` (M.7)

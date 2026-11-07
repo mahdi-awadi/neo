@@ -23,6 +23,8 @@ export interface ProfileInput {
   touched: string[]; // repo-relative paths changed base..head
   /** The bug flow is on for the project (`verify.bug`, W2 §3.10): a declared `bug` order then needs `reproduction`. */
   bug?: boolean;
+  /** The project's trailer mode is `require` (W7 §8.5): a non-investigate order then needs `trailers`. */
+  trailers?: boolean;
   policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
 }
 
@@ -90,6 +92,8 @@ export function requiredEvidence(i: ProfileInput): RequiredKind[] {
   if (i.policy?.heldOut && i.heldOutAvailable && i.touched.some((p) => !matchesAny(p, tests))) req.add("heldout");
   // W2 §3.10: only the declared (not lane-forced, not implied) kind `bug` adds the reproduction.
   if (i.bug === true && declared === "bug") req.add("reproduction");
+  // W7 §8.5: `require` mode. An investigate order (read-only lane, nothing to commit) has no trailers to check.
+  if (i.trailers === true && declared !== "investigate") req.add("trailers");
   // Step 5: required-auto acceptance items.
   if (i.autoItems > 0) req.add("acceptance");
   return [...req].sort();

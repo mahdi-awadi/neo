@@ -1489,7 +1489,12 @@ export async function dispatchToProject(
     const finishHub = verifyHub && verifying
       ? {
           ...verifyHub,
-          verify: async (i: HubVerifyInput) => {
+          verify: async (input: HubVerifyInput) => {
+            // W7 §8.5, trailer mode `require`: the W1 evidence `trailers` is fed by the same check as the trailer finish.
+            const trailerCheckNow = trailerMode === "require" && trailerSet ? await trailerCheck() : undefined;
+            const i: HubVerifyInput = trailerMode === "require" && trailerSet
+              ? { ...input, trailers: trailerSet, ...(trailerCheckNow ? { trailerCheck: trailerCheckNow } : {}) }
+              : input;
             const out = await (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i));
             // A failed verification feeds the same counter as a worker's own failing check (spec §6.7).
             const sig = noProgress ? failureSignature(out) : undefined;

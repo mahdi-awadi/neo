@@ -11,6 +11,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { reproduce } from "./reproduce";
+import { trailerLines } from "./trailers";
 import type { ReviewInput, ReviewResult, SecuritySignals } from "./review";
 import type { Evidence } from "./verdict";
 import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
@@ -118,6 +119,25 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
     }
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// Trailers (W7 §8.5)
+
+const TRAILER_SHAS_SHOWN = 10;
+const SHA_SHORT = 7;
+
+/** The run's commits against Neo's trailers. The check itself is dispatch's (`checkTrailers`, fed in `input.trailerCheck`). */
+const trailers: EvidenceProducer = async (ctx) => {
+  const set = ctx.input.trailers;
+  if (!set) return blocked("trailers: no expected trailer set");
+  const check = ctx.input.trailerCheck;
+  if (!check) return unavailable("trailers: cannot read the run's commits");
+  if (check.missing.length === 0) return { evidence: [{ kind: "trailers", name: "trailers", source: "engine", ok: true }] };
+  const shown = check.missing.slice(0, TRAILER_SHAS_SHOWN).map((m) => m.slice(0, SHA_SHORT)).join(", ");
+  const more = check.missing.length - TRAILER_SHAS_SHOWN;
+  const note = `commits without Neo trailers: ${shown}${more > 0 ? ` +${more}` : ""}`;
+  return { evidence: [{ kind: "trailers", name: "trailers", source: "engine", ok: false, note, excerpt: trailerLines(set).join("\n") }] };
+};
 
 // ---------------------------------------------------------------------------------------------------------
 // Captures (§6.6)
@@ -309,7 +329,7 @@ function reproductionProducer(d: ProducerDeps): EvidenceProducer {
 /** The producers `verify()` takes as `deps.producers`. A producer is present only when its dependencies are. */
 export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, EvidenceProducer>> {
   const out: Partial<Record<ProducerKind, EvidenceProducer>> = {
-    acceptance, migration: group("migration"), contract: group("contract"), reproduction: reproductionProducer(d),
+    acceptance, trailers, migration: group("migration"), contract: group("contract"), reproduction: reproductionProducer(d),
   };
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore });
