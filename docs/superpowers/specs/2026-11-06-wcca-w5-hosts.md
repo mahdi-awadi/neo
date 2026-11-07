@@ -1615,7 +1615,7 @@ is committed with its box ticked here. These lines name no files: the plan gate 
 operator-gated step (`plans.gatedStepPatterns`), and a list made only of such lines would look finished before it
 starts. The rollout (§16) is the operator's and has no boxes.
 
-- [ ] T1 (F) Domain types and the shim protocol — plan T1; AC F.1
+- [x] T1 (F) Domain types and the shim protocol — plan T1; AC F.1
 - [ ] T2 (F) Ledger v22 migration, three tables (§11) — plan T2; AC F.2
 - [ ] T3 (F) Ledger v22 methods and the W2 fact extensions (§11) — plan T3; AC F.3
 - [ ] T4 (F) Config readers for hosts, environments and the new switches (§13) — plan T4; AC F.4
