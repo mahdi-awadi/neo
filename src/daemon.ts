@@ -186,6 +186,8 @@ async function main(): Promise<void> {
         neoFolder,
         ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
         backups: () => backups.state(),
+        // W7 §9.6: memory health over the repo feed's newest target list (kept by the scan tick below).
+        ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: () => repoTargetList } } : {}),
       },
       Date.now(),
     );

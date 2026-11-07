@@ -1604,7 +1604,7 @@ const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailab
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why"];
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why", "lines", "bytes", "notLoaded"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay

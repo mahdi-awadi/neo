@@ -9,6 +9,7 @@ import { ENGINE_CHAT_ID, type Trace } from "./trace";
 import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
+import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
 import { todoTitle } from "./todo-title";
@@ -76,6 +77,7 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "deps_handled": return "I'll handle it";
     case "watch": return "watch";
     case "resume": return "resume";
+    case "tidy": return "tidy";
     default: return "dismiss";
   }
 }
@@ -100,6 +102,11 @@ const W2_ACTIONS: Record<string, AttentionAction[]> = {
   incident_no_test: ["snooze", "dismiss"],
   incident_undeployed: ["deployed", "resolve", "snooze"],
   incident_source_refused: ["snooze", "dismiss"],
+};
+/** The memory health kinds' taps (W7 §9.6): tidy asks the `memory-tidy` loop to run for the project. No → todo. */
+const MEMORY_ACTIONS: Record<string, AttentionAction[]> = {
+  memory_over_limit: ["tidy", "snooze", "dismiss"],
+  memory_near_limit: ["tidy", "snooze", "dismiss"],
 };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
@@ -148,6 +155,8 @@ export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: st
   if (verify) return [...verify];
   const w2 = W2_ACTIONS[row.kind];
   if (w2) return [...w2];
+  const memory = MEMORY_ACTIONS[row.kind];
+  if (memory) return [...memory];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -178,6 +187,9 @@ export interface AttentionActionDeps {
   deps?: DepsHandlerDeps;
   /** The PR link deps: the Watch tap adopts a PR (W3 §4.3). */
   links?: LinkSyncDeps;
+  /** The `tidy` tap's loop-fire hook (W7 §9.7): runs the `memory-tidy` loop now. Absent = the request waits for the
+   *  loop's next fire. */
+  memoryTidy?: { fire: () => Promise<void> };
 }
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
@@ -186,6 +198,15 @@ function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
   if (!head) return undefined;
   const r = resolvePolicy(folder, head, realPolicyGit, cfg);
   return r.kind === "ok" ? r.hash : undefined;
+}
+
+/** `tidy`: write the request (ledger meta, read by the `memory-tidy` gate and cleared when the fire ends), then fire
+ *  the loop. The item stays open: it resolves when the memory is back under the limit. */
+async function tidyTap(deps: AttentionActionDeps, row: AttentionRow, now: number): Promise<AttentionActionResult> {
+  deps.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: row.key, at: now }, now);
+  if (!deps.memoryTidy) return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
+  await deps.memoryTidy.fire();
+  return { ok: true, text: `memory tidy of ${row.project} started`, drop: false };
 }
 
 /** Items whose `→ todo` is being queued right now: a second tap meanwhile is refused, not doubled. */
@@ -214,6 +235,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   // A W3 tap only works on its own kind (one rule set for every surface).
   const w3Kind = W3_TAP_KINDS[action];
   if (w3Kind !== undefined && row.kind !== w3Kind) return { ok: false, text: `${action} does not apply to ${row.kind}` };
+  if (action === "tidy" && !attentionActions(row).includes("tidy")) return { ok: false, text: `tidy does not apply to ${row.kind}` };
   switch (action) {
     case "deps_test":
     case "deps_test_all":
@@ -228,9 +250,16 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         faults.report("attention.w3Tap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
-    case "apply":
     case "tidy":
-      // W7 (T27/T32) wires these. No item kind offers them yet, so the guard above never lets one through.
+      // Contained (ADR-0010): a fault in the ledger or the loop fire is the tap's answer, never a throw.
+      try {
+        return await tidyTap(deps, row, now);
+      } catch (e) {
+        faults.report("attention.tidyTap", e, { id, action });
+        return { ok: false, text: `tidy failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    case "apply":
+      // W7 (T32) wires this. No item kind offers it yet, so the guard above never lets one through.
       return { ok: false, text: `${action} does not apply to ${row.kind}` };
     case "accept":
     case "reject":

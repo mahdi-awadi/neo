@@ -40,6 +40,7 @@ const CLASS: Record<string, AttentionClass> = {
   note_question: "needs_you",
   history_off: "needs_you", // meaning search cannot start until the operator acts (ADR-0067)
   backup_failed: "needs_you",
+  memory_over_limit: "needs_you", // some memory index lines are not loaded: tidy it (W7 §9.6, ADR-0100)
   instruction_changed: "needs_you", // an unattended run changed CLAUDE.md, memory or .claude/ (ADR-0094)
   policy_changed: "needs_you", // verification policy: only the operator accepts it (ADR-0085)
   acceptance: "needs_you", // a todo ready but waiting for your check
@@ -77,6 +78,7 @@ const CLASS: Record<string, AttentionClass> = {
   note_fyi: "housekeeping",
   note_finding: "housekeeping",
   note_request: "housekeeping",
+  memory_near_limit: "housekeeping", // the memory index is near the load limit
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
 };
 

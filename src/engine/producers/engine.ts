@@ -16,6 +16,9 @@ import type { ServiceReport } from "../history/indexer";
 import { operatorStep, type HistoryService } from "../history/services";
 import type { BackupState } from "../backup/schedule";
 import { DEFAULT_INSTRUCTION_FILES_CFG } from "../instruction-files";
+import { memoryHealth, nodeNoteFs, type NoteFs } from "../memory-dir";
+import type { AutoMemoryCfg } from "../learn-cfg";
+import type { RepoTarget } from "../history/repo-feed";
 
 const HOUR = 3_600_000;
 
@@ -25,6 +28,13 @@ export const ENGINE_KINDS = [
   "history_off", "history_degraded", "backup_failed", "instruction_changed",
 ] as const;
 export type EngineKind = (typeof ENGINE_KINDS)[number];
+
+/** The auto-memory health kinds (W7 §9.6, ADR-0100). Their own list: they offer `tidy`, not `→ todo`, so they have
+ *  no brief template (the engine kinds above all have one). */
+export const MEMORY_KINDS = ["memory_over_limit", "memory_near_limit"] as const;
+export type MemoryKind = (typeof MEMORY_KINDS)[number];
+/** The ledger meta key that holds the requested memory tidy (`{ project, at }`); the `memory-tidy` loop's gate reads it. */
+export const MEMORY_TIDY_REQUEST_KEY = "memory-tidy:request";
 
 /** Config `attention` (config.json): how long a state may last before it needs the operator. */
 export interface AttentionCfg {
@@ -93,6 +103,8 @@ export interface EngineProducerDeps {
   backups?: () => Pick<BackupState, "failing">;
   /** How long an `instruction_files_changed` event stays an item (ADR-0094: `governor.instructionFiles.check.itemHours`). */
   instructionItemHours?: number;
+  /** Auto-memory health (W7 §9.6): the limits, and the tracked repositories (the daemon's newest target list). Absent = no items. */
+  memory?: { cfg: Pick<AutoMemoryCfg, "indexMaxLines" | "indexMaxBytes" | "nearRatio" | "health">; targets: () => readonly RepoTarget[]; fs?: NoteFs };
 }
 
 /** What the engine sees now, as drafts. */
@@ -102,17 +114,17 @@ export function engineDrafts(deps: EngineProducerDeps, now: number): AttentionDr
 
 /** The drafts, plus the kinds whose read failed or was cut at a page. Each kind is read on its own: a
  *  failed read is reported and costs that kind only, never the others. */
-function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionDraft[]; failed: Set<EngineKind> } {
+function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionDraft[]; failed: Set<EngineKind | MemoryKind> } {
   const { ledger, registry, cfg } = deps;
   const company = { project: basename(cfg.companyFolder), folder: cfg.companyFolder };
   // One name per project for every kind: the folder's (a session may be named `gold-2`).
   const at = (folder: string | undefined) => (folder ? { project: basename(folder), folder } : company);
   const out: AttentionDraft[] = [];
   // `kind` is an EngineKind: a new kind must join ENGINE_KINDS, so the brief-coverage test sees it.
-  const draft = (d: Omit<AttentionDraft, "source" | "severity" | "kind"> & { kind: EngineKind; severity?: AttentionDraft["severity"] }): void =>
+  const draft = (d: Omit<AttentionDraft, "source" | "severity" | "kind"> & { kind: EngineKind | MemoryKind; severity?: AttentionDraft["severity"] }): void =>
     void out.push({ source: "engine", severity: "normal", ...d });
-  const failed = new Set<EngineKind>();
-  const kind = (name: EngineKind, read: () => void): void => {
+  const failed = new Set<EngineKind | MemoryKind>();
+  const kind = (name: EngineKind | MemoryKind, read: () => void): void => {
     const before = out.length;
     if (faults.guard(`attention.engine.${name}`, () => (read(), true)) === undefined) {
       out.length = before; // a half-read kind reports nothing; its live rows are carried instead
@@ -257,6 +269,31 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
     // Emitted newest first, as the read lists them.
     for (const d of drafts.sort((a, b) => b.id - a.id)) d.make();
   });
+
+  // Auto-memory health (W7 §9.6): one item per project, keyed by project. Over the load limit needs the operator;
+  // near is housekeeping; ok raises nothing, so the item resolves. A failed target list keeps the live items.
+  const mem = deps.memory;
+  if (mem?.cfg.health) {
+    const targets = faults.guard("attention.engine.memory", () => mem.targets());
+    if (targets === undefined) for (const k of MEMORY_KINDS) failed.add(k);
+    else kind("memory_over_limit", () => {
+      const fs = mem.fs ?? nodeNoteFs;
+      for (const t of targets) {
+        if (!t.memoryDir) continue;
+        const h = memoryHealth(t.memoryDir, fs, { maxLines: mem.cfg.indexMaxLines, maxBytes: mem.cfg.indexMaxBytes, nearRatio: mem.cfg.nearRatio });
+        if (h.index.state === "ok") continue;
+        const over = h.index.state === "over";
+        const sizes = `${h.index.lines}/${h.index.maxLines} lines, ${h.index.bytes}/${h.index.maxBytes} bytes`;
+        draft({
+          ...at(t.folder), kind: over ? "memory_over_limit" : "memory_near_limit", key: t.project, severity: over ? "high" : "normal",
+          title: over ? `memory index of ${t.project} is over the load limit: ${h.index.notLoadedLines} lines not loaded (${sizes})` : `memory index of ${t.project} is near the load limit (${sizes})`,
+          facts: { project: t.project, lines: h.index.lines, maxLines: h.index.maxLines, bytes: h.index.bytes, maxBytes: h.index.maxBytes, notLoaded: h.index.notLoadedLines },
+        });
+      }
+    });
+    // One read feeds both kinds: a read that failed keeps the rows of the other kind too.
+    if (failed.has("memory_over_limit")) failed.add("memory_near_limit");
+  }
   return { drafts: out, failed };
 }
 
