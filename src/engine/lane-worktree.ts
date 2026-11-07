@@ -43,6 +43,10 @@ export interface LaneWorktree {
   baseSha: string;
 }
 
+const PINNED_SHA = /^[0-9a-f]{7,64}$/;
+/** A branch name that cannot be read as a git option or climb out of its folder (the ref rules of `createPrWorktree`). */
+const branchNameOk = (s: string): boolean => /^[A-Za-z0-9._][A-Za-z0-9._/+@-]*$/.test(s) && !s.includes("..") && !s.endsWith("/") && !s.endsWith(".lock");
+
 /** Make the worktree for side lane `key` of `projectFolder`; an `error` (never a guess) when the main
  *  checkout is detached, the branch exists, or git fails. */
 export function createLaneWorktree(
@@ -50,13 +54,19 @@ export function createLaneWorktree(
   key: string,
   root: string,
   run: GitRunner = gitWrite,
-  opts?: { branchPrefix?: string },
+  opts?: { branchPrefix?: string; baseSha?: string; branch?: string },
 ): LaneWorktree | { error: string } {
-  const base = branchOf(projectFolder, run);
-  const baseSha = headOf(projectFolder, run);
-  if (!base || !baseSha) return { error: `cannot read the branch of ${projectFolder}` };
-  if (base === "HEAD") return { error: `${projectFolder} has a detached HEAD — no branch to start a side branch from` };
-  const branch = `${opts?.branchPrefix ?? "side/"}${key}`;
+  // A replay (W4 T19) names its start commit and branch: the main checkout's branch and HEAD are not read, and
+  // a branch that already exists is an error (it would not start at the recorded base).
+  const pinned = opts?.baseSha;
+  if (pinned !== undefined && !PINNED_SHA.test(pinned)) return { error: `unsafe base commit ${JSON.stringify(pinned)}` };
+  if (opts?.branch !== undefined && !branchNameOk(opts.branch)) return { error: `unsafe branch name ${JSON.stringify(opts.branch)}` };
+  const read = branchOf(projectFolder, run);
+  const baseSha = pinned ?? headOf(projectFolder, run);
+  if (!baseSha || (!read && pinned === undefined)) return { error: `cannot read the branch of ${projectFolder}` };
+  const base = read || "HEAD";
+  if (base === "HEAD" && pinned === undefined) return { error: `${projectFolder} has a detached HEAD — no branch to start a side branch from` };
+  const branch = opts?.branch ?? `${opts?.branchPrefix ?? "side/"}${key}`;
   const path = join(resolve(root), `${basename(projectFolder)}-side-${key}`);
   try {
     mkdirSync(resolve(root), { recursive: true });
@@ -65,6 +75,7 @@ export function createLaneWorktree(
   }
   // A retried lane whose branch survived (a restart) continues on it: its commits are kept, counted from
   // where the branch left the base. `--` ends options, so neither the branch nor the path is read as one.
+  if (pinned !== undefined && branchTip(projectFolder, branch, run)) return { error: `branch ${branch} already exists` };
   if (branchTip(projectFolder, branch, run)) {
     const forkSha = run(projectFolder, ["merge-base", "--", baseSha, `refs/heads/${branch}`])?.trim();
     if (!forkSha) return { error: `cannot find where ${branch} left ${base}` };
@@ -117,6 +128,14 @@ export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: Gi
   const removed = run(projectFolder, ["worktree", "remove", "--", wt.path]) !== undefined;
   const branchDeleted = removed && !opts.keepBranch && count === 0 && run(projectFolder, ["branch", "-d", "--", wt.branch]) !== undefined;
   return { ...base, removed, branchDeleted };
+}
+
+/** End a replay's worktree (W4 T19): the run's work is thrown away, so the removal is forced (dirty or locked too) and
+ *  the branch is deleted whatever it holds. Never throws; each step reports whether it worked. */
+export function endReplayWorktree(projectFolder: string, wt: LaneWorktree, run: GitRunner = gitWrite): { removed: boolean; branchDeleted: boolean } {
+  const removed = removeWorktree(projectFolder, wt.path, { force: true }, run);
+  const branchDeleted = run(projectFolder, ["branch", "-D", "--", wt.branch]) !== undefined;
+  return { removed, branchDeleted };
 }
 
 /** A detached worktree of `repoFolder` at `sha` for one verification (ADR-0085), at

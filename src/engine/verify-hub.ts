@@ -36,6 +36,8 @@ export interface VerifyHub {
   cfg(): VerifyCfg; // live
   modeFor(project: string): VerifyMode;
   freeze(projectFolder: string, sha: string, project: string): Frozen; // + reconciles policy_changed
+  /** A replay (W4 T19): the policy body recorded under `hash`, with no read of the repository and no reconcile. */
+  freezeHash(projectFolder: string, hash: string, project: string): Frozen;
   recordClaim(orderId: string, folder: string, claim: Claim, at: number): void; // event claim_recorded
   latestClaim(orderId: string): Claim | undefined;
   /** W2: the find-the-bug flow is on for the project (`verify.bug`, live). */
@@ -117,6 +119,16 @@ export function freezeAndReconcile(
   const keep = liveDrafts(d.ledger, "verify", kinds, project).filter((x) => !(x.kind === POLICY_KIND && x.key === projectFolder));
   reconcile(d.ledger, "verify", project, [...keep, ...(draft ? [draft] : [])], d.now);
   return frozen;
+}
+
+/**
+ * The freeze of a replay (W4 T19): the policy the recorded run was frozen with, read by its hash from
+ * `verify_policies`. No git read, no accept check and no `policy_changed` item: the replay must run under the policy
+ * of the recorded run, never a newer one. A missing body is `none` (fail closed: no verdict on a guess).
+ */
+export function freezeHash(d: { ledger: Pick<Ledger, "policyByHash"> }, projectFolder: string, hash: string): Frozen {
+  const row = hash === "" ? undefined : d.ledger.policyByHash(projectFolder, hash);
+  return row ? { kind: "frozen", hash: row.hash, policy: row.body as ResolvedPolicy } : { kind: "none", why: "invalid", detail: "recorded policy missing" };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -232,6 +244,7 @@ export function createVerifyHub(d: {
     modeFor: (project) => verifyModeFor(live(), project),
 
     freeze: (folder, sha, project) => freezeAndReconcile({ ledger: d.ledger, cfg: live(), now: d.now() }, folder, sha, project),
+    freezeHash: (folder, hash) => freezeHash({ ledger: d.ledger }, folder, hash),
 
     recordClaim(orderId, folder, claim, at) {
       d.ledger.recordEvent("claim_recorded", { orderId, folder, data: claim as unknown as Record<string, unknown>, at });

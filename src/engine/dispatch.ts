@@ -5,6 +5,8 @@
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
 import type { BriefsCfg, SubagentsCfg } from "./efficiency-cfg";
 import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
+import type { ContextCfg } from "./efficiency-cfg";
+import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock } from "./standing-rules";
 import { WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { assembleBrief, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
@@ -21,7 +23,7 @@ import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
-import { createLaneWorktree, createPrWorktree, endLaneWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
+import { createLaneWorktree, createPrWorktree, endLaneWorktree, endReplayWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -139,7 +141,7 @@ import {
 import { heldLine, type ApiWaits, type WaitEndReason } from "./api-wait";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
-import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT } from "./chats";
+import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
 
 /** Real backoff wait (tests inject opts.sleep instead). */
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -176,6 +178,11 @@ export interface DispatchDeps {
   meter: Meter;
   /** The spend journal (W4, ADR-0090): the context gate reads a session's facts from it before the transcript. */
   spendBook?: Pick<SpendBook, "sessionFacts">;
+  /** The transcript archive (W4, spec §6.4): with `transcripts.archive.enabled`, a dispatch run (and a replay run)
+   *  gets the PreCompact hook that copies the transcript before the CLI compacts it, and the trim env follows `gcAllowed`. */
+  archive?: ArchiveDeps;
+  /** The live `context` config (spec §6.5): `compactFacts` makes the SessionStart hook state where the task stands. */
+  contextCfg?: () => ContextCfg;
   usage?: UsageMeter;
   trust: TrustStore;
   /** `meta` files the line in the trace (the pipeline's recording reply reads it; frontends ignore it). */
@@ -615,6 +622,10 @@ export async function dispatchToProject(
     workKind?: WorkKind;
     /** The acceptance items fixed when the todo was made (WCCA W1). Not used yet (T20 reads it). */
     acceptance?: AcceptanceItem[];
+    /** A replay run (W4 T19, spec §10): the recorded order again, in a worktree of its own at the recorded base
+     *  commit (never the project folder), under the recorded policy and verify mode, on `REPLAY_CHAT`. It is no lane,
+     *  no todo and no session of the project: nothing it does reaches the queue, the history or the operator. */
+    replay?: { batch: string; todoId: number; baseSha: string; policyHash: string; verifyMode: VerifyMode; worktreeRoot: string; runId?: number };
   } = {},
 ): Promise<string> {
   const now = opts.now ?? (() => Date.now());
@@ -665,6 +676,13 @@ export async function dispatchToProject(
     event("dispatch_refused", { data: { project, workClass, reason: "not_found" } });
     hooks.onRefused?.("not_found");
     return `No project or desk named "${project}" was found — check the name.`;
+  }
+  const replay = opts.replay;
+  // A replay is its own kind of run: on the replay chat and in no lane (fail closed, so it can never ride a customer or side path).
+  if (replay && (replyChat !== REPLAY_CHAT || opts.lane || opts.forkFrom || opts.team)) {
+    event("dispatch_refused", { data: { project, workClass, reason: "replay_misuse" } });
+    hooks.onRefused?.("replay_misuse");
+    return "Not started: a replay run is on the replay chat and in no lane.";
   }
   // The interactive reserve caps BACKGROUND work only, and a dispatch's class follows the trigger
   // that originated it, not the fact that it is a dispatch: scheduler-fired work is held here, while
@@ -730,6 +748,18 @@ export async function dispatchToProject(
     }
     laneWt = wt;
   }
+  // A replay works in a detached-from-the-project worktree at the recorded base commit, on a branch of its own; it is
+  // removed, branch too, when the run ends. A refusal never runs the replay (a replay is never run on a guess).
+  if (replay) {
+    const key = `${replay.batch}-${replay.todoId}`.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "_");
+    const wt = createLaneWorktree(folder, key, replay.worktreeRoot, undefined, { baseSha: replay.baseSha, branch: `replay/${key}` });
+    if ("error" in wt) {
+      event("dispatch_refused", { data: { project, workClass, reason: "replay_worktree", error: wt.error } });
+      hooks.onRefused?.("replay_worktree");
+      return `Not started: the replay could not get a worktree at the recorded base (${wt.error}).`;
+    }
+    laneWt = wt;
+  }
   // A `pr` side lane works in a worktree on the PR's own branch (ADR-0097 §5.4). A refusal never runs the round:
   // a branch behind or diverged from the PR head also raises a `pr_diverged` item with both shas.
   if (sideKind === "pr") {
@@ -745,10 +775,21 @@ export async function dispatchToProject(
     }
     laneWt = wt;
   }
+  /** The run's worktree goes now. A replay's is forced out with its branch (its work is thrown away); a code lane's is kept
+   *  when dirty and its report goes to the queue. Never throws. */
+  const closeWorktree = (): LaneWorktreeEnd | undefined => {
+    if (!laneWt) return undefined;
+    const wt = laneWt;
+    if (replay) {
+      faults.guard("dispatch.replayWorktree", () => endReplayWorktree(folder, wt), { folder });
+      return undefined;
+    }
+    return faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, wt, undefined, { keepBranch: sideKind === "pr" }), { folder });
+  };
   // Reuse an already-open session for this folder (resume it) instead of duplicating it as
   // "<name>-2"; only register a fresh entry when nothing is open for the folder.
   // A side lane never reuses the main session: it is a fresh, single-brief session of its own.
-  const existing = sideKind ? undefined : deps.registry.findByFolder(folder);
+  const existing = sideKind || replay ? undefined : deps.registry.findByFolder(folder);
   const wasRunning = existing?.status === "running";
   // The order's size (ADR-0072). Only a Claude worker can be guarded (the PreToolUse hook), and a team
   // order is big by rule: those, and sizes turned off, run big with no guard — today's flow. A brief for a
@@ -757,7 +798,8 @@ export async function dispatchToProject(
   const asked: OrderSize = opts.size ?? "big";
   const codexWorker = ownWork === "codex";
   const size: OrderSize = !sizesCfg.enabled || codexWorker || teamAgents || wasRunning ? "big" : asked;
-  const todoId = opts.todoId ?? opts.lane?.todoId;
+  // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
+  const todoId = replay ? undefined : opts.todoId ?? opts.lane?.todoId;
   /** The start line's size tag: only when the caller sized the order, so an unsized dispatch reads as before. */
   const startTag = opts.size ? ` ${sizeTag({ size })}` : "";
   /** A smaller order goes out big (fail closed): the event, and the queue records it. Called only once the
@@ -821,7 +863,7 @@ export async function dispatchToProject(
     source: "neo",
     folder: laneWt?.path ?? folder,
     task: "",
-    chatId: customer ? CUSTOMER_CHAT : sideKind ? SIDE_CHAT : SUB_CHAT,
+    chatId: customer ? CUSTOMER_CHAT : replay ? REPLAY_CHAT : sideKind ? SIDE_CHAT : SUB_CHAT,
     createdAt: now(),
   };
   /** Assemble the parts into the order's task (and the system append, on the `system` carrier on Claude). */
@@ -839,7 +881,7 @@ export async function dispatchToProject(
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   const verifyHub = deps.verify;
   const verifyProject = basename(folder);
-  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? verifyHub.modeFor(verifyProject) : "off";
+  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : verifyHub.modeFor(verifyProject)) : "off";
   const verifyOn = verifyMode !== "off";
   if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
@@ -989,14 +1031,15 @@ export async function dispatchToProject(
   const worker = ownWork;
   // A `pr` lane may fork the PR owner's session (ADR-0097 §5.4): a side copy, only an id this worker SDK minted.
   const forkResume = sideKind === "pr" && opts.forkFrom && canResumeWith(opts.forkFrom.provider, worker) ? opts.forkFrom.sessionId : undefined;
-  const resume = sideKind
+  const resume = sideKind || replay
     ? forkResume // any other side lane always starts fresh — never the main session's context
     : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
       deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
       undefined;
   /** What this order's runs are booked as (spec §4.5): a dispatch, team, side lane or company-dispatch run, and the handoff run it starts. */
   const spendLabels = (source: "dispatch" | "handoff"): SpendLabels => ({
-    source, workClass, folder, project: name, orderId: order.id, ...(todoId !== undefined ? { todoId } : {}),
+    source: replay ? "replay" : source, workClass, folder, project: name, orderId: order.id, ...(todoId !== undefined ? { todoId } : {}),
+    ...(replay?.runId !== undefined ? { replayRunId: replay.runId } : {}),
   });
   const start = opts.start ?? startOrder;
   // No wall-clock limit (ADR-0007): some tasks take hours. Only true silence (the stall limit) aborts.
@@ -1024,14 +1067,14 @@ export async function dispatchToProject(
         ...(opts.signals ? { transcript: opts.signals } : {}),
       });
     // A side lane is a short, single brief: no context gate, checkpoint or end-of-run handoff.
-    const policy = sideKind ? undefined : deps.contextPolicy;
+    const policy = sideKind || replay ? undefined : deps.contextPolicy;
     const notify = (t: string, pr?: "alert") => void say(t, pr, { cause: liveCause() });
     // Never measure (or resume) a folder another gate is handing off — e.g. the previous dispatch's
     // end-of-run handoff. Its resume id is read again AFTER the wait: the handoff clears it.
     let gatedResume = resume;
     // Index using the SDK accepted with this order. Later SDK selections apply to later orders.
     let indexingPrefix: string | undefined;
-    if (deps.codebaseMemory && !sideKind) {
+    if (deps.codebaseMemory && !sideKind && !replay) {
       let index: IndexResult = {};
       try {
         index = await deps.codebaseMemory.ensureIndexed(folder, () =>
@@ -1096,7 +1139,7 @@ export async function dispatchToProject(
     if (gatedResume === undefined) {
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
       // genuine fresh start only — like the snapshot. No deps.notes (ingress) → none.
-      const notesBlock = deps.notes && !sideKind ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
+      const notesBlock = deps.notes && !sideKind && !replay ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
       if (notesBlock) {
         parts.notes = notesBlock;
         assemble();
@@ -1163,7 +1206,7 @@ export async function dispatchToProject(
     // where a card can be posted, and only a Claude worker can be steered (the PreToolUse hook).
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
     const planWatch =
-      deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind
+      deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
               deps.registry.noteBlocked(session.id, { kind: "decision", label: `plan approval: ${p.title}`, since: now() });
@@ -1198,7 +1241,9 @@ export async function dispatchToProject(
       verifyBase = earlier && startHead && (earlier === startHead || isAncestor(order.folder, earlier, startHead)) ? earlier : startHead;
       const hubNow = verifyHub;
       frozen =
-        (startHead ? faults.guard("dispatch.freeze", () => hubNow.freeze(folder, startHead, verifyProject), { folder }) : undefined) ??
+        (startHead
+          ? faults.guard("dispatch.freeze", () => (replay ? hubNow.freezeHash(folder, replay.policyHash, verifyProject) : hubNow.freeze(folder, startHead, verifyProject)), { folder })
+          : undefined) ??
         { kind: "none", why: "invalid", detail: startHead ? "the policy could not be frozen (an engine fault, reported)" : "no git HEAD to freeze the policy at" };
       faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, {
         ...(todoId !== undefined ? { todoId } : {}), workKind, ...(verifyBase ? { baseSha: verifyBase } : {}),
@@ -1270,7 +1315,7 @@ export async function dispatchToProject(
     // The commit finish (ADR-0037) records the folder's dirty paths NOW, before the worker starts, so
     // only the run's own changes count at its end. Best-effort: a git fault costs only the check.
     // One baseline for the run (ADR-0072), shared by the commit finish and the size guard.
-    const finishOn = !!deps.commitFinish?.enabled && !sideKind;
+    const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
     const guardOn = sizesCfg.enabled && worker !== "codex";
     // A side lane that works in the main folder (read-only, ops, test) would count the main lane's edits as its
     // own: its guard has no baseline — estimates and command rules only. A `code` lane has its own worktree.
@@ -1508,7 +1553,7 @@ export async function dispatchToProject(
         return !!p && p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
       });
     const startedAt = now();
-    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash() } });
+    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash(), ...(replay ? { replay: replay.batch } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {
@@ -1609,9 +1654,25 @@ export async function dispatchToProject(
       runRef?.close?.();
     };
     const customerSandboxOpt = customer ? sandboxFor() : undefined;
+    // The transcript archive (spec §6.4): Claude dispatch and replay runs only, never a customer's. The config is read once per run.
+    const archiveCfg = deps.archive && !customer && worker !== "codex" ? deps.archive.cfg() : undefined;
+    const archiveOn = archiveCfg?.archive.enabled === true;
+    const archiveSource = replay ? "replay" : "dispatch";
+    const archiveCtx = (sessionId: string): ArchiveCtx => ({
+      sessionId, folder: order.folder, project: name, orderId: order.id, source: archiveSource, ...(todoId !== undefined ? { todoId } : {}),
+    });
     const run = start(
       order,
       {
+        ...(archiveOn
+          ? {
+              onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i),
+              onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive!, archiveCtx(m.sessionId), m),
+              ...(deps.contextCfg?.().compactFacts
+                ? { onSessionStartCompact: (sessionId: string) => faults.guard("dispatch.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg!.factsMaxChars), { folder }) }
+                : {}),
+            }
+          : {}),
         onMessage: (t, kind) => {
           lastActivityAt = now();
           workSinceDigest = true;
@@ -1806,6 +1867,7 @@ export async function dispatchToProject(
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },
+        ...(archiveOn && gcAllowed(archiveCfg!, archiveSource) ? { transcriptGc: true } : {}),
         ...(systemAppend !== undefined ? { systemPrompt: { append: systemAppend, excludeDynamicSections: briefsCfg.excludeDynamicSections } } : {}),
         ...(forkResume && gatedResume === forkResume ? { forkSession: true } : {}),
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
@@ -2205,7 +2267,7 @@ export async function dispatchToProject(
       // observer only
     }
     // A `code` side lane's worktree goes now (kept when dirty); the queue merges or raises the branch.
-    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!, undefined, { keepBranch: sideKind === "pr" }), { folder }) : undefined;
+    const laneEnd = closeWorktree();
     cleanScratch();
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
@@ -2260,7 +2322,7 @@ export async function dispatchToProject(
       // observer only
     }
     for (const threadId of answered) refreshThread(deps, threadId);
-    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!, undefined, { keepBranch: sideKind === "pr" }), { folder }) : undefined;
+    const laneEnd = closeWorktree();
     cleanScratch();
     try {
       await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });

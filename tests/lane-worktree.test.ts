@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createDetachedWorktree, createLaneWorktree, gitIsolated, sweepVerifyRoots, endLaneWorktree, removeWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
+import { createDetachedWorktree, createLaneWorktree, endReplayWorktree, gitIsolated, sweepVerifyRoots, endLaneWorktree, removeWorktree, sweepLaneWorktrees } from "../src/engine/lane-worktree";
 
 const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
 function repo(): string {
@@ -193,4 +193,54 @@ test("boot sweep of the verify roots also removes held-out .work worktrees, dirt
   expect(out.removed.sort()).toEqual([a.path, b.path].sort());
   expect(existsSync(a.path)).toBe(false);
   expect(existsSync(b.path)).toBe(false);
+});
+
+// ---- W4 T19: a replay's worktree starts at the recorded base commit on a branch of its own ----
+
+function twoCommits(): { p: string; first: string; second: string } {
+  const p = repo();
+  const first = sh(p, "rev-parse", "HEAD");
+  writeFileSync(join(p, "b.txt"), "b\n");
+  sh(p, "add", "-A");
+  sh(p, "commit", "-qm", "second");
+  return { p, first, second: sh(p, "rev-parse", "HEAD") };
+}
+
+test("replay create: the worktree starts at the given base commit on the given branch; the main checkout is untouched", () => {
+  const { p, first, second } = twoCommits();
+  const wt = createLaneWorktree(p, "b1-7", root(), undefined, { baseSha: first, branch: "replay/b1-7" });
+  if ("error" in wt) throw new Error(wt.error);
+  expect(wt.branch).toBe("replay/b1-7");
+  expect(wt.baseSha).toBe(first);
+  expect(sh(wt.path, "rev-parse", "HEAD")).toBe(first);
+  expect(sh(wt.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("replay/b1-7");
+  expect(existsSync(join(wt.path, "b.txt"))).toBe(false);
+  expect(sh(p, "rev-parse", "HEAD")).toBe(second);
+  expect(sh(p, "rev-parse", "--abbrev-ref", "HEAD")).toBe("dev");
+});
+
+test("replay create: a detached main checkout is fine (the base is given), a missing commit or an existing branch is an error", () => {
+  const { p, first } = twoCommits();
+  sh(p, "checkout", "-q", "--detach");
+  const ok = createLaneWorktree(p, "d1", root(), undefined, { baseSha: first, branch: "replay/d1" });
+  expect("error" in ok).toBe(false);
+  expect(createLaneWorktree(p, "d2", root(), undefined, { baseSha: "0".repeat(40), branch: "replay/d2" })).toMatchObject({ error: expect.any(String) });
+  expect(createLaneWorktree(p, "d3", root(), undefined, { baseSha: first, branch: "replay/d1" })).toMatchObject({ error: expect.stringContaining("exists") });
+  expect(createLaneWorktree(p, "d4", root(), undefined, { baseSha: "--upload-pack=x", branch: "replay/d4" })).toMatchObject({ error: expect.any(String) });
+  expect(createLaneWorktree(p, "d5", root(), undefined, { baseSha: first, branch: "-bad" })).toMatchObject({ error: expect.any(String) });
+});
+
+test("replay end: a dirty worktree with commits is removed by force and its branch deleted", () => {
+  const { p, first } = twoCommits();
+  const wt = createLaneWorktree(p, "e1", root(), undefined, { baseSha: first, branch: "replay/e1" });
+  if ("error" in wt) throw new Error(wt.error);
+  writeFileSync(join(wt.path, "c.txt"), "c\n");
+  sh(wt.path, "add", "-A");
+  sh(wt.path, "commit", "-qm", "work");
+  writeFileSync(join(wt.path, "dirty.txt"), "x\n");
+  const end = endReplayWorktree(p, wt);
+  expect(end).toEqual({ removed: true, branchDeleted: true });
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sh(p, "branch", "--list", "replay/e1")).toBe("");
+  expect(endReplayWorktree(p, wt)).toEqual({ removed: false, branchDeleted: false }); // already gone
 });

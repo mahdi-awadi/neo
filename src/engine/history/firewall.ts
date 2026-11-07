@@ -5,12 +5,12 @@
 // missing order, a missing thread or goes on past the depth. Other rows follow their order and are also
 // excluded on their own ingress thread or CUSTOMER_CHAT. A row the rules cannot place is excluded and
 // counted. Pure over its inputs; this module (and all of src/engine/history/) never imports the inbox.
-import { CUSTOMER_CHAT } from "../chats";
+import { CUSTOMER_CHAT, REPLAY_CHAT } from "../chats";
 import type { LineageNode, OrderLineage, ThreadOrigin } from "../ledger";
 
 /** Why a row is not indexed. Counted per rule in the `history_firewall_skip` event. */
 export type FirewallRule =
-  | "customer_chat" | "not_neo_source" | "ingress_thread" | "missing_thread" | "ancestor_excluded"
+  | "customer_chat" | "replay_chat" | "not_neo_source" | "ingress_thread" | "missing_thread" | "ancestor_excluded"
   | "missing_order" | "missing_parent" | "too_deep" | "unclassified" | "unknown_table"
   /** A customer-driven brief was delivered into the live run (or session) that wrote the row. */
   | "customer_delivery"
@@ -41,6 +41,7 @@ const excluded = (rule: FirewallRule): Verdict => ({ verdict: "excluded", rule }
 /** The rule one lineage node breaks by itself, if any. */
 function nodeRule(n: LineageNode): FirewallRule | undefined {
   if (n.chatId === CUSTOMER_CHAT) return "customer_chat";
+  if (n.chatId === REPLAY_CHAT) return "replay_chat"; // a replay run is a measurement, never a lesson (W4 T19)
   if (n.source !== "neo") return "not_neo_source";
   if (n.threadId !== undefined) {
     if (n.threadOrigin === undefined) return "missing_thread";
@@ -67,6 +68,7 @@ export function orderVerdict(l: OrderLineage | undefined): Verdict {
  *  (a todo not placed yet) or `unclassified` (excluded). */
 export function anchoredVerdict(a: Anchors, look: FirewallLookups, unanchored: "ok" | "wait" | "unclassified"): Verdict {
   if (a.chatId === CUSTOMER_CHAT) return excluded("customer_chat");
+  if (a.chatId === REPLAY_CHAT) return excluded("replay_chat");
   if (a.threadId !== undefined) {
     const origin = look.threadOrigin(a.threadId);
     if (origin === undefined) return excluded("missing_thread");
