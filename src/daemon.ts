@@ -649,7 +649,14 @@ async function main(): Promise<void> {
   registerEngineHandler("deps", depsHandler({ ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch }));
   // The proposal store (W7): `propose_memory_edit` writes it, the item's Apply and Reject read it. Auto-memory config
   // absent = no proposer wiring (the loop stays inert).
-  const proposalDeps = cfg.autoMemory ? { ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: () => repoTargetList } : undefined;
+  // Rule proposals (W7 `corrections-review`): the corrections config, the verify config's worktree root and check
+  // timeout for the check at HEAD; no governor rule store yet (W5.4), so `policy_rule` is refused.
+  const proposalDeps = cfg.autoMemory
+    ? {
+        ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: () => repoTargetList,
+        ...(cfg.corrections ? { rules: { cfg: cfg.corrections, policyRules: false, ...(cfg.verify ? { verify: cfg.verify } : {}) } } : {}),
+      }
+    : undefined;
   const proposerDeps: ProposerDeps | undefined = proposalDeps ? { proposals: proposalDeps, ...(history ? { history } : {}) } : undefined;
   // The `tidy` tap fires the loop now, in the background (a tap never waits for a worker run); the request it wrote
   // picks the project. A fault is reported, never thrown at the tap.
