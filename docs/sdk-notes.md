@@ -357,3 +357,52 @@ of the same repo (`git worktree add -b side`), each asked for the code.
 - **fork from a linked worktree: works.** The fork recalled the code; no "No conversation found".
 - Selects: the rollout may set `pr.reactions.forkOwner: true` (spec §5.4, §17). One repo, one run: the cold restart on
   `RESUME_MISSING_RE` stays as the safety net.
+
+## W4 probes (WCCA W4 T1, SDK 0.3.316, 2026-11-07)
+
+Probes: `tests/sdk-live/*.live.test.ts` with `tests/sdk-live/probe-kit.ts` (haiku `claude-haiku-4-5`, fresh temp
+folder per probe outside `/home`, `settingSources: []`, allow-all `canUseTool` plus `allowedTools`). Run once with
+`NEO_SDK_LIVE=1 bun test tests/sdk-live/`. Raw log: `/tmp/neo-vscripts/w4-probes.log` (not kept; one `PROBE {...}`
+line per probe). Without `NEO_SDK_LIVE=1` all six are skipped. The SDK prints a `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED`
+warning (bare `allowedTools` auto-approve the tool before `canUseTool`); this is the intended allow-all.
+
+- **K.1 resume totals: yes, it carries earlier totals, in `modelUsage` and cost, not in `usage`.** Turn 1: `usage`
+  sum 18,061 tokens, `modelUsage` sum 19,251, `total_cost_usd` 0.036393. First result after `resume`: `usage` 18,146
+  (this turn only, about the same as turn 1), `modelUsage` 37,397 (= turn 1 + turn 2, cumulative), cost 0.0385939
+  (cumulative: 0.036393 + about 0.0022). So `modelUsage` and `total_cost_usd` are session-cumulative after a resume;
+  `usage` is per turn. Same session id after `resume`. Totals are >= T1, as the spec expects (rule 8 covers it).
+- **K.2 fork totals: yes, the same.** The fork's first result: `usage` 18,225 (per turn), `modelUsage` 55,622
+  (cumulative over turn 1, the resume and the fork), cost 0.0407486 (cumulative). All >= T1. The fork's session id
+  differs from the parent's (`dbecc44f...` vs `463ed879...`). Note: the totals came from the whole chain of calls on
+  the parent session, not only the parent's turn 1 (the fork was made from the already-resumed session).
+- **K.3 parked session: wake yes.** Session in streaming input; Bash `run_in_background` `sleep 20 && echo <nonce>`;
+  the first result came at 5.4 s. Then, with no new input: `session_state_changed: idle` 10 ms after the first
+  result; `task_notification` (status `completed`) 18.2 s after the first result, WHILE the session was idle; then
+  `session_state_changed: running`, a new `init`, two assistant messages (the nonce was in the stream) and a second
+  `result:success` with no input from us; the final `idle` came 20.2 s after the first result. So the notification
+  streams while idle, a new turn starts by itself, and `idle` arrives twice (once right after the turn the task was
+  started in, once after the woken turn). A reader must not treat the first `idle` as "work finished" when a
+  background task is running (`background_tasks_changed` is the level signal). No follow-up todo is needed.
+- **K.4 trimming: the hook runs first; no trimming seen.** With `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC=1`, two turns and
+  a manual `/compact`: the PreCompact hook ran (`trigger: "manual"`); at the hook the transcript was 226,318 bytes,
+  38 lines, and the hook's copy was 226,318 bytes (equal), and it held the old marker. After the compaction (3 s
+  later) the file was 272,761 bytes, 57 lines: it grew (append), and the old marker was STILL present. So: the
+  PreCompact hook runs before any change to the file (what the spec needs), but this CLI did not trim old content
+  within the probe's window. `transcripts.localGc` has no observed effect on a short session; the archive (the copy)
+  is the safe part. The `init` message has no `transcript_path`; the hook input is its only source.
+- **K.5 Codex input: not answered.** Codex's user MCP config failed to connect (`rmcp` transport errors to
+  `localhost:4321`, `127.0.0.1:8080` and an offline ngrok host), so the session did not run. The spec default
+  `CODEX_INPUT_INCLUDES_CACHED = true` is kept. The probe now reports `skipped` with the reason in this case and
+  does not fail.
+- **K.6 carrier first-call cache read (second fresh query, other folder, other order text).** `brief` mode (rules
+  in the prompt): cache read 14,554, cache write 20,247, uncached input 10. `system` mode (rules in the appended
+  system prompt with `excludeDynamicSections: true`): cache read 37,556, cache write 3,526, uncached input 10. The
+  system carrier reads about 2.6x more from the cache on the first call of a second query, and writes about 5.7x
+  less. Evidence for ADR-0091; nothing changes.
+- **K.7 live context: works, fast.** `getContextUsage({ detail: "summary" })` on a session at rest answered in
+  31 ms with `totalTokens` 28,304, `maxTokens` 200,000, `percentage` 14 and 8 categories (System prompt 106,
+  System tools 25,948, MCP server instructions 537, MCP tools (deferred) 84,236, System tools (deferred) 32,017,
+  Skills 1,712, Messages 1, Free space 171,696). Other keys: `rawMaxTokens`, `autocompactSource`, `gridRows`,
+  `model`, `memoryFiles`, `mcpTools`, `mcpInstructions`, `agents`, `slashCommands`, `skills`,
+  `autoCompactThreshold`, `isAutoCompactEnabled`, `messageBreakdown`, `apiUsage`. Note `totalTokens` includes
+  only the non-deferred categories (28,304 = 106 + 25,948 + 537 + 1,712 + 1).

@@ -1423,7 +1423,7 @@ _Avoid_: summary format, output spec
 In build order. The brief of each task is in `docs/superpowers/plans/2026-11-06-wcca-w4.md`. Each task is test-first
 and is committed with its box ticked here.
 
-- [ ] T1 (K) SDK facts first: resume and fork totals, a parked session with a background task, transcript trimming and the PreCompact order, Codex cached input, the carrier's first-call cache read, the live context call — files: `tests/sdk-live/probe-kit.ts`, `tests/sdk-live/*.live.test.ts`, `docs/sdk-notes.md`; tests: K.1–K.7 (live, skipped without `NEO_SDK_LIVE=1`)
+- [x] T1 (K) SDK facts first: resume and fork totals, a parked session with a background task, transcript trimming and the PreCompact order, Codex cached input, the carrier's first-call cache read, the live context call — files: `tests/sdk-live/probe-kit.ts`, `tests/sdk-live/*.live.test.ts`, `docs/sdk-notes.md`; tests: K.1–K.7 (live, skipped without `NEO_SDK_LIVE=1`)
 
 **Checkpoint K:** the answers are in `docs/sdk-notes.md`; stop and amend this spec if K.1, K.2 or K.4 contradict it
 
