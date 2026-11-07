@@ -49,7 +49,7 @@ const SUBJECT: Record<string, string[]> = {
   thread_waiting: ["threadTitle"], thread_failed: ["threadTitle"], decision_stale: ["question"],
   approval_stuck: ["label"], dispatch_spinning: ["label"], queue_paused: ["reason"],
   history_off: ["step"], history_degraded: ["step"], instruction_changed: ["paths"],
-  memory_over_limit: ["project"], memory_near_limit: ["project"],
+  memory_over_limit: ["project"], memory_near_limit: ["project"], memory_tidy: ["project"],
 };
 
 export function explainAttention(row: AttentionRow): AttentionExplain {

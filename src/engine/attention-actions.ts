@@ -10,6 +10,7 @@ import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
 import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
+import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps } from "./proposals";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
 import { todoTitle } from "./todo-title";
@@ -39,6 +40,9 @@ export interface PrWiring {
   links?: () => LinkSyncDeps;
   /** The engine-decision seam: an answer to an `engine:<kind>:<ref>` card goes to its typed handler (both frontends). */
   engine?: EngineDecisionDeps;
+  /** W7 (ADR-0100): the proposal store behind `apply`/`reject` on a proposal item, and the `tidy` tap's loop-fire hook. */
+  proposals?: ProposalDeps;
+  memoryTidy?: { fire: () => Promise<void> };
 }
 
 /** A remove that deletes ignored files needs a second tap within this window. */
@@ -78,6 +82,7 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "watch": return "watch";
     case "resume": return "resume";
     case "tidy": return "tidy";
+    case "apply": return "apply";
     default: return "dismiss";
   }
 }
@@ -107,6 +112,10 @@ const W2_ACTIONS: Record<string, AttentionAction[]> = {
 const MEMORY_ACTIONS: Record<string, AttentionAction[]> = {
   memory_over_limit: ["tidy", "snooze", "dismiss"],
   memory_near_limit: ["tidy", "snooze", "dismiss"],
+};
+/** The proposal kinds' taps (W7 §9.7, §10): apply, reject or snooze. No → todo: Apply is the action itself. */
+const PROPOSAL_ACTIONS: Record<string, AttentionAction[]> = {
+  memory_tidy: ["apply", "reject", "snooze"],
 };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
@@ -157,6 +166,8 @@ export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: st
   if (w2) return [...w2];
   const memory = MEMORY_ACTIONS[row.kind];
   if (memory) return [...memory];
+  const proposal = PROPOSAL_ACTIONS[row.kind];
+  if (proposal) return [...proposal];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -190,6 +201,8 @@ export interface AttentionActionDeps {
   /** The `tidy` tap's loop-fire hook (W7 §9.7): runs the `memory-tidy` loop now. Absent = the request waits for the
    *  loop's next fire. */
   memoryTidy?: { fire: () => Promise<void> };
+  /** The proposal store (W7 §10): `apply` and `reject` on a proposal item. Absent = those taps answer "unavailable". */
+  proposals?: ProposalDeps;
 }
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
@@ -207,6 +220,18 @@ async function tidyTap(deps: AttentionActionDeps, row: AttentionRow, now: number
   if (!deps.memoryTidy) return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
   await deps.memoryTidy.fire();
   return { ok: true, text: `memory tidy of ${row.project} started`, drop: false };
+}
+
+/** `apply` / `reject` on a proposal item: the kind's own apply (it re-checks the folder against the proposal's
+ *  snapshot) or the shared reject. Contained (ADR-0010): a fault is the tap's answer, never a throw. */
+async function proposalTap(deps: AttentionActionDeps, row: AttentionRow, action: "apply" | "reject", now: number): Promise<AttentionActionResult> {
+  if (!deps.proposals) return { ok: false, text: `${action} is unavailable: the proposal store is not wired` };
+  try {
+    return action === "apply" ? await applyProposal(deps.proposals, row, now) : rejectProposal(deps.proposals, row, now);
+  } catch (e) {
+    faults.report("attention.proposalTap", e, { id: row.id, action });
+    return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 /** Items whose `→ todo` is being queued right now: a second tap meanwhile is refused, not doubled. */
@@ -236,6 +261,8 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   const w3Kind = W3_TAP_KINDS[action];
   if (w3Kind !== undefined && row.kind !== w3Kind) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   if (action === "tidy" && !attentionActions(row).includes("tidy")) return { ok: false, text: `tidy does not apply to ${row.kind}` };
+  // A proposal item's apply and reject are the proposal store's (one path for every proposal kind).
+  if ((action === "apply" || action === "reject") && isProposalKind(row.kind)) return proposalTap(deps, row, action, now);
   switch (action) {
     case "deps_test":
     case "deps_test_all":
@@ -259,7 +286,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         return { ok: false, text: `tidy failed: ${e instanceof Error ? e.message : String(e)}` };
       }
     case "apply":
-      // W7 (T32) wires this. No item kind offers it yet, so the guard above never lets one through.
+      // Only a proposal item offers it (handled above): any other kind is refused.
       return { ok: false, text: `${action} does not apply to ${row.kind}` };
     case "accept":
     case "reject":

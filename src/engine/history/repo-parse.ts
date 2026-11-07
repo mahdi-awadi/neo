@@ -221,7 +221,7 @@ export function parseMemoryNote(_file: string, text: string): ParsedNote {
   return {
     ...(name ? { name } : {}),
     ...(description ? { description } : {}),
-    type: str(inner.type) ?? "unknown",
+    type: str(inner.type) ?? str(meta.type) ?? "unknown",
     ...(modified !== undefined ? { modified } : {}),
     body: text.slice(fm![0].length).trim(),
   };

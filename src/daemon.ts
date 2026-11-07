@@ -58,7 +58,7 @@ import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { retiredMemoryAlert } from "./engine/learn-cfg";
-import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, prLoopFor, type LoopDef } from "./engine/loops";
+import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
@@ -603,7 +603,8 @@ async function main(): Promise<void> {
   // The secretary loop's folder + cadence (cfg.secretaryCron) come from
   // config, not the static def. No ledger here → NO queue interpolation / reminder stamping (that
   // happens once, at fire time, in the secretary branch of `start` below). A no-op for every other loop.
-  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveSecretaryLoop(resolveLoopCfg(l, cfg), cfg), cfg.pr);
+  // The proposer loops (W7 `memory-tidy`) get the company folder, the cron and the token guard the same way.
+  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveProposerLoop(resolveSecretaryLoop(resolveLoopCfg(l, cfg), cfg), cfg), cfg.pr);
   const currentHeartbeatLoops = (): HeartbeatLoop[] =>
     effectiveLoops(ledger).map((l) => ({
       enabled: ledger.isEnabled(l.name) ?? l.enabledByDefault ?? false, // same resolution as tickScheduler
@@ -638,13 +639,30 @@ async function main(): Promise<void> {
   configureLoopBuiltins({
     cfg: () => cfg, ledger, now: Date.now, todo, trace,
     read: prRead, pr: prCfg,
+    // The `memory-tidy` gate reads the newest repo-feed targets (W7 §9.7).
+    memory: { targets: () => repoTargetList },
     prExtras: {
       submitRound: submitRoundVia(todo), notice: prNotice, engine: engineDecisions, cause: causeOfThread(ledger),
       run: runCommand, checkedOut: branchCheckedOut, remoteFor: remoteForRepo,
     },
   });
   registerEngineHandler("deps", depsHandler({ ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch }));
+  // The proposal store (W7): `propose_memory_edit` writes it, the item's Apply and Reject read it. Auto-memory config
+  // absent = no proposer wiring (the loop stays inert).
+  const proposalDeps = cfg.autoMemory ? { ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: () => repoTargetList } : undefined;
+  const proposerDeps: ProposerDeps | undefined = proposalDeps ? { proposals: proposalDeps, ...(history ? { history } : {}) } : undefined;
+  // The `tidy` tap fires the loop now, in the background (a tap never waits for a worker run); the request it wrote
+  // picks the project. A fault is reported, never thrown at the tap.
+  const memoryTidyFire = async (): Promise<void> => {
+    const def = effectiveLoops(ledger).find((l) => l.name === "memory-tidy");
+    if (!def) return;
+    faults.contain("loop.memoryTidy", () => void startScheduledLoop(resolveLoop(def), {
+      chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
+      cfg, store: ledger, trace, alert: alertOperator, ...(proposerDeps ? { proposer: proposerDeps } : {}),
+    }).catch((e) => faults.report("loop.memoryTidy", e, { loop: def.name })), { loop: def.name });
+  };
   const prWiring: PrWiring = {
+    ...(proposalDeps ? { proposals: proposalDeps, memoryTidy: { fire: memoryTidyFire } } : {}),
     deps: { ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch },
     links: () => ({ ledger, read: prRead, cfg: prCfg, now: Date.now, notice: prNotice, allowed: (ids) => firewallAllowed(ledger, ids), rootThread: (p) => trace.root({ origin: "loop", ...p }).threadId }),
     engine: engineDecisions,
@@ -702,6 +720,7 @@ async function main(): Promise<void> {
           trace,
           plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
           alert: alertOperator,
+          ...(proposerDeps ? { proposer: proposerDeps } : {}),
           // W2 T30 (decision 4): a loop the operator switched on (loops.askOperator + the loop's askOperator)
           // may ask through the one decision poster; without both switches the loop gets no `neo` server.
           ...(postDecision ? { postDecision } : {}),

@@ -16,7 +16,7 @@ import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { openDecisionsRule } from "./loop-gate";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
-import { briefWithProjectDocs, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
+import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
@@ -31,6 +31,10 @@ import { headSha, onRunEndPlans, type PlanDeps } from "./plans";
 import { refSuffix, type Cause, type Trace } from "./trace";
 import type { MessageKind } from "./ledger";
 import { instructionEventSink } from "./instruction-files";
+import type { TaskHistory } from "./history/index";
+import { proposeMemoryEditTool, PROPOSE_MEMORY_EDIT } from "./proposal-tools";
+import { MEMORY_TIDY_RUN_KEY, type ProposalDeps } from "./proposals";
+import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 
 /** Persistence of operator-authored (custom) loop defs — opaque JSON keyed by name. */
 export interface LoopDefStore {
@@ -73,6 +77,15 @@ export interface LoopDef extends SchedulableLoop {
   preamble?: boolean;
   /** Decision 4: the worker may ask the operator; also needs loops.askOperator in config. */
   askOperator?: boolean;
+  /** A proposer loop (W7, spec 3.7): read-only tools, a company-folder fire, and its own MCP server with `history_search`
+   *  and ONE propose tool (never both for another loop). Its gate picks the project; the operator applies. */
+  proposer?: "corrections" | "memory-tidy";
+}
+
+/** What a proposer loop's fire needs besides the loop store: the proposal store and (when history is on) the task history. */
+export interface ProposerDeps {
+  proposals: ProposalDeps;
+  history?: TaskHistory;
 }
 
 export interface LoopDeps {
@@ -99,6 +112,8 @@ export interface LoopDeps {
   /** Posts a decision card to the Decisions channel (wired by the daemon on the operator surface). With
    *  `loops.askOperator` and `LoopDef.askOperator` it lets the loop worker raise decisions (W2 §4.5). */
   postDecision?: DispatchDeps["postDecision"];
+  /** The proposer loops' seams (W7); set by the daemon. Absent: a proposer loop runs read-only with no propose tool. */
+  proposer?: ProposerDeps;
 }
 
 /** A loop fire is engine-started work: it gets its own thread (spec §4.2, background roots). Returns
@@ -316,7 +331,32 @@ export const SECRETARY: LoopDef = {
   gate: { kind: "builtin", name: "open-decisions" },
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, SECRETARY];
+// The memory tidy (W7 §9.7, ADR-0100): the gate picks the project and hands the worker the folder's facts; the worker
+// reads (history_search) and proposes ONE smaller memory with `propose_memory_edit`; the engine checks it and the
+// operator applies it. Company folder, read-only tools, one iteration, a fresh session. Observed and off by default;
+// the cron comes from `autoMemory.tidy.cron` (none = only `/memory tidy` and the item's tap).
+export const MEMORY_TIDY: LoopDef = {
+  name: "memory-tidy",
+  usage: "/loop memory-tidy",
+  summary: "propose a smaller auto-memory for a project near its load limit; the operator applies it (never writes memory itself)",
+  folder: "company", // sentinel — resolveProposerLoop rewrites this to cfg.companyFolder
+  prompt:
+    "You tidy ONE project's auto-memory. The gate output below names the project and lists its notes. Read what you need " +
+    "(history_search; the notes are in the folder named there). Then call propose_memory_edit ONCE with a smaller " +
+    "memory: the complete new MEMORY.md index, the notes to remove (duplicates, facts no longer true) and the notes to " +
+    "rewrite shorter. If the engine refuses, read the reason and fix the proposal. Do not edit any file yourself. " +
+    "When the memory needs no change, say so in one line and propose nothing.",
+  goal: NEVER_MET,
+  trigger: { kind: "manual" }, // resolveProposerLoop sets the cron from config
+  bounds: { maxIterations: 1 },
+  gate: { kind: "builtin", name: "memory-tidy" },
+  proposer: "memory-tidy",
+  freshSession: true,
+  observe: true,
+  enabledByDefault: false,
+};
+
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
@@ -520,6 +560,55 @@ export function resolveSecretaryLoop(
   return resolved;
 }
 
+/** Fire-time resolution for a proposer loop (W7): the company folder (known only once cfg loads), the schedule from
+ *  config (`autoMemory.tidy.cron`; none = manual only) and the subscription guard `autoMemory.tidy.maxTokens`.
+ *  A no-op for every other loop. Idempotent. */
+export function resolveProposerLoop(loop: LoopDef, cfg?: NeoConfig): LoopDef {
+  if (loop.proposer !== "memory-tidy" || !cfg) return loop;
+  const tidy = cfg.autoMemory?.tidy;
+  return {
+    ...loop,
+    folder: cfg.companyFolder,
+    trigger: tidy?.cron ? { kind: "cron", expr: tidy.cron } : { kind: "manual" },
+    bounds: { ...loop.bounds, ...(tidy && tidy.maxTokens > 0 ? { maxTokens: tidy.maxTokens } : {}) },
+  };
+}
+
+/** The proposer fire is over (finished or failed): the request it served is cleared, unless the operator asked again
+ *  while it ran (a newer request waits for the next fire). The run marker always goes. */
+function clearProposerFire(loop: LoopDef, ledger: Pick<Ledger, "getMeta" | "deleteMeta"> | undefined): void {
+  if (loop.proposer !== "memory-tidy" || !ledger) return;
+  faults.guard("loop.proposerClear", () => {
+    const run = ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { at?: number } | undefined;
+    const req = ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { at?: number } | undefined;
+    if (req && (typeof run?.at !== "number" || typeof req.at !== "number" || req.at <= run.at)) ledger.deleteMeta(MEMORY_TIDY_REQUEST_KEY);
+    ledger.deleteMeta(MEMORY_TIDY_RUN_KEY);
+  }, { loop: loop.name });
+}
+
+/** The proposer worker's MCP servers: `neo` with `history_search` only (when history is on) and `proposals` with the one
+ *  propose tool. An observe fire gets no propose tool: it reports what it would propose. */
+function proposerServers(loop: LoopDef, p: ProposerDeps, cfg: NeoConfig | undefined, readOnly: boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (p.history && cfg) {
+    Object.assign(out, neoMcpServers(
+      { tools: undefined, companyFolder: cfg.companyFolder, contextPolicy: cfg.contextPolicy, history: p.history },
+      -1,
+      { profile: "consult", dispatch: false, folder: loop.folder },
+    ));
+  }
+  if (readOnly) return out;
+  const project = (): string => {
+    const v = p.proposals.ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { project?: unknown } | undefined;
+    return typeof v?.project === "string" ? v.project : "";
+  };
+  const makeServer = () => createSdkMcpServer({ name: "proposals", version: "1.0.0", tools: [proposeMemoryEditTool(p.proposals, project)] });
+  const server = makeServer();
+  registerCodexMcpTools(server, [PROPOSE_MEMORY_EDIT], makeServer);
+  out.proposals = server;
+  return out;
+}
+
 /** The secretary loop's quiet-queue check as a completed 0-iteration LoopOutcome, or undefined (proceed). A thin
  *  wrapper over the `open-decisions` gate rule (loop-gate.ts); a no-op for every other loop (secretary unset). */
 export function secretaryGateOutcome(loop: LoopDef, ledger: Pick<Ledger, "listOpenDecisions">): LoopOutcome | undefined {
@@ -582,7 +671,7 @@ function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<
  *  cfg omitted ⇒ today's behavior (no profile, no gate). `loop` must already be resolved (resolveLoopCfg). */
 function loopRunExtras(
   loop: LoopDef,
-  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number },
+  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps },
   readOnly = false,
   chatId?: number,
 ): {
@@ -604,8 +693,12 @@ function loopRunExtras(
   // The secretary digest runs on its own worker profile (the latest model, `workers.secretary`);
   // every other loop uses the shared `loop` profile.
   // An observe fire is read-only: every iteration's RunDeps gains READONLY_DENY (W2 §4.1).
+  // A proposer loop is always read-only: it proposes, the operator applies.
+  const proposer = loop.proposer && deps.proposer ? deps.proposer : undefined;
+  const alwaysReadOnly = readOnly || !!loop.proposer;
+  const withProposer = (base: RunDeps): RunDeps => (proposer ? { ...base, mcpServers: { ...base.mcpServers, ...proposerServers(loop, proposer, cfg, readOnly) } } : base);
   const readOnlyDeps = (base: RunDeps): RunDeps =>
-    readOnly ? { ...base, disallowedTools: [...new Set([...(base.disallowedTools ?? []), ...READONLY_DENY])] } : base;
+    alwaysReadOnly ? { ...base, disallowedTools: [...new Set([...(base.disallowedTools ?? []), ...READONLY_DENY])] } : base;
   const baseRunDeps = cfg ? () => {
     // The project name is the configured identity (as everywhere else in Neo), never a path-prefix
     // authorization. It selects only this loop's explicit Docker opt-in.
@@ -616,7 +709,8 @@ function loopRunExtras(
     }
     return runDeps;
   } : undefined;
-  const resolveRunDeps = baseRunDeps ? () => readOnlyDeps(baseRunDeps()) : readOnly ? () => readOnlyDeps({}) : undefined;
+  const rawRunDeps = baseRunDeps ?? (alwaysReadOnly ? () => ({} as RunDeps) : undefined);
+  const resolveRunDeps = rawRunDeps ? () => readOnlyDeps(withProposer(rawRunDeps())) : undefined;
   return {
     answers,
     resolveRunDeps,
@@ -724,6 +818,8 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
   } catch (e) {
     failFire(loop, plan, e, fd);
     throw e;
+  } finally {
+    clearProposerFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
   }
   const outcome = `🔁 ${loop.name}: ${out.met ? "✅ goal met" : `⚠️ ${out.reason}`} after ${out.iterations} iteration(s) — ${out.lastDetail}`;
   await deps.reply(chatId, outcome + line(outcome, "result"));
@@ -766,6 +862,8 @@ export interface ScheduledLoopDeps {
   /** Posts a decision card to the Decisions channel (wired by the daemon on the operator surface). With
    *  `loops.askOperator` and `LoopDef.askOperator` it lets the loop worker raise decisions (W2 §4.5). */
   postDecision?: DispatchDeps["postDecision"];
+  /** The proposer loops' seams (W7); set by the daemon. */
+  proposer?: ProposerDeps;
   now?: () => number;
 }
 
@@ -829,6 +927,8 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
   } catch (e) {
     failFire(loop, plan, e, fd);
     throw e;
+  } finally {
+    clearProposerFire(loop, deps.proposer?.proposals.ledger ?? asLedger(deps.store));
   }
   // A goal-report loop's one message is its goal's output (deterministic), sent once, and only when
   // the goal was met — a failing goal's output is not a report.

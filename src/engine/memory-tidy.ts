@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import type { AutoMemoryTidyCfg } from "./learn-cfg";
+import { parseMemoryNote } from "./history/repo-parse";
 import { indexLinks, type LoadLimit as MemoryDirLoadLimit } from "./memory-dir";
 
 export interface TidyInput { project: string; index: string; remove: string[]; rewrite: Array<{ file: string; text: string }>; why: string }
@@ -30,11 +31,9 @@ const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex
 const lineCount = (s: string): number => (s === "" ? 0 : s.replace(/\n$/, "").split("\n").length);
 const PLAIN_MD = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
 
-/** The `type:` of a note's front matter; "unknown" when there is none. */
+/** The type of a note's front matter (nested under `metadata:` or top level), lower-case; "unknown" when there is none. */
 export function noteType(text: string): string {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  const m = fm && /^type:\s*["']?([A-Za-z_-]+)["']?\s*$/m.exec(fm[1] ?? "");
-  return m?.[1]?.toLowerCase() ?? "unknown";
+  return parseMemoryNote("", text).type.toLowerCase();
 }
 
 const refuse = (reason: string): { ok: false; reason: string } => ({ ok: false, reason });

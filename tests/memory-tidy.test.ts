@@ -65,6 +65,17 @@ describe("checkTidy", () => {
   test("refuses a rewrite that changes the note type", () => {
     expect(refused({ ...good(), rewrite: [{ file: "project_db.md", text: note("feedback", "x") }] })).toMatch(/type/);
   });
+  test("reads the type nested under metadata", () => {
+    const nested = (type: string, body: string) => `---\nname: n\ndescription: d\nmetadata:\n  type: ${type}\n---\n${body}\n`;
+    const b: DirSnapshot = { ...before, notes: [
+      { file: "feedback_style.md", type: "feedback", text: nested("feedback", "Short answers.") },
+      { file: "project_db.md", type: "project", text: nested("project", "Long long long long long long long long db text.") },
+      { file: "reference_old.md", type: "reference", text: nested("reference", "Old link.") },
+    ] };
+    expect(refused({ ...good(), rewrite: [{ file: "project_db.md", text: nested("project", "Short.") }] }, cfg, limits, b)).toBe("");
+    expect(refused({ ...good(), rewrite: [{ file: "feedback_style.md", text: nested("feedback", "x") }] }, cfg, limits, b)).toMatch(/feedback/);
+    expect(refused({ ...good(), rewrite: [{ file: "project_db.md", text: nested("reference", "x") }] }, cfg, limits, b)).toMatch(/type/);
+  });
   test("refuses an index link to a missing or removed file", () => {
     expect(refused({ ...good(), index: good().index + "- [Gone](gone.md) - x\n" })).toMatch(/gone\.md/);
     expect(refused({ ...good(), index: good().index + "- [Old](reference_old.md) - x\n" })).toMatch(/reference_old\.md/);

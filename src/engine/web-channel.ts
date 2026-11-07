@@ -606,7 +606,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     async attentionAction(id, action) {
       const { ledger, registry, todo, trace, cfg } = opts.engine;
-      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}), ...(opts.pr?.deps ? { deps: opts.pr.deps } : {}), ...(opts.pr?.links ? { links: opts.pr.links() } : {}) }, id, action, Date.now());
+      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}), ...(opts.pr?.deps ? { deps: opts.pr.deps } : {}), ...(opts.pr?.links ? { links: opts.pr.links() } : {}), ...(opts.pr?.proposals ? { proposals: opts.pr.proposals } : {}), ...(opts.pr?.memoryTidy ? { memoryTidy: opts.pr.memoryTidy } : {}) }, id, action, Date.now());
       opts.bus?.mirror("web", { kind: "notice", text: `attention #${id}: ${r.text} (web console)` });
       return r;
     },
