@@ -51,6 +51,13 @@ export interface RuleDeps {
   verify?: Pick<VerifyCfg, "worktreeRoot" | "checkTimeoutMs">;
   /** The check at the project's HEAD (tests replace it; the default is `runCheckAtHead`). */
   runCheck?: (folder: string, argv: string[]) => Promise<CheckRun>;
+  /** Apply of a `rule_line` / `check` (spec §10.5): queue ONE operator-caused quick todo in the project's folder. The
+   *  tap supplies it (attention-actions) when the todo queue is wired; absent = Apply says it is unavailable. */
+  queueTodo?: (req: { project: string; folder: string; brief: string; title: string }) => Promise<{ ok: true; todoId: number } | { ok: false; text: string }>;
+  /** Apply of a `policy_rule`: one row in W5.4's rule store. Absent = "governor rules are not available". */
+  addPolicyRule?: (r: { folder: string; tool: string; pattern: string; effect: "ask" | "deny"; createdBy: string }) => number;
+  /** The remembered history entry an applied proposal leaves (a failure never undoes the apply). */
+  remember?: (text: string, project: string) => unknown;
 }
 export type CheckRun = { ok: true; sha: string } | { ok: false; reason: string };
 
@@ -178,6 +185,8 @@ export function rejectProposal(deps: ProposalDeps, row: AttentionRow, now: numbe
   if (!kind) return no(`${row.kind} is not a proposal`);
   if (row.resolvedAt !== undefined) return no(`#${row.id} is already resolved`);
   deps.ledger.updateAttention(row.id, { resolvedAt: now });
+  // A rule proposal's evidence rows settle to `rejected`, so the gate honours the cooldown (spec §10.5, C.7).
+  deps.ledger.settleCorrections(`att:${row.id}`, "rejected", now);
   deps.ledger.recordEvent(kind.rejectedEvent, { folder: row.folder, at: now, data: { project: row.project, hash: factStr(row, "hash") } });
   return ok(`${row.kind} proposal rejected — the files stay in ${factStr(row, "dir") || "the proposal folder"} for the audit`);
 }
@@ -395,11 +404,81 @@ export async function raiseRuleProposal(deps: ProposalDeps, p: RuleProposalInput
   return { ok: true, text: `proposal recorded as attention item #${id}`, id };
 }
 
-// T32 replaces this apply (policy_rule row, quick todo for rule_line / check); until then Apply refuses and Reject is
-// the shared one, so nothing is ever applied by accident.
-registerProposalKind({
-  kind: RULE_PROPOSAL_ITEM_KIND,
-  appliedEvent: "proposal_applied",
-  rejectedEvent: RULE_PROPOSAL_REJECTED_EVENT,
-  apply: () => no("applying a rule proposal is not available yet"),
-});
+// ---------------------------------------------------------------------------------------- applying a rule proposal
+
+/** The only files a rule line may name (the same shape `checkRuleProposal` accepts), re-checked at Apply. */
+const RULE_FILE = /^\.claude\/rules\/[A-Za-z0-9-]+\.md$/;
+
+const ruleLineBrief = (file: string, text: string, paths: string[] | undefined): string =>
+  `Add exactly this rule to \`${file}\` (create it with front matter \`paths: ${JSON.stringify(paths ?? [])}\` when it is missing; keep the front matter it has when it exists): ` +
+  `${JSON.stringify(text)}. Change nothing else. Commit it.`;
+const checkBrief = (name: string, run: string[]): string =>
+  `Add exactly this check to \`.neo/checks.json\`: ${JSON.stringify({ name, run })}. Run it. Commit.`;
+
+const strList = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
+
+/** Apply a rule proposal (spec §10.5): re-hash the stored body, then queue one quick todo (rule_line, check) or write
+ *  one governor rule row (policy_rule). Nothing is written into a repository here: the todo's worker does it through
+ *  ADR-0094's approved route, and W1 still needs the operator's Accept for a changed check. Fail closed. */
+async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Promise<AttentionActionResult> {
+  const rules = deps.rules;
+  if (!rules) return no("rule proposals are not available");
+  const project = factStr(row, "project");
+  const body = factStr(row, "body");
+  const hash = factStr(row, "hash");
+  if (!project || !body || !hash) return no("the item holds no proposal to apply");
+  if (sha256(body) !== hash) return no("proposal refused: its text changed since it was raised");
+  let b: Record<string, unknown>;
+  try { b = JSON.parse(body) as Record<string, unknown>; } catch { return no("proposal refused: its text is not valid"); }
+  if (b.kind !== factStr(row, "kind")) return no("proposal refused: its kind does not match its text");
+  const folder = row.folder || deps.targets().find((t) => t.project === project)?.folder || "";
+  if (!folder) return no(`${project} has no folder to apply the proposal in`);
+  const ref = `att:${row.id}`;
+
+  let done: string;
+  let where: string;
+  let text: string;
+  if (b.kind === "policy_rule") {
+    const { tool, pattern, effect } = b;
+    if (typeof tool !== "string" || typeof pattern !== "string" || (effect !== "ask" && effect !== "deny")) return no("proposal refused: its text is not valid");
+    if (!rules.addPolicyRule) return no("governor rules are not available");
+    const id = rules.addPolicyRule({ folder, tool, pattern, effect, createdBy: `proposal:${ref}` });
+    done = `governor rule #${id} added (${tool} ${pattern} → ${effect})`;
+    where = `the governor rules: ${tool} ${pattern} → ${effect}`;
+    text = `${tool} ${pattern} → ${effect}`;
+  } else {
+    let brief: string;
+    if (b.kind === "rule_line") {
+      const paths = b.paths === undefined ? undefined : strList(b.paths);
+      if (typeof b.file !== "string" || !RULE_FILE.test(b.file) || typeof b.text !== "string" || (b.paths !== undefined && !paths)) return no("proposal refused: its text is not valid");
+      brief = ruleLineBrief(b.file, b.text, paths);
+      where = `\`${b.file}\``;
+      text = b.text;
+    } else if (b.kind === "check") {
+      const run = strList(b.run);
+      if (typeof b.name !== "string" || !run || run.length === 0) return no("proposal refused: its text is not valid");
+      brief = checkBrief(b.name, run);
+      where = "`.neo/checks.json`";
+      text = `${b.name}: ${run.join(" ")}`;
+    } else return no("proposal refused: its kind is not known");
+    if (!rules.queueTodo) return no("the todo queue is unavailable — apply needs it");
+    const q = await rules.queueTodo({ project, folder, brief, title: row.title });
+    if (!q.ok) return no(q.text);
+    done = `queued as todo #${q.todoId}`;
+    deps.ledger.updateAttention(row.id, { todoId: q.todoId });
+  }
+
+  deps.ledger.updateAttention(row.id, { resolvedAt: now });
+  deps.ledger.settleCorrections(ref, "applied", now);
+  deps.ledger.recordEvent("proposal_applied", { folder, at: now, data: { project, kind: b.kind, hash, item: row.id } });
+  const ids = factStr(row, "evidence").split(",").filter(Boolean).map((n) => `#${n}`);
+  try {
+    rules.remember?.(
+      `${b.kind === "check" ? "Check" : b.kind === "policy_rule" ? "Governor rule" : "Rule"} added for ${project} at ${where.replace(/`/g, "")}: '${text}' — after corrections ${ids.join(", ")}; applied by the operator ${day(now)}`,
+      project,
+    );
+  } catch { /* the history entry is a convenience: the apply stands */ }
+  return ok(`${project}: ${done}`);
+}
+
+registerProposalKind({ kind: RULE_PROPOSAL_ITEM_KIND, appliedEvent: "proposal_applied", rejectedEvent: RULE_PROPOSAL_REJECTED_EVENT, apply: applyRule });

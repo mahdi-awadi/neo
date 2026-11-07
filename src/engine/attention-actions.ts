@@ -10,7 +10,7 @@ import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
 import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
-import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps } from "./proposals";
+import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps, type RuleDeps } from "./proposals";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
 import { todoTitle } from "./todo-title";
@@ -116,6 +116,7 @@ const MEMORY_ACTIONS: Record<string, AttentionAction[]> = {
 /** The proposal kinds' taps (W7 §9.7, §10): apply, reject or snooze. No → todo: Apply is the action itself. */
 const PROPOSAL_ACTIONS: Record<string, AttentionAction[]> = {
   memory_tidy: ["apply", "reject", "snooze"],
+  proposal: ["apply", "reject", "snooze"],
 };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
@@ -222,12 +223,37 @@ async function tidyTap(deps: AttentionActionDeps, row: AttentionRow, now: number
   return { ok: true, text: `memory tidy of ${row.project} started`, drop: false };
 }
 
+/** The rule proposals' todo seam (spec §10.5): ONE quick todo in the project, caused by the operator's tap (its own
+ *  thread, origin attention), through the same queue and cause as `→ todo`. An explicit seam in the store wins. */
+function withTodoQueue(deps: AttentionActionDeps, row: AttentionRow): ProposalDeps {
+  const store = deps.proposals!;
+  if (!store.rules || store.rules.queueTodo || !deps.todo) return store;
+  const todo = deps.todo;
+  const queueTodo: NonNullable<RuleDeps["queueTodo"]> = async (req) => {
+    const launcher = todo.launcher();
+    if (!launcher || !deps.trace) return { ok: false, text: "the todo queue is unavailable — apply needs it" };
+    if (queueing.has(row.id)) return { ok: false, text: `#${row.id} is being queued` };
+    queueing.add(row.id);
+    try {
+      const cause = deps.trace.root({ origin: "attention", title: req.title, project: req.project, folder: req.folder });
+      const before = deps.ledger.newestTodoInThread(cause.threadId, req.folder)?.id ?? 0;
+      const text = await todo.submit({ project: req.folder, brief: req.brief, workClass: "interactive", cause, engineSize: "quick" }, launcher.deps, launcher.replyChat);
+      const made = deps.ledger.newestTodoInThread(cause.threadId, req.folder);
+      if (!made || made.id <= before || made.status === "cancelled") return { ok: false, text };
+      return { ok: true, todoId: made.id };
+    } finally {
+      queueing.delete(row.id);
+    }
+  };
+  return { ...store, rules: { ...store.rules, queueTodo } };
+}
+
 /** `apply` / `reject` on a proposal item: the kind's own apply (it re-checks the folder against the proposal's
  *  snapshot) or the shared reject. Contained (ADR-0010): a fault is the tap's answer, never a throw. */
 async function proposalTap(deps: AttentionActionDeps, row: AttentionRow, action: "apply" | "reject", now: number): Promise<AttentionActionResult> {
   if (!deps.proposals) return { ok: false, text: `${action} is unavailable: the proposal store is not wired` };
   try {
-    return action === "apply" ? await applyProposal(deps.proposals, row, now) : rejectProposal(deps.proposals, row, now);
+    return action === "apply" ? await applyProposal(withTodoQueue(deps, row), row, now) : rejectProposal(deps.proposals, row, now);
   } catch (e) {
     faults.report("attention.proposalTap", e, { id: row.id, action });
     return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };

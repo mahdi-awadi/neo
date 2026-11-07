@@ -41,6 +41,7 @@ const CLASS: Record<string, AttentionClass> = {
   history_off: "needs_you", // meaning search cannot start until the operator acts (ADR-0067)
   backup_failed: "needs_you",
   memory_tidy: "needs_you", // a memory tidy proposal waits for Apply or Reject (W7 §9.7, ADR-0100)
+  proposal: "needs_you", // a rule proposal from the corrections review waits for Apply or Reject (W7 §10, ADR-0100)
   memory_over_limit: "needs_you", // some memory index lines are not loaded: tidy it (W7 §9.6, ADR-0100)
   instruction_changed: "needs_you", // an unattended run changed CLAUDE.md, memory or .claude/ (ADR-0094)
   policy_changed: "needs_you", // verification policy: only the operator accepts it (ADR-0085)
