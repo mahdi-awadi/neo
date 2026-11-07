@@ -180,6 +180,8 @@ export async function gitDrafts(read: GitRead, i: GitScanInput): Promise<{ draft
   return { drafts: drafts.filter((d) => !ignore.has(d.kind)), failed, kept, tracked };
 }
 
+const PROBE_FIELDS = ["deployedVersionUrl", "deployedVersionPath", "healthUrl", "deployBranch"] as const;
+
 /** Config `projects` (config.json): per-project scan settings by project name; malformed fields drop. */
 export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => {}): Record<string, ProjectCfg> {
   const out: Record<string, ProjectCfg> = {};
@@ -203,6 +205,14 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
       ...(r.environments !== undefined ? { environments: readEnvironmentsCfg(r.environments, warn, name) } : {}),
       ...(typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
     };
+    if (out[name].environments !== undefined) {
+      // ADR-0095 / spec 4.2 rule 9: with environments, the top-level probe fields are ignored, with one warning.
+      const ignored = PROBE_FIELDS.filter((k) => out[name][k] !== undefined);
+      if (ignored.length) {
+        warn(`config: projects.${name}: ${ignored.join(", ")} ignored because environments is set`);
+        for (const k of ignored) delete out[name][k];
+      }
+    }
   }
   return out;
 }

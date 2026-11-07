@@ -14,6 +14,7 @@ import { type BashSegment, copyCall, exportCall, gitCall, realish, sshCall, walk
 import type { PolicyCfg } from "./deploy-cfg";
 import type { Environment, HostEntry } from "./deploy-types";
 import { publicationAction } from "./github-actions-policy";
+import { normalizeHostName } from "./project-registry";
 
 export type PolicyEffect = "deny" | "ask" | "ask_trusted" | "off";
 export const FLOOR_RULES = ["deploy-identity", "neo-env"] as const;
@@ -76,7 +77,6 @@ interface Compiled extends CompiledPolicy {
   workRoot: string;
 }
 
-const norm = (s: string): string => s.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
 const FILE_TOOLS: ReadonlySet<string> = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"]);
 const MODE_RANK: Record<"deny" | "ask" | "ask_trusted", number> = { deny: 3, ask: 2, ask_trusted: 1 };
 
@@ -85,7 +85,7 @@ export function compilePolicy(i: {
 }): CompiledPolicy {
   const ep = i.registry.endpoints();
   const names = new Map<string, string>();
-  for (const k of ep.names.keys()) names.set(norm(k), k);
+  for (const k of ep.names.keys()) names.set(normalizeHostName(k), k);
   const lowerKeys = (m: Map<string, unknown>) => new Set([...m.keys()].map((k) => k.toLowerCase()));
   const keys: string[] = [];
   for (const h of i.registry.hosts()) if (h.ssh?.key) keys.push(h.ssh.key);
@@ -100,7 +100,7 @@ export function compilePolicy(i: {
   const out: Compiled = {
     mode: i.cfg.prodRules,
     names,
-    suffixes: ep.suffixes.map((s) => norm(s.suffix.startsWith(".") ? s.suffix : `.${s.suffix}`)),
+    suffixes: ep.suffixes.map((s) => normalizeHostName(s.suffix.startsWith(".") ? s.suffix : `.${s.suffix}`)),
     dockerContexts: lowerKeys(ep.dockerContexts),
     kubeContexts: lowerKeys(ep.kubeContexts),
     builtinRows: i.rows.filter((r) => r.origin === "builtin" && r.matcher.kind === "builtin"),
@@ -240,7 +240,7 @@ type Lookup = (host: string) => string | undefined;
 function hostCandidates(raw: string): string[] {
   const out = new Set<string>();
   const add = (s: string | undefined) => {
-    if (s) out.add(norm(s));
+    if (s) out.add(normalizeHostName(s));
   };
   const pieces = raw.includes(",") ? [raw, ...raw.split(",")] : [raw];
   for (const piece of pieces) {
@@ -682,7 +682,7 @@ function operatorMatch(row: PolicyRow, c: Ctx): string | undefined {
     return c.items().some(({ seg }) => prog(seg) === m.value) ? m.value : undefined;
   }
   if (m.kind === "endpoint") {
-    const want = norm(m.value);
+    const want = normalizeHostName(m.value);
     const look: Lookup = (h) => (h === want ? m.value : undefined);
     const url = browserUrl(c);
     if (url !== undefined) return referent(url, look);

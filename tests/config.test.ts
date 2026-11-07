@@ -685,6 +685,8 @@ test("W5 sections: values are read, a bad key keeps its default and warns, envir
   expect(c.neoEnv?.enabled).toBe(true);
   expect(c.hosts?.["this-host"]?.local).toBe(true);
   expect(c.projects?.shop?.environments?.prod?.owner).toBe("external");
-  expect(c.projects?.shop?.healthUrl).toBe("https://x.example.com/h");
+  // Spec §4 rule 9: a project with environments ignores its top-level probe fields; they are dropped at read, with a warning.
+  expect(c.projects?.shop?.healthUrl).toBeUndefined();
+  expect(seen.some((m) => m.includes("healthUrl"))).toBe(true);
   expect(seen.filter((m) => m.includes("deploy.jobPollMs")).length).toBe(1);
 });
