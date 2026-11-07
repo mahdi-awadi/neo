@@ -721,6 +721,78 @@ function indexTheWhy(db: Database): void {
   feed("run_commits", "run_commits", (r) => `${r}.folder || char(31) || ${r}.sha`, ["trailers_ok"]);
 }
 
+/** v23 (ADR-0090, W4 spec §12): "efficiency". `spend` (the per-result spend journal, one row per booked SDK
+ *  result), `transcript_archives` (copies of session transcripts kept before compaction), `replay_entries`
+ *  (the cohorts: past todos to replay) and `replay_runs` (one row per replayed entry). Frozen once shipped. */
+function efficiency(db: Database): void {
+  db.run(`
+CREATE TABLE spend (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  provider TEXT NOT NULL,                      -- claude | codex
+  sdk_session_id TEXT NOT NULL,
+  resumed_from TEXT,
+  run_key TEXT NOT NULL, seq INTEGER NOT NULL,
+  rule TEXT NOT NULL,                          -- §4.1
+  source TEXT NOT NULL, work_class TEXT NOT NULL,
+  folder TEXT, project TEXT, order_id TEXT, todo_id INTEGER, loop_run_id INTEGER, replay_run_id INTEGER,
+  input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+  cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h INTEGER NOT NULL DEFAULT 0, cache_write_5m INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,            -- input + output + cache_read + cache_write
+  cost_usd REAL NOT NULL DEFAULT 0,            -- the USD proxy (ADR-0001)
+  reading TEXT NOT NULL,                       -- JSON Reading as reported: the session's booked total after this entry
+  by_model TEXT,                               -- JSON: the change per model
+  streamed INTEGER NOT NULL DEFAULT 0, api_calls INTEGER NOT NULL DEFAULT 0, subagent_calls INTEGER NOT NULL DEFAULT 0,
+  context_tokens INTEGER, model TEXT,
+  first_call TEXT,                             -- JSON; the first entry of a fresh query only
+  w5h_reset INTEGER, w7d_reset INTEGER         -- epoch seconds as reported; NULL = unknown
+);
+CREATE INDEX idx_spend_at ON spend (at);
+CREATE INDEX idx_spend_session ON spend (sdk_session_id, id);
+CREATE INDEX idx_spend_order ON spend (order_id);
+CREATE INDEX idx_spend_loop_run ON spend (loop_run_id);
+CREATE INDEX idx_spend_replay_run ON spend (replay_run_id);
+CREATE INDEX idx_spend_w5h ON spend (w5h_reset);
+CREATE INDEX idx_spend_w7d ON spend (w7d_reset);
+
+CREATE TABLE transcript_archives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sdk_session_id TEXT NOT NULL, folder TEXT NOT NULL, project TEXT NOT NULL,
+  order_id TEXT, todo_id INTEGER, source TEXT NOT NULL,
+  trigger TEXT NOT NULL, at INTEGER NOT NULL,
+  path TEXT NOT NULL, state TEXT NOT NULL,     -- copied | compressed | failed | pruned
+  source_bytes INTEGER NOT NULL, bytes INTEGER, sha256 TEXT,
+  pre_tokens INTEGER, post_tokens INTEGER,
+  facts TEXT,                                  -- JSON TaskFacts
+  detail TEXT
+);
+CREATE INDEX idx_tarch_session ON transcript_archives (sdk_session_id, id);
+CREATE INDEX idx_tarch_at ON transcript_archives (at);
+
+CREATE TABLE replay_entries (
+  cohort TEXT NOT NULL, todo_id INTEGER NOT NULL, label TEXT NOT NULL,
+  project TEXT NOT NULL, folder TEXT NOT NULL, work_kind TEXT NOT NULL, size TEXT NOT NULL,
+  brief TEXT NOT NULL, base_sha TEXT NOT NULL, policy_hash TEXT NOT NULL, acceptance TEXT, verify_mode TEXT NOT NULL,
+  recorded TEXT NOT NULL,                      -- JSON: verdict, tokens, tokensSource, interventions, minutes, orderIds
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (cohort, todo_id)
+);
+
+CREATE TABLE replay_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch TEXT NOT NULL, cohort TEXT NOT NULL, todo_id INTEGER NOT NULL, label TEXT,
+  harness_sha TEXT NOT NULL, harness_cfg TEXT NOT NULL,
+  order_id TEXT, state TEXT NOT NULL,          -- queued | running | done | skipped | unavailable | failed
+  verdict TEXT, tokens INTEGER, interventions INTEGER, minutes REAL,
+  fresh_cache_read INTEGER, fresh_input_side INTEGER,
+  detail TEXT, started_at INTEGER, ended_at INTEGER
+);
+CREATE INDEX idx_replay_runs_cohort ON replay_runs (cohort, batch);
+CREATE INDEX idx_replay_runs_state ON replay_runs (state);
+  `);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -744,6 +816,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 20, name: "find the bug", up: findTheBug },
   { version: 21, name: "own the PR", up: ownThePr },
   { version: 22, name: "index the why", up: indexTheWhy },
+  { version: 23, name: "efficiency", up: efficiency },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good
