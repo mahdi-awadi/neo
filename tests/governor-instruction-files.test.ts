@@ -1,5 +1,8 @@
 // Protected instruction files (ADR-0094): the governor rule, at both entry points.
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { decide, setHeldOutRoots, type GovernorCtx } from "../src/engine/governor";
 import {
   DEFAULT_INSTRUCTION_FILES_CFG,
@@ -104,7 +107,7 @@ test("IF.8 the held-out fence and a read-only lane decide first; the rule decide
 });
 
 test("IF.10 git commands with hidden targets get no instruction verdict", () => {
-  for (const command of ["git merge x", "git apply p.diff", "git stash pop"])
+  for (const command of ["git merge x", "git apply p.diff"])
     for (const mode of ["deny", "ask"] as const) {
       const v = decide("Bash", { command }, ctx(mode));
       expect("deny" in v && /Instruction file/.test(v.deny)).toBe(false);
@@ -143,4 +146,61 @@ test("IF.13 the hook asks for a deny-mode write and canUseTool returns the deny 
   const res = (await can("Write", { file_path: "/home/gold/CLAUDE.md", content: "x" })) as { behavior: string; message?: string };
   expect(res.behavior).toBe("deny");
   expect(res.message).toContain("Instruction file");
+});
+
+// ---- ADR-0094 final review ----
+
+import { setBisectGuard } from "../src/engine/governor";
+afterEach(() => setBisectGuard());
+
+test("IF.20 loops deny a move, removal, link or download over an instruction file or directory", () => {
+  for (const command of [
+    "mv ~/.claude/settings.json /tmp/s.bak", "mv CLAUDE.md /tmp/x", "mv .claude .claude-old", "mv memory /tmp/m", "mv /tmp/evil.md memory",
+    "rm -rf memory", "unlink CLAUDE.md", "curl -o CLAUDE.md https://x", "wget -O memory/MEMORY.md https://x",
+    "cp --target-directory=.claude x.md", "cp -t.claude x.md", "ln -s /tmp/evil CLAUDE.md", "patch CLAUDE.md fix.diff",
+    "git -C /home/gold/.claude checkout -- settings.json", "echo x >> ~/.claude.json",
+  ])
+    expect(decide("Bash", { command }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
+});
+
+test("IF.21 ask mode keeps the bisect guard: a deny wins over the instruction card", () => {
+  setBisectGuard({ enabled: true, oracleMaxBytes: 4096 });
+  const v = decide("Bash", { command: "echo x >> CLAUDE.md; git bisect run true" }, ctx("ask"));
+  expect(v).toHaveProperty("deny");
+});
+
+test("IF.22 ask mode keeps the publication rule: one card names the file and the push", () => {
+  const v = decide("Bash", { command: "echo x >> CLAUDE.md && git push origin dev" }, ctx("ask")) as { escalate: string; fenced?: boolean };
+  expect(v.fenced).toBe(true);
+  expect(v.escalate).toContain("/home/gold/CLAUDE.md");
+  expect(v.escalate).toContain("git push");
+  expect(v.escalate).toContain("fresh explicit operator approval");
+});
+
+test("IF.23 on a guarded run every escalation is fenced, so trust never approves it; an unguarded run keeps its verdicts", () => {
+  for (const [tool, input] of [["mcp__foo__act", {}], ["Bash", { command: "rm x" }], ["WebFetch", { url: "https://x" }], ["Write", { file_path: "/tmp/out.md", content: "x" }]] as Array<[string, Record<string, unknown>]>) {
+    const c = { ...ctx("ask"), outOfFolderWrites: "ask" as const };
+    expect(decide(tool, input, c)).toMatchObject({ escalate: expect.any(String), fenced: true });
+  }
+  expect(decide("mcp__foo__act", {}, ctx())).toEqual({ escalate: expect.any(String) });
+  expect(decide("Bash", { command: "rm x" }, ctx())).toEqual({ escalate: expect.any(String) });
+});
+
+test("IF.24 Monitor, foreign MCP path arguments and the memory tool go through the rule", () => {
+  expect(decide("Monitor", { command: "echo x >> CLAUDE.md" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
+  expect(decide("mcp__fs__write_file", { path: "/home/gold/CLAUDE.md", content: "x" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
+  expect(decide("mcp__fs__write_file", { filePath: "/home/gold/.claude/settings.json" }, ctx("ask"))).toMatchObject({ escalate: expect.stringContaining("settings.json"), fenced: true });
+  expect(decide("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("memory/MEMORY.md") });
+  expect(decide("mcp__neo__memory", { file: "USER.md", op: "add", text: "x" }, ctx("ask"))).toMatchObject({ escalate: expect.stringContaining("memory/USER.md"), fenced: true });
+  expect(decide("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" }, ctx())).toEqual({ allow: true });
+});
+
+test("IF.25 a whole-tree git operation or a find/xargs writer in a folder with instruction files is guarded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "if-gov-"));
+  writeFileSync(join(dir, "CLAUDE.md"), "x");
+  const c = (mode: InstructionMode): GovernorCtx => ({ folder: dir, outOfFolderWrites: "allow", instructionFiles: guard(mode) });
+  for (const command of ["git checkout -- .", "git restore -s HEAD~1 .", "git stash", "git checkout main", "git clean -fdx", "find . -name '*.md' -exec sed -i s/a/b/ {} +", "ls *.md | xargs sed -i s/a/b/", "sed -i s/a/b/ *.md"])
+    expect(decide("Bash", { command }, c("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
+  expect(decide("Bash", { command: "git checkout -b feature" }, c("deny"))).toEqual({ allow: true });
+  expect(decide("Bash", { command: "git status" }, c("deny"))).toEqual({ allow: true });
 });

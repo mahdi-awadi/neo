@@ -1,6 +1,6 @@
 # Instruction and memory files are a write-protected surface
 
-**Status:** proposed (2026-11-06) · world-class plan W7.5 and review focus 9 · roadmap step 20 · narrows ADR-0012
+**Status:** accepted (2026-11-06; built `939ab1b`, `d9c984b`) · world-class plan W7.5 and review focus 9 · roadmap step 20 · narrows ADR-0012
 (the standing out-of-folder write approval no longer covers instruction files on autonomous paths) · builds on
 ADR-0092 (shell folder). Spec: `docs/superpowers/specs/2026-11-06-protected-instruction-files.md`. Plan:
 `docs/superpowers/plans/2026-11-06-protected-instruction-files.md`.
@@ -22,6 +22,7 @@ write protection there, and no change on the operator's own paths.
 1. **The set.** An instruction file is any path whose name is `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
    `MEMORY.md` or `.mcp.json`; any path with a `.claude` or `.codex` segment; and the project's own `memory/` folder.
    The path as written and its real path are both checked. The set is config (`governor.instructionFiles`).
+   Also in the set: `AGENTS.override.md`, `.agents/`, `~/.claude.json` and `/etc/claude-code/` (managed settings and MCP; `files` in the config; not hashed by the check), a protected folder itself, and every operand of a move, removal, link or download, so a move or a write into the folder counts.
 2. **Who.** The operator's sessions and the dispatches the operator ordered: unchanged. A background dispatch the
    engine started: an approval card with a short preview of the change (a fenced escalation; trust never approves
    it). Loops, customer work and the engine's helper runs: a plain deny that tells the worker to put its proposal in

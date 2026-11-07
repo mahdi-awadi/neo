@@ -132,3 +132,14 @@ test("hook turns the deny into ask; canUseTool denies", async () => {
   const ok = (await can("Write", { file_path: "tests/a.test.ts", content: "x" })) as { behavior: string };
   expect(ok.behavior).toBe("allow");
 });
+
+test("2.3.x the shared reader's new shapes: a move's source, find -exec and xargs are code writes; a branch switch is not read as one", () => {
+  for (const command of ["mv src/a.ts /tmp/a.ts", "rm -f src/a.ts", "find src -name '*.ts' -exec sed -i s/a/b/ {} +", "ls src/*.ts | xargs sed -i s/a/b/", "git -C . checkout -- src/a.ts"]) {
+    const { g } = gate();
+    expect(denied(decide("Bash", { command }, ctx(g)))).toBe(true);
+  }
+  for (const command of ["git checkout main", "git stash", "git clean -fd"]) {
+    const { g } = gate();
+    expect(decide("Bash", { command }, ctx(g))).toEqual({ allow: true });
+  }
+});

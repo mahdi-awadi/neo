@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 /** Git subcommands that change a repository (a branch, a commit, a worktree, the index or the tree). */
 export const GIT_WRITE = /^(commit|checkout|switch|branch|merge|rebase|reset|tag|stash|worktree|cherry-pick|revert|am|apply|add|rm|mv|restore|push|pull|init|update-ref|symbolic-ref)$/;
 /** Shell commands that write the file paths they are given. */
-export const WRITE_CMD = /^(cp|mv|tee|mkdir|touch|rm|rmdir|rsync|install|ln|truncate)$/;
+export const WRITE_CMD = /^(cp|mv|tee|mkdir|touch|rm|rmdir|rsync|install|ln|truncate|unlink|shred|rename)$/;
 
 /** One simple command of a shell line. */
 export interface BashSegment {
@@ -22,6 +22,8 @@ export interface BashSegment {
   redirects: string[];
   /** A leading `GIT_DIR=` / `GIT_WORK_TREE=` value (the repository git will write). */
   gitRepoVar?: string;
+  /** The command ran under `xargs`: its real file operands come from stdin and cannot be read here. */
+  xargs?: true;
 }
 
 // `sh -c`, and combined flags that include c (`bash -lc`, `sh -ec`).
@@ -187,12 +189,13 @@ const WRAPPERS: Record<string, Set<string>> = {
 };
 
 /** The words with leading wrapper commands (`sudo -E`, `timeout 30`, `nohup`, `xargs -n1`, …) removed. */
-function unwrap(words: string[]): string[] {
+function unwrap(words: string[], via?: { xargs: boolean }): string[] {
   let w = words;
   for (let guard = 0; guard < 8 && w.length; guard++) {
     const flags = WRAPPERS[w[0]!];
     if (!flags) return w;
     const wrapper = w[0]!;
+    if (wrapper === "xargs" && via) via.xargs = true;
     let i = 1;
     while (i < w.length && w[i]!.startsWith("-")) i += flags.has(w[i]!) ? 2 : 1;
     if (wrapper === "timeout" && i < w.length) i++; // the duration
@@ -225,10 +228,11 @@ export function walkBash<T>(command: string, folder: string, visit: (seg: BashSe
       if (k === "GIT_DIR" || k === "GIT_WORK_TREE") gitRepoVar = v.join("=").replace(/\/\.git$/, "");
       words = words.slice(1);
     }
+    const via = { xargs: false };
     // Wrappers and `env` may come in any order (`sudo env -C dir git …`, `env FOO=1 timeout 5 git …`).
     for (let guard = 0; guard < 4; guard++) {
       const before = words.length;
-      words = unwrap(words);
+      words = unwrap(words, via);
       if (words[0] === "env") {
         words = words.slice(1);
         // env's own options: -C DIR moves the folder; -u NAME takes a value; -i and the rest do not.
@@ -249,7 +253,7 @@ export function walkBash<T>(command: string, folder: string, visit: (seg: BashSe
     }
     // A redirection writes its target, quoted or not; a `>` inside quotes is text.
     const redirects = redirectTargets(seg).map(expand);
-    const hit = visit({ cwd, words, redirects, ...(gitRepoVar ? { gitRepoVar } : {}) });
+    const hit = visit({ cwd, words, redirects, ...(gitRepoVar ? { gitRepoVar } : {}), ...(via.xargs ? { xargs: true as const } : {}) });
     if (hit !== undefined) return hit;
   }
   return undefined;
@@ -257,34 +261,92 @@ export function walkBash<T>(command: string, folder: string, visit: (seg: BashSe
 
 /** A `git` command's repository (absolute), subcommand and the words after it; undefined when the
  *  segment is not git. Reads `-C`, `--git-dir`/`--work-tree` (both forms) and `GIT_DIR=`. */
-export function gitCall(seg: BashSegment): { repo: string; sub: string; args: string[] } | undefined {
+export function gitCall(seg: BashSegment): { repo: string; /** Where pathspecs resolve: the shell folder, moved by each `-C`. */ base: string; sub: string; args: string[] } | undefined {
   const { words, cwd } = seg;
   if (basename(words[0] ?? "") !== "git") return undefined; // `git`, or `/usr/bin/git`
   let repo = seg.gitRepoVar ? resolve(resolve(cwd), seg.gitRepoVar) : resolve(cwd);
+  let base = resolve(cwd);
   let i = 1;
   for (; i < words.length && words[i]!.startsWith("-"); i++) {
     const w = words[i]!;
-    if (w === "-C" && words[i + 1]) repo = resolve(resolve(cwd), words[++i]!);
+    if (w === "-C" && words[i + 1]) {
+      base = resolve(base, words[++i]!);
+      repo = base;
+    }
     else if ((w === "--git-dir" || w === "--work-tree") && words[i + 1]) repo = resolve(resolve(cwd), words[++i]!.replace(/\/\.git$/, ""));
     else if (/^--(git-dir|work-tree)=/.test(w)) repo = resolve(resolve(cwd), w.slice(w.indexOf("=") + 1).replace(/\/\.git$/, ""));
     else if (w === "-c" || w === "--namespace") i++; // its value is not the subcommand
   }
-  return { repo, sub: words[i] ?? "", args: words.slice(i + 1) };
+  return { repo, base, sub: words[i] ?? "", args: words.slice(i + 1) };
 }
 
-/** The paths a file-writing command writes (`cp`/`mv`/`rsync`/`install`/`ln` their last argument or
- *  `-t DIR`; the others every path they name; `sed -i`, `perl -i` and `awk -i inplace` their files, not
- *  the script; `dd` its `of=`). The program is matched by basename (`/bin/cp`). Empty for any other command. */
+/** The values of one option letter (`-o X`, `-oX`, a cluster ending in it as in `-sSo X`) and its long forms
+ *  (`--output X`, `--output=X`). `-` (stdout) is no file. */
+function optionValues(args: string[], letter: string, long: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w === "--") break;
+    const lf = long.find((l) => w === `--${l}` || w.startsWith(`--${l}=`));
+    if (lf) {
+      const v = w.includes("=") ? w.slice(w.indexOf("=") + 1) : args[++i];
+      if (v) out.push(v);
+      continue;
+    }
+    if (w.startsWith("--") || !w.startsWith("-")) continue;
+    const k = w.indexOf(letter, 1);
+    if (k < 0) continue;
+    const v = w.slice(k + 1) || args[++i];
+    if (v) out.push(v);
+  }
+  return out.filter((v) => v !== "-");
+}
+
+/** The directory a `cp`/`mv`/`install`/`ln` is told to write into (`-t DIR`, `-tDIR`, `--target-directory[=]DIR`),
+ *  and the other positional words. */
+function targetDirectory(args: string[]): { dir?: string; rest: string[] } {
+  let dir: string | undefined;
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w === "-t" || w === "--target-directory") dir = args[++i];
+    else if (w.startsWith("--target-directory=")) dir = w.slice("--target-directory=".length);
+    else if (/^-t.+/.test(w) && !w.startsWith("--")) dir = w.slice(2);
+    else if (!w.startsWith("-")) rest.push(w);
+  }
+  return { ...(dir ? { dir } : {}), rest };
+}
+
+/** The paths a file-writing command writes. `cp`/`rsync`/`install` their last argument or the target directory;
+ *  `mv` and `ln` every operand (a move removes its sources; a link names its target and its link); the others every
+ *  path they name; `curl -o`/`wget -O` their output file; `sed -i`, `perl -i` and `awk -i inplace` their files, not
+ *  the script; `dd` its `of=`. The program is matched by basename (`/bin/cp`). Empty for any other command. */
 export function writeTargets(seg: BashSegment): string[] {
   const { words } = seg;
   const prog = basename(words[0] ?? "");
   const args = words.slice(1);
   if (prog === "dd") return args.filter((w) => w.startsWith("of=") && w.length > 3).map((w) => w.slice(3));
+  if (prog === "curl") return optionValues(args, "o", ["output"]);
+  if (prog === "wget") return optionValues(args, "O", ["output-document"]);
   if (prog === "sed" || prog === "perl" || prog === "awk" || prog === "gawk") return scriptWriteTargets(prog, args);
   if (!WRITE_CMD.test(prog)) return [];
-  const t = args.indexOf("-t");
-  const paths = args.filter((w, i, all) => !w.startsWith("-") && all[i - 1] !== "-t");
-  return t >= 0 && args[t + 1] ? [args[t + 1]!] : /^(cp|mv|rsync|install|ln)$/.test(prog) ? paths.slice(-1) : paths;
+  if (/^(cp|mv|rsync|install|ln)$/.test(prog)) {
+    const { dir, rest } = targetDirectory(args);
+    if (dir) return /^(mv|ln)$/.test(prog) ? [dir, ...rest] : [dir];
+    return /^(mv|ln)$/.test(prog) ? rest : rest.slice(-1);
+  }
+  return args.filter((w, i, all) => !w.startsWith("-") && all[i - 1] !== "-t");
+}
+
+const PROBE = "\0probe";
+
+/** True when the command writes files (its operands may be unreadable, as under `xargs` or `find -exec`). */
+export function writesFiles(words: string[]): boolean {
+  const prog = basename(words[0] ?? "");
+  if (WRITE_CMD.test(prog) || prog === "patch") return true;
+  const seg: BashSegment = { cwd: "/", words, redirects: [] };
+  if (prog === "sed" || prog === "perl" || prog === "awk" || prog === "gawk") return scriptWriteTargets(prog, [...words.slice(1), PROBE]).includes(PROBE);
+  return writeTargets(seg).length > 0;
 }
 
 /** The files `sed -i`, `perl -i` or `awk -i inplace` edit in place: the positional words that are not

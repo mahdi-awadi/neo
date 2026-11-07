@@ -162,3 +162,32 @@ describe("instruction check: snapshot and diff", () => {
     });
   });
 });
+
+describe("instruction files: ADR-0094 final review", () => {
+  const cfg = DEFAULT_INSTRUCTION_FILES_CFG;
+
+  test("IF.8 a protected directory is itself protected (memory, .claude); a lookalike below the project is not", () => {
+    for (const p of ["/home/gold/memory", "/home/gold/.claude", "/home/gold/.claude-x/.claude"]) expect(instructionFileOf(p, "/home/gold", cfg, "/root")).toBeDefined();
+    for (const p of ["/home/gold/src/memory", "/home/gold/.claude-old", "/home/gold"]) expect(instructionFileOf(p, "/home/gold", cfg, "/root")).toBeUndefined();
+  });
+
+  test("IF.9 ~/.claude.json, the managed settings and Codex override/skills are protected", () => {
+    for (const p of ["/root/.claude.json", "/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-mcp.json", "/etc/claude-code/managed-settings.d/x.json",
+                     "/home/gold/AGENTS.override.md", "/home/gold/.agents/skills/x/SKILL.md"])
+      expect(instructionFileOf(p, "/home/gold", cfg, "/root")).toBeDefined();
+    for (const p of ["/home/gold/.claude.json", "/root/.claude.json.bak", "/etc/claude-codex/x.json", "/etc/hosts"])
+      expect(instructionFileOf(p, "/home/gold", cfg, "/root")).toBeUndefined();
+  });
+
+  test("IF.9 `files` reads absolute or ~/ paths only; a bad value keeps the default", () => {
+    expect(readInstructionFilesCfg({ files: ["~/x.json", "/etc/y"] }).files).toEqual(["~/x.json", "/etc/y"]);
+    for (const bad of [{ files: ["relative/x"] }, { files: [""] }, { files: "/etc/y" }]) expect(readInstructionFilesCfg(bad).files).toEqual(cfg.files);
+  });
+
+  test("IF.9 ~/.claude.json is protected but not hashed by the check", () => {
+    const { fs, reads } = fakeFs({ "/h/.claude.json": { text: "{}" }, "/h/.claude/settings.json": { text: "{}" } });
+    const snap = snapshotInstructions("/p", cfg, fs, "/h");
+    expect([...snap.hashes.keys()]).toEqual(["/h/.claude/settings.json"]);
+    expect(reads).not.toContain("/h/.claude.json");
+  });
+});

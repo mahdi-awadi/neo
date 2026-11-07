@@ -3,6 +3,7 @@
 // whether to keep it, hand off + clear it, or clear it immediately. Fail OPEN on read errors:
 // a measurement problem must never destroy a session.
 import { startLimitTimer, timerMs } from "./limits";
+import { encodeCwd } from "./encode-cwd";
 import type { IntegrationGap } from "./producers/restart";
 import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -140,10 +141,7 @@ export interface ContextPolicyCfg {
  *  they can never drift apart. */
 export const CACHE_OBS_WINDOW = 50;
 
-/** Claude Code's project-dir encoding for a cwd: every "/" and "." becomes "-". */
-export function encodeCwd(folder: string): string {
-  return folder.replace(/[/.]/g, "-");
-}
+export { encodeCwd };
 
 /** Where Neo keeps its handoff notes (ADR-0029): OUTSIDE every project repo, so Neo never writes a
  *  project's own HANDOFF.md. Set at boot from config `handoffNotesDir`; tests point it at a tmp dir. */

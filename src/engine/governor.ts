@@ -324,6 +324,7 @@ export function causeGateTarget(tool: string, input: Record<string, unknown>, fo
   const root = realish(resolve(gate.root));
   for (const item of writeItemsOf(tool, input, folder)) {
     if ("hidden" in item) return item.hidden;
+    if (!("path" in item)) continue; // a whole-tree git operation: judged by the instruction rule, not here
     const t = realish(item.path);
     if (t !== root && !t.startsWith(root + sep)) continue; // outside the root: the fence rules judge it
     if (!matchesAny(relative(root, t), gate.allow)) return relative(root, t) || ".";
@@ -352,7 +353,14 @@ function causeGateVerdict(tool: string, input: Record<string, unknown>, ctx: Gov
   return enforce ? failed : undefined;
 }
 
+/** The governor's verdict for one tool call. On a run that carries the instruction guard (an autonomous path,
+ *  ADR-0094) every escalation is fenced: project trust never approves it. */
 export function decide(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
+  const v = decideChecked(tool, input, ctx);
+  return ctx.instructionFiles && "escalate" in v && !v.fenced ? { escalate: v.escalate, fenced: true } : v;
+}
+
+function decideChecked(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   // The SDK's structured-question tool can't be serviced headlessly: its options never reach
   // the operator's channel and there's no path to feed an answer back. Deny it and steer the
   // worker to ask in plain text — the channel surfaces that and the reply returns as a follow-up.
@@ -382,12 +390,25 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
   }
 
   // Instruction and memory files (ADR-0094): before the safe-tool allow and ADR-0012's standing approval, so a
-  // loop cannot write ~/.claude/settings.json. Only an autonomous path carries the guard; it only makes a verdict stricter.
+  // loop cannot write ~/.claude/settings.json. Only an autonomous path carries the guard. A deny ends the call. An
+  // ask-mode escalation does not skip the rules below: a deny from them wins, and an escalation from them is
+  // shown on the same card (a `git push` in the same command stays visible, ADR-0081).
   if (ctx.instructionFiles) {
     const v = instructionVerdict(tool, input, { folder: ctx.folder, start: startOf(ctx) }, ctx.instructionFiles);
-    if (v) return v;
+    if (v) {
+      if ("deny" in v) return v;
+      const rest = decideRest(tool, input, ctx);
+      if ("deny" in rest) return rest;
+      if ("escalate" in rest) return { escalate: `${(v as { escalate: string }).escalate}\n\nAlso: ${rest.escalate}`, fenced: true };
+      return v;
+    }
   }
 
+  return decideRest(tool, input, ctx);
+}
+
+/** The rules that follow the instruction rule: the safe-tool allow, Neo's own tools, the path fence, the shell rules. */
+function decideRest(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   if (SAFE_TOOLS.has(tool)) return { allow: true };
 
   // Neo's own in-process MCP tools (dispatch, ...), trusted by PROVENANCE, not by name (reach plan P0.4):
