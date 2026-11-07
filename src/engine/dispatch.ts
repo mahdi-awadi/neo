@@ -41,7 +41,10 @@ import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type Structu
 import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
 import type { Trace } from "./trace";
 import type { Registry } from "./registry";
-import { budgetHoldMessage, heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
+import { budgetHoldMessage, heldByReserve, holdMessage, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
+import { measureContext } from "./context-meter";
+import type { SpendBook } from "./spend-book";
+import type { SpendLabels } from "./spend-sink";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { engineTimeouts, stopHookTimeoutS } from "./limits";
@@ -169,6 +172,8 @@ export interface DispatchDeps {
   ledger: Ledger;
   registry: Registry;
   meter: Meter;
+  /** The spend journal (W4, ADR-0090): the context gate reads a session's facts from it before the transcript. */
+  spendBook?: Pick<SpendBook, "sessionFacts">;
   usage?: UsageMeter;
   trust: TrustStore;
   /** `meta` files the line in the trace (the pipeline's recording reply reads it; frontends ignore it). */
@@ -660,7 +665,8 @@ export async function dispatchToProject(
   if (heldByReserve(workClass, deps.meter, now())) {
     event("dispatch_refused", { data: { project, workClass, reason: "budget" } });
     hooks.onRefused?.("budget");
-    return budgetHoldMessage(deps.meter.spent(now()), deps.meter.allowance());
+    const hold = deps.meter.hold?.(now());
+    return hold ? holdMessage(hold) : budgetHoldMessage(deps.meter.spent(now()), deps.meter.allowance());
   }
 
   // A customer brief (ADR-0093) always runs in a fresh, fenced customer session of its own, beside the
@@ -965,6 +971,10 @@ export async function dispatchToProject(
     : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
       deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
       undefined;
+  /** What this order's runs are booked as (spec §4.5): a dispatch, team, side lane or company-dispatch run, and the handoff run it starts. */
+  const spendLabels = (source: "dispatch" | "handoff"): SpendLabels => ({
+    source, workClass, folder, project: name, orderId: order.id, ...(todoId !== undefined ? { todoId } : {}),
+  });
   const start = opts.start ?? startOrder;
   // No wall-clock limit (ADR-0007): some tasks take hours. Only true silence (the stall limit) aborts.
   const stallMs = deps.dispatchStallMs ?? DISPATCH_STALL_MS_DEFAULT;
@@ -983,6 +993,13 @@ export async function dispatchToProject(
   // the gate's occasional real await (the "handoff" verdict runs a bounded worker turn) never
   // delays the string this function returns to the calling company session.
   void (async () => {
+    /** The gate's reading (ADR-0090): the journal's facts first, then the transcript (the test seam `opts.signals`). */
+    const measureGate = (sid: string, p: ContextPolicyCfg) =>
+      measureContext(folder, sid, {
+        windowTokensByModel: contextWindows(deps.ledger, p.windowTokensByModel),
+        ...(deps.spendBook ? { facts: (id: string) => deps.spendBook!.sessionFacts(id) } : {}),
+        ...(opts.signals ? { transcript: opts.signals } : {}),
+      });
     // A side lane is a short, single brief: no context gate, checkpoint or end-of-run handoff.
     const policy = sideKind ? undefined : deps.contextPolicy;
     const notify = (t: string, pr?: "alert") => void say(t, pr, { cause: liveCause() });
@@ -1013,8 +1030,7 @@ export async function dispatchToProject(
     }
     if (gatedResume && policy) {
       try {
-        const signals = opts.signals ?? sessionContext;
-        const sig = signals(folder, gatedResume, { windowTokensByModel: contextWindows(deps.ledger, policy.windowTokensByModel) });
+        const sig = measureGate(gatedResume, policy);
         const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
         const decision = decideContext(sig, policy, ttlMs, { boundary: "resume" });
         const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: gatedResume });
@@ -1031,7 +1047,7 @@ export async function dispatchToProject(
           await handoff(target, policy, {
             registry: deps.registry,
             ledger: deps.ledger,
-            runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)),
+            runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: spendLabels("handoff") } }),
             decision,
             boundary: "resume",
             notify,
@@ -1753,6 +1769,7 @@ export async function dispatchToProject(
       },
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
+        spend: { labels: spendLabels("dispatch") },
         ...(forkResume && gatedResume === forkResume ? { forkSession: true } : {}),
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
         instructionFiles: runInstructionGuard,
@@ -2022,7 +2039,6 @@ export async function dispatchToProject(
         deps.registry.setSdkSessionId(session.id, result.sessionId, worker);
         deps.ledger.recordSession(order.id, result.sessionId, worker);
       }
-      deps.meter.note?.({ costUsd: result.costUsd }, now());
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
       runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
@@ -2084,7 +2100,7 @@ export async function dispatchToProject(
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
         const handoff = opts.handoff ?? runHandoff;
-        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), notify };
+        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: spendLabels("handoff") } }), notify };
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };
@@ -2093,8 +2109,7 @@ export async function dispatchToProject(
           work = noteStamp(folder) !== noteAtArm ? Promise.resolve(completeHandoff(target, policy, at, { before: noteAtArm, occupancy: armed.occupancy })) : handoff(target, policy, at);
           continuation = continuationBrief(task);
         } else if (entry && result.ok && sid) {
-          const signals = opts.signals ?? sessionContext;
-          const sig = signals(folder, sid, { windowTokensByModel: contextWindows(deps.ledger, policy.windowTokensByModel) });
+          const sig = measureGate(sid, policy);
           const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
           const decision = decideContext(sig, policy, ttlMs, { boundary: "settled" });
           if (decision.verdict !== "keep" && !handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "settled", occupancy: sig.occupancy, sessionId: sid })) {

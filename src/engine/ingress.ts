@@ -6,6 +6,7 @@ import { runOrder, type RunResult } from "./session-runner";
 import { CUSTOMER_CHAT, neoMcpServers, type DispatchDeps } from "./dispatch";
 import type { TrustStore } from "./trust";
 import { profileDeps } from "./worker-profile";
+import type { SpendLabels } from "./spend-sink";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
 import { CUSTOMER_ENV, CUSTOMER_SANDBOX_REFUSAL, NO_DISPATCHER, customerSandbox, sandboxMissing } from "./customer-session";
@@ -165,6 +166,9 @@ export async function runCompanyBrief(
   const abort = new AbortController();
   deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async () => abort.abort(), close: () => abort.abort(), queued: () => 0, active: () => true });
 
+  /** Customer-driven work is never the operator's own turn: booked as background (spec §4.5). */
+  const spendLabels: SpendLabels = { source: "ingress", workClass: "background", project: company.name, orderId: order.id };
+
   let result: RunResult;
   try {
     result = await run(
@@ -180,8 +184,9 @@ export async function runCompanyBrief(
       opts.tainted
         // Tainted runs are fully isolated one-shots: no resume (must not see prior company/
         // operator conversation history) and no persisted session id (see below).
-        ? profileDeps(deps.cfg, "ingress", { disallowedTools: TAINTED_DISALLOWED_TOOLS, env: TAINTED_ENV, blockOutsideWrites: true, abortController: abort })
+        ? profileDeps(deps.cfg, "ingress", { spend: { labels: spendLabels }, disallowedTools: TAINTED_DISALLOWED_TOOLS, env: TAINTED_ENV, blockOutsideWrites: true, abortController: abort })
         : profileDeps(deps.cfg, "ingress", {
+            spend: { labels: spendLabels },
             // Never resume: a customer session is always fresh (ADR-0093).
             // The Codex read-only lane cannot attach MCP tools, so the run-level lane is for Claude only.
             ...((deps.cfg.providers?.ownWork ?? "subscription") === "subscription" ? { lane } : {}),
@@ -211,7 +216,6 @@ export async function runCompanyBrief(
   if (result.sessionId && !opts.tainted) {
     deps.ledger.recordSession(order.id, result.sessionId, deps.cfg.providers?.ownWork);
   }
-  deps.meter.note?.({ costUsd: result.costUsd }, now());
   deps.ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary ?? "");
   return result.summary || (result.ok ? "Done." : "The company couldn't complete that.");
 }
