@@ -233,9 +233,8 @@ operator turns a loop on (`/loop <name> on`), it starts in observe mode: its fir
   skill that keeps its work in GitHub issues now asks before each write.
 - **Every order in a git folder has run heads.** The W1 readers of the two columns keep their results, and plan T4
   adds a test per reader. W6 reads the run heads too.
-- **Durable data.** Ledger v23 (spec §12) adds `pr_links`, `pr_events`, `project_todos.pr_link_id` and `pr_round`
-  with the unique round index, and an index on `outcomes.head_sha`. It is frozen once shipped. If `dev` is not at v22
-  when plan T3 runs, the task stops for the lead's decision. One reader (`readPrCfg`) reads the `pr.*` config, and
+- **Durable data.** Ledger v21 (spec §12; W3 was built before W4 and W5, so it took the next free version) adds `pr_links`, `pr_events`, `project_todos.pr_link_id` and `pr_round`
+  with the unique round index, and an index on `outcomes.head_sha`. It is frozen once shipped.  One reader (`readPrCfg`) reads the `pr.*` config, and
   each key is restart-gated.
 - **New attention kinds.** `dep_updates` and `pr_comment_withheld` are housekeeping. `pr_round_blocked`,
   `pr_diverged` and `pr_paused` need the operator (ADR-0065). Each kind has AR and EN text. In the AR console, PR

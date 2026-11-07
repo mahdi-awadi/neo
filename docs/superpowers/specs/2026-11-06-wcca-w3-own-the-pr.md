@@ -294,7 +294,7 @@ export function prMetrics(db: Database | Ledger, since: number, until: number): 
 | `dispatch.ts` | `opts.lane.pr` → `createPrWorktree`; `opts.forkFrom`; run heads (§4.1) |
 | `pipeline.ts` | run heads on operator turns (§4.1) |
 | `todo-queue.ts` | `submit` takes `prLinkId`, `prRound`, `lane: "side"` with kind `pr`; a `pr` lane's end queues no merge todo and updates the link (§5.6) |
-| `ledger.ts`, `ledger-migrations.ts` | v23 (§12) and its methods |
+| `ledger.ts`, `ledger-migrations.ts` | v21 (§12) and its methods |
 | `reply-routing.ts` | `answerDecision` routes an engine decision to `answerEngineDecision` (never a resume, never a parked todo) |
 | `structured-question.ts` | `optionIds`, `i18n` (§3.7) |
 | `loop-types.ts`, `loop-gate.ts`, `loops.ts` | built-ins `pr-reactions` and `dep-updates` (§5, §6.3) |
@@ -660,7 +660,7 @@ row in the needs-you class table (its coverage test).
 
 The snapshot's constant `mergedAgentPrsPerWeek: 0` and its note go.
 
-## 12. Ledger v23 (frozen once shipped)
+## 12. Ledger v21 (frozen once shipped)
 
 ```sql
 CREATE TABLE pr_links (
@@ -696,9 +696,9 @@ CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) W
 CREATE INDEX idx_outcomes_head ON outcomes (head_sha);
 ```
 
-v23 follows W5's v22. If W4 or W5 used no migration when W3 is built, v23 still applies after the newest version:
+v21 follows W5's v20. If W4 or W5 used no migration when W3 is built, v21 still applies after the newest version:
 `migrate()` runs every pending version in order, and gaps are allowed. The previous version's upgrade test pins its
-list to `version <= 22`.
+list to `version <= 20`.
 
 **Ledger methods (T4):** links: `upsertPrLink`, `prLinkById`, `prLinkByPr(repo, n)`, `prLinks({ state?, project? })`,
 `updatePrLink(id, patch)`, `claimNotice(id, at)`, `markNoticeSent(id, at)`, `clearNoticeClaim(id)`, `unsentNotices()`;
@@ -754,7 +754,7 @@ call guard; the rest are display caps.
 ## 15. Acceptance criteria (each is one failing test first)
 
 **Foundation**
-- F.1 A v22 ledger with rows migrates to v23 with the same row counts and a `.bak-v22`; new tables are empty; new
+- F.1 A v20 ledger with rows migrates to v21 with the same row counts and a `.bak-v20`; new tables are empty; new
   columns read NULL; reopening runs nothing; the unique round index refuses a second (link, round).
 - F.2 `upsertPrLink` keeps one row per (repo, number); a second upsert refreshes title, branches, head and
   `updatedAt` and never changes origin or owner.
@@ -927,7 +927,7 @@ call guard; the rest are display caps.
 
 ## 17. Rollout (after the operator's reload makes the build live)
 
-1. Reload with everything off. v23 migrates. The GitHub-write fence is on: a worker's `gh pr create` now asks.
+1. Reload with everything off. v21 migrates. The GitHub-write fence is on: a worker's `gh pr create` now asks.
 2. Dependency updates first (the largest pile): `pr.deps.enabled: true`; read the groups in the console;
    `/loop dep-updates on` (observe: read its report) → go live → the first card.
 3. `pr.links.enabled: true`: agent PRs get links; the merge notice works; metrics fill.
@@ -1032,11 +1032,11 @@ lane"); **Publication action** gains "a GitHub write".
 In build order. The brief of each task is in `docs/superpowers/plans/2026-11-06-wcca-w3.md`. Each task is test-first
 and is committed with its box ticked here.
 
-- [ ] T1 (F) Domain types and parsers — files: `src/engine/pr-types.ts`, `src/engine/pr-facts.ts`; tests: `tests/pr-facts.test.ts` (P.1–P.4)
-- [ ] T2 (F) Config `pr` — files: `src/engine/pr-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/pr-cfg.test.ts`, `tests/config.test.ts` (F.6)
-- [ ] T3 (F) Ledger v23 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (F.1)
-- [ ] T4 (F) Ledger v23 methods and the readers check — files: `src/engine/ledger.ts`; tests: `tests/ledger-w3.test.ts` (F.2–F.5)
-- [ ] T5 (F) Run heads on every order — files: `src/engine/run-heads.ts` (new), `src/engine/dispatch.ts` (two call sites only), `src/engine/pipeline.ts`; tests: `tests/run-heads.test.ts` (F.7)
+- [x] T1 (F) Domain types and parsers — files: `src/engine/pr-types.ts`, `src/engine/pr-facts.ts`; tests: `tests/pr-facts.test.ts` (P.1–P.4)
+- [x] T2 (F) Config `pr` — files: `src/engine/pr-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/pr-cfg.test.ts`, `tests/config.test.ts` (F.6)
+- [x] T3 (F) Ledger v21 migration — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (F.1)
+- [x] T4 (F) Ledger v21 methods and the readers check — files: `src/engine/ledger.ts`; tests: `tests/ledger-w3.test.ts` (F.2–F.5)
+- [x] T5 (F) Run heads on every order — files: `src/engine/run-heads.ts` (new), `src/engine/dispatch.ts` (two call sites only), `src/engine/pipeline.ts`; tests: `tests/run-heads.test.ts` (F.7)
 - [ ] T6 (P) SDK probe: fork of a session from a worktree folder — files: `tests/sdk-live/fork-worktree.probe.ts`, `docs/sdk-notes.md`; tests: the probe (skipped in CI) and its recorded result
 - [ ] T7 (P) Engine decisions — files: `src/engine/engine-decisions.ts`, `src/engine/structured-question.ts`, `src/engine/reply-routing.ts`; tests: `tests/engine-decisions.test.ts`, `tests/decision-answer.test.ts` (E.1, E.2, E.4)
 - [ ] T8 (P) GitHub writes join the shell fence — files: `src/engine/github-actions-policy.ts`, `src/engine/governor.ts` (reason text only); tests: `tests/github-writes.test.ts` (G.1–G.3)

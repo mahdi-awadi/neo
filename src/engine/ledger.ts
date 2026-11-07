@@ -122,6 +122,7 @@ export interface MessageRow extends NewMessage {
 export type ThreadState = "open" | "waiting" | "done" | "failed";
 export type { ThreadOrigin } from "./thread-origins";
 import type { ThreadOrigin } from "./thread-origins";
+import type { OwnerCandidate, PrEvent, PrEventKind, PrEventState, PrLink, PrLinkState } from "./pr-types";
 
 /** A new thread; `id` is its root message id. */
 export interface NewThread {
@@ -899,6 +900,36 @@ export interface Ledger {
   toolActionsInWindow(folder: string, since: number, until: number, verdicts: string[], limit: number): WindowToolAction[];
   /** Orders of a folder created in [since, until), oldest first, with their verdict and head sha. */
   ordersInWindow(folder: string, since: number, until: number, limit: number): WindowOrder[];
+  // ---- PR links (ADR-0097, ledger v21) ----
+  /** Insert a link (state `open`, rounds 0) or, for a known (repo, number), refresh title, url, branches, head sha
+   *  and `updatedAt` only: origin, owner and state never change. */
+  upsertPrLink(input: NewPrLink, at?: number): PrLink;
+  prLinkById(id: number): PrLink | undefined;
+  prLinkByPr(repo: string, number: number): PrLink | undefined;
+  prLinks(opts: { state?: PrLinkState; project?: string }): PrLink[];
+  /** Write the given fields (`null` clears one) and `updatedAt = at`. An empty patch or an unknown id writes nothing. */
+  updatePrLink(id: number, patch: PrLinkPatch, at?: number): void;
+  /** Claim the merge notice: true once, while `notice_claimed_at` is NULL. */
+  claimNotice(id: number, at: number): boolean;
+  markNoticeSent(id: number, at: number): void;
+  /** Release a claim whose send failed. A notice already sent keeps its claim. */
+  clearNoticeClaim(id: number): void;
+  /** Links whose notice is claimed and not sent (re-sent at boot). */
+  unsentNotices(): PrLink[];
+  /** Insert events; a known (link, key) is ignored. Returns the keys that were new. Never stores text. */
+  insertPrEvents(linkId: number, drafts: PrEventInput[], at: number): string[];
+  prEvents(linkId: number, states?: PrEventState[]): PrEvent[];
+  /** One transaction: for an `open` link with `new` events, `rounds + 1` and those events `queued` with that
+   *  round. With `maxRounds > 0` and `rounds >= maxRounds` the link becomes `paused` (`max_rounds`), nothing is
+   *  marked and `{ paused: true }` comes back. `undefined`: no such open link, or no new event. */
+  queueRound(linkId: number, at: number, maxRounds: number): { round: number } | { paused: true } | undefined;
+  /** `new` events with these keys become `skipped` with `reason`. */
+  skipEvents(linkId: number, keys: string[], reason: NonNullable<PrEvent["reason"]>): void;
+  todoForRound(linkId: number, round: number): TodoRow | undefined;
+  /** The link's newest todo that is queued, running, retrying or awaiting acceptance. */
+  openRoundTodo(linkId: number): TodoRow | undefined;
+  /** Orders that made commits (base and end HEAD both set, different) whose end HEAD is one of `shas`, newest end first. */
+  ordersByHeads(shas: string[]): OwnerCandidate[];
   /** Auto-approvals of the folder's orders in [since, until), oldest first. */
   autoApprovalsInWindow(folder: string, since: number, until: number, limit: number): WindowAutoApproval[];
 }
@@ -950,6 +981,23 @@ export interface VerifiedRow {
 /** `waiting`: a continuation parked on an open decision; the answer queues it (ADR-0029). */
 /** `awaiting-acceptance`: ready, but a required-human acceptance item is unmet; an ended state the operator
  *  settles with Accept or Reject (WCCA W1, ADR-0085). Never pruned. */
+/** A link to insert (spec §12). State, rounds and times are the ledger's. */
+export type NewPrLink = Pick<PrLink, "repo" | "number" | "project" | "folder" | "origin" | "title" | "url" | "headBranch" | "baseBranch"> &
+  Partial<Pick<PrLink, "headSha" | "todoId" | "orderId" | "sdkSessionId" | "sdkProvider" | "threadId">>;
+/** The fields `updatePrLink` writes; `null` clears a nullable one. */
+export type PrLinkPatch = {
+  [K in "title" | "url" | "headBranch" | "baseBranch" | "state" | "rounds"]?: PrLink[K];
+} & {
+  [K in "headSha" | "pausedReason" | "lastRoundVerdict" | "mergedAt" | "closedAt" | "mergeSha" | "noticeClaimedAt" | "noticeSentAt"]?: PrLink[K] | null;
+};
+/** An event to insert: its state is `new`, `withheld` or `skipped` (never `queued`; `queueRound` does that). */
+export interface PrEventInput {
+  key: string; kind: PrEventKind; headSha?: string; author?: string; association?: string;
+  state: "new" | "withheld" | "skipped"; reason?: PrEvent["reason"];
+}
+/** `ordersByHeads` returns at most this many rows per head asked for (a bound, not a work limit). */
+const ORDERS_PER_HEAD = 10;
+
 export type TodoStatus = "queued" | "running" | "retry" | "waiting" | "done" | "failed" | "cancelled" | "awaiting-acceptance";
 
 /** A brief handed to the todo queue. `createdBy` follows the work class: an operator turn → operator. */
@@ -981,6 +1029,10 @@ export interface NewTodo {
   acceptance?: AcceptanceItem[];
   /** The incident this todo works on (ledger v20); absent when none. */
   incidentId?: number;
+  /** The PR link and round this todo answers (ledger v21, ADR-0097). A second todo for the same (link,
+   *  round) is refused by the unique index: `addTodo` throws the SQLite constraint error. */
+  prLinkId?: number;
+  prRound?: number;
 }
 
 export interface TodoRow extends NewTodo {
@@ -2568,8 +2620,8 @@ export function openLedger(
         .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
       const r = db
         .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
@@ -2577,6 +2629,7 @@ export function openLedger(
           rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
           rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
           rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
+          rec.prLinkId ?? null, rec.prRound ?? null,
         ) as { id: number };
       return todoById(r.id)!;
     },
@@ -2966,6 +3019,130 @@ export function openLedger(
           .all(folder, since, until, limit) as Array<{ order_id: string; reason: string; at: number }>
       ).map((r) => ({ orderId: r.order_id, reason: r.reason, at: r.at }));
     },
+    // ---- PR links (ADR-0097, ledger v21) ----
+    upsertPrLink(i, at = Date.now()) {
+      const r = db
+        .query(
+          `INSERT INTO pr_links (repo, number, project, folder, origin, title, url, head_branch, base_branch, head_sha,
+                                 todo_id, order_id, sdk_session_id, sdk_provider, thread_id, state, rounds, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, ?, ?)
+           ON CONFLICT (repo, number) DO UPDATE SET
+             title = excluded.title, url = excluded.url, head_branch = excluded.head_branch, base_branch = excluded.base_branch,
+             head_sha = COALESCE(excluded.head_sha, head_sha), updated_at = excluded.updated_at
+           RETURNING *`,
+        )
+        .get(
+          i.repo, i.number, i.project, i.folder, i.origin, i.title, i.url, i.headBranch, i.baseBranch, i.headSha ?? null,
+          i.todoId ?? null, i.orderId ?? null, i.sdkSessionId ?? null, i.sdkProvider ?? null, i.threadId ?? null, at, at,
+        ) as PrLinkDbRow;
+      return mapPrLink(r);
+    },
+    prLinkById(id) {
+      const r = db.query(`SELECT * FROM pr_links WHERE id = ?`).get(id) as PrLinkDbRow | null;
+      return r ? mapPrLink(r) : undefined;
+    },
+    prLinkByPr(repo, number) {
+      const r = db.query(`SELECT * FROM pr_links WHERE repo = ? AND number = ?`).get(repo, number) as PrLinkDbRow | null;
+      return r ? mapPrLink(r) : undefined;
+    },
+    prLinks({ state, project }) {
+      const where: string[] = [];
+      const params: string[] = [];
+      if (state !== undefined) { where.push("state = ?"); params.push(state); }
+      if (project !== undefined) { where.push("project = ?"); params.push(project); }
+      return (db.query(`SELECT * FROM pr_links ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id`).all(...params) as PrLinkDbRow[]).map(mapPrLink);
+    },
+    updatePrLink(id, patch, at = Date.now()) {
+      const set = (Object.keys(PR_LINK_COLUMNS) as Array<keyof PrLinkPatch>).filter((k) => patch[k] !== undefined);
+      if (set.length === 0) return;
+      db.query(`UPDATE pr_links SET ${set.map((k) => `${PR_LINK_COLUMNS[k]} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(
+        ...set.map((k) => patch[k] as string | number | null), at, id,
+      );
+    },
+    claimNotice(id, at) {
+      return db.query(`UPDATE pr_links SET notice_claimed_at = ? WHERE id = ? AND notice_claimed_at IS NULL`).run(at, id).changes > 0;
+    },
+    markNoticeSent(id, at) {
+      db.query(`UPDATE pr_links SET notice_sent_at = ? WHERE id = ?`).run(at, id);
+    },
+    clearNoticeClaim(id) {
+      db.query(`UPDATE pr_links SET notice_claimed_at = NULL WHERE id = ? AND notice_sent_at IS NULL`).run(id);
+    },
+    unsentNotices() {
+      return (db.query(`SELECT * FROM pr_links WHERE notice_claimed_at IS NOT NULL AND notice_sent_at IS NULL ORDER BY id`).all() as PrLinkDbRow[]).map(mapPrLink);
+    },
+    insertPrEvents(linkId, drafts, at) {
+      const ins = db.query(
+        `INSERT OR IGNORE INTO pr_events (link_id, key, kind, head_sha, author, association, state, reason, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      return db.transaction(() => {
+        const fresh: string[] = [];
+        for (const d of drafts) {
+          const r = ins.run(linkId, d.key, d.kind, d.headSha ?? null, d.author ?? null, d.association ?? null, d.state, d.reason ?? null, at);
+          if (r.changes > 0) fresh.push(d.key);
+        }
+        return fresh;
+      })();
+    },
+    prEvents(linkId, states) {
+      const q = states?.length ? ` AND state IN (${states.map(() => "?").join(", ")})` : "";
+      return (db.query(`SELECT * FROM pr_events WHERE link_id = ?${q} ORDER BY rowid`).all(linkId, ...(states ?? [])) as PrEventDbRow[]).map(mapPrEvent);
+    },
+    queueRound(linkId, at, maxRounds) {
+      return db.transaction(() => {
+        const link = db.query(`SELECT state, rounds FROM pr_links WHERE id = ?`).get(linkId) as { state: string; rounds: number } | null;
+        if (!link || link.state !== "open") return undefined;
+        const n = (db.query(`SELECT count(*) AS n FROM pr_events WHERE link_id = ? AND state = 'new'`).get(linkId) as { n: number }).n;
+        if (n === 0) return undefined;
+        if (maxRounds > 0 && link.rounds >= maxRounds) {
+          db.query(`UPDATE pr_links SET state = 'paused', paused_reason = 'max_rounds', updated_at = ? WHERE id = ?`).run(at, linkId);
+          return { paused: true as const };
+        }
+        const round = link.rounds + 1;
+        db.query(`UPDATE pr_links SET rounds = ?, updated_at = ? WHERE id = ?`).run(round, at, linkId);
+        db.query(`UPDATE pr_events SET state = 'queued', round = ? WHERE link_id = ? AND state = 'new'`).run(round, linkId);
+        return { round };
+      })();
+    },
+    skipEvents(linkId, keys, reason) {
+      if (keys.length === 0) return;
+      db.query(`UPDATE pr_events SET state = 'skipped', reason = ? WHERE link_id = ? AND state = 'new' AND key IN (${keys.map(() => "?").join(", ")})`).run(reason, linkId, ...keys);
+    },
+    todoForRound(linkId, round) {
+      const r = db.query(`SELECT * FROM project_todos WHERE pr_link_id = ? AND pr_round = ?`).get(linkId, round) as TodoDbRow | null;
+      return r ? mapTodoRow(r) : undefined;
+    },
+    openRoundTodo(linkId) {
+      const r = db
+        .query(`SELECT * FROM project_todos WHERE pr_link_id = ? AND status IN ('queued', 'running', 'retry', 'awaiting-acceptance') ORDER BY pr_round DESC LIMIT 1`)
+        .get(linkId) as TodoDbRow | null;
+      return r ? mapTodoRow(r) : undefined;
+    },
+    ordersByHeads(shas) {
+      if (shas.length === 0) return [];
+      const rows = db
+        .query(
+          `SELECT o.id AS id, o.todo_id AS todo_id, o.sdk_session_id AS sdk_session_id, o.sdk_provider AS sdk_provider,
+                  COALESCE(o.thread_id, t.thread_id) AS thread_id, COALESCE(t.project, '') AS project, o.folder AS folder,
+                  x.head_sha AS head_sha, x.at AS at
+             FROM outcomes x JOIN orders o ON o.id = x.order_id LEFT JOIN project_todos t ON t.id = o.todo_id
+            WHERE x.head_sha IN (${shas.map(() => "?").join(", ")})
+              AND o.base_sha IS NOT NULL AND o.base_sha != x.head_sha
+            ORDER BY x.at DESC, o.rowid DESC LIMIT ?`,
+        )
+        .all(...shas, shas.length * ORDERS_PER_HEAD) as Array<{
+          id: string; todo_id: number | null; sdk_session_id: string | null; sdk_provider: string | null; thread_id: number | null;
+          project: string; folder: string; head_sha: string; at: number;
+        }>;
+      return rows.map((r) => ({
+        orderId: r.id,
+        ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
+        ...(r.sdk_session_id ? { sdkSessionId: r.sdk_session_id } : {}),
+        ...(r.sdk_provider ? { sdkProvider: r.sdk_provider as Provider } : {}),
+        ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+        project: r.project, folder: r.folder, headSha: r.head_sha, at: r.at,
+      }));
+    },
   };
   return ledger;
 
@@ -3318,6 +3495,8 @@ interface TodoDbRow {
   acceptance?: string | null;
   passes?: string | null;
   incident_id?: number | null;
+  pr_link_id?: number | null;
+  pr_round?: number | null;
 }
 
 const SIZE_BYS: readonly SizeBy[] = ["operator", "company", "engine"];
@@ -3332,6 +3511,59 @@ function parseSizeUp(raw: string | null | undefined): SizeUp | undefined {
   } catch {
     return undefined;
   }
+}
+
+// ---- PR link row mappers (ADR-0097, ledger v21) ----
+interface PrLinkDbRow {
+  id: number; repo: string; number: number; project: string; folder: string; origin: string; title: string; url: string;
+  head_branch: string; base_branch: string; head_sha: string | null; todo_id: number | null; order_id: string | null;
+  sdk_session_id: string | null; sdk_provider: string | null; thread_id: number | null; state: string; paused_reason: string | null;
+  rounds: number; last_round_verdict: string | null; created_at: number; updated_at: number; merged_at: number | null;
+  closed_at: number | null; merge_sha: string | null; notice_claimed_at: number | null; notice_sent_at: number | null;
+}
+/** PrLinkPatch keys -> columns: the whitelist `updatePrLink` writes through. */
+const PR_LINK_COLUMNS: Record<keyof PrLinkPatch, string> = {
+  title: "title", url: "url", headBranch: "head_branch", baseBranch: "base_branch", state: "state", rounds: "rounds",
+  headSha: "head_sha", pausedReason: "paused_reason", lastRoundVerdict: "last_round_verdict", mergedAt: "merged_at",
+  closedAt: "closed_at", mergeSha: "merge_sha", noticeClaimedAt: "notice_claimed_at", noticeSentAt: "notice_sent_at",
+};
+function mapPrLink(r: PrLinkDbRow): PrLink {
+  return {
+    id: r.id, repo: r.repo, number: r.number, project: r.project, folder: r.folder,
+    origin: r.origin === "adopted" ? "adopted" : "agent", title: r.title, url: r.url, headBranch: r.head_branch, baseBranch: r.base_branch,
+    ...(r.head_sha !== null ? { headSha: r.head_sha } : {}),
+    ...(r.todo_id !== null ? { todoId: r.todo_id } : {}),
+    ...(r.order_id !== null ? { orderId: r.order_id } : {}),
+    ...(r.sdk_session_id !== null ? { sdkSessionId: r.sdk_session_id } : {}),
+    ...(r.sdk_provider !== null ? { sdkProvider: r.sdk_provider as Provider } : {}),
+    ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+    state: r.state as PrLinkState,
+    ...(r.paused_reason !== null ? { pausedReason: r.paused_reason as "operator" | "max_rounds" } : {}),
+    rounds: r.rounds,
+    ...(r.last_round_verdict !== null ? { lastRoundVerdict: r.last_round_verdict } : {}),
+    createdAt: r.created_at, updatedAt: r.updated_at,
+    ...(r.merged_at !== null ? { mergedAt: r.merged_at } : {}),
+    ...(r.closed_at !== null ? { closedAt: r.closed_at } : {}),
+    ...(r.merge_sha !== null ? { mergeSha: r.merge_sha } : {}),
+    ...(r.notice_claimed_at !== null ? { noticeClaimedAt: r.notice_claimed_at } : {}),
+    ...(r.notice_sent_at !== null ? { noticeSentAt: r.notice_sent_at } : {}),
+  };
+}
+interface PrEventDbRow {
+  link_id: number; key: string; kind: string; head_sha: string | null; author: string | null; association: string | null;
+  state: string; reason: string | null; round: number | null; seen_at: number;
+}
+function mapPrEvent(r: PrEventDbRow): PrEvent {
+  return {
+    linkId: r.link_id, key: r.key, kind: r.kind as PrEventKind,
+    ...(r.head_sha !== null ? { headSha: r.head_sha } : {}),
+    ...(r.author !== null ? { author: r.author } : {}),
+    ...(r.association !== null ? { association: r.association } : {}),
+    state: r.state as PrEventState,
+    ...(r.reason !== null ? { reason: r.reason as NonNullable<PrEvent["reason"]> } : {}),
+    ...(r.round !== null ? { round: r.round } : {}),
+    seenAt: r.seen_at,
+  };
 }
 
 function mapTodoRow(r: TodoDbRow): TodoRow {
@@ -3367,6 +3599,8 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     acceptance: parseJson<AcceptanceItem[]>(r.acceptance) ?? [],
     passes: parseJson<AcceptancePasses>(r.passes) ?? {},
     ...(r.incident_id !== null && r.incident_id !== undefined ? { incidentId: r.incident_id } : {}),
+    ...(r.pr_link_id !== null && r.pr_link_id !== undefined ? { prLinkId: r.pr_link_id } : {}),
+    ...(r.pr_round !== null && r.pr_round !== undefined ? { prRound: r.pr_round } : {}),
   };
 }
 

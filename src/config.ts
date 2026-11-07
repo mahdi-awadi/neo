@@ -19,6 +19,7 @@ import { readDecisionSettleCfg, type DecisionSettleCfg } from "./engine/decision
 import { readAttentionCfg, type AttentionCfg } from "./engine/producers/engine";
 import { readNotesCfg, type NotesCfg } from "./engine/project-notes";
 import { readLanesCfg, type LanesCfg } from "./engine/lanes";
+import { readPrCfg, type PrCfg } from "./engine/pr-cfg";
 import { readCustomerSessionsCfg, type CustomerSessionsCfg } from "./engine/customer-session";
 import { readSizesCfg, type SizesCfg } from "./engine/order-size";
 import { readToolControlCfg, type ToolControlCfg } from "./engine/tool-control";
@@ -367,6 +368,9 @@ export interface NeoConfig {
   /** Side lanes (ADR-0057): the switch, caps and the `code` worktree root. Optional like `plans`;
    *  `loadConfig` always fills it. */
   lanes?: LanesCfg;
+  /** PR links, rounds, dependency updates and the merge notice (ADR-0097). Optional like `plans`;
+   *  `loadConfig` always fills it. Every switch is off by default. */
+  pr?: PrCfg;
   /** Customer sessions (ADR-0093): slot cap, default kind and the code branch prefix. Optional like
    *  `plans`; `loadConfig` always fills it. */
   customerSessions?: CustomerSessionsCfg;
@@ -786,6 +790,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     attention: readAttentionCfg(fileCfg.attention),
     notes: readNotesCfg(fileCfg.notes),
     lanes: readLanesCfg(fileCfg.lanes),
+    pr: readPrCfg(fileCfg.pr, (m) => console.warn(m)),
     customerSessions: readCustomerSessionsCfg(fileCfg.customerSessions),
     sizes: readSizesCfg(fileCfg.sizes),
     toolControl: readToolControlCfg(fileCfg.toolControl),

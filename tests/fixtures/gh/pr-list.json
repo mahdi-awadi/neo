@@ -1,0 +1,20 @@
+[
+  {"number":31,"title":"Bump expo-localization from 57.0.1 to 58.0.5 in /ui/expo-app","url":"https://example.test/o/waselni/pull/31","isDraft":false,"isCrossRepository":false,
+   "author":{"login":"app/dependabot","is_bot":true},"headRefName":"dependabot/npm_and_yarn/ui/expo-app/expo-localization-58.0.5","headRefOid":"aaa1111","baseRefName":"main",
+   "labels":[{"name":"dependencies"}],"mergeable":"MERGEABLE","reviewDecision":"","createdAt":"2026-10-01T10:00:00Z","updatedAt":"2026-10-02T10:00:00Z",
+   "statusCheckRollup":[
+     {"__typename":"CheckRun","name":"build","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://example.test/o/waselni/actions/runs/100/job/200","completedAt":"2026-10-01T10:05:00Z"},
+     {"__typename":"StatusContext","context":"ci/outside","state":"SUCCESS","targetUrl":"https://ci.example.test/1"}]},
+  {"number":12,"title":"bump the npm_and_yarn group across 1 directory with 9 updates","url":"https://example.test/o/mirshad/pull/12","isDraft":false,"isCrossRepository":false,
+   "author":{"login":"app/dependabot","is_bot":true},"headRefName":"dependabot/npm_and_yarn/npm_and_yarn-abc","headRefOid":"bbb2222","baseRefName":"main","labels":[],
+   "mergeable":"CONFLICTING","createdAt":"2026-10-03T10:00:00Z","updatedAt":"2026-10-04T10:00:00Z",
+   "statusCheckRollup":[{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://example.test/o/mirshad/actions/runs/101/job/201"}]},
+  {"number":8,"title":"feat(app)(app): add a thing","url":"https://example.test/o/contantme/pull/8","isDraft":false,"isCrossRepository":false,
+   "author":{"login":"mahdi","is_bot":false},"headRefName":"feat/thing","headRefOid":"ccc3333","baseRefName":"main","labels":[{"name":"enhancement"}],"reviewDecision":"CHANGES_REQUESTED",
+   "createdAt":"2026-10-05T10:00:00Z","updatedAt":"2026-10-06T10:00:00Z","statusCheckRollup":[]},
+  {"number":5,"title":"wip draft","url":"https://example.test/o/megate/pull/5","isDraft":true,"isCrossRepository":true,
+   "author":{"login":"someone","is_bot":false},"headRefName":"fork-branch","headRefOid":"ddd4444","baseRefName":"dev","labels":[],"createdAt":"2026-10-07T10:00:00Z","updatedAt":"2026-10-07T11:00:00Z",
+   "statusCheckRollup":[{"__typename":"CheckRun","name":"lint","status":"IN_PROGRESS","conclusion":""}]},
+  {"title":"no number","url":"x"},
+  "not an object"
+]

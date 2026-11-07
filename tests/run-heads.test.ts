@@ -1,0 +1,209 @@
+// ADR-0097 spec §4.1 (F.7): every order in a git folder records its start and end HEAD.
+import { test, expect, describe } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { recordRunHeads } from "../src/engine/run-heads";
+import { dispatchToProject, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
+import { handleMessage } from "../src/engine/pipeline";
+import { openLedger, type Ledger } from "../src/engine/ledger";
+import { createRegistry } from "../src/engine/registry";
+import { createMeter } from "../src/engine/budget";
+import { openTrustStore } from "../src/engine/trust";
+import { loadConfig } from "../src/config";
+import { DEFAULT_VERIFY_CFG, type VerifyMode } from "../src/engine/verify-cfg";
+import type { VerifyHub } from "../src/engine/verify-hub";
+import type { Verification } from "../src/engine/verdict";
+import type { RunHandlers, RunResult } from "../src/engine/session-runner";
+import type { Order } from "../src/types";
+
+const sh = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(r.stderr);
+  return r.stdout.trim();
+};
+const wait = (ms = 25) => new Promise((r) => setTimeout(r, ms));
+const good: RunResult = { ok: true, sessionId: "s1", summary: "all done", costUsd: 0 };
+
+/** A git project `root/proj` with one commit. */
+function project(): { root: string; dir: string; head: string } {
+  const root = mkdtempSync(join(tmpdir(), "neo-rh-"));
+  const dir = join(root, "proj");
+  mkdirSync(dir);
+  sh(dir, "init", "-q", "-b", "main");
+  sh(dir, "config", "user.email", "t@t");
+  sh(dir, "config", "user.name", "t");
+  writeFileSync(join(dir, "a.txt"), "a\n");
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-qm", "init");
+  return { root, dir, head: sh(dir, "rev-parse", "HEAD") };
+}
+const commit = (dir: string, file = "a.txt", text = "b\n"): string => {
+  writeFileSync(join(dir, file), text);
+  sh(dir, "commit", "-qam", "work");
+  return sh(dir, "rev-parse", "HEAD");
+};
+const newOrder = (led: Ledger, id: string, folder: string) =>
+  led.recordOrder({ id, source: "neo", folder, task: "t", chatId: -2, createdAt: 1 });
+
+describe("recordRunHeads", () => {
+  test("start writes the base, end writes the head, in a git folder", () => {
+    const { dir, head } = project();
+    const led = openLedger(":memory:");
+    newOrder(led, "o1", dir);
+    recordRunHeads.start(led, "o1", dir);
+    expect(led.orderFacts("o1")).toEqual({ baseSha: head });
+    const h2 = commit(dir);
+    led.recordOutcome("o1", "done", "s", 2);
+    recordRunHeads.end(led, "o1", dir);
+    expect(led.orderFacts("o1")).toEqual({ baseSha: head, headSha: h2 });
+    expect(led.ordersByHeads([h2]).map((c) => c.orderId)).toEqual(["o1"]);
+  });
+  test("an existing base or head is never replaced (W1's earlier-base rule wins)", () => {
+    const { dir, head } = project();
+    const led = openLedger(":memory:");
+    newOrder(led, "o1", dir);
+    led.setOrderStart("o1", { baseSha: "earlier" });
+    recordRunHeads.start(led, "o1", dir);
+    expect(led.orderFacts("o1").baseSha).toBe("earlier");
+    led.recordOutcome("o1", "done", "s", 2);
+    led.setOrderEnd("o1", { headSha: "verified" });
+    commit(dir);
+    recordRunHeads.end(led, "o1", dir);
+    expect(led.orderFacts("o1").headSha).toBe("verified");
+    expect(head).toBeTruthy();
+  });
+  test("a non-git folder records neither", () => {
+    const dir = mkdtempSync(join(tmpdir(), "neo-rh-plain-"));
+    const led = openLedger(":memory:");
+    newOrder(led, "o1", dir);
+    recordRunHeads.start(led, "o1", dir);
+    led.recordOutcome("o1", "done", "s", 2);
+    recordRunHeads.end(led, "o1", dir);
+    expect(led.orderFacts("o1")).toEqual({});
+  });
+  test("end before the outcome row exists writes nothing and does not throw", () => {
+    const { dir } = project();
+    const led = openLedger(":memory:");
+    newOrder(led, "o1", dir);
+    expect(() => recordRunHeads.end(led, "o1", dir)).not.toThrow();
+    expect(led.orderFacts("o1").headSha).toBeUndefined();
+  });
+  test("a ledger that throws, or one without the methods, never touches the run", () => {
+    const { dir } = project();
+    const boom = { orderFacts: () => { throw new Error("locked"); }, setOrderStart: () => { throw new Error("locked"); }, setOrderEnd: () => { throw new Error("locked"); } };
+    expect(() => recordRunHeads.start(boom as never, "o1", dir)).not.toThrow();
+    expect(() => recordRunHeads.end(boom as never, "o1", dir)).not.toThrow();
+    expect(() => recordRunHeads.start({} as never, "o1", dir)).not.toThrow();
+    expect(() => recordRunHeads.end({} as never, "o1", dir)).not.toThrow();
+  });
+});
+
+function makeDeps(over: Partial<DispatchDeps> = {}) {
+  const d: DispatchDeps = {
+    ledger: openLedger(":memory:"), registry: createRegistry(),
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"),
+    reply: () => {}, askApproval: async () => "deny", ...over,
+  };
+  return d;
+}
+function drivenStart() {
+  const ctl: { h?: RunHandlers; order?: Order; resolve?: (r: RunResult) => void } = {};
+  const start = (o: Order, h: RunHandlers) => {
+    ctl.h = h;
+    ctl.order = { ...o };
+    return {
+      followUp: () => {}, queued: () => 0, active: () => false, interrupt: async () => {}, close: () => {}, closed: () => false,
+      done: new Promise<RunResult>((res) => (ctl.resolve = res)),
+    };
+  };
+  return { ctl, start };
+}
+/** A hub that verifies whatever HEAD is at verify time (so the verification head is real). */
+function hub(mode: VerifyMode, dir: string): VerifyHub {
+  const frozen = { kind: "frozen", hash: "h1", policy: { setup: [], checks: [{ name: "test" }], heldOut: false, programs: [], locales: [], paths: { tests: [], docs: [], ui: [], migration: [], contract: [] } } };
+  const ok = (orderId: string): Verification => ({
+    orderId, trigger: "settle", workKind: "feature", required: ["checks"], result: "pass", reason: "ok",
+    evidence: [{ kind: "check", name: "test", source: "engine", ok: true }], findings: [], headSha: sh(dir, "rev-parse", "HEAD"), envId: "e", startedAt: 0, endedAt: 1,
+  });
+  return {
+    cfg: () => ({ ...DEFAULT_VERIFY_CFG, mode }), modeFor: () => mode, freeze: () => frozen,
+    recordClaim: () => {}, latestClaim: () => undefined, verify: async (i: { orderId: string }) => ok(i.orderId),
+    reverify: async () => ({ ok: false as const, text: "n/a" }), acceptancePrograms: () => undefined, heldOutRoots: () => [],
+  } as unknown as VerifyHub;
+}
+
+for (const mode of ["off", "observe"] as const) {
+  describe(`F.7 dispatch, verification ${mode}`, () => {
+    test("a main-lane dispatch records the base at start and the head at end", async () => {
+      const { root, dir, head } = project();
+      const d = makeDeps(mode === "off" ? {} : { verify: hub(mode, dir) });
+      const { ctl, start } = drivenStart();
+      await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7 });
+      await wait();
+      const id = ctl.order!.id;
+      expect(d.ledger.orderFacts(id).baseSha).toBe(head);
+      expect(d.ledger.orderFacts(id).headSha).toBeUndefined(); // not ended yet
+      const h2 = commit(dir);
+      ctl.resolve!(good);
+      await wait(80);
+      expect(d.ledger.orderFacts(id)).toMatchObject({ todoId: 7, baseSha: head, headSha: h2 });
+      expect(d.ledger.ordersByHeads([h2])[0]).toMatchObject({ orderId: id, todoId: 7, folder: dir });
+    });
+
+    test("a code side lane records heads from its worktree", async () => {
+      const { root, dir, head } = project();
+      const wtRoot = mkdtempSync(join(tmpdir(), "neo-rh-wt-"));
+      const d = makeDeps({
+        lanes: { enabled: true, maxSidePerProject: 1, maxDispatchesHost: 3, worktreeRoot: wtRoot, noLaneClassifier: "none" },
+        ...(mode === "off" ? {} : { verify: hub(mode, dir) }),
+      });
+      const { ctl, start } = drivenStart();
+      await dispatchToProject("proj", "fix a.txt", d, 1, { start: start as never, root, lane: { kind: "code", todoId: 9 } });
+      await wait();
+      const wt = ctl.order!.folder;
+      expect(wt).toBe(join(wtRoot, "proj-side-9"));
+      expect(d.ledger.orderFacts(ctl.order!.id).baseSha).toBe(head);
+      const h2 = commit(wt);
+      ctl.resolve!(good);
+      await wait(120);
+      expect(existsSync(wt)).toBe(false); // the worktree is gone; the head was read before
+      expect(d.ledger.orderFacts(ctl.order!.id).headSha).toBe(h2);
+    });
+  });
+}
+
+test("F.7 a non-git project dispatch records neither", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-rh-plain-"));
+  mkdirSync(join(root, "plain"));
+  const d = makeDeps();
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("plain", "x", d, 1, { start: start as never, root, todoId: 3 });
+  await wait();
+  ctl.resolve!(good);
+  await wait(60);
+  expect(d.ledger.orderFacts(ctl.order!.id)).toEqual({ todoId: 3 });
+});
+
+test("F.7 an operator-session turn records the base at start and the head at end", async () => {
+  const { dir, head } = project();
+  const ledger = openLedger(":memory:");
+  const cfgDir = mkdtempSync(join(tmpdir(), "neo-rh-cfg-"));
+  let finish!: (r: RunResult) => void;
+  const done = new Promise<RunResult>((res) => (finish = res));
+  const start = () => ({ followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done });
+  const base = {
+    cfg: loadConfig(cfgDir), ledger, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"), reply: () => {}, askApproval: async () => "allow" as const, start,
+  };
+  const run = await handleMessage(`/open ${dir} do the thing`, 9, base as never);
+  const id = ledger.listRecent()[0]!.id;
+  expect(ledger.orderFacts(id).baseSha).toBe(head);
+  const h2 = commit(dir);
+  finish(good);
+  await run!.done;
+  await wait();
+  expect(ledger.orderFacts(id)).toEqual({ baseSha: head, headSha: h2 });
+  expect(SUB_CHAT).toBeDefined();
+});

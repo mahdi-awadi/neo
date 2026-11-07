@@ -53,6 +53,7 @@ import { patientApproval } from "./escalation";
 import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { refSuffix, type Trace } from "./trace";
 import { faults } from "./fault";
+import { recordRunHeads } from "./run-heads";
 import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
 import type { ApiWaits } from "./api-wait";
@@ -465,6 +466,7 @@ export async function handleMessage(
   const resume = gate.resumeId;
 
   ledger.recordOrder(parsed, cause ? { cause } : undefined);
+  recordRunHeads.start(ledger, parsed.id, parsed.folder);
   await deps.reply(chatId, `opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`, undefined, undefined, { kind: "ack" });
 
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
@@ -585,6 +587,7 @@ async function resumeSession(
   const { registry, ledger } = deps;
   const resumed: Order = { ...live.order, id: crypto.randomUUID(), task, createdAt: now() };
   ledger.recordOrder(resumed, cause ? { cause } : undefined);
+  recordRunHeads.start(ledger, resumed.id, resumed.folder);
   // Nothing is delivered until startSession: a resume that fails before it leaves no cause open.
   registry.setStatus(live.id, "running");
   registry.touch(live.id, now());
@@ -1093,6 +1096,7 @@ function startSession(
     }
     meter.note({ costUsd: result.costUsd }, now());
     ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
+    recordRunHeads.end(ledger, order.id, order.folder);
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.
     registry.setStatus(registryId, "idle");
     registry.touch(registryId, now());

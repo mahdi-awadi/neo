@@ -574,3 +574,15 @@ test("W2 config: config.json values are read", () => {
   const c = loadConfig(d);
   expect([c.loops?.observeNewLoops, c.observability?.prodTelemetry, c.bisect?.guard]).toEqual([false, "redacted", true]);
 });
+
+test("F.6 pr config: loadConfig exposes the defaults; config.json values are read", () => {
+  const c = loadConfig(dir());
+  expect(c.pr?.links.enabled).toBe(false);
+  expect(c.pr?.reactions.maxRounds).toBe(0);
+  expect(c.pr?.deps.enabled).toBe(false);
+  expect(c.pr?.notice.priority).toBe("result");
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ pr: { links: { enabled: true }, deps: { snoozeDays: 3 } } }));
+  const r = loadConfig(d);
+  expect([r.pr?.links.enabled, r.pr?.deps.snoozeDays]).toEqual([true, 3]);
+});

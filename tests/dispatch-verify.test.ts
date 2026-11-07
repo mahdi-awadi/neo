@@ -143,7 +143,7 @@ test("mode off: the order task equals today's, only todo_id is recorded, no repo
   await dispatchToProject("proj", "build it", withHub.d, 1, { start: b.start as never, root, todoId: 7 });
   await wait();
   expect(b.ctl.order!.task).toBe(a.ctl.order!.task);
-  expect(withHub.d.ledger.orderFacts(b.ctl.order!.id)).toEqual({ todoId: 7 });
+  expect(withHub.d.ledger.orderFacts(b.ctl.order!.id)).toEqual({ todoId: 7, baseSha: head }); // W3 F.7: a run in a git folder records its base even with verification off
   expect(rig.freezes).toHaveLength(0);
   expect(toolNames(b.ctl)).not.toContain("report");
   expect(b.ctl.h!.onStop).toBeUndefined();

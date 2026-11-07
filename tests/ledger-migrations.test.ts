@@ -292,7 +292,8 @@ test("migration 20 upgrades a v19 ledger with rows; backup and reopen", () => {
   v19.close();
 
   const db = new Database(path);
-  expect(migrate(db, { path })).toEqual({ from: 19, to: 20, backup: `${path}.bak-v19` });
+  const upTo20 = MIGRATIONS.filter((x) => x.version <= 20);
+  expect(migrate(db, { path, migrations: upTo20 })).toEqual({ from: 19, to: 20, backup: `${path}.bak-v19` });
   expect(existsSync(`${path}.bak-v19`)).toBe(true);
   expect(counts(db)).toEqual(rowsBefore);
   for (const t of ["causes", "incidents", "loop_runs"]) {
@@ -313,7 +314,57 @@ test("migration 20 upgrades a v19 ledger with rows; backup and reopen", () => {
   db.close();
 
   const again = new Database(path);
-  expect(migrate(again, { path })).toEqual({ from: 20, to: 20, backup: undefined });
+  expect(migrate(again, { path, migrations: upTo20 })).toEqual({ from: 20, to: 20, backup: undefined });
   again.close();
   expect(openLedger(path).listTodos({}).length).toBe(1);
+});
+
+// ADR-0097 spec §12 (F.1): PR links, PR events, the todo's PR round and the head index.
+test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL columns, unique round, reopen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "neo-mig-"));
+  const path = join(dir, "ledger.db");
+  const v20 = new Database(path);
+  migrate(v20, { path, migrations: MIGRATIONS.filter((x) => x.version <= 20) });
+  v20.run(`INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p', '/f', 'b', 'interactive', 'operator', 1, 'queued', 1)`);
+  v20.run(`INSERT INTO orders (id, source, folder, task, chat_id, created_at) VALUES ('o1', 'neo', '/f', 'x', -2, 1)`);
+  v20.run(`INSERT INTO outcomes (order_id, status, summary, at) VALUES ('o1', 'done', 's', 2)`);
+  const tables = ["project_todos", "orders", "outcomes"];
+  const counts = (db: Database) => tables.map((t) => (db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n);
+  const rowsBefore = counts(v20);
+  v20.close();
+
+  const db = new Database(path);
+  expect(migrate(db, { path })).toEqual({ from: 20, to: 21, backup: `${path}.bak-v20` });
+  expect(existsSync(`${path}.bak-v20`)).toBe(true);
+  expect(counts(db)).toEqual(rowsBefore);
+  for (const t of ["pr_links", "pr_events"]) {
+    expect((db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n).toBe(0);
+  }
+  expect(db.query(`SELECT pr_link_id, pr_round FROM project_todos`).get()).toEqual({ pr_link_id: null, pr_round: null });
+
+  const link = `INSERT INTO pr_links (repo, number, project, folder, origin, title, url, head_branch, base_branch, state, created_at, updated_at) VALUES ('o/r', 1, 'p', '/f', 'agent', 't', 'u', 'h', 'main', 'open', 1, 1)`;
+  db.run(link);
+  expect(() => db.run(link)).toThrow();
+  expect(db.query(`SELECT rounds, head_sha, notice_claimed_at FROM pr_links`).get()).toEqual({ rounds: 0, head_sha: null, notice_claimed_at: null });
+  const ev = `INSERT INTO pr_events (link_id, key, kind, state, seen_at) VALUES (1, 'ci:a:1', 'ci', 'new', 1)`;
+  db.run(ev);
+  expect(() => db.run(ev)).toThrow();
+
+  const todo = (round: number, link: number | null) =>
+    `INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position, pr_link_id, pr_round) VALUES ('p', '/f', 'b', 'background', 'engine', 1, 'queued', 2, ${link ?? "NULL"}, ${round})`;
+  db.run(todo(1, 1));
+  expect(() => db.run(todo(1, 1))).toThrow();
+  db.run(todo(2, 1));
+  db.run(todo(1, null)); // a todo with no link may repeat a round number
+  db.run(todo(1, null));
+  const idx = (t: string) => (db.query(`PRAGMA index_list(${t})`).all() as { name: string }[]).map((r) => r.name);
+  expect(idx("pr_links")).toContain("idx_pr_links_state");
+  expect(idx("pr_events")).toContain("idx_pr_events_state");
+  expect(idx("project_todos")).toContain("idx_todos_pr_round");
+  expect(idx("outcomes")).toContain("idx_outcomes_head");
+  db.close();
+
+  const again = new Database(path);
+  expect(migrate(again, { path })).toEqual({ from: 21, to: 21, backup: undefined });
+  again.close();
 });

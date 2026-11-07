@@ -631,6 +631,41 @@ function findTheBug(db: Database): void {
   db.run(`ALTER TABLE loop_state ADD COLUMN gate_notice_day TEXT`);
 }
 
+/** v21 (ADR-0097, spec §12): PR links, PR events, the todo's PR round and an index on the end HEAD. Only
+ *  new tables, two nullable columns and indexes, so existing rows are untouched. The unique index lets
+ *  one (link, round) make one todo, whatever crashes between the round's claim and its submit. Frozen once shipped. */
+function ownThePr(db: Database): void {
+  db.run(`CREATE TABLE pr_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL, number INTEGER NOT NULL,
+    project TEXT NOT NULL, folder TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    title TEXT NOT NULL, url TEXT NOT NULL,
+    head_branch TEXT NOT NULL, base_branch TEXT NOT NULL, head_sha TEXT,
+    todo_id INTEGER, order_id TEXT, sdk_session_id TEXT, sdk_provider TEXT, thread_id INTEGER,
+    state TEXT NOT NULL,
+    paused_reason TEXT, rounds INTEGER NOT NULL DEFAULT 0, last_round_verdict TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    merged_at INTEGER, closed_at INTEGER, merge_sha TEXT,
+    notice_claimed_at INTEGER, notice_sent_at INTEGER,
+    UNIQUE (repo, number)
+  )`);
+  db.run(`CREATE INDEX idx_pr_links_state ON pr_links (state, project)`);
+  db.run(`CREATE TABLE pr_events (
+    link_id INTEGER NOT NULL, key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    head_sha TEXT, author TEXT, association TEXT,
+    state TEXT NOT NULL,
+    reason TEXT, round INTEGER, seen_at INTEGER NOT NULL,
+    PRIMARY KEY (link_id, key)
+  )`);
+  db.run(`CREATE INDEX idx_pr_events_state ON pr_events (link_id, state)`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN pr_link_id INTEGER`);
+  db.run(`ALTER TABLE project_todos ADD COLUMN pr_round INTEGER`);
+  db.run(`CREATE UNIQUE INDEX idx_todos_pr_round ON project_todos (pr_link_id, pr_round) WHERE pr_link_id IS NOT NULL`);
+  db.run(`CREATE INDEX idx_outcomes_head ON outcomes (head_sha)`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -652,6 +687,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 18, name: "todo sizes", up: todoSizes },
   { version: 19, name: "verification", up: verification },
   { version: 20, name: "find the bug", up: findTheBug },
+  { version: 21, name: "own the PR", up: ownThePr },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good

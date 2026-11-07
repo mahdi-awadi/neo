@@ -23,6 +23,7 @@ import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
+import { recordRunHeads } from "./run-heads";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
@@ -900,6 +901,7 @@ export async function dispatchToProject(
     createdAt: now(),
   };
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
+  recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   const verifyHub = deps.verify;
@@ -2035,6 +2037,7 @@ export async function dispatchToProject(
       }
       deps.meter.note({ costUsd: result.costUsd }, now());
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
+      recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
       // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
       if (verifying) {
         deps.ledger.setOrderEnd(order.id, {
@@ -2197,6 +2200,7 @@ export async function dispatchToProject(
     const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
       deps.ledger.recordOutcome(order.id, "error", summary);
+      recordRunHeads.end(deps.ledger, order.id, order.folder);
       event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
       if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
     } catch {
