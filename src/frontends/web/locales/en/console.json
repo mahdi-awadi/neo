@@ -930,5 +930,40 @@
       "missing": "The plan cannot be shown here ({{reason}}). You can still decide.",
       "confirmDrop": "Drop this plan? The work it describes will not be built."
     }
+  },
+  "deps": {
+    "card": {
+      "title": "Dependency updates: {{total}} waiting in {{projects}} projects",
+      "context": "{{lines}}\nMerging each one on GitHub starts its own CI run. Neo merges and pushes nothing.",
+      "line": "{{project}} {{count}} ({{major}} major, {{failing}} failing checks)",
+      "more": "and {{n}} more"
+    },
+    "opt": {
+      "test_minor": {
+        "label": "Test minor and patch here",
+        "explain": "One task per project puts the minor and patch updates on one new local branch and runs the project's checks. Major updates wait. Nothing is pushed; you approve each push later."
+      },
+      "test_all": {
+        "label": "Test all here",
+        "explain": "The same, with the major updates. Major updates can break code; a task leaves out one that fails the checks and says why."
+      },
+      "security": {
+        "label": "Security fixes only",
+        "explain": "Only the updates that fix a security alert go on one new local branch and run the project's checks. Nothing is pushed."
+      },
+      "handled": {
+        "label": "I'll handle them on GitHub",
+        "explain": "Neo stops asking about this list. New versions ask again."
+      },
+      "later": {
+        "label": "Not now",
+        "explain": "Neo asks again in {{snoozeDays}} days, or sooner when new updates arrive."
+      }
+    },
+    "reason": {
+      "security": "{{severe}} of the updates fix a high or critical security alert.",
+      "test_minor": "{{minor}} of the updates are minor or patch updates, which carry the least risk.",
+      "test_all": "Only major updates are waiting, so test them together and see which ones pass."
+    }
   }
 }

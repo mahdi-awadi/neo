@@ -113,3 +113,27 @@ test("T30: answering a loop's decision only records it - no resume, no focus, no
   expect(registry.getFocus(CHAT)).toBeUndefined();
   expect(ledger.decisionById(id)).toMatchObject({ status: "answered", answer: "Yes" });
 });
+
+// E.2 (WCCA W3): an engine decision goes to its handler hook and nothing else.
+test("answerDecision hands an engine decision to deps.engine and never resumes a session or seeds a folder", () => {
+  const { registry, ledger, deps } = fixture();
+  addSession(registry, "/home/acme", "idle");
+  const id = ledger.openDecision({ kind: "decision", folder: "/home/acme", orderId: "engine:deps:abc", chatId: CHAT, question: "q?", options: ["a", "b"] });
+  const seen: string[] = [];
+  const out = answerDecision(
+    { ...deps, engine: (dec, answer) => { seen.push(`${dec.id}|${answer}`); return true; }, parked: () => { throw new Error("parked must not run"); } },
+    ledger.decisionById(id)!, "a", CHAT,
+  );
+  expect(out).toBeUndefined();
+  expect(seen).toEqual([`${id}|a`]);
+  expect(ledger.decisionById(id)!.status).toBe("answered");
+  expect(registry.getFocus(CHAT)).toBeUndefined();
+});
+
+test("answerDecision: an engine hook that declines (false) leaves the normal resume path", () => {
+  const { registry, ledger, deps } = fixture();
+  addSession(registry, "/home/acme", "idle");
+  const id = ledger.openDecision({ kind: "decision", folder: "/home/acme", chatId: CHAT, question: "q?", options: ["a", "b"] });
+  const out = answerDecision({ ...deps, engine: () => false }, ledger.decisionById(id)!, "a", CHAT);
+  expect(out?.homeChat).toBe(CHAT);
+});

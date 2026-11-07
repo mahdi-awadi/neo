@@ -5,7 +5,34 @@ import { basename } from "node:path";
 import { gitCall, walkBash } from "./bash-walk";
 
 export type PublicationAction = "git push" | "git merge" | "remote merge" | "GitHub Actions launch/rerun" |
-  "image/artifact publication" | "deployment/CI-CD" | "remote release configuration";
+  "image/artifact publication" | "deployment/CI-CD" | "remote release configuration" | "GitHub write";
+
+/** `gh` subcommands that write to a PR, an issue or a label (ADR-0097). Reads (view, list, checks, diff, status,
+ *  checkout) and `pr merge` (its own action) are not here. */
+const GITHUB_WRITE_SUBCOMMANDS: Record<string, readonly string[]> = {
+  pr: ["create", "ready", "reopen", "close", "comment", "review", "edit", "update-branch", "lock", "unlock"],
+  issue: ["create", "comment", "close", "reopen", "edit", "delete", "transfer", "lock", "unlock", "pin", "unpin"],
+  label: ["create", "edit", "delete", "clone"],
+};
+const GITHUB_WRITE_ENDPOINT = /^(?:https?:\/\/[^/]+\/)?\/?repos\/[^/]+\/[^/]+\/(?:pulls|issues|labels)(?:\/.*)?$/;
+const GRAPHQL_FIELD = /^(?:-[fF]|--(?:raw-field|field))(?:=(.*))?$/;
+
+/** A `gh api graphql` call writes when its query holds a `mutation`, or reads its query or body from a file
+ *  (it cannot be read here, so it fails closed). */
+function graphqlWrites(args: string[]): boolean {
+  const isQuery = (v: string | undefined) => v !== undefined && v.startsWith("query=");
+  const writes = (v: string) => v.slice(6).startsWith("@") || /\bmutation\b/i.test(v.slice(6));
+  for (let j = 1; j < args.length; j++) {
+    const arg = args[j]!;
+    if (arg === "--input" || arg.startsWith("--input=")) return true;
+    const m = GRAPHQL_FIELD.exec(arg);
+    let value: string | undefined;
+    if (m) value = m[1] ?? args[++j];
+    else if (/^-[fF]query=/.test(arg)) value = arg.slice(2);
+    if (isQuery(value) && writes(value!)) return true;
+  }
+  return false;
+}
 
 /** gh global options may precede its command; keep one reader for Actions and publication. */
 function afterOptions(words: string[], i: number, valued: readonly string[]): number {
@@ -76,6 +103,10 @@ export function publicationAction(command: string, folder: string): PublicationA
         const endpoint = /^(?:https?:\/\/[^/]+\/)?\/?repos\/[^/]+\/[^/]+\/(?:pulls\/\d+\/merge|git\/refs(?:\/.*)?|contents\/.*|releases(?:\/.*)?|actions\/(?:workflows\/[^/]+\/(?:enable|disable)|permissions(?:\/.*)?))\/?(?:\?.*)?$/;
         if (gh.some((arg) => endpoint.test(arg))) return "remote release configuration";
       }
+      if (gh[0] === "api" && mutatesApi(gh)) {
+        if (gh.includes("graphql") ? graphqlWrites(gh) : gh.some((arg) => GITHUB_WRITE_ENDPOINT.test(arg.replace(/\?.*$/, "")))) return "GitHub write";
+      }
+      if (GITHUB_WRITE_SUBCOMMANDS[gh[0] ?? ""]?.includes(gh[1] ?? "")) return "GitHub write";
     }
     if (["docker", "podman", "docker-compose", "podman-compose"].includes(tool)) {
       const composeFlags = ["-f", "--file", "-p", "--project-name", "--project-directory", "--env-file", "--profile"];

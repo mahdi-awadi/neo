@@ -450,7 +450,7 @@ function decideRest(tool: string, input: Record<string, unknown>, ctx: GovernorC
     // ADR-0081: prior standing permissions and project trust cannot approve publication.
     const publication = publicationAction(command, startOf(ctx));
     if (publication) return {
-      escalate: `${publication} needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed. ${command}`,
+      escalate: `${publication} needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed.${publication === "GitHub write" ? " Opening, updating or commenting on a PR or issue can start GitHub workflows." : ""} ${command}`,
       fenced: true,
     };
     if (RISKY_BASH.test(command)) return { escalate: `risky shell command: ${command}` };

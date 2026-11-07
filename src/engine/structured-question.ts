@@ -14,6 +14,9 @@ export interface StructuredQuestion {
   /** The button labels — index-addressed by every callback / selection / answer path. Kept a plain
    *  string[] so that logic never changes when a decision gains richer content. */
   options: string[];
+  /** Index-aligned with `options`: the stable id of each option, for an engine decision (WCCA W3 §8).
+   *  Written only when present and valid. */
+  optionIds?: string[];
   /** Index-aligned with `options`: "what this option means + its trade-off/consequence", shown in the
    *  message body (never on the button — buttons stay short). Optional; absent = bare labels. */
   optionDetails?: string[];
@@ -37,6 +40,19 @@ export interface StructuredAsk {
   context?: string;
   /** Which option Neo advises + one line of why (the decision still stays with the operator). */
   recommendation?: string;
+  /** Catalogue keys + facts an engine decision is rendered from in the operator's locale (WCCA W3 §8).
+   *  Written only when present and valid. */
+  i18n?: AskI18n;
+}
+
+/** The catalogue keys behind an engine decision card; the keys are index-aligned with the options. */
+export interface AskI18n {
+  titleKey: string;
+  contextKey: string;
+  optionKeys: string[];
+  explanationKeys: string[];
+  reasonKey: string;
+  facts: Record<string, string | number>;
 }
 
 /** Native AskUserQuestion caps at 4 questions; keep parity so a serviced ask never silently drops. */
@@ -50,6 +66,26 @@ const MAX_LABEL = 60;
 const MAX_DETAIL = 240;
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+
+const strList = (v: unknown, n: number): string[] | undefined =>
+  Array.isArray(v) && v.length === n && v.every((x) => typeof x === "string" && x.length > 0) ? (v as string[]) : undefined;
+
+/** A valid `i18n` block for an ask of `n` options, or undefined (never throws). */
+function normalizeI18n(raw: unknown, n: number): AskI18n | undefined {
+  const r = raw as Partial<Record<keyof AskI18n, unknown>> | undefined;
+  if (!r || typeof r !== "object") return undefined;
+  const optionKeys = strList(r.optionKeys, n);
+  const explanationKeys = strList(r.explanationKeys, n);
+  const facts = r.facts;
+  if (!str(r.titleKey) || !str(r.contextKey) || !str(r.reasonKey) || !optionKeys || !explanationKeys) return undefined;
+  if (!facts || typeof facts !== "object" || Array.isArray(facts)) return undefined;
+  const clean: Record<string, string | number> = {};
+  for (const [k, v] of Object.entries(facts)) {
+    if (typeof v === "string" || (typeof v === "number" && Number.isFinite(v))) clean[k] = v;
+    else return undefined;
+  }
+  return { titleKey: r.titleKey as string, contextKey: r.contextKey as string, optionKeys, explanationKeys, reasonKey: r.reasonKey as string, facts: clean };
+}
 
 /** Build a one-question ask (the `ask_operator` MCP path). `multiSelect` defaults to false. */
 export function singleQuestionAsk(question: string, options: string[], multiSelect = false): StructuredAsk {
@@ -176,9 +212,14 @@ export function normalizeAsk(raw: unknown): StructuredAsk | undefined {
     const details = clamped.map((c) => c.detail);
     const rawRec = (q as { recommended?: unknown })?.recommended;
     const rec = typeof rawRec === "number" ? clamped.findIndex((c) => c.origIdx === rawRec) : -1;
+    // Ids stay aligned to the surviving options; one missing or blank id drops the whole list (fail closed).
+    const rawIds = (q as { optionIds?: unknown })?.optionIds;
+    const ids = Array.isArray(rawIds) ? clamped.map((c) => rawIds[c.origIdx]) : undefined;
+    const optionIds = ids && ids.every((x) => typeof x === "string" && x.length > 0) ? (ids as string[]) : undefined;
     questions.push({
       question,
       header,
+      ...(optionIds ? { optionIds } : {}),
       options: clamped.map((c) => c.label),
       optionDetails: details.some((d) => d.length > 0) ? details : undefined,
       multiSelect: !!(q as { multiSelect?: unknown })?.multiSelect,
@@ -186,8 +227,10 @@ export function normalizeAsk(raw: unknown): StructuredAsk | undefined {
     });
   }
   if (!questions.length) return undefined;
+  const i18n = questions.length === 1 ? normalizeI18n((raw as { i18n?: unknown })?.i18n, questions[0]!.options.length) : undefined;
   return {
     questions,
+    ...(i18n ? { i18n } : {}),
     title: str((raw as { title?: unknown })?.title) || undefined,
     context: str((raw as { context?: unknown })?.context) || undefined,
     recommendation: str((raw as { recommendation?: unknown })?.recommendation) || undefined,

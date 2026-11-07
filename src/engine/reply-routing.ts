@@ -137,12 +137,16 @@ export function answerDecision(
     /** A continuation parked on this decision (ADR-0029): resume it through the todo queue and return
      *  true — then no operator session is seeded. */
     parked?: (dec: Pick<DecisionRow, "id" | "question">, answer: string) => boolean;
+    /** An engine decision (WCCA W3 §8): the typed handler takes the answer and returns true — then nothing
+     *  else runs (no session resume, no parked todo, no seeded folder). */
+    engine?: (dec: Pick<DecisionRow, "id" | "orderId" | "spec">, answer: string) => boolean;
   },
-  dec: Pick<DecisionRow, "id" | "folder" | "question" | "chatId"> & Partial<Pick<DecisionRow, "orderId">>,
+  dec: Pick<DecisionRow, "id" | "folder" | "question" | "chatId"> & Partial<Pick<DecisionRow, "orderId" | "spec">>,
   answer: string,
   chatId: number,
 ): { brief: string; homeChat: number } | undefined {
   deps.ledger.resolveDecision(dec.id, answer);
+  if (deps.engine?.(dec, answer)) return undefined;
   // A loop's decision (WCCA W2 §4.5) is only recorded: the answer reaches the loop's next fire, never a
   // session resume, a parked todo or a dispatch.
   if (isLoopDecision(dec)) return undefined;
