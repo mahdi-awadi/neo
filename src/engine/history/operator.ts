@@ -3,7 +3,7 @@
 // date range and a limit — and both check them here, so a wrong value is refused with one reason code
 // before the seam is asked. The Telegram replies are built here too: at most 4,096 characters, numbers
 // left-to-right in Arabic lines. Pure.
-import { RTL_SCRIPT, numbersLtrText } from "../bidi";
+import { RTL_SCRIPT, ltrIsolate, numbersLtrText } from "../bidi";
 import { isProjectName, PROJECT_MAX, QUERY_KINDS, type SearchCfg } from "./defaults";
 import type { ForgetResult, HistoryKind, HistoryQuery, HistoryResult } from "./index";
 import { dateMs, hitText, modeLine } from "./tool-text";
@@ -97,6 +97,11 @@ export function parseFindArgs(args: string): RawQuery {
 /** Each line with Arabic or Hebrew script keeps its numbers left-to-right (plain-text isolates). */
 export const bidiLines = (text: string): string => text.split("\n").map((l) => (RTL_SCRIPT.test(l) ? numbersLtrText(l) : l)).join("\n");
 
+const ISOLATE = "\u2066";
+/** One hit for Telegram: the provenance numbers (shas, lines, dates) isolated; a line already isolated is not wrapped twice. */
+const hitLines = (h: Parameters<typeof hitText>[0], n: number): string =>
+  hitText(h, n, ltrIsolate).split("\n").map((l) => (RTL_SCRIPT.test(l) && !l.includes(ISOLATE) ? numbersLtrText(l) : l)).join("\n");
+
 /** The console link for a query: the History tab, searching it. */
 export function historyLink(consoleUrl: string, query: string): string {
   return `${consoleUrl.replace(/\/+$/, "")}/#history=${encodeURIComponent(query)}`;
@@ -113,7 +118,7 @@ export function findReply(r: HistoryResult, o: { query: string; limit: number; c
   const head = r.mode.meaning === "on" ? [] : [modeLine(r.mode)];
   const link = o.consoleUrl ? historyLink(o.consoleUrl, o.query) : "";
   const tail = link ? `\n${link}` : "";
-  const hits = r.hits.slice(0, Math.max(1, o.limit)).map((h, i) => bidiLines(hitText(h, i + 1)));
+  const hits = r.hits.slice(0, Math.max(1, o.limit)).map((h, i) => hitLines(h, i + 1));
   for (let n = hits.length; n >= 1; n--) {
     const text = [...head, ...hits.slice(0, n)].join("\n") + tail;
     if (text.length <= max) return text;

@@ -6,6 +6,7 @@
 // never from the arguments. Pure apart from the seam calls.
 import { SNIPPET_CLOSE, SNIPPET_OPEN } from "../format";
 import { msgRef } from "../trace";
+import type { CommitLink, Provenance, StaleRef } from "./provenance";
 import { isProjectName, PROJECT_MAX, QUERY_KINDS } from "./defaults";
 import type { HistoryHit, HistoryQuery, HistoryResult, MeaningMode, RememberInput, TaskHistory } from "./index";
 
@@ -96,8 +97,52 @@ function plainSnippet(s: string): string {
   return s.replaceAll(SNIPPET_OPEN, "«").replaceAll(SNIPPET_CLOSE, "»").replace(/\s+/g, " ").trim();
 }
 
-/** One numbered hit: the head line (kind, title, project, date, ref, via), its sources, the snippet. */
-export function hitText(h: HistoryHit, n: number): string {
+/** Wraps a run (a sha, a date, a line range) so a surface can keep it left-to-right; the worker text wraps nothing. */
+export type Wrap = (s: string) => string;
+const plain: Wrap = (s) => s;
+
+const LINK_VIA: Record<CommitLink["via"], string> = { trailer: "trailer", run: "run", both: "trailer + run" };
+const lines = (from: number | undefined, to: number | undefined): string => (from === undefined ? "" : to === undefined || to === from ? `:${from}` : `:${from}-${to}`);
+
+/** The one provenance line of a hit (spec §6.5): where it comes from, in the shapes `adr accepted · read at 0396c63
+ *  (changed in 5542848)`, `commit · linked by trailer + run · todo #1192`, `memory feedback note`, `indexed 2026-11-06`. */
+export function provenanceLine(p: Provenance, kind: HistoryHit["kind"], w: Wrap = plain): string {
+  // A live ledger row: the head line's date is already its source; the line would only repeat it.
+  const parts: string[] = [];
+  if (p.adr) parts.push(`adr ${p.adr.status}`);
+  else if (p.origin === "memory") parts.push(`memory ${p.noteType ? `${p.noteType} ` : ""}note`);
+  else if (kind === "commit") parts.push("commit");
+  else if (kind === "term") parts.push("term");
+  if (p.readAt) parts.push(`read at ${w(p.readAt.slice(0, 7))}${p.changedIn ? ` (changed in ${w(p.changedIn.slice(0, 7))})` : ""}`);
+  if (p.link) {
+    parts.push(`linked by ${LINK_VIA[p.link.via]}${p.link.agree ? "" : " (they disagree)"}`);
+    if (p.link.todo !== undefined) parts.push(`todo #${w(String(p.link.todo))}`);
+  }
+  if (!parts.length && p.origin !== "ledger") parts.push(`indexed ${w(day(p.indexedAt))}`);
+  return parts.join(" · ");
+}
+
+function staleLine(r: StaleRef, w: Wrap): string {
+  const at = `${r.path}${w(lines(r.from, r.to))}`;
+  if (r.state === "gone") return `⚠ stale: ${at} was deleted`;
+  if (r.state === "changed") return `⚠ stale: ${at} changed since this was written`;
+  const now = r.nowFrom !== undefined || (r.nowPath && r.nowPath !== r.path) ? `${r.nowPath ?? r.path}${w(lines(r.nowFrom, r.nowTo))}` : "elsewhere";
+  return `⚠ stale: ${at} moved to ${now} since this was written`;
+}
+
+/** One `⚠` line per fact a reader must weigh: a superseded ADR, a stale code reference, a commit on no branch. */
+export function warningLines(p: Provenance, w: Wrap = plain): string[] {
+  return [
+    ...(p.adr?.supersededBy.length ? [`⚠ superseded by ${p.adr.supersededBy.map((n) => w(`ADR-${n}`)).join(", ")}`] : []),
+    ...(p.adr?.mentionedBy ?? []).map((n) => `⚠ ${w(`ADR-${n}`)} says it supersedes this`),
+    ...p.stale.map((r) => staleLine(r, w)),
+    ...(p.unreachable ? ["⚠ this commit is on no branch now"] : []),
+  ];
+}
+
+/** One numbered hit: the head line (kind, title, project, date, ref, via), its sources, its provenance line and `⚠`
+ *  lines, the snippet. `w` isolates the numbers of the provenance lines for an operator surface. */
+export function hitText(h: HistoryHit, n: number, w: Wrap = plain): string {
   const head = [`${n}. [${h.kind}] ${h.title}`, ...(h.project ? [h.project] : []), day(h.at), h.ref, `via ${h.via.join(", ")}`, ...(h.archived ? ["archived"] : [])].join(" · ");
   const source = [
     ...(h.todo !== undefined ? [`todo #${h.todo}`] : []),
@@ -107,8 +152,11 @@ export function hitText(h: HistoryHit, n: number): string {
     ...(h.path ? [`plan: ${h.path}`] : []),
     ...(h.alsoIn?.length ? [`also in: ${h.alsoIn.join(", ")}`] : []),
   ];
+  // A hit built without provenance (an older caller) shows none.
+  const provLine = h.provenance ? provenanceLine(h.provenance, h.kind, w) : "";
+  const prov = h.provenance ? [...(provLine ? [`   ${provLine}`] : []), ...warningLines(h.provenance, w).map((l) => `   ${l}`)] : [];
   const snippet = plainSnippet(h.snippet);
-  return [head, ...(source.length ? [`   ${source.join(" · ")}`] : []), ...(snippet ? [`   > ${snippet}`] : [])].join("\n");
+  return [head, ...(source.length ? [`   ${source.join(" · ")}`] : []), ...prov, ...(snippet ? [`   > ${snippet}`] : [])].join("\n");
 }
 
 /** The search result as the tool's text. */
