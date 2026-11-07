@@ -183,7 +183,8 @@
       "read-only": "read-only",
       "ops": "ops",
       "test": "test",
-      "code": "code"
+      "code": "code",
+      "pr": "PR round"
     },
     "size": {
       "quick": "quick",

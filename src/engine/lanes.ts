@@ -5,12 +5,20 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { tmpdir } from "node:os";
 
-/** What a side-lane todo declares it does (CONTEXT.md "Lane kind"). */
-export const LANE_KINDS = ["read-only", "ops", "test", "code"] as const;
+/** The kinds the chief of staff may pick (its tool schema and `laneArgError` use these). */
+export const CHIEF_LANE_KINDS = ["read-only", "ops", "test", "code"] as const;
+export type ChiefLaneKind = (typeof CHIEF_LANE_KINDS)[number];
+/** What a side-lane todo declares it does (CONTEXT.md "Lane kind"). `pr` is engine-only (ADR-0097): the engine
+ *  starts it for a PR round; the chief of staff cannot pick it. */
+export const LANE_KINDS = [...CHIEF_LANE_KINDS, "pr"] as const;
 export type LaneKind = (typeof LANE_KINDS)[number];
 
 export function isLaneKind(x: unknown): x is LaneKind {
   return typeof x === "string" && (LANE_KINDS as readonly string[]).includes(x);
+}
+
+export function isChiefLaneKind(x: unknown): x is ChiefLaneKind {
+  return typeof x === "string" && (CHIEF_LANE_KINDS as readonly string[]).includes(x);
 }
 
 /** A todo's lane: the project's one main session, or a side lane of a declared kind. */
@@ -24,6 +32,8 @@ export interface SessionLane {
   todoId?: number;
   /** A customer session (ADR-0093): fresh, single-brief, fenced, never reachable by operator input. */
   customer?: true;
+  /** A `pr` lane (ADR-0097): the PR's head branch and the remote it lives on; the only push it may ask for. */
+  pr?: { branch: string; remote: string; linkId: number };
 }
 
 /** The `lanes` config block (docs/CONFIG.md). */
@@ -139,6 +149,21 @@ function customerGitVerdict(git: { repo: string; sub: string; args: string[] }, 
   return undefined;
 }
 
+/** The one push a `pr` lane may ask for: `git push <remote> <branch>` or `git push <remote> HEAD:<branch>` for its
+ *  own remote and branch, with no flag, no `+` or `:` refspec, no extra word and no `git -c` override. It then meets
+ *  the publication fence (fresh approval). Undefined = passes the lane rule. */
+function prPushVerdict(git: { sub: string; args: string[] }, words: string[], lane: SessionLane): string | undefined {
+  const pr = lane.pr;
+  const allowed = pr ? `\`git push ${pr.remote} ${pr.branch}\` or \`git push ${pr.remote} HEAD:${pr.branch}\`` : "no push (this lane has no PR branch)";
+  const text = (what: string) => `${what} (the only push a PR lane may ask for is ${allowed})`;
+  if (!pr) return text("`git push`");
+  const head = words.slice(0, words.length - git.args.length);
+  if (head.some((w) => w === "-c" || w.startsWith("--config-env") || w.startsWith("--exec-path"))) return text("`git -c` on a push");
+  const [remote, spec, ...rest] = git.args;
+  if (rest.length > 0 || remote !== pr.remote || (spec !== pr.branch && spec !== `HEAD:${pr.branch}`)) return text(`\`git push${git.args.length ? ` ${git.args.join(" ")}` : ""}\``);
+  return undefined;
+}
+
 /** Why a side lane may not do this — the deny text — or undefined when the lane rules allow it (the
  *  normal governor rules still apply after). Shared-folder kinds (`read-only`, `ops`, `test`) never
  *  write the project's files, run a git write or touch container lifecycle; `read-only` writes only in
@@ -180,9 +205,12 @@ export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: {
         const bad = customerGitVerdict(git, seg.words, ctx.folder, kind);
         return bad ? no(`${bad} in a customer session (it could move the operator's branches or leave its folder)`) : undefined;
       }
-      if (kind !== "code") return GIT_WRITE.test(git.sub) ? no(`\`git ${git.sub}\` (git writes belong to the main lane)`) : undefined;
+      if (kind !== "code" && kind !== "pr") return GIT_WRITE.test(git.sub) ? no(`\`git ${git.sub}\` (git writes belong to the main lane)`) : undefined;
       if (within(git.repo, lane.projectFolder) && GIT_WRITE.test(git.sub)) return no(`\`git ${git.sub}\` in the main project folder`);
-      if (git.sub === "push") return no("`git push`");
+      if (git.sub === "push") {
+        const bad = kind === "pr" ? prPushVerdict(git, seg.words, lane) : "`git push`";
+        return bad ? no(bad) : undefined;
+      }
       // Refs are shared with the main checkout: a code lane never moves, deletes or renames them.
       if (git.sub === "update-ref" || git.sub === "symbolic-ref") return no(`\`git ${git.sub}\` (refs are shared with the main checkout)`);
       if (git.sub === "branch" && git.args.some((a) => /^(-[dDmMfcC]+|--delete|--move|--force|--copy)$/.test(a))) {
@@ -199,7 +227,7 @@ export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: {
 
 /** What a side-lane worker is told first (ADR-0057). The governor enforces the same rules; this lets
  *  the worker plan around them instead of discovering them by denial. */
-export function lanePreamble(kind: LaneKind, project: string, wt?: { path: string; branch: string; base: string }): string {
+export function lanePreamble(kind: LaneKind, project: string, wt?: { path: string; branch: string; base: string; remote?: string }): string {
   const head = `SIDE LANE (${kind}) — you run BESIDE ${project}'s main task, which owns its working tree, its branch and its containers. Do only this one brief, then end with your result.`;
   const rules: Record<LaneKind, string> = {
     "read-only": "Read and check only. Write no files except under the temp dir; no git writes; never start, stop, restart or rebuild containers or services.",
@@ -208,6 +236,9 @@ export function lanePreamble(kind: LaneKind, project: string, wt?: { path: strin
     code: wt
       ? `Work only in your own git worktree ${wt.path} on branch ${wt.branch} (from ${wt.base}). Commit your change there. Never touch the main folder, never switch branches, never push, never start, stop, restart or rebuild containers. The engine removes the worktree when you end and queues a main-lane todo to merge ${wt.branch} into ${wt.base}.`
       : "Work only in your own git worktree.",
+    pr: wt
+      ? `Work only in your own git worktree ${wt.path} on the pull request's branch ${wt.branch}. Commit your fixes there. Never touch the main folder, never switch branches, never start, stop, restart or rebuild containers. The only push you may ask for is \`git push ${wt.remote ?? "<remote>"} ${wt.branch}\` (it asks the operator first); never push any other branch or remote, never force, delete or tag. Never merge, pull or touch GitHub. The engine removes the worktree when you end; no merge todo follows.`
+      : "Work only in your own git worktree on the pull request's branch.",
   };
   return `${head} ${rules[kind]} If the brief needs anything else, do what you can and say in your result that the rest needs the main lane (lane "queue").`;
 }
@@ -254,5 +285,5 @@ export const CODEX_LANE_GUIDE =
 /** The refusal for `lane: "side"` without a valid kind, else undefined. */
 export function laneArgError(lane: unknown, kind: unknown): string | undefined {
   if (lane !== "side") return undefined;
-  return isLaneKind(kind) ? undefined : `lane "side" needs a \`kind\`: one of ${LANE_KINDS.map((k) => `"${k}"`).join(", ")}. Nothing was queued.`;
+  return isChiefLaneKind(kind) ? undefined : `lane "side" needs a \`kind\`: one of ${CHIEF_LANE_KINDS.map((k) => `"${k}"`).join(", ")}. Nothing was queued.`;
 }

@@ -1,12 +1,13 @@
 // ADR-0057: side lanes — the lane model, its config and how the ledger and registry hold it.
 import { test, expect } from "bun:test";
-import { DEFAULT_LANES_CFG, LANE_KINDS, isLaneKind, readLanesCfg } from "../src/engine/lanes";
+import { DEFAULT_LANES_CFG, CHIEF_LANE_KINDS, LANE_KINDS, isLaneKind, readLanesCfg } from "../src/engine/lanes";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import type { Order } from "../src/types";
 
 test("lane kinds are the four the spec names", () => {
-  expect([...LANE_KINDS]).toEqual(["read-only", "ops", "test", "code"]);
+  expect([...CHIEF_LANE_KINDS]).toEqual(["read-only", "ops", "test", "code"]);
+  expect([...LANE_KINDS]).toEqual([...CHIEF_LANE_KINDS, "pr"]); // pr is engine-only (ADR-0097)
   expect(isLaneKind("ops")).toBe(true);
   expect(isLaneKind("deploy")).toBe(false);
 });

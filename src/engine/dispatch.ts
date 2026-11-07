@@ -16,7 +16,7 @@ import type { Frozen } from "./verify-policy";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
-import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
+import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
 import { createLaneWorktree, endLaneWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -2243,7 +2243,7 @@ export async function dispatchToProject(
 
 /** The `lane` / `kind` arguments of the `dispatch` and `todo` tools (ADR-0057). */
 const LANE_ARG = z.enum(["side", "queue"]).optional().describe('"side" = run beside a busy project\'s main task (needs `kind`); "queue" (default) = wait in its main queue');
-const KIND_ARG = z.enum(LANE_KINDS).optional().describe("what a side lane does: ops | test | read-only | code — the engine enforces it");
+const KIND_ARG = z.enum(CHIEF_LANE_KINDS).optional().describe("what a side lane does: ops | test | read-only | code — the engine enforces it");
 /** The `size` argument of the `dispatch` and `todo` tools (ADR-0072). */
 const SIZE_ARG = z.enum(ORDER_SIZES).optional().describe("quick | standard | big — how much process the worker runs (see Size in the dispatch description); no size = big");
 /** The lane fields the todo queue takes from a tool call: only a side lane with its kind. */

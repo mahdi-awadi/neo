@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runCommandBaseEnv } from "./run-command";
 import { engineTimeouts, limitMs } from "./limits";
-import { branchOf, branchTip, headOf, uncommittedFrom, type GitRunner } from "./git-read";
+import { branchOf, branchTip, git as gitRead, headOf, parseWorktrees, uncommittedFrom, type GitRunner } from "./git-read";
 
 
 /** One git command in `folder` that may change the repository; undefined on failure. Bounded by
@@ -179,4 +179,86 @@ export function sweepVerifyRoots(roots: readonly string[], run: GitRunner = gitW
     all.dirty.push(...out.dirty);
   }
   return all;
+}
+
+// ---- The PR lane's worktree (ADR-0097, spec §5.4) -------------------------------------------------------------
+
+/** A ref-like name that cannot be read as a git option or climb out of its folder. */
+const SAFE_REF = /^[A-Za-z0-9._][A-Za-z0-9._/+@-]*$/;
+const refOk = (s: string): boolean => SAFE_REF.test(s) && !s.includes("..") && !s.endsWith("/") && !s.endsWith(".lock");
+
+export interface PrWorktreeFail {
+  error: string;
+  /** Set when the local branch is behind or has diverged from the PR head: both shas, for the `pr_diverged` item. */
+  diverged?: { local: string; remote: string };
+}
+
+/** The worktree of a PR round at `<root>/<key>` on the PR's own branch. `fetch` is not a merge (ADR-0081), so
+ *  it runs here; it uses the scrubbed environment. A missing local branch is created from `<remote>/<branch>`; a
+ *  local branch equal to the PR head or ahead of it is used as it is; one behind or diverged is refused with both
+ *  shas; a kept worktree of an earlier round on this branch is reused. Never a guess: every other failure is an
+ *  `error`. `base` is `<remote>/<branch>` and `baseSha` the local tip the round starts from. */
+export function createPrWorktree(
+  projectFolder: string, branch: string, remote: string, root: string, key: string, run?: GitRunner,
+): LaneWorktree | PrWorktreeFail {
+  if (!refOk(branch)) return { error: `unsafe branch name ${JSON.stringify(branch)}` };
+  if (!refOk(remote) || remote.includes("/")) return { error: `unsafe remote name ${JSON.stringify(remote)}` };
+  if (!/^[A-Za-z0-9._-]+$/.test(key) || key.startsWith(".")) return { error: `unsafe worktree key ${JSON.stringify(key)}` };
+  const write = run ?? gitWrite;
+  const fetch = run ?? gitIsolated;
+  const path = join(resolve(root), key);
+  const base = `${remote}/${branch}`;
+  try {
+    mkdirSync(resolve(root), { recursive: true });
+  } catch {
+    return { error: `cannot create ${root}` };
+  }
+  // A kept worktree of an earlier round (it was dirty) continues as it is, like a code lane's retry.
+  if (existsSync(path) && branchOf(path, write) === branch) {
+    const tip = headOf(path, write);
+    return tip ? { path, branch, base, baseSha: tip } : { error: `cannot read the head of ${path}` };
+  }
+  if (fetch(projectFolder, ["fetch", "--quiet", "--", remote, branch]) === undefined) return { error: `git fetch ${remote} ${branch} failed` };
+  const remoteTip = write(projectFolder, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}^{commit}`])?.trim();
+  if (!remoteTip) return { error: `${base} is not readable after the fetch` };
+  const local = branchTip(projectFolder, branch, write);
+  if (!local) {
+    if (write(projectFolder, ["worktree", "add", "--no-track", "-b", branch, "--", path, remoteTip]) === undefined) return { error: `git worktree add failed for ${branch}` };
+    return { path, branch, base, baseSha: remoteTip };
+  }
+  if (local !== remoteTip) {
+    const containsRemote = write(projectFolder, ["merge-base", "--is-ancestor", remoteTip, local]) !== undefined;
+    if (!containsRemote) {
+      const behind = write(projectFolder, ["merge-base", "--is-ancestor", local, remoteTip]) !== undefined;
+      return {
+        error: `local ${branch} is ${behind ? "behind" : "diverged from"} ${base} (local ${local.slice(0, 12)}, remote ${remoteTip.slice(0, 12)})`,
+        diverged: { local, remote: remoteTip },
+      };
+    }
+  }
+  if (write(projectFolder, ["worktree", "add", "--", path, branch]) === undefined) return { error: `git worktree add failed for the existing ${branch}` };
+  return { path, branch, base, baseSha: local };
+}
+
+/** The worktree (the project folder or another) that has `branch` checked out; undefined when none or git fails. */
+export function branchCheckedOut(projectFolder: string, branch: string, run: GitRunner = gitRead): { folder: string } | undefined {
+  const out = run(projectFolder, ["worktree", "list", "--porcelain"]);
+  if (out === undefined) return undefined;
+  const hit = parseWorktrees(out).find((w) => w.branch === branch);
+  return hit ? { folder: hit.path } : undefined;
+}
+
+/** The remote whose fetch URL names `repo` ("owner/name", any case; https, scp-like or ssh form); the first in git's order. */
+export function remoteFor(projectFolder: string, repo: string, run: GitRunner = gitRead): string | undefined {
+  const out = run(projectFolder, ["remote", "-v"]);
+  if (out === undefined) return undefined;
+  const want = repo.toLowerCase().replace(/^\/+|\/+$/g, "");
+  if (!/^[^/\s]+\/[^/\s]+$/.test(want)) return undefined;
+  for (const line of out.split("\n")) {
+    const m = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim());
+    if (!m) continue;
+    const url = m[2]!.toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+    if (url.endsWith(`/${want}`) || url.endsWith(`:${want}`)) return m[1]!;
+  }
+  return undefined;
 }

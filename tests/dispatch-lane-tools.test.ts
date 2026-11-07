@@ -5,7 +5,7 @@ import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
-import { LANE_KINDS } from "../src/engine/lanes";
+import { CHIEF_LANE_KINDS } from "../src/engine/lanes";
 
 type Tool = { description: string; inputSchema: { parse: (v: unknown) => unknown }; handler: (a: Record<string, unknown>, x: unknown) => Promise<{ content: Array<{ text?: string }> }> };
 function tools() {
@@ -39,7 +39,7 @@ test("the descriptions tell the chief of staff when to pick side, and name every
   const { dispatch, todo } = tools();
   for (const desc of [dispatch.description, todo.description]) {
     expect(desc).toContain('lane: "side"');
-    for (const k of LANE_KINDS) expect(desc).toContain(`\`${k}\``);
+    for (const k of CHIEF_LANE_KINDS) expect(desc).toContain(`\`${k}\``);
   }
   expect(dispatch.description).toContain("does not edit the files, branch or containers");
 });
@@ -47,7 +47,7 @@ test("the descriptions tell the chief of staff when to pick side, and name every
 test("a side lane without a kind is refused with the four kinds named, and nothing is queued", async () => {
   const { dispatch, todo, submitted } = tools();
   const r = text(await dispatch.handler({ project: "p", task: "x", lane: "side" }, {}));
-  for (const k of LANE_KINDS) expect(r).toContain(k);
+  for (const k of CHIEF_LANE_KINDS) expect(r).toContain(k);
   const r2 = text(await todo.handler({ action: "add", project: "p", task: "x", lane: "side" }, {}));
   expect(r2).toContain("kind");
   expect(submitted).toEqual([]);

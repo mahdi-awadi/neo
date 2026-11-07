@@ -2,7 +2,7 @@
 // operator's own message overrides it, and the upgrade guard only moves it up. This module is the size
 // model — the sizes, the `sizes` config, the operator's override, `resolveSize`, the guard's rules and limits
 // (`judgeTouch`) and every size text. Pure: no I/O, no ledger (size-guard.ts is the stateful adapter).
-import type { LaneKind } from "./lanes";
+import type { ChiefLaneKind, LaneKind } from "./lanes";
 
 /** The sizes, smallest first (CONTEXT.md "Order size"). */
 export const ORDER_SIZES = ["quick", "standard", "big"] as const;
@@ -66,7 +66,7 @@ export interface SizesCfg {
   /** The size of an order nobody sized. */
   default: OrderSize;
   /** A side brief with no size gets its kind's size. */
-  side: Record<LaneKind, OrderSize>;
+  side: Record<ChiefLaneKind, OrderSize>;
   /** The operator's override phrases: a message that starts with one sets the size. */
   override: { quick: string[]; big: string[] };
   quick: SizeLimits & { resultMaxLines: number; noNewFiles: string[] };
@@ -216,7 +216,7 @@ export function readSizesCfg(raw: unknown): SizesCfg {
   const r = obj(raw);
   const d = DEFAULT_SIZES_CFG;
   const side = obj(r.side), override = obj(r.override), quick = obj(r.quick), standard = obj(r.standard), guard = obj(r.guard);
-  const sideOf = (k: LaneKind): OrderSize => (isOrderSize(side[k]) ? side[k] : d.side[k]);
+  const sideOf = (k: ChiefLaneKind): OrderSize => (isOrderSize(side[k]) ? side[k] : d.side[k]);
   const attention: Record<string, OrderSize> = {};
   for (const [kind, size] of Object.entries(obj(r.attention))) if (isOrderSize(size)) attention[kind] = size;
   const projects: SizesCfg["projects"] = {};
@@ -315,7 +315,7 @@ export function resolveSize(i: SizeInput, cfg: SizesCfg): { size: OrderSize; by:
   if (i.override) return { size: i.override, by: "operator", why: SIZE_WHY.override };
   if (i.chosen) return { size: i.chosen, by: "company", why: SIZE_WHY.chosen };
   if (i.engine) return { size: i.engine, by: "engine", why: SIZE_WHY.engine };
-  if (i.side) return { size: cfg.side[i.side], by: "engine", why: SIZE_WHY.side(i.side) };
+  if (i.side && i.side !== "pr") return { size: cfg.side[i.side], by: "engine", why: SIZE_WHY.side(i.side) };
   return { size: cfg.default, by: "engine", why: SIZE_WHY.default };
 }
 

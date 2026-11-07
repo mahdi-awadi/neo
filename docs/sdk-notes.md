@@ -345,3 +345,15 @@ the run with `error_during_execution`: "Sandbox required but unavailable: sandbo
 bubblewrap (bwrap) not installed, socat not installed". No file was written. So the gate fails closed. The positive case
 (a shell write outside `allowWrite` is blocked) needs a host with both tools and is not yet proven. Also in `sdk.d.ts`:
 `permissions.blockReadsOutsideWorkingDirectories` (read twin of the write block), `sandbox.filesystem.denyRead/allowRead`.
+
+## Fork of a session from a worktree folder (ADR-0097 W3 T6)
+
+Probe: `tests/sdk-live/fork-worktree.probe.ts` (SDK 0.3.316, model `haiku`, 7 Nov 2026; run with `NEO_SDK_LIVE=1`). A
+scratch git repo under a fresh temp dir; turn 1 in the main folder read a file and stated its code; then two forks with
+`resume: <id>, forkSession: true`, one with `cwd` = the main folder (control) and one with `cwd` = a linked worktree
+of the same repo (`git worktree add -b side`), each asked for the code.
+
+- **control (main folder): works.** The fork recalled the code.
+- **fork from a linked worktree: works.** The fork recalled the code; no "No conversation found".
+- Selects: the rollout may set `pr.reactions.forkOwner: true` (spec §5.4, §17). One repo, one run: the cold restart on
+  `RESUME_MISSING_RE` stays as the safety net.
