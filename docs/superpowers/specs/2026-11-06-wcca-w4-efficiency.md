@@ -1436,7 +1436,7 @@ and is committed with its box ticked here.
 
 **Checkpoint F:** tsc + tests green, commit
 
-- [ ] T8 (P) Spend book: the ledger sink, the default sink, windows, shares, cache figures — files: `src/engine/spend-book.ts`; tests: `tests/spend-book.test.ts` (A.16, the sink half of A.12)
+- [x] T8 (P) Spend book: the ledger sink, the default sink, windows, shares, cache figures — files: `src/engine/spend-book.ts`; tests: `tests/spend-book.test.ts` (A.16, the sink half of A.12)
 - [ ] T9 (P) The meter on the journal and the window guard — files: `src/engine/budget.ts`; tests: `tests/budget-ledger.test.ts` (A.9, A.10)
 - [ ] T10 (P) Transcript usage counted once per response; limits seeded from samples — files: `src/engine/usage.ts`; tests: `tests/usage.test.ts` appended (A.13, the seed half of A.11)
 - [x] T11 (P) Context meter: journal first, live when offered, transcript fallback once per response; the checkpoint watch on the main session only — files: `src/engine/context-meter.ts`, `src/engine/context-policy.ts`, `src/engine/context-checkpoint.ts`; tests: `tests/context-meter.test.ts`, `tests/context-checkpoint.test.ts` appended (C.1, C.2, the unit half of C.3, C.4)
