@@ -9,9 +9,13 @@ Source of truth: `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` (
 - Step 4 shell folder (ADR-0092): `41a44fd`, `bd5370c`, `1dd3935`, review fixes `15e3282`, `d2e643f`.
 - Designs committed: `7c405d0` (steps 4, 7, W7.5, W5, W3, W7 spec), ADR-0095/0096 filed `133d5d8`.
 
+- Step 7 customer brief fence (ADR-0093): `55ab552`, `c151036`, `024aba6`, review fixes `4747dba`. Customer sessions
+  need the OS sandbox: this host lacks `bubblewrap` and `socat` (dnf has both) — operator step; until then customer
+  work with tools is refused (fail closed).
+- W7.5 protected instruction files (ADR-0094): `939ab1b`, `d9c984b`, review fixes `6399699`, `1841e3c`, `a6b01fc`,
+  `a2eea9d`. Trade-off: an autonomous todo waits until the operator's open session in that folder closes.
+
 ## Approved, still to build (in this order)
-1. Customer brief fence — `docs/superpowers/plans/2026-11-06-customer-brief-fence.md` (file ADR-0093 from its spec appendix first).
-2. W7.5 protected instruction files — `…-protected-instruction-files.md` (ADR-0094 from its appendix first).
 3. W3 narrowed — `…-wcca-w3.md` (ADR-0097 not written yet; its spec rows show `done` because of gated words).
 4. W7 rest — spec approved; plan file not written (build from spec §23).
 5. W5 hosts — waits for W4 (plan prerequisite 1).
