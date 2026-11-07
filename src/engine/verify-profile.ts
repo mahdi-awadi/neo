@@ -25,6 +25,8 @@ export interface ProfileInput {
   bug?: boolean;
   /** The project's trailer mode is `require` (W7 §8.5): a non-investigate order then needs `trailers`. */
   trailers?: boolean;
+  /** W5 §3.10: a deploy's revision check. Only `checks`, `migration` and `contract` apply; the rest never does. */
+  revision?: boolean;
   policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
 }
 
@@ -72,8 +74,18 @@ export function impliedKinds(touched: string[], paths: ProfilePaths | undefined,
   return [...out].sort();
 }
 
+/** W5 §3.10: a revision check always runs `checks`, plus `migration` / `contract` when the diff touches those paths. */
+function revisionEvidence(i: ProfileInput): RequiredKind[] {
+  const req = new Set<RequiredKind>(["checks"]);
+  const implied = impliedKinds(i.touched, i.policy?.paths, i.cfg.pathKinds.docs);
+  if (implied.includes("migration")) req.add("migration");
+  if (implied.includes("contract")) req.add("contract");
+  return [...req].sort();
+}
+
 /** The evidence an order needs (§4.2). Sorted, unique. */
 export function requiredEvidence(i: ProfileInput): RequiredKind[] {
+  if (i.revision === true) return revisionEvidence(i);
   const declared: WorkKind =
     i.laneKind === "read-only" || i.laneKind === "ops" || i.laneKind === "test" ? "investigate" : i.workKind;
   const kinds = new Set<WorkKind>([declared, ...impliedKinds(i.touched, i.policy?.paths, i.cfg.pathKinds.docs)]);

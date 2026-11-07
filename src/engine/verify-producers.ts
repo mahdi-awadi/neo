@@ -64,7 +64,7 @@ const group = (name: "migration" | "contract"): EvidenceProducer => async (ctx) 
   const commands = ctx.policy?.groups[name] ?? [];
   const evidence: Evidence[] = [];
   const problems: string[] = [];
-  if (name === "migration") {
+  if (name === "migration" && ctx.input.revision !== true) {
     const compat = ctx.input.claim?.migration;
     if (compat) {
       evidence.push({ kind: "migration", name: "compat", source: "worker", ok: true, note: `${compat.compat}: ${compat.reason}` });

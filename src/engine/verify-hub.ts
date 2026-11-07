@@ -48,6 +48,9 @@ export interface VerifyHub {
   /** A suspected or supported cause exists for the brief (a lone no-defect row does not count). */
   causeOpen(ref: CauseRef): boolean;
   verify(i: HubVerifyInput): Promise<VerifyOutcome>;
+  /** W5 §3.10: the revision check of a deploy: the project's checks (and migration / contract) on a clean detached
+   *  checkout of `sha`, under the policy frozen at `sha`. No claim, no reviewer. The row's order id is `deploy:<id>`. */
+  verifyRevision(i: { deployId: number; project: string; folder: string; sha: string; baseSha: string }): Promise<VerifyOutcome>;
   /** §7.4: verify an ended order's claim again at its folder's current HEAD (T24). */
   reverify(orderId: string, by: "operator" | "company"):
     Promise<{ ok: true; end: TodoVerdictEnd; text: string } | { ok: false; text: string }>;
@@ -292,6 +295,14 @@ export function createVerifyHub(d: {
         record: (v, meta) => record(v, meta, cfg),
       };
       return verify(i, deps);
+    },
+
+    verifyRevision(i) {
+      return hub.verify({
+        orderId: `deploy:${i.deployId}`, project: i.project, folder: i.folder, repoFolder: i.folder,
+        workKind: "chore", size: "standard", brief: "", baseSha: i.baseSha, endHead: i.sha, endClean: true,
+        frozen: hub.freeze(i.folder, i.sha, i.project), acceptance: [], trigger: "revision", revision: true,
+      });
     },
 
     async reverify(orderId, by) {

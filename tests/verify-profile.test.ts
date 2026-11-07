@@ -166,3 +166,15 @@ describe("bug profile (W2 T13, AC 2.1.1)", () => {
     expect(req({ workKind: "feature", bug: true, touched: ["src/x.ts"], policy: policy() })).not.toContain("reproduction");
   });
 });
+
+describe("requiredEvidence with revision (W5 T18, AC I.1)", () => {
+  test("a UI, a migration and a contract file give checks, migration, contract only", () => {
+    const got = req({ workKind: "chore", revision: true, size: "big", bug: true, trailers: true, autoItems: 2, heldOutAvailable: true,
+      touched: ["web/a.tsx", "db/migrations/001.sql", "api/x.ts"], policy: policy({ heldOut: true }) });
+    expect(got).toEqual(["checks", "contract", "migration"]);
+  });
+  test("a no-claim change still needs checks, and a no_change_needed claim adds no review", () => {
+    expect(req({ workKind: "feature", revision: true, claim: "no_change_needed", touched: ["src/x.ts"], policy: policy() })).toEqual(["checks"]);
+    expect(req({ workKind: "chore", revision: true, touched: [], policy: policy() })).toEqual(["checks"]);
+  });
+});

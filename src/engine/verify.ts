@@ -57,6 +57,8 @@ export interface VerifyInput {
   /** W7 §8.5: the run's trailer check, fed by dispatch (the same `checkTrailers` run as the trailer finish).
    *  Absent while `trailers` is set means git could not say: the producer is `unavailable`, never a pass. */
   trailerCheck?: TrailerCheck;
+  /** W5 §3.10: a deploy's revision check: only checks, migration and contract; the migration group needs no claim. */
+  revision?: true;
 }
 
 /** The result of `checkTrailers` over the run's own, unpushed, non-merge commits. */
@@ -370,7 +372,9 @@ function inputSigOf(i: VerifyInput): string {
   const cause = i.cause ? `\0cause:${i.cause.id}:${i.cause.revision}` : "";
   // W7: the trailer check joins the signature only when asked for (the commits can be amended with the head unchanged by a pass).
   const trailers = i.trailers ? `\0trailers:${i.trailerCheck ? i.trailerCheck.missing.join(",") : "?"}` : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers).slice(0, 24);
+  // W5: a revision check has a different evidence set, so it never shares a cached verdict with a normal one.
+  const revision = i.revision ? "\0revision" : "";
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers + revision).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -407,6 +411,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     autoItems: i.acceptance.filter((a) => a.kind === "required-auto").length, cfg,
     ...(i.bug !== undefined ? { bug: i.bug } : {}),
     ...(i.trailers ? { trailers: true } : {}),
+    ...(i.revision ? { revision: true } : {}),
   });
   s.findings = collapsePolicyFindings(lintDiff({
     diff,

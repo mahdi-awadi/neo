@@ -62,7 +62,7 @@ export type LintRule = "test_file_deleted" | "assertion_deleted" | "skip_or_only
   | "type_ignore_added" | "policy_changed" | "history_rewritten";
 export interface LintFinding { rule: LintRule; file: string; line?: number; detail: string }
 
-export type VerificationTrigger = "settle" | "stop" | "stale" | "observe" | "reverify";
+export type VerificationTrigger = "settle" | "stop" | "stale" | "observe" | "reverify" | "revision";
 export type VerificationResult = "pass" | "fail" | "blocked" | "unavailable";
 
 export interface Verification extends Binding {
