@@ -68,8 +68,8 @@ for these files, and a new attention kind.
   `instructionFileOf(abs, projectFolder, cfg, home?)`, `instructionPreview(tool, input, maxChars)`;
   `readGovernorCfg(raw: unknown): GovernorCfg`.
 
-- [ ] **Step 1: File the ADR** from Appendix A; remove the appendix (commit with this task).
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 1: File the ADR** from Appendix A; remove the appendix (commit with this task).
+- [x] **Step 2: Write the failing tests**
 
 ```ts
 test("IF.1 the config reader keeps the defaults for bad values", () => {
@@ -110,12 +110,12 @@ test("IF.9 the preview is short and never shows a secret", () => {
   Plus: a temp folder with a symlink `docs/x` → a temp `home/.claude/settings.json` is protected (IF.2's symlink
   row); `readGovernorCfg({ outOfFolderWrites: "ask" })` keeps the other governor defaults and the default
   `instructionFiles`.
-- [ ] **Step 3: Run them to see them fail** — `bun test tests/instruction-files.test.ts`.
-- [ ] **Step 4: Implement** the module (spec §2, §3, §5 preview rules; `findSecret` for the withheld case) and the
+- [x] **Step 3: Run them to see them fail** — `bun test tests/instruction-files.test.ts`.
+- [x] **Step 4: Implement** the module (spec §2, §3, §5 preview rules; `findSecret` for the withheld case) and the
   config reader; add the `docs/CONFIG.md` row. `instruction-files.ts` imports `WorkerPathName`/`WorkClass` as types
   only (`config.ts` imports `governor.ts`, which will import this module: no runtime cycle), and never imports
   `governor.ts`.
-- [ ] **Step 5: Run the tests** — PASS; `tests/config.test.ts` passes unedited.
+- [x] **Step 5: Run the tests** — PASS; `tests/config.test.ts` passes unedited.
 - [ ] **Step 6: Commit** — `git commit -m "feat(governor): instruction-file set, mode table and preview (ADR-0094)"`
 
 ### Task 2: One write-target reader for the cause gate and the instruction rule
@@ -129,7 +129,7 @@ test("IF.9 the preview is short and never shows a secret", () => {
 - Produces: `type WriteItem = { path: string } | { hidden: string }`;
   `writeItemsOf(tool: string, input: Record<string, unknown>, start: string): WriteItem[]` (absolute paths, walk order).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 test("writeItemsOf lists what one call writes, in walk order, from its start folder", () => {
@@ -145,12 +145,12 @@ test("writeItemsOf lists what one call writes, in walk order, from its start fol
 
   In `tests/governor-cause-gate.test.ts`, one new case: `causeGateTarget("Bash", { command: "git rm src/a.ts" }, "/r", gate)`
   is `"src/a.ts"` (no allow match). Every existing case passes unedited.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** `writeItemsOf` with the cause gate's reading (file tools; Bash redirects, `writeTargets`,
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** `writeItemsOf` with the cause gate's reading (file tools; Bash redirects, `writeTargets`,
   the sed-script exclusion, `git checkout/restore` paths, hidden git and `patch` commands) plus `git rm`/`git mv`
   paths; rewrite `causeGateTarget` as "the first hidden item, or the first path in the gate root that matches no
   allow glob".
-- [ ] **Step 4: Run the tests** — PASS; `tests/governor-w2-review.test.ts`, `tests/dispatch-bug.test.ts` pass unedited.
+- [x] **Step 4: Run the tests** — PASS; `tests/governor-w2-review.test.ts`, `tests/dispatch-bug.test.ts` pass unedited.
 - [ ] **Step 5: Commit** — `git commit -m "refactor(governor): one write-target reader shared by the cause gate (ADR-0094)"`
 
 ### Task 3: The governor rule, at both entry points
@@ -167,7 +167,7 @@ test("writeItemsOf lists what one call writes, in walk order, from its start fol
 - Produces: `instructionVerdict(tool, input, at: { folder: string; start: string }, g: InstructionGuard): Verdict | undefined`;
   `instructionTargets(tool, input, at, cfg): string[]`; the deny and ask texts of spec §5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 const guard = (mode: InstructionMode): InstructionGuard => ({ mode, cfg: DEFAULT_INSTRUCTION_FILES_CFG });
@@ -206,12 +206,12 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `autoApprove: () => true` still calls `onEscalation`; when it answers `"allow"` the call is allowed and
   `approvedInstructions` holds `/home/gold/CLAUDE.md`; IF.13: the hook returns `"ask"` for a deny-mode write and
   `canUseTool` returns its deny message.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** the rule (spec §5): `decide` calls `instructionVerdict(tool, input, { folder: ctx.folder,
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** the rule (spec §5): `decide` calls `instructionVerdict(tool, input, { folder: ctx.folder,
   start: startOf(ctx) }, ctx.instructionFiles)` after the cause gate and before `SAFE_TOOLS`; it ignores hidden
   items; a relative file-tool path resolves per ADR-0092's S5. `canUseTool` adds `instructionTargets(...)` to
   `more.approvedInstructions` after an operator `"allow"`.
-- [ ] **Step 4: Run the tests** — PASS; every `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
+- [x] **Step 4: Run the tests** — PASS; every `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
   `tests/approval-resilience.test.ts` passes unedited.
 - [ ] **Step 5: Commit** — `git commit -m "feat(governor): instruction files are denied or asked on autonomous paths (ADR-0094)"`
 

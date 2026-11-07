@@ -74,6 +74,10 @@ test("hidden targets are named", () => {
   expect(causeGateTarget("Read", { file_path: "src/a.ts" }, FOLDER, gate().g)).toBeUndefined();
 });
 
+test("git rm of code is a write the gate stops (ADR-0094: the shared reader lists git rm)", () => {
+  expect(causeGateTarget("Bash", { command: "git rm src/a.ts" }, FOLDER, gate().g)).toBe("src/a.ts");
+});
+
 test("2.3.4 an open gate allows every write; open() is not called for a call with no target", () => {
   const { g, calls } = gate({ isOpen: true });
   expect(decide("Write", { file_path: "src/x.ts", content: "x" }, ctx(g))).toEqual({ allow: true });

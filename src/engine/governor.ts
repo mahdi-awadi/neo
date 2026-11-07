@@ -4,15 +4,17 @@
 // firewall). Wired into the SDK twice, through this ONE function: a PreToolUse hook (runs before a
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
-import { closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
 import { publicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
+import { DEFAULT_INSTRUCTION_FILES_CFG, instructionVerdict, type InstructionFilesCfg, type InstructionGuard } from "./instruction-files";
 import { laneVerdict, type SessionLane } from "./lanes";
 import { matchesAny } from "./verify-profile";
+import { writeItemsOf } from "./write-paths";
 
 /** `governor.outOfFolderWrites`: the operator's standing answer to an out-of-folder file write
  *  (ADR-0012). "allow" = no escalation; "ask" = a fence escalation (ADR-0011). */
@@ -28,12 +30,15 @@ export interface GovernorCfg {
   /** Deny a pending approval nobody answered after this long (ms), so a run never waits forever.
    *  0 = wait for the operator. */
   approvalTimeoutMs: number;
+  /** Instruction and memory files are write-protected on autonomous paths (ADR-0094). */
+  instructionFiles?: InstructionFilesCfg;
 }
 
 export const DEFAULT_GOVERNOR_CFG: GovernorCfg = {
   outOfFolderWrites: "allow",
   approvalRemindMs: 30 * 60 * 1000,
   approvalTimeoutMs: 2 * 60 * 60 * 1000,
+  instructionFiles: DEFAULT_INSTRUCTION_FILES_CFG,
 };
 
 /** The project fence (ADR-0031): a dispatched or loop worker — and its helper agents, whose calls
@@ -62,6 +67,8 @@ export interface GovernorCtx {
   /** The folder the worker's shell is in for this call (ADR-0092), absolute. Relative paths and `cd`s start here;
    *  the fence still judges them against `folder`. Absent = the project folder, as before. */
   shellFolder?: string;
+  /** Set on an autonomous path (ADR-0094): writes to an instruction file are denied or asked. Absent = an operator path. */
+  instructionFiles?: InstructionGuard;
 }
 
 /** The one choice of where a call's relative paths start: the shell's folder, else the project folder. */
@@ -311,72 +318,17 @@ export function causeGateReason(allow: readonly string[]): string {
 
 /** The first path this call writes that lies inside the gate root and matches no allow glob; for a
  *  write whose targets cannot be read (`git apply`, `git am`, `patch`) a "(hidden targets: …)" marker.
- *  Undefined for any call that writes nothing the gate guards. Pure apart from `realish`. */
+ *  Undefined for any call that writes nothing the gate guards. The reader is `writeItemsOf` (shared with the
+ *  instruction-file rule, ADR-0094). Pure apart from `realish`. */
 export function causeGateTarget(tool: string, input: Record<string, unknown>, folder: string, gate: CauseGateCtx): string | undefined {
-  const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
   const root = realish(resolve(gate.root));
-  const guarded = (p: string, base: string): string | undefined => {
-    if (!p) return undefined;
-    const t = realish(resolve(resolve(base), p));
-    if (t !== root && !t.startsWith(root + sep)) return undefined; // outside the root: the fence rules judge it
-    return matchesAny(relative(root, t), gate.allow) ? undefined : relative(root, t) || ".";
-  };
-  switch (tool) {
-    case "Write":
-    case "Edit":
-    case "MultiEdit":
-      return guarded(str("file_path"), folder);
-    case "NotebookEdit":
-      return guarded(str("notebook_path") || str("file_path"), folder);
-    case "Bash":
-      return walkBash(str("command"), folder, (seg) => {
-        for (const r of seg.redirects) {
-          const hit = guarded(r, seg.cwd);
-          if (hit) return hit;
-        }
-        const hidden = `(hidden targets: ${seg.words.join(" ").slice(0, 80)})`;
-        const git = gitCall(seg);
-        if (git) {
-          const a = git.args;
-          // These rewrite the tree from a source whose files cannot be read here.
-          if (/^(apply|am|cherry-pick|merge|revert)$/.test(git.sub)) return hidden;
-          if (git.sub === "stash" && /^(pop|apply)$/.test(a[0] ?? "")) return hidden;
-          if (git.sub === "reset" && a.includes("--hard")) return hidden;
-          if (git.sub === "checkout" || git.sub === "restore") {
-            for (const p of gitPathArgs(git.sub, a, resolve(seg.cwd))) {
-              const hit = guarded(p, seg.cwd);
-              if (hit) return hit;
-            }
-          }
-          return undefined;
-        }
-        if (seg.words[0]!.split("/").pop() === "patch") return hidden;
-        for (const p of writeTargets(seg)) {
-          const hit = guarded(p, seg.cwd);
-          if (hit) return hit;
-        }
-        return undefined;
-      });
-    default:
-      return undefined;
+  for (const item of writeItemsOf(tool, input, folder)) {
+    if ("hidden" in item) return item.hidden;
+    const t = realish(item.path);
+    if (t !== root && !t.startsWith(root + sep)) continue; // outside the root: the fence rules judge it
+    if (!matchesAny(relative(root, t), gate.allow)) return relative(root, t) || ".";
   }
-}
-
-/** The paths a `git checkout` / `git restore` call overwrites: every word after `--`; otherwise the
- *  positional words (restore: all of them; checkout: all but the leading ref, and a lone word only when
- *  it names an existing file, since it may be a branch). Values of `--source`/`-s`/`-b`/`-B` are skipped. */
-function gitPathArgs(sub: string, args: string[], cwd: string): string[] {
-  const dd = args.indexOf("--");
-  if (dd >= 0) return args.slice(dd + 1);
-  const pos: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!;
-    if (w === "--source" || w === "-s" || w === "-b" || w === "-B" || w === "--orphan" || w === "--pathspec-from-file") i++;
-    else if (!w.startsWith("-")) pos.push(w);
-  }
-  if (sub === "restore") return pos;
-  if (pos.length > 1) return pos.slice(1);
-  return pos.length === 1 && existsSync(resolve(cwd, pos[0]!)) ? pos : [];
+  return undefined;
 }
 
 /** The cause gate's verdict for one call: a deny, or undefined for "no opinion". Observe never denies.
@@ -427,6 +379,13 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
   if (ctx.causeGate) {
     const why = causeGateVerdict(tool, input, ctx, ctx.causeGate);
     if (why) return why;
+  }
+
+  // Instruction and memory files (ADR-0094): before the safe-tool allow and ADR-0012's standing approval, so a
+  // loop cannot write ~/.claude/settings.json. Only an autonomous path carries the guard; it only makes a verdict stricter.
+  if (ctx.instructionFiles) {
+    const v = instructionVerdict(tool, input, { folder: ctx.folder, start: startOf(ctx) }, ctx.instructionFiles);
+    if (v) return v;
   }
 
   if (SAFE_TOOLS.has(tool)) return { allow: true };

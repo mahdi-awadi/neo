@@ -29,6 +29,7 @@ import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
 import { basename } from "node:path";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
+import { instructionTargets, type InstructionGuard } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
 import {
   Codex,
@@ -518,7 +519,7 @@ export const NATIVE_ASK_STEER =
   "Not sent: AskUserQuestion cannot carry what the operator needs to decide. Raise this decision with the ask_operator tool instead, written for a non-technical reader: a plain title, a context (what is happening and why a choice is needed), 2–5 options each with a short label and an explanation of what happens if it is picked, and the recommended option with a one-line reason. One decision per call; then check-point and STOP.";
 
 /** The one place a governor context is built, so the hook and canUseTool judge alike. Undefined fields are omitted. */
-export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string }): GovernorCtx {
+export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string; instructionFiles?: InstructionGuard }): GovernorCtx {
   return {
     folder: o.folder,
     outOfFolderWrites: o.outOfFolderWrites,
@@ -527,6 +528,7 @@ export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFold
     ...(o.mcpSource ? { mcpSource: o.mcpSource } : {}),
     ...(o.causeGate ? { causeGate: o.causeGate } : {}),
     ...(o.shellFolder ? { shellFolder: o.shellFolder } : {}),
+    ...(o.instructionFiles ? { instructionFiles: o.instructionFiles } : {}),
   };
 }
 
@@ -537,6 +539,10 @@ export interface CallGovernance {
   blockOutsideWrites?: boolean;
   /** A customer run (ADR-0093): the OS sandbox for its shell commands. */
   sandbox?: Record<string, unknown>;
+  /** An autonomous path (ADR-0094): instruction-file writes are denied or asked. Absent = an operator path. */
+  instructionFiles?: InstructionGuard;
+  /** Instruction files the operator approved during this run (filled by canUseTool; read by the instruction check). */
+  approvedInstructions?: Set<string>;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -587,7 +593,7 @@ export function buildCanUseTool(
         unknownReported = true;
         handlers.onEvent?.("shell_folder_unknown", { tool });
       }
-      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at }));
+      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles }));
       if ("allow" in verdict) {
         report("allow");
         return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
@@ -607,7 +613,13 @@ export function buildCanUseTool(
       }
       report("escalate");
       const decision = await handlers.onEscalation(verdict.escalate, sdk?.signal);
-      if (decision === "allow") return { behavior: "allow", updatedInput: input };
+      if (decision === "allow") {
+        // The operator approved an instruction-file write: the run's instruction check must not report it (ADR-0094).
+        if (more?.instructionFiles && more.approvedInstructions) {
+          for (const p of instructionTargets(tool, input, { folder, start: at ?? folder }, more.instructionFiles.cfg)) more.approvedInstructions.add(p);
+        }
+        return { behavior: "allow", updatedInput: input };
+      }
       return { behavior: "deny", message: `denied by Neo: ${verdict.escalate}` };
     } catch (err) {
       // The approval bridge itself failed (e.g. the operator/approval channel closed mid-escalation
@@ -668,7 +680,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     let reason: string;
     try {
       const mcpSource = (input as { mcp_server?: { source?: string } }).mcp_server?.source;
-      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at }));
+      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
       if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId) ?? {};

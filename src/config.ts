@@ -12,6 +12,7 @@ import type { FaultCfg } from "./engine/fault";
 import type { HealthCfg } from "./engine/health";
 import { DEFAULT_SQLITE_BUSY_TIMEOUT_MS } from "./engine/sqlite";
 import { DEFAULT_GOVERNOR_CFG, type GovernorCfg } from "./engine/governor";
+import { readInstructionFilesCfg, type InstructionFilesCfg } from "./engine/instruction-files";
 import { readPlansCfg, type PlansCfg } from "./engine/plans";
 import { readCommitFinishCfg, type CommitFinishCfg } from "./engine/commit-finish";
 import { readDecisionSettleCfg, type DecisionSettleCfg } from "./engine/decision-settle";
@@ -101,6 +102,14 @@ export interface MemoryCfg {
   /** OPERATOR CHOICE — how many days of daily logs the dream loop reviews per run. Fallback 14 —
    *  Hermes measured default. */
   dreamLookbackDays: number;
+}
+
+/** `governor` read with a per-key merge: setting one key keeps the defaults of the others; `instructionFiles` is
+ *  validated by its own reader (ADR-0094). */
+export function readGovernorCfg(raw: unknown): GovernorCfg & { instructionFiles: InstructionFilesCfg } {
+  const o = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const { instructionFiles, ...rest } = o;
+  return { ...DEFAULT_GOVERNOR_CFG, ...(rest as Partial<GovernorCfg>), instructionFiles: readInstructionFilesCfg(instructionFiles) };
 }
 
 export type WorkerPathName =
@@ -769,7 +778,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     telegramFloodMaxWaitMs: fileCfg.telegramFloodMaxWaitMs ?? DEFAULTS.telegramFloodMaxWaitMs,
     telegramPlanEditRetryMs: wholeAtLeast(fileCfg.telegramPlanEditRetryMs, 1, DEFAULTS.telegramPlanEditRetryMs),
     liveness: { ...DEFAULTS.liveness, ...(fileCfg.liveness ?? {}) },
-    governor: { ...DEFAULTS.governor, ...(fileCfg.governor ?? {}) },
+    governor: readGovernorCfg(fileCfg.governor),
     trace: { ...DEFAULT_TRACE, ...(fileCfg.trace ?? {}) },
     plans: readPlansCfg(fileCfg.plans),
     commitFinish: readCommitFinishCfg(fileCfg.commitFinish),
