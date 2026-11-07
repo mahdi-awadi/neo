@@ -1,7 +1,7 @@
 # A PR is owned by the work that made it, and Neo only reads GitHub
 
-**Status:** accepted (2026-11-07; the operator approved the W3 spec and plan). Not built yet. The plan's last task
-(T22) adds the build commit here. A build on `dev` is not live until the operator's reload (ADR-0054).
+**Status:** accepted (2026-11-07; the operator approved the W3 spec and plan). Built on `dev` (T1-T22, ledger v21),
+not live: a build on `dev` is live only after the operator's reload (ADR-0054).
 Every new switch is off by default. Two always-on changes only add facts: run heads (Decision 1) and a wider PR list
 read. The one deliberate exception is the GitHub-write fence (Decision 5).
 World-class plan W3 "Own the PR" (`docs/superpowers/plans/2026-11-02-world-class-coding-agent.md`, tasks 3.1–3.6),

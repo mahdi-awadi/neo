@@ -300,6 +300,7 @@ What a side-lane todo declares it will do, so the governor knows what to allow:
 - `test`: runs tests or checks as they are. Same limits as `ops`.
 - `code`: changes code in its own temporary git worktree on a `side/<todo>` branch. The engine
   removes the worktree when the task ends. A main-lane todo later merges the branch.
+- `pr`: set only by the engine for a PR round; see PR lane (ADR-0097).
 _Avoid_: type, category, mode
 
 **Customer session**:
@@ -1580,7 +1581,7 @@ _Avoid_: duplicate task, automatic recovery
 
 **Publication action**:
 An action under the current delivery approval hold: Git push/merge/pull, workflow execution,
-image/artifact publication or deployment; not a local edit, test, build, fetch or commit.
+image/artifact publication, deployment or a GitHub write; not a local edit, test, build, fetch or commit.
 _Avoid_: local checkpoint, automatic permission
 
 **Fresh publication approval**:
@@ -1772,3 +1773,57 @@ _Avoid_: empty reply, no-op marker
 A loop fire that runs its worker read-only, once, and sends only its report of what it would change. A new loop
 starts in it; the operator's tap turns it off. A script-only loop in observe mode does not run its command.
 _Avoid_: dry run, shadow mode
+
+**PR link** (ADR-0097): The ledger record that ties one GitHub pull request to the work that made its branch, or to a
+project when the operator adopted it: its owner, its state (`open`, `paused`, `merged`, `closed`, `forgotten`) and its
+rounds. One per (repository, number). _Avoid_: PR row, tracked PR, PR watch.
+
+**PR owner**: The order whose recorded end HEAD is one of the PR's commits — the newest such order of the same
+project — with its todo and saved session. An adopted PR's owner is its project only. _Avoid_: author (that is the
+GitHub account), assignee.
+
+**Adopted PR**: A PR the operator told Neo to watch (`/pr adopt`, the Watch action) when no order of Neo's made it.
+Its rounds always start fresh. _Avoid_: imported PR, manual link.
+
+**Run heads**: The HEAD of a run's folder at its start (`orders.base_sha`) and end (`outcomes.head_sha`), recorded for
+every order in a git folder. An order "made commits" when they differ. _Avoid_: commit range, diff base (that is W1's
+verification base).
+
+**PR event**: One new fact on a linked PR that its owner should act on: a failed check at the PR's head, a review, or
+a comment, from an allowed author. Identified by a key, so it is seen once. Its text is never stored. _Avoid_:
+notification, webhook, PR update.
+
+**Allowed author**: A GitHub account whose PR text may reach a worker: the repository's owner, members and
+collaborators by default, plus listed logins and listed bots. Text from anyone else is withheld. _Avoid_: trusted
+user, reviewer (alone).
+
+**Round**: One delivery of a link's new PR events to its owner: one todo, one at a time per link, with a round number
+that makes it unique. _Avoid_: retry, iteration, fix attempt.
+
+**PR lane**: A side lane of kind `pr` that the engine starts for a round: a temporary worktree on the PR's own branch,
+beside the main task. Its only push is that branch to its remote, without force, and it asks the operator. _Avoid_:
+PR worktree (that is the folder), code lane (that makes a `side/` branch).
+
+**Dependency update PR**: A PR a dependency bot opened, known by its author login, its branch prefix or a label —
+never by its title. _Avoid_: dependabot PR (Renovate counts too), bump (alone).
+
+**Dependency group**: One project's open dependency update PRs for one base branch, shown as one housekeeping item
+whose sheet lists them. _Avoid_: dependency batch, update list.
+
+**Dependency card**: The one engine decision that asks what to do with all open dependency groups, raised again only
+when the set of updates changes or a "not now" answer is old enough. _Avoid_: dependency digest, update alert.
+
+**Combined update**: The todo a dependency choice queues for one group: it sets the chosen versions on one new local
+branch with the project's package manager, runs the checks and commits locally. It never merges a bot branch and never
+pushes. _Avoid_: dependency merge, bulk merge.
+
+**GitHub write**: A command that changes a PR, an issue, a label or a comment on GitHub (create, ready, reopen,
+close, comment, review, edit). A publication action (ADR-0097): it can start workflows, so it needs fresh operator
+approval. _Avoid_: GitHub action (that is a workflow), PR update.
+
+**Engine decision**: A decision card that engine code raises itself (not a worker), marked `engine:<kind>:<ref>`,
+whose options have ids and whose answer a handler in code acts on. It never resumes a session. _Avoid_: system
+question, auto card.
+
+**Merge notice**: The one line Neo sends when a linked PR is merged or closed, with its todo, last verdict, rounds and
+the hours from ready to merge. _Avoid_: PR alert, close message.

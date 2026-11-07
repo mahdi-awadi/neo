@@ -1596,3 +1596,13 @@ Loops, customer work, engine helper runs and engine-started background dispatche
 approval card for a background dispatch); the operator's own sessions are unchanged. A before/after check of those
 files around each guarded run raises one `instruction_changed` item for an unapproved change (`939ab1b`, `d9c984b`).
 Built on dev, live after the next reload.
+
+## 2026-11-07 — Own the PR (ADR-0097, W3, ledger v21)
+
+Neo links the PRs its own work made (`pr_links`), reads their checks and allowed review text, and delivers new events
+to the owning todo as one round at a time in a `pr` lane worktree on the PR's branch. One notice marks a merged or
+closed PR. Dependency-update PRs fold into one card with one locally tested combined update per project. `/pr`, the PR
+attention kinds, PR metrics and the console block are in. Run heads (start and end HEAD of every order) are recorded.
+Neo writes nothing to GitHub; a GitHub write is a publication action. The links, the `pr-reactions` and `dep-updates`
+loops and the dependency grouping are off by default (`pr.*`, loops observed). Checked end to end with fakes
+(`tests/w3-e2e.test.ts`). Built on dev, live after the next reload.

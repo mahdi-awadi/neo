@@ -236,6 +236,25 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
 | `open-decisions` | `secretary` | there is an open decision |
 | `incident-sweep` | `error-sweep` | `incidents.enabled`, verify mode not `off` and the bug flow on for the project, the daily todo cap has room, and an open incident is picked (in observe mode it only lists what it would queue) |
 | `incident-actions` | `incident-actions` | never wakes a worker: it reconciles the attention items for live incidents (`incidents.actionGraceDays`) and reports that |
+| `pr-reactions` | `pr-reactions` | `pr.links.enabled` and a linked PR has a new failed check at its head or new review text from an allowed author; it queues one round todo per link (ADR-0097) |
+| `dep-updates` | `dep-updates` | `pr.deps.enabled` and dependency-update PRs are open and the set changed (or a "not now" answer is old enough); it raises the one dependency card (ADR-0097) |
+
+### PR reactions and dependency updates (W3, ADR-0097)
+
+Built on `dev`, not live. Both loops are script-only built-ins (no worker, no prompt), **off by default and observed**:
+`enabledByDefault: false` and `observe: true`, so a fire only reports what it would do until the operator taps
+"go live" (`/loop <name> live`). Config: `pr` in `docs/CONFIG.md`.
+
+- `pr-reactions` runs every `pr.reactions.everyMs` (default 10 minutes). For each linked PR it reads the checks, reviews
+  and comments through `gh` (reads only), keeps text from allowed authors, and queues **one round todo** per link
+  at a time, in a worktree on the PR's own branch (a `pr` lane). A round never pushes by itself: its push is the one
+  allowed form and it asks the operator.
+- `dep-updates` runs on `pr.deps.cron` (default Mondays 09:00). It raises **one dependency card** for all open
+  dependency groups; the answer queues one locally tested combined update per project. It never merges a bot branch
+  and never pushes.
+
+Neo writes nothing to GitHub: a GitHub write is a publication action and needs the operator's fresh approval
+(`docs/release-policy.md`).
 
 ### Error sweep and incident actions
 

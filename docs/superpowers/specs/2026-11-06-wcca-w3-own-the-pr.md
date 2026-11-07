@@ -1,9 +1,9 @@
-# W3 "Own the PR", narrowed — design spec (ADR-0097, proposed)
+# W3 "Own the PR", narrowed — design spec (ADR-0097, accepted)
 
 **Source:** the approved plan `docs/superpowers/plans/2026-11-02-world-class-coding-agent.md` (W3, tasks 3.1–3.6,
 review focus 11), narrowed by the roadmap `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` §3.1
 (operator-approved 2026-11-06: "keep, but narrow it and move it after W5"). **ADR:**
-`docs/adr/0097-a-pr-is-owned-by-the-work-that-made-it-and-neo-only-reads-github.md` (proposed). **Plan:**
+`docs/adr/0097-a-pr-is-owned-by-the-work-that-made-it-and-neo-only-reads-github.md` (accepted). **Plan:**
 `docs/superpowers/plans/2026-11-06-wcca-w3.md`. **New terms:** §21 (the build's docs task adds them to `CONTEXT.md`).
 Builds on W0 (`runCommand`, ADR-0084), W1 (claim, verdict, verification, order facts; ADR-0085), W2 (loop gates,
 script-only built-in loops, observe mode, `loop_runs`; ADR-0086), side lanes (ADR-0057), the publication fence

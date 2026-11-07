@@ -28,6 +28,13 @@ where permitted. Never abruptly interrupt an in-flight database migration. Repor
 workflows and ask the operator for the necessary next action rather than silently continuing.
 Preserve local work, independent release safeguards and existing configured protections.
 
+## GitHub writes are publication actions (ADR-0097)
+
+A command that changes a PR, an issue, a label or a comment on GitHub (create, ready, reopen, close, comment, review,
+edit) can start workflows, so it is a publication action and needs the same fresh operator approval. Neo reads PR
+state, checks and review text for linked PRs and writes nothing back. A PR round may push only its own PR branch to
+its own remote, without force, and that push asks the operator first.
+
 ## Enforcement and coordination limits
 
 The existing Claude shell governor fences recognizable publication commands so project trust cannot
