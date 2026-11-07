@@ -28,6 +28,9 @@ export const PR_KINDS = ["pr_paused", "pr_round_blocked", "pr_comment_withheld",
  *  the group's own sheet lists it. */
 export const visibleRow = (r: { facts?: { grouped?: unknown } }): boolean => r.facts?.grouped !== 1;
 
+/** The docs-audit finding kinds (W4 §11.4, source `docs`): the docs-audit loop gate raises them. All housekeeping. */
+export const DOCS_ATTENTION_KINDS = ["docs_claude_md_long", "docs_memory_index_long", "docs_rule_unscoped", "docs_adr_supersede_unmarked", "docs_adr_number_duplicate", "docs_link_missing"] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -82,6 +85,7 @@ const CLASS: Record<string, AttentionClass> = {
   note_request: "housekeeping",
   memory_near_limit: "housekeeping", // the memory index is near the load limit
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
+  ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
 };
 
 /** The kinds the table classes (the coverage test reads it). */

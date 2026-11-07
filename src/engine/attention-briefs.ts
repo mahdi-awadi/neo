@@ -190,7 +190,23 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
     task: "Neo has changes that are built but not running: {title}. Check the change is ready (tests and types green on the branch), then list what a restart activates. Do NOT restart or reload Neo.",
     doneWhen: "the list of what a restart activates is ready for the operator",
   },
+  // docs-audit findings (W4 §11.4): `→ todo` makes a docs todo. {title} is the finding in plain words, {path} the file.
+  docs_claude_md_long: docsBrief("quick", "Shorten {path}: move detail into docs it links to and keep the rules a session needs"),
+  docs_memory_index_long: docsBrief("quick", "Shorten the memory index {path}: merge or drop stale notes so the index fits the load limit"),
+  docs_rule_unscoped: docsBrief("quick", "Add a `paths:` list to the front matter of {path} so the rule loads only where it applies"),
+  docs_adr_supersede_unmarked: docsBrief("standard", "Fix the ADR status lines so the supersede chain is true in both directions ({path})"),
+  docs_adr_number_duplicate: docsBrief("standard", "Give each ADR in {path} its own number and fix every link that names the old number"),
+  docs_link_missing: docsBrief("quick", "Fix the link in {path}: restore the target or remove the link"),
 };
+
+/** One docs-audit brief: the fix, and the audit that proves it. */
+function docsBrief(size: OrderSize, fix: string): BriefTemplate {
+  return {
+    size,
+    task: `The docs audit found a problem: {title} ${fix}. Change only docs, no code.`,
+    doneWhen: "the docs audit no longer reports this finding, and the change is committed",
+  };
+}
 
 /** A list of paths for a brief: control characters (newlines too) and quote marks removed, each path quoted. */
 function quotedPaths(list: string, more: number): string {

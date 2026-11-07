@@ -202,3 +202,17 @@ test("T19 D.2: visibleRow hides a grouped row; needs-you never lists one", () =>
   led.insertAttention(item({ source: "loop", kind: "pr_paused", key: "link:1", title: "grouped", facts: { grouped: 1 } }), 1);
   expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10)).toEqual([]);
 });
+
+// ── WCCA W4 T22 (spec 11.4, AC U.4): the six docs finding kinds are classed housekeeping ──────────
+import { DOCS_ATTENTION_KINDS } from "../src/engine/needs-you";
+
+test("T22 U.4: each docs_* kind is in the table as housekeeping, and none reaches the needs-you strip", () => {
+  expect([...DOCS_ATTENTION_KINDS]).toEqual(["docs_claude_md_long", "docs_memory_index_long", "docs_rule_unscoped", "docs_adr_supersede_unmarked", "docs_adr_number_duplicate", "docs_link_missing"]);
+  const led = openLedger(":memory:");
+  for (const k of DOCS_ATTENTION_KINDS) {
+    expect(CLASSED_KINDS.has(k), k).toBe(true);
+    expect(attentionClass(k), k).toBe("housekeeping");
+    led.insertAttention(item({ source: "docs", kind: k, key: `${k}:CLAUDE.md`, title: `${k} item`, facts: { path: "CLAUDE.md" } }), 1);
+  }
+  expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10)).toEqual([]);
+});

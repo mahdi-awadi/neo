@@ -5,6 +5,7 @@
 // (`att.*`), filled with these facts, so the same item reads right in English and Arabic.
 import type { AttentionFacts, AttentionRow } from "./ledger";
 import { attentionBrief } from "./attention-briefs";
+import { DOCS_ATTENTION_KINDS } from "./needs-you";
 import { CODED_FACTS, factsOf } from "./attention-facts";
 import { CONVENTIONAL_PREFIX_RE, REPEATED_SCOPE_RE } from "./pr-facts";
 // The console's EN catalogue is the one source of badge names; Telegram (English) reads the same text.
@@ -50,6 +51,8 @@ const SUBJECT: Record<string, string[]> = {
   approval_stuck: ["label"], dispatch_spinning: ["label"], queue_paused: ["reason"],
   history_off: ["step"], history_degraded: ["step"], instruction_changed: ["paths"],
   memory_over_limit: ["project"], memory_near_limit: ["project"], memory_tidy: ["project"],
+  // docs-audit findings (W4 §11.4): the file the finding is about.
+  ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, ["path"]])),
 };
 
 export function explainAttention(row: AttentionRow): AttentionExplain {

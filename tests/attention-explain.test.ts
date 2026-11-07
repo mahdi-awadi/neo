@@ -220,3 +220,29 @@ test("S.2: each W3 kind explains itself with its badge and a complete reason fro
 test("S.2: a W3 item missing a fact falls back to its own title", () => {
   expect(explainAttention(row({ kind: "pr_paused", title: "mirshad#12 is paused after 3 rounds", facts: { pr: 12 } })).reasonOk).toBe(false);
 });
+
+// ── WCCA W4 T22 (spec 11.4, AC U.4): docs finding items explain themselves, AR+EN, and make a docs todo ──
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DOCS_ATTENTION_KINDS } from "../src/engine/needs-you";
+
+test("T22 U.4: a docs finding has a badge, the file as its subject, a reason, → todo with a docs brief", () => {
+  const WEB = join(import.meta.dir, "..", "src", "frontends", "web", "locales");
+  const cat = (l: string) => JSON.parse(readFileSync(join(WEB, l, "console.json"), "utf8")) as { att: { kind: Record<string, string>; why: Record<string, string>; next: Record<string, string> } };
+  const en = cat("en"), ar = cat("ar");
+  for (const kind of DOCS_ATTENTION_KINDS) {
+    for (const part of ["kind", "why", "next"] as const) {
+      expect(en.att[part][kind], `en ${part} ${kind}`).toBeTruthy();
+      expect(ar.att[part][kind], `ar ${part} ${kind}`).toBeTruthy();
+      expect(ar.att[part][kind], `ar differs ${part} ${kind}`).not.toBe(en.att[part][kind]);
+    }
+    const r = row({ id: 7, source: "docs", kind, key: `${kind}:CLAUDE.md`, title: "CLAUDE.md has 250 lines; the limit is 200.", facts: { path: "CLAUDE.md" } });
+    const e = explainAttention(r);
+    expect(e.badge, kind).toBe(kind);
+    expect(e.plain, kind).toBe("CLAUDE.md");
+    expect(e.reasonOk, kind).toBe(true);
+    expect(whyEn(e, 0), kind).toContain("CLAUDE.md");
+    expect(e.brief, kind).toContain("CLAUDE.md has 250 lines");
+    expect(attentionActions(r), kind).toEqual(["todo", "snooze", "dismiss"]);
+  }
+});
