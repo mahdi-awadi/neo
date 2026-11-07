@@ -15,6 +15,8 @@ import type { Priority } from "./priority";
 import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
 import { WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
 import { totalTokens, type RunTokens } from "./session-runner";
+import type { Reading, SpendRule } from "./spend";
+import type { RateLimitInfo } from "./usage";
 import type { CauseInput, CauseRow, CauseStatus } from "./cause";
 import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./loop-types";
 import { decisionText, type SettleFacts } from "./decision-settle";
@@ -186,7 +188,7 @@ export interface BootRow {
 
 /** Where an attention item comes from (spec §7): one producer per source. */
 /** `note`: a project note (ADR-0043) — raised by a worker tool, never by a scan. */
-export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident";
+export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident" | "docs";
 export type AttentionSeverity = "high" | "normal" | "low";
 
 /** What a producer reports: one finding, identified by (project, kind, key). */
@@ -485,6 +487,154 @@ export interface WorkerLineFilter {
   limit: number;
   /** A line whose whole text this refuses is left out (the history drops secret-shaped lines). */
   keep?: (content: string) => boolean;
+}
+
+/** One booked SDK result (W4, ADR-0090): what the query spent (`spent`) and the session's booked total
+ *  after it (`booked`, kept as the `reading` JSON). `total` is derived: input + output + cache read + write. */
+export interface SpendInput {
+  at: number;
+  provider: "claude" | "codex";
+  sdkSessionId: string;
+  resumedFrom?: string;
+  runKey: string;
+  seq: number;
+  rule: SpendRule;
+  source: string;
+  workClass: string;
+  folder?: string;
+  project?: string;
+  orderId?: string;
+  todoId?: number;
+  loopRunId?: number;
+  replayRunId?: number;
+  spent: Reading;
+  booked: Reading;
+  streamed: boolean;
+  apiCalls: number;
+  subagentCalls: number;
+  contextTokens?: number;
+  model?: string;
+  /** The first call's facts, a fresh query's first entry only. */
+  firstCall?: unknown;
+  /** Epoch seconds as the SDK reported them; absent = unknown. */
+  w5hReset?: number;
+  w7dReset?: number;
+}
+/** A journal row as the book sums it. */
+export interface SpendRow {
+  id: number;
+  at: number;
+  provider: string;
+  sdkSessionId: string;
+  source: string;
+  workClass: string;
+  folder?: string;
+  project?: string;
+  orderId?: string;
+  todoId?: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite1h: number;
+  cacheWrite5m: number;
+  total: number;
+  costUsd: number;
+  firstCall?: unknown;
+}
+/** What the journal knows about one session. */
+export interface SessionFacts {
+  /** From the newest row that has a context reading. */
+  contextTokens?: number;
+  model?: string;
+  apiCalls: number;
+  firstAt: number;
+  lastAt: number;
+}
+/** The limit windows the journal can group by. */
+export type SpendLimitWindow = "five_hour" | "seven_day";
+
+export type ArchiveState = "copied" | "compressed" | "failed" | "pruned";
+export interface ArchiveInput {
+  sdkSessionId: string;
+  folder: string;
+  project: string;
+  orderId?: string;
+  todoId?: number;
+  source: string;
+  trigger: string;
+  at: number;
+  path: string;
+  state: ArchiveState;
+  sourceBytes: number;
+  bytes?: number;
+  sha256?: string;
+  preTokens?: number;
+  postTokens?: number;
+  facts?: unknown;
+  detail?: string;
+}
+export interface ArchiveRow extends ArchiveInput {
+  id: number;
+}
+export type ArchivePatch = Partial<Pick<ArchiveInput, "state" | "bytes" | "sha256" | "preTokens" | "postTokens" | "detail">>;
+
+/** A past todo kept to replay (W4 replay); `recorded` is the JSON of what the original run produced. */
+export interface ReplayEntry {
+  cohort: string;
+  todoId: number;
+  label: string;
+  project: string;
+  folder: string;
+  workKind: string;
+  size: string;
+  brief: string;
+  baseSha: string;
+  policyHash: string;
+  acceptance?: string;
+  verifyMode: string;
+  recorded: unknown;
+  addedAt: number;
+}
+export type ReplayRunState = "queued" | "running" | "done" | "skipped" | "unavailable" | "failed";
+export interface ReplayRunStart {
+  batch: string;
+  cohort: string;
+  todoId: number;
+  label?: string;
+  harnessSha: string;
+  harnessCfg: string;
+  startedAt: number;
+}
+export interface ReplayRunEnd {
+  state: ReplayRunState;
+  orderId?: string;
+  verdict?: string;
+  tokens?: number;
+  interventions?: number;
+  minutes?: number;
+  freshCacheRead?: number;
+  freshInputSide?: number;
+  detail?: string;
+  endedAt: number;
+}
+export interface ReplayRun extends Omit<ReplayRunStart, "startedAt">, Partial<Omit<ReplayRunEnd, "state">> {
+  id: number;
+  state: ReplayRunState;
+  startedAt?: number;
+}
+/** What the ledger knows about a todo's orders, for a replay entry. */
+export interface TodoReplayFacts {
+  /** The newest order verdict. */
+  verdict?: string;
+  /** The todo's first base. */
+  baseSha?: string;
+  /** The first order's policy hash and verify mode. */
+  policyHash?: string;
+  verifyMode?: string;
+  orderIds: string[];
+  /** From the first order's start to the last outcome. */
+  minutes?: number;
 }
 
 export interface Ledger {
@@ -797,6 +947,50 @@ export interface Ledger {
   /** Run `fn` in one transaction: every write in it lands, or none does (a throw rolls back and
    *  rethrows). Nests as a savepoint. */
   transaction<T>(fn: () => T): T;
+  /** Book one SDK result in the spend journal (one INSERT) and return its id. Atomic when called inside
+   *  `transaction`. */
+  bookSpend(row: SpendInput): number;
+  /** The session's booked total: the newest journal row's `reading`, or undefined with no rows. */
+  bookedTotal(sessionId: string): Reading | undefined;
+  /** Journal rows with `since <= at <= until` (optionally one folder), oldest first. */
+  spendIn(f: { since: number; until: number; folder?: string }): SpendRow[];
+  /** The USD proxy summed over `since <= at <= until`. */
+  costUsdIn(since: number, until: number): number;
+  /** Rows whose reported reset (`five_hour` = 5h, `seven_day` = 7d) is `resetsAt`; any other type has none. */
+  spendByLimitWindow(type: string, resetsAt: number): SpendRow[];
+  /** The tokens an order spent, or undefined when it has no rows. */
+  orderTokens(orderId: string): RunTokens | undefined;
+  /** The tokens a loop run spent, or undefined when it has no rows. */
+  loopRunTokens(runId: number): RunTokens | undefined;
+  /** Context reading, response count and first and last times of a session, or undefined with no rows. */
+  sessionFacts(sessionId: string): SessionFacts | undefined;
+  /** Delete rows with `at < before`; returns how many. */
+  pruneSpend(before: number): number;
+  /** The newest `rate_limit_sample` event for each window type. */
+  latestRateLimitSamples(): RateLimitInfo[];
+  /** Record a transcript archive; returns its id. */
+  insertArchive(a: ArchiveInput): number;
+  /** Change the listed fields of one archive row; an empty patch changes nothing. */
+  updateArchive(id: number, patch: ArchivePatch): void;
+  /** Archives with `at < at`, oldest first. */
+  archivesBefore(at: number): ArchiveRow[];
+  /** Add a replay entry, or replace the one with the same (cohort, todo). */
+  putReplayEntry(e: ReplayEntry): void;
+  replayEntries(cohort: string): ReplayEntry[];
+  removeReplayEntry(cohort: string, todoId: number): void;
+  /** Every cohort with its entry count. */
+  cohorts(): Array<{ cohort: string; entries: number }>;
+  /** Open a replay run as `running`; returns its id. */
+  startReplayRun(r: ReplayRunStart): number;
+  endReplayRun(id: number, r: ReplayRunEnd): void;
+  /** A cohort's runs, oldest first, optionally one batch. */
+  replayRuns(cohort: string, batch?: string): ReplayRun[];
+  /** Mark every `running` run `unavailable` ("cut by a new engine process"); returns how many. */
+  cutRunningReplays(at: number): number;
+  /** What a todo's orders tell a replay entry. */
+  todoReplayFacts(todoId: number): TodoReplayFacts;
+  /** Interventions on these orders: `decision` rows, `approval_timeout` events and approved plans linked to them. */
+  interventionsFor(orderIds: string[]): number;
   /** Pending (undelivered) dispatcher reports, oldest first. */
   pendingDispatcherReports(): DispatcherReport[];
   /** Mark reports delivered (`at`), or back to pending (`null`) when a delivery failed. */
@@ -1265,6 +1459,32 @@ export function verifiedRowsOf(db: Database, { folder, since, until }: { folder?
 /** The verifications of an order, oldest first. Shared by the ledger and the read-only metrics tool. */
 export function verificationsOfOrder(db: Database, orderId: string): StoredVerification[] {
   return (db.query(`SELECT * FROM verifications WHERE order_id = ? ORDER BY id`).all(orderId) as VerificationDbRow[]).map(mapVerification);
+}
+
+const SPEND_COLS =
+  "id, at, provider, sdk_session_id, source, work_class, folder, project, order_id, todo_id, input, output, cache_read, cache_write, cache_write_1h, cache_write_5m, total, cost_usd, first_call";
+const SPEND_SUMS = "COUNT(*) AS n, SUM(input) AS i, SUM(output) AS o, SUM(cache_read) AS r, SUM(cache_write) AS w";
+
+function spendRowOf(r: Record<string, string | number | null>): SpendRow {
+  return {
+    id: r.id as number, at: r.at as number, provider: r.provider as string, sdkSessionId: r.sdk_session_id as string,
+    source: r.source as string, workClass: r.work_class as string,
+    ...(r.folder !== null ? { folder: r.folder as string } : {}),
+    ...(r.project !== null ? { project: r.project as string } : {}),
+    ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),
+    ...(r.todo_id !== null ? { todoId: r.todo_id as number } : {}),
+    input: r.input as number, output: r.output as number, cacheRead: r.cache_read as number, cacheWrite: r.cache_write as number,
+    cacheWrite1h: r.cache_write_1h as number, cacheWrite5m: r.cache_write_5m as number, total: r.total as number,
+    costUsd: r.cost_usd as number,
+    ...(r.first_call !== null ? { firstCall: parseJson<unknown>(r.first_call as string) } : {}),
+  };
+}
+
+/** A sums row as RunTokens; undefined when nothing matched. */
+function spendTokens(r: unknown): RunTokens | undefined {
+  const x = r as { n: number; i: number | null; o: number | null; r: number | null; w: number | null } | null;
+  if (!x || x.n === 0) return undefined;
+  return { input: x.i ?? 0, output: x.o ?? 0, cacheRead: x.r ?? 0, cacheCreation: x.w ?? 0 };
 }
 
 export function openLedger(
@@ -2503,6 +2723,236 @@ export function openLedger(
       db.query("SELECT 1").get();
     },
     transaction: (fn) => db.transaction(fn)(),
+    bookSpend(r) {
+      const t = r.spent;
+      const total = t.input + t.output + t.cacheRead + t.cacheCreation;
+      return (
+        db
+          .query(
+            `INSERT INTO spend (at, provider, sdk_session_id, resumed_from, run_key, seq, rule, source, work_class, folder, project,
+               order_id, todo_id, loop_run_id, replay_run_id, input, output, cache_read, cache_write, cache_write_1h, cache_write_5m,
+               total, cost_usd, reading, by_model, streamed, api_calls, subagent_calls, context_tokens, model, first_call, w5h_reset, w7d_reset)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          )
+          .get(
+            r.at, r.provider, r.sdkSessionId, r.resumedFrom ?? null, r.runKey, r.seq, r.rule, r.source, r.workClass,
+            r.folder ?? null, r.project ?? null, r.orderId ?? null, r.todoId ?? null, r.loopRunId ?? null, r.replayRunId ?? null,
+            t.input, t.output, t.cacheRead, t.cacheCreation, t.write1h, t.write5m, total, t.costUsd,
+            JSON.stringify(r.booked), JSON.stringify(t.byModel), r.streamed ? 1 : 0, r.apiCalls, r.subagentCalls,
+            r.contextTokens ?? null, r.model ?? null, r.firstCall === undefined ? null : JSON.stringify(r.firstCall),
+            r.w5hReset ?? null, r.w7dReset ?? null,
+          ) as { id: number }
+      ).id;
+    },
+    bookedTotal(sessionId) {
+      const r = db.query(`SELECT reading FROM spend WHERE sdk_session_id = ? ORDER BY id DESC LIMIT 1`).get(sessionId) as { reading: string } | null;
+      return parseJson<Reading>(r?.reading);
+    },
+    spendIn(f) {
+      const rows =
+        f.folder === undefined
+          ? db.query(`SELECT ${SPEND_COLS} FROM spend WHERE at >= ? AND at <= ? ORDER BY id`).all(f.since, f.until)
+          : db.query(`SELECT ${SPEND_COLS} FROM spend WHERE at >= ? AND at <= ? AND folder = ? ORDER BY id`).all(f.since, f.until, f.folder);
+      return (rows as Array<Record<string, string | number | null>>).map(spendRowOf);
+    },
+    costUsdIn(since, until) {
+      const r = db.query(`SELECT SUM(cost_usd) AS c FROM spend WHERE at >= ? AND at <= ?`).get(since, until) as { c: number | null };
+      return r.c ?? 0;
+    },
+    spendByLimitWindow(type, resetsAt) {
+      const col = type === "five_hour" ? "w5h_reset" : type === "seven_day" ? "w7d_reset" : undefined;
+      if (!col) return [];
+      return (db.query(`SELECT ${SPEND_COLS} FROM spend WHERE ${col} = ? ORDER BY id`).all(resetsAt) as Array<Record<string, string | number | null>>).map(spendRowOf);
+    },
+    orderTokens: (orderId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE order_id = ?`).get(orderId)),
+    loopRunTokens: (runId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE loop_run_id = ?`).get(runId)),
+    sessionFacts(sessionId) {
+      const agg = db
+        .query(`SELECT COUNT(*) AS n, SUM(api_calls) AS calls, MIN(at) AS first_at, MAX(at) AS last_at FROM spend WHERE sdk_session_id = ?`)
+        .get(sessionId) as { n: number; calls: number | null; first_at: number; last_at: number };
+      if (agg.n === 0) return undefined;
+      const ctx = db
+        .query(`SELECT context_tokens, model FROM spend WHERE sdk_session_id = ? AND context_tokens IS NOT NULL ORDER BY id DESC LIMIT 1`)
+        .get(sessionId) as { context_tokens: number; model: string | null } | null;
+      return {
+        ...(ctx ? { contextTokens: ctx.context_tokens, ...(ctx.model !== null ? { model: ctx.model } : {}) } : {}),
+        apiCalls: agg.calls ?? 0,
+        firstAt: agg.first_at,
+        lastAt: agg.last_at,
+      };
+    },
+    pruneSpend(before) {
+      return db.query(`DELETE FROM spend WHERE at < ? RETURNING id`).all(before).length;
+    },
+    latestRateLimitSamples() {
+      const rows = db
+        .query(
+          `SELECT data FROM (
+             SELECT data, ROW_NUMBER() OVER (PARTITION BY json_extract(data, '$.type') ORDER BY at DESC, rowid DESC) AS rn
+             FROM events WHERE kind = 'rate_limit_sample' AND json_extract(data, '$.type') IS NOT NULL
+           ) WHERE rn = 1`,
+        )
+        .all() as Array<{ data: string }>;
+      const out: RateLimitInfo[] = [];
+      for (const r of rows) {
+        const d = parseJson<{ type?: string; utilization?: number | null; resetsAt?: number | null; status?: string | null }>(r.data);
+        if (!d || typeof d.type !== "string") continue;
+        out.push({
+          rateLimitType: d.type,
+          ...(typeof d.utilization === "number" ? { utilization: d.utilization } : {}),
+          ...(typeof d.resetsAt === "number" ? { resetsAt: d.resetsAt } : {}),
+          ...(typeof d.status === "string" ? { status: d.status } : {}),
+        });
+      }
+      return out;
+    },
+    insertArchive(a) {
+      return (
+        db
+          .query(
+            `INSERT INTO transcript_archives (sdk_session_id, folder, project, order_id, todo_id, source, trigger, at, path, state,
+               source_bytes, bytes, sha256, pre_tokens, post_tokens, facts, detail)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          )
+          .get(
+            a.sdkSessionId, a.folder, a.project, a.orderId ?? null, a.todoId ?? null, a.source, a.trigger, a.at, a.path, a.state,
+            a.sourceBytes, a.bytes ?? null, a.sha256 ?? null, a.preTokens ?? null, a.postTokens ?? null,
+            a.facts === undefined ? null : JSON.stringify(a.facts), a.detail ?? null,
+          ) as { id: number }
+      ).id;
+    },
+    updateArchive(id, p) {
+      const cols: Array<[string, string | number | undefined]> = [
+        ["state", p.state], ["bytes", p.bytes], ["sha256", p.sha256], ["pre_tokens", p.preTokens], ["post_tokens", p.postTokens], ["detail", p.detail],
+      ];
+      const set = cols.filter(([, v]) => v !== undefined);
+      if (set.length === 0) return;
+      db.query(`UPDATE transcript_archives SET ${set.map(([c]) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...set.map(([, v]) => v!), id);
+    },
+    archivesBefore(at) {
+      const rows = db.query(`SELECT * FROM transcript_archives WHERE at < ? ORDER BY at, id`).all(at) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        id: r.id as number, sdkSessionId: r.sdk_session_id as string, folder: r.folder as string, project: r.project as string,
+        ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),
+        ...(r.todo_id !== null ? { todoId: r.todo_id as number } : {}),
+        source: r.source as string, trigger: r.trigger as string, at: r.at as number, path: r.path as string,
+        state: r.state as ArchiveState, sourceBytes: r.source_bytes as number,
+        ...(r.bytes !== null ? { bytes: r.bytes as number } : {}),
+        ...(r.sha256 !== null ? { sha256: r.sha256 as string } : {}),
+        ...(r.pre_tokens !== null ? { preTokens: r.pre_tokens as number } : {}),
+        ...(r.post_tokens !== null ? { postTokens: r.post_tokens as number } : {}),
+        ...(r.facts !== null ? { facts: parseJson<unknown>(r.facts as string) } : {}),
+        ...(r.detail !== null ? { detail: r.detail as string } : {}),
+      }));
+    },
+    putReplayEntry(e) {
+      db.query(
+        `INSERT INTO replay_entries (cohort, todo_id, label, project, folder, work_kind, size, brief, base_sha, policy_hash, acceptance, verify_mode, recorded, added_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (cohort, todo_id) DO UPDATE SET label = excluded.label, project = excluded.project, folder = excluded.folder,
+           work_kind = excluded.work_kind, size = excluded.size, brief = excluded.brief, base_sha = excluded.base_sha,
+           policy_hash = excluded.policy_hash, acceptance = excluded.acceptance, verify_mode = excluded.verify_mode,
+           recorded = excluded.recorded, added_at = excluded.added_at`,
+      ).run(
+        e.cohort, e.todoId, e.label, e.project, e.folder, e.workKind, e.size, e.brief, e.baseSha, e.policyHash,
+        e.acceptance ?? null, e.verifyMode, JSON.stringify(e.recorded ?? null), e.addedAt,
+      );
+    },
+    replayEntries(cohort) {
+      const rows = db.query(`SELECT * FROM replay_entries WHERE cohort = ? ORDER BY todo_id`).all(cohort) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        cohort: r.cohort as string, todoId: r.todo_id as number, label: r.label as string, project: r.project as string,
+        folder: r.folder as string, workKind: r.work_kind as string, size: r.size as string, brief: r.brief as string,
+        baseSha: r.base_sha as string, policyHash: r.policy_hash as string,
+        ...(r.acceptance !== null ? { acceptance: r.acceptance as string } : {}),
+        verifyMode: r.verify_mode as string, recorded: parseJson<unknown>(r.recorded as string), addedAt: r.added_at as number,
+      }));
+    },
+    removeReplayEntry(cohort, todoId) {
+      db.query(`DELETE FROM replay_entries WHERE cohort = ? AND todo_id = ?`).run(cohort, todoId);
+    },
+    cohorts() {
+      return db.query(`SELECT cohort, COUNT(*) AS entries FROM replay_entries GROUP BY cohort ORDER BY cohort`).all() as Array<{ cohort: string; entries: number }>;
+    },
+    startReplayRun(r) {
+      return (
+        db
+          .query(
+            `INSERT INTO replay_runs (batch, cohort, todo_id, label, harness_sha, harness_cfg, state, started_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'running', ?) RETURNING id`,
+          )
+          .get(r.batch, r.cohort, r.todoId, r.label ?? null, r.harnessSha, r.harnessCfg, r.startedAt) as { id: number }
+      ).id;
+    },
+    endReplayRun(id, r) {
+      db.query(
+        `UPDATE replay_runs SET state = ?, order_id = ?, verdict = ?, tokens = ?, interventions = ?, minutes = ?,
+           fresh_cache_read = ?, fresh_input_side = ?, detail = ?, ended_at = ? WHERE id = ?`,
+      ).run(
+        r.state, r.orderId ?? null, r.verdict ?? null, r.tokens ?? null, r.interventions ?? null, r.minutes ?? null,
+        r.freshCacheRead ?? null, r.freshInputSide ?? null, r.detail ?? null, r.endedAt, id,
+      );
+    },
+    replayRuns(cohort, batch) {
+      const rows = (
+        batch === undefined
+          ? db.query(`SELECT * FROM replay_runs WHERE cohort = ? ORDER BY id`).all(cohort)
+          : db.query(`SELECT * FROM replay_runs WHERE cohort = ? AND batch = ? ORDER BY id`).all(cohort, batch)
+      ) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        id: r.id as number, batch: r.batch as string, cohort: r.cohort as string, todoId: r.todo_id as number,
+        ...(r.label !== null ? { label: r.label as string } : {}),
+        harnessSha: r.harness_sha as string, harnessCfg: r.harness_cfg as string, state: r.state as ReplayRunState,
+        ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),
+        ...(r.verdict !== null ? { verdict: r.verdict as string } : {}),
+        ...(r.tokens !== null ? { tokens: r.tokens as number } : {}),
+        ...(r.interventions !== null ? { interventions: r.interventions as number } : {}),
+        ...(r.minutes !== null ? { minutes: r.minutes as number } : {}),
+        ...(r.fresh_cache_read !== null ? { freshCacheRead: r.fresh_cache_read as number } : {}),
+        ...(r.fresh_input_side !== null ? { freshInputSide: r.fresh_input_side as number } : {}),
+        ...(r.detail !== null ? { detail: r.detail as string } : {}),
+        ...(r.started_at !== null ? { startedAt: r.started_at as number } : {}),
+        ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
+      }));
+    },
+    cutRunningReplays(at) {
+      return db
+        .query(`UPDATE replay_runs SET state = 'unavailable', detail = 'cut by a new engine process', ended_at = ? WHERE state = 'running' RETURNING id`)
+        .all(at).length;
+    },
+    todoReplayFacts(todoId) {
+      const orders = db
+        .query(
+          `SELECT o.id, o.created_at, o.policy_hash, o.verify_mode, x.verdict, x.at AS ended_at
+           FROM orders o LEFT JOIN outcomes x ON x.order_id = o.id
+           WHERE o.todo_id = ? ORDER BY o.created_at, o.rowid`,
+        )
+        .all(todoId) as Array<{ id: string; created_at: number; policy_hash: string | null; verify_mode: string | null; verdict: string | null; ended_at: number | null }>;
+      const out: TodoReplayFacts = { orderIds: orders.map((o) => o.id) };
+      if (orders.length === 0) return out;
+      const newest = [...orders].reverse().find((o) => o.verdict !== null);
+      if (newest) out.verdict = newest.verdict!;
+      const base = db
+        .query(`SELECT base_sha FROM orders WHERE todo_id = ? AND base_sha IS NOT NULL ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+        .get(todoId) as { base_sha: string } | null;
+      if (base) out.baseSha = base.base_sha;
+      const first = orders[0]!;
+      if (first.policy_hash !== null) out.policyHash = first.policy_hash;
+      if (first.verify_mode !== null) out.verifyMode = first.verify_mode;
+      const ends = orders.map((o) => o.ended_at).filter((e): e is number => e !== null);
+      if (ends.length) out.minutes = (Math.max(...ends) - first.created_at) / 60_000;
+      return out;
+    },
+    interventionsFor(orderIds) {
+      if (orderIds.length === 0) return 0;
+      const marks = orderIds.map(() => "?").join(",");
+      const n = (sql: string): number => (db.query(sql).get(...orderIds) as { n: number }).n;
+      return (
+        n(`SELECT count(*) AS n FROM decisions WHERE kind = 'decision' AND order_id IN (${marks})`) +
+        n(`SELECT count(*) AS n FROM events WHERE kind = 'approval_timeout' AND order_id IN (${marks})`) +
+        n(`SELECT count(*) AS n FROM plans WHERE status IN ('approved', 'executing', 'done') AND order_id IN (${marks})`)
+      );
+    },
     queueDispatcherReport(project, text, at = Date.now(), cause) {
       const r = db
         .query(`INSERT INTO dispatcher_inbox (project, text, at, cause_msg_id, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id`)
