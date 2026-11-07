@@ -104,8 +104,9 @@ export interface LaneWorktreeEnd {
   dirty?: string[];
 }
 
-/** End the lane: keep a dirty worktree; else remove it, and delete the branch when it has no commits. */
-export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: GitRunner = gitWrite): LaneWorktreeEnd {
+/** End the lane: keep a dirty worktree; else remove it, and delete the branch when it has no commits.
+ *  `keepBranch` (a PR lane, ADR-0097): the branch is the PR's own and is never deleted. */
+export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: GitRunner = gitWrite, opts: { keepBranch?: boolean } = {}): LaneWorktreeEnd {
   const count = Number(run(projectFolder, ["rev-list", "--count", `${wt.baseSha}..refs/heads/${wt.branch}`])?.trim() ?? "0") || 0;
   const status = run(wt.path, ["status", "--porcelain", "--untracked-files=all"]);
   const dirty = status === undefined ? undefined : uncommittedFrom(status, "");
@@ -114,7 +115,7 @@ export function endLaneWorktree(projectFolder: string, wt: LaneWorktree, run: Gi
     return { ...base, removed: false, branchDeleted: false, ...(dirty?.length ? { dirty } : {}) };
   }
   const removed = run(projectFolder, ["worktree", "remove", "--", wt.path]) !== undefined;
-  const branchDeleted = removed && count === 0 && run(projectFolder, ["branch", "-d", "--", wt.branch]) !== undefined;
+  const branchDeleted = removed && !opts.keepBranch && count === 0 && run(projectFolder, ["branch", "-d", "--", wt.branch]) !== undefined;
   return { ...base, removed, branchDeleted };
 }
 

@@ -18,7 +18,7 @@ import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
-import { createLaneWorktree, endLaneWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
+import { createLaneWorktree, createPrWorktree, endLaneWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -30,7 +30,8 @@ import type { WhatChangedCfg } from "./diagnose-cfg";
 import type { CauseGateCtx, CauseRow } from "./cause";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import type { FollowUpTiming, Order, SessionInfo } from "../types";
+import type { FollowUpTiming, Order, Provider, SessionInfo } from "../types";
+import { raise } from "./attention";
 import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg, WorkerShellCfg } from "../config";
 import type { Priority } from "./priority";
 import { askOperatorTool } from "./ask-operator-tool";
@@ -343,6 +344,21 @@ export interface DispatchDeps {
 }
 
 /** Re-derive a thread's state; best-effort (ADR-0010). */
+/** The `pr_diverged` item (ADR-0097 §5.4): the local PR branch is behind or diverged from the PR head, so no round
+ *  runs. Source `loop`, key `link:<id>` (one item per link), both shas in the facts. Contained. */
+function raisePrDiverged(ledger: Ledger, linkId: number, error: string, shas: { local: string; remote: string }, at: number): void {
+  faults.guard("dispatch.prDiverged", () => {
+    const link = ledger.prLinkById(linkId);
+    if (!link) return;
+    raise(ledger, {
+      project: link.project, folder: link.folder, source: "loop", kind: "pr_diverged", key: `link:${link.id}`, severity: "normal", url: link.url,
+      title: `${link.project}#${link.number}: the local branch ${link.headBranch} differs from the PR`,
+      detail: `${error}. No round runs until the branch is reconciled.`,
+      facts: { pr: link.number, repo: link.repo, branch: link.headBranch, local: shas.local.slice(0, 12), remote: shas.remote.slice(0, 12) },
+    }, at);
+  }, { linkId });
+}
+
 function refreshThread(deps: Pick<DispatchDeps, "trace">, threadId: number | undefined): void {
   if (deps.trace && threadId !== undefined) faults.guard("dispatch.refreshThread", () => deps.trace!.refreshThread(threadId), { threadId });
 }
@@ -706,7 +722,14 @@ export async function dispatchToProject(
     parentOrderId?: string;
     /** Run as a side lane beside the project's main task (ADR-0057): its own fresh session, governed
      *  by its kind; `todoId` names it (and a `code` lane's branch). Absent = the main lane. */
-    lane?: { kind: LaneKind; todoId?: number; customer?: true };
+    lane?: {
+      kind: LaneKind; todoId?: number; customer?: true;
+      /** A `pr` lane (ADR-0097): the PR's head branch, its remote, its link and its number (the worktree is `<project>-pr-<number>`). */
+      pr?: { branch: string; remote: string; linkId: number; number: number };
+    };
+    /** A `pr` lane's run forks this session instead of starting fresh (ADR-0097 §5.4): `resume` + `forkSession`,
+     *  only when this worker SDK minted it. The owner's session itself is not changed. */
+    forkFrom?: { sessionId: string; provider: Provider };
     /** The order's size (ADR-0072). Absent = big (today's flow). Codex own work, a team order and
      *  `sizes.enabled: false` always run big, with no guard. */
     size?: OrderSize;
@@ -831,6 +854,21 @@ export async function dispatchToProject(
     }
     laneWt = wt;
   }
+  // A `pr` side lane works in a worktree on the PR's own branch (ADR-0097 §5.4). A refusal never runs the round:
+  // a branch behind or diverged from the PR head also raises a `pr_diverged` item with both shas.
+  if (sideKind === "pr") {
+    const pr = opts.lane?.pr;
+    const wt = pr
+      ? createPrWorktree(folder, pr.branch, pr.remote, (deps.lanes ?? DEFAULT_LANES_CFG).worktreeRoot, `${basename(folder)}-pr-${pr.number}`)
+      : { error: "this PR lane has no branch to work on" };
+    if ("error" in wt) {
+      event("dispatch_refused", { data: { project, workClass, reason: "pr_worktree", error: wt.error } });
+      if ("diverged" in wt && wt.diverged && pr) raisePrDiverged(deps.ledger, pr.linkId, wt.error, wt.diverged, now());
+      hooks.onRefused?.("pr_worktree");
+      return `Not started: the PR round could not get a worktree (${wt.error}).`;
+    }
+    laneWt = wt;
+  }
   // Reuse an already-open session for this folder (resume it) instead of duplicating it as
   // "<name>-2"; only register a fresh entry when nothing is open for the folder.
   // A side lane never reuses the main session: it is a fresh, single-brief session of its own.
@@ -879,7 +917,12 @@ export async function dispatchToProject(
     customerScratch ??= mkdtempSync(join(tmpdir(), "neo-customer-"));
     return customerSandbox({ cwd: folder, writable: [customerScratch], denyWrite: [folder], home: homedir() });
   };
-  const sessionLane = sideKind ? { kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}) } : undefined;
+  const sessionLane = sideKind
+    ? {
+        kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}),
+        ...(sideKind === "pr" && opts.lane?.pr ? { pr: { branch: opts.lane.pr.branch, remote: opts.lane.pr.remote, linkId: opts.lane.pr.linkId } } : {}),
+      }
+    : undefined;
 
   // Build + record the order with its BASE task (project-docs preamble only — no memory snapshot
   // yet). This happens BEFORE the busy-guard check below (existing && wasRunning can still refuse
@@ -888,7 +931,7 @@ export async function dispatchToProject(
   // the background continuation, once the resume id that will actually be used for this run is
   // settled (see the comment down there) — never here, so a resumed sub-session never gets a
   // repeated "authoritative ground truth" block stacked mid-conversation.
-  const laneTask = sideKind ? `${customer ? customerPreamble(sideKind, project, laneWt) : lanePreamble(sideKind, project, laneWt)}\n\n${task}` : task;
+  const laneTask = sideKind ? `${customer ? customerPreamble(sideKind, project, laneWt) : lanePreamble(sideKind, project, laneWt && sideKind === "pr" && opts.lane?.pr ? { ...laneWt, remote: opts.lane.pr.remote } : laneWt)}\n\n${task}` : task;
   const workerTask = teamAgents ? teamLeadPreamble(laneTask) : laneTask;
   /** The brief at its size; the run swaps it for the big one if its guard cannot be made (fail closed). */
   const sizedBrief = briefForSize(size, workerTask);
@@ -1054,8 +1097,10 @@ export async function dispatchToProject(
   // Only ever resume an id this worker SDK minted — a Codex thread id fed to Claude (or vice
   // versa) is rejected outright, and before the ownership check that read as an API failure.
   const worker = ownWork;
+  // A `pr` lane may fork the PR owner's session (ADR-0097 §5.4): a side copy, only an id this worker SDK minted.
+  const forkResume = sideKind === "pr" && opts.forkFrom && canResumeWith(opts.forkFrom.provider, worker) ? opts.forkFrom.sessionId : undefined;
   const resume = sideKind
-    ? undefined // a side lane always starts fresh — never the main session's context
+    ? forkResume // any other side lane always starts fresh — never the main session's context
     : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
       deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
       undefined;
@@ -1778,6 +1823,7 @@ export async function dispatchToProject(
       },
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
+        ...(forkResume && gatedResume === forkResume ? { forkSession: true } : {}),
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
         instructionFiles: runInstructionGuard,
         ...(causeGate ? { causeGate } : {}),
@@ -1979,7 +2025,7 @@ export async function dispatchToProject(
     const good = ok && !timedOut && !reloading;
     const failure = good
       ? undefined
-      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : undefined;
+      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : !result.ok && result.resumeMissing && forkResume ? "resume_missing" : undefined;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
     const summary = atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
@@ -2165,7 +2211,7 @@ export async function dispatchToProject(
       // observer only
     }
     // A `code` side lane's worktree goes now (kept when dirty); the queue merges or raises the branch.
-    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
+    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!, undefined, { keepBranch: sideKind === "pr" }), { folder }) : undefined;
     cleanScratch();
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
@@ -2220,7 +2266,7 @@ export async function dispatchToProject(
       // observer only
     }
     for (const threadId of answered) refreshThread(deps, threadId);
-    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
+    const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!, undefined, { keepBranch: sideKind === "pr" }), { folder }) : undefined;
     cleanScratch();
     try {
       await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });

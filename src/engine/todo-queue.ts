@@ -34,6 +34,8 @@ import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG, customerHostFacts, placeCustomerBrief, type CustomerPlacement } from "./customer-session";
 import { git } from "./git-read";
+import { remoteFor } from "./lane-worktree";
+import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { customerMergeBrief } from "./customer-session";
 // The console's catalogues are the one source of the customer-branch item text (AR and EN).
 import EN_CONSOLE from "../frontends/web/locales/en/console.json";
@@ -91,6 +93,9 @@ export interface TodoQueueDeps {
   /** A better summary line for a new todo (ADR-0059): an accepted line, or undefined to keep the
    *  deterministic one. Absent = no AI summary. */
   summarize?: (t: TodoRow) => Promise<string | undefined>;
+  /** The `pr` config (ADR-0097), read live: `reactions.forkOwner` decides whether a PR-lane round forks the owner's
+   *  session. Absent = DEFAULT_PR_CFG. */
+  pr?: () => PrCfg;
 }
 
 export interface TodoQueue {
@@ -121,6 +126,10 @@ export interface TodoQueue {
       acceptance?: AcceptanceItem[];
       /** The incident this todo fixes (WCCA W2, ADR-0086); stored on the todo. One open todo per incident. */
       incidentId?: number;
+      /** The PR link and round this todo answers (ADR-0097); engine callers only. With `lane: "side"` and kind `pr`
+       *  it runs in a PR-lane worktree. A round already queued for the pair makes no second todo. */
+      prLinkId?: number;
+      prRound?: number;
     },
     deps: DispatchDeps,
     replyChat: number,
@@ -308,7 +317,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** A side todo that cannot be a side lane here (lanes off, Codex, no worktree) joins the main queue —
    *  its work is never lost. */
+  /** A PR round that cannot start as its lane (Codex, lanes off, no worktree, a diverged branch) fails with the text:
+   *  it never joins the main queue, where it would work on the wrong branch (ADR-0097). The gate raises the next round. */
+  const failPrRound = (t: TodoRow, text: string): void => {
+    ledger.updateTodo(t.id, { status: "failed", endedAt: now(), result: text, failure: "pr_lane" });
+    ledger.recordEvent("todo_pr_round_failed", { folder: t.folder, data: { project: t.project, id: t.id, link: t.prLinkId, round: t.prRound, reason: text }, cause: t.cause });
+  };
   const toMainLane = (t: TodoRow, why: string, deps?: DispatchDeps): void => {
+    if (t.laneKind === "pr") return failPrRound(t, `Not started: a PR round needs its own lane (${why}).`);
     // Customer work never runs in the main lane (ADR-0093): it is cancelled, not moved.
     if (t.createdBy === "customer") {
       dropCustomer(t, `Not started: customer work never runs in the main lane (${why})`, deps, "todo_lane_moved", { kind: t.laneKind, reason: why, cancelled: true });
@@ -372,6 +388,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const requeuesBig = (t: TodoRow, e: { ok: boolean; failure?: string; size?: SizeEnd }): boolean => {
     // Customer work is big from the start and never joins the main queue (ADR-0093).
     if (t.createdBy === "customer") return false;
+    // A PR round has no plan gate and must never reach the main folder: it ends as it is (ADR-0097).
+    if (t.laneKind === "pr") return false;
     if (!e.ok && !classifyEnd(e.failure).transient) return false;
     if (e.size?.requeue && t.lane === "main") return true;
     return t.lane === "side" && e.size?.size === "big" && !e.size.late;
@@ -423,6 +441,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** Spec §5: a brief delivered into the operator's own session stays done, and its line says Neo did not verify it. */
   const unverifiedTail = (t: TodoRow, l: TodoLauncher): string => (l.deps.verify && l.deps.verify.modeFor(t.project) !== "off" ? " — not verified by Neo (your open session)" : "");
 
+  /** The `lane` (and `forkFrom`) a PR-lane todo starts with: its link's branch, the remote that names the repository,
+   *  and, on its first run only, the owner's session when `pr.reactions.forkOwner` is on (a retry starts cold). */
+  const prLaneOf = (t: TodoRow): Pick<DispatchOpts, "lane" | "forkFrom"> => {
+    const link = t.prLinkId !== undefined ? ledger.prLinkById(t.prLinkId) : undefined;
+    const remote = link ? remoteFor(t.folder, link.repo) : undefined;
+    // No link or remote: dispatch refuses the lane (no branch), and the todo fails with that text.
+    if (!link || !remote) return { lane: { kind: "pr", todoId: t.id } };
+    const fork = (q.pr?.() ?? DEFAULT_PR_CFG).reactions.forkOwner && t.startedAt === undefined && link.sdkSessionId && link.sdkProvider;
+    return {
+      lane: { kind: "pr", todoId: t.id, pr: { branch: link.headBranch, remote, linkId: link.id, number: link.number } },
+      ...(fork ? { forkFrom: { sessionId: link.sdkSessionId!, provider: link.sdkProvider! } } : {}),
+    };
+  };
+
   /** Start one todo through dispatchToProject, recording what happened on the row. */
   const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean): Promise<LaunchOutcome> => {
     // The origin check (ADR-0093): a customer todo starts only with the customer launcher, any other todo
@@ -444,7 +476,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       workClass: t.workClass,
       cause: t.cause,
       parentOrderId: parents.get(t.id),
-      ...(t.lane === "side" && t.laneKind ? { lane: { kind: t.laneKind, todoId: t.id } } : {}),
+      ...(t.lane === "side" && t.laneKind === "pr" ? prLaneOf(t) : t.lane === "side" && t.laneKind ? { lane: { kind: t.laneKind, todoId: t.id } } : {}),
       size: t.size,
       todoId: t.id,
       workKind: dispatchWorkKind(t),
@@ -594,6 +626,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     return ledger.listEvents({ kind: "verify_started", orderId: id, limit: 1 }).length > 0 && ledger.listEvents({ kind: "dispatch_end", orderId: id, limit: 1 }).length === 0;
   };
 
+  /** A PR round's todo ended (spec §5.6): the link's `updatedAt` and last round verdict are recorded (the order's
+   *  verdict; without one, `unverified` for a good end and `failed` for a bad one). No state changes. Contained. */
+  const onRoundEnd = (t: TodoRow, end: TodoEnd): void =>
+    void faults.guard("todo.onRoundEnd", () => {
+      const verdict = ledger.orderFacts(end.orderId).verdict ?? (end.ok ? "unverified" : "failed");
+      ledger.updatePrLink(t.prLinkId!, { lastRoundVerdict: verdict }, now());
+    }, { todo: t.id });
+
   /** A dispatch run of a todo ended: record it, apply the failure policy, release the next one,
    *  and send the operator ONE line about the transition (none when the queue is empty). */
   const finish = async (raw: TodoEnd, l: TodoLauncher): Promise<void> => {
@@ -669,6 +709,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
     const closed = end.ok && !awaiting && !parkedOn && !cont && t.cause && t.createdBy !== "customer" ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
+    if (t.prLinkId !== undefined && !again && !cont && !parkedOn && !awaiting) onRoundEnd(t, end);
     refresh(launcher()?.deps ?? l.deps, t.cause);
     if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
       ledger.setTodoPaused(t.folder, `#${t.id} failed`, now());
@@ -792,7 +833,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // continues on it), so a half-done change is never queued for merging, nor merged twice.
     // One waiting for the operator's check is held: its merge is queued when they accept (acceptTodo).
     const heldForCheck = ledger.todoById(t.id)?.status === "awaiting-acceptance";
-    if (w && w.commits > 0 && end.ok) {
+    // A PR lane queues no merge todo (ADR-0097): its commits stay on the PR's own branch until the operator approves a push.
+    if (w && w.commits > 0 && end.ok && t.laneKind !== "pr") {
       if (heldForCheck) {
         ledger.recordEvent("todo_lane_merge_held", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, branch: w.branch, base: w.base, commits: w.commits }, cause: t.cause });
       } else {
@@ -826,7 +868,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         : `${t.project}: side #${t.id} (${kind}) failed`;
     const tail = [
       merge ? `queued #${merge.id} to merge ${w!.branch} into ${w!.base}` : "",
-      w && w.commits > 0 && !end.ok ? `branch ${w.branch} kept (${w.commits} commit${w.commits === 1 ? "" : "s"}, not merged)` : "",
+      w && w.commits > 0 && t.laneKind === "pr" ? `${w.commits} commit${w.commits === 1 ? "" : "s"} on ${w.branch}, not pushed (a push asks you)` : "",
+      w && w.commits > 0 && !end.ok && t.laneKind !== "pr" ? `branch ${w.branch} kept (${w.commits} commit${w.commits === 1 ? "" : "s"}, not merged)` : "",
       w && w.commits > 0 && awaiting && t.createdBy === "customer" ? `branch ${w.branch} (${w.commits} commit${w.commits === 1 ? "" : "s"}) waits for your check, not merged` : "",
       w?.dirty?.length ? `its worktree kept with ${w.dirty.length} uncommitted file${w.dirty.length === 1 ? "" : "s"}` : "",
       cont ? (cont.status === "waiting" ? `side #${cont.id} waits for your answer` : `continuing as side #${cont.id} with your answer`) : "",
@@ -880,6 +923,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (r.kind !== "refused") {
         // A side lane is always its own run; `delivered` cannot happen, but it is not a refusal either.
         started.push({ t: ledger.todoById(next.id)!, l: lnch });
+        continue;
+      }
+      if (r.reason === "pr_worktree") {
+        failPrRound(next, r.text);
+        refresh(lnch.deps, next.cause);
         continue;
       }
       if (r.reason.startsWith("lane_")) {
@@ -1070,6 +1118,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const open = ledger.todosForIncident(p.incidentId).find((t) => OPEN_INCIDENT_TODO.has(t.status));
         if (open) return `incident #${p.incidentId} already has an open todo (#${open.id}, ${open.status}) — no second one was made.`;
       }
+      // One todo per PR round (the unique index also holds it): a second submit of the pair is "already queued".
+      if (p.prLinkId !== undefined && p.prRound !== undefined) {
+        const have = ledger.todoForRound(p.prLinkId, p.prRound);
+        if (have) return `round ${p.prRound} of PR link #${p.prLinkId} is already queued (todo #${have.id}, ${have.status}) — no second one was made.`;
+      }
       const folder = resolveProject(p.project, deps.workRoot ?? q.dispatchOpts?.root, q.dispatchOpts?.desks ?? DESKS_DIR);
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
       const traced = { cause: p.cause, parentOrderId: p.parentOrderId };
@@ -1092,6 +1145,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...(p.workKind ? { workKind: p.workKind } : {}),
         ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}),
         ...(p.incidentId !== undefined ? { incidentId: p.incidentId } : {}),
+        ...(p.prLinkId !== undefined && p.prRound !== undefined ? { prLinkId: p.prLinkId, prRound: p.prRound } : {}),
       };
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, forced }, cause: p.cause });
@@ -1099,9 +1153,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // A side brief (ADR-0057) for a project whose main lane cannot take it now runs beside it, or
       // waits for a side slot. For a free project it simply runs in the main lane, below. A big one runs
       // in the main lane: a big order needs the plan gate, which a side lane does not have (ADR-0072).
-      let sideNote = sideKind && sized.size === "big" ? " (not as a side lane: a big order runs in the main lane, where its plan waits for the operator's approval)" : "";
-      if (sideKind && sized.size !== "big" && mustWait) {
+      // A PR round is always its own lane, free project or not, whatever its size: the main folder is on another branch.
+      let sideNote = sideKind && sideKind !== "pr" && sized.size === "big" ? " (not as a side lane: a big order runs in the main lane, where its plan waits for the operator's approval)" : "";
+      if (sideKind && (sideKind === "pr" || (sized.size !== "big" && mustWait))) {
         const can = sideCheck(folder, deps, p.workClass, sideKind);
+        if ("queue" in can && sideKind === "pr") return `PR round not queued: it needs a side lane of its own, and ${can.queue}.`;
         if ("queue" in can) {
           sideNote = ` (not as a side lane: ${can.queue})`;
         } else {
@@ -1115,6 +1171,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           if ("ok" in can) {
             const r = await launch(t, { deps, replyChat }, false);
             if (r.kind !== "refused") return `${r.text} (todo #${t.id})${said}`;
+            if (r.reason === "pr_worktree") {
+              failPrRound(t, r.text);
+              refresh(deps, p.cause);
+              return r.text;
+            }
             if (r.reason.startsWith("lane_")) {
               toMainLane(t, r.reason);
               return `${r.text} — so it was queued in the main lane as #${t.id} instead; it starts after the work ahead of it.${said}`;

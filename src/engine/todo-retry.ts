@@ -8,7 +8,7 @@
 const PERMANENT_API = new Set(["invalid_request", "model_not_found", "max_output_tokens"]);
 
 /** Engine-side reasons a run stopped before its work was done (see TodoEnd.failure in dispatch). */
-const TRANSIENT = new Set(["stall", "reload", "restart", "checkpoint", "launch"]);
+const TRANSIENT = new Set(["stall", "reload", "restart", "checkpoint", "launch", "resume_missing"]);
 
 export type EndClass = { transient: true; reason: string } | { transient: false };
 
