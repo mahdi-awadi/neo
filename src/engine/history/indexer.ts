@@ -14,7 +14,9 @@ import type { HistoryFeedRow, HistoryOrderRow, HistoryTable, Ledger } from "../l
 import { cronDueBetween } from "../trigger";
 import type { HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
-import { relinkedMeta, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
+import type { GitRead } from "../git-read";
+import { candidateRefs, createPathChecker } from "./provenance";
+import { relinkedMeta, type HeadMove, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
 import { paragraphHashes } from "./extract";
 import { countRule, type FirewallCounts, type FirewallRule } from "./firewall";
 import type { MeaningOffReason, QueryGate } from "./services";
@@ -59,6 +61,8 @@ export interface IndexerDeps {
   ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById" | "runCommitsForOrder" | "runCommitsOf" | "todosForIncident">;
   /** The repo feed (commits, ADRs, terms, auto-memory notes). Absent, or `history.repos.enabled` off = no repo step. */
   repoFeed?: RepoFeed;
+  /** The bounded git reader of the paths step (code references, W7 §6.3). Absent, or `history.provenance.enabled` off = no paths step. */
+  gitRead?: GitRead;
   cfg: HistoryCfg;
   /** `observability.prodTelemetry`, read at each pass; absent = `"never"` (a production incident's text is not indexed). */
   prodTelemetry?: () => "never" | "redacted";
@@ -230,6 +234,12 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     return x.ref !== undefined ? { op: "drop", ref: x.ref, rule: x.rule } : { op: "skip", rule: x.rule };
   }
 
+  /** The code references an entry names go to `source_paths` as pending; the paths step anchors and checks them (no git here). */
+  function recordPaths(src: SourceExtract): void {
+    if (!provenanceOn) return;
+    store.setSourcePaths(src.ref, candidateRefs(src, cfg.provenance, deps.workRoot).map((c) => ({ project: c.project, path: c.path, from: c.from, to: c.to })));
+  }
+
   function apply(o: Op, now: number, r: IndexReport, rules: FirewallCounts): void {
     if (o.op === "relink") {
       const ex = store.getSource(o.ref);
@@ -267,6 +277,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const existing = store.getSource(src.ref);
     if (existing && existing.hash === src.hash && existing.goneAt === undefined) {
       r.sources.unchanged++;
+      if (!src.keepText) recordPaths(src); // an entry stored before provenance existed gets its references too
       return;
     }
     let chunks: ChunkInput[];
@@ -285,6 +296,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const { text: _text, keepText: _keep, firewall, ...input } = src;
     const put = store.putSource({ ...input, meta }, chunks, now);
     if (put.tombstoned) return;
+    if (!src.keepText || !existing) recordPaths(src);
     r.sources.indexed++;
     if (firewall) countRule(rules, firewall); // indexed with its text cut down (a production incident)
     r.chunks.added += put.added;
@@ -574,6 +586,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const nextSt: ReconcileState = res.done ? { ...st, phase: "orphans", after: undefined } : { ...st, after: res.project };
         await writeRepo(res.batch, now, r, rules, () => saveReconcile(nextSt));
         reportRepos(res.batch, now, r);
+        headMoves.push(...res.batch.moves);
         st = nextSt;
         budget -= Math.max(1, res.batch.report.items);
         continue;
@@ -639,9 +652,13 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   // ── The repo feed (W7 §5) ───────────────────────────────────────────────────────────────────────────
 
   const repoFeed = cfg.repos.enabled ? deps.repoFeed : undefined;
+  const provenanceOn = cfg.provenance.enabled;
+  const checker = provenanceOn && deps.gitRead ? createPathChecker({ read: deps.gitRead, store, cfg, beforeEach: hold }) : undefined;
   /** After the ledger tables the weekly reconcile checks the repositories (when there is a repo feed). */
   const tailPhase = (reason: ReconcileReason): ReconcileState["phase"] => (reason === "weekly" && repoFeed ? "repos" : "orphans");
   const repoErrorAt = new Map<string, number>();
+  /** Moves of HEAD the repo steps reported, for the next paths step (§6.3 step 4). */
+  const headMoves: HeadMove[] = [];
 
   function applyRepoOp(o: RepoOp, now: number, r: IndexReport, rules: FirewallCounts): void {
     if (o.op === "put") {
@@ -697,6 +714,15 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     const batch = await repoFeed.next(now, Math.max(1, cfg.repos.itemsPerPass));
     await writeRepo(batch, now, r, rules, () => {});
     reportRepos(batch, now, r);
+    headMoves.push(...batch.moves);
+  }
+
+  /** The paths step: anchor pending references and re-check those a move of HEAD touched (§6.3). */
+  async function paths(now: number): Promise<void> {
+    const moves = headMoves.splice(0);
+    if (!checker) return;
+    const rep = await checker.step(moves, now);
+    if (rep.checked > 0) events("history_paths", { ...rep });
   }
 
   async function embed(now: number, r: IndexReport): Promise<void> {
@@ -890,6 +916,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     await step("feed", () => feed(now, r, rules, boilerplate));
     await step("reconcile", () => reconcile(now, r, rules, boilerplate));
     await step("repos", () => repos(now, r, rules));
+    await step("paths", () => paths(now));
     await step("embed", () => embed(now, r));
     await step("upload", () => upload(now, r));
     await step("retire", () => retire(now));

@@ -129,7 +129,7 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
     : undefined;
   const indexer = createIndexer({
     store, ledger: deps.ledger, cfg, workRoot: deps.workRoot, embedder, vectors, ...(next ? { next } : {}), events, gate, pid,
-    ...(repoFeed ? { repoFeed } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
+    ...(repoFeed ? { repoFeed } : {}), ...(deps.read ? { gitRead: deps.read } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
   });
   const saves = createSessionLimiter(cfg.remember.perSessionHour, HOUR);
   const searches = createSessionLimiter(cfg.search.perSessionMinute, MINUTE);

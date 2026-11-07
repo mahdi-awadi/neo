@@ -81,6 +81,38 @@ export interface RepoFileRow {
   seenAt: number;
 }
 
+/** The state of one code reference (`source_paths.state`, spec §13). */
+export type PathState = "pending" | "ok" | "changed" | "moved" | "gone" | "unknown";
+
+/** A code reference an entry names (`source_paths`); 0/0 lines = the whole file. */
+export interface SourcePathRow {
+  ref: string;
+  project: string;
+  path: string;
+  from: number;
+  to: number;
+  anchor?: string;
+  anchorHash?: string;
+  state: PathState;
+  nowPath?: string;
+  nowFrom?: number;
+  nowTo?: number;
+  checkedHead?: string;
+  checkedAt?: number;
+}
+
+/** What the paths step learns about one row. */
+export interface SourcePathResult {
+  state: Exclude<PathState, "pending">;
+  anchor?: string;
+  anchorHash?: string;
+  nowPath?: string;
+  nowFrom?: number;
+  nowTo?: number;
+  checkedHead: string;
+  checkedAt: number;
+}
+
 export interface SourceInput {
   ref: string;
   kind: HistoryKind;
@@ -260,6 +292,22 @@ export interface HistoryStore {
   dropRepoFile(project: string, path: string): void;
   /** Forget every file signature of a project, so the next scan reads all its files again. */
   resetRepoFileSigs(project: string): void;
+  // ---- Code references (W7 §13, `source_paths`) ----
+  /** Make `refs` the rows of one source: new ones are `pending`, a row that is still named keeps its state, the rest go. */
+  setSourcePaths(ref: string, refs: Array<{ project: string; path: string; from: number; to: number }>): void;
+  /** The rows of these sources, in ref and path order. */
+  sourcePathsOf(refs: string[]): SourcePathRow[];
+  /** Pending rows of projects that have a repository cursor, at most `limit`, skipping `skipProjects`. */
+  pendingSourcePaths(limit: number, skipProjects?: string[]): SourcePathRow[];
+  /** Pending rows of projects that have a repository cursor. */
+  countPendingSourcePaths(): number;
+  /** Write what the check found for one row. */
+  resolveSourcePath(row: Pick<SourcePathRow, "ref" | "path" | "from" | "to">, result: SourcePathResult): void;
+  /** Delete one row (the path never existed). */
+  dropSourcePath(row: Pick<SourcePathRow, "ref" | "path" | "from" | "to">): void;
+  /** A move of HEAD touched these files: every row of the project that names one (as its path or where it went) is
+   *  `pending` again; a rename also records the new path. Returns the rows marked. */
+  touchSourcePaths(project: string, changes: Array<{ path: string; newPath?: string }>): number;
   /** Take or refresh the writer lock for `pid`. A lock of another pid whose heartbeat is younger than
    *  `lockStaleMs` is live: the answer names it. */
   takeLock(pid: number, now: number): LockResult;
@@ -316,6 +364,17 @@ const mapHead = (r: RepoHeadDbRow): RepoHeadRow => ({
   project: r.project, folder: r.folder, tips: JSON.parse(r.tips) as Record<string, string>,
   ...(r.files_head !== null ? { filesHead: r.files_head } : {}), ...(r.scanned_at !== null ? { scannedAt: r.scanned_at } : {}),
   ...(r.ok_at !== null ? { okAt: r.ok_at } : {}), fails: r.fails,
+});
+
+interface PathDbRow {
+  ref: string; project: string; path: string; line_from: number; line_to: number; anchor: string | null; anchor_hash: string | null; state: PathState;
+  now_path: string | null; now_from: number | null; now_to: number | null; checked_head: string | null; checked_at: number | null;
+}
+const mapPath = (r: PathDbRow): SourcePathRow => ({
+  ref: r.ref, project: r.project, path: r.path, from: r.line_from, to: r.line_to, state: r.state,
+  ...(r.anchor !== null ? { anchor: r.anchor } : {}), ...(r.anchor_hash !== null ? { anchorHash: r.anchor_hash } : {}),
+  ...(r.now_path !== null ? { nowPath: r.now_path } : {}), ...(r.now_from !== null ? { nowFrom: r.now_from } : {}), ...(r.now_to !== null ? { nowTo: r.now_to } : {}),
+  ...(r.checked_head !== null ? { checkedHead: r.checked_head } : {}), ...(r.checked_at !== null ? { checkedAt: r.checked_at } : {}),
 });
 
 /** Open (or create) `history.db` at `path`, migrated to the newest version and set to mode 0600. A file that
@@ -895,6 +954,60 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
 
     resetRepoFileSigs(project) {
       db.query(`UPDATE repo_files SET sig = '' WHERE project = ?`).run(project);
+    },
+
+    setSourcePaths(ref, refs) {
+      const keep = new Set<string>();
+      const ins = db.query(`INSERT OR IGNORE INTO source_paths (ref, project, path, line_from, line_to) VALUES (?, ?, ?, ?, ?)`);
+      for (const r of refs) {
+        ins.run(ref, r.project, r.path, r.from, r.to);
+        keep.add(`${r.path}\0${r.from}\0${r.to}`);
+      }
+      const have = db.query(`SELECT path, line_from, line_to FROM source_paths WHERE ref = ?`).all(ref) as Array<{ path: string; line_from: number; line_to: number }>;
+      const del = db.query(`DELETE FROM source_paths WHERE ref = ? AND path = ? AND line_from = ? AND line_to = ?`);
+      for (const h of have) if (!keep.has(`${h.path}\0${h.line_from}\0${h.line_to}`)) del.run(ref, h.path, h.line_from, h.line_to);
+    },
+
+    sourcePathsOf(refs) {
+      const out: SourcePathRow[] = [];
+      for (let i = 0; i < refs.length; i += 500) {
+        const part = refs.slice(i, i + 500);
+        out.push(...(db.query(`SELECT * FROM source_paths WHERE ref IN (${inList(part.length)}) ORDER BY ref, path, line_from, line_to`).all(...part) as PathDbRow[]).map(mapPath));
+      }
+      return out;
+    },
+
+    pendingSourcePaths(limit, skipProjects = []) {
+      const skip = skipProjects.length ? ` AND project NOT IN (${inList(skipProjects.length)})` : "";
+      return (db
+        .query(`SELECT * FROM source_paths WHERE state = 'pending' AND project IN (SELECT project FROM repo_heads)${skip} ORDER BY project, ref, path, line_from, line_to LIMIT ?`)
+        .all(...skipProjects, limit) as PathDbRow[]).map(mapPath);
+    },
+
+    countPendingSourcePaths() {
+      return (db.query(`SELECT COUNT(*) AS n FROM source_paths WHERE state = 'pending' AND project IN (SELECT project FROM repo_heads)`).get() as { n: number }).n;
+    },
+
+    resolveSourcePath(row, x) {
+      db.query(
+        `UPDATE source_paths SET state = ?, anchor = COALESCE(?, anchor), anchor_hash = COALESCE(?, anchor_hash), now_path = ?, now_from = ?, now_to = ?,
+           checked_head = ?, checked_at = ? WHERE ref = ? AND path = ? AND line_from = ? AND line_to = ?`,
+      ).run(x.state, x.anchor ?? null, x.anchorHash ?? null, x.nowPath ?? null, x.nowFrom ?? null, x.nowTo ?? null, x.checkedHead, x.checkedAt, row.ref, row.path, row.from, row.to);
+    },
+
+    dropSourcePath(row) {
+      db.query(`DELETE FROM source_paths WHERE ref = ? AND path = ? AND line_from = ? AND line_to = ?`).run(row.ref, row.path, row.from, row.to);
+    },
+
+    touchSourcePaths(project, changes) {
+      return db.transaction(() => {
+        let n = 0;
+        const stmt = db.query(
+          `UPDATE source_paths SET state = 'pending', now_path = COALESCE(?, now_path) WHERE project = ? AND (path = ? OR now_path = ?)`,
+        );
+        for (const c of changes) n += stmt.run(c.newPath ?? null, project, c.path, c.path).changes;
+        return n;
+      })();
     },
 
     close() {
