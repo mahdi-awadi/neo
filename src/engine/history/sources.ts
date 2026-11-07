@@ -8,7 +8,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, resolve, sep } from "node:path";
 import { explainAttention } from "../attention-explain";
+import { causeLine, type CauseRow } from "../cause";
 import type { AttentionRow, DecisionRow, HistoryOrderRow, HistoryOutcomeRow, HistoryRowMap, HistoryTable, Ledger, MessageRow, OrderLineage, PlanRow, ThreadOrigin, TodoRow } from "../ledger";
+import type { IncidentRow } from "../incidents";
 import { STORED_TEXT_PATTERNS } from "../text-scan";
 import { noteView } from "../project-notes";
 import { findSecret } from "../secret-patterns";
@@ -31,6 +33,12 @@ export interface SourceLookups extends FirewallLookups {
   customerDelivery(folder: string, from: number, to: number, self?: string): boolean;
   todo(id: number): TodoSourceRow | undefined;
   thread(id: number): { origin: ThreadOrigin; project?: string } | undefined;
+  /** One cause by id (the incident's linked cause). */
+  cause(id: number): CauseRow | undefined;
+  /** The shas of the commits the engine recorded for an order's run (`run_commits`), oldest first, once each. */
+  runCommits(orderId: string): string[];
+  /** The newest todo linked to an incident. */
+  incidentTodo(incidentId: number): number | undefined;
 }
 
 export interface SourceCtx {
@@ -38,6 +46,9 @@ export interface SourceCtx {
   /** Plan folders must resolve inside this folder. */
   workRoot: string;
   cfg: SourcesCfg;
+  /** `observability.prodTelemetry`: a production incident's text is indexed only when this is `"redacted"` (and
+   *  `cfg.prodIncidentText` is set). Absent = `"never"` (fail closed). */
+  prodTelemetry?: "never" | "redacted";
   /** Paragraph hashes that are boilerplate (`store.boilerplate(cfg.boilerplateMinRows)`). */
   boilerplate: ReadonlySet<string>;
 }
@@ -47,6 +58,8 @@ export interface SourceCtx {
 export interface SourceExtract extends SourceInput {
   text: string;
   keepText?: boolean;
+  /** The firewall rule this source was indexed under (its text is cut down): the indexer counts it. */
+  firewall?: FirewallRule;
 }
 
 /** `none`: the row is not (or no longer) a source — an entry under `ref` goes. `wait`: not placed yet.
@@ -59,7 +72,7 @@ export type Extracted =
 
 /** Lookups over the ledger's history reads, cached for one batch. `prime` reads many lineages in one query. */
 export function ledgerLookups(
-  ledger: Pick<Ledger, "historyLineage" | "historyRows" | "threadById" | "historyFolderOrders">,
+  ledger: Pick<Ledger, "historyLineage" | "historyRows" | "threadById" | "historyFolderOrders"> & Partial<Pick<Ledger, "runCommitsForOrder" | "todosForIncident">>,
   cfg: Pick<SourcesCfg, "lineageDepth">,
 ): SourceLookups & { prime(orderIds: string[]): void } {
   const lineages = new Map<string, OrderLineage>();
@@ -100,6 +113,9 @@ export function ledgerLookups(
       if (!todos.has(id)) todos.set(id, ledger.historyRows("project_todos", [String(id)])[0]?.row);
       return todos.get(id);
     },
+    cause: (id) => ledger.historyRows("causes", [String(id)])[0]?.row,
+    runCommits: (orderId) => [...new Set((ledger.runCommitsForOrder?.(orderId) ?? []).map((c) => c.sha))],
+    incidentTodo: (id) => ledger.todosForIncident?.(id).at(-1)?.id,
   };
 }
 
@@ -168,9 +184,13 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
     // A customer todo's result is not the operator's task history (ADR-0093).
     if (t?.createdBy === "customer") return { status: "excluded", ref, rule: "customer_todo" };
     const title = `Result: ${t ? todoLabel(t) : summarizeBrief(briefText(o.task, ctx))}`;
+    const runCommits = ctx.look.runCommits(r.orderId);
     return made(ref, "result", r.orderId, {
       project: t?.project ?? basename(o.folder), at: r.at, title, text: r.summary.trim(),
-      meta: { ...(t ? { todo: t.id } : {}), order: r.orderId, ...(o.threadId !== undefined ? { thread: o.threadId } : {}) },
+      meta: {
+        ...(t ? { todo: t.id } : {}), order: r.orderId, ...(o.threadId !== undefined ? { thread: o.threadId } : {}),
+        ...(runCommits.length ? { runCommits } : {}),
+      },
     });
   },
 
@@ -259,11 +279,77 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
     });
   },
 
-  // T14 (W7) replaces these three: until then the new tables give no source.
-  incidents: (i) => ({ status: "none", ref: `inc:${i.id}` }),
-  causes: (c) => ({ status: "none", ref: `cause:${c.id}` }),
-  run_commits: (c) => ({ status: "none", ref: `commit:${c.folder}/${c.sha}` }),
+  incidents(i, ctx) {
+    const ref = `inc:${i.id}`;
+    // The linked cause follows its order's lineage like any cause; one the firewall refuses is left out.
+    const linked = i.causeId !== undefined ? ctx.look.cause(i.causeId) : undefined;
+    const cause = linked && anchoredVerdict({ orderId: linked.orderId }, ctx.look, "unclassified").verdict === "ok" ? linked : undefined;
+    // Production text is indexed only on both switches (W7 §4.1); otherwise the entry holds the structured fields.
+    const text = i.env !== "prod" || (ctx.cfg.prodIncidentText && ctx.prodTelemetry === "redacted");
+    const day = (ms: number | undefined) => (ms === undefined ? "" : new Date(ms).toISOString().slice(0, 10));
+    const dates = ([["opened", i.openedAt], ["fix verified", i.fixVerifiedAt], ["deployed", i.deployedAt], ["observed", i.observedAt], ["resolved", i.resolvedAt]] as const)
+      .filter(([, at]) => at !== undefined).map(([name, at]) => `${name} ${day(at)}`);
+    const todo = ctx.look.incidentTodo(i.id);
+    const title = text ? i.title : `incident #${i.id} (${i.project}, prod)`;
+    const body = [
+      text ? i.title : "", text ? (i.excerpt ?? "") : "",
+      [`state ${i.state}`, ...dates].join(" · "),
+      `fingerprint ${i.fingerprint}`,
+      cause ? causeLine(cause) : "",
+      i.fixSha ? `fix ${i.fixSha}${i.fixOrderId ? ` (order ${i.fixOrderId.slice(0, 8)})` : ""}` : "",
+      i.testPath ? `test ${i.testPath}` : "",
+      i.deployedSha ? `deployed ${i.deployedSha}` : "",
+      i.whatChangedFrom || i.whatChangedTo ? `what changed ${i.whatChangedFrom ?? "?"} → ${i.whatChangedTo ?? "?"}` : "",
+      i.reopenedCount > 0 ? `reopened ${i.reopenedCount}×` : "",
+    ].map((s) => s.trim()).filter(Boolean).join("\n\n");
+    const x = made(ref, "incident", i.id, {
+      project: i.project, at: i.firstSeen, title, text: body,
+      meta: {
+        incident: i.id, ...(i.fixOrderId !== undefined ? { order: i.fixOrderId } : {}), ...(todo !== undefined ? { todo } : {}),
+      },
+    });
+    return x.status === "source" && !text ? { status: "source", source: { ...x.source, firewall: "prod_incident_text" } } : x;
+  },
+
+  causes(c, ctx) {
+    const ref = `cause:${c.id}`;
+    const v = anchoredVerdict({ orderId: c.orderId }, ctx.look, "unclassified");
+    if (v.verdict !== "ok") return gate(ref, v);
+    return made(ref, "cause", c.id, {
+      project: c.project, at: c.recordedAt, title: causeLine(c), text: causeText(c),
+      meta: { cause: c.id, order: c.orderId, ...(c.todoId !== undefined ? { todo: c.todoId } : {}) },
+    });
+  },
+
+  // A recorded run commit is not a source of its own: its commit entry belongs to the repo feed. The row only
+  // tells the indexer which result to read again (indexer.ts `feedItems`).
+  run_commits: (c) => ({ status: "wait", ref: `commit:${basename(c.folder)}/${c.sha}` }),
 };
+
+/** A cause's words (W7 §4.2): its fields, its observations, its status and the verification that supported it. */
+function causeText(c: CauseRow): string {
+  const obs = (list: ReadonlyArray<{ kind: string; ref: string; excerpt: string }>) => list.map((o) => `${o.kind} ${o.ref}: ${o.excerpt}`);
+  const parts: string[] = [causeLine(c)];
+  if ("noDefectFound" in c.body) {
+    parts.push(c.body.noDefectFound.summary, ...obs(c.body.noDefectFound.observations));
+  } else {
+    const b = c.body;
+    parts.push(
+      `${c.causeProject ?? b.project ?? ""}${c.causeProject ?? b.project ? " " : ""}${c.file ?? b.file}:${c.line ?? b.line}`,
+      b.condition, b.firstWrongState, b.whyUpstream, b.distinguishingExperiment, ...b.rejected.map((r) => `rejected: ${r}`), ...obs(b.observations),
+    );
+  }
+  parts.push(`status ${c.status}${c.status === "supported" && c.supportedBy !== undefined ? ` (verification ${c.supportedBy})` : ""}`);
+  if (c.headSha) parts.push(`head ${c.headSha}`);
+  return parts.map((p) => p.trim()).filter(Boolean).join("\n\n");
+}
+
+/** Meta the why sources add (W7 §3.7); `store.ts` keeps the meta as JSON. */
+interface WhyMeta {
+  incident?: number;
+  cause?: number;
+  runCommits?: string[];
+}
 
 /** A firewall verdict that is not `ok`, as an extraction result. */
 function gate(ref: string, v: Exclude<Verdict, { verdict: "ok" }>): Extracted {
@@ -327,7 +413,7 @@ export function safeCommits(texts: string[]): string[] {
 /** Build the extract: commits from the text, a title that is safe to show, and the hash of every field. */
 function made(
   ref: string, kind: HistoryKind, id: string | number,
-  f: { project?: string; at: number; title: string; text: string; meta: SourceMeta; keepText?: boolean },
+  f: { project?: string; at: number; title: string; text: string; meta: SourceMeta & WhyMeta; keepText?: boolean },
 ): Extracted {
   const title = safeTitle(f.title, kind, id);
   const meta: SourceMeta = { ...f.meta, commits: safeCommits([f.text, title]) };

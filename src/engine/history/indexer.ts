@@ -44,12 +44,16 @@ export interface IndexReport {
   locked?: boolean;
 }
 
-export type ReconcileReason = "first" | "gap" | "weekly";
+/** `added`: a table the index did not walk yet (W7 §5.5) is walked alone. */
+export type ReconcileReason = "first" | "gap" | "weekly" | "added";
 
 export interface IndexerDeps {
   store: HistoryStore;
-  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById">;
+  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById">
+    & Partial<Pick<Ledger, "runCommitsForOrder" | "todosForIncident">>;
   cfg: HistoryCfg;
+  /** `observability.prodTelemetry`, read at each pass; absent = `"never"` (a production incident's text is not indexed). */
+  prodTelemetry?: () => "never" | "redacted";
   workRoot: string;
   embedder: Embedder;
   vectors: VectorIndex;
@@ -73,14 +77,16 @@ export interface Indexer {
 }
 
 /** The ledger tables in the order a reconcile walks them, the ref prefixes of a row and the kinds it gives. */
-const TABLES: HistoryTable[] = ["orders", "outcomes", "project_todos", "plans", "attention_items", "decisions", "messages"];
+const TABLES: HistoryTable[] = ["orders", "outcomes", "project_todos", "plans", "attention_items", "decisions", "messages", "incidents", "causes"];
+/** The tables every reconcile walked before W7: a store with no `reconcile.tables` has walked these. */
+const LEGACY_TABLES: HistoryTable[] = TABLES.slice(0, 7);
 const REF_PREFIXES: Record<HistoryTable, string[]> = {
   orders: ["order"], outcomes: ["result"], project_todos: ["todo"], plans: ["plan"], attention_items: ["note", "att"], decisions: ["dec"], messages: ["msg"],
   incidents: ["inc"], causes: ["cause"], run_commits: [],
 };
 const KINDS_OF: Record<HistoryTable, HistoryKind[]> = {
   orders: ["order"], outcomes: ["result"], project_todos: ["todo"], plans: ["plan"], attention_items: ["note", "attention"], decisions: ["decision"], messages: ["message", "digest"],
-  incidents: [], causes: [], run_commits: [], // T14 (W7) gives these their kinds
+  incidents: ["incident"], causes: ["cause"], run_commits: [], // run_commits: no entry of its own, never walked
 };
 /** The tables whose briefs count toward boilerplate, and the text each counts. */
 const COUNTED: Partial<Record<HistoryTable, (row: unknown) => string>> = {
@@ -91,6 +97,7 @@ const COUNTED: Partial<Record<HistoryTable, (row: unknown) => string>> = {
 const K = {
   cursor: "feed.cursor",
   reconcile: "reconcile",
+  tables: "reconcile.tables",
   firstDone: "reconcile.first",
   checked: "reconcile.checked",
   activeTag: "tag.active",
@@ -104,6 +111,8 @@ interface ReconcileState {
   phase: "count" | "walk" | "gone" | "orphans" | "missing";
   /** Index into TABLES (count/walk/gone). */
   t: number;
+  /** Only these tables are walked (reason `added`). */
+  only?: HistoryTable[];
   /** The last key, ref or Qdrant offset done in this phase. */
   after?: string;
   rows: number;
@@ -198,7 +207,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   // ── Extraction and writes ───────────────────────────────────────────────────────────────────────────
 
   function sourceCtx(boilerplate: ReadonlySet<string>): SourceCtx & { look: ReturnType<typeof ledgerLookups> } {
-    return { look: ledgerLookups(ledger, cfg.sources), workRoot: deps.workRoot, cfg: cfg.sources, boilerplate };
+    return { look: ledgerLookups(ledger, cfg.sources), workRoot: deps.workRoot, cfg: cfg.sources, boilerplate, prodTelemetry: deps.prodTelemetry?.() ?? "never" };
   }
 
   function opOf(item: Item, ctx: SourceCtx): Op {
@@ -252,10 +261,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     if (!chunks.length && !existing) return; // too short (or all secret): not indexed
     // Commits only from the text that is kept: a sha in a chunk dropped for a secret is never shown.
     meta = { ...meta, commits: safeCommits([...chunks.map((c) => c.text), src.title]) };
-    const { text: _text, keepText: _keep, ...input } = src;
+    const { text: _text, keepText: _keep, firewall, ...input } = src;
     const put = store.putSource({ ...input, meta }, chunks, now);
     if (put.tombstoned) return;
     r.sources.indexed++;
+    if (firewall) countRule(rules, firewall); // indexed with its text cut down (a production incident)
     r.chunks.added += put.added;
     r.chunks.changed += put.changed;
     r.chunks.deleted += put.deleted;
@@ -319,7 +329,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       items.set(id, it);
       return it;
     };
-    let pending: Item[] = rows.flatMap((f) => add(f.tbl, f.key) ?? []);
+    // A run commit is no entry: it makes its order's result read again (the result lists the run's commits).
+    const commitKeys = rows.filter((f) => f.tbl === "run_commits" && f.op === "u").map((f) => f.key);
+    for (const x of commitKeys.length ? ledger.historyRows("run_commits", commitKeys) : []) add("outcomes", x.row.orderId);
+    let pending: Item[] = rows.filter((f) => f.tbl !== "run_commits").flatMap((f) => add(f.tbl, f.key) ?? []);
     while (pending.length) {
       const watch = pending.filter((i) => i.table === "orders" || i.table === "project_todos");
       readRows(watch);
@@ -352,11 +365,23 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   }
   const saveReconcile = (st: ReconcileState): void => store.setState(K.reconcile, JSON.stringify(st));
   /** The first and the weekly reconcile count the paragraphs again (into staged counts) before they walk. */
-  function startReconcile(reason: ReconcileReason): ReconcileState {
-    const st: ReconcileState = { reason, phase: reason === "gap" ? "walk" : "count", t: 0, rows: 0 };
+  function startReconcile(reason: ReconcileReason, only?: HistoryTable[]): ReconcileState {
+    const st: ReconcileState = { reason, phase: reason === "gap" || reason === "added" ? "walk" : "count", t: 0, rows: 0, ...(only ? { only } : {}) };
     if (st.phase === "count") store.startParagraphCount();
     saveReconcile(st);
     return st;
+  }
+
+  /** The tables the last full walk covered; none stored = the tables before W7. */
+  function walked(): HistoryTable[] {
+    const v = store.getState(K.tables);
+    if (!v) return LEGACY_TABLES;
+    try {
+      const list = JSON.parse(v) as unknown;
+      return Array.isArray(list) ? (list.filter((t) => typeof t === "string") as HistoryTable[]) : LEGACY_TABLES;
+    } catch {
+      return LEGACY_TABLES;
+    }
   }
 
   async function probe(now: number): Promise<void> {
@@ -427,6 +452,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     hold();
     store.setState(K.checked, String(now));
     if (!st && !store.getState(K.firstDone)) st = startReconcile("first");
+    if (!st) {
+      // The upgrade: a table added since the last full walk (incidents, causes) is walked alone.
+      const missing = TABLES.filter((t) => !walked().includes(t));
+      if (missing.length) st = startReconcile("added", missing);
+    }
     if (!st && cronDueBetween(cfg.reconcileCron, checked, now)) st = startReconcile("weekly");
     if (!st) return;
     const slice = Math.max(1, cfg.indexer.sliceRows);
@@ -437,6 +467,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       hold(); // each round writes its position; the walk's slices renew it again
       const ask = Math.min(slice, budget);
       const table: HistoryTable = TABLES[st.t]!;
+      if (st.only && (st.phase === "walk" || st.phase === "gone") && !st.only.includes(table)) {
+        // Not a table this reconcile walks: on to the next one.
+        st = st.t + 1 >= TABLES.length ? { ...st, phase: "orphans", after: undefined } : { ...st, phase: "walk", t: st.t + 1, after: undefined };
+        continue;
+      }
       if (st.phase === "count") {
         const counted = (Object.keys(COUNTED) as HistoryTable[]);
         const ct: HistoryTable | undefined = counted.includes(table) ? table : counted.find((t) => TABLES.indexOf(t) > st!.t);
@@ -549,6 +584,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       hold();
       store.transaction(() => {
         store.setState(K.reconcile, "");
+        store.setState(K.tables, JSON.stringify(TABLES));
         if (st!.reason === "first") store.setState(K.firstDone, String(now));
       });
       events("history_reconcile", { reason: st.reason, rows: st.rows, archived: r.sources.archived, orphans: r.pointsDeleted, resent: st.resent ?? 0 });

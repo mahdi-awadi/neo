@@ -15,7 +15,9 @@ export type FirewallRule =
   /** A customer-driven brief was delivered into the live run (or session) that wrote the row. */
   | "customer_delivery"
   /** The row is a todo made by customer activity (ADR-0093), or the result of one. */
-  | "customer_todo";
+  | "customer_todo"
+  /** A production incident's title and excerpt are not indexed (W7 §4.1); the entry holds only structured fields. */
+  | "prod_incident_text";
 
 /** `wait`: the row cannot be placed yet (a todo with no order and no thread) — not indexed, not counted. */
 export type Verdict = { verdict: "ok" } | { verdict: "wait" } | { verdict: "excluded"; rule: FirewallRule };
