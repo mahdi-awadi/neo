@@ -1471,9 +1471,9 @@ git commit -m "feat(neo): web console file transfer (upload in, download out)" \
 
 ## Final verification
 
-- [ ] Run `bunx tsc --noEmit` — clean.
-- [ ] Run `bun test` — all green (expect the new tests across idle, commands, config, pipeline, trust, ledger, session-runner, files, dispatch, web-channel).
-- [ ] Smoke the daemon (if `TELEGRAM_TOKEN` is set): `bun run src/daemon.ts` and confirm the startup log shows `idle -> close normal projects after 24h … (company exempt)`.
+- [x] Run `bunx tsc --noEmit` — clean.
+- [x] Run `bun test` — all green (expect the new tests across idle, commands, config, pipeline, trust, ledger, session-runner, files, dispatch, web-channel).
+- [x] Smoke the daemon (if `TELEGRAM_TOKEN` is set): `bun run src/daemon.ts` and confirm the startup log shows `idle -> close normal projects after 24h … (company exempt)`.
 
 ## Self-review notes (coverage map)
 
