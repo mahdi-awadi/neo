@@ -15,10 +15,13 @@ Source of truth: `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` (
 - W7.5 protected instruction files (ADR-0094): `939ab1b`, `d9c984b`, review fixes `6399699`, `1841e3c`, `a6b01fc`,
   `a2eea9d`. Trade-off: an autonomous todo waits until the operator's open session in that folder closes.
 
+- W3 own the PR, narrowed (ADR-0097, ledger **v21**): `751a5f0`…`ae41875`, docs/e2e `d0622e0`, review fixes `5589650`
+  (gh -R fence — also live today), `8ff3cc1`. Full suite 5199 pass / 0 fail. Both PR loops are observed and off by
+  default. A W1 fix `f6a7cbe` (instruction check never crashes a run with no folder).
+
 ## Approved, still to build (in this order)
-3. W3 narrowed — `…-wcca-w3.md` (ADR-0097 not written yet; its spec rows show `done` because of gated words).
 4. W7 rest — spec approved; plan file not written (build from spec §23).
-5. W5 hosts — waits for W4 (plan prerequisite 1).
+5. W5 hosts — waits for W4 (plan prerequisite 1); its migration takes the next free version (v22 if built next).
 Not written: W4 spec/plan/ADRs (planner research done; resume it), W6.
 
 ## Waiting on the operator
