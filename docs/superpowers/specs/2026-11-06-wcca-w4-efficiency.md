@@ -1427,7 +1427,7 @@ and is committed with its box ticked here.
 
 **Checkpoint K:** the answers are in `docs/sdk-notes.md`; stop and amend this spec if K.1, K.2 or K.4 contradict it
 
-- [ ] T2 (F) Spend core: the delta rule, the stream tally, the Codex reading — files: `src/engine/spend.ts`; tests: `tests/spend.test.ts` (A.1–A.3)
+- [x] T2 (F) Spend core: the delta rule, the stream tally, the Codex reading — files: `src/engine/spend.ts`; tests: `tests/spend.test.ts` (A.1–A.3)
 - [x] T3 (F) Ledger migration at the next free version (v23 today): spend, transcript archives, replay entries and runs — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts`, the previous version's test pinned (F.1)
 - [ ] T4 (F) Ledger methods: spend, booked totals, windows, archives, replays, latest samples; the `docs` attention source — files: `src/engine/ledger.ts`; tests: `tests/ledger-w4.test.ts` (F.2)
 - [ ] T5 (F) Config: spend, briefs, context, transcripts, helper agents, docs audit, replay, engine timeouts, `maxTurns` 100 — files: `src/engine/efficiency-cfg.ts`, `src/engine/limits.ts`, `src/config.ts`, `docs/CONFIG.md`; tests: `tests/efficiency-cfg.test.ts`, `tests/limits.test.ts`, `tests/config.test.ts` (F.3, F.4)
