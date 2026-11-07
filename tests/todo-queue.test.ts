@@ -727,3 +727,29 @@ test("T24: a fingerprint with an open todo is skipped, a waiting one counts, a f
   await queue.submit(p, deps, 1);
   expect(ledger.todosForIncident(a.id)).toHaveLength(2);
 });
+
+test("a background todo waits while the operator's session is open (never delivered unguarded); an operator todo is still delivered", async () => {
+  const { queue, ledger, registry, deps } = setup();
+  const folder = join(deps.workRoot!, "eticket-v3");
+  const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
+  const pushed: string[] = [];
+  registry.attachControl(s.id, { followUp: (t: string) => void pushed.push(t), interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false });
+
+  const out = await queue.submit({ project: "eticket-v3", brief: "bug from prod errors", workClass: "background" }, deps, 1);
+  expect(pushed).toHaveLength(0);
+  expect(ledger.todoById(1)?.status).toBe("queued");
+  expect(out).toContain("queued");
+  await queue.pump();
+  expect(pushed).toHaveLength(0);
+  expect(ledger.todoById(1)?.status).toBe("queued");
+});
+
+test("an operator todo is delivered into the operator's open session (the operator guard is none)", async () => {
+  const { queue, registry, deps } = setup();
+  const folder = join(deps.workRoot!, "eticket-v3");
+  const s = registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
+  const pushed: string[] = [];
+  registry.attachControl(s.id, { followUp: (t: string) => void pushed.push(t), interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false });
+  await queue.submit({ project: "eticket-v3", brief: "operator ask", workClass: "interactive" }, deps, 1);
+  expect(pushed).toHaveLength(1);
+});

@@ -1170,6 +1170,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
+        // A session with another guard is open (ADR-0094): the brief is kept and starts when it has ended.
+        if (r.reason === "guard_mismatch") {
+          ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position: describePosition(t), paused: false, why: "guard_mismatch" }, cause: p.cause });
+          return `queued as #${t.id} for ${project} — a session with a different instruction-file guard is open, so this brief waits and starts by itself once it has ended. Do NOT forward it again.`;
+        }
         // Held (cooldown, reserve, reload): refused exactly as before — this brief is not kept.
         ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `refused: ${r.reason}` });
         refresh(deps, p.cause);

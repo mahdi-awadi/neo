@@ -322,6 +322,7 @@ test("a queued-behind-busy dispatch records dispatch_queued (a turn is in flight
       throw new Error("no start");
     }) as never,
     root,
+    workClass: "interactive",
     now: () => 0,
   });
   expect(d.ledger.listEvents({ kind: "dispatch_queued" })).toHaveLength(1);
@@ -378,6 +379,7 @@ test("dispatch to a folder mid-turn QUEUES the brief (like an operator reply) in
       throw new Error("must not start a second run onto a live folder");
     }) as never,
     root,
+    workClass: "interactive",
     now: () => 0,
   });
   expect(followUps.length).toBe(1); // the brief was queued into the live session
@@ -412,6 +414,7 @@ test("dispatch to an idle-but-'running' session (no turn in flight) delivers the
       throw new Error("must not start a second run onto a live folder");
     }) as never,
     root,
+    workClass: "interactive",
     now: () => 0,
   });
   expect(followUps.length).toBe(1); // delivered into the warm session — runs immediately

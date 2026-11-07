@@ -361,6 +361,7 @@ test("(b) a quick brief delivered into an already-live session goes out with the
     }) as never,
     root,
     size: "quick",
+    workClass: "interactive",
     hooks: { onSizeForced: (why) => void forced.push(why), onLaunched: (_o, mode) => void launched.push(mode) },
   });
   expect(followUps).toEqual([briefWithProjectDocs("fix it")]);

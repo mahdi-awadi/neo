@@ -351,7 +351,10 @@ type RunFn = typeof runOrder;
 /** The runs THIS module started (dispatch-owned). Only a brief delivered into one of them is
  *  covered by that run's progress digests and final report; a brief pushed into an operator-opened
  *  session is not, and the reply to the dispatcher must say so instead of promising a result. */
-const dispatchRuns = new WeakSet<object>();
+const dispatchRuns = new WeakMap<object, string>();
+
+/** The instruction-file guard a brief needs, as a comparable key ("none" = the operator's own behaviour). */
+const guardKey = (g: { mode: string } | null): string => g?.mode ?? "none";
 
 /** How a dispatch run ended, as the todo queue hears it. `failure` is WHY a bad end happened, when the
  *  engine knows it as a fact (ADR-0027): `stall` (the liveness limit aborted it), `reload` (wrapped up
@@ -957,6 +960,21 @@ export async function dispatchToProject(
         `and starts by itself once the hold lifts.`
       );
     }
+    // A session's instruction-file guard is fixed when its run starts (ADR-0094), so a brief is delivered only
+    // into a session whose guard is the one this brief needs: an autonomous brief never runs unguarded in the
+    // operator's session, and an operator's brief never gets approval cards from an engine-started one. The
+    // todo queue keeps the brief and retries when the session has ended (a fresh run gets the right guard).
+    const briefGuard = guardKey(instructionGuardFor({ path: "dispatch", workClass, customer }, providerCfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG));
+    const sessionGuard = control ? (dispatchRuns.get(control) ?? "none") : "none";
+    if (control?.followUp && briefGuard !== sessionGuard) {
+      event("dispatch_refused", { orderId: order.id, folder, data: { project: name, workClass, reason: "guard_mismatch", brief: briefGuard, session: sessionGuard } });
+      hooks.onRefused?.("guard_mismatch");
+      return (
+        `${name} has a session open whose instruction-file guard (${sessionGuard}) differs from this brief's (${briefGuard}) — ` +
+        `I did NOT deliver this brief, so it never runs under the wrong guard. Through the todo queue it waits and starts ` +
+        `by itself, with the right guard, once that session has ended.`
+      );
+    }
     if (control?.followUp) {
       const turnActive = control.active?.() === true; // the REAL "a turn is being processed" signal
       // What the dispatcher will hear back: a dispatch-owned run reports progress + its result; an
@@ -1184,6 +1202,7 @@ export async function dispatchToProject(
     // The upgrade guard (ADR-0072), created below with the run's baseline. A quick or standard order is
     // guarded; a big one (today's flow) gets a guard with no opinion that only measures at the end, for the
     // record. None for Codex (no governor hook) or with sizes off.
+    const runInstructionGuard = instructionGuardFor({ path: "dispatch", workClass, customer }, providerCfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG);
     let guard: SizeGuard | undefined;
     /** Moved up to big by the guard: each new plan version waits for the operator (forceApproval). */
     const movedToBig = (): boolean => size !== "big" && guard?.size() === "big";
@@ -1752,7 +1771,7 @@ export async function dispatchToProject(
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
         // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
-        instructionFiles: instructionGuardFor({ path: "dispatch", workClass, customer }, providerCfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG),
+        instructionFiles: runInstructionGuard,
         ...(causeGate ? { causeGate } : {}),
         codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
@@ -1793,7 +1812,7 @@ export async function dispatchToProject(
         if (!retryPending && !run.active?.() && (run.queued?.() ?? 0) === 0) run.close();
       },
     };
-    dispatchRuns.add(control);
+    dispatchRuns.set(control, guardKey(runInstructionGuard));
     deps.registry.attachControl(session.id, control);
 
     // Liveness monitor: it protects against a HUNG worker, never a busy one. There is no wall-clock

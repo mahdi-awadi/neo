@@ -74,3 +74,44 @@ test("IF.13 the governor sees the guard a run is given: the hook asks for a deny
   );
   expect(res.summary).toContain('"permissionDecision":"ask"');
 });
+
+// A brief's guard is decided per DELIVERED brief (final review finding 3): never delivered into a session whose guard differs.
+function liveSession(deps: DispatchDeps, folder: string, pushed: string[]) {
+  const s = deps.registry.add({ id: "op", source: "neo", folder, task: "op work", chatId: 1, createdAt: 0 }, 0);
+  deps.registry.attachControl(s.id, { followUp: (t: string) => void pushed.push(t), interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false });
+}
+
+test("IF.14 a background brief is not delivered into the operator's open session (it would run unguarded)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-if14-"));
+  mkdirSync(join(root, "gold"));
+  const deps = makeDeps();
+  const pushed: string[] = [];
+  liveSession(deps, join(root, "gold"), pushed);
+  let refused = "";
+  const out = await dispatchToProject("gold", "bug from prod error text", deps, SUB_CHAT, { root, workClass: "background", hooks: { onRefused: (r) => void (refused = r) } });
+  expect(pushed).toHaveLength(0);
+  expect(refused).toBe("guard_mismatch");
+  expect(out).toContain("did NOT");
+});
+
+test("IF.14 an interactive brief still goes into the operator's open session", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-if14b-"));
+  mkdirSync(join(root, "gold"));
+  const deps = makeDeps();
+  const pushed: string[] = [];
+  liveSession(deps, join(root, "gold"), pushed);
+  await dispatchToProject("gold", "operator brief", deps, SUB_CHAT, { root, workClass: "interactive" });
+  expect(pushed).toHaveLength(1);
+});
+
+test("IF.14 an interactive brief is not delivered into an engine-started background run (it would get approval cards)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-if14c-"));
+  mkdirSync(join(root, "gold"));
+  const deps = makeDeps();
+  const { start } = recordingStart();
+  await dispatchToProject("gold", "bg work", deps, SUB_CHAT, { start: start as never, root, workClass: "background" });
+  await settle();
+  let refused = "";
+  await dispatchToProject("gold", "operator brief", deps, SUB_CHAT, { start: start as never, root, workClass: "interactive", hooks: { onRefused: (r) => void (refused = r) } });
+  expect(refused).toBe("guard_mismatch");
+});
