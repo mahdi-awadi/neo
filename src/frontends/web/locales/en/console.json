@@ -947,6 +947,44 @@
     "forgotten": "Forgotten: {{chunks}} text parts and {{points}} vectors removed.",
     "forgetPending": "{{n}} vectors wait for the shared index.",
     "forgetInTab": "To forget it, open it in the History tab and press Forget there:",
+    "forgetMemoryNote": "This removes it from the history only. The note stays in auto-memory; use Remove in the project's Memory panel to delete it.",
+    "prov": {
+      "origin": {
+        "ledger": "Ledger",
+        "repo": "Repository",
+        "memory": "Auto-memory",
+        "remembered": "Remembered",
+        "unknown": "Unknown source"
+      },
+      "adrStatus": {
+        "accepted": "accepted",
+        "proposed": "proposed",
+        "superseded": "superseded",
+        "deprecated": "deprecated",
+        "rejected": "rejected",
+        "unknown": "status unknown"
+      },
+      "linked": "linked",
+      "stale": "stale",
+      "noBranch": "on no branch",
+      "readAt": "Read at {{sha}}",
+      "changedIn": "changed in {{sha}}",
+      "noteType": "Memory note type: {{type}}",
+      "linkedBy": "Linked by {{via}}",
+      "via": {
+        "trailer": "trailer",
+        "run": "run",
+        "both": "trailer and run"
+      },
+      "indexed": "Indexed {{date}}",
+      "supersededBy": "Superseded by {{adr}}",
+      "mentionedBy": "{{adr}} says it supersedes this",
+      "linkDisagrees": "The trailer and the run name different orders.",
+      "noBranchLine": "This commit is on no branch now.",
+      "staleGone": "{{ref}} was deleted",
+      "staleChanged": "{{ref}} changed since this was written",
+      "staleMoved": "{{ref}} moved to {{now}} since this was written"
+    },
     "remember": {
       "title": "Remember a fact",
       "text": "A decision and its reason, a gotcha, where something lives…",

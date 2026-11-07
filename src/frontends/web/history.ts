@@ -8,6 +8,7 @@
 // Every string comes from the catalogues; ids, dates, shas and counts are LTR isolates (`ltr`).
 import { RTL_SCRIPT, numbersLtr } from "../../engine/bidi";
 import { QUERY_KINDS } from "../../engine/history/defaults";
+import type { Provenance } from "../../engine/history/provenance";
 import { mdFileHref } from "./md-links";
 
 /** The page's helpers (app.ts): escaping, LTR and unknown-direction isolates, translation, a date. */
@@ -40,6 +41,8 @@ export interface HitView {
   archived: boolean;
   via: string[];
   alsoIn?: string[];
+  /** Where the hit comes from and what to weigh about it (W7 §6); absent on a reply from an older engine. */
+  provenance?: Provenance;
 }
 
 export type PanelState =
@@ -85,6 +88,64 @@ export function modeBanner(mode: Mode, f: Fmt): string {
   return `<div class="hbanner hb-${f.esc(mode.meaning)}" role="status">${text}</div>`;
 }
 
+const ADR_WARN = new Set(["superseded", "deprecated", "rejected"]);
+const ADR_STATUS = new Set(["accepted", "proposed", "superseded", "deprecated", "rejected", "unknown"]);
+const ORIGINS = new Set(["ledger", "repo", "memory", "remembered"]);
+const adrName = (n: string): string => (/^adr-/i.test(n) ? n : `ADR-${n}`);
+const range = (from: number | undefined, to: number | undefined): string => (from === undefined ? "" : to === undefined || to === from ? String(from) : `${from}-${to}`);
+
+/** Provenance (spec §6.5): origin and status badges, then one line per fact a reader must weigh. A ledger hit
+ *  adds no origin badge; a warning line carries `hwarn`. Shas, paths, line numbers, dates and ADR numbers are
+ *  LTR isolates, so they stay left-to-right inside Arabic text. Empty when the reply has no provenance. */
+export function provenanceHtml(h: HitView, f: Fmt): string {
+  const p = h.provenance;
+  if (!p) return "";
+  const badge = (text: string, warn = false): string => `<span class="tchip hpb${warn ? " harc hwarn" : ""}">${text}</span>`;
+  const badges: string[] = [];
+  if (p.origin !== "ledger") badges.push(badge(f.esc(f.tx(`history.prov.origin.${ORIGINS.has(p.origin) ? p.origin : "unknown"}`))));
+  if (p.adr) {
+    const st = ADR_STATUS.has(p.adr.status) ? p.adr.status : "unknown";
+    badges.push(badge(f.esc(f.tx(`history.prov.adrStatus.${st}`)), ADR_WARN.has(st)));
+  }
+  if (p.link) badges.push(badge(f.esc(f.tx("history.prov.linked"))));
+  if (p.unreachable) badges.push(badge(f.esc(f.tx("history.prov.noBranch")), true));
+  if (p.stale.length) badges.push(badge(f.esc(f.tx("history.prov.stale")), true));
+
+  const info: string[] = [];
+  if (p.readAt) {
+    const changed = p.changedIn ? ` (${f.tx("history.prov.changedIn", { sha: f.ltr(p.changedIn) })})` : "";
+    info.push(`${f.tx("history.prov.readAt", { sha: f.ltr(p.readAt) })}${changed}`);
+  }
+  if (p.noteType) info.push(f.tx("history.prov.noteType", { type: f.iso(p.noteType) }));
+  if (p.link) {
+    const via = f.esc(f.tx(`history.prov.via.${p.link.via}`));
+    info.push(f.tx("history.prov.linkedBy", { via }));
+  }
+  info.push(f.tx("history.prov.indexed", { date: f.ltr(f.date(p.indexedAt)) }));
+
+  const warns: string[] = [];
+  if (p.adr?.supersededBy.length) warns.push(f.tx("history.prov.supersededBy", { adr: p.adr.supersededBy.map((n) => f.ltr(adrName(n))).join(" ") }));
+  if (p.adr?.mentionedBy.length) warns.push(f.tx("history.prov.mentionedBy", { adr: p.adr.mentionedBy.map((n) => f.ltr(adrName(n))).join(" ") }));
+  if (p.link && !p.link.agree) warns.push(f.esc(f.tx("history.prov.linkDisagrees")));
+  if (p.unreachable) warns.push(f.esc(f.tx("history.prov.noBranchLine")));
+  for (const r of p.stale) {
+    const was = f.ltr(r.path + (r.from !== undefined ? `:${range(r.from, r.to)}` : ""));
+    if (r.state === "gone") warns.push(f.tx("history.prov.staleGone", { ref: was }));
+    else if (r.state === "changed") warns.push(f.tx("history.prov.staleChanged", { ref: was }));
+    else {
+      const lines = range(r.nowFrom, r.nowTo);
+      const now = r.nowPath ? `${r.nowPath}${lines ? `:${lines}` : ""}` : lines || r.path;
+      warns.push(f.tx("history.prov.staleMoved", { ref: was, now: f.ltr(now) }));
+    }
+  }
+  return (
+    `<div class="hprov">${badges.join("")}` +
+    `<div class="hpl" dir="auto">${info.join(" · ")}</div>` +
+    warns.map((w) => `<div class="hpl hwarn harc" dir="auto">${w}</div>`).join("") +
+    `</div>`
+  );
+}
+
 /** One hit card. Every value is escaped; the snippet is the server's safe HTML, its numbers LTR in Arabic. */
 export function hitCard(h: HitView, f: Fmt): string {
   const kind = (QUERY_KINDS as readonly string[]).includes(h.kind) ? f.esc(f.tx(`history.kind.${h.kind}`)) : f.ltr(h.kind);
@@ -110,6 +171,7 @@ export function hitCard(h: HitView, f: Fmt): string {
   return (
     `<article class="hcard" data-ref="${f.esc(h.ref)}"><div class="hm">${meta}</div>` +
     `<h3 class="ht" dir="auto">${f.esc(h.title)}</h3>${snippet}` +
+    provenanceHtml(h, f) +
     `<div class="hx"><span class="hvias">${via}</span>${facts.join("")}</div>` +
     (acts.length ? `<div class="acts">${acts.join("")}</div>` : "") +
     `</article>`
@@ -148,7 +210,9 @@ export function numericDate(at: number): string {
 /** The entry line of the forget dialog: the ref as an LTR isolate, the title as an isolate of its own
  *  direction, so in Arabic the ref never lands inside an English title (or the other way). */
 export function forgetEntryHtml(ref: string, title: string | undefined, f: Fmt): string {
-  return title !== undefined ? `${f.ltr(ref)} ${f.iso(title)}` : f.ltr(ref);
+  const entry = title !== undefined ? `${f.ltr(ref)} ${f.iso(title)}` : f.ltr(ref);
+  // A memory note stays in auto-memory after the history forgets it (spec §11.3): say so, in the dialog.
+  return ref.startsWith("memory:") ? `${entry}<br><span class="hfnote">${f.esc(f.tx("history.forgetMemoryNote"))}</span>` : entry;
 }
 
 /** The toast after a forget: the counts, and the vectors that still wait for the shared index. */
