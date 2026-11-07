@@ -5,6 +5,7 @@
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
 import { bearerOk } from "../engine/bearer";
 import type { RunningBuild } from "../engine/producers/restart";
+import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
 import type { Ledger } from "../engine/ledger";
 import type { AdminStore } from "../engine/admin";
@@ -73,6 +74,8 @@ export interface WebAppDeps {
   neoFolder?: string;
   /** The PR wiring (ADR-0097): the dependency card's handler, the link sync and the engine-decision seam. */
   pr?: PrWiring;
+  /** The W4 spend book, replay runner and first-journal time for the usage view and `/replay` (ADR-0090). */
+  efficiency?: EfficiencyWiring;
   /** The auto-memory views (W7 §11.3): the project page's Memory panel and its Tidy / Remove endpoints. Absent →
    *  no panel, and both endpoints answer 503. The same seam `/memory` reads. */
   memory?: MemoryViewDeps;
@@ -84,7 +87,7 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}) });
+  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.

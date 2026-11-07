@@ -97,7 +97,7 @@ test("the queue writes the deterministic summary at once, the accepted AI line a
 test("review: an API error is never a summary; a held reserve skips the run; one run at a time; cost is no longer noted", async () => {
   const errRun = (async (_o: unknown, h: { onMessage: (t: string) => void }) => (h.onMessage("You've hit your limit · resets 5pm"), { ok: false, apiError: "rate_limit", sessionId: "", summary: "", costUsd: 0.01 })) as never;
   const costs: number[] = [];
-  expect(await createTodoSummarizer({ cfg: DEFAULT_TODO_SUMMARY_CFG, model: "m", run: errRun, noteCost: (c) => costs.push(c) })(todo)).toBeUndefined();
+  expect(await createTodoSummarizer({ cfg: DEFAULT_TODO_SUMMARY_CFG, model: "m", run: errRun, ...({ noteCost: (c: number) => costs.push(c) } as object) })(todo)).toBeUndefined();
   expect(costs).toEqual([]); // the runner books the spend now (ADR-0090)
   let runs = 0;
   const slow = (async (_o: unknown, h: { onMessage: (t: string) => void }) => { runs++; await new Promise((r) => setTimeout(r, 20)); h.onMessage("Make attention items explain themselves"); return { ok: true, sessionId: "", summary: "", costUsd: 0 }; }) as never;

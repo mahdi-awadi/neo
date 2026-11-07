@@ -35,6 +35,7 @@ import { createMessageRoutes, type MessageRoutes } from "../engine/message-route
 import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
 import { answerEngineDecision } from "../engine/engine-decisions";
+import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
 import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
@@ -285,7 +286,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -553,6 +554,9 @@ export function createTelegramBot(
     history: reload?.history, // history_search + remember (ADR-0067): operator surfaces only
     verify: reload?.verify, // W1 verification hub (ADR-0085): operator dispatches only, never ingress
     consult: reload?.consult, // W1 no-progress diagnosis (ADR-0085 §6.7)
+    ...(reload?.efficiency?.archive ? { archive: reload.efficiency.archive } : {}), // W4 §6.4: the PreCompact archive
+    ...(reload?.efficiency?.spendBook ? { spendBook: reload.efficiency.spendBook } : {}), // W4 §6.2: the journal's session facts
+    ...(reload?.efficiency?.contextCfg ? { contextCfg: reload.efficiency.contextCfg } : {}),
     askApproval: (cid, reason, signal) =>
       new Promise<"allow" | "deny">((resolve) => {
         const token = crypto.randomUUID();
@@ -680,6 +684,9 @@ export function createTelegramBot(
     history: reload?.history, // /find, /remember, /forget (ADR-0067)
     ...(reload?.memory ? { memory: reload.memory } : {}), // /memory, /correct (W7 §9)
     ...(reload?.pr?.memoryTidy ? { memoryTidy: reload.pr.memoryTidy } : {}), // /memory tidy (W7 §9.7)
+    ...(reload?.efficiency?.spendBook ? { spendBook: reload.efficiency.spendBook } : {}), // /usage spend block (W4 §11.1)
+    ...(reload?.efficiency?.spendSince !== undefined ? { spendSince: reload.efficiency.spendSince } : {}),
+    ...(reload?.efficiency?.replay ? { replay: reload.efficiency.replay } : {}), // /replay run|stop (W4 §11.3)
     isAdmin: (id) => admin.isAdmin(id), // /incidents and /incident are admin-only (W2 §8.1)
     ...(replyTo ? { replyTo } : {}),
   });

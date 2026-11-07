@@ -1459,7 +1459,7 @@ and is committed with its box ticked here.
 - [x] T22 (W-δ) Attention kinds for docs findings, AR+EN — files: `src/engine/attention-actions.ts`, `src/engine/attention-explain.ts`, `src/engine/needs-you.ts`, `src/frontends/web/locales/{en,ar}/console.json`; tests: `tests/needs-you.test.ts`, `tests/attention-explain.test.ts` appended (U.4)
 - [x] T23 (W-δ, after T22) The usage command, the dashboard and the console usage view: spend shares, cache figures, persisted limits, AR+EN, numbers LTR — files: `src/engine/commands.ts`, `src/engine/dashboard.ts`, `src/frontends/web/app.ts`, the catalogues; tests: the commands and dashboard tests appended, an RTL render test (U.1, U.2)
 - [x] T24 (W-δ, after T23) The replay command and tool, the metrics snapshot and verified stats on the journal — files: `src/engine/commands.ts`, `tools/replay.ts`, `tools/metrics-snapshot.ts`, `src/engine/verify-metrics.ts`, `docs/metrics.md`; tests: `tests/replay-tool.test.ts`, the metrics tests appended (U.3, R.2, A.14, A.15)
-- [ ] T25 (W-ε) Daemon wiring: the spend book, the journal meter, the default sink, seeded limits, archive pruning, the docs and replay deps, the replay boot sweep — files: `src/daemon.ts`; tests: a daemon wiring test with fakes (R.6, the boot halves of A.11, C.10 and D.2)
+- [x] T25 (W-ε) Daemon wiring: the spend book, the journal meter, the default sink, seeded limits, archive pruning, the docs and replay deps, the replay boot sweep — files: `src/daemon.ts`; tests: a daemon wiring test with fakes (R.6, the boot halves of A.11, C.10 and D.2)
 
 **Checkpoint W:** tsc + tests green, commit
 

@@ -193,14 +193,14 @@ test("W4 T20 (was fix R11): a consult no longer notes its cost on the meter — 
   const { createMeter } = await import("../src/engine/budget");
   const meter = createMeter({ windowBudgetUsd: 100, reservePct: 0.2 });
   const f = fakeRun({ ok: true, sessionId: "s", summary: "answer", costUsd: 0.25 });
-  await createConsultRunner({ runOrder: f.run, cfg: cfgFor(folder), ledger: openLedger(":memory:"), meter })({ folder, prompt: "P", workClass: "interactive" });
+  await createConsultRunner({ runOrder: f.run, cfg: cfgFor(folder), ledger: openLedger(":memory:"), ...({ meter } as object) })({ folder, prompt: "P", workClass: "interactive" });
   await new Promise((r) => setTimeout(r, 0));
   expect(meter.spent()).toBe(0); // retired: the journal is the record
 
   // A silent run: the consult gives up at the stall limit; its cost is noted when the SDK run ends.
   let finish!: (r: RunResult) => void;
   const late = (): Promise<RunResult> => new Promise<RunResult>((res) => (finish = res));
-  const out = await createConsultRunner({ runOrder: late, cfg: cfgFor(folder, { dispatchStallMs: 20 }), ledger: openLedger(":memory:"), meter })({ folder, prompt: "P", workClass: "interactive" });
+  const out = await createConsultRunner({ runOrder: late, cfg: cfgFor(folder, { dispatchStallMs: 20 }), ledger: openLedger(":memory:"), ...({ meter } as object) })({ folder, prompt: "P", workClass: "interactive" });
   expect(out.ok).toBe(false);
   finish({ ok: true, sessionId: "s", summary: "too late", costUsd: 0.5 });
   await new Promise((r) => setTimeout(r, 0));

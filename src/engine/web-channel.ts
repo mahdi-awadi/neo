@@ -11,6 +11,7 @@ import { rmSync } from "node:fs";
 import { basename } from "node:path";
 import { saveInbound, withAttachments, type AttachedFile } from "./files";
 import { handleMessage, type PipelineDeps } from "./pipeline";
+import type { EfficiencyWiring } from "./efficiency-boot";
 import { parseOrder } from "./orders";
 import { ledgerIndexStore, sharedCodebaseMemoryIndexer } from "./codebase-memory";
 import {
@@ -190,7 +191,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"] }): WebChannel {
+export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -355,6 +356,9 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         neoFolder: opts.neoFolder,
         ...(opts.pr?.links ? { prLinks: opts.pr.links } : {}),
         ...(opts.pr?.memoryTidy ? { memoryTidy: opts.pr.memoryTidy } : {}), // /memory tidy (W7 §9.7)
+        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook } : {}), // /usage spend block (W4 §11.1)
+        ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
+        ...(opts.efficiency?.replay ? { replay: opts.efficiency.replay } : {}), // /replay run|stop (W4 §11.3)
         ...(opts.memory ? { memory: opts.memory } : {}), // /memory views and /correct in the chat box, as on Telegram (W7 §11)
         // The task history (ADR-0067): /find, /remember and /forget, as on Telegram.
         ...(opts.engine.history ? { history: opts.engine.history } : {}),
@@ -523,6 +527,8 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
+        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard } : {}),
+        ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
         chatId: opts.chatId,
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root
         sdkProvider: opts.engine.cfg.providers.ownWork,

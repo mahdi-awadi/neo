@@ -14,7 +14,6 @@ import type { Order } from "../types";
 import { runOrder, type RunDeps, type RunResult } from "./session-runner";
 import { profileDeps } from "./worker-profile";
 import { supportsRunConfigField } from "./model-resolver";
-import type { Meter } from "./budget";
 import { neoMcpServers } from "./dispatch";
 import type { Catalogue, ToolMatch } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
@@ -74,9 +73,6 @@ export interface ConsultRunnerDeps {
   /** The order is recorded with the asker's cause and closed with a fixed outcome line (never the
    *  answer text: a withheld secret must not reach the ledger by this side door). Never recordSession (the spec's "saveSession"). */
   ledger: Pick<Ledger, "recordOrder" | "recordOutcome"> & Partial<Pick<Ledger, "setOrderStart" | "setOrderEnd" | "recordEvent">>;
-  /** Retired (ADR-0090): the run's spend is booked by the runner through its labels, and the meter reads the journal.
-   *  Kept so the daemon's call still compiles until T25 drops it. Never called. */
-  meter?: Pick<Meter, "note">;
 }
 
 /** The consult runner the notes module calls. */

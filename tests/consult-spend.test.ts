@@ -47,7 +47,7 @@ test("A.8 a consult fork books only its own spend, under the consult label", asy
     runOrder: (o, h, d) => runOrder(o, h, { ...d, query }),
     cfg: cfgFor(),
     ledger: openLedger(":memory:"),
-    meter: { note: (u: unknown) => void meterNotes.push(u) },
+    ...({ meter: { note: (u: unknown) => void meterNotes.push(u) } } as object), // retired: a stray meter is never called
   });
   const out = await runner({ folder, forkFrom: "sdk-parent", prompt: "P", workClass: "interactive" });
   expect(out.ok).toBe(true);
@@ -77,7 +77,7 @@ test("A.12 a review run is booked as review with the order's class; the meter is
   const notes: unknown[] = [];
   const run = (async (o: Order, _h: RunHandlers, d: RunDeps = {}): Promise<RunResult> => (seen.push({ o, d }), { ok: true, sessionId: "s", summary: "", costUsd: 0.5 })) as never;
   const cfg = { workers: {}, workerEnv: {}, verify: { ...DEFAULT_VERIFY_CFG, review: { ...DEFAULT_VERIFY_CFG.review, attempts: 1 } } } as never;
-  await reviewChange(rinput, { run, cfg, workClass: "interactive", meter: { note: (u: unknown) => void notes.push(u) } as never, server: () => ({}) });
+  await reviewChange(rinput, { run, cfg, workClass: "interactive", ...({ meter: { note: (u: unknown) => void notes.push(u) } } as object), server: () => ({}) });
   expect(seen[0]!.d.spend?.labels).toEqual({ source: "review", workClass: "interactive", folder: "/tmp/wt", project: "demo", orderId: seen[0]!.o.id });
   expect(notes).toEqual([]);
 });
@@ -87,7 +87,7 @@ test("A.12 a todo summary run is booked as summary / background; noteCost is not
   const run = (async (_o: Order, h: RunHandlers, d: RunDeps = {}): Promise<RunResult> => (seen.push(d), h.onMessage("Make attention items explain themselves"), { ok: true, sessionId: "", summary: "", costUsd: 0.01 })) as never;
   const costs: number[] = [];
   const todo = { id: 1, folder: "/home/x", brief: "Operator order: make attention items explain themselves", createdBy: "operator" } as never;
-  const out = await createTodoSummarizer({ cfg: DEFAULT_TODO_SUMMARY_CFG, model: "m", run, noteCost: (c: number) => void costs.push(c) })(todo);
+  const out = await createTodoSummarizer({ cfg: DEFAULT_TODO_SUMMARY_CFG, model: "m", run, ...({ noteCost: (c: number) => void costs.push(c) } as object) })(todo);
   expect(out).toBe("Make attention items explain themselves");
   expect(seen[0]!.spend?.labels).toEqual({ source: "summary", workClass: "background", folder: "/home/x" });
   expect(costs).toEqual([]);

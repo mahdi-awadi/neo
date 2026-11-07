@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { resolveProject, dispatchToProject, briefWithProjectDocs, codebaseMemoryLine, sendProjectFile, neoMcpServers, STITCH_MCP_URL, SUB_CHAT, CUSTOMER_CHAT, type DispatchDeps } from "../src/engine/dispatch";
 import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
-import { createMeter } from "../src/engine/budget";
+import { createMeter, type NotedMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import type { Order } from "../src/types";
 import type { StructuredAsk } from "../src/engine/structured-question";
@@ -175,7 +175,7 @@ test("a loop-originated (background) dispatch IS held when spend is over the int
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }); // background allowance $8
-  d.meter.note!({ costUsd: 42 });
+  (d.meter as NotedMeter).note({ costUsd: 42 });
   let started = false;
   const fakeStart = () => {
     started = true;
@@ -204,7 +204,7 @@ test("an operator-originated (interactive) dispatch starts at the SAME usage tha
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }); // background allowance $8
-  d.meter.note!({ costUsd: 42 }); // …spent 5× over
+  (d.meter as NotedMeter).note({ costUsd: 42 }); // …spent 5× over
   let started = false;
   const fakeStart = () => {
     started = true;
@@ -228,7 +228,7 @@ test("a dispatch that states no class is treated as background (fail-safe defaul
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-  d.meter.note!({ costUsd: 42 });
+  (d.meter as NotedMeter).note({ costUsd: 42 });
 
   const out = await dispatchToProject("eticket-v3", "task", d, 1, { now: () => 0, root });
 
@@ -266,7 +266,7 @@ test("the dispatch tool inherits the work class its session was launched with", 
     const { d } = makeDeps();
     d.workRoot = root;
     d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-    d.meter.note!({ costUsd: 42 }); // over the background allowance
+    (d.meter as NotedMeter).note({ costUsd: 42 }); // over the background allowance
     const live = d.registry.add({ id: "d1", source: "neo", folder: join(root, "eticket-v3"), task: "x", chatId: -2, createdAt: 0 }, 0);
     d.registry.setStatus(live.id, "running");
     d.registry.attachControl(live.id, { followUp: () => {}, queued: () => 1, active: () => true, interrupt: async () => {} });
@@ -297,7 +297,7 @@ test("a background dispatch still runs while spend is under the interactive rese
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-  d.meter.note!({ costUsd: 1 });
+  (d.meter as NotedMeter).note({ costUsd: 1 });
   let started = false;
   const fakeStart = () => {
     started = true;

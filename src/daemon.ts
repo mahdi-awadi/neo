@@ -18,7 +18,8 @@ import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env"
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
-import { contextPolicyWarnings, contextWindows, sessionContext } from "./engine/context-policy";
+import { contextPolicyWarnings, contextWindows } from "./engine/context-policy";
+import { measureContext } from "./engine/context-meter";
 import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } from "./engine/producers/engine";
 import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
 import { reconcileAll } from "./engine/attention";
@@ -31,6 +32,7 @@ import { attentionActions, runDigest, type AttentionAction } from "./engine/atte
 import { createProjectNotes, DEFAULT_NOTES_CFG, noteNowText, notesWiring } from "./engine/project-notes";
 import { createConsultRunner } from "./engine/consult";
 import { SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
+import { dispatchDepsFrom } from "./engine/pipeline";
 import { DEFAULT_GITHUB_CFG } from "./engine/producers/github";
 import { createGitRead } from "./engine/git-read";
 import { restartNeededSince } from "./engine/updater";
@@ -42,7 +44,7 @@ import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots } from "./engine/
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
-import { createMeter, type Meter } from "./engine/budget";
+import type { Meter } from "./engine/budget";
 import { createUsageMeter } from "./engine/usage";
 import { openTrustStore } from "./engine/trust";
 import { openInbox } from "./engine/inbox";
@@ -95,6 +97,12 @@ import { HISTORY_DEFAULTS } from "./engine/history/defaults";
 import { servicesOf, startTaskHistory, type HistoryRuntime } from "./engine/history/runtime";
 import { BACKUP_DEFAULTS } from "./engine/backup/cfg";
 import { createBackupSchedule } from "./engine/backup/schedule";
+import { bootArchive, bootReplay, bootSpend, createDailyPrune, harnessCfgHash, taskFactsOf, type EfficiencyWiring } from "./engine/efficiency-boot";
+import { CONTEXT_DEFAULTS, readTranscriptsCfg, type TranscriptsCfg } from "./engine/efficiency-cfg";
+import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
+import { readReplayCfg } from "./engine/efficiency-cfg";
+import { createReplayRunner } from "./engine/replay-runner";
+import { heldByReserve } from "./engine/budget";
 
 // Resolve the bot's @username (needed by the web Login Widget). An explicit BOT_USERNAME (cfg)
 // wins so login never depends on a network call; otherwise ask getMe (read-only, no polling).
@@ -160,12 +168,11 @@ async function main(): Promise<void> {
     ledger, registry, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, apiWaits,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
     // Claude only (a Codex own-work setup has no Claude model to ask); it waits while the reserve is held or the
-    // API is throttled, and its cost goes on the meter (both built below, read when a todo is made).
+    // API is throttled; the runner books its cost under the `summary` label (both built below, read when a todo is made).
     summarize: createTodoSummarizer({
       cfg: todoSummaryCfg, model: pinnedModel(cfg.models, todoSummaryCfg.model) ?? todoSummaryCfg.model,
       provider: () => cfg.providers.ownWork,
       mayRun: () => !summaryGate.meter?.shouldThrottleBackground() && !summaryGate.cooldown?.activeAt(Date.now()),
-      noteCost: (costUsd) => summaryGate.meter?.note?.({ costUsd }),
     }),
     lanes: () => cfg.lanes ?? DEFAULT_LANES_CFG,
     pr: prCfg,
@@ -187,7 +194,7 @@ async function main(): Promise<void> {
     runEngineProducer(
       {
         ...engineProducerDeps,
-        measure: (s) => sessionContext(s.order.folder, s.sdkSessionId, { windowTokensByModel }),
+        measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel, facts: (id) => spend.book.sessionFacts(id) }),
         // ADR-0067: Neo's own items — the task history's service states (newest pass) and the backup state.
         neoFolder,
         ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
@@ -348,12 +355,24 @@ async function main(): Promise<void> {
     busyTimeoutMs,
   });
   const inbox = openInbox("data/inbox.db", { busyTimeoutMs }); // customer messages — plain data, shown in the web
-  const meter = createMeter({
-    windowBudgetUsd: cfg.budgetWindowUsd,
-    reservePct: cfg.subscriptionInteractiveReservePct,
-    windowMs: cfg.budgetWindowMs,
+  // Measured subscription usage from Claude Code's own transcripts (for /usage) and the live rate-limit windows.
+  const usage = createUsageMeter({
+    projectsDir: join(homedir(), ".claude", "projects"),
+    claudeJsonPath: join(homedir(), ".claude.json"),
   });
+  // The spend journal (W4, ADR-0090): the sink every run books through, the journal meter (background work is held by
+  // what the journal says, so a restart loses nothing), and the limit windows seeded from the persisted samples.
+  const spend = bootSpend({ ledger, usage, cfg: () => cfg, now: Date.now });
+  const meter = spend.meter;
   summaryGate.meter = meter;
+  // The transcript archive (W4 §6.4): its task facts come from bounded reads; the config is read live.
+  const transcriptsCfg = (): TranscriptsCfg => cfg.transcripts ?? readTranscriptsCfg(undefined, process.cwd()).cfg;
+  const archive = bootArchive({
+    ledger, transcripts: transcriptsCfg, now: Date.now,
+    facts: (c) => taskFactsOf({ ledger, transcripts: transcriptsCfg, verifyMode: (project) => verifyHub.modeFor(project) })(c),
+    alert: (line) => alertOperator(line),
+  });
+  const dailyPrune = createDailyPrune({ now: Date.now, archive, ledger, spend: () => cfg.spend });
   // Post an ALERT-priority engine line (watchdog stalls, loop-failure) straight to the operator over
   // the raw Bot API — these fire from the daemon tick, outside the pipeline/sink. Routes to the
   // unmuted Decisions chat when configured (so a stall/crash is never lost in the muted DM), else
@@ -435,7 +454,7 @@ async function main(): Promise<void> {
   // a worker of the folder at its next step (notesWiring: steered into a live turn, never into an idle
   // session — the pipeline and dispatch prepend them to its next follow-up or resume).
   // One consult runner (ADR-0050): project notes and the no-progress diagnosis (W1 §6.7) share it.
-  const consultRunner = createConsultRunner({ runOrder, cfg, catalogue: tools, ledger, meter, history });
+  const consultRunner = createConsultRunner({ runOrder, cfg, catalogue: tools, ledger, history });
   const notes = createProjectNotes({
     ledger,
     cfg: cfg.notes ?? DEFAULT_NOTES_CFG,
@@ -454,19 +473,13 @@ async function main(): Promise<void> {
       get worker() { return cfg.providers.ownWork; },
       lastSessionFor: (folder) => ledger.lastSessionRow(folder, SUB_CHAT),
       occupancyPct: (folder, sid) => {
-        const sig = sessionContext(folder, sid, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel) });
+        const sig = measureContext(folder, sid, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel), facts: (id) => spend.book.sessionFacts(id) });
         return sig.turns > 0 ? Math.round(sig.occupancy * 100) : undefined; // nothing measured → never forked
       },
     }),
   });
   // Questions a reload cut off get their "no answer: reload" now; held answers past the hold expire.
   faults.guard("notes.sweepQuestions", () => notes.sweepQuestions(Date.now()));
-  // Measured subscription usage from Claude Code's own transcripts (for /usage).
-  const usage = createUsageMeter({
-    projectsDir: join(homedir(), ".claude", "projects"),
-    claudeJsonPath: join(homedir(), ".claude.json"),
-  });
-
   // Graceful reload: SIGTERM (supervisor) or /reload (operator) → stop accepting new work,
   // ask running workers to wrap up (commit green work + WIP note), wait a bounded drain window,
   // persist every open session's resume id, then exit 0 so the supervisor restarts us.
@@ -694,7 +707,7 @@ async function main(): Promise<void> {
     try {
       await startScheduledLoop(resolveLoop(def), {
         chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
-        cfg, store: ledger, trace, alert: alertOperator, ...(proposerDeps ? { proposer: proposerDeps } : {}),
+        cfg, store: ledger, trace, alert: alertOperator, spendBook: spend.book, ...(proposerDeps ? { proposer: proposerDeps } : {}),
       });
     } catch (e) {
       faults.report("loop.memoryTidy", e, { loop: def.name });
@@ -750,6 +763,7 @@ async function main(): Promise<void> {
             store: ledger,
             trace,
             alert: alertOperator,
+            spendBook: spend.book,
           });
         }
         return startScheduledLoop(def, {
@@ -761,6 +775,7 @@ async function main(): Promise<void> {
           trace,
           plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
           alert: alertOperator,
+          spendBook: spend.book,
           ...(proposerDeps ? { proposer: proposerDeps } : {}),
           // W2 T30 (decision 4): a loop the operator switched on (loops.askOperator + the loop's askOperator)
           // may ask through the one decision poster; without both switches the loop gets no `neo` server.
@@ -848,6 +863,8 @@ async function main(): Promise<void> {
           ["disk.guard", () => diskGuardStep?.()],
           // Incidents (W2): derive, correlate and ticket; before the scheduler so the gates see fresh rows.
           ["incidents", () => incidentTick()],
+          // W4: once per local day, the transcript archives and the spend rows past their keepDays go.
+          ["efficiency.prune", () => void dailyPrune()],
           ["scheduler", () => cfg.loopSchedulerEnabled && tickLoops()],
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
@@ -870,9 +887,33 @@ async function main(): Promise<void> {
       : "  loops     -> scheduler OFF (NEO_LOOP_SCHEDULER=0)",
   );
 
+  // Replay (W4 §10): rows a dead process left `running` are cut, leftover worktrees go, and `/replay run|stop` get a runner
+  // that goes through dispatch with the stripped deps. The deps are the operator path's, built the way a surface builds them.
+  const replayCfg = (): ReplayCfg => cfg.replay ?? readReplayCfg(undefined);
+  const cutReplays = bootReplay({ ledger, now: Date.now, worktreeRoot: replayCfg().worktreeRoot, sweep: (roots) => sweepVerifyRoots(roots, gitWrite) });
+  if (cutReplays) console.log(`  replay    -> ${cutReplays} run(s) cut by the restart marked unavailable`);
+  const contextCfg = (): ContextCfg => cfg.context ?? CONTEXT_DEFAULTS;
+  const replayRunner = createReplayRunner({
+    ledger,
+    dispatchDeps: () => dispatchDepsFrom({
+      cfg, ledger, registry, meter, usage, trust, trace, lifecycle, cooldown, apiWaits, verify: verifyHub, consult: consultRunner, history,
+      archive, spendBook: spend.book, contextCfg, reply: () => {}, askApproval: async () => "deny",
+    }),
+    cfg: replayCfg,
+    harness: () => ({ sha: thisBoot?.headSha ?? "unknown", cfgHash: harnessCfgHash(cfg as unknown as Record<string, unknown>) }),
+    now: Date.now,
+    heldByReserve: () => heldByReserve("background", meter) || cooldown.activeAt(Date.now()),
+    holdPollMs: () => heartbeatMs(currentHeartbeatLoops()),
+    announce: (line) => alertOperator(line),
+    report: (component, e) => faults.report(component, e),
+  });
+  const efficiency: EfficiencyWiring = {
+    archive, spendBook: spend.book, contextCfg, replay: replayRunner,
+    ...(spend.since !== undefined ? { spendSince: spend.since } : {}),
+  };
   const gatewaySendUrl = cfg.gatewaySendUrl;
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, pr: prWiring, efficiency }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -883,7 +924,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring, memory: memoryView };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

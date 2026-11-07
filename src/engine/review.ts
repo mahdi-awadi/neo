@@ -12,7 +12,7 @@ import { startLimitTimer } from "./limits";
 import type { NeoConfig } from "../config";
 import type { Order } from "../types";
 import type { AcceptanceItem } from "./acceptance";
-import type { Meter, WorkClass } from "./budget";
+import type { WorkClass } from "./budget";
 import type { CauseRow } from "./cause";
 import type { Ledger } from "./ledger";
 import { instructionEventSink } from "./instruction-files";
@@ -154,8 +154,6 @@ export async function reviewChange(
   i: ReviewInput,
   d: {
     run: typeof runOrder; cfg: NeoConfig; workClass: WorkClass;
-    /** Retired (ADR-0090): the runner books the spend; the meter reads the journal. Never called. */
-    meter?: Pick<Meter, "note">;
     /** Test seam: builds the `neo` server around the review callback. Default: a real in-process server. */
     server?: (onReview: (d: Deficiency[]) => void) => unknown;
     /** The verification's abort signal (`/kill`, a reload drain): it stops the running review. */

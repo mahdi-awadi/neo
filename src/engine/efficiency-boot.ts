@@ -1,0 +1,156 @@
+// WCCA W4 T25 (ADR-0090, ADR-0091): the daemon's boot wiring for the efficiency work, kept out of daemon.ts so it can be
+// tested with fakes. It builds the spend book and configures the sink, builds the journal meter, seeds the limits from
+// the persisted samples, builds the archive deps (task facts from bounded reads), cuts replay rows a dead process left
+// `running`, and runs the once-per-local-day prune. Every step is contained: a failure here reports once and never
+// stops the boot or a run (fail closed for the meter, fail open for the bookkeeping).
+import { createHash } from "node:crypto";
+import type { ReplayCommandDeps } from "./commands";
+import { createLedgerMeter, type LedgerMeter } from "./budget";
+import { WINDOW_GUARD_HOLD_EVENT } from "./dashboard";
+import type { ContextCfg, SpendCfg, TranscriptsCfg } from "./efficiency-cfg";
+import { faults } from "./fault";
+import { branchOf, git, headOf, uncommittedFrom, type GitRunner } from "./git-read";
+import type { Ledger } from "./ledger";
+import { configureSpend, createSpendBook, type SpendBook, type SpendLedger } from "./spend-book";
+import { setRateLimitSampleEveryMs } from "./session-runner";
+import { pruneArchives, type ArchiveCtx, type ArchiveDeps, type TaskFacts } from "./transcript-archive";
+import type { UsageMeter } from "./usage";
+
+const DAY_MS = 86_400_000;
+/** The ledger meta key holding when the journal first existed (the "counted once since" line of `/usage`). */
+export const SPEND_SINCE_KEY = "spend.since";
+
+/** What the frontends receive from the daemon for the W4 surfaces and run paths (one bag, so a surface that builds its
+ *  own dispatch deps cannot forget one of them). */
+export interface EfficiencyWiring {
+  archive?: ArchiveDeps;
+  spendBook?: SpendBook;
+  contextCfg?: () => ContextCfg;
+  /** Epoch ms of the first boot with the journal (`/usage`: "counted once since"). */
+  spendSince?: number;
+  replay?: ReplayCommandDeps;
+}
+
+export type BootLedger = SpendLedger & Pick<Ledger, "latestRateLimitSamples" | "recordEvent" | "getMeta" | "setMeta">;
+
+export interface SpendBoot {
+  book: SpendBook;
+  meter: LedgerMeter;
+  /** Epoch ms of the first boot with the journal; undefined when it could not be read. */
+  since: number | undefined;
+}
+
+/** The sink, the journal meter and the seeded limits. `cfg` is read live, so a config reload moves the guard. */
+export function bootSpend(d: {
+  ledger: BootLedger;
+  usage: Pick<UsageMeter, "seed" | "rateLimits">;
+  cfg: () => { spend?: SpendCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number };
+  now: () => number;
+}): SpendBoot {
+  const book = createSpendBook({ ledger: d.ledger, limits: () => d.usage.rateLimits(), now: d.now });
+  configureSpend(book);
+  const cfg = d.cfg();
+  const sampleEveryMs = cfg.spend?.rateLimitSampleEveryMs;
+  if (sampleEveryMs !== undefined) setRateLimitSampleEveryMs(sampleEveryMs);
+  faults.guard("spend.seed", () => d.usage.seed(d.ledger.latestRateLimitSamples()));
+  const meter = createLedgerMeter({
+    costUsdIn: book.costUsdIn,
+    windowBudgetUsd: cfg.budgetWindowUsd,
+    reservePct: cfg.subscriptionInteractiveReservePct,
+    windowMs: cfg.budgetWindowMs,
+    guard: () => d.cfg().spend?.windowGuard ?? "off",
+    limits: () => d.usage.rateLimits(),
+    onWouldHold: (h) => faults.guard("spend.wouldHold", () => d.ledger.recordEvent(WINDOW_GUARD_HOLD_EVENT, { data: { type: h.type, share: h.share, resetsAt: h.resetsAt } })),
+    onError: (e) => faults.report("spend.meter", e),
+    now: d.now,
+  });
+  const since = faults.guard("spend.since", () => {
+    const known = d.ledger.getMeta(SPEND_SINCE_KEY)?.value;
+    if (typeof known === "number") return known;
+    const at = d.now();
+    d.ledger.setMeta(SPEND_SINCE_KEY, at, at);
+    return at;
+  });
+  return { book, meter, since };
+}
+
+/** The task facts a compaction record and a compact-facts block carry (spec §6.5): git reads are bounded and any one
+ *  that fails is left out; the plan, the decisions and the verify mode come from the engine's own state. */
+export function taskFactsOf(d: {
+  ledger: Pick<Ledger, "openPlans" | "openDecisionsFor">;
+  transcripts: () => TranscriptsCfg;
+  verifyMode?: (project: string) => string | undefined;
+  run?: GitRunner;
+}): (c: ArchiveCtx) => TaskFacts {
+  const run = d.run ?? git;
+  return (c) => {
+    const dirty = uncommittedFrom(run(c.folder, ["status", "--porcelain", "--untracked-files=all"]) ?? "", "");
+    const plan = d.ledger.openPlans(c.project, 1)[0];
+    const branch = branchOf(c.folder, run);
+    const head = headOf(c.folder, run);
+    const mode = d.verifyMode?.(c.project);
+    return {
+      ...(branch ? { branch } : {}),
+      ...(head ? { head: head.slice(0, 12) } : {}),
+      dirty: dirty.length,
+      dirtySample: dirty.slice(0, d.transcripts().factsDirtySample),
+      ...(plan ? { plan: { path: plan.path, done: plan.stepsDone, total: plan.stepsTotal } } : {}),
+      ...(c.todoId !== undefined ? { todoId: c.todoId } : {}),
+      openDecisions: d.ledger.openDecisionsFor(c.project, c.folder, 100).length,
+      ...(mode ? { verifyMode: mode } : {}),
+    };
+  };
+}
+
+/** The archive deps: the ledger, the live config, and the facts above. */
+export function bootArchive(d: { ledger: ArchiveDeps["ledger"]; transcripts: () => TranscriptsCfg; now: () => number; facts: ArchiveDeps["facts"]; alert?: (line: string) => void }): ArchiveDeps {
+  return { ledger: d.ledger, cfg: d.transcripts, now: d.now, facts: d.facts, ...(d.alert ? { alert: d.alert } : {}) };
+}
+
+const localDay = (ms: number): string => {
+  const x = new Date(ms);
+  return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}`;
+};
+
+/** Once per local day: the transcript archives past `transcripts.archive.keepDays` and the spend rows past
+ *  `spend.keepDays` (0 = keep). Each prune is contained on its own; a day is spent even when one fails, so a broken
+ *  disk does not retry on every heartbeat tick. */
+export function createDailyPrune(d: {
+  now: () => number;
+  archive: ArchiveDeps;
+  ledger: Pick<Ledger, "pruneSpend">;
+  spend: () => SpendCfg | undefined;
+}): () => boolean {
+  let lastDay = "";
+  return () => {
+    const now = d.now();
+    const day = localDay(now);
+    if (day === lastDay) return false;
+    lastDay = day;
+    faults.guard("archive.prune", () => pruneArchives(d.archive));
+    const keep = d.spend()?.keepDays ?? 0;
+    if (keep > 0) faults.guard("spend.prune", () => d.ledger.pruneSpend(now - keep * DAY_MS));
+    return true;
+  };
+}
+
+/** At boot: a replay row a dead process left `running` becomes `unavailable`, and worktrees it left under the replay
+ *  root go. Returns the number of rows cut. */
+export function bootReplay(d: {
+  ledger: Pick<Ledger, "cutRunningReplays">;
+  now: () => number;
+  worktreeRoot: string;
+  sweep: (roots: readonly string[]) => unknown;
+}): number {
+  const cut = faults.guard("replay.cut", () => d.ledger.cutRunningReplays(d.now())) ?? 0;
+  faults.guard("replay.sweep", () => d.sweep([d.worktreeRoot]));
+  return cut;
+}
+
+/** The hash of the harness config sections a replay is run under (spec §10.2). */
+export function harnessCfgHash(cfg: Record<string, unknown>): string {
+  const sections = ["models", "workers", "planner", "implementer", "subagents", "briefs", "verify", "contextPolicy"];
+  const picked: Record<string, unknown> = {};
+  for (const k of sections) picked[k] = cfg[k] ?? null;
+  return createHash("sha256").update(JSON.stringify(picked)).digest("hex");
+}

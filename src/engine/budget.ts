@@ -11,9 +11,8 @@
 // stops background work: correct, because only the reserve would be left and that is yours. The
 // converse never holds; see shouldThrottleBackground and ADR 0001.
 //
-// NOT persisted: the window lives in this process, so a restart zeroes it. Known gap, and loops
-// never call note() either — both mean measured spend under-reports. Worth fixing when the budget
-// becomes load-bearing; today it only gates dispatch + the scheduler.
+// The engine's meter is the journal meter (createLedgerMeter): it reads the spend journal, so a restart loses
+// nothing. The in-memory meter below is the test double and the bot's default parameter; only it has `note`.
 
 import type { RateLimitInfo } from "./usage";
 
@@ -26,9 +25,6 @@ export interface Meter {
    *  exists to prevent (see docs/adr/0001-interactive-reserve-gates-background-work-only.md). The
    *  name carries the work class so no call site can gate the operator by accident. */
   shouldThrottleBackground(now?: number): boolean;
-  /** Record usage observed from a finished/streaming run. Transition (W4 ADR-0090): it stays until T17/T20 move every
-   *  call site to the spend journal; T25 removes it. The ledger meter has none (the journal is the record). */
-  note?(usage: { costUsd?: number; turns?: number }, now?: number): void;
   /** USD spent within the current window (for `/status`). */
   spent(now?: number): number;
   /** The background allowance: `windowBudgetUsd × (1 - reservePct)`. The rest of the window is the
@@ -41,9 +37,8 @@ export interface Meter {
   hold?(now?: number): Hold | undefined;
 }
 
-/** The in-memory meter keeps `note` for tests and the bot's default parameter; the engine's meter
+/** The in-memory meter (it counts what `note` records): tests and the bot's default parameter. The engine's meter
  *  reads the spend journal and has no `note`. */
-/** The in-memory meter (it counts what `note` records). */
 export type NotedMeter = Meter & { note(usage: { costUsd?: number; turns?: number }, now?: number): void };
 /** The journal meter (ADR-0090): no `note` (the journal is the record), and it can name its hold. */
 export type LedgerMeter = Meter & { hold(now?: number): Hold | undefined };

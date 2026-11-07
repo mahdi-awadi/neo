@@ -153,6 +153,10 @@ export interface PipelineDeps {
   /** The transcript archive (W4, spec §6.4): with `transcripts.archive.enabled`, a project session gets the PreCompact
    *  hook and the compaction record, and the local trim flag. Absent: no hooks. */
   archive?: ArchiveDeps;
+  /** The spend journal's session facts and the context config (W4 §6.2, §6.5): they reach dispatch through
+   *  `dispatchDepsFrom`. Absent: the transcript measure and no compact facts. */
+  spendBook?: DispatchDeps["spendBook"];
+  contextCfg?: DispatchDeps["contextCfg"];
   /** Injectable clock (registry touch + budget window). Defaults to Date.now. */
   now?: () => number;
   /** Test seams for the context policy (default: real transcript measurement + handoff run). */
