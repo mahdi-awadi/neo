@@ -27,6 +27,7 @@ import { readToolsCfg, type ToolsCfg } from "./engine/tools-catalogue";
 import { readProjectMessageCfg, type ProjectMessageCfg } from "./engine/project-message-cfg";
 import { readTodoSummaryCfg, type TodoSummaryCfg } from "./engine/todo-summary-cfg";
 import { readHistoryCfg } from "./engine/history/cfg";
+import { readDeployCfg, readHostsCfg, readNeoEnvCfg, readPolicyCfg, type DeployCfg, type NeoEnvCfg, type PolicyCfg, type RawHost } from "./engine/deploy-cfg";
 import { readAutoMemoryCfg, readCorrectionsCfg, retiredMemoryKeys, type AutoMemoryCfg, type CorrectionsCfg } from "./engine/learn-cfg";
 import { readBackupCfg, type BackupCfg } from "./engine/backup/cfg";
 import type { HistoryCfg } from "./engine/history/defaults";
@@ -413,6 +414,15 @@ export interface NeoConfig {
   /** Per-project scan + explicit Codex Docker workflow settings by project name (spec §7).
    * No repo, branch, label or Docker socket name is in code. */
   projects?: Record<string, ProjectCfg>;
+  /** ADR-0095: named hosts (remote over SSH, or the one local host). Read by readHostsCfg; a key path with `~`, `..`
+   *  or a link out of `.ssh` drops the host. */
+  hosts?: Record<string, RawHost>;
+  /** ADR-0095: the deploy domain. Everything off by default (`enabled: false`). Read by readDeployCfg. */
+  deploy?: DeployCfg;
+  /** ADR-0095: the prod-rules policy (`prodRules` off | observe | enforce). Read by readPolicyCfg. */
+  policy?: PolicyCfg;
+  /** ADR-0095: the NEO_ENV switch (default off). Read by readNeoEnvCfg. */
+  neoEnv?: NeoEnvCfg;
   /** The web console's language when the operator has not picked one (its EN | ع switch sets a
    *  cookie): "en" or "ar". Optional like `trace`; `loadConfig` always fills it. */
   consoleLang?: Lang;
@@ -826,7 +836,11 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     observability: readObservabilityCfg(fileCfg.observability),
     bisect: readBisectCfg(fileCfg.bisect),
     github: readGithubCfg(fileCfg.github),
-    projects: readProjectsCfg(fileCfg.projects),
+    projects: readProjectsCfg(fileCfg.projects, (m) => console.warn(m)),
+    hosts: readHostsCfg(fileCfg.hosts, (m) => console.warn(m)),
+    deploy: readDeployCfg(fileCfg.deploy, (m) => console.warn(m)),
+    policy: readPolicyCfg(fileCfg.policy, (m) => console.warn(m)),
+    neoEnv: readNeoEnvCfg(fileCfg.neoEnv),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
     stuckAfterMs: fileCfg.stuckAfterMs ?? DEFAULTS.stuckAfterMs,
     longTurnAlertMs: fileCfg.longTurnAlertMs ?? DEFAULTS.longTurnAlertMs,

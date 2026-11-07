@@ -5,6 +5,7 @@
  *  scan keeps their rows (no false resolve). No repo or branch name is in code (AC5.6). */
 import type { AttentionDraft } from "../ledger";
 import { existsSync } from "node:fs";
+import { readEnvironmentsCfg, type RawEnvironment } from "../deploy-cfg";
 import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead } from "../git-read";
 
 export const GIT_KINDS = ["unpushed", "no_upstream", "dirty", "stale_branch", "drift", "worktree"] as const;
@@ -33,6 +34,9 @@ export interface ProjectCfg {
   codexDockerSocket?: string;
   /** The local branch a combined dependency update is made on; overrides `pr.deps.branch` (ADR-0097). */
   depsBranch?: string;
+  /** ADR-0095: named environments (prod, staging, dev), each on a host. When set, the top-level probe fields
+   *  above are ignored by the registry (it warns once). Read by readEnvironmentsCfg. */
+  environments?: Record<string, RawEnvironment>;
 }
 
 export interface GitScanInput {
@@ -177,7 +181,7 @@ export async function gitDrafts(read: GitRead, i: GitScanInput): Promise<{ draft
 }
 
 /** Config `projects` (config.json): per-project scan settings by project name; malformed fields drop. */
-export function readProjectsCfg(raw: unknown): Record<string, ProjectCfg> {
+export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => {}): Record<string, ProjectCfg> {
   const out: Record<string, ProjectCfg> = {};
   if (!raw || typeof raw !== "object") return out;
   const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
@@ -196,6 +200,7 @@ export function readProjectsCfg(raw: unknown): Record<string, ProjectCfg> {
       ...(str(r.deployBranch) ? { deployBranch: str(r.deployBranch) } : {}),
       ...(str(r.healthUrl) ? { healthUrl: str(r.healthUrl) } : {}),
       ...(str(r.depsBranch) ? { depsBranch: str(r.depsBranch) } : {}),
+      ...(r.environments !== undefined ? { environments: readEnvironmentsCfg(r.environments, warn, name) } : {}),
       ...(typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
     };
   }

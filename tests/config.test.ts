@@ -658,3 +658,33 @@ test("contextPolicy.maxTurns defaults to 100 (it counts responses); an explicit 
   writeFileSync(join(d, "config.json"), JSON.stringify({ contextPolicy: { maxTurns: 200 } }));
   expect(loadConfig(d).contextPolicy.maxTurns).toBe(200);
 });
+
+// W5 T4 (AC F.4): the deploy, policy, neoEnv, hosts and project environments sections
+test("W5 sections default off when config.json is absent", () => {
+  const c = loadConfig(dir());
+  expect(c.deploy?.enabled).toBe(false);
+  expect(c.policy?.prodRules).toBe("off");
+  expect(c.neoEnv).toEqual({ enabled: false });
+  expect(c.hosts).toEqual({});
+});
+
+test("W5 sections: values are read, a bad key keeps its default and warns, environments parse", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({
+    deploy: { enabled: true, jobPollMs: -1 }, policy: { prodRules: "enforce" }, neoEnv: { enabled: true },
+    hosts: { "this-host": { env: "dev", local: true } },
+    projects: { shop: { healthUrl: "https://x.example.com/h", environments: { prod: { host: "h" } } } },
+  }));
+  const seen: string[] = [];
+  const orig = console.warn;
+  console.warn = (m: unknown) => { seen.push(String(m)); };
+  let c;
+  try { c = loadConfig(d); } finally { console.warn = orig; }
+  expect(c.deploy).toMatchObject({ enabled: true, jobPollMs: 10_000 });
+  expect(c.policy?.prodRules).toBe("enforce");
+  expect(c.neoEnv?.enabled).toBe(true);
+  expect(c.hosts?.["this-host"]?.local).toBe(true);
+  expect(c.projects?.shop?.environments?.prod?.owner).toBe("external");
+  expect(c.projects?.shop?.healthUrl).toBe("https://x.example.com/h");
+  expect(seen.filter((m) => m.includes("deploy.jobPollMs")).length).toBe(1);
+});

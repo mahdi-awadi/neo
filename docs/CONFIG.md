@@ -675,3 +675,36 @@ Every abort or alert records its evidence to the event log first (`dispatch_stal
 `session_stuck`): both clock ages, the last activity label, the turn state, the queue depth, and a
 cheap "this command looks like it is waiting on stdin" read for interactive-prompt hangs such as
 `cp -i`. Read them with `/events dispatch_stall_evidence` or `/events session_stuck`.
+
+## Hosts, environments, deploy, policy and `neoEnv` — ADR-0095 (W5)
+
+Read by `src/engine/deploy-cfg.ts`, key by key: a value of the right type and range is kept; any other value keeps its
+default and logs one line at boot. Everything is off by default. All keys are restart-gated. Example hosts and domains
+in the spec are documentation values only.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `hosts.<name>` | none | A named host: `env` (`dev`/`staging`/`prod`), `local` (at most one), `ssh` `{ address, port 22, user "neo-deploy", key, hostKey }`, `addresses`, `aliases`, `dockerContexts`, `kubeContexts`, `platform "linux/amd64"`. The reader keeps the values; the registry applies the cross-entry rules. **`ssh.key` must be a full path:** `~`, `..` or a relative path is refused, and so is a link that leads out of a `.ssh` folder. A refused key drops that host with one log line. |
+| `projects.<name>.environments.<env>` | none | `host`, `owner` `"external"` (or `"neo"`), `fromBranch`, `domains` `[]`, `deployedVersionUrl`, `deployedVersionPath` `"version"`, `healthUrl`, `imageTag` `"{sha}"`, `identity` `"label"` (or `"tag"`), `primary`, `prodConfigGlobs` (compose, env.prod, Dockerfile, `deploy/**`, `infra/**`, `k8s/**`). An unknown environment name drops that entry. A project with `environments` ignores its top-level probe fields (the registry warns once). |
+| `deploy.enabled` | `false` | Master switch for the deploy domain. |
+| `deploy.startWithinMs` | `1800000` | Safety: an approved deploy not started within this time expires. |
+| `deploy.proposalTtlMs` | `0` | Work limit: `0` = a proposal never expires. |
+| `deploy.statusFreshMs` / `jobPollMs` / `healthMinIntervalMs` | `600000` / `10000` / `30000` | Guards: how old a host status may be, the job poll step, the least gap between health probes. |
+| `deploy.slowStepNoticeMs` / `unreachableNoticeMs` | `1800000` / `900000` | Notice only; `slowStepNoticeMs` `0` = no notice. |
+| `deploy.undeployedNoticeHours` | `72` | Notice only; `0` = off. |
+| `deploy.minFreeDiskMb` | `2048` | Safety: a host with less free disk is not deployed to. |
+| `deploy.minShimVersion` | `"1.0.0"` | Safety: the oldest host shim accepted (`x.y.z`). |
+| `deploy.workerBreakGlass` / `breakGlassMinReason` / `breakGlassConfirmMs` | `true` / `20` / `300000` | Break-glass for workers: allowed, least reason length, confirmation window. |
+| `deploy.samplesKeep` | `200` | Health samples kept per target. |
+| `deploy.ssh` | `{ connectTimeoutSec: 10, serverAliveSec: 15, callTimeoutMs: 120000, maxResponseChars: 1000000 }` | Guards for each SSH call. Host jobs have no engine timeout: a migration is never interrupted. |
+| `deploy.heartbeat` | `{ everyMs: 300000, unreachableAfter: 3 }` | Host heartbeat step and the failures before `host_unreachable`. |
+| `deploy.verify` | `{ windows: 2, windowMs: 300000, sampleMs: 30000, severeConsecutive: 2, restartDelta: 1, errorRateFactor: 2, minRequests: 50, absErrorRate: 0.02, rollbackWindowMs: 300000, sampleGapRestart: 3 }` | Safety: the post-deploy health judge. `absErrorRate` is above 0 and at most 1; `errorRateFactor` is 1 or more. |
+| `deploy.logs` | `{ maxLines: 200, maxChars: 20000 }` | Safety (data exposure): the most host log text a worker or card may see. |
+| `deploy.oci` | `{ timeoutMs: 20000, maxManifestBytes: 4194304, maxConfigBytes: 4194304 }` | Guards for registry reads. |
+| `deploy.imageAuth` | `{}` | `{ "<registry host>": { "usernameEnv": "…", "tokenEnv": "…" } }`: the NAMES of env variables only, never the secret. |
+| `deploy.audit` | `{ scanProjectEnvFiles: true, maxEnvFileBytes: 65536 }` | Whether the audit reads project env files, and the size cap. |
+| `policy.prodRules` | `"off"` | `off`, `observe` or `enforce`. Anything else keeps `off`. |
+| `policy.prodShellFolders` | `[]` | Folders whose shell is treated as a prod shell. |
+| `policy.observeEventEveryMs` | `3600000` | Least gap between `observe` events for one subject. |
+| `policy.browserTools` | the Playwright and Chrome navigate/tab tools | Browser tools the prod rules judge by URL. |
+| `neoEnv.enabled` | `false` | The `NEO_ENV` switch. Only a real `true` turns it on. |
