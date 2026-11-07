@@ -9,7 +9,7 @@ import { DEFAULT_LANES_CFG } from "./engine/lanes";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
@@ -23,7 +23,9 @@ import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } fro
 import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
-import { runScan } from "./engine/producers/scan";
+import { repoTargets, runScan } from "./engine/producers/scan";
+import type { RepoTarget } from "./engine/history/repo-feed";
+import { DEFAULT_OBSERVABILITY_CFG } from "./engine/diagnose-cfg";
 import { attentionActions, runDigest, type AttentionAction } from "./engine/attention-actions";
 import { createProjectNotes, DEFAULT_NOTES_CFG, noteNowText, notesWiring } from "./engine/project-notes";
 import { createConsultRunner } from "./engine/consult";
@@ -371,10 +373,19 @@ async function main(): Promise<void> {
   // moved aside (when corrupt) with one alert, and the engine runs on with history "not available". The Qdrant
   // URL and the keys come from the env the loader filled (`loadConfig`), named in the config, never logged.
   const historyCfg = cfg.history ?? HISTORY_DEFAULTS;
+  // The repo feed's targets (W7 §5.1) and the newest list of them, which `/memory` and `/correct` read (they are sync).
+  const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs });
+  let repoTargetList: RepoTarget[] = [];
+  const historyTargets = async (): Promise<RepoTarget[]> =>
+    (repoTargetList = await repoTargets({ ledger, read: historyRead, workRoot: cfg.workRoot, neoFolder, repos: historyCfg.repos, env: process.env }));
+  faults.contain("history.targets", historyTargets);
   const historyRuntime: HistoryRuntime = startTaskHistory({
     cfg: historyCfg,
     ledger,
     workRoot: cfg.workRoot,
+    read: historyRead,
+    targets: historyTargets,
+    prodTelemetry: () => (cfg.observability ?? DEFAULT_OBSERVABILITY_CFG).prodTelemetry,
     env: process.env,
     events: (kind, data) => ledger.recordEvent(kind, { data }),
     alert: alertOperator,
@@ -796,7 +807,7 @@ async function main(): Promise<void> {
 
   const gatewaySendUrl = cfg.gatewaySendUrl;
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: { repos: () => repoTargetList.map((t) => ({ project: t.project, dir: t.memoryDir })), company: basename(neoFolder) }, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());

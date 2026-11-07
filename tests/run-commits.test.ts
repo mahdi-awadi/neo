@@ -241,3 +241,9 @@ describe("wiring", () => {
     expect(ledger.runCommitsForOrder(id)).toHaveLength(1); // the run's end re-marks nothing new
   });
 });
+
+test("the pipeline hands the config's history section to dispatched work (run commits and trailers)", async () => {
+  const { dispatchDepsFrom } = await import("../src/engine/pipeline");
+  const history = { trailers: { mode: "require", projects: {} } } as never;
+  expect(dispatchDepsFrom({ cfg: { history } } as never).historyCfg).toBe(history);
+});

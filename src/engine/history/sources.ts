@@ -72,7 +72,7 @@ export type Extracted =
 
 /** Lookups over the ledger's history reads, cached for one batch. `prime` reads many lineages in one query. */
 export function ledgerLookups(
-  ledger: Pick<Ledger, "historyLineage" | "historyRows" | "threadById" | "historyFolderOrders"> & Partial<Pick<Ledger, "runCommitsForOrder" | "todosForIncident">>,
+  ledger: Pick<Ledger, "historyLineage" | "historyRows" | "threadById" | "historyFolderOrders" | "runCommitsForOrder" | "todosForIncident">,
   cfg: Pick<SourcesCfg, "lineageDepth">,
 ): SourceLookups & { prime(orderIds: string[]): void } {
   const lineages = new Map<string, OrderLineage>();
@@ -114,8 +114,8 @@ export function ledgerLookups(
       return todos.get(id);
     },
     cause: (id) => ledger.historyRows("causes", [String(id)])[0]?.row,
-    runCommits: (orderId) => [...new Set((ledger.runCommitsForOrder?.(orderId) ?? []).map((c) => c.sha))],
-    incidentTodo: (id) => ledger.todosForIncident?.(id).at(-1)?.id,
+    runCommits: (orderId) => [...new Set(ledger.runCommitsForOrder(orderId).map((c) => c.sha))],
+    incidentTodo: (id) => ledger.todosForIncident(id).at(-1)?.id,
   };
 }
 
@@ -344,13 +344,6 @@ function causeText(c: CauseRow): string {
   return parts.map((p) => p.trim()).filter(Boolean).join("\n\n");
 }
 
-/** Meta the why sources add (W7 §3.7); `store.ts` keeps the meta as JSON. */
-interface WhyMeta {
-  incident?: number;
-  cause?: number;
-  runCommits?: string[];
-}
-
 /** A firewall verdict that is not `ok`, as an extraction result. */
 function gate(ref: string, v: Exclude<Verdict, { verdict: "ok" }>): Extracted {
   return v.verdict === "wait" ? { status: "wait", ref } : { status: "excluded", ref, rule: v.rule };
@@ -413,7 +406,7 @@ export function safeCommits(texts: string[]): string[] {
 /** Build the extract: commits from the text, a title that is safe to show, and the hash of every field. */
 function made(
   ref: string, kind: HistoryKind, id: string | number,
-  f: { project?: string; at: number; title: string; text: string; meta: SourceMeta & WhyMeta; keepText?: boolean },
+  f: { project?: string; at: number; title: string; text: string; meta: SourceMeta; keepText?: boolean },
 ): Extracted {
   const title = safeTitle(f.title, kind, id);
   const meta: SourceMeta = { ...f.meta, commits: safeCommits([f.text, title]) };
@@ -426,7 +419,7 @@ function made(
 }
 
 /** A title with a secret shape becomes the kind and the id; an injection shape is made harmless. */
-function safeTitle(title: string, kind: HistoryKind, id: string | number): string {
+export function safeTitle(title: string, kind: HistoryKind, id: string | number): string {
   if (findSecret(title)) return `${kind} ${id}`;
   return defang(title.trim()).text || `${kind} ${id}`;
 }

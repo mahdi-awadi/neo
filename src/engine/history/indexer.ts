@@ -9,15 +9,17 @@
 // returns an `IndexReport`. A pass may outlast `store.lockStaleMs`, so it renews the lock before each write
 // and before each outside call: after a long wait it writes only while it still holds the lock, and stops
 // (`locked`) when another process took it over. Events carry ids, counts and codes only.
+import { basename } from "node:path";
 import type { HistoryFeedRow, HistoryOrderRow, HistoryTable, Ledger } from "../ledger";
 import { cronDueBetween } from "../trigger";
 import type { HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
+import { relinkedMeta, type RepoBatch, type RepoFeed, type RepoOp } from "./repo-feed";
 import { paragraphHashes } from "./extract";
 import { countRule, type FirewallCounts, type FirewallRule } from "./firewall";
 import type { MeaningOffReason, QueryGate } from "./services";
 import { extractSource, ledgerLookups, ownBrief, prepareChunks, safeCommits, sameWorkRefs, type SourceCtx, type SourceExtract } from "./sources";
-import type { ChunkInput, HistoryKind, HistoryStore } from "./store";
+import type { ChunkInput, HistoryKind, HistoryStore, SourceMeta, SourceRow } from "./store";
 import type { Point, VectorIndex, VectorProbe } from "./vector-index";
 
 export interface ServiceReport {
@@ -35,6 +37,8 @@ export interface IndexReport {
   embedded: number;
   uploaded: number;
   pointsDeleted: number;
+  /** The repo step (W7 §5): repositories scanned and failed, items put, and what still waits. */
+  repos: { scanned: number; failed: number; items: number; backlog: number };
   reconcile?: { reason: ReconcileReason; done: boolean; position: string };
   embedder: ServiceReport;
   vectors: ServiceReport;
@@ -47,10 +51,14 @@ export interface IndexReport {
 /** `added`: a table the index did not walk yet (W7 §5.5) is walked alone. */
 export type ReconcileReason = "first" | "gap" | "weekly" | "added";
 
+/** One `history_repo_error` event per project per this long. */
+const REPO_ERROR_EVERY_MS = 3_600_000;
+
 export interface IndexerDeps {
   store: HistoryStore;
-  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById">
-    & Partial<Pick<Ledger, "runCommitsForOrder" | "todosForIncident">>;
+  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById" | "runCommitsForOrder" | "runCommitsOf" | "todosForIncident">;
+  /** The repo feed (commits, ADRs, terms, auto-memory notes). Absent, or `history.repos.enabled` off = no repo step. */
+  repoFeed?: RepoFeed;
   cfg: HistoryCfg;
   /** `observability.prodTelemetry`, read at each pass; absent = `"never"` (a production incident's text is not indexed). */
   prodTelemetry?: () => "never" | "redacted";
@@ -108,7 +116,7 @@ const DAY = 86_400_000;
 
 interface ReconcileState {
   reason: ReconcileReason;
-  phase: "count" | "walk" | "gone" | "orphans" | "missing";
+  phase: "count" | "walk" | "gone" | "repos" | "orphans" | "missing";
   /** Index into TABLES (count/walk/gone). */
   t: number;
   /** Only these tables are walked (reason `added`). */
@@ -125,7 +133,9 @@ type Op =
   | { op: "put"; source: SourceExtract }
   | { op: "drop"; ref: string; rule?: FirewallRule }
   | { op: "skip"; rule?: FirewallRule }
-  | { op: "gone"; refs: string[] };
+  | { op: "gone"; refs: string[] }
+  /** Rewrite a stored source's meta, keeping its chunks (no new vector). */
+  | { op: "relink"; ref: string; make: (ex: SourceRow) => SourceMeta | undefined };
 
 interface Item {
   table: HistoryTable;
@@ -167,6 +177,7 @@ export function emptyIndexReport(): IndexReport {
     embedded: 0,
     uploaded: 0,
     pointsDeleted: 0,
+    repos: { scanned: 0, failed: 0, items: 0, backlog: 0 },
     embedder: { state: "off", since: 0 },
     vectors: { state: "off", since: 0 },
     backlog: { feed: 0, toEmbed: 0, toUpload: 0, pendingDeletes: 0 },
@@ -220,6 +231,16 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   }
 
   function apply(o: Op, now: number, r: IndexReport, rules: FirewallCounts): void {
+    if (o.op === "relink") {
+      const ex = store.getSource(o.ref);
+      const meta = ex ? o.make(ex) : undefined;
+      if (!ex || !meta || JSON.stringify(meta) === JSON.stringify(ex.meta)) return;
+      const chunks = store.chunksOf(o.ref).map((c) => ({ text: c.text, flags: c.flags }));
+      const { goneAt, indexedAt: _at, ...input } = ex;
+      store.putSource({ ...input, meta }, chunks, now);
+      if (goneAt !== undefined) store.markGone([o.ref], goneAt); // a relink never restores an archived entry
+      return;
+    }
     if (o.op === "gone") {
       r.sources.archived += store.markGone(o.refs, now);
       return;
@@ -295,11 +316,14 @@ export function createIndexer(deps: IndexerDeps): Indexer {
 
   /** Extract and write `items` in slices of at most `sliceRows` rows, one transaction each; `last` runs in
    *  the transaction of the last slice (it commits the position the items came from). */
-  async function writeSlices(items: Item[], now: number, r: IndexReport, rules: FirewallCounts, boilerplate: ReadonlySet<string>, last: () => void): Promise<void> {
+  async function writeSlices(items: Item[], now: number, r: IndexReport, rules: FirewallCounts, boilerplate: ReadonlySet<string>, last: () => void, extra: Op[] = []): Promise<void> {
     const size = Math.max(1, cfg.indexer.sliceRows);
     if (!items.length) {
       hold();
-      store.transaction(last);
+      store.transaction(() => {
+        for (const o of extra) apply(o, now, r, rules);
+        last();
+      });
       return;
     }
     for (let i = 0; i < items.length; i += size) {
@@ -312,7 +336,10 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       hold();
       store.transaction(() => {
         for (const o of ops) apply(o, now, r, rules);
-        if (isLast) last();
+        if (isLast) {
+          for (const o of extra) apply(o, now, r, rules);
+          last();
+        }
       });
       await yieldNow();
     }
@@ -442,7 +469,15 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     r.feed.cursor = cursor;
     if (!rows.length) return;
     const end = rows.at(-1)!.id;
-    await writeSlices(feedItems(rows), now, r, rules, boilerplate, () => store.setState(K.cursor, String(end)));
+    // A run commit recorded after its commit entry was indexed relinks that entry (chunks kept, §5.5).
+    const relinks: Op[] = rows
+      .filter((f) => f.tbl === "run_commits" && f.op === "u")
+      .flatMap((f): Op[] => {
+        const [folder, sha] = f.key.split("\u001F");
+        if (!folder || !sha) return [];
+        return [{ op: "relink", ref: `commit:${basename(folder)}/${sha}`, make: (ex) => (ex.kind === "commit" ? relinkedMeta(ex.meta, ledger.runCommitsOf(folder, [sha])) : undefined) }];
+      });
+    await writeSlices(feedItems(rows), now, r, rules, boilerplate, () => store.setState(K.cursor, String(end)), relinks);
     r.feed.cursor = end;
   }
 
@@ -469,7 +504,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       const table: HistoryTable = TABLES[st.t]!;
       if (st.only && (st.phase === "walk" || st.phase === "gone") && !st.only.includes(table)) {
         // Not a table this reconcile walks: on to the next one.
-        st = st.t + 1 >= TABLES.length ? { ...st, phase: "orphans", after: undefined } : { ...st, phase: "walk", t: st.t + 1, after: undefined };
+        st = st.t + 1 >= TABLES.length ? { ...st, phase: tailPhase(st.reason), after: undefined } : { ...st, phase: "walk", t: st.t + 1, after: undefined };
         continue;
       }
       if (st.phase === "count") {
@@ -521,7 +556,7 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         const lastTable = st.t + 1 >= TABLES.length;
         const nextSt: ReconcileState = refs.length < ask
           ? lastTable
-            ? { ...st, phase: "orphans", t: st.t, after: undefined }
+            ? { ...st, phase: tailPhase(st.reason), t: st.t, after: undefined }
             : { ...st, phase: "walk", t: st.t + 1, after: undefined }
           : { ...st, after: refs.at(-1)! };
         store.transaction(() => {
@@ -531,6 +566,16 @@ export function createIndexer(deps: IndexerDeps): Indexer {
         st = nextSt;
         budget -= Math.max(1, refs.length);
         await yieldNow();
+        continue;
+      }
+      if (st.phase === "repos") {
+        // The weekly repo check (§5.3): one repository per round.
+        const res = await repoFeed!.check(st.after, now);
+        const nextSt: ReconcileState = res.done ? { ...st, phase: "orphans", after: undefined } : { ...st, after: res.project };
+        await writeRepo(res.batch, now, r, rules, () => saveReconcile(nextSt));
+        reportRepos(res.batch, now, r);
+        st = nextSt;
+        budget -= Math.max(1, res.batch.report.items);
         continue;
       }
       // orphans and missing: only the weekly run, and only while the vectors answer.
@@ -589,6 +634,69 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       });
       events("history_reconcile", { reason: st.reason, rows: st.rows, archived: r.sources.archived, orphans: r.pointsDeleted, resent: st.resent ?? 0 });
     }
+  }
+
+  // ── The repo feed (W7 §5) ───────────────────────────────────────────────────────────────────────────
+
+  const repoFeed = cfg.repos.enabled ? deps.repoFeed : undefined;
+  /** After the ledger tables the weekly reconcile checks the repositories (when there is a repo feed). */
+  const tailPhase = (reason: ReconcileReason): ReconcileState["phase"] => (reason === "weekly" && repoFeed ? "repos" : "orphans");
+  const repoErrorAt = new Map<string, number>();
+
+  function applyRepoOp(o: RepoOp, now: number, r: IndexReport, rules: FirewallCounts): void {
+    if (o.op === "put") {
+      if (kinds.has(o.source.kind)) apply({ op: "put", source: o.source }, now, r, rules);
+    } else if (o.op === "gone") {
+      apply(o, now, r, rules);
+    } else {
+      apply({ op: "relink", ref: o.ref, make: (ex) => ({ ...ex.meta, ...o.meta }) }, now, r, rules);
+    }
+  }
+
+  /** Write a repo batch in slices of at most `sliceRows` ops; its cursors (and `last`) go in the last slice's transaction. */
+  async function writeRepo(batch: RepoBatch, now: number, r: IndexReport, rules: FirewallCounts, last: () => void): Promise<void> {
+    const size = Math.max(1, cfg.indexer.sliceRows);
+    const finish = () => {
+      batch.commit(store);
+      last();
+    };
+    if (!batch.ops.length) {
+      hold();
+      store.transaction(finish);
+      return;
+    }
+    for (let i = 0; i < batch.ops.length; i += size) {
+      const slice = batch.ops.slice(i, i + size);
+      const isLast = i + size >= batch.ops.length;
+      hold();
+      store.transaction(() => {
+        for (const o of slice) applyRepoOp(o, now, r, rules);
+        if (isLast) finish();
+      });
+      await yieldNow();
+    }
+  }
+
+  /** The batch's numbers into the report, and one `history_repo_error` per project per hour. */
+  function reportRepos(batch: RepoBatch, now: number, r: IndexReport): void {
+    r.repos.scanned += batch.report.scanned;
+    r.repos.failed += batch.report.failed;
+    r.repos.items += batch.report.items;
+    r.repos.backlog = batch.backlog;
+    for (const e of batch.errors) {
+      const prev = repoErrorAt.get(e.project);
+      if (prev !== undefined && now - prev < REPO_ERROR_EVERY_MS) continue;
+      repoErrorAt.set(e.project, now);
+      events("history_repo_error", { project: e.project, step: e.step, code: e.code });
+    }
+  }
+
+  async function repos(now: number, r: IndexReport, rules: FirewallCounts): Promise<void> {
+    if (!repoFeed) return;
+    hold();
+    const batch = await repoFeed.next(now, Math.max(1, cfg.repos.itemsPerPass));
+    await writeRepo(batch, now, r, rules, () => {});
+    reportRepos(batch, now, r);
   }
 
   async function embed(now: number, r: IndexReport): Promise<void> {
@@ -781,12 +889,13 @@ export function createIndexer(deps: IndexerDeps): Indexer {
     await step("boilerplate", () => void (boilerplate = store.boilerplate(cfg.sources.boilerplateMinRows)));
     await step("feed", () => feed(now, r, rules, boilerplate));
     await step("reconcile", () => reconcile(now, r, rules, boilerplate));
+    await step("repos", () => repos(now, r, rules));
     await step("embed", () => embed(now, r));
     await step("upload", () => upload(now, r));
     await step("retire", () => retire(now));
     finish(r, started);
     if (Object.keys(rules).length) events("history_firewall_skip", { ...rules });
-    const changed = r.sources.indexed + r.sources.archived + r.sources.removedFirewall + r.chunks.deleted + r.embedded + r.uploaded + r.pointsDeleted;
+    const changed = r.repos.items + r.sources.indexed + r.sources.archived + r.sources.removedFirewall + r.chunks.deleted + r.embedded + r.uploaded + r.pointsDeleted;
     if (changed > 0 || r.feed.gap) {
       events("history_pass", {
         ms: r.ms, feed: r.feed.read, gap: r.feed.gap, ...r.sources, ...r.chunks,

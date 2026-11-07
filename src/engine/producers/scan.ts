@@ -5,10 +5,14 @@
  *  `deploy:<project>` deployed version). A heartbeat step starts it every `github.scanEveryMs`.
  *  Plain code, no AI. */
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
 import type { Ledger } from "../ledger";
 import type { Registry } from "../registry";
 import type { GitRead } from "../git-read";
+import type { ReposCfg } from "../history/defaults";
+import type { RepoTarget } from "../history/repo-feed";
+import { autoMemoryDir } from "../memory-dir";
 import { reconcileScan } from "../attention";
 import type { AttentionCfg } from "./engine";
 import { gitDrafts, type ProjectCfg } from "./git";
@@ -68,6 +72,24 @@ export async function trackedRepos(d: Pick<ScanDeps, "ledger" | "read" | "workRo
     if (!r.ok) continue;
     const [top, gitDir, common] = r.out.trim().split("\n");
     if (resolve(top ?? "") === f && resolve(f, gitDir ?? "") === resolve(f, common ?? "")) out.push(f);
+  }
+  return out;
+}
+
+/** The repo feed's targets (W7 §5.1): the tracked repos filtered by `history.repos.include` (empty = all) and `exclude`
+ *  (project = the folder's base name, as the git producer names it), each with its auto-memory folder. A tracked repo is
+ *  a main checkout, so its git common root is the folder itself. */
+export async function repoTargets(
+  d: Pick<ScanDeps, "ledger" | "read" | "workRoot" | "neoFolder"> & { repos: Pick<ReposCfg, "include" | "exclude">; env: Record<string, string | undefined>; home?: string },
+): Promise<RepoTarget[]> {
+  const include = new Set(d.repos.include);
+  const exclude = new Set(d.repos.exclude);
+  const out: RepoTarget[] = [];
+  for (const folder of await trackedRepos(d)) {
+    const project = basename(folder);
+    if ((include.size && !include.has(project)) || exclude.has(project)) continue;
+    const memoryDir = autoMemoryDir(folder, { env: d.env, home: d.home ?? homedir(), gitCommonRoot: () => folder });
+    out.push({ project, folder, ...(memoryDir ? { memoryDir } : {}) });
   }
   return out;
 }

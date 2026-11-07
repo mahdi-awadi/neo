@@ -6,7 +6,9 @@
 // only: the entry goes everywhere, its points are deleted or queued while Qdrant is down, and a tombstone
 // stops the feed and the reconcile from adding a ledger-backed ref again). Nothing here throws to the
 // caller; events carry refs and counts, never text.
+import type { GitRead } from "../git-read";
 import type { Ledger } from "../ledger";
+import { nodeNoteFs, type NoteFs } from "../memory-dir";
 import { scanStoredText } from "../text-scan";
 import { findSecret } from "../secret-patterns";
 import { todoTitle } from "../todo-title";
@@ -14,6 +16,7 @@ import { isProjectName, type HistoryCfg } from "./defaults";
 import { openEmbedder, type Embedder } from "./embedder";
 import { findShas, hashText } from "./extract";
 import { createIndexer, type IndexReport, type ServiceReport } from "./indexer";
+import { createRepoFeed, type RepoTarget } from "./repo-feed";
 import { createSessionLimiter } from "./limiter";
 import { searchHistory, type HistoryQuery, type HistoryRef, type HistoryResult } from "./search";
 import { createQueryGate } from "./services";
@@ -72,7 +75,14 @@ export interface TaskHistory {
 
 export interface TaskHistoryDeps {
   cfg: HistoryCfg;
-  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById" | "searchWorkerLines">;
+  ledger: Pick<Ledger, "historyFeed" | "historyFeedBounds" | "historyRows" | "historyScan" | "historyLineage" | "historyFolderOrders" | "threadById" | "searchWorkerLines" | "runCommitsForOrder" | "runCommitsOf" | "todosForIncident">;
+  /** The bounded git reader and the tracked repositories (`repoTargets()`): both present = the repo feed runs (W7 §5). */
+  read?: GitRead;
+  targets?: () => Promise<RepoTarget[]>;
+  /** The auto-memory folder's file seam (default: the real one). */
+  noteFs?: NoteFs;
+  /** `observability.prodTelemetry`, read at each pass; absent = `"never"`. */
+  prodTelemetry?: () => "never" | "redacted";
   workRoot: string;
   /** process.env after loadConfig; read once. */
   env: Record<string, string | undefined>;
@@ -114,7 +124,13 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
   const vectors = deps.vectors ?? openVectorIndex(cfg.vectors, deps.env, { dims: embedder.dims });
   const next = deps.next ?? openNext(cfg, deps.env, vectors);
   const gate = createQueryGate();
-  const indexer = createIndexer({ store, ledger: deps.ledger, cfg, workRoot: deps.workRoot, embedder, vectors, ...(next ? { next } : {}), events, gate, pid });
+  const repoFeed = deps.read && deps.targets
+    ? createRepoFeed({ read: deps.read, targets: deps.targets, ledger: deps.ledger, fs: deps.noteFs ?? nodeNoteFs, store, cfg, now })
+    : undefined;
+  const indexer = createIndexer({
+    store, ledger: deps.ledger, cfg, workRoot: deps.workRoot, embedder, vectors, ...(next ? { next } : {}), events, gate, pid,
+    ...(repoFeed ? { repoFeed } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
+  });
   const saves = createSessionLimiter(cfg.remember.perSessionHour, HOUR);
   const searches = createSessionLimiter(cfg.search.perSessionMinute, MINUTE);
 

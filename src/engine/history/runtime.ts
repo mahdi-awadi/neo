@@ -9,6 +9,7 @@
 // `feedPrune` keeps the ledger's change feed at `feedKeep` rows, also while history is off.
 import { renameSync, existsSync } from "node:fs";
 import { fileStamp } from "../backup/rotate";
+import type { GitRead } from "../git-read";
 import type { Ledger } from "../ledger";
 import type { HistoryCfg } from "./defaults";
 import { openTaskHistory, type IndexReport, type ServiceReport, type TaskHistory, type TaskHistoryDeps } from "./index";
@@ -29,6 +30,11 @@ export interface HistoryRuntimeDeps {
   cfg: HistoryCfg;
   ledger: TaskHistoryDeps["ledger"] & Pick<Ledger, "pruneHistoryFeed">;
   workRoot: string;
+  /** The repo feed's git reader and tracked repositories (`repoTargets()`); both absent = no repo feed. */
+  read?: GitRead;
+  targets?: TaskHistoryDeps["targets"];
+  /** `observability.prodTelemetry`, read at each pass. */
+  prodTelemetry?: TaskHistoryDeps["prodTelemetry"];
   /** process.env after loadConfig (the engine's env loader); read once by the adapters. */
   env: Record<string, string | undefined>;
   /** ledger.recordEvent */
@@ -82,9 +88,9 @@ const NODE_TIMERS: HistoryTimers = {
 export function backlogDrains(r: IndexReport): boolean {
   if (r.locked) return false;
   const reconciling = r.reconcile !== undefined && !r.reconcile.done;
-  const moved = r.feed.read + r.sources.indexed + r.sources.archived + r.embedded + r.uploaded + r.pointsDeleted > 0 || reconciling;
+  const moved = r.feed.read + r.repos.items + r.sources.indexed + r.sources.archived + r.embedded + r.uploaded + r.pointsDeleted > 0 || reconciling;
   if (!moved) return false;
-  const local = r.backlog.feed > 0 || reconciling;
+  const local = r.backlog.feed > 0 || r.repos.backlog > 0 || reconciling;
   const embed = r.backlog.toEmbed > 0 && r.embedder.state === "up";
   const upload = (r.backlog.toUpload > 0 || r.backlog.pendingDeletes > 0) && r.vectors.state === "up";
   return local || embed || upload;
@@ -140,7 +146,10 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
   let history: TaskHistory;
   let available = true;
   try {
-    history = (deps.open ?? openTaskHistory)({ cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now });
+    history = (deps.open ?? openTaskHistory)({
+      cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now,
+      ...(deps.read ? { read: deps.read } : {}), ...(deps.targets ? { targets: deps.targets } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
+    });
   } catch (err) {
     available = false;
     history = unavailableHistory();

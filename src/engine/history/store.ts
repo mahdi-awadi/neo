@@ -33,6 +33,52 @@ export interface SourceMeta {
   fileMissing?: boolean;
   /** The text was cut (`planMaxBytes`, `maxPerRef`). */
   cut?: boolean;
+  // W7 (ADR-0099): the why sources.
+  incident?: number;
+  cause?: number;
+  /** A result's run commits (shas), from `run_commits`. */
+  runCommits?: string[];
+  /** An ADR: its 4-digit number, own status line, the ADRs that supersede it / it says it supersedes. */
+  adr?: string;
+  status?: string;
+  supersededBy?: string[];
+  supersedes?: string[];
+  /** A repo file kind: its repo path (a memory note: its file name), the HEAD sha it was read at, the newest commit that changed it. */
+  file?: string;
+  readAt?: string;
+  changedIn?: string;
+  noteType?: string;
+  /** A commit: how it is tied to an order (spec §6.4). `plan` is null when the trailer says `none`. */
+  link?: { via: "trailer" | "run" | "both"; agree: boolean; thread?: number; todo?: number; order?: string; plan?: number | null };
+  /** A commit's Neo trailers as git parsed them (kept so a later `run_commits` row can relink it without git). */
+  trailers?: { trace: string[]; todo: string[]; order: string[]; plan: string[] };
+  /** A commit no branch reaches now. */
+  unreachable?: boolean;
+}
+
+/** One repository's cursor (`repo_heads`, spec §13). */
+export interface RepoHeadRow {
+  project: string;
+  folder: string;
+  /** ref → sha at the last tip read. */
+  tips: Record<string, string>;
+  /** The commit the file kinds were read at. */
+  filesHead?: string;
+  scannedAt?: number;
+  okAt?: number;
+  fails: number;
+}
+
+/** A file kind of the repo feed (`repo_files`). */
+export interface RepoFileRow {
+  project: string;
+  path: string;
+  kind: "adr" | "term" | "memory";
+  /** The blob sha, or `<size>:<mtimeMs>` for a note. */
+  sig: string;
+  /** The history refs the file gave. */
+  refs: string[];
+  seenAt: number;
 }
 
 export interface SourceInput {
@@ -199,6 +245,21 @@ export interface HistoryStore {
   boilerplate(minRows: number): Set<string>;
   getState(key: string): string | undefined;
   setState(key: string, value: string): void;
+  // ---- The repo feed's cursors (W7 §13) ----
+  repoHead(project: string): RepoHeadRow | undefined;
+  repoHeads(): RepoHeadRow[];
+  putRepoHead(row: RepoHeadRow): void;
+  /** Shas still to read for a project, in sha order, at most `limit`. */
+  repoWalk(project: string, limit: number): string[];
+  /** Shas waiting, for one project or (no argument) all. */
+  repoWalkCount(project?: string): number;
+  addRepoWalk(project: string, shas: string[]): void;
+  dropRepoWalk(project: string, shas: string[]): void;
+  repoFiles(project: string): RepoFileRow[];
+  putRepoFile(row: RepoFileRow): void;
+  dropRepoFile(project: string, path: string): void;
+  /** Forget every file signature of a project, so the next scan reads all its files again. */
+  resetRepoFileSigs(project: string): void;
   /** Take or refresh the writer lock for `pid`. A lock of another pid whose heartbeat is younger than
    *  `lockStaleMs` is live: the answer names it. */
   takeLock(pid: number, now: number): LockResult;
@@ -249,6 +310,13 @@ interface SourceDbRow {
   ref: string; kind: HistoryKind; project: string | null; at: number; title: string; hash: string; meta: string;
   gone_at: number | null; indexed_at: number;
 }
+
+interface RepoHeadDbRow { project: string; folder: string; tips: string; files_head: string | null; scanned_at: number | null; ok_at: number | null; fails: number }
+const mapHead = (r: RepoHeadDbRow): RepoHeadRow => ({
+  project: r.project, folder: r.folder, tips: JSON.parse(r.tips) as Record<string, string>,
+  ...(r.files_head !== null ? { filesHead: r.files_head } : {}), ...(r.scanned_at !== null ? { scannedAt: r.scanned_at } : {}),
+  ...(r.ok_at !== null ? { okAt: r.ok_at } : {}), fails: r.fails,
+});
 
 /** Open (or create) `history.db` at `path`, migrated to the newest version and set to mode 0600. A file that
  *  is not a database, or cannot be read, throws a `HistoryStoreError`. */
@@ -769,6 +837,64 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
 
     releaseLock(pid) {
       if (lockHolder()?.pid === pid) db.query(`DELETE FROM state WHERE key = ?`).run(LOCK_KEY);
+    },
+
+    repoHead(project) {
+      const r = db.query(`SELECT * FROM repo_heads WHERE project = ?`).get(project) as RepoHeadDbRow | null;
+      return r ? mapHead(r) : undefined;
+    },
+
+    repoHeads() {
+      return (db.query(`SELECT * FROM repo_heads ORDER BY project`).all() as RepoHeadDbRow[]).map(mapHead);
+    },
+
+    putRepoHead(h) {
+      db.query(
+        `INSERT INTO repo_heads (project, folder, tips, files_head, scanned_at, ok_at, fails) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project) DO UPDATE SET folder = excluded.folder, tips = excluded.tips, files_head = excluded.files_head,
+           scanned_at = excluded.scanned_at, ok_at = excluded.ok_at, fails = excluded.fails`,
+      ).run(h.project, h.folder, JSON.stringify(h.tips), h.filesHead ?? null, h.scannedAt ?? null, h.okAt ?? null, h.fails);
+    },
+
+    repoWalk(project, limit) {
+      return (db.query(`SELECT sha FROM repo_walk WHERE project = ? ORDER BY sha LIMIT ?`).all(project, limit) as Array<{ sha: string }>).map((r) => r.sha);
+    },
+
+    repoWalkCount(project) {
+      const r = (project === undefined
+        ? db.query(`SELECT COUNT(*) AS n FROM repo_walk`).get()
+        : db.query(`SELECT COUNT(*) AS n FROM repo_walk WHERE project = ?`).get(project)) as { n: number };
+      return r.n;
+    },
+
+    addRepoWalk(project, shas) {
+      const stmt = db.query(`INSERT OR IGNORE INTO repo_walk (project, sha) VALUES (?, ?)`);
+      for (const sha of shas) stmt.run(project, sha);
+    },
+
+    dropRepoWalk(project, shas) {
+      const stmt = db.query(`DELETE FROM repo_walk WHERE project = ? AND sha = ?`);
+      for (const sha of shas) stmt.run(project, sha);
+    },
+
+    repoFiles(project) {
+      return (db.query(`SELECT * FROM repo_files WHERE project = ? ORDER BY path`).all(project) as Array<{ project: string; path: string; kind: RepoFileRow["kind"]; sig: string; refs: string; seen_at: number }>)
+        .map((r) => ({ project: r.project, path: r.path, kind: r.kind, sig: r.sig, refs: JSON.parse(r.refs) as string[], seenAt: r.seen_at }));
+    },
+
+    putRepoFile(f) {
+      db.query(
+        `INSERT INTO repo_files (project, path, kind, sig, refs, seen_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project, path) DO UPDATE SET kind = excluded.kind, sig = excluded.sig, refs = excluded.refs, seen_at = excluded.seen_at`,
+      ).run(f.project, f.path, f.kind, f.sig, JSON.stringify(f.refs), f.seenAt);
+    },
+
+    dropRepoFile(project, path) {
+      db.query(`DELETE FROM repo_files WHERE project = ? AND path = ?`).run(project, path);
+    },
+
+    resetRepoFileSigs(project) {
+      db.query(`UPDATE repo_files SET sig = '' WHERE project = ?`).run(project);
     },
 
     close() {
