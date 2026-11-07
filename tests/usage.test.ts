@@ -103,3 +103,62 @@ test("createUsageMeter aggregates transcripts across the projects dir", () => {
   expect(snap.perWindow.weekly.consumedTokens).toBe(350);
   expect(snap.turnCount).toBe(1);
 });
+
+// --- T10: each response counted once (A.13); seeded limits (A.11 seed half) ---
+
+const respLine = (id: string | undefined, ts: string, usage: Record<string, number>) =>
+  JSON.stringify({ type: "assistant", timestamp: ts, message: { ...(id ? { id } : {}), usage } });
+
+test("parseTranscriptUsage counts one response once: the largest value per field, first timestamp", () => {
+  const jsonl = [
+    respLine("msg_1", "2026-06-19T00:00:00.000Z", { input_tokens: 10, cache_read_input_tokens: 200, output_tokens: 1 }),
+    respLine("msg_1", "2026-06-19T00:00:01.000Z", { input_tokens: 10, cache_read_input_tokens: 200, output_tokens: 20 }),
+    respLine("msg_1", "2026-06-19T00:00:02.000Z", { input_tokens: 10, cache_read_input_tokens: 200, output_tokens: 50 }),
+    respLine(undefined, "2026-06-19T00:01:00.000Z", { input_tokens: 7, output_tokens: 3 }),
+  ].join("\n");
+  const turns = parseTranscriptUsage(jsonl);
+  expect(turns.length).toBe(2);
+  expect(turns[0]).toEqual({
+    ts: Date.parse("2026-06-19T00:00:00.000Z"),
+    input: 10,
+    cacheCreation: 0,
+    cacheRead: 200,
+    output: 50,
+  });
+  expect(turns[1].input).toBe(7);
+});
+
+test("window sums count each response once; context occupancy is unchanged", () => {
+  const now = Date.parse("2026-06-19T01:00:00.000Z");
+  const jsonl = [
+    respLine("msg_1", "2026-06-19T00:00:00.000Z", { input_tokens: 10, cache_read_input_tokens: 100, output_tokens: 5 }),
+    respLine("msg_1", "2026-06-19T00:00:01.000Z", { input_tokens: 10, cache_read_input_tokens: 100, output_tokens: 40 }),
+    respLine("msg_2", "2026-06-19T00:30:00.000Z", { input_tokens: 20, cache_creation_input_tokens: 5, cache_read_input_tokens: 110, output_tokens: 6 }),
+  ].join("\n");
+  const turns = parseTranscriptUsage(jsonl);
+  const snap = computeUsageSnapshot(turns, now);
+  expect(snap.perWindow.hourly.consumedTokens).toBe(10 + 100 + 40 + (20 + 5 + 110 + 6));
+  expect(snap.turnCount).toBe(2);
+  expect(snap.contextOccupancy).toBe(20 + 5 + 110);
+});
+
+test("seed fills the limits, and a later noteRateLimit replaces its type", () => {
+  const meter = createUsageMeter({ projectsDir: "/nonexistent-neo" });
+  meter.seed([
+    { status: "allowed", rateLimitType: "five_hour", resetsAt: 100, utilization: 0.5 },
+    { status: "allowed", rateLimitType: "seven_day", resetsAt: 900 },
+  ]);
+  expect(meter.rateLimits().length).toBe(2);
+  expect(meter.rateLimits().find((r) => r.rateLimitType === "five_hour")!.utilization).toBe(0.5);
+  meter.noteRateLimit({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: 200 });
+  const five = meter.rateLimits().find((r) => r.rateLimitType === "five_hour")!;
+  expect(five.resetsAt).toBe(200);
+  expect(meter.rateLimits().find((r) => r.rateLimitType === "seven_day")!.resetsAt).toBe(900);
+});
+
+test("seed does not overwrite a limit already noted live", () => {
+  const meter = createUsageMeter({ projectsDir: "/nonexistent-neo" });
+  meter.noteRateLimit({ rateLimitType: "five_hour", resetsAt: 300 });
+  meter.seed([{ rateLimitType: "five_hour", resetsAt: 100 }, { resetsAt: 5 }]);
+  expect(meter.rateLimits()).toEqual([{ rateLimitType: "five_hour", resetsAt: 300 }]);
+});

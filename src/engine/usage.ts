@@ -52,11 +52,15 @@ export const WINDOW_MS = { hourly: 3600_000, daily: 86400_000, weekly: 604800_00
 // --- pure functions (the unit-test surface) -------------------------------
 
 export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
+  // One API response is written as several lines that share message.id, each repeating the
+  // usage. Count the response once: keep the largest value of each field, and the timestamp
+  // of its first line. Lines without an id each stand alone. Order follows first occurrence.
   const turns: UsageTurn[] = [];
+  const byId = new Map<string, UsageTurn>();
   for (const line of jsonl.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let obj: { type?: string; timestamp?: string; message?: { usage?: Record<string, number> } };
+    let obj: { type?: string; timestamp?: string; message?: { id?: string; usage?: Record<string, number> } };
     try {
       obj = JSON.parse(trimmed);
     } catch {
@@ -67,13 +71,24 @@ export function parseTranscriptUsage(jsonl: string): UsageTurn[] {
     if (!u) continue;
     const ts = obj.timestamp ? Date.parse(obj.timestamp) : NaN;
     if (Number.isNaN(ts)) continue;
-    turns.push({
+    const turn: UsageTurn = {
       ts,
       input: u.input_tokens ?? 0,
       cacheCreation: u.cache_creation_input_tokens ?? 0,
       cacheRead: u.cache_read_input_tokens ?? 0,
       output: u.output_tokens ?? 0,
-    });
+    };
+    const id = obj.message?.id;
+    const seen = typeof id === "string" && id ? byId.get(id) : undefined;
+    if (seen) {
+      seen.input = Math.max(seen.input, turn.input);
+      seen.cacheCreation = Math.max(seen.cacheCreation, turn.cacheCreation);
+      seen.cacheRead = Math.max(seen.cacheRead, turn.cacheRead);
+      seen.output = Math.max(seen.output, turn.output);
+      continue;
+    }
+    if (typeof id === "string" && id) byId.set(id, turn);
+    turns.push(turn);
   }
   return turns;
 }
@@ -158,6 +173,8 @@ export interface UsageMeter {
   rateLimits(): RateLimitInfo[];
   /** Record a rate_limit_event from a worker run (latest per window type is retained). */
   noteRateLimit(info: RateLimitInfo): void;
+  /** Load saved limit samples at boot. A type already noted live is kept (it is newer). */
+  seed(samples: RateLimitInfo[]): void;
 }
 
 /** Walks ~/.claude/projects, tails each transcript incrementally (cached byte offset),
@@ -242,6 +259,11 @@ export function createUsageMeter(opts: {
     rateLimits: () => [...rateLimits.values()],
     noteRateLimit(info) {
       if (info.rateLimitType) rateLimits.set(info.rateLimitType, info);
+    },
+    seed(samples) {
+      for (const info of samples) {
+        if (info.rateLimitType && !rateLimits.has(info.rateLimitType)) rateLimits.set(info.rateLimitType, info);
+      }
     },
   };
 }
