@@ -1,7 +1,7 @@
 // Baseline metrics snapshot (W0.7 of the world-class coding agent plan). Read-only over the ledger:
 // it opens the file with `readonly: true` and never writes.
 //
-//   bun tools/metrics-snapshot.ts [--ledger <path>] [--history <path>] [--since YYYY-MM-DD] [--json]
+//   bun tools/metrics-snapshot.ts [--ledger <path>] [--history <path>] [--since YYYY-MM-DD] [--json] [--corrected]
 //
 // Per UTC day and in total: dispatches, ok rate, tokens per dispatch (only dispatches that carry
 // tokens; the count without is reported), split by workClass; subscription window share (the max
@@ -13,6 +13,7 @@ import { Database } from "bun:sqlite";
 import { LEDGER_PATH, verificationsOfOrder, verifiedRowsOf } from "../src/engine/ledger";
 import { verifiedLine, verifiedStats, type VerifiedStats } from "../src/engine/verify-metrics";
 import { totalTokens } from "../src/engine/session-runner";
+import { spendDelta, type Reading } from "../src/engine/spend";
 import { prMetrics } from "../src/engine/pr-metrics";
 import { autoMemoryDir, memoryHealth, nodeNoteFs, type LoadLimit } from "../src/engine/memory-dir";
 import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
@@ -65,7 +66,28 @@ export interface Snapshot {
   depOldestDays: number | null;
   /** "Index the why" numbers (W7, spec 11.4); null on a ledger below v22. */
   why: WhyMetrics | null;
+  /** The spend journal's numbers (W4, spec 11.5); absent on a ledger with no `spend` table or no rows. */
+  spend?: SpendMetrics;
   note?: string;
+}
+export interface SpendStats {
+  /** Journal tokens (input + output + cache read + cache write); with `--corrected`, plus the old `dispatch_end` tokens booked again. */
+  tokens: number;
+  /** Each work class's and each source's share of `tokens` (0..1); empty with no tokens. */
+  spendShare: { byClass: Record<string, number>; bySource: Record<string, number> };
+  /** Cache-read tokens / (input + cache read + cache write) over the journal rows. */
+  cacheReadShare: number | null;
+  /** The same share over the first call of fresh queries only. */
+  freshStartCacheShare: number | null;
+  /** Mean minutes from the first order's creation to the last order's end, over the todos solved in the window. */
+  minutesPerSolved: number | null;
+}
+export interface SpendMetrics {
+  /** UTC date of the first journal row: the figures before it are the old dispatch_end ones. */
+  journalStart: string;
+  corrected: boolean;
+  days: Array<SpendStats & { day: string }>;
+  total: SpendStats;
 }
 export interface RunCommitStats {
   total: number;
@@ -104,6 +126,8 @@ export interface WhyExtras {
   history?: Database;
   memoryDirs?: Record<string, string>;
   memoryLimits?: LoadLimit;
+  /** `--corrected`: book the old `dispatch_end` tokens again per session with the spend rule (W4, spec 11.5). */
+  corrected?: boolean;
 }
 
 /** The history kinds W7 added (spec 11.4). */
@@ -153,7 +177,15 @@ function parse(data: unknown): Record<string, unknown> {
 /** The §6.9 numbers, through the same `verifiedStats` `/usage` uses, over this read-only handle. */
 function verifiedOf(db: Database, since: number, until: number): VerifiedStats | null {
   try {
-    return verifiedStats({ verifiedRows: (o) => verifiedRowsOf(db, o), verificationsForOrder: (id) => verificationsOfOrder(db, id) }, { since, until: until + 1 });
+    const journal = hasTable(db, "spend");
+    return verifiedStats(
+      {
+        verifiedRows: (o) => verifiedRowsOf(db, o),
+        verificationsForOrder: (id) => verificationsOfOrder(db, id),
+        ...(journal ? { orderTokens: (id: string) => orderTokensOf(db, id) } : {}),
+      },
+      { since, until: until + 1 },
+    );
   } catch {
     return null; // a ledger older than v19: no verification data
   }
@@ -167,6 +199,120 @@ function reopenedOf(db: Database, since: number, until: number): number {
 
 const hasTable = (db: Database, name: string): boolean =>
   db.query(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== null;
+
+/** An order's journal sum, or undefined with no rows (the same read as the ledger's `orderTokens`). */
+function orderTokensOf(db: Database, orderId: string): { input: number; output: number; cacheRead: number; cacheCreation: number } | undefined {
+  const r = db
+    .query(`SELECT COUNT(*) AS n, SUM(input) AS i, SUM(output) AS o, SUM(cache_read) AS r, SUM(cache_write) AS w FROM spend WHERE order_id = ?`)
+    .get(orderId) as { n: number; i: number | null; o: number | null; r: number | null; w: number | null };
+  return r.n === 0 ? undefined : { input: r.i ?? 0, output: r.o ?? 0, cacheRead: r.r ?? 0, cacheCreation: r.w ?? 0 };
+}
+
+const SOLVED_VERDICTS = new Set(["ready", "no_change_needed"]);
+const MINUTE_MS = 60_000;
+
+interface SpendAcc {
+  tokens: number;
+  byClass: Map<string, number>;
+  bySource: Map<string, number>;
+  cacheRead: number;
+  inputSide: number;
+  freshRead: number;
+  freshSide: number;
+  minutes: number;
+  solved: number;
+}
+const newSpendAcc = (): SpendAcc => ({ tokens: 0, byClass: new Map(), bySource: new Map(), cacheRead: 0, inputSide: 0, freshRead: 0, freshSide: 0, minutes: 0, solved: 0 });
+const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
+function finishSpend(a: SpendAcc): SpendStats {
+  const share = (m: Map<string, number>) => Object.fromEntries([...m].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, v / a.tokens]));
+  return {
+    tokens: a.tokens,
+    spendShare: a.tokens > 0 ? { byClass: share(a.byClass), bySource: share(a.bySource) } : { byClass: {}, bySource: {} },
+    cacheReadShare: ratio(a.cacheRead, a.inputSide),
+    freshStartCacheShare: ratio(a.freshRead, a.freshSide),
+    minutesPerSolved: ratio(a.minutes, a.solved),
+  };
+}
+
+/** The old `dispatch_end` tokens (before the journal) booked again per session with the spend rule: the first
+ *  reading of a session is fresh, a later one is booked as its difference from the one before (spec 11.5). Events
+ *  with no session id are taken as they are. */
+function correctedOld(db: Database, since: number, before: number): Array<{ at: number; tokens: number }> {
+  const rows = db
+    .query(`SELECT at, session_id, data FROM events WHERE kind = 'dispatch_end' AND at >= ? AND at < ? ORDER BY at, rowid`)
+    .all(since, before) as Array<{ at: number; session_id: string | null; data: string | null }>;
+  const last = new Map<string, Reading>();
+  const out: Array<{ at: number; tokens: number }> = [];
+  for (const r of rows) {
+    const t = parse(r.data).tokens as Record<string, unknown> | undefined;
+    if (!t || typeof t !== "object") continue;
+    const reading: Reading = { input: num(t.input), output: num(t.output), cacheRead: num(t.cacheRead), cacheCreation: num(t.cacheCreation), write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+    const previous = r.session_id ? last.get(r.session_id) : undefined;
+    const d = spendDelta({ provider: "claude", reading, streamed: { ...reading, input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }, first: previous === undefined, resumed: false, ...(previous ? { previous } : {}) });
+    if (r.session_id) last.set(r.session_id, d.booked);
+    out.push({ at: r.at, tokens: totalTokens(d.spent) });
+  }
+  return out;
+}
+
+/** The W4 numbers over a read-only handle: the journal's sums per day and in total, and minutes per solved todo.
+ *  Undefined with no `spend` table or no rows in the window. */
+function spendOf(db: Database, since: number, until: number, corrected: boolean): SpendMetrics | undefined {
+  if (!hasTable(db, "spend")) return undefined;
+  const start = db.query(`SELECT MIN(at) AS at FROM spend`).get() as { at: number | null };
+  if (start.at === null) return undefined;
+  const days = new Map<string, SpendAcc>();
+  const total = newSpendAcc();
+  const bump = (at: number, f: (a: SpendAcc) => void) => {
+    const key = dayOf(at);
+    if (!days.has(key)) days.set(key, newSpendAcc());
+    f(days.get(key)!);
+    f(total);
+  };
+  const rows = db
+    .query(`SELECT at, work_class, source, input, cache_read, cache_write, total, first_call FROM spend WHERE at >= ? AND at <= ?`)
+    .all(since, until) as Array<{ at: number; work_class: string; source: string; input: number; cache_read: number; cache_write: number; total: number; first_call: string | null }>;
+  for (const r of rows) {
+    bump(r.at, (a) => {
+      a.tokens += r.total;
+      a.byClass.set(r.work_class, (a.byClass.get(r.work_class) ?? 0) + r.total);
+      a.bySource.set(r.source, (a.bySource.get(r.source) ?? 0) + r.total);
+      a.cacheRead += r.cache_read;
+      a.inputSide += r.input + r.cache_read + r.cache_write;
+      const f = r.first_call ? (parse(r.first_call) as { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown }) : undefined;
+      if (f) {
+        a.freshRead += num(f.cacheRead);
+        a.freshSide += num(f.input) + num(f.cacheRead) + num(f.cacheWrite);
+      }
+    });
+  }
+  if (corrected) for (const o of correctedOld(db, since, Math.min(until + 1, start.at))) bump(o.at, (a) => (a.tokens += o.tokens));
+
+  // Minutes per solved todo: first order created to last order ended, counted on the day of the last end.
+  const byTodo = new Map<number, { first: number; last: number; solved: boolean }>();
+  for (const r of verifiedRowsOf(db, { since, until: until + 1 })) {
+    if (r.todoId === undefined || r.createdAt < since || r.createdAt > until) continue;
+    const t = byTodo.get(r.todoId) ?? { first: r.createdAt, last: r.endedAt, solved: false };
+    t.first = Math.min(t.first, r.createdAt);
+    t.last = Math.max(t.last, r.endedAt);
+    t.solved ||= r.verdict !== undefined && SOLVED_VERDICTS.has(r.verdict);
+    byTodo.set(r.todoId, t);
+  }
+  for (const t of byTodo.values())
+    if (t.solved)
+      bump(t.last, (a) => {
+        a.minutes += (t.last - t.first) / MINUTE_MS;
+        a.solved++;
+      });
+
+  return {
+    journalStart: dayOf(start.at),
+    corrected,
+    days: [...days].sort(([x], [y]) => x.localeCompare(y)).map(([day, a]) => ({ day, ...finishSpend(a) })),
+    total: finishSpend(total),
+  };
+}
 
 /** The W7 numbers over a read-only handle. The ledger's own methods bind a writable handle (and migrate), so the
  *  tool reads the same tables here. */
@@ -272,6 +418,13 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
   for (const r of decisions) bump(r.at, (b) => b.interventions++);
 
   const pr = prMetrics(db, sinceMs, nowMs);
+  const spend = (() => {
+    try {
+      return spendOf(db, sinceMs, nowMs, extras.corrected === true);
+    } catch {
+      return undefined; // a ledger older than v23, or a table the tool cannot read: no spend block
+    }
+  })();
   return {
     since: dayOf(sinceMs),
     until: dayOf(nowMs),
@@ -288,6 +441,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
     depMedianAgeDays: pr.depMedianAgeDays ?? null,
     depOldestDays: pr.depOldestDays ?? null,
     why: whyOf(db, sinceMs, nowMs, extras),
+    ...(spend ? { spend } : {}),
     ...(pr.available ? {} : { note: NOTE }),
   };
 }
@@ -328,7 +482,15 @@ export function renderText(s: Snapshot): string {
     lines.push(`dependency PRs: ${s.depOpen} open, median age ${f(s.depMedianAgeDays, 1)} d, oldest ${f(s.depOldestDays, 1)} d`);
   }
   if (s.why) lines.push(...renderWhy(s.why));
+  if (s.spend) lines.push(...renderSpend(s.spend));
   return lines.join("\n");
+}
+
+function renderSpend(m: SpendMetrics): string[] {
+  const shares = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k}=${pct(v)}`).join(" ") || "-";
+  const line = (label: string, x: SpendStats) =>
+    `  ${label}: ${x.tokens} tokens · class ${shares(x.spendShare.byClass)} · source ${shares(x.spendShare.bySource)} · cache read ${pct(x.cacheReadShare)} · fresh-start cache ${pct(x.freshStartCacheShare)} · ${f(x.minutesPerSolved, 1)} min/solved`;
+  return [`spend journal since ${m.journalStart}${m.corrected ? " (old dispatch_end tokens booked again, --corrected)" : ""}:`, ...m.days.map((d) => line(d.day, d)), line("TOTAL", m.total)];
 }
 
 function renderWhy(w: WhyMetrics): string[] {
@@ -370,7 +532,7 @@ if (import.meta.main) {
         if (dir) memoryDirs[r.project] = dir;
       }
     }
-    const snap = metricsSnapshot(db, since, now, { history, memoryDirs });
+    const snap = metricsSnapshot(db, since, now, { history, memoryDirs, corrected: argv.includes("--corrected") });
     console.log(argv.includes("--json") ? JSON.stringify(snap, null, 2) : renderText(snap));
   } finally {
     history?.close();

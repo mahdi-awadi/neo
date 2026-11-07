@@ -1,0 +1,200 @@
+// W4 T24 (ADR-0090, spec §10.1, §11.3): tools/replay.ts against a temp ledger, and the /replay command. AC R.2, U.3.
+import { test, expect, describe, afterEach } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openLedger } from "../src/engine/ledger";
+import { createRegistry } from "../src/engine/registry";
+import { handleCommand, replayReportOf, type CommandDeps } from "../src/engine/commands";
+import { entryToRow, type ReplayEntry } from "../src/engine/replay";
+import { parseArgs, runReplayTool } from "../tools/replay";
+
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function entry(todoId: number, label: ReplayEntry["label"] = "bug", verdict = "failed", tokens = 100): ReplayEntry {
+  return {
+    cohort: "c", todoId, label, project: "p", folder: "/f", workKind: "bug", size: "standard", brief: `b${todoId}`, baseSha: "abc", policyHash: "h",
+    acceptance: [], verifyMode: "observe",
+    recorded: { verdict: verdict as never, tokens, tokensSource: "journal", interventions: 2, minutes: 10, orderIds: [`o${todoId}`] },
+  };
+}
+
+function rig() {
+  const dir = mkdtempSync(join(tmpdir(), "replay-tool-"));
+  dirs.push(dir);
+  const path = join(dir, "l.db");
+  return { path, ledger: openLedger(path) };
+}
+
+/** Two entries and one finished batch: todo 1 failed -> ready (better, tokens 100 -> 50); todo 2 stays ready (same). */
+function seedBatch(ledger: ReturnType<typeof openLedger>) {
+  ledger.putReplayEntry(entryToRow(entry(1, "bug", "failed", 100), 1));
+  ledger.putReplayEntry(entryToRow(entry(2, "feature", "ready", 200), 1));
+  for (const [todoId, label, verdict, tokens] of [[1, "bug", "ready", 50], [2, "feature", "ready", 220]] as const) {
+    const id = ledger.startReplayRun({ batch: "b1", cohort: "c", todoId, label, harnessSha: "deadbeef", harnessCfg: "cfg1", startedAt: 5 });
+    ledger.endReplayRun(id, { state: "done", verdict, tokens, interventions: 1, minutes: 4, endedAt: 9 });
+  }
+}
+
+describe("parseArgs", () => {
+  test("words, flags and the ledger path", () => {
+    expect(parseArgs(["report", "c", "--ledger", "/x.db", "--json", "--batch", "b1"])).toEqual({ words: ["report", "c"], ledgerPath: "/x.db", json: true, batch: "b1" });
+    expect(parseArgs(["cohort", "list"])).toMatchObject({ words: ["cohort", "list"], json: false });
+  });
+  test("a flag with no value or an unknown flag is an error", () => {
+    expect("error" in parseArgs(["--ledger"])).toBe(true);
+    expect("error" in parseArgs(["report", "c", "--batch"])).toBe(true);
+    expect("error" in parseArgs(["cohort", "--nope"])).toBe(true);
+  });
+});
+
+describe("tools/replay.ts (R.2)", () => {
+  const build = (_l: unknown, cohort: string, todoId: number, label: string) =>
+    todoId === 99 ? { skip: "no recorded verdict" } : { ...entry(todoId, label as never), cohort };
+
+  test("cohort add stores each entry, skips with the reason, defaults the label", () => {
+    const { ledger } = rig();
+    const r = runReplayTool(["cohort", "add", "c", "1:bug", "2", "99"], { ledger, build: build as never, now: () => 7 });
+    expect(r.code).toBe(1); // one skipped
+    expect(r.out).toContain("added #1 (bug)");
+    expect(r.out).toContain("added #2 (other)");
+    expect(r.out).toContain("skipped #99: no recorded verdict");
+    expect(ledger.replayEntries("c").map((e) => [e.todoId, e.label, e.addedAt])).toEqual([[1, "bug", 7], [2, "other", 7]]);
+  });
+
+  test("cohort add refuses a bad id and a missing name", () => {
+    const { ledger } = rig();
+    expect(runReplayTool(["cohort", "add", "c", "x"], { ledger, build: build as never }).code).toBe(1);
+    expect(runReplayTool(["cohort", "add"], { ledger, build: build as never }).code).toBe(1);
+    expect(ledger.replayEntries("c")).toEqual([]);
+  });
+
+  test("cohort list and remove", () => {
+    const { ledger } = rig();
+    seedBatch(ledger);
+    expect(runReplayTool(["cohort", "list"], { ledger }).out).toContain("c: 2 entries");
+    const r = runReplayTool(["cohort", "remove", "c", "1"], { ledger });
+    expect(r.code).toBe(0);
+    expect(ledger.replayEntries("c").map((e) => e.todoId)).toEqual([2]);
+    expect(runReplayTool(["cohort", "list"], { ledger }).out).toContain("c: 1 entry");
+    expect(runReplayTool(["cohort", "list", "--json"], { ledger }).out).toBe(JSON.stringify([{ cohort: "c", entries: 1 }], null, 2));
+  });
+
+  test("an empty cohort list says so", () => {
+    expect(runReplayTool(["cohort", "list"], { ledger: rig().ledger }).out).toBe("No cohorts.");
+  });
+
+  test("report: text, --json and --batch show the same data", () => {
+    const { ledger } = rig();
+    seedBatch(ledger);
+    const text = runReplayTool(["report", "c"], { ledger });
+    const json = runReplayTool(["report", "c", "--json"], { ledger });
+    expect(text.code).toBe(0);
+    const rep = JSON.parse(json.out);
+    expect(rep.batches).toHaveLength(1);
+    const b = rep.batches[0];
+    expect(b.harnessSha).toBe("deadbeef");
+    expect(b.totals).toMatchObject({ better: 1, same: 1, worse: 0, recordedTokens: 300, runTokens: 270 });
+    const plain = text.out.replace(/[⁦⁩]/g, "");
+    expect(plain).toContain("total: better 1 · same 1 · worse 0");
+    expect(plain).toContain("tokens 300 -> 270");
+    expect(JSON.parse(runReplayTool(["report", "c", "--batch", "b1", "--json"], { ledger }).out)).toEqual(rep);
+    expect(JSON.parse(runReplayTool(["report", "c", "--batch", "nope", "--json"], { ledger }).out)).toEqual({ batches: [] });
+  });
+
+  test("report is read-only: it writes nothing", () => {
+    const { ledger, path } = rig();
+    seedBatch(ledger);
+    runReplayTool(["report", "c"], { ledger });
+    expect(openLedger(path).replayRuns("c")).toHaveLength(2);
+  });
+
+  test("unknown command and missing cohort give usage", () => {
+    const { ledger } = rig();
+    expect(runReplayTool([], { ledger }).code).toBe(1);
+    expect(runReplayTool(["run", "c"], { ledger }).out).toContain("usage");
+    expect(runReplayTool(["report"], { ledger }).code).toBe(1);
+  });
+});
+
+describe("/replay (U.3)", () => {
+  function cmd(over: Partial<CommandDeps> = {}) {
+    const ledger = openLedger(":memory:");
+    seedBatch(ledger);
+    const calls: Array<[string, string | undefined]> = [];
+    let stops = 0;
+    const d = {
+      registry: createRegistry(), ledger, isAdmin: (c: number) => c === 1,
+      replay: {
+        enabled: () => true,
+        run: (c: string, l?: string) => { calls.push([c, l]); return { batch: "c-1" }; },
+        stop: () => { stops++; return true; },
+      },
+      ...over,
+    } as unknown as CommandDeps;
+    return { d, calls, stops: () => stops };
+  }
+  const say = (t: string, d: CommandDeps, chat = 1) => handleCommand(t, chat, d)!.text;
+
+  test("every subcommand is admin-only and the refusal says so", () => {
+    const { d, calls } = cmd();
+    for (const t of ["/replay list", "/replay run c", "/replay stop", "/replay report c"]) expect(say(t, d, 7)).toContain("Admin only");
+    expect(calls).toEqual([]);
+  });
+
+  test("list shows each cohort with its entry count", () => {
+    expect(say("/replay list", cmd().d)).toContain("c: \u20662\u2069 entries"); // the count is an LTR isolate
+  });
+
+  test("run starts a batch through the injected runner", () => {
+    const { d, calls } = cmd();
+    const t = say("/replay run c bug", d);
+    expect(calls).toEqual([["c", "bug"]]);
+    expect(t).toContain("c-1");
+  });
+
+  test("run refusals name their reason and start nothing", () => {
+    const { d, calls } = cmd({ replay: { enabled: () => false, run: () => ({ batch: "x" }), stop: () => false } } as never);
+    expect(say("/replay run c", d)).toContain("replay.enabled");
+    const on = cmd();
+    expect(say("/replay run", on.d)).toContain("Usage");
+    expect(say("/replay run nope", on.d)).toContain('No entries in cohort "nope"');
+    expect(say("/replay run c nonsense", on.d)).toContain("label");
+    expect(say("/replay run c other", on.d)).toContain("No entries");
+    const busy = cmd({ replay: { enabled: () => true, run: () => ({ refused: "another batch is running" }), stop: () => false } } as never);
+    expect(say("/replay run c", busy.d)).toContain("another batch is running");
+    const none = cmd({ replay: undefined } as never);
+    expect(say("/replay run c", none.d)).toContain("unavailable");
+    expect(calls).toEqual([]);
+    expect(on.calls).toEqual([]);
+  });
+
+  test("stop asks the runner to stop after the current entry", () => {
+    const r = cmd();
+    expect(say("/replay stop", r.d)).toContain("after the current entry");
+    expect(r.stops()).toBe(1);
+    const idle = cmd({ replay: { enabled: () => true, run: () => ({ batch: "x" }), stop: () => false } } as never);
+    expect(say("/replay stop", idle.d)).toContain("No replay batch is running");
+  });
+
+  test("report is the same text the tool prints", () => {
+    const r = cmd();
+    const fromTool = runReplayTool(["report", "c"], { ledger: r.d.ledger });
+    expect(say("/replay report c", r.d)).toBe(fromTool.out);
+    expect(say("/replay report c b1", r.d)).toBe(fromTool.out);
+    expect(say("/replay report", r.d)).toContain("Usage");
+    expect(replayReportOf(r.d.ledger, "c").batches).toHaveLength(1);
+  });
+
+  test("with no isAdmin every caller the surface lets in is the admin", () => {
+    const { d } = cmd({ isAdmin: undefined });
+    expect(say("/replay list", d, 7)).toContain("c: \u20662\u2069 entries");
+  });
+
+  test("an unknown subcommand gives usage", () => {
+    expect(say("/replay", cmd().d)).toContain("Usage: /replay");
+  });
+});

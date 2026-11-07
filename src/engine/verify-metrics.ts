@@ -16,6 +16,9 @@ export interface VerifiedStats {
   totalTokens: number;
   tokensPerSolved: number | null;
   solvedOnlyTokensPerSolved: number | null;
+  /** Orders counted from `outcomes.tokens` (no journal rows) while other orders in the cohort come from the journal.
+   *  Written only when > 0. A cohort with no journal rows at all is the old figure and reports none (spec A.14). */
+  uncorrected?: number;
 }
 
 const SOLVED = new Set(["ready", "no_change_needed"]);
@@ -23,8 +26,9 @@ const SOLVED = new Set(["ready", "no_change_needed"]);
 /** The shared token total (input + output + cache read + cache creation, spec §6.9). */
 const sum = (t: RunTokens | undefined): number => totalTokens(t);
 
-/** The two reads the stats need: the ledger, or the read-only metrics tool's thin handle on the same SQL. */
-export type VerifiedReader = Pick<Ledger, "verifiedRows" | "verificationsForOrder">;
+/** The reads the stats need: the ledger, or the read-only metrics tool's thin handle on the same SQL. `orderTokens`
+ *  (the spend journal's sum for an order, reviews included) is optional: without it every order is counted as before. */
+export type VerifiedReader = Pick<Ledger, "verifiedRows" | "verificationsForOrder"> & Partial<Pick<Ledger, "orderTokens">>;
 
 export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats {
   // An order ends after it is created, so `endedAt >= since` holds for every cohort order; the
@@ -39,11 +43,18 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
   const todos = new Set<number>();
   let claimMismatch = 0;
   let totalTokens = 0;
+  let journalOrders = 0;
+  let rawOrders = 0;
 
   for (const r of rows) {
     const todo = r.todoId!;
     todos.add(todo);
-    const t = sum(r.tokens) + ledger.verificationsForOrder(r.orderId).reduce((a, v) => a + sum(v.tokens), 0);
+    // An order with journal rows takes its tokens from the journal (its reviews are booked there too); any other
+    // order keeps the outcome's tokens plus its verifications'.
+    const booked = ledger.orderTokens?.(r.orderId);
+    if (booked) journalOrders++;
+    else rawOrders++;
+    const t = booked ? sum(booked) : sum(r.tokens) + ledger.verificationsForOrder(r.orderId).reduce((a, v) => a + sum(v.tokens), 0);
     totalTokens += t;
     tokensByTodo.set(todo, (tokensByTodo.get(todo) ?? 0) + t);
     if (r.verdict && SOLVED.has(r.verdict)) solved.add(todo);
@@ -61,6 +72,7 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
     todos: todos.size, solved: solved.size, unreported, claimMismatch, orders: rows.length, totalTokens,
     tokensPerSolved: solved.size ? totalTokens / solved.size : null,
     solvedOnlyTokensPerSolved: solved.size ? solvedTokens / solved.size : null,
+    ...(journalOrders > 0 && rawOrders > 0 ? { uncorrected: rawOrders } : {}),
   };
 }
 
@@ -75,6 +87,7 @@ export function verifiedLine(s: VerifiedStats): string {
     `${tok(s.solvedOnlyTokensPerSolved)} solved-only`,
     `${ltr(s.unreported)} unreported`,
     `${ltr(s.claimMismatch)} claim mismatches`,
+    ...(s.uncorrected ? [`${ltr(s.uncorrected)} uncorrected`] : []),
   ].join(" · ");
 }
 

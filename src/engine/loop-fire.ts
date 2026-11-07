@@ -11,6 +11,7 @@ import type { LoopOutcome } from "./loop-runner";
 import { isScriptOnly, type FireHow, type FireMode, type GateMark, type LoopRunOutcome } from "./loop-types";
 import type { LoopDef } from "./loops";
 import { raise } from "./attention";
+import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 import type { runCommand } from "./run-command";
 import type { LoopStateStore } from "./scheduler";
 import { totalTokens } from "./session-runner";
@@ -154,7 +155,10 @@ export async function preFire(loop: LoopDef, how: FireHow, d: FireDeps): Promise
 
 async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan> {
   const store = d.store;
-  const observe = effectiveObserve(loop, store);
+  // An operator-requested tidy (the tap, the console button, `/memory tidy`) runs live even while the loop is in observe:
+  // an observe worker has no propose tool and would do nothing. A scheduled fire with no request keeps observe.
+  const requested = loop.proposer === "memory-tidy" && d.ledger?.getMeta(MEMORY_TIDY_REQUEST_KEY) !== undefined;
+  const observe = effectiveObserve(loop, store) && !requested;
   const mode = modeOf(loop);
 
   if (how === "scheduled" && store && (loop.bounds.dailyFires !== undefined || loop.bounds.dailyTokens !== undefined)) {

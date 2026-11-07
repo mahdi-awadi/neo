@@ -1,6 +1,10 @@
 // P4 Task 4.2 (ADR-0018, spec §7 + §8): the engine producer — what the engine itself knows needs the
 // operator, read from the ledger and the registry only. One test per kind, with a fake clock.
 import { test, expect } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openLedger, type Ledger, type ThreadState } from "../src/engine/ledger";
 import { createRegistry, type Registry } from "../src/engine/registry";
 import { dismiss, listOpen } from "../src/engine/attention";
@@ -213,6 +217,27 @@ test("IF.20 each instruction_files_changed event inside itemHours is one open hi
   const first = open.find((r) => r.facts?.launch === "loop")!;
   expect(first).toMatchObject({ source: "engine", severity: "high", project: "gold", folder: "/home/gold", title: "Instruction files changed during an unattended run: /home/gold/CLAUDE.md" });
   expect(first.facts).toMatchObject({ paths: "/home/gold/CLAUDE.md", launch: "loop", project: "gold", at: T0, since: T0 });
+});
+
+test("IF.20 (W7 9.9.3) a memory file whose content matches the latest memory_write is the engine's own write: no item; a later edit is reported", () => {
+  const { ledger, deps } = setup();
+  const dir = mkdtempSync(join(tmpdir(), "if-mem-"));
+  const note = join(dir, "feedback_x.md");
+  const other = join(dir, "other.md");
+  writeFileSync(note, "engine text\n");
+  writeFileSync(other, "worker text\n");
+  const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+  ledger.recordEvent("memory_write", { at: T0 - 1, data: { project: "gold", file: "feedback_x.md", sha256: sha("engine text\n") } });
+  instructionEvent(ledger, T0, { paths: [note], count: 1 });
+  instructionEvent(ledger, T0 + 1, { paths: [note, other], count: 2 });
+  runEngineProducer(deps, T0 + H);
+  const open = listOpen(ledger, { now: T0 + H }).filter((r) => r.kind === "instruction_changed");
+  expect(open).toHaveLength(1);
+  expect(open[0]!.facts).toMatchObject({ paths: other, count: 1 });
+  // the file is edited after the engine wrote it: the hash no longer matches, so it is reported
+  writeFileSync(note, "changed by a worker\n");
+  runEngineProducer(deps, T0 + H + 1);
+  expect(listOpen(ledger, { now: T0 + H + 1 }).filter((r) => r.kind === "instruction_changed").length).toBe(2);
 });
 
 test("IF.20 a dismissed item stays closed on the next scan; an event older than itemHours resolves its item", () => {

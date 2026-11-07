@@ -63,6 +63,7 @@ import { pruneProposals, type TidyCard } from "./engine/proposals";
 import { memoryViewDepsOf } from "./engine/project-view";
 import { requireWithoutVerify } from "./engine/trailers";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
+import { singleFlight } from "./engine/single-flight";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
@@ -678,7 +679,7 @@ async function main(): Promise<void> {
         } } : {}),
         // `addPolicyRule` stays unwired until W5 builds the policy rule store (`policy_rule` is refused until then).
         ...(cfg.corrections ? { rules: {
-          cfg: cfg.corrections, policyRules: false, ...(cfg.verify ? { verify: cfg.verify } : {}),
+          cfg: cfg.corrections, policyRules: false,
           ...(history ? { remember: (text: string, project: string) => history.remember({ text, project, by: "operator", session: "proposal" }) } : {}),
         } } : {}),
       }
@@ -686,18 +687,23 @@ async function main(): Promise<void> {
   const proposerDeps: ProposerDeps | undefined = proposalDeps ? { proposals: proposalDeps, ...(history ? { history } : {}) } : undefined;
   // The `tidy` tap fires the loop now, in the background (a tap never waits for a worker run); the request it wrote
   // picks the project. A fault is reported, never thrown at the tap.
-  const memoryTidyFire = async (): Promise<void> => {
+  // Single-flight (review #9): a second request while a fire runs starts nothing; its request stays written.
+  const memoryTidyFire = singleFlight(async (): Promise<void> => {
     const def = effectiveLoops(ledger).find((l) => l.name === "memory-tidy");
     if (!def) return;
-    faults.contain("loop.memoryTidy", () => void startScheduledLoop(resolveLoop(def), {
-      chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
-      cfg, store: ledger, trace, alert: alertOperator, ...(proposerDeps ? { proposer: proposerDeps } : {}),
-    }).catch((e) => faults.report("loop.memoryTidy", e, { loop: def.name })), { loop: def.name });
-  };
+    try {
+      await startScheduledLoop(resolveLoop(def), {
+        chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
+        cfg, store: ledger, trace, alert: alertOperator, ...(proposerDeps ? { proposer: proposerDeps } : {}),
+      });
+    } catch (e) {
+      faults.report("loop.memoryTidy", e, { loop: def.name });
+    }
+  });
   // One memory seam for `/memory` (Telegram) and the console Memory panel.
   const memoryView = memoryViewDepsOf(targetList.get, basename(neoFolder), (p) => (historyRuntime.available ? historyRuntime.history?.indexedMemory?.(p) : undefined));
   const prWiring: PrWiring = {
-    ...(proposalDeps ? { proposals: proposalDeps, memoryTidy: { fire: memoryTidyFire } } : {}),
+    ...(proposalDeps ? { proposals: proposalDeps, memoryTidy: memoryTidyFire } : {}),
     deps: { ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch },
     links: () => ({ ledger, read: prRead, cfg: prCfg, now: Date.now, notice: prNotice, allowed: (ids) => firewallAllowed(ledger, ids), rootThread: (p) => trace.root({ origin: "loop", ...p }).threadId }),
     engine: engineDecisions,

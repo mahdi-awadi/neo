@@ -34,7 +34,7 @@ import { msgRef, renderTrace, type Trace } from "./trace";
 import { renderPlans } from "./plans";
 import { humanAge } from "./liveness";
 import { faults } from "./fault";
-import { requestMemoryTidy } from "./producers/engine";
+import { requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
 import type { GitRead } from "./git-read";
 import { todoTitle } from "./todo-title";
 import { causeLine } from "./cause";
@@ -50,11 +50,12 @@ import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
-import { listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type MemoryViewDeps, type NoteFs } from "./memory-dir";
+import { isNoteName, listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type MemoryViewDeps, type NoteFs } from "./memory-dir";
 export type { MemoryViewDeps } from "./memory-dir";
 import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import { groupKey } from "./corrections";
+import { compareBatches, entryFromRow, renderReport, REPLAY_LABELS, type ReplayEntry, type ReplayReport } from "./replay";
 import { createHash } from "node:crypto";
 import { noteCorrection } from "./escalation";
 import { autoMemoryCfgOf } from "./learn-cfg";
@@ -126,7 +127,18 @@ export interface CommandDeps {
   memory?: MemoryViewDeps;
   /** The `memory-tidy` loop's fire hook (W7 §9.7), as the console button and the `tidy` tap use it. Absent → the
    *  request waits for the loop's next fire. */
-  memoryTidy?: { fire: () => Promise<void> };
+  memoryTidy?: MemoryTidyFire;
+  /** The replay runner (`/replay run|stop`, spec §11.3), injected by the daemon. Absent → run and stop say so. */
+  replay?: ReplayCommandDeps;
+}
+
+/** What `/replay` needs from the daemon. `run` starts a batch in the background and answers at once. */
+export interface ReplayCommandDeps {
+  /** `replay.enabled`. */
+  enabled: () => boolean;
+  run: (cohort: string, label?: string) => { batch: string } | { refused: string };
+  /** Ask the running batch to stop after its current entry; false when none runs. */
+  stop: () => boolean;
 }
 
 /** What `/memory` reads: the tracked repositories with their auto-memory folder (undefined = auto-memory is off
@@ -276,6 +288,12 @@ const COMMANDS: Command[] = [
     usage: "/incident <id>",
     summary: "show one incident: its fields, linked todos, cause, fix, deploy facts and state changes (admin)",
     run: ({ deps, args, chatId, now }) => ({ text: incidentCommand(args.trim(), chatId, deps, now) }),
+  },
+  {
+    name: "replay",
+    usage: "/replay list · /replay run <cohort> [label] · /replay stop · /replay report <cohort> [batch]",
+    summary: "replay cohorts of past todos under the current harness: list, start a batch (spends tokens), stop it, compare the runs (admin)",
+    run: ({ deps, args, chatId }) => ({ text: replayCommand(args.trim(), chatId, deps) }),
   },
   {
     name: "trace",
@@ -676,7 +694,6 @@ function memoryShow(dir: string, file: string, fs: NoteFs, showChars: number): s
 const MEMORY_ADMIN_ONLY = "Admin only — this command changes the auto-memory.";
 const memoryAdminOk = (deps: CommandDeps, chatId: number): boolean => !deps.isAdmin || deps.isAdmin(chatId);
 const sha256Of = (s: string): string => createHash("sha256").update(s).digest("hex");
-const NOTE_FILE = /^[^/\\\0]+\.md$/;
 
 /** `/memory tidy <project>` — ask the `memory-tidy` loop to run for the project (spec §9.3, §9.7). The loop's fire runs in
  *  the background; a failed fire is contained and reported, never thrown at the caller. */
@@ -686,9 +703,11 @@ function memoryTidyCommand(words: string[], chatId: number, deps: CommandDeps, m
   const repo = mem.repos().find((r) => r.project.toLowerCase() === words[0]!.toLowerCase());
   if (!repo) return { text: `No tracked project named ${words[0]}.` };
   if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
-  const fire = requestMemoryTidy(deps.ledger, repo.project, Date.now(), deps.memoryTidy)
-    .catch((e) => faults.report("commands.memoryTidy", e, { project: repo.project }));
-  void fire;
+  const busy = deps.memoryTidy?.busy?.() === true;
+  const started = requestMemoryTidy(deps.ledger, repo.project, Date.now(), deps.memoryTidy)
+    .catch((e) => { faults.report("commands.memoryTidy", e, { project: repo.project }); return "started" as const; });
+  void started;
+  if (busy) return { text: `memory tidy is already running — ${repo.project} is picked up by it or the next fire` };
   return { text: deps.memoryTidy ? `memory tidy of ${repo.project} started` : `memory tidy of ${repo.project} requested — it runs at the next memory-tidy fire` };
 }
 
@@ -700,7 +719,7 @@ function memoryForgetCard(words: string[], chatId: number, deps: CommandDeps, me
   const repo = mem.repos().find((r) => r.project.toLowerCase() === project.toLowerCase());
   if (!repo) return { text: `No tracked project named ${project}.` };
   if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
-  if (!NOTE_FILE.test(file) || file === "MEMORY.md") return { text: "Refused: the note name must be a plain *.md file name." };
+  if (!isNoteName(file)) return { text: "Refused: the note name must be a plain *.md file name." };
   const note = listMemoryNotes(repo.dir, fs).find((n) => n.file === file);
   const content = note ? fs.read(join(repo.dir, file)) : undefined;
   if (!note || content === undefined) return { text: `No note ${file} in that folder.` };
@@ -1302,6 +1321,42 @@ function incidentCommand(arg: string, chatId: number, deps: CommandDeps, now: nu
     for (const e of changes) L.push(`  ${when(e.at, now)} ${String(e.data?.from)} → ${String(e.data?.to)}${typeof e.data?.why === "string" ? ` — ${todoTitle(e.data.why)}` : ""}`);
   }
   return L.join("\n");
+}
+
+const REPLAY_ADMIN_ONLY = "Admin only — /replay can start runs that spend tokens.";
+const REPLAY_USAGE = "Usage: /replay list · /replay run <cohort> [label] · /replay stop · /replay report <cohort> [batch]";
+
+/** A cohort's report: the recorded runs against each batch (spec §10.3), optionally one batch. Shared with
+ *  `tools/replay.ts`. A stored entry that cannot be read is left out (fail closed). */
+export function replayReportOf(ledger: Pick<Ledger, "replayEntries" | "replayRuns">, cohort: string, batch?: string): ReplayReport {
+  const entries = ledger.replayEntries(cohort).map(entryFromRow).filter((e): e is ReplayEntry => e !== undefined);
+  return compareBatches(entries, ledger.replayRuns(cohort, batch));
+}
+
+/** `/replay list|run|stop|report` (spec §11.3). Admin only; `run` also needs `replay.enabled`. */
+function replayCommand(args: string, chatId: number, deps: CommandDeps): string {
+  if (deps.isAdmin && !deps.isAdmin(chatId)) return REPLAY_ADMIN_ONLY;
+  const [sub, a, b, ...extra] = args.split(/\s+/).filter(Boolean);
+  if (extra.length) return REPLAY_USAGE;
+  if (sub === "list" && !a) {
+    const rows = deps.ledger.cohorts();
+    return rows.length ? rows.map((r) => `${r.cohort}: ${num(r.entries)} ${r.entries === 1 ? "entry" : "entries"}`).join("\n") : "No replay cohorts.";
+  }
+  if (sub === "stop" && !a) {
+    if (!deps.replay) return "Replay is unavailable on this channel.";
+    return deps.replay.stop() ? "Stopping the replay batch after the current entry." : "No replay batch is running.";
+  }
+  if (sub === "report" && a) return renderReport(replayReportOf(deps.ledger, a, b));
+  if (sub === "run" && a) {
+    if (!deps.replay) return "Replay is unavailable on this channel.";
+    if (!deps.replay.enabled()) return "Replay is off (set replay.enabled).";
+    if (b !== undefined && !(REPLAY_LABELS as readonly string[]).includes(b)) return `Unknown label "${b}" (${REPLAY_LABELS.join(", ")}).`;
+    const entries = deps.ledger.replayEntries(a).filter((e) => b === undefined || e.label === b);
+    if (entries.length === 0) return `No entries in cohort "${a}"${b ? ` with label ${b}` : ""}.`;
+    const r = deps.replay.run(a, b);
+    return "refused" in r ? `Replay refused: ${r.refused}.` : `Replay batch ${num(r.batch)} started: ${num(entries.length)} ${entries.length === 1 ? "entry" : "entries"}, one at a time. /replay stop ends it; /replay report ${a} shows the result.`;
+  }
+  return REPLAY_USAGE;
 }
 
 function verifyPolicyCommand(name: string | undefined, deps: CommandDeps, now: number): CommandResult {

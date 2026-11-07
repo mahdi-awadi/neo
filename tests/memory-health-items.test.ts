@@ -107,6 +107,17 @@ test("M.7 the tidy tap writes the request (ledger meta) and fires the loop; a re
   r.done();
 });
 
+test("M.7 a tidy tap while a tidy fire runs says so, and the request stays written", async () => {
+  const r = rig(14);
+  runEngineProducer(r.deps, T0);
+  const [row] = memItems(r.ledger);
+  const res = await applyAttentionAction({ ledger: r.ledger, snoozeMs: H, memoryTidy: { fire: async () => "running" as const } }, row!.id, "tidy", T0 + 7);
+  expect(res.ok).toBe(true);
+  expect(res.text).toContain("already running");
+  expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value).toEqual({ project: "gold", at: T0 + 7 });
+  r.done();
+});
+
 test("M.7 the tidy tap with no fire hook still records the request and says it waits; a failing hook is the answer, not a throw", async () => {
   const r = rig(14);
   runEngineProducer(r.deps, T0);

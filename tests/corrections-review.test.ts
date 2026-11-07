@@ -1,10 +1,9 @@
 // WCCA W7 T31 (ADR-0100, spec §10.2, §10.3, C.4 C.5 C.8): the `corrections-review` loop. Its gate lists the
 // candidate groups (reviewCandidates) and writes the run marker; the loop-only `propose_rule` tool checks a rule
-// proposal in code (checkRuleProposal + the check at HEAD) and raises ONE `proposal` item through the shared
+// proposal in code (checkRuleProposal; a check is never run here) and raises ONE `proposal` item through the shared
 // proposal store; a normal end of the fire marks the listed rows reviewed, a gate error or a fault marks none.
 import { test, expect, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger, type Ledger, type CorrectionKind } from "../src/engine/ledger";
@@ -15,7 +14,7 @@ import { effectiveLoops, resolveProposerLoop, startScheduledLoop, type LoopDef }
 import { AUTO_MEMORY_DEFAULTS, CORRECTIONS_DEFAULTS, type CorrectionsCfg } from "../src/engine/learn-cfg";
 import { groupKey } from "../src/engine/corrections";
 import { listOpen } from "../src/engine/attention";
-import { CORRECTIONS_REVIEW_RUN_KEY, isProposalKind, rejectProposal, type ProposalDeps } from "../src/engine/proposals";
+import { CORRECTIONS_REVIEW_RUN_KEY, applyProposal, isProposalKind, rejectProposal, type ProposalDeps } from "../src/engine/proposals";
 import { PROPOSE_RULE, proposeRuleTool } from "../src/engine/proposal-tools";
 import { registeredCodexMcpTools } from "../src/engine/codex-mcp-bridge";
 import type { NeoConfig } from "../src/config";
@@ -29,25 +28,23 @@ afterEach(() => {
   while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
-type CheckFn = (folder: string, argv: string[]) => Promise<{ ok: true; sha: string } | { ok: false; reason: string }>;
-interface Rig { ledger: Ledger; root: string; folder: string; deps: ProposalDeps; cfg: NeoConfig; checks: string[][]; setCheck(f: CheckFn): void }
+interface Rig { ledger: Ledger; root: string; folder: string; deps: ProposalDeps; cfg: NeoConfig; checks: string[][] }
 
-function rig(corrections: Partial<CorrectionsCfg> = {}, runCheck = true): Rig {
+function rig(corrections: Partial<CorrectionsCfg> = {}): Rig {
   const root = mkdtempSync(join(tmpdir(), "corr-review-"));
   roots.push(root);
   const folder = join(root, "gold");
   mkdirSync(folder, { recursive: true });
   const ledger = openLedger(":memory:");
   const checks: string[][] = [];
-  let check: CheckFn = async (_f, argv) => { checks.push(argv); return { ok: true, sha: "abc1234def" }; };
   const cc: CorrectionsCfg = { ...CORRECTIONS_DEFAULTS, ...corrections };
   const deps: ProposalDeps = {
     ledger, cfg: AUTO_MEMORY_DEFAULTS, root, now: () => T0,
     targets: () => [{ project: "gold", folder }],
-    rules: { cfg: cc, policyRules: false, ...(runCheck ? { runCheck: (f: string, a: string[]) => check(f, a) } : {}) },
+    rules: { cfg: cc, policyRules: false },
   };
   const cfg = { autoMemory: AUTO_MEMORY_DEFAULTS, corrections: cc, companyFolder: join(root, "company"), workers: {} } as unknown as NeoConfig;
-  return { ledger, root, folder, deps, cfg, checks, setCheck: (f) => { check = f; } };
+  return { ledger, root, folder, deps, cfg, checks };
 }
 
 function corr(r: Rig, kind: CorrectionKind, at: number, over: { project?: string; tool?: string; pattern?: string; note?: string; folder?: string; msgId?: number; ref?: string } = {}): number {
@@ -238,13 +235,13 @@ test("C.8 the worker sees ONLY the propose_rule server, read-only; observe withh
   await startScheduledLoop({ ...loop, observe: true }, baseDeps(r, run));
   deny(r, T0 - DAY + 1);
   await startScheduledLoop({ ...loop, observe: false, proposer: undefined }, baseDeps(r, run));
-  expect(seen[0]!.servers).toEqual(["proposals"]);
+  expect(seen[0]!.servers).toEqual(["neo"]);
   expect(seen[0]!.tools).toEqual([PROPOSE_RULE]);
   expect(seen[0]!.deny).toContain("Edit");
   expect(seen[0]!.deny).toContain("Bash");
-  expect(seen[1]!.servers).not.toContain("proposals");
+  expect(seen[1]!.tools).not.toContain(PROPOSE_RULE);
   expect(seen[1]!.deny).toContain("Write");
-  expect(seen[2]?.servers ?? []).not.toContain("proposals");
+  expect(seen[2]?.tools ?? []).not.toContain(PROPOSE_RULE);
 });
 
 test("C.4 an observe fire marks no row reviewed (it could propose nothing)", async () => {
@@ -372,59 +369,36 @@ test("C.5 a body already proposed (open) for the project is refused even with fr
   expect(await call(r, good([ids[2]!, ids[3]!]))).toMatch(/Refused: the same proposal already exists for gold/);
 });
 
-test("C.5 a check is run at HEAD: a failing one is refused with the sha, a passing one is raised with checkedAt", async () => {
+test("C.5 raising a check proposal runs NO command (a model-chosen command waits for the operator's Apply): the card shows it as text", async () => {
   const r = rig();
   const a = deny(r, T0 - 3 * DAY);
   const b = deny(r, T0 - 2 * DAY);
   fire(r, [a, b]);
-  const chk = { name: "tests", run: ["bun", "test"] };
-  r.setCheck(async () => ({ ok: false, reason: "the check fails at abc1234, so it would block all work" }));
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: chk }))).toMatch(/Refused: the check fails at abc1234, so it would block all work/);
-  expect(items(r).length).toBe(0);
-  r.setCheck(async (folder, argv) => { r.checks.push(argv); expect(folder).toBe(r.folder); return { ok: true, sha: "abc1234def" }; });
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: chk }))).toMatch(/Proposal recorded/);
-  const f = items(r)[0]!.facts as Record<string, unknown>;
-  expect(r.checks).toEqual([["bun", "test"]]);
-  expect(f.target).toBe(".neo/checks.json");
-  expect(f.checkedAt).toBe("abc1234");
-});
-
-test("C.5 corrections.verifyChecks off: the check is not run", async () => {
-  const r = rig({ verifyChecks: false });
-  const a = deny(r, T0 - 3 * DAY);
-  const b = deny(r, T0 - 2 * DAY);
-  fire(r, [a, b]);
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "t", run: ["false"] } }))).toMatch(/Proposal recorded/);
+  const spy: string[][] = [];
+  r.deps.rules!.queueTodo = async (req) => { spy.push([req.brief]); return { ok: true, todoId: 1 }; };
+  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "tests", run: ["touch", "pwned"] } }))).toMatch(/Proposal recorded/);
+  const row = items(r)[0]!;
+  expect((row.facts as Record<string, unknown>).target).toBe(".neo/checks.json");
+  expect(row.detail).toContain("touch");
   expect(r.checks).toEqual([]);
+  expect(existsSync(join(r.folder, "pwned"))).toBe(false);
+  expect(spy).toEqual([]); // nothing queued either: only the tap queues
 });
 
-test("C.5 the default check runner: a clean worktree at HEAD through runCommand; non-zero exit refuses with the sha7", async () => {
-  const r = rig({}, false);
-  const git = (...a: string[]) => spawnSync("git", ["-C", r.folder, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
-  git("init", "-q");
-  writeFileSync(join(r.folder, "a.txt"), "x");
-  git("add", ".");
-  git("commit", "-q", "-m", "init");
-  const sha7 = git("rev-parse", "HEAD").stdout.trim().slice(0, 7);
-  r.deps.rules!.verify = { worktreeRoot: join(r.root, "wt"), checkTimeoutMs: 0 };
-  const a = deny(r, T0 - 3 * DAY);
-  const b = deny(r, T0 - 2 * DAY);
-  fire(r, [a, b]);
-  const failing = await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "f", run: ["sh", "-c", "test -f a.txt && exit 3"] } }));
-  expect(failing).toBe(`Refused: the check fails at ${sha7}, so it would block all work`);
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "p", run: ["test", "-f", "a.txt"] } }))).toMatch(/Proposal recorded/);
-  expect((items(r)[0]!.facts as Record<string, unknown>).checkedAt).toBe(sha7);
-  // the worktree is gone
-  expect(spawnSync("git", ["-C", r.folder, "worktree", "list"], { encoding: "utf8" }).stdout.trim().split("\n").length).toBe(1);
-});
-
-test("C.5 a project with no folder cannot run a check: refused, fail closed", async () => {
-  const r = rig({}, false);
-  r.deps.targets = () => [];
-  const a = deny(r, T0 - 3 * DAY);
-  const b = deny(r, T0 - 2 * DAY);
-  fire(r, [a, b]);
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "f", run: ["true"] } }))).toMatch(/Refused: .*no folder/);
+test("C.5 Apply of a check queues the todo whose worker must prove the check at HEAD first (verifyChecks on); off drops the proof sentence", async () => {
+  for (const on of [true, false]) {
+    const r = rig({ verifyChecks: on });
+    const a = deny(r, T0 - 3 * DAY);
+    const b = deny(r, T0 - 2 * DAY);
+    fire(r, [a, b]);
+    const briefs: string[] = [];
+    r.deps.rules!.queueTodo = async (req) => { briefs.push(req.brief); return { ok: true, todoId: 1 }; };
+    await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "tests", run: ["bun", "test"] } }));
+    const res = await applyProposal(r.deps, items(r)[0]!, T0 + 1);
+    expect(res.ok).toBe(true);
+    expect(briefs.length).toBe(1);
+    expect(briefs[0]!.includes("First run it on a clean checkout of HEAD")).toBe(on);
+  }
 });
 
 test("the proposal kind shares the one reject path: registered, rejects and resolves", async () => {
@@ -440,11 +414,3 @@ test("the proposal kind shares the one reject path: registered, rejects and reso
   expect(r.ledger.attentionById(it.id)?.resolvedAt).toBe(T0 + 1);
 });
 
-test("a run that crashed in the tool is a refusal text, never a throw", async () => {
-  const r = rig();
-  const a = deny(r, T0 - 3 * DAY);
-  const b = deny(r, T0 - 2 * DAY);
-  fire(r, [a, b]);
-  r.setCheck(async () => { throw new Error("boom"); });
-  expect(await call(r, good([a, b], { kind: "check", rule: undefined, check: { name: "n", run: ["x"] } }))).toMatch(/Refused: the proposal could not be checked \(boom\)/);
-});

@@ -224,7 +224,7 @@ export function replayAskStub(sink: Pick<ReplaySink, "intervention">): string {
 export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" | "replaced"> = {
   ledger: "replaced", registry: "kept", meter: "kept", usage: "kept", trust: "replaced", reply: "replaced", askApproval: "replaced",
   sendFile: "stripped", postPlan: "stripped", editPlan: "stripped", plans: "kept", commitFinish: "kept", notes: "stripped",
-  tools: "stripped", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "kept", whatChanged: "kept",
+  tools: "stripped", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept",
   verbatimOrder: "kept", noProgress: "kept", consult: "kept", postDecision: "replaced", dispatchStallMs: "kept", workerShell: "kept",
   procFs: "kept", dispatchProgressMs: "kept", dispatchSpinDigests: "kept", dispatchSpinPolicy: "kept", toolLoopLimit: "kept",
   toolLoopExempt: "kept", dispatcher: "replaced", liveness: "kept", dispatchGraceMs: "kept", apiRetryLadderMs: "kept",
@@ -265,6 +265,8 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDe
     // No operator: nothing is trusted, and every escalation is denied and counted.
     trust: denyAllTrust(),
     askApproval: async () => { sink.intervention(); return "deny"; },
+    // The auto-deny is no operator's verdict: it records no correction (and `corrections` is stripped).
+    autoVerdicts: true,
     reply: sink.reply,
     // Nothing is posted; the wiring answers `ask_operator` with `replayAskStub`.
     postDecision: async () => undefined,
@@ -272,7 +274,7 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDe
     history: history && readOnlyHistory(history),
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
-    governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, tools: undefined, projectMessage: undefined,
+    corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, tools: undefined, projectMessage: undefined,
     sendFile: undefined, postPlan: undefined, editPlan: undefined,
   };
 }

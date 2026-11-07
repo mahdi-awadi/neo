@@ -6,7 +6,7 @@
 // project, what is removed, the file order, the hash) and for a tidy `snapshot.json` (sha256 of every file the
 // proposal read). The attention item's facts carry `{project, dir, hash}`; the HASH in the ledger is the trusted copy,
 // so a proposal file changed on disk since it was written is refused at Apply (fail closed).
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AutoMemoryCfg } from "./learn-cfg";
@@ -18,9 +18,6 @@ import { INDEX_FILE, checkTidy, noteType, proposalLayout, type DirSnapshot, type
 import { listMemoryNotes, nodeNoteFs, type NoteFs } from "./memory-dir";
 import { checkRuleProposal, type KnownProposal, type RuleProposalInput } from "./corrections";
 import type { CorrectionsCfg } from "./learn-cfg";
-import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
-import { createDetachedWorktree, gitWrite, removeWorktree } from "./lane-worktree";
-import { runCommand } from "./run-command";
 import { msgRef } from "./trace";
 
 /** Ledger meta: the project the running `memory-tidy` fire works on (written by the gate, read by the tool). */
@@ -52,10 +49,6 @@ export interface RuleDeps {
   cfg: CorrectionsCfg;
   /** W5.4's governor rule store exists (`policy_rule` needs it). */
   policyRules: boolean;
-  /** Where a proposed check runs, and its timeout (the verify config's). Absent = the shipped defaults. */
-  verify?: Pick<VerifyCfg, "worktreeRoot" | "checkTimeoutMs">;
-  /** The check at the project's HEAD (tests replace it; the default is `runCheckAtHead`). */
-  runCheck?: (folder: string, argv: string[]) => Promise<CheckRun>;
   /** Apply of a `rule_line` / `check` (spec §10.5): queue ONE operator-caused quick todo in the project's folder. The
    *  tap supplies it (attention-actions) when the todo queue is wired; absent = Apply says it is unavailable. */
   queueTodo?: (req: { project: string; folder: string; brief: string; title: string }) => Promise<{ ok: true; todoId: number } | { ok: false; text: string }>;
@@ -64,7 +57,6 @@ export interface RuleDeps {
   /** The remembered history entry an applied proposal leaves (a failure never undoes the apply). */
   remember?: (text: string, project: string) => unknown;
 }
-export type CheckRun = { ok: true; sha: string } | { ok: false; reason: string };
 
 const fsOf = (d: ProposalDeps): NoteFs => d.fs ?? nodeNoteFs;
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -352,24 +344,6 @@ export function readReviewRun(ledger: Pick<Ledger, "getMeta">): ReviewRun | unde
   return { at: typeof v.at === "number" ? v.at : 0, ids: v.ids.filter((n): n is number => Number.isInteger(n)), raised: typeof v.raised === "number" ? v.raised : 0 };
 }
 
-/** Run `argv` in a clean detached worktree of the project at HEAD, through `runCommand` (the one bounded runner).
- *  Fail closed: anything but a clean exit 0 is a refusal with its reason; the worktree is always removed. */
-export async function runCheckAtHead(folder: string, argv: string[], v: Pick<VerifyCfg, "worktreeRoot" | "checkTimeoutMs"> = DEFAULT_VERIFY_CFG): Promise<CheckRun> {
-  const sha = gitWrite(folder, ["rev-parse", "HEAD"])?.trim();
-  if (!sha) return { ok: false, reason: "the project's HEAD cannot be read, so the check cannot be tried" };
-  const made = createDetachedWorktree(folder, sha, v.worktreeRoot, `rule-${randomBytes(4).toString("hex")}`, gitWrite);
-  if ("error" in made) return { ok: false, reason: `the check cannot be tried: ${made.error}` };
-  try {
-    const r = await runCommand(argv, { cwd: made.path, timeoutMs: v.checkTimeoutMs });
-    if (r.spawnError) return { ok: false, reason: `the check cannot be started (${r.spawnError})` };
-    if (r.timedOut) return { ok: false, reason: `the check timed out at ${sha.slice(0, 7)}, so it would block all work` };
-    if (r.exit !== 0) return { ok: false, reason: `the check fails at ${sha.slice(0, 7)}, so it would block all work` };
-    return { ok: true, sha };
-  } finally {
-    removeWorktree(folder, made.path, { force: true }, gitWrite);
-  }
-}
-
 /** Proposals already made for `project`: open items, and resolved ones whose evidence rows say applied or rejected. */
 function knownProposals(ledger: Ledger, project: string): KnownProposal[] {
   const outcomeOf = new Map<string, "applied" | "rejected">();
@@ -405,15 +379,6 @@ export async function raiseRuleProposal(deps: ProposalDeps, p: RuleProposalInput
   if (!checked.ok) return { ok: false, text: checked.reason };
 
   const target = deps.targets().find((t) => t.project === p.project);
-  let checkedAt: string | undefined;
-  if (p.kind === "check" && rules.cfg.verifyChecks) {
-    if (!target?.folder) return { ok: false, text: `${p.project} has no folder to run the check in` };
-    const argv = p.check!.run;
-    const r = await (rules.runCheck ?? ((f, a) => runCheckAtHead(f, a, rules.verify)))(target.folder, argv);
-    if (!r.ok) return { ok: false, text: r.reason };
-    checkedAt = r.sha.slice(0, 7);
-  }
-
   const evidence = [...new Set(p.evidence)];
   const where = p.kind === "rule_line" ? p.rule!.file : p.kind === "check" ? ".neo/checks.json" : `${p.policy!.tool} ${p.policy!.pattern} → ${p.policy!.effect}`;
   const lines = evidence.map((id) => {
@@ -427,7 +392,6 @@ export async function raiseRuleProposal(deps: ProposalDeps, p: RuleProposalInput
     facts: {
       kind: p.kind, project: p.project, target: where, body: checked.body, hash: checked.hash, why: p.why.trim(), evidence: evidence.join(","),
       ...(p.kind === "rule_line" && p.rule!.paths?.length ? { paths: JSON.stringify(p.rule!.paths) } : {}),
-      ...(checkedAt ? { checkedAt } : {}),
     },
   }, now, { reopenOnChange: true });
   deps.ledger.linkCorrections(evidence, `att:${id}`);
@@ -444,8 +408,10 @@ const RULE_FILE = /^\.claude\/rules\/[A-Za-z0-9-]+\.md$/;
 const ruleLineBrief = (file: string, text: string, paths: string[] | undefined): string =>
   `Add exactly this rule to \`${file}\` (create it with front matter \`paths: ${JSON.stringify(paths ?? [])}\` when it is missing; keep the front matter it has when it exists): ` +
   `${JSON.stringify(text)}. Change nothing else. Commit it.`;
-const checkBrief = (name: string, run: string[]): string =>
-  `Add exactly this check to \`.neo/checks.json\`: ${JSON.stringify({ name, run })}. Run it. Commit.`;
+const checkBrief = (name: string, run: string[], prove: boolean): string =>
+  `Add exactly this check to \`.neo/checks.json\`: ${JSON.stringify({ name, run })}. ` +
+  (prove ? "First run it on a clean checkout of HEAD: if it fails there, do NOT add it (it would block all work) and report why. " : "Run it. ") +
+  "Commit.";
 
 const strList = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined);
 
@@ -489,7 +455,7 @@ async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Pr
     } else if (b.kind === "check") {
       const run = strList(b.run);
       if (typeof b.name !== "string" || !run || run.length === 0) return no("proposal refused: its text is not valid");
-      brief = checkBrief(b.name, run);
+      brief = checkBrief(b.name, run, rules.cfg.verifyChecks);
       where = "`.neo/checks.json`";
       text = `${b.name}: ${run.join(" ")}`;
     } else return no("proposal refused: its kind is not known");

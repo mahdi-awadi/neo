@@ -254,7 +254,10 @@ that decides if the loop fires. The worker only proposes. The operator's tap app
 | `memory-tidy` | `autoMemory.tidy.cron` (empty = none), the Tidy button or tap | A requested project wins. Else the project with the worst index at or over `autoMemory.nearRatio`. None: quiet skip. | `history_search`, `propose_memory_edit` | One `memory_tidy` item with a diff |
 | `corrections-review` | `corrections.review.cron` (`0 9 * * 1`) | Lists groups of at least `corrections.minRepeats` repeated corrections that have a new row. None: quiet skip. | `history_search`, `propose_rule` | One `proposal` item for each valid rule |
 
-Turn one on with `/loop <name> on`. The token guards are `autoMemory.tidy.maxTokens` and
+Turn one on with `/loop <name> on`. A scheduled fire in observe mode proposes nothing: it reports what it would
+propose. `/loop memory-tidy live` ends observe for the scheduled fires. A **requested** tidy (the Tidy button, the
+`tidy` tap, `/memory tidy`) runs live even in observe mode; the worker is still read-only and only proposes. Only one
+`memory-tidy` fire runs at a time: a second request answers "already running" and its request stays written. The token guards are `autoMemory.tidy.maxTokens` and
 `corrections.review.maxTokens`.
 
 ### Error sweep and incident actions

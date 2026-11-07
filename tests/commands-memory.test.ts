@@ -135,6 +135,13 @@ describe("/memory tidy <project> (W7 §9.3, §9.7)", () => {
     expect(fired).toBe(1);
     expect((ledger.getMeta("memory-tidy:request")?.value as any).project).toBe("alpha");
   });
+  test("while a tidy fire runs the reply says already running and the request is still written", () => {
+    const dir = folder("alpha", { "a.md": note("user", "x") });
+    const ledger = openLedger(":memory:");
+    const r = run("/memory tidy alpha", repos(dir), { ledger, memoryTidy: { fire: async () => "running" as const, busy: () => true } });
+    expect(r.text).toContain("already running");
+    expect((ledger.getMeta("memory-tidy:request")?.value as any).project).toBe("alpha");
+  });
   test("without the fire hook the request waits for the next fire", () => {
     const dir = folder("alpha", { "a.md": note("user", "x") });
     const ledger = openLedger(":memory:");

@@ -799,15 +799,17 @@ an id that does not exist, belongs to another project, was not in this fire's ga
 applied proposal; a `rule.file` that is not `.claude/rules/<name>.md` (`<name>` letters, digits and `-`); text over
 `ruleMaxChars`; `paths` that are not valid globs; a `check.run` that is empty or not strings; a secret or injection
 shape in any text; the same body hash already proposed for the project (open, applied, or rejected within the
-cooldown); more proposals in this fire than `maxProposalsPerRun` (0 = no limit). For `check`, when
-`corrections.verifyChecks` is on, the engine runs the command at the project's HEAD in a clean worktree through
-`runCommand` (W1's checkout path, `verify.checkTimeoutMs`); a non-zero exit refuses the proposal ("the check fails at
-<sha7>, so it would block all work").
+cooldown); more proposals in this fire than `maxProposalsPerRun` (0 = no limit). For `check`, the engine never runs the command
+when the proposal is raised: the command is chosen by a model, and a run before any operator tap would execute
+model-chosen code unsandboxed (security review, 2026-11-07). The card shows the command as text. On Apply the tap queues
+the todo, and when `corrections.verifyChecks` is on its brief tells the worker to run the check on a clean checkout of
+HEAD first and to add nothing if it fails there ("it would block all work"). The worker runs under the governor like any
+other work.
 
 ### 10.4 The proposal item
 
 Kind `proposal` (needs you), key `<project>:<body hash>`, facts `{ kind, project, target, body, hash, why, evidence,
-paths?, checkedAt? }`. Plain title: "Turn 3 repeated corrections in eticket-v3 into a rule". Detail: the exact text as
+paths? }`. Plain title: "Turn 3 repeated corrections in eticket-v3 into a rule". Detail: the exact text as
 quoted data, where it goes, the reason, the corrections (date, kind, thread ref). Taps: apply, reject, snooze. The
 evidence rows get `proposal = att:<id>`.
 
@@ -1370,4 +1372,4 @@ Removed: `src/engine/memory.ts`, `src/engine/memory-tool.ts`, `src/engine/memory
 - [x] T31 (C) The `corrections-review` loop, its gate and `propose_rule` — files: `src/engine/loops.ts`, `src/engine/loop-gate.ts`, `src/engine/loop-types.ts`, `src/engine/proposal-tools.ts`, `src/engine/proposals.ts`, `src/daemon.ts` (loop deps only); tests: `tests/corrections-review.test.ts` (C.4, C.5, C.8)
 - [x] T32 (C) Apply and reject of rule proposals — files: `src/engine/proposals.ts`, `src/engine/attention-actions.ts`; tests: `tests/proposals-apply.test.ts` (C.6, C.7)
 - [x] T33 (D) Metrics — files: `tools/metrics-snapshot.ts`; tests: `tests/metrics-snapshot.test.ts` (appended) (D.2)
-- [ ] T34 (D) Docs, ADR-0020 status, `CONTEXT.md` terms (§21), the end-to-end check, the final planner review — files: `docs/history.md`, `docs/memory.md`, `docs/loops.md`, `docs/HISTORY.md`, `docs/adr/0020-…md`, `CONTEXT.md`, `tools/history/w7-check.ts` (D.1, D.3)
+- [x] T34 (D) Docs, ADR-0020 status, `CONTEXT.md` terms (§21), the end-to-end check, the final planner review — files: `docs/history.md`, `docs/memory.md`, `docs/loops.md`, `docs/HISTORY.md`, `docs/adr/0020-…md`, `CONTEXT.md`, `tools/history/w7-check.ts` (D.1, D.3)

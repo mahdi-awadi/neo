@@ -220,6 +220,21 @@ describe("replayToolDeps (R.4)", () => {
     expect(await (out.askApproval as () => Promise<string>)()).toBe("deny");
     expect(s.interventions).toBe(before + 1);
   });
+  test("a replay's auto-deny is no operator verdict: no correction row is recorded", async () => {
+    const { patientApproval } = await import("../src/engine/escalation");
+    const { noteDenyCorrection } = await import("../src/engine/escalation");
+    const { openLedger } = await import("../src/engine/ledger");
+    const ledger = openLedger(":memory:");
+    expect(out.autoVerdicts).toBe(true);
+    expect(out.corrections).toBeUndefined();
+    // the wiring dispatch.ts / pipeline.ts use: onOperatorDeny is withheld when autoVerdicts is set
+    const deny = await patientApproval(() => (out.askApproval as () => Promise<"allow" | "deny">)(), "r", {
+      patience: { approvalRemindMs: 0, approvalTimeoutMs: 0 }, say: () => {},
+      ...(out.autoVerdicts ? {} : { onOperatorDeny: () => noteDenyCorrection({ ledger, now: () => 1 }, { tool: "Bash", input: { command: "x" }, project: "p", folder: "/f" }) }),
+    });
+    expect(deny).toBe("deny");
+    expect(ledger.correctionsSince(0).length).toBe(0);
+  });
   test("the ask stub text answers and counts", () => {
     const before = s.interventions;
     expect(replayAskStub(sink)).toBe(REPLAY_ASK_ANSWER);

@@ -106,3 +106,46 @@ test("totalTokens counts input, output, cache read and cache creation (spec §6.
   expect(totalTokens({ input: 1, output: 2, cacheRead: 30, cacheCreation: 400 })).toBe(433);
   expect(totalTokens(undefined)).toBe(0);
 });
+
+// ── W4 T24 (A.14): order tokens from the spend journal ─────────────────────────────────────────────────────────
+import type { Reading, Usage } from "../src/engine/spend";
+
+const use = (n: number): Usage => ({ input: n, output: 0, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0 });
+const book = (led: Ledger, orderId: string, n: number, seq = 1) =>
+  led.bookSpend({
+    at: 150, provider: "claude", sdkSessionId: `s-${orderId}`, runKey: `r-${orderId}`, seq, rule: "fresh", source: "neo", workClass: "background",
+    orderId, spent: { ...use(n), byModel: {} } as Reading, booked: { ...use(n), byModel: {} } as Reading, streamed: false, apiCalls: 1, subagentCalls: 0,
+  });
+
+test("A.14 an order with journal rows takes its tokens from the journal; the others count as uncorrected", () => {
+  const led = openLedger(":memory:");
+  fixture(led);
+  // a2 is booked (journal 1000, its review included): replaces its outcome 30 + review 10. a1, b1, c1 stay raw.
+  book(led, "a2", 600);
+  book(led, "a2", 400, 2);
+  const s = verifiedStats(led, { since: 0, until: 1000 });
+  // A: a1 20 + a2 1000 = 1020; B 50; C 40 -> total 1110
+  expect(s.totalTokens).toBe(1110);
+  expect(s.tokensPerSolved).toBe(555);
+  expect(s.solvedOnlyTokensPerSolved).toBe((1020 + 40) / 2);
+  expect(s.uncorrected).toBe(3);
+  expect(verifiedLine(s)).toContain("\u20663\u2069 uncorrected");
+});
+
+test("A.14 with every order booked there is no uncorrected field and the line does not mention it", () => {
+  const led = openLedger(":memory:");
+  fixture(led);
+  for (const id of ["a1", "a2", "b1", "c1"]) book(led, id, 10);
+  const s = verifiedStats(led, { since: 0, until: 1000 });
+  expect("uncorrected" in s).toBe(false);
+  expect(s.totalTokens).toBe(40);
+  expect(verifiedLine(s)).not.toContain("uncorrected");
+});
+
+test("A.14 a reader without orderTokens, or a ledger with no journal rows, gives the old figure", () => {
+  const led = openLedger(":memory:");
+  fixture(led);
+  const { orderTokens: _o, ...plain } = led;
+  expect(verifiedStats(plain as never, { since: 0, until: 1000 }).totalTokens).toBe(150);
+  expect("uncorrected" in verifiedStats(led, { since: 0, until: 1000 })).toBe(false);
+});

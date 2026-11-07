@@ -9,7 +9,7 @@ import { ENGINE_CHAT_ID, type Trace } from "./trace";
 import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
-import { requestMemoryTidy } from "./producers/engine";
+import { requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
 import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps, type RuleDeps } from "./proposals";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
@@ -42,7 +42,7 @@ export interface PrWiring {
   engine?: EngineDecisionDeps;
   /** W7 (ADR-0100): the proposal store behind `apply`/`reject` on a proposal item, and the `tidy` tap's loop-fire hook. */
   proposals?: ProposalDeps;
-  memoryTidy?: { fire: () => Promise<void> };
+  memoryTidy?: MemoryTidyFire;
 }
 
 /** A remove that deletes ignored files needs a second tap within this window. */
@@ -201,7 +201,7 @@ export interface AttentionActionDeps {
   links?: LinkSyncDeps;
   /** The `tidy` tap's loop-fire hook (W7 §9.7): runs the `memory-tidy` loop now. Absent = the request waits for the
    *  loop's next fire. */
-  memoryTidy?: { fire: () => Promise<void> };
+  memoryTidy?: MemoryTidyFire;
   /** The proposal store (W7 §10): `apply` and `reject` on a proposal item. Absent = those taps answer "unavailable". */
   proposals?: ProposalDeps;
 }
@@ -218,7 +218,8 @@ function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
  *  the loop. The item stays open: it resolves when the memory is back under the limit. */
 async function tidyTap(deps: AttentionActionDeps, row: AttentionRow, now: number): Promise<AttentionActionResult> {
   const fired = await requestMemoryTidy(deps.ledger, row.key, now, deps.memoryTidy);
-  if (!fired) return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
+  if (fired === "running") return { ok: true, text: `memory tidy is already running — ${row.project} is picked up by it or the next fire`, drop: false };
+  if (fired === "queued") return { ok: true, text: `memory tidy of ${row.project} requested — it runs at the next memory-tidy fire`, drop: false };
   return { ok: true, text: `memory tidy of ${row.project} started`, drop: false };
 }
 

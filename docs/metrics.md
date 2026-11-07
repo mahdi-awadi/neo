@@ -1,6 +1,6 @@
 # Baseline metrics snapshot (W0.7)
 
-`bun tools/metrics-snapshot.ts [--ledger <path>] [--since YYYY-MM-DD] [--json]` prints a read-only
+`bun tools/metrics-snapshot.ts [--ledger <path>] [--since YYYY-MM-DD] [--json] [--corrected]` prints a read-only
 report from the ledger (default `data/ledger.db`, last 30 days). It opens the file with
 `readonly: true` and never writes.
 
@@ -29,3 +29,31 @@ Data sources: `dispatch_end` events now carry `tokens` (`input`, `output`, `cach
 `cacheCreation`); older runs have none. The session runner records a `rate_limit_sample` event for
 each window type at most once per `rateLimitSampleEveryMs` (15 minutes; a W4.1 config knob later).
 Metrics are in tokens and window share, never dollars.
+
+**Spend journal numbers** (WCCA W4, ADR-0090, spec 11.5). From the `spend` table (ledger v23), read-only, in the snapshot's
+`spend` object (also a text block). It is absent on a ledger with no journal rows. The journal started on the date in
+`spend.journalStart`: the first journal row. Before that date only the old `dispatch_end` figures exist, and they
+count a resumed session's running total again, so they can be too high. Per UTC day and in total:
+
+- `tokens`: the sum of journal `total` (input + output + cache read + cache write).
+- `spendShare`: each work class's and each source's part of `tokens`, 0 to 1.
+- `cacheReadShare`: cache-read tokens divided by the input side (input + cache read + cache write).
+- `freshStartCacheShare`: the same share over the first call of fresh queries only (rows with a `first_call`).
+- `minutesPerSolved`: the mean time from the first order's creation to the last order's end, over the todos solved in
+  the window (verdict `ready` or `no_change_needed`), counted on the day of the last end. `null` with none solved.
+
+`windowShare` is unchanged: it is still the highest sampled utilisation, not a journal figure.
+
+`--corrected` books the old `dispatch_end` tokens again, per session, with the same rule as the journal (`spendDelta`:
+a session's first reading is fresh, a later one is booked as its difference from the one before, a lower one as a
+restart). It adds those to `tokens` for the time before the journal started, and sets `spend.corrected`. It never
+touches journal rows, so nothing is counted twice.
+
+`verified` takes an order's tokens from the journal when the order has rows there (its reviews are booked to the order,
+so they are not added again). An order with no journal rows keeps the outcome's tokens plus its verifications'. When
+the window mixes both, `verified.uncorrected` counts the second kind and `verifiedLine` ends with
+"N uncorrected"; a window with only one kind has no such field.
+
+**Replay cohorts** (spec 10, 11.3). `bun tools/replay.ts cohort add|list|remove` and `report <cohort> [--batch <id>]
+[--json]` work on the ledger (`--ledger <path>`); `report` is read-only and prints the same data as `/replay report`.
+A batch never starts from the tool: `/replay run <cohort> [label]` is admin only, needs `replay.enabled`, and spends tokens.

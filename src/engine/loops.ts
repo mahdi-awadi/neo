@@ -37,7 +37,7 @@ import { measureContext, type MeasureDeps } from "./context-meter";
 export interface SpendBookFacts { sessionFacts: NonNullable<MeasureDeps["facts"]> }
 import type { SpendLabels } from "./spend-sink";
 import type { TaskHistory } from "./history/index";
-import { proposeMemoryEditTool, proposeRuleTool, PROPOSE_MEMORY_EDIT, PROPOSE_RULE } from "./proposal-tools";
+import { proposeMemoryEditTool, proposeRuleTool } from "./proposal-tools";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readReviewRun, type ProposalDeps } from "./proposals";
 import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 
@@ -651,28 +651,25 @@ function finishCorrectionsFire(loop: LoopDef, ledger: Pick<Ledger, "getMeta" | "
   }, { loop: loop.name });
 }
 
-/** The proposer worker's MCP servers: `neo` with `history_search` only (when history is on) and `proposals` with the one
- *  propose tool. An observe fire gets no propose tool: it reports what it would propose. */
+/** The proposer worker's MCP servers: ONE `neo` server with `history_search` (when history is on) and, on a live fire, the
+ *  one propose tool. It rides on Neo's own `neo` SDK server because the governor trusts `mcp__neo__*` by provenance and
+ *  escalates every other server, and a loop denies every escalation. An observe fire gets no propose tool: it reports
+ *  what it would propose. Only this builder passes the propose tools, so no other run has them. */
 function proposerServers(loop: LoopDef, p: ProposerDeps, cfg: NeoConfig | undefined, readOnly: boolean): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (p.history && cfg) {
-    Object.assign(out, neoMcpServers(
-      { tools: undefined, companyFolder: cfg.companyFolder, contextPolicy: cfg.contextPolicy, history: p.history },
-      -1,
-      { profile: "consult", dispatch: false, folder: loop.folder },
-    ));
-  }
-  if (readOnly) return out;
+  const history = p.history && cfg ? p.history : undefined;
+  if (readOnly && !history) return out;
   const project = (): string => {
     const v = p.proposals.ledger.getMeta(MEMORY_TIDY_RUN_KEY)?.value as { project?: unknown } | undefined;
     return typeof v?.project === "string" ? v.project : "";
   };
   const rules = loop.proposer === "corrections";
-  const makeServer = () => createSdkMcpServer({ name: "proposals", version: "1.0.0", tools: [rules ? proposeRuleTool(p.proposals) : proposeMemoryEditTool(p.proposals, project)] });
-  const server = makeServer();
-  registerCodexMcpTools(server, [rules ? PROPOSE_RULE : PROPOSE_MEMORY_EDIT], makeServer);
-  out.proposals = server;
-  return out;
+  const extraTools = readOnly ? [] : [rules ? proposeRuleTool(p.proposals) : proposeMemoryEditTool(p.proposals, project)];
+  return neoMcpServers(
+    { tools: undefined, companyFolder: cfg?.companyFolder ?? "", contextPolicy: cfg?.contextPolicy, ...(history ? { history } : {}) },
+    -1,
+    { profile: "consult", dispatch: false, folder: loop.folder, extraTools },
+  );
 }
 
 /** The secretary loop's quiet-queue check as a completed 0-iteration LoopOutcome, or undefined (proceed). A thin

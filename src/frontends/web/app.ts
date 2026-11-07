@@ -1519,7 +1519,7 @@ function memoryPanelHtml(m: Any, project = ""): string {
 /** Tidy: asks the engine to run the memory-tidy loop for the project. The words come from the catalogue. */
 function memoryTidy(el: HTMLElement): void {
   void act(el, "/api/memory/tidy", { project: el.dataset.project ?? "" }, undefined, (ok, text, data) =>
-    ok ? tx((data as Any)?.queued ? "mem.toast.tidyQueued" : "mem.toast.tidyStarted") : i18n.exists(`mem.error.${text}`) ? tx(`mem.error.${text}`) : tx("toast.failed"),
+    ok ? tx((data as Any)?.running ? "mem.toast.tidyRunning" : (data as Any)?.queued ? "mem.toast.tidyQueued" : "mem.toast.tidyStarted") : i18n.exists(`mem.error.${text}`) ? tx(`mem.error.${text}`) : tx("toast.failed"),
   );
 }
 /** Remove: asks first; the request carries the hash the panel showed, so a note that changed is not removed. */

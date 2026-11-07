@@ -55,8 +55,13 @@ Apply.
 
 - The built-in loop `memory-tidy` runs it. It is **off by default** and runs in **observe** mode. Its schedule is
   `autoMemory.tidy.cron` (empty: no schedule). Turn it on with `/loop memory-tidy on`.
-- The Tidy button in the Memory panel and the Tidy tap on a `memory_over_limit` item ask for one run for one
-  project.
+- The Tidy button in the Memory panel, the Tidy tap on a `memory_over_limit` item and `/memory tidy` ask for one run
+  for one project. **A requested tidy runs live, even while the loop is in observe mode**: an observe worker has no
+  propose tool and could do nothing. A scheduled fire with no request keeps observe and only reports what it would
+  propose. The worker is still read-only; it can only propose. To let scheduled fires propose too, send
+  `/loop memory-tidy live`.
+- Only one tidy fire runs at a time. A second request while one runs answers "already running". Its request stays
+  written, so the running fire or the next fire picks it up.
 - The worker reads the notes and sends one proposal: a new index, notes to remove and notes to shorten. The engine
   checks it. It refuses a proposal that changes a `feedback` or `user` note (`autoMemory.tidy.keepTypes`), leaves a
   dangling or unlinked note, stays over the limit, grows the memory or holds a secret.
@@ -73,7 +78,9 @@ The built-in loop `corrections-review` is **off by default** and runs in **obser
 `corrections.review.cron` (Monday 09:00). When the same correction appears `corrections.minRepeats` times
 within `corrections.lookbackDays`, the worker proposes the smallest rule, check or governor rule. The engine checks
 it and raises one `proposal` item. Only your Apply tap queues the change. A rejected proposal is not offered again
-for `corrections.rejectCooldownDays` days. Turn it on with `/loop corrections-review on`, after about a month of
+for `corrections.rejectCooldownDays` days. The engine never runs a proposed check when it raises the proposal: the
+card shows the command as text. Apply queues a todo; its worker runs the check on a clean checkout of HEAD first
+(when `corrections.verifyChecks` is on) and adds it only if it passes. Turn it on with `/loop corrections-review on`, after about a month of
 recorded corrections.
 
 ## The admin tool

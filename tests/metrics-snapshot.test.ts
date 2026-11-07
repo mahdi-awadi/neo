@@ -308,3 +308,112 @@ test("T33 D.2: without the extras the why block still reports ledger numbers; a 
   old.run(`CREATE TABLE decisions (id TEXT, kind TEXT, created_at INTEGER)`);
   expect(metricsSnapshot(old, SINCE, NOW).why).toBeNull();
 });
+
+// ── W4 T24 (A.15): the spend journal in the snapshot ─────────────────────────────────────────────────────────
+import type { Reading } from "../src/engine/spend";
+
+function spendFixture() {
+  const { ledger, db } = fixture();
+  const use = (input: number, output: number, cacheRead: number, cacheCreation: number): Reading => ({ input, output, cacheRead, cacheCreation, write1h: 0, write5m: 0, costUsd: 0, byModel: {} });
+  const book = (at: number, source: string, workClass: string, r: Reading, o: { orderId?: string; firstCall?: unknown; seq?: number } = {}) =>
+    ledger.bookSpend({
+      at, provider: "claude", sdkSessionId: `s${at}${source}`, runKey: `k${at}${source}${o.seq ?? 1}`, seq: o.seq ?? 1, rule: "fresh", source, workClass,
+      spent: r, booked: r, streamed: false, apiCalls: 1, subagentCalls: 0, ...(o.orderId ? { orderId: o.orderId } : {}), ...(o.firstCall ? { firstCall: o.firstCall } : {}),
+    });
+  // day 1: 1000 tokens (600 neo/background with a fresh first call, 400 review/interactive); day 2: 500 neo/background.
+  book(D1, "neo", "background", use(100, 100, 300, 100), { firstCall: { input: 100, cacheRead: 300, cacheWrite: 100 } });
+  book(D1 + 1000, "review", "interactive", use(100, 0, 200, 100));
+  book(D2, "neo", "background", use(50, 50, 300, 100));
+  return { ledger, db };
+}
+
+test("A.15 spend: tokens, shares, cache shares per day and total; the existing keys are untouched", () => {
+  const { db } = spendFixture();
+  const before = metricsSnapshot(fixture().db, SINCE, NOW);
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.spend!.journalStart).toBe("2026-11-01");
+  expect(s.spend!.corrected).toBe(false);
+  const [d1, d2] = s.spend!.days;
+  expect(d1.day).toBe("2026-11-01");
+  expect(d1.tokens).toBe(1000);
+  expect(d1.spendShare.byClass).toEqual({ background: 600 / 1000, interactive: 400 / 1000 });
+  expect(d1.spendShare.bySource).toEqual({ neo: 600 / 1000, review: 400 / 1000 });
+  expect(d1.cacheReadShare).toBe(500 / 900); // input side: (100+300+100) + (100+200+100)
+  expect(d1.freshStartCacheShare).toBe(300 / 500);
+  expect(d2.tokens).toBe(500);
+  expect(d2.freshStartCacheShare).toBeNull();
+  expect(s.spend!.total.tokens).toBe(1500);
+  // the old keys (windowShare included) are the same as on a ledger without the journal
+  expect(s.days.map((d) => d.windowShare)).toEqual(before.days.map((d) => d.windowShare));
+  expect(s.total.dispatches).toBe(before.total.dispatches);
+});
+
+test("A.15 a ledger with no journal rows has no spend block", () => {
+  expect("spend" in metricsSnapshot(fixture().db, SINCE, NOW)).toBe(false);
+});
+
+test("A.15 minutesPerSolved: first order created to last order ended, over the todos solved in the window", () => {
+  const { ledger, db } = spendFixture();
+  const order = (id: string, todo: number, created: number, ended: number, verdict: string) => {
+    ledger.recordOrder({ id, source: "neo", folder: "/f", task: "t", chatId: -2, createdAt: created });
+    ledger.recordOutcome(id, "done", "s", ended);
+    ledger.setOrderStart(id, { todoId: todo });
+    ledger.setOrderEnd(id, { verdict: verdict as never });
+  };
+  order("t1a", 1, D1, D1 + 10 * 60_000, "failed");
+  order("t1b", 1, D1 + 20 * 60_000, D1 + 40 * 60_000, "ready"); // todo 1: 40 minutes
+  order("t2a", 2, D2, D2 + 20 * 60_000, "no_change_needed"); // todo 2: 20 minutes
+  order("t3a", 3, D2, D2 + 90 * 60_000, "failed"); // unsolved: not counted
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.spend!.total.minutesPerSolved).toBe(30);
+  expect(s.spend!.days.map((d) => [d.day, d.minutesPerSolved])).toEqual([["2026-11-01", 40], ["2026-11-02", 20]]);
+});
+
+test("A.15 --corrected books the old dispatch_end tokens again per session; --json carries the same figures", () => {
+  const { ledger, db } = spendFixture();
+  const tk = (n: number) => ({ input: n, output: 0, cacheRead: 0, cacheCreation: 0 });
+  // Before the journal's first row (D1): one session reported 100, then a running total of 250 (so 150 new), then
+  // a restart at 30 (below the last: booked whole). A run with no session id is taken as it is.
+  const old = D1 - 3_600_000;
+  ledger.recordEvent("dispatch_end", { at: old, sessionId: "old1", data: { workClass: "interactive", ok: true, tokens: tk(100) } });
+  ledger.recordEvent("dispatch_end", { at: old + 1000, sessionId: "old1", data: { workClass: "interactive", ok: true, tokens: tk(250) } });
+  ledger.recordEvent("dispatch_end", { at: old + 2000, sessionId: "old1", data: { workClass: "interactive", ok: true, tokens: tk(30) } });
+  ledger.recordEvent("dispatch_end", { at: old + 3000, data: { workClass: "interactive", ok: true, tokens: tk(7) } });
+  const since = old - 1000;
+  const raw = metricsSnapshot(db, since, NOW);
+  const fixed = metricsSnapshot(db, since, NOW, { corrected: true });
+  expect(raw.spend!.total.tokens).toBe(1500);
+  expect(fixed.spend!.corrected).toBe(true);
+  expect(fixed.spend!.total.tokens).toBe(1500 + 100 + 150 + 30 + 7);
+  // journal rows alone are never booked twice
+  expect(fixed.spend!.days.find((d) => d.day === "2026-11-01")!.tokens).toBe(1000 + 100 + 150 + 30 + 7);
+  expect(JSON.parse(JSON.stringify(fixed)).spend.total.tokens).toBe(fixed.spend!.total.tokens);
+  expect(renderText(fixed)).toContain("--corrected");
+});
+
+test("A.15 the text output carries the spend lines", () => {
+  const { db } = spendFixture();
+  const text = renderText(metricsSnapshot(db, SINCE, NOW));
+  expect(text).toContain("spend journal since 2026-11-01");
+  expect(text).toContain("TOTAL: 1500 tokens");
+  expect(text).toContain("fresh-start cache");
+});
+
+test("A.14 the snapshot's verified numbers take an order's tokens from the journal when it has rows", () => {
+  const { ledger, db } = spendFixture();
+  for (const [id, todo] of [["j1", 1], ["j2", 2]] as const) {
+    ledger.recordOrder({ id, source: "neo", folder: "/f", task: "t", chatId: -2, createdAt: D1 });
+    ledger.recordOutcome(id, "done", "s", D1 + 1000);
+    ledger.setOrderStart(id, { todoId: todo });
+    ledger.setOrderEnd(id, { verdict: "ready" as never, tokens: { input: 5, output: 5, cacheRead: 0, cacheCreation: 0 } });
+  }
+  ledger.bookSpend({
+    at: D1, provider: "claude", sdkSessionId: "sj", runKey: "kj", seq: 1, rule: "fresh", source: "neo", workClass: "background", orderId: "j1",
+    spent: { input: 100, output: 0, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} },
+    booked: { input: 100, output: 0, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} },
+    streamed: false, apiCalls: 1, subagentCalls: 0,
+  });
+  const v = metricsSnapshot(db, SINCE, NOW).verified!;
+  expect(v.totalTokens).toBe(100 + 10); // j1 from the journal, j2 from its outcome
+  expect(v.uncorrected).toBe(1);
+});

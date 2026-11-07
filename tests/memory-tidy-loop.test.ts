@@ -17,6 +17,10 @@ import { MEMORY_TIDY_REQUEST_KEY } from "../src/engine/producers/engine";
 import { listOpen } from "../src/engine/attention";
 import { applyAttentionAction, attentionActions, attentionLabel } from "../src/engine/attention-actions";
 import { MEMORY_TIDY_RUN_KEY, applyProposal, isProposalKind, readSnapshot, rejectProposal, type ProposalDeps } from "../src/engine/proposals";
+import { decide } from "../src/engine/governor";
+import { governorCtxFor } from "../src/engine/session-runner";
+import { neoMcpServers } from "../src/engine/dispatch";
+import { registeredCodexMcpTools } from "../src/engine/codex-mcp-bridge";
 import { proposeMemoryEditTool } from "../src/engine/proposal-tools";
 import { attentionClass } from "../src/engine/needs-you";
 import { nodeNoteFs } from "../src/engine/memory-dir";
@@ -194,27 +198,66 @@ test("M.10 the request is cleared after the fire (a worker fire), and a failed f
 });
 
 test("the tidy worker is read-only and its only MCP tool is the proposal tool; observe withholds even that", async () => {
-  const r = rig();
+  const r = rig({ maxLines: 4 }); // 4 index lines of 4: near the limit, so a scheduled fire with no request picks gold
   configure(r);
   const loop = resolveProposerLoop(gateLoop, r.cfg);
   const seen: Array<{ servers: string[]; deny: string[] }> = [];
   const run = async (_o: unknown, _h: unknown, deps?: { mcpServers?: Record<string, unknown>; disallowedTools?: string[] }): Promise<RunResult> => {
-    seen.push({ servers: Object.keys(deps?.mcpServers ?? {}), deny: deps?.disallowedTools ?? [] });
+    seen.push({ servers: Object.values(deps?.mcpServers ?? {}).flatMap((s) => [...(registeredCodexMcpTools(s as never) ?? [])]), deny: deps?.disallowedTools ?? [] });
     return { ok: true, sessionId: "s", summary: "", costUsd: 0 };
   };
   const base = { chatId: 1, reply: () => {}, run: run as never, check: async () => ({ met: false, detail: "" }), cfg: r.cfg, store: r.ledger, proposer: { proposals: r.deps } };
   r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: "gold", at: T0 }, T0);
   await startScheduledLoop({ ...loop, observe: false }, base);
-  r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: "gold", at: T0 }, T0);
-  await startScheduledLoop({ ...loop, observe: true }, base);
-  expect(seen[0]!.servers).toContain("proposals");
+  await startScheduledLoop({ ...loop, observe: true }, base); // scheduled, no request: stays observe
+  expect(seen[0]!.servers).toEqual(["propose_memory_edit"]);
   expect(seen[0]!.deny).toContain("Edit");
   expect(seen[0]!.deny).toContain("Bash");
-  expect(seen[1]!.servers).not.toContain("proposals");
+  expect(seen[1]!.servers).not.toContain("propose_memory_edit");
   expect(seen[1]!.deny).toContain("Write");
 });
 
 // ------------------------------------------------------------------------------------- M.11 the proposal tool
+
+test("the governor allows each propose tool served by a proposer loop fire (sdk source), and no other run has them", async () => {
+  const r = rig({ maxLines: 4 });
+  configure(r);
+  const loop = resolveProposerLoop(gateLoop, r.cfg);
+  const names: string[] = [];
+  const run = async (_o: unknown, _h: unknown, deps?: { mcpServers?: Record<string, unknown> }): Promise<RunResult> => {
+    for (const [server, s] of Object.entries(deps?.mcpServers ?? {})) for (const t of registeredCodexMcpTools(s as never) ?? []) names.push(`mcp__${server}__${t}`);
+    return { ok: true, sessionId: "s", summary: "", costUsd: 0 };
+  };
+  await startScheduledLoop({ ...loop, observe: false }, { chatId: 1, reply: () => {}, run: run as never, check: async () => ({ met: false, detail: "" }), cfg: r.cfg, store: r.ledger, proposer: { proposals: r.deps } });
+  expect(names).toEqual(["mcp__neo__propose_memory_edit"]);
+  const ctx = governorCtxFor({ folder: "/home/neo", outOfFolderWrites: "ask", mcpSource: "sdk" });
+  for (const n of [...names, "mcp__neo__propose_rule"]) expect(decide(n, {}, ctx)).toEqual({ allow: true });
+  // a foreign server named like the old one is still escalated
+  expect("escalate" in decide("mcp__proposals__propose_rule", {}, ctx)).toBe(true);
+  // every other run (the operator tool set, a consult run, a customer run) is built without them
+  const deps = { tools: undefined, companyFolder: r.root } as never;
+  expect(registeredCodexMcpTools((neoMcpServers(deps, -1, { profile: "consult", dispatch: false, folder: r.root }).neo) as never) ?? []).toEqual([]);
+  const customer = neoMcpServers(deps, -3, { dispatch: false, folder: r.root, extraTools: [proposeMemoryEditTool(r.deps, () => "gold")] });
+  expect(registeredCodexMcpTools(customer.neo as never) ?? []).not.toContain("propose_memory_edit");
+});
+
+test("an operator-requested tidy fire runs live even while the loop is in observe; a scheduled one keeps observe", async () => {
+  const r = rig({ maxLines: 4 });
+  configure(r);
+  const loop = resolveProposerLoop(gateLoop, r.cfg);
+  const seen: Array<{ tools: string[]; deny: string[] }> = [];
+  const run = async (_o: unknown, _h: unknown, deps?: { mcpServers?: Record<string, unknown>; disallowedTools?: string[] }): Promise<RunResult> => {
+    seen.push({ tools: Object.values(deps?.mcpServers ?? {}).flatMap((s) => [...(registeredCodexMcpTools(s as never) ?? [])]), deny: deps?.disallowedTools ?? [] });
+    return { ok: true, sessionId: "s", summary: "", costUsd: 0 };
+  };
+  const base = { chatId: 1, reply: () => {}, run: run as never, check: async () => ({ met: false, detail: "" }), cfg: r.cfg, store: r.ledger, proposer: { proposals: r.deps } };
+  r.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: "gold", at: T0 }, T0);
+  await startScheduledLoop({ ...loop, observe: true }, base);
+  expect(seen[0]!.tools).toEqual(["propose_memory_edit"]);
+  expect(seen[0]!.deny).toContain("Write"); // still no edits: the worker only proposes
+  await startScheduledLoop({ ...loop, observe: true }, base);
+  expect(seen[1]!.tools).toEqual([]);
+});
 
 test("M.11 refusals are the tool's answer with the reason, and raise nothing", async () => {
   const r = rig();

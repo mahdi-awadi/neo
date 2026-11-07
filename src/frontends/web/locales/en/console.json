@@ -555,7 +555,6 @@
       "memory_near_limit": "Memory index near the limit",
       "memory_tidy": "Memory tidy proposal",
       "docs_claude_md_long": "CLAUDE.md too long",
-      "docs_memory_index_long": "Memory index too long",
       "docs_rule_unscoped": "Rule loads everywhere",
       "docs_adr_supersede_unmarked": "ADR supersede not marked",
       "docs_adr_number_duplicate": "Duplicate ADR number",
@@ -613,7 +612,6 @@
       "memory_near_limit": "The memory index of {{project}} has {{lines}} lines ({{bytes}} bytes) and is close to the load limit.",
       "memory_tidy": "A memory tidy of {{project}} is ready: {{count}} notes change and the index goes to {{lines}} lines. Nothing has changed yet.",
       "docs_claude_md_long": "The docs audit found a problem in {{path}}: the file is longer than the limit.",
-      "docs_memory_index_long": "The docs audit found a problem in {{path}}: the memory index is longer than the limit.",
       "docs_rule_unscoped": "The docs audit found a problem in {{path}}: the rule has no path scope, so it loads in every session.",
       "docs_adr_supersede_unmarked": "The docs audit found a problem in {{path}}: an ADR supersede is not marked on both sides.",
       "docs_adr_number_duplicate": "The docs audit found a problem in {{path}}: two ADR files use the same number.",
@@ -672,7 +670,6 @@
       "memory_near_limit": "Tidy asks the memory-tidy run to propose a smaller index. You review the proposal before anything changes.",
       "memory_tidy": "Apply makes the change after it checks that the memory did not change since the proposal; removed notes go to the trash folder. Reject keeps the memory as it is.",
       "docs_claude_md_long": "A worker shortens the file and moves detail into docs it links to. The audit checks the result.",
-      "docs_memory_index_long": "A worker merges or drops stale notes so the index fits. The audit checks the result.",
       "docs_rule_unscoped": "A worker adds a path scope to the rule. The audit checks the result.",
       "docs_adr_supersede_unmarked": "A worker fixes the status lines so the supersede chain is true. The audit checks the result.",
       "docs_adr_number_duplicate": "A worker renumbers the ADR and fixes the links to it. The audit checks the result.",
@@ -1152,6 +1149,7 @@
     "confirmRemove": "Remove {{file}} from {{project}}? It moves to the trash and its index lines are dropped.",
     "toast": {
       "tidyStarted": "Memory tidy started.",
+      "tidyRunning": "A memory tidy is already running: your request is picked up by it or the next fire.",
       "tidyQueued": "Memory tidy requested: it runs at the next memory-tidy fire.",
       "removed": "Removed: the note is in the trash."
     },

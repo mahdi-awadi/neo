@@ -46,7 +46,7 @@ function folder(notes: Array<{ file: string; type?: string; body?: string; linke
 }
 
 interface Rig { fetch: (path: string, init?: RequestInit & { cookie?: boolean }) => Promise<Response>; fires: number; ledger: ReturnType<typeof openLedger>; trash: string; project: string }
-function rig(repos: Array<{ project: string; dir: string | undefined }>, o: { memory?: boolean; fire?: boolean; project?: string } = {}): Rig {
+function rig(repos: Array<{ project: string; dir: string | undefined }>, o: { memory?: boolean; fire?: boolean | "running"; project?: string } = {}): Rig {
   const root = mkdtempSync(join(tmpdir(), "neo-web-memory-"));
   const neoFolder = join(root, o.project ?? "alpha");
   mkdirSync(neoFolder, { recursive: true });
@@ -63,7 +63,7 @@ function rig(repos: Array<{ project: string; dir: string | undefined }>, o: { me
     now: () => 1000,
     neoFolder,
     ...(o.memory === false ? {} : { memory: { repos: () => repos } }),
-    ...(o.fire === false ? {} : { pr: { memoryTidy: { fire: async () => void state.fires++ } } }),
+    ...(o.fire === false ? {} : { pr: { memoryTidy: { fire: async (): Promise<void | "running"> => { if (o.fire === "running") return "running"; state.fires++; } } } }),
   });
   let cookie: string | undefined;
   const login = async (): Promise<string> => {
@@ -213,6 +213,13 @@ test("Tidy: session + same-origin, a tracked project with a folder; it writes th
   expect(await ok.json()).toEqual({ ok: true, queued: false });
   expect((r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)?.value as { project: string }).project).toBe("alpha");
   expect(r.fires).toBe(1);
+});
+
+test("Tidy: while a tidy fire runs the answer says running and the request stays written", async () => {
+  const r = rig([{ project: "alpha", dir: folder([{ file: "a.md" }]) }], { fire: "running" });
+  const res = await post(r, "/api/memory/tidy", { project: "alpha" });
+  expect(await res.json()).toEqual({ ok: true, queued: false, running: true });
+  expect(r.ledger.getMeta(MEMORY_TIDY_REQUEST_KEY)).toBeDefined();
 });
 
 test("Tidy: without the loop's fire hook the request still waits for the next fire, and says so", async () => {

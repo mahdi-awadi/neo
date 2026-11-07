@@ -228,6 +228,9 @@ export interface DispatchDeps {
   briefs?: BriefsCfg;
   /** Config `corrections` (W7 T30): `record` and `followUpWindowMs`. Absent → the defaults (recording on). */
   corrections?: CorrectionsCfg;
+  /** Set when `askApproval` is not an operator surface (a replay run auto-denies). Such a Deny is no operator's
+   *  verdict, so it records no correction (review #8, spec `onVerdict(v, by)`). Absent = an operator answers. */
+  autoVerdicts?: true;
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
    *  no tool. The ingress path strips it (customer firewall). */
   whatChanged?: WhatChangedCfg;
@@ -1702,7 +1705,7 @@ export async function dispatchToProject(
               record: (kind, data) => event(kind, { orderId: order.id, folder, data: { project: name, ...data } }),
               signal,
               // The operator's own Deny is a correction (W7 T30); never for customer-driven work.
-              onOperatorDeny: call
+              onOperatorDeny: call && !deps.autoVerdicts
                 ? () =>
                     faults.guard("dispatch.correction", () =>
                       noteDenyCorrection(
@@ -2544,6 +2547,10 @@ export interface NeoToolOpts {
   workCause?: () => Cause | undefined;
   stitch?: boolean;
   stitchKey?: string;
+  /** Extra tools served on this `neo` server (the governor trusts `mcp__neo__*` served by an SDK server). Only the
+   *  proposer loops' live fires pass them (the two propose tools, W7 §9, §10); never attached on a customer run. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  extraTools?: SdkMcpToolDefinition<any>[];
   /** Operator-only local stdio MCP servers; the customer/ingress path passes neither. */
   codebaseMemoryBin?: string;
   /** Operator-only: attach the Playwright browser-automation MCP (headless chromium) so every
@@ -3165,6 +3172,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // session has `dispatch:false` and so none). Whatever else a dep could add never reaches a customer run.
   // (CONSULT_CHAT shares the id -3, so a consult profile is excluded by name.)
   if (replyChat === CUSTOMER_CHAT && !consult) tools.splice(0, tools.length, ...tools.filter((t) => t.name === "dispatch"));
+  if (opts.extraTools?.length && replyChat !== CUSTOMER_CHAT) tools.push(...opts.extraTools);
   const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools });
   const server = makeServer();
   registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);

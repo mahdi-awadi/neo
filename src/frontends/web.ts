@@ -639,7 +639,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (path === "/api/memory/tidy") {
       // The words are the console's (its catalogue); the reply says only whether the loop started or waits.
       const fired = await requestMemoryTidy(deps.engine.ledger, repo.project, Date.now(), deps.pr?.memoryTidy);
-      return Response.json({ ok: true, queued: !fired }, NO_STORE);
+      return Response.json({ ok: true, queued: fired === "queued", ...(fired === "running" ? { running: true } : {}) }, NO_STORE);
     }
 
     if (typeof body.file !== "string" || !isNoteName(body.file) || body.file.length > FORGET_FIELD_MAX) return refuse("bad_file", 400);

@@ -4,6 +4,8 @@
  *  task history's services off or down too long and a failing snapshot backup. It reads only the ledger,
  *  the registry and in-memory states (an injectable context measure, the newest indexer pass, the backup
  *  schedule), so it runs on every heartbeat tick. Plain code, no AI. */
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { PAGE_MAX, type AttentionDraft, type Ledger, type ThreadRow } from "../ledger";
 import type { Registry } from "../registry";
@@ -39,11 +41,15 @@ export const MEMORY_TIDY_REQUEST_KEY = "memory-tidy:request";
 /** Ask for a memory tidy of one project (W7 §9.7): write the request, then fire the `memory-tidy` loop when the daemon
  *  gave a fire hook. The one path for the console button, the `tidy` tap and `/memory tidy`. The write is synchronous,
  *  before any await. Returns whether the loop was fired (false: the request waits for the loop's next fire). */
-export async function requestMemoryTidy(ledger: Pick<Ledger, "setMeta">, project: string, now: number, memoryTidy?: { fire: () => Promise<void> }): Promise<boolean> {
+/** `busy` (optional) lets a synchronous caller (the `/memory tidy` command) say "already running" without awaiting. */
+export type MemoryTidyFire = { fire: () => Promise<void | "running">; busy?: () => boolean };
+/** `started`: the loop was fired. `queued`: no fire hook, the request waits for the loop's next fire. `running`: a tidy
+ *  fire is already in flight (single-flight); the request stays written for it or the next fire. */
+export type MemoryTidyRequest = "started" | "queued" | "running";
+export async function requestMemoryTidy(ledger: Pick<Ledger, "setMeta">, project: string, now: number, memoryTidy?: MemoryTidyFire): Promise<MemoryTidyRequest> {
   ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project, at: now }, now);
-  if (!memoryTidy) return false;
-  await memoryTidy.fire();
-  return true;
+  if (!memoryTidy) return "queued";
+  return (await memoryTidy.fire()) === "running" ? "running" : "started";
 }
 
 /** Config `attention` (config.json): how long a state may last before it needs the operator. */
@@ -255,14 +261,18 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
     for (const e of rows.slice(0, PAGE_MAX).sort((a, b) => a.at - b.at || (a.id ?? 0) - (b.id ?? 0))) {
       if (e.id === undefined) continue;
       const d = e.data ?? {};
-      const all = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === "string") : [];
+      const listed = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === "string") : [];
+      // The engine's own memory writes (`/correct` during an unattended run, a tidy, `/memory forget`) are known:
+      // a file whose content is exactly what the latest `memory_write` recorded is no change to report (W7 §9.9.3).
+      const project = typeof d.project === "string" ? d.project : "";
+      const all = project ? listed.filter((p) => !engineWrote(ledger, project, p)) : listed;
       if (all.length === 0) continue;
       const startedAt = typeof d.startedAt === "number" ? d.startedAt : e.at;
       const overlap = typeof d.overlap === "number" ? d.overlap : 0;
       const paths = overlap > 0 ? all.filter((p) => (claimed.get(p) ?? -1) < startedAt) : all;
       for (const p of all) claimed.set(p, Math.max(claimed.get(p) ?? -1, e.at));
       if (paths.length === 0) continue;
-      const total = typeof d.count === "number" ? d.count : all.length;
+      const total = (typeof d.count === "number" ? d.count : listed.length) - (listed.length - all.length);
       const count = paths.length === all.length ? total : paths.length;
       const more = Math.max(0, count - Math.min(paths.length, INSTRUCTION_PATHS_SHOWN));
       const shown = paths.slice(0, INSTRUCTION_PATHS_SHOWN).join(", ");
@@ -330,4 +340,18 @@ function age(ms: number): string {
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+/** True when `path` holds exactly the bytes the engine's latest `memory_write {project, file, sha256}` for that file
+ *  recorded. Fails closed (false) on any read or ledger fault. */
+function engineWrote(ledger: Pick<Ledger, "listEvents">, project: string, path: string): boolean {
+  try {
+    const file = basename(path);
+    const last = ledger.listEvents({ kind: "memory_write", limit: 500 }).find((e) => e.data?.project === project && e.data?.file === file);
+    const sha = last?.data?.sha256;
+    if (typeof sha !== "string") return false;
+    return createHash("sha256").update(readFileSync(path)).digest("hex") === sha;
+  } catch {
+    return false;
+  }
 }
