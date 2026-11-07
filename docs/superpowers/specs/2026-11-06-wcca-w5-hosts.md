@@ -1624,13 +1624,13 @@ starts. The rollout (§16) is the operator's and has no boxes.
 **Checkpoint F:** tsc + tests green, commit
 
 - [x] T6 (P) Shell reader additions: assignments, stdin, ssh, scp and export calls (§3.17) — plan T6; AC 5.4.2 reader half
-- [ ] T7 (P, after T6) The policy matcher: floors, built-in rules, operator rules, modes (§7) — plan T7; AC 5.4.1–5.4.13 matcher level
+- [x] T7 (P, after T6) The policy matcher: floors, built-in rules, operator rules, modes (§7) — plan T7; AC 5.4.1–5.4.13 matcher level
 - [x] T8 (P) Manifest, hash and migration compatibility (§8.2, §8.6) — plan T8; AC 5.5.3, compatibility rows of 5.5.1
 - [x] T9 (P) The health judge (§8.5) — plan T9; AC 5.5.9 judge level
 - [x] T10 (P) The pure state machine (§8.1) — plan T10; AC 5.5.4–5.5.17 transition level
-- [ ] T11 (P) The image registry client (§3.5) — plan T11; AC 5.5.1 identity rows
+- [x] T11 (P) The image registry client (§3.5) — plan T11; AC 5.5.1 identity rows
 - [x] T12 (P) The approval card renderer (§8.3, §10.1) — plan T12; AC S.1, S.2 renderer half
-- [ ] T13 (P) The SSH transport and the known-hosts file (§5.3) — plan T13; AC 5.2.1–5.2.4
+- [x] T13 (P) The SSH transport and the known-hosts file (§5.3) — plan T13; AC 5.2.1–5.2.4
 - [x] T14 (H) Shim core: request parsing, host config, host jobs, ops log, lock (§5.4–5.6) — plan T14; AC 5.2.5–5.2.10
 - [x] T15 (H, after T14) Shim compose driver and the driver-independent verbs (§5.5, §5.7) — plan T15; AC 5.2.11
 - [x] T16 (H, after T14) Shim Coolify driver against the pinned API fixture (§5.7) — plan T16; AC 5.2.12
