@@ -4,13 +4,13 @@ import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { stripEngineBlocks, unwrapContinuation } from "../src/engine/history/extract";
 import { continuationBrief } from "../src/engine/context-policy";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
+import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
 import { ORDER_SIZES } from "../src/engine/order-size";
 
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
-const PRE_POLICY_BIG_SHA = "ebcd7e02e5e415ebc395f83145ddcd42273ee64941b2b50196cfd5f2a55a2029";
-const BIG_SHA = "6ec30ce2639c858ee82fd0e55a01ded5e592a22354204a3f9abec06901823bf8"; // 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
+const PRE_POLICY_BIG_SHA = "fcd776b8cc27032b2e5cb4257a0fed28fb4775015f44eedb7366932abfab6df2";
+const BIG_SHA = "3a5b234f9499bb6f1dd4fa1c57b8abdca126c33ca09e464db9c7475b8ea439bf"; // 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
 const PRE_REVOCATION_PUSH_RULE = "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
@@ -28,6 +28,7 @@ test("characterization: the big preamble adds only the shared delivery policy", 
   expect(sha256(briefWithProjectDocs("TASK"))).toBe(BIG_SHA);
   const earlier = briefWithProjectDocs("TASK")
     .replace(`${LEAD_RULE} `, "")
+    .replace(`${COMPLETE_THEN_ACT_RULE} `, "")
     .replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "")
     .replace(`REQUIRED — publication permission: ${PUBLICATION_REVOCATION_RULE}\n\n`, "")
     .replace(PUSH_RULE, PRE_REVOCATION_PUSH_RULE);

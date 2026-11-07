@@ -7,6 +7,10 @@
 export const FINISH_RULE =
   "Then execute the plan to the end, non-stop, in committed checkpoints: never stop halfway or end a turn with work you could still do.";
 
+/** ADR-0101, operator order 2026-11-07: "if complete, release" means complete first; open work never ends a turn as a report. */
+export const COMPLETE_THEN_ACT_RULE =
+  "An order \"if complete, do X\" means: finish the open work first, then do X (its approval rule applies). Open work is never a reason to stop and report.";
+
 /** ADR-0069 amended by ADR-0081: local checkpoints do not authorize publication. */
 export const PUSH_RULE =
   "Commit locally in checkpoints. Do NOT publish or execute CI/CD without fresh explicit operator approval (ask_operator) for the specific action and its downstream effects.";
@@ -27,11 +31,11 @@ export const TECH_RULE =
 
 /** Shared delivery policy: optional host hardening (ADR-0079) and Actions cost control (ADR-0080). */
 export const GITHUB_PROTECTION_RULE =
-  "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI. Reuse successful checks; rerun only failed jobs after fixing the cause. Launches/reruns need operator approval; loops must not launch them.";
+  "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI. Reuse passing checks; rerun only failed jobs. Launches/reruns need operator approval; loops must not launch them.";
 
 /** Immediate operator revocation, 2026-11-03 (ADR-0081), shared by all brief/advice paths. */
 export const PUBLICATION_REVOCATION_RULE =
-  "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions, including #1113 and WIP/branch-cleanup/policy pushes. Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; do not push policy edits, trigger CI or change remote CI config without fresh approval. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
+  "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions (#1113, WIP/branch-cleanup/policy pushes). Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; remote CI config changes need approval too. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
 
 /** ADR-0083 (operator, 2026-11-05: Neo used too many tokens): the main worker is the lead on the planning model
  *  and keeps its own context small; each build step runs on the cheaper `implementer` subagent. */

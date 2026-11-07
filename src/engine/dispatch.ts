@@ -128,7 +128,7 @@ import {
   type ApiCooldown,
 } from "./api-retry";
 import { heldLine, type ApiWaits, type WaitEndReason } from "./api-wait";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "./standing-rules";
+import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "./standing-rules";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT } from "./chats";
@@ -504,7 +504,7 @@ export function planWaitTail(d: { id: string; question: string }): string {
 /** The operator's engineering baseline (2026-09-18) with the quality and technology rules (big and standard). */
 const BASELINE_PARAGRAPH =
   "REQUIRED — engineering baseline (operator hard rule): code that is not industry-standard is a " +
-  `failure, even when it works. ${QUALITY_RULE} (1) i18n via standard per-locale catalogues (react-i18next or ` +
+  `failure. ${QUALITY_RULE} (1) i18n via standard per-locale catalogues (react-i18next or ` +
   "equivalent), namespaced keys, AR+EN complete — never literal UI strings or a bespoke " +
   "mechanism; numbers stay LTR in RTL (+964 left of the phone). (2) `.env` + environments, " +
   "dev by default, failing closed to dev-safe behaviour and never to prod. (3) Everything runs in Docker. (4) No " +
@@ -528,20 +528,19 @@ const FENCE_PARAGRAPH =
 
 /** Challenge yourself before an operator question (big and standard). */
 const CHALLENGE_PARAGRAPH =
-  "REQUIRED — challenge yourself BEFORE you ask the operator anything. Trace the real root cause " +
-  "in the code, not the symptom. Choose the correct industry-standard fix, not the quickest patch " +
-  "or a workaround. Escalate ONLY what is genuinely the operator's: " +
+  "REQUIRED — challenge yourself BEFORE you ask the operator anything. Find the root cause " +
+  "in the code, not the symptom; choose the standard fix, not a patch or workaround. Escalate ONLY what is genuinely the operator's: " +
   "product/UX policy, cost, an irreversible, prod or external action, or a real trade-off between two sound " +
-  `options. If there is one correct standard fix, do it and report it — do not ask. ${STOP_RULE} ` +
-  "When you must ask (ask_operator): for a non-technical reader, in the operator's language — the situation, " +
-  "each option and its effect, your pick and why. One decision per card; no jargon.\n\n";
+  `options. If one standard fix exists, do it and report it. ${STOP_RULE} ` +
+  "To ask (ask_operator): write for a non-technical reader in the operator's language — the situation, " +
+  "each option and its effect, your pick and why; One decision per card; no jargon.\n\n";
 
 /** The stall monitor's facts, said once (every size's stay-alive paragraph). */
 const NO_TIMEOUT = "Never pass `timeout` to a shell call, and never wrap a real test in `timeout`.";
 
 /** Stay alive (big and standard). */
 const ALIVE_PARAGRAPH =
-  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (push, scans, test or lint loops, builds, pulls, CI waits) ` +
+  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
   "with `run_in_background` (or a subagent), each its own log; keep working, then POLL in FOREGROUND steps under 90 s. " +
   "No Monitor. Single-shot: never end your turn while a check runs or its result is unread.\n\n";
 
@@ -561,7 +560,7 @@ export function briefWithProjectDocs(task: string): string {
     "only for a trivial edit; say so.)\n" +
     "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
     "per acceptance criterion), then `superpowers:verification-before-completion`, a final `planner` " +
-    `review and \`requesting-code-review\` before claiming done. ${LEAD_RULE} ${FINISH_RULE} ${PUSH_RULE}\n\n` +
+    `review and \`requesting-code-review\` before claiming done. ${LEAD_RULE} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n` +
     BASELINE_PARAGRAPH +
     SECURITY_PARAGRAPH +
     `REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n` +
@@ -581,20 +580,20 @@ export function briefWithProjectDocs(task: string): string {
  *  file. It keeps the security, fence and push rules, AR+EN and LTR numbers; the size guard moves it up. */
 function quickBrief(task: string): string {
   return (
-    "QUICK order — Neo's rules for a small fix: read the code, fix it, check it, commit once. No planner, spec, ADR or plan file: just fix.\n" +
+    "QUICK order — Neo's rules for a small fix: read, fix, check, commit once. No planner, spec, ADR or plan file: just fix.\n" +
     "First read the rule .md files of this project that the fix touches (AGENTS.md, DESIGN.md); follow them with CLAUDE.md.\n\n" +
     "REQUIRED — fix it:\n" +
-    "  FIND — the root cause in the code, not the symptom (`superpowers:systematic-debugging` for a bug). Change the fewest lines " +
-    "that fix it the standard way; reuse what exists; never reformat files you did not change.\n" +
+    "  FIND — the root cause in the code, not the symptom (`superpowers:systematic-debugging` for a bug). Change the fewest lines, " +
+    "the standard way; reuse what exists; never reformat untouched files.\n" +
     "  CHECK — a test only when you change logic (failing first); run the typecheck and the tests near the change. A UI change: " +
     "one screenshot in Arabic (RTL) and one in English; numbers stay LTR.\n" +
-    `  COMMIT — one commit. ${PUSH_RULE}\n` +
+    `  COMMIT — one commit. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
     "  SIZE — Neo moves this order up a size, and tells you, when it grows (more than a few files or lines, or a second service) " +
-    "or touches auth, money, migrations, secrets, deploy/CI or prod. Then follow the rules it gives you.\n" +
+    "or touches auth, money, migrations, secrets, deploy/CI or prod; then follow its rules.\n" +
     "  RESULT — end with 2–3 lines: the cause, the fix (files), the commit.\n\n" +
     `REQUIRED — engineering baseline: ${QUALITY_RULE} (1) i18n through the project's per-locale catalogues, AR+EN complete — ` +
     "never literal UI strings; numbers stay LTR in RTL. (2) `.env`, dev by default. (3) Docker. (4) No hardcoding. " +
-    "(5) Reuse the existing code, never a second implementation.\n\n" +
+    "(5) Reuse existing code.\n\n" +
     SECURITY_PARAGRAPH +
     `REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n` +
     `REQUIRED — publication permission: ${PUBLICATION_REVOCATION_RULE}\n\n` +
@@ -620,7 +619,7 @@ function standardBrief(task: string): string {
     "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
     "real decision between sound options, with the rejected ones.\n" +
     "  BUILD — `superpowers:test-driven-development`: a failing test first for each behaviour you change, then the code; " +
-    `\`superpowers:verification-before-completion\` before you say done. ${LEAD_RULE} ${FINISH_RULE} ${PUSH_RULE}\n` +
+    `\`superpowers:verification-before-completion\` before you say done. ${LEAD_RULE} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
     "  SIZE — Neo moves this order up to big, and tells you, when it grows (many files, lines or services) or touches auth, " +
     "money, migrations, secrets, deploy/CI or prod: then it needs a plan the operator approves.\n" +
     "  RESULT — end with a short result: what changed (files), the tests, the commits.\n\n" +

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { consultPrompt } from "../src/engine/consult";
-import { FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, implementerPrompt, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
+import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, implementerPrompt, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
 import { profileDeps } from "../src/engine/worker-profile";
 import { DEFAULT_IMPLEMENTER, DEFAULT_MODELS, DEFAULT_PLANNER } from "../src/config";
 
@@ -68,6 +68,15 @@ test("the dispatch preamble carries the push rule once, in BUILD, beside the che
   expect(pre.split(PUSH_RULE).length).toBe(2);
   expect(pre.indexOf(PUSH_RULE)).toBeGreaterThan(pre.indexOf("  BUILD —"));
   expect(pre.indexOf(PUSH_RULE)).toBeLessThan(pre.indexOf("REQUIRED — engineering baseline"));
+});
+
+// ADR-0101 (operator, 2026-11-07): "if complete, release" means complete first; open work is no reason to stop.
+test("every dispatch preamble size carries the complete-then-act rule once; a loop does not", () => {
+  expect(COMPLETE_THEN_ACT_RULE.length).toBeLessThanOrEqual(200);
+  for (const size of ["quick", "standard", "big"] as const) {
+    expect(briefForSize(size, "TASK").split(COMPLETE_THEN_ACT_RULE).length).toBe(2);
+  }
+  expect(loopBrief("TASK")).not.toContain(COMPLETE_THEN_ACT_RULE);
 });
 
 test("a loop iteration is told it never pushes (a loop cannot ask the operator)", () => {
