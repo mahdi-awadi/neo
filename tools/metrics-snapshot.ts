@@ -1,7 +1,7 @@
 // Baseline metrics snapshot (W0.7 of the world-class coding agent plan). Read-only over the ledger:
 // it opens the file with `readonly: true` and never writes.
 //
-//   bun tools/metrics-snapshot.ts [--ledger <path>] [--since YYYY-MM-DD] [--json]
+//   bun tools/metrics-snapshot.ts [--ledger <path>] [--history <path>] [--since YYYY-MM-DD] [--json]
 //
 // Per UTC day and in total: dispatches, ok rate, tokens per dispatch (only dispatches that carry
 // tokens; the count without is reported), split by workClass; subscription window share (the max
@@ -14,6 +14,12 @@ import { LEDGER_PATH, verificationsOfOrder, verifiedRowsOf } from "../src/engine
 import { verifiedLine, verifiedStats, type VerifiedStats } from "../src/engine/verify-metrics";
 import { totalTokens } from "../src/engine/session-runner";
 import { prMetrics } from "../src/engine/pr-metrics";
+import { autoMemoryDir, memoryHealth, nodeNoteFs, type LoadLimit } from "../src/engine/memory-dir";
+import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
+import type { HistoryKind } from "../src/engine/history/store";
+import { HISTORY_DEFAULTS } from "../src/engine/history/defaults";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 
 const DAY_MS = 86_400_000;
 /** Shown only for a ledger below v21, which has no PR data (W3, ADR-0097). */
@@ -57,8 +63,51 @@ export interface Snapshot {
   depOpen: number;
   depMedianAgeDays: number | null;
   depOldestDays: number | null;
+  /** "Index the why" numbers (W7, spec 11.4); null on a ledger below v22. */
+  why: WhyMetrics | null;
   note?: string;
 }
+export interface RunCommitStats {
+  total: number;
+  /** Commits whose trailers were checked (`trailers_ok` not NULL), and how many of those were ok. */
+  checked: number;
+  ok: number;
+  okShare: number | null;
+  /** Commits tied to a todo by the run that made them / commits that carry at least one Neo trailer value. */
+  linkedByRun: number;
+  linkedByTrailer: number;
+}
+export interface CorrectionStats {
+  byKind: Record<string, number>;
+  /** Distinct proposals that used a correction in the window, and how each ended. */
+  proposalsRaised: number;
+  proposalsApplied: number;
+  proposalsRejected: number;
+}
+export interface MemoryIndexStats {
+  lines: number;
+  bytes: number;
+  /** The larger of lines/maxLines and bytes/maxBytes. */
+  ratio: number;
+  state: "ok" | "near" | "over";
+}
+export interface WhyMetrics {
+  /** Per repository folder (the ledger keeps no project on a run commit). */
+  runCommits: Record<string, RunCommitStats>;
+  corrections: Record<string, CorrectionStats>;
+  memoryIndex: Record<string, MemoryIndexStats>;
+  /** Live history entries by the W7 kinds. */
+  historyByKind: Record<string, number>;
+}
+/** What the caller may add: a read-only history.db handle and the auto-memory folder of each project. */
+export interface WhyExtras {
+  history?: Database;
+  memoryDirs?: Record<string, string>;
+  memoryLimits?: LoadLimit;
+}
+
+/** The history kinds W7 added (spec 11.4). */
+const WHY_KINDS: readonly HistoryKind[] = ["incident", "cause", "commit", "adr", "term", "memory"];
 
 type Acc = { n: number; ok: number; withTokens: number; tokenSum: number };
 const newAcc = (): Acc => ({ n: 0, ok: 0, withTokens: 0, tokenSum: 0 });
@@ -116,8 +165,68 @@ function reopenedOf(db: Database, since: number, until: number): number {
   return r?.n ?? 0;
 }
 
+const hasTable = (db: Database, name: string): boolean =>
+  db.query(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== null;
+
+/** The W7 numbers over a read-only handle. The ledger's own methods bind a writable handle (and migrate), so the
+ *  tool reads the same tables here. */
+function whyOf(db: Database, since: number, until: number, x: WhyExtras): WhyMetrics | null {
+  if (!hasTable(db, "run_commits") || !hasTable(db, "corrections")) return null;
+  const runCommits: Record<string, RunCommitStats> = {};
+  const commits = db
+    .query(
+      `SELECT folder, count(*) AS total,
+              sum(trailers_ok IS NOT NULL) AS checked, sum(trailers_ok = 1) AS ok,
+              sum(todo_id IS NOT NULL) AS byRun,
+              sum(trailers IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(trailers) j WHERE json_array_length(j.value) > 0)) AS byTrailer
+         FROM run_commits WHERE committed_at >= ? AND committed_at <= ? GROUP BY folder ORDER BY folder`,
+    )
+    .all(since, until) as Array<{ folder: string; total: number; checked: number; ok: number; byRun: number; byTrailer: number }>;
+  for (const r of commits)
+    runCommits[r.folder] = { total: r.total, checked: r.checked, ok: r.ok, okShare: r.checked ? r.ok / r.checked : null, linkedByRun: r.byRun, linkedByTrailer: r.byTrailer };
+
+  const corrections: Record<string, CorrectionStats> = {};
+  const stat = (p: string) => (corrections[p] ??= { byKind: {}, proposalsRaised: 0, proposalsApplied: 0, proposalsRejected: 0 });
+  for (const r of db.query(`SELECT project, kind, count(*) AS n FROM corrections WHERE at >= ? AND at <= ? GROUP BY project, kind ORDER BY project, kind`).all(since, until) as Array<{ project: string; kind: string; n: number }>)
+    stat(r.project).byKind[r.kind] = r.n;
+  for (const r of db
+    .query(
+      `SELECT project, count(DISTINCT proposal) AS raised,
+              count(DISTINCT CASE WHEN outcome = 'applied' THEN proposal END) AS applied,
+              count(DISTINCT CASE WHEN outcome = 'rejected' THEN proposal END) AS rejected
+         FROM corrections WHERE at >= ? AND at <= ? AND proposal IS NOT NULL GROUP BY project`,
+    )
+    .all(since, until) as Array<{ project: string; raised: number; applied: number; rejected: number }>) {
+    const c = stat(r.project);
+    c.proposalsRaised = r.raised;
+    c.proposalsApplied = r.applied;
+    c.proposalsRejected = r.rejected;
+  }
+
+  const memoryIndex: Record<string, MemoryIndexStats> = {};
+  const limits = x.memoryLimits ?? { maxLines: AUTO_MEMORY_DEFAULTS.indexMaxLines, maxBytes: AUTO_MEMORY_DEFAULTS.indexMaxBytes, nearRatio: AUTO_MEMORY_DEFAULTS.nearRatio };
+  for (const [project, dir] of Object.entries(x.memoryDirs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const h = memoryHealth(dir, nodeNoteFs, limits).index;
+    memoryIndex[project] = {
+      lines: h.lines,
+      bytes: h.bytes,
+      ratio: Math.max(h.maxLines > 0 ? h.lines / h.maxLines : 0, h.maxBytes > 0 ? h.bytes / h.maxBytes : 0),
+      state: h.state,
+    };
+  }
+
+  const historyByKind: Record<string, number> = {};
+  if (x.history && hasTable(x.history, "sources")) {
+    const rows = x.history
+      .query(`SELECT kind, count(*) AS n FROM sources WHERE gone_at IS NULL AND kind IN (SELECT value FROM json_each(?)) GROUP BY kind ORDER BY kind`)
+      .all(JSON.stringify(WHY_KINDS)) as Array<{ kind: string; n: number }>;
+    for (const r of rows) historyByKind[r.kind] = r.n;
+  }
+  return { runCommits, corrections, memoryIndex, historyByKind };
+}
+
 /** Pure core: read the ledger in [sinceMs, nowMs] and aggregate. Never writes. */
-export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): Snapshot {
+export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, extras: WhyExtras = {}): Snapshot {
   const days = new Map<string, Bucket>();
   const total = newBucket();
   const bump = (at: number, f: (b: Bucket) => void) => {
@@ -178,6 +287,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
     depOpen: pr.depOpen,
     depMedianAgeDays: pr.depMedianAgeDays ?? null,
     depOldestDays: pr.depOldestDays ?? null,
+    why: whyOf(db, sinceMs, nowMs, extras),
     ...(pr.available ? {} : { note: NOTE }),
   };
 }
@@ -217,7 +327,22 @@ export function renderText(s: Snapshot): string {
     );
     lines.push(`dependency PRs: ${s.depOpen} open, median age ${f(s.depMedianAgeDays, 1)} d, oldest ${f(s.depOldestDays, 1)} d`);
   }
+  if (s.why) lines.push(...renderWhy(s.why));
   return lines.join("\n");
+}
+
+function renderWhy(w: WhyMetrics): string[] {
+  const out = ["index the why:"];
+  for (const [folder, c] of Object.entries(w.runCommits))
+    out.push(`  ${folder}: ${c.total} run commits, trailers ok ${pct(c.okShare)} (${c.ok}/${c.checked} checked), linked by run ${c.linkedByRun}, by trailer ${c.linkedByTrailer}`);
+  for (const [project, c] of Object.entries(w.corrections))
+    out.push(
+      `  ${project}: corrections ${Object.entries(c.byKind).map(([k, n]) => `${k}=${n}`).join(" ") || "-"}; proposals ${c.proposalsRaised} raised, ${c.proposalsApplied} applied, ${c.proposalsRejected} rejected`,
+    );
+  for (const [project, m] of Object.entries(w.memoryIndex)) out.push(`  ${project}: memory index ${m.lines} lines, ${m.bytes} bytes, ${pct(m.ratio)} of limit (${m.state})`);
+  const kinds = Object.entries(w.historyByKind);
+  if (kinds.length) out.push(`  history entries: ${kinds.map(([k, n]) => `${k}=${n}`).join(" ")}`);
+  return out;
 }
 
 if (import.meta.main) {
@@ -234,10 +359,21 @@ if (import.meta.main) {
     process.exit(2);
   }
   const db = openReadonly(val("--ledger") ?? LEDGER_PATH);
+  const historyPath = val("--history") ?? HISTORY_DEFAULTS.dbPath;
+  const history = existsSync(historyPath) ? openReadonly(historyPath) : undefined;
   try {
-    const snap = metricsSnapshot(db, since, now);
+    // The auto-memory folder of each project the corrections name (read-only: nothing is created).
+    const memoryDirs: Record<string, string> = {};
+    if (hasTable(db, "corrections")) {
+      for (const r of db.query(`SELECT DISTINCT project, folder FROM corrections WHERE folder IS NOT NULL ORDER BY project, at DESC`).all() as Array<{ project: string; folder: string }>) {
+        const dir = memoryDirs[r.project] ?? autoMemoryDir(r.folder, { env: process.env, home: homedir(), gitCommonRoot: () => r.folder });
+        if (dir) memoryDirs[r.project] = dir;
+      }
+    }
+    const snap = metricsSnapshot(db, since, now, { history, memoryDirs });
     console.log(argv.includes("--json") ? JSON.stringify(snap, null, 2) : renderText(snap));
   } finally {
+    history?.close();
     db.close();
   }
 }

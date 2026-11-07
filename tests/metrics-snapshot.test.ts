@@ -1,6 +1,6 @@
 import { test, expect, beforeEach, afterEach } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger } from "../src/engine/ledger";
@@ -244,4 +244,67 @@ test("W3 M.1: the snapshot reports the PR metrics from the ledger, in text and J
   const o = metricsSnapshot(old, SINCE, NOW);
   expect(o.mergedAgentPrsPerWeek).toBe(0);
   expect(o.note).toContain("until W3");
+});
+
+// ---- T33 (WCCA W7, spec 11.4): the "index the why" numbers ----
+const rc = (folder: string, sha: string, o: Partial<import("../src/engine/ledger").NewRunCommit> = {}) => ({
+  folder, sha, orderId: `o-${sha}`, committedAt: D1, at: D1, ...o,
+});
+
+test("T33 D.2: why metrics per folder, project, memory index and history kind; windowed; text and JSON agree; never writes", () => {
+  const { ledger, db } = fixture();
+  ledger.recordRunCommits([
+    rc("/f", "a", { todoId: 7, trailers: { trace: [], todo: ["7"], order: [], plan: [] }, trailersOk: true }),
+    rc("/f", "b", { trailersOk: false }),
+    rc("/f", "c"), // not checked
+    rc("/f", "old", { committedAt: SINCE - 1000, trailersOk: true }), // before the window
+  ]);
+  const c = (kind: "deny" | "typed", project: string, at: number) =>
+    ledger.recordCorrection({ kind, project, groupKey: `${kind}:${at}`, at });
+  const i1 = c("deny", "p", D1);
+  const i2 = c("deny", "p", D1);
+  const i3 = c("typed", "p", D2);
+  c("typed", "q", D2);
+  c("deny", "p", SINCE - 1000); // before the window
+  ledger.linkCorrections([i1, i2], "att:1");
+  ledger.linkCorrections([i3], "att:2");
+  ledger.settleCorrections("att:1", "applied", D2);
+  ledger.settleCorrections("att:2", "rejected", D2);
+
+  const hist = new Database(":memory:");
+  hist.run(`CREATE TABLE sources (ref TEXT PRIMARY KEY, kind TEXT NOT NULL, gone_at INTEGER)`);
+  for (const [ref, kind, gone] of [["incident:1", "incident", null], ["incident:2", "incident", null], ["commit:x", "commit", null], ["commit:y", "commit", 5], ["todo:1", "todo", null]] as const)
+    hist.query(`INSERT INTO sources VALUES (?, ?, ?)`).run(ref, kind, gone);
+  const mem = mkdtempSync(join(tmpdir(), "metrics-mem-"));
+  dirs.push(mem);
+  writeFileSync(join(mem, "MEMORY.md"), "- [a](a.md)\n- [b](b.md)\n");
+
+  const s = metricsSnapshot(db, SINCE, NOW, { history: hist, memoryDirs: { p: mem }, memoryLimits: { maxLines: 10, maxBytes: 1000, nearRatio: 0.9 } });
+  const why = s.why!;
+  expect(why.runCommits["/f"]).toEqual({ total: 3, checked: 2, ok: 1, okShare: 0.5, linkedByRun: 1, linkedByTrailer: 1 });
+  expect(why.corrections.p).toEqual({ byKind: { deny: 2, typed: 1 }, proposalsRaised: 2, proposalsApplied: 1, proposalsRejected: 1 });
+  expect(why.corrections.q).toEqual({ byKind: { typed: 1 }, proposalsRaised: 0, proposalsApplied: 0, proposalsRejected: 0 });
+  expect(why.memoryIndex.p).toMatchObject({ lines: 2, ratio: 0.2, state: "ok" });
+  expect(why.historyByKind).toEqual({ incident: 2, commit: 1 }); // new kinds only, gone rows left out
+  const text = renderText(s);
+  expect(text).toContain("/f");
+  expect(text).toContain("trailers ok 50%");
+  expect(JSON.parse(JSON.stringify(s)).why.historyByKind.incident).toBe(2);
+  // read-only: a write through the readonly handle path still throws; the snapshot itself wrote nothing
+  const before = (db.query(`SELECT count(*) AS n FROM corrections`).get() as { n: number }).n;
+  metricsSnapshot(db, SINCE, NOW);
+  expect((db.query(`SELECT count(*) AS n FROM corrections`).get() as { n: number }).n).toBe(before);
+});
+
+test("T33 D.2: without the extras the why block still reports ledger numbers; a ledger below v22 gives why: null", () => {
+  const { ledger, db } = fixture();
+  ledger.recordRunCommits([rc("/f", "a")]);
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.why!.runCommits["/f"]).toMatchObject({ total: 1, checked: 0, okShare: null });
+  expect(s.why!.memoryIndex).toEqual({});
+  expect(s.why!.historyByKind).toEqual({});
+  const old = new Database(":memory:");
+  old.run(`CREATE TABLE events (kind TEXT NOT NULL, at INTEGER NOT NULL, order_id TEXT, session_id TEXT, folder TEXT, data TEXT)`);
+  old.run(`CREATE TABLE decisions (id TEXT, kind TEXT, created_at INTEGER)`);
+  expect(metricsSnapshot(old, SINCE, NOW).why).toBeNull();
 });
