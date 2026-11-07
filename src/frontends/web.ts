@@ -12,7 +12,10 @@ import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
-import type { CommandDeps } from "../engine/commands";
+import { applyMemoryForget, type CommandDeps, type MemoryViewDeps } from "../engine/commands";
+import { listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
+import { autoMemoryCfgOf, memoryPanelView } from "../engine/project-view";
+import { MEMORY_TIDY_REQUEST_KEY } from "../engine/producers/engine";
 import { customerLauncher, runCompanyBrief, TaintedIsolationUnavailable } from "../engine/ingress";
 import { draftInboxReply, sendInboxReply } from "../engine/inbox-actions";
 import type { Inbox } from "../engine/inbox";
@@ -68,6 +71,9 @@ export interface WebAppDeps {
   neoFolder?: string;
   /** The PR wiring (ADR-0097): the dependency card's handler, the link sync and the engine-decision seam. */
   pr?: PrWiring;
+  /** The auto-memory views (W7 §11.3): the project page's Memory panel and its Tidy / Remove endpoints. Absent →
+   *  no panel, and both endpoints answer 503. The same seam `/memory` reads. */
+  memory?: MemoryViewDeps;
 }
 
 export interface WebApp {
@@ -308,8 +314,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (req.method === "GET" && path.startsWith("/api/projects/")) {
       const name = decodeURIComponent(path.slice("/api/projects/".length));
       const view = name && !name.includes("/") ? await channel.project(name) : undefined;
-      return view ? Response.json(view, NO_STORE) : Response.json({ ok: false, error: "no such project" }, { status: 404, ...NO_STORE });
+      const memory = view && deps.memory ? memoryPanelView(name, deps.memory, autoMemoryCfgOf(deps.engine.cfg)) : undefined;
+      return view ? Response.json(memory ? { ...view, memory } : view, NO_STORE) : Response.json({ ok: false, error: "no such project" }, { status: 404, ...NO_STORE });
     }
+
+    // The Memory panel's two actions (W7 §11.3). Session-gated above; every field is checked before any read.
+    if (req.method === "POST" && (path === "/api/memory/tidy" || path === "/api/memory/forget")) return memoryRoute(req, path);
 
     // ADR-0065: the "Pinned — needs you" strip, a pin, and a todo's detail.
     if (req.method === "GET" && path === "/api/needs-you") {
@@ -612,6 +622,38 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     return new Response("not found", { status: 404 });
   }
 
+  /** `POST /api/memory/tidy {project}` and `POST /api/memory/forget {project, file, sha256}` (W7 §9.4, §9.7, §11.3).
+   *  Nothing from the request becomes a path: the project is looked up among the tracked repositories, the note
+   *  among the files of that repository's folder listing, and the hash must be the one the panel showed. */
+  async function memoryRoute(req: Request, path: string): Promise<Response> {
+    const refuse = (error: string, status: number): Response => Response.json({ ok: false, error }, { status, ...NO_STORE });
+    const mem = deps.memory;
+    if (!mem) return refuse("memory_off", 503);
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    if (typeof body.project !== "string" || !body.project || body.project.length > PROJECT_MAX) return refuse("bad_project", 400);
+    const repo = mem.repos().find((r) => r.project === body.project);
+    if (!repo?.dir) return refuse("unknown_project", 404);
+
+    if (path === "/api/memory/tidy") {
+      deps.engine.ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project: repo.project, at: Date.now() }, Date.now());
+      // The words are the console's (its catalogue); the reply says only whether the loop started or waits.
+      if (!deps.pr?.memoryTidy) return Response.json({ ok: true, queued: true }, NO_STORE);
+      await deps.pr.memoryTidy.fire();
+      return Response.json({ ok: true, queued: false }, NO_STORE);
+    }
+
+    if (typeof body.file !== "string" || !NOTE_FILE.test(body.file) || body.file === "MEMORY.md" || body.file.length > FORGET_FIELD_MAX) return refuse("bad_file", 400);
+    if (typeof body.sha256 !== "string" || !SHA256.test(body.sha256)) return refuse("bad_hash", 400);
+    const fs = mem.fs ?? nodeNoteFs;
+    const file = body.file;
+    if (!listMemoryNotes(repo.dir, fs).some((n) => n.file === file)) return refuse("unknown_note", 404);
+    const command: CommandDeps = { registry: deps.engine.registry, ledger: deps.engine.ledger, trust: deps.engine.trust, cfg: deps.engine.cfg, memory: mem, neoFolder: deps.neoFolder, ...(deps.engine.history ? { history: deps.engine.history } : {}), historySurface: "console" };
+    const text = await applyMemoryForget({ project: repo.project, file, reason: MEMORY_FORGET_REASON, sha256: body.sha256 }, command, Date.now());
+    const removed = !fs.stat(`${repo.dir}/${file}`);
+    // `detail` is the command's own English line, for the logs and the curious; the console speaks from its catalogue.
+    return Response.json(removed ? { ok: true } : { ok: false, error: "not_removed", detail: text }, { status: removed ? 200 : 409, ...NO_STORE });
+  }
+
   async function historyRoute(req: Request, url: URL): Promise<Response> {
     const history = deps.engine.history;
     const refuse = (error: string, status = 400): Response => Response.json({ ok: false, error }, { status, ...NO_STORE });
@@ -657,6 +699,11 @@ const PAGE_DEFAULT = 50;
 const NO_STORE = { headers: { "cache-control": "no-store" } };
 /** A forget ref or reason longer than this is refused (a ref is short; a reason is one line). */
 const FORGET_FIELD_MAX = 500;
+/** A note is a plain `*.md` file name in the auto-memory folder; the content hash is a SHA-256 in hex. */
+const NOTE_FILE = /^[^/\\\0]+\.md$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+/** The reason the history keeps for a note removed from the console's Memory panel. */
+const MEMORY_FORGET_REASON = "removed from the console Memory panel";
 const THREAD_STATES = new Set<string>(["open", "waiting", "done", "failed"]);
 const THREAD_ORIGINS = new Set<string>(ORIGIN_LIST);
 

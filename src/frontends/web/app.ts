@@ -1476,6 +1476,59 @@ function pjSect(key: string, rows: string[], vars?: Vars): string {
 function threadChip(th: Any): string {
   return `<button class="chip" data-act="project-thread" data-id="${th.id}">${ltr(th.ref)}</button>`;
 }
+/** The project's Memory panel (W7 §11.3): the index state as two meters, notes by type, dangling and unlinked
+ *  links, the newest notes with Remove, and Tidy. Pure: the page's helpers only. Every number, path, file name
+ *  and date is an LTR isolate (`ltr`), so Arabic never reorders them. */
+function memoryPanelHtml(m: Any, project = ""): string {
+  const head = `<h4>${t("mem.title")}</h4>`;
+  if (m.state === "off" || m.state === "empty") return `<div class="tsect mem" data-state="${esc(m.state)}">${head}<div class="tart rfo">${t(`mem.${m.state}`)}</div></div>`;
+  const kb = (n: number): string => String(Math.round(n / 100) / 10);
+  const i = m.index;
+  const meter = (key: string, used: number, max: number, value: string): string => {
+    const pct = max > 0 ? Math.min(100, Math.round((used / max) * 100)) : 0;
+    return (
+      `<div class="memrow"><span>${t(key)}</span>${ltr(value)}</div>` +
+      `<div class="memmeter" role="meter" aria-label="${esc(tx(key))}" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${used}"><i style="width:${pct}%"></i></div>`
+    );
+  };
+  const files = (list: { n: number; files: string[] }, key: string): string =>
+    list.n
+      ? `<div class="tart"><span class="rfo">${tx(key, { n: ltr(list.n) })}</span>${list.files.map((f) => ltr(f)).join(" ")}${list.n > list.files.length ? ` <span class="rfo">${tx("mem.more", { n: ltr(list.n - list.files.length) })}</span>` : ""}</div>`
+      : "";
+  let h = `<div class="tsect mem" data-state="${esc(m.state)}">${head}<div class="tart"><span class="tchip memst">${t(`mem.state.${m.state}`)}</span><span>${tx("mem.notes", { n: ltr(m.notes) })}</span>`;
+  h += `<button class="chip" type="button" data-act="memory-tidy" data-project="${esc(project)}">${t("mem.tidy")}</button></div>`;
+  h += meter("mem.meter.lines", i.lines, i.maxLines, `${i.lines} / ${i.maxLines}`);
+  h += meter("mem.meter.bytes", i.bytes, i.maxBytes, `${kb(i.bytes)} / ${kb(i.maxBytes)} ${tx("mem.unit.kb")}`);
+  if (i.notLoadedLines > 0) h += `<div class="tart memwarn">${tx("mem.notLoaded", { n: ltr(i.notLoadedLines) })}</div>`;
+  if (m.dir) h += `<div class="tart"><span class="rfo">${t("mem.folder")}</span>${ltr(m.dir)}</div>`;
+  if ((m.byType as Any[]).length) h += `<div class="tart"><span class="rfo">${t("mem.byType")}</span>${(m.byType as Any[]).map((x) => `${iso(x.type)} ${ltr(x.n)}`).join(", ")}</div>`;
+  h += files(m.dangling, "mem.dangling") + files(m.unlinked, "mem.unlinked");
+  if (m.indexed !== undefined) h += `<div class="tart rfo">${tx("mem.indexed", { n: ltr(m.indexed) })}</div>`;
+  h += `<h4>${t("mem.newest")}</h4>`;
+  for (const n of m.newest as Any[]) {
+    const when = n.modified ? ltr(numericDate(n.modified)) : `<span class="rfo">${t("mem.undated")}</span>`;
+    h +=
+      `<div class="tart">${ltr(n.file)}<span class="tchip">${iso(n.type)}</span>${when}` +
+      `<button class="chip" type="button" data-act="memory-forget" data-project="${esc(project)}" data-file="${esc(n.file)}" data-sha="${esc(n.sha256)}">${t("mem.remove")}</button>` +
+      `${n.description ? `<div class="rfo memdesc" dir="auto">${esc(n.description)}</div>` : ""}</div>`;
+  }
+  return h + "</div>";
+}
+/** Tidy: asks the engine to run the memory-tidy loop for the project. The words come from the catalogue. */
+function memoryTidy(el: HTMLElement): void {
+  void act(el, "/api/memory/tidy", { project: el.dataset.project ?? "" }, undefined, (ok, text, data) =>
+    ok ? tx((data as Any)?.queued ? "mem.toast.tidyQueued" : "mem.toast.tidyStarted") : i18n.exists(`mem.error.${text}`) ? tx(`mem.error.${text}`) : tx("toast.failed"),
+  );
+}
+/** Remove: asks first; the request carries the hash the panel showed, so a note that changed is not removed. */
+function memoryForget(el: HTMLElement): void {
+  const project = el.dataset.project ?? "";
+  const file = el.dataset.file ?? "";
+  if (!confirm(tx("mem.confirmRemove", { file, project }))) return;
+  void act(el, "/api/memory/forget", { project, file, sha256: el.dataset.sha ?? "" }, tx("mem.toast.removed"), (ok, text) => (ok ? tx("mem.toast.removed") : i18n.exists(`mem.error.${text}`) ? tx(`mem.error.${text}`) : tx("toast.failed"))).then((r) => {
+    if (r.ok && PJ.open === project) showProject(project);
+  });
+}
 function renderProjectPane(v: Any): void {
   const now = Date.now();
   let h = `<div class="thead">${healthChip(v.health)}${ltr(v.folder)}</div><div class="ttitle">${iso(v.name)}</div>`;
@@ -1562,6 +1615,8 @@ function renderProjectPane(v: Any): void {
   }
   // RESTART-GATED — Neo only: built but not running.
   if (v.restartGated) h += pjSect("pj.sect.restart", (v.restartGated as Any[]).map((r) => `<div class="tart"><span dir="auto">${esc(r.title)}</span></div>`));
+  // MEMORY — the project's auto-memory (W7 §11.3); only when the engine has the views and the project is tracked.
+  if (v.memory) h += memoryPanelHtml(v.memory, v.name);
   $("pjbody").innerHTML = h;
   const box = $("pjatt");
   const reload = (): void => (loadPins(), showProject(v.name));
@@ -2132,6 +2187,10 @@ document.addEventListener("click", (ev) => {
       return openTodo(Number(id), el);
     case "history-forget":
       return historyPanel.forget(el.dataset.ref ?? "");
+    case "memory-tidy":
+      return memoryTidy(el);
+    case "memory-forget":
+      return memoryForget(el);
     case "project-open":
       enterDetail("vprojects");
       return showProject(el.dataset.project ?? "");

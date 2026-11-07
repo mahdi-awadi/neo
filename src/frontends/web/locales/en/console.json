@@ -1097,6 +1097,41 @@
       "round": " · round {{n}}"
     }
   },
+  "mem": {
+    "title": "Memory",
+    "off": "Auto-memory is off for this project.",
+    "empty": "No auto-memory notes yet.",
+    "state": { "ok": "within the limit", "near": "near the limit", "over": "over the limit" },
+    "unit": { "kb": "KB" },
+    "meter": { "lines": "Index lines", "bytes": "Index size" },
+    "notLoaded": "{{n}} index lines are past the load limit and are not loaded.",
+    "folder": "Folder",
+    "notes": "{{n}} notes",
+    "byType": "By type",
+    "indexed": "{{n}} notes indexed in the history",
+    "dangling": "Dangling links ({{n}})",
+    "unlinked": "Unlinked notes ({{n}})",
+    "more": "+{{n}} more",
+    "newest": "Newest notes",
+    "undated": "undated",
+    "tidy": "Tidy",
+    "remove": "Remove",
+    "confirmRemove": "Remove {{file}} from {{project}}? It moves to the trash and its index lines are dropped.",
+    "toast": {
+      "tidyStarted": "Memory tidy started.",
+      "tidyQueued": "Memory tidy requested: it runs at the next memory-tidy fire.",
+      "removed": "Removed: the note is in the trash."
+    },
+    "error": {
+      "memory_off": "The engine has no auto-memory views.",
+      "bad_project": "That project name is not valid.",
+      "unknown_project": "That project has no auto-memory folder.",
+      "bad_file": "That note name is not valid.",
+      "bad_hash": "The note's version is missing: reload the page.",
+      "unknown_note": "That note is not in the folder any more.",
+      "not_removed": "Not removed: the note changed or is already gone. Reload the page."
+    }
+  },
   "scroll": {
     "toLatest": "Jump to latest",
     "newCount": "{{count}} new"

@@ -31,6 +31,10 @@ import { explainAttention, type AttentionLink } from "./attention-explain";
 import type { AttentionFacts, AttentionRow } from "./ledger";
 import { attentionClass, needsYou, type AttentionClass, type NeedsYouItem } from "./needs-you";
 import { DEFAULT_KEEP_PATTERNS } from "./decision-settle";
+import { listMemoryNotes, memoryHealth, nodeNoteFs } from "./memory-dir";
+import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
+import type { MemoryViewDeps } from "./commands";
+import { createHash } from "node:crypto";
 
 /** Recent threads a project view lists (spec §9). */
 const THREADS_SHOWN = 10;
@@ -192,6 +196,80 @@ export interface ProjectView {
   /** The project's dependency PRs, grouped per base branch (the group's sheet); absent when none are open. */
   depGroups?: DashDepGroup[];
   health: ProjectHealth;
+  /** The console's Memory panel (W7 §11.3); absent when the engine has no auto-memory views wired or the
+   *  project is not a tracked repository. */
+  memory?: MemoryPanelView;
+}
+
+/** The newest notes the Memory panel lists (spec §11.3: "the 10 newest notes"). */
+export const MEMORY_PANEL_NEWEST = 10;
+/** Dangling and unlinked file names the panel names, then only the count (the count is always exact). */
+export const MEMORY_PANEL_NAMED = 10;
+
+export interface MemoryPanelNote {
+  file: string;
+  type: string;
+  description?: string;
+  /** Epoch ms. */
+  modified?: number;
+  bytes: number;
+  /** The content hash the Remove request must echo back: a note that changed since is never removed. */
+  sha256: string;
+}
+
+/** The Memory panel's read model: the SAME `memoryHealth` the `/memory` command prints (one computation of the
+ *  load limit), shaped for the console. `off`: auto-memory is off for this repository; `empty`: no notes. */
+export interface MemoryPanelView {
+  state: "off" | "empty" | "ok" | "near" | "over";
+  dir?: string;
+  notes: number;
+  byType: Array<{ type: string; n: number }>;
+  index: { lines: number; bytes: number; maxLines: number; maxBytes: number; notLoadedLines: number };
+  dangling: { n: number; files: string[] };
+  unlinked: { n: number; files: string[] };
+  newest: MemoryPanelNote[];
+  /** How many notes the history has indexed for the project, when it can tell. */
+  indexed?: number;
+}
+
+/** The effective auto-memory settings: config over the defaults (the `/memory` command resolves them the same way). */
+export const autoMemoryCfgOf = (cfg: { autoMemory?: Partial<AutoMemoryCfg> } | undefined): AutoMemoryCfg =>
+  cfg?.autoMemory ? { ...AUTO_MEMORY_DEFAULTS, ...cfg.autoMemory } : { ...AUTO_MEMORY_DEFAULTS };
+
+/** One project's Memory panel, or undefined when the project is not among the tracked repositories. Never throws
+ *  (ADR-0010): an unreadable folder reads as empty. Every path comes from `mem.repos()`, never from a request. */
+export function memoryPanelView(project: string, mem: MemoryViewDeps, cfg: AutoMemoryCfg): MemoryPanelView | undefined {
+  const repo = mem.repos().find((r) => r.project === project);
+  if (!repo) return undefined;
+  const blank = (state: "off" | "empty", dir?: string): MemoryPanelView => ({
+    state, ...(dir ? { dir } : {}), notes: 0, byType: [],
+    index: { lines: 0, bytes: 0, maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, notLoadedLines: 0 },
+    dangling: { n: 0, files: [] }, unlinked: { n: 0, files: [] }, newest: [],
+  });
+  if (!repo.dir) return blank("off");
+  const fs = mem.fs ?? nodeNoteFs;
+  const h = memoryHealth(repo.dir, fs, { maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, nearRatio: cfg.nearRatio });
+  if (h.notes === 0 && h.index.lines === 0) return blank("empty", repo.dir);
+  const newest: MemoryPanelNote[] = [];
+  const sorted = listMemoryNotes(h.dir, fs).sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0) || a.file.localeCompare(b.file));
+  for (const n of sorted) {
+    if (newest.length >= MEMORY_PANEL_NEWEST) break;
+    const text = fs.read(join(h.dir, n.file));
+    if (text === undefined) continue;
+    newest.push({ file: n.file, type: n.type, ...(n.description ? { description: n.description } : {}), ...(n.modified ? { modified: n.modified } : {}), bytes: n.bytes, sha256: createHash("sha256").update(text).digest("hex") });
+  }
+  const indexed = mem.indexed?.(project);
+  return {
+    state: h.index.state,
+    dir: h.dir,
+    notes: h.notes,
+    byType: Object.entries(h.byType).sort(([a], [b]) => a.localeCompare(b)).map(([type, n]) => ({ type, n })),
+    index: { lines: h.index.lines, bytes: h.index.bytes, maxLines: h.index.maxLines, maxBytes: h.index.maxBytes, notLoadedLines: h.index.notLoadedLines },
+    dangling: { n: h.dangling.length, files: h.dangling.slice(0, MEMORY_PANEL_NAMED) },
+    unlinked: { n: h.unlinked.length, files: h.unlinked.slice(0, MEMORY_PANEL_NAMED) },
+    newest,
+    ...(indexed !== undefined ? { indexed } : {}),
+  };
 }
 
 /** The list form (no git facts): what the project list and the `sessions` tool line show. */

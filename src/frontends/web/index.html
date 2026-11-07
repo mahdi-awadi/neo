@@ -392,6 +392,22 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 .hrem textarea{width:100%;resize:vertical}.hrem .acts input{flex:1}
 #hfsheet h2{margin:0;font-size:15px}.hfentry{font-size:13px}.hflabel{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}#hfreason{width:100%;resize:vertical}
 :lang(ar) .hvia{letter-spacing:normal}
+.hprov{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:6px}
+.hpb{font-size:9.5px}.hpb.hwarn{background:color-mix(in srgb,var(--warn) 8%,transparent)}
+.hpl{flex-basis:100%;font-size:11.5px;line-height:1.5;color:var(--muted);min-width:0;overflow-wrap:anywhere}
+.hpl.hwarn{color:var(--warn)}
+.hfnote{display:block;margin-top:6px;font-size:12px;color:var(--muted)}
+.mem .tart{min-width:0;overflow-wrap:anywhere}
+.memrow{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-top:8px;font-size:12px;color:var(--muted)}
+.memrow .ref{font-family:var(--mono);color:var(--fg)}
+.memmeter{height:6px;margin-top:4px;border-radius:999px;background:var(--panel2);border:1px solid var(--border);overflow:hidden}
+.memmeter>i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.mem[data-state="near"] .memmeter>i{background:var(--warn)}.mem[data-state="over"] .memmeter>i{background:var(--danger)}
+.memst{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.mem[data-state="near"] .memst{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border))}.mem[data-state="over"] .memst{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,var(--border))}
+.memwarn{color:var(--danger);font-size:12px}
+.memdesc{flex-basis:100%;margin:0}
+:lang(ar) .memst{letter-spacing:normal}
 @media (max-width:768px){
 .hfbtn{display:inline-flex}
 .hfil{display:none;grid-template-columns:minmax(0,1fr)}
