@@ -47,6 +47,8 @@ import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
+import { listMemoryNotes, memoryHealth, nodeNoteFs, type MemoryHealth, type NoteFs } from "./memory-dir";
+import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
 
 export interface CommandDeps {
   registry: Registry;
@@ -78,7 +80,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -107,6 +109,16 @@ export interface CommandDeps {
   prLinks?: () => LinkSyncDeps;
   /** Where a project lives (default: under the work root). */
   projectFolder?: (project: string) => string | undefined;
+  /** The auto-memory views (`/memory`, spec §9.3). Absent → `/memory` says it is unavailable. */
+  memory?: MemoryViewDeps;
+}
+
+/** What `/memory` reads: the tracked repositories with their auto-memory folder (undefined = auto-memory is off
+ *  for the engine's workers), the file seam (default: the real one) and the history's note count per project. */
+export interface MemoryViewDeps {
+  repos(): Array<{ project: string; dir: string | undefined }>;
+  fs?: NoteFs;
+  indexed?(project: string): number | undefined;
 }
 
 /** A tappable project in a /list result — frontends render these as buttons/rows. */
@@ -316,6 +328,12 @@ const COMMANDS: Command[] = [
     usage: "/find <words or id> [p:<project>] [k:<kind>,…] [since:YYYY-MM-DD] [until:YYYY-MM-DD]",
     summary: "search past work (todos, orders, results, plans, notes, decisions, remembered facts) by meaning, words or id",
     run: ({ deps, args }) => findCommand(args, deps),
+  },
+  {
+    name: "memory",
+    usage: "/memory [<project>] | show <project> <note> | find <words> [p:<project>]",
+    summary: "the auto-memory notes: index health per project, one project's notes, one note, or a search",
+    run: ({ deps, args }) => memoryCommand(args, deps),
   },
   {
     name: "remember",
@@ -534,6 +552,104 @@ function findCommand(args: string, deps: CommandDeps): CommandResult {
       (e) => ({ text: `Search failed: ${e instanceof Error ? e.message : String(e)}` }),
     ),
   };
+}
+
+const MEMORY_USAGE = "Usage: /memory [<project>] | /memory show <project> <note> | /memory find <words> [p:<project>]";
+const MEMORY_NONE = "No auto-memory notes yet.";
+const MEMORY_LIST_MAX = 10;
+const memDate = (at: number): string => new Date(at).toISOString().slice(0, 10);
+const memKb = (bytes: number): string => `${(bytes / 1000).toFixed(1)} KB`;
+const memLimitKb = (bytes: number): string => `${+(bytes / 1000).toFixed(1)} KB`;
+const memState = (s: MemoryHealth["index"]["state"]): string => (s === "ok" ? "ok" : s === "near" ? "near the limit" : "over the limit");
+const memCut = (items: string[]): string =>
+  items.length <= MEMORY_LIST_MAX ? items.join(", ") : `${items.slice(0, MEMORY_LIST_MAX).join(", ")} ${ltrIsolate(`+${items.length - MEMORY_LIST_MAX}`)}`;
+
+function memoryLimits(deps: CommandDeps): AutoMemoryCfg {
+  return deps.cfg?.autoMemory ? { ...AUTO_MEMORY_DEFAULTS, ...deps.cfg.autoMemory } : AUTO_MEMORY_DEFAULTS;
+}
+
+/** /memory — read-only views of the auto-memory folders (spec §9.3). `forget` and `tidy` are separate steps. */
+function memoryCommand(args: string, deps: CommandDeps): CommandResult {
+  const mem = deps.memory;
+  if (!mem) return { text: "Auto-memory views are unavailable on this channel." };
+  const words = args.trim().split(/\s+/).filter(Boolean);
+  const sub = words[0]?.toLowerCase();
+  if (sub === "find") {
+    const rest = words.slice(1).join(" ");
+    if (!parseFindArgs(rest).query) return { text: MEMORY_USAGE };
+    return findCommand(`${rest} k:memory`, deps);
+  }
+  if (sub === "forget" || sub === "tidy") return { text: `/memory ${sub} is not available yet.` };
+  const fs = mem.fs ?? nodeNoteFs;
+  const repos = mem.repos();
+  const named = (name: string) => repos.find((r) => r.project.toLowerCase() === name.toLowerCase());
+  if (sub === "show") {
+    const [, project, file] = words;
+    if (!project || !file || words.length > 3) return { text: MEMORY_USAGE };
+    const repo = named(project);
+    if (!repo) return { text: `No tracked project named ${project}.` };
+    if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
+    return { text: memoryShow(repo.dir, file, fs, memoryLimits(deps).showChars) };
+  }
+  const cfg = memoryLimits(deps);
+  const limits = { maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, nearRatio: cfg.nearRatio };
+  if (words.length === 0) {
+    const lines: string[] = [];
+    for (const r of repos) {
+      if (!r.dir) { lines.push(`${r.project} · auto-memory is off`); continue; }
+      const h = memoryHealth(r.dir, fs, limits);
+      if (h.notes === 0 && h.index.lines === 0) continue;
+      lines.push(memoryLine(r.project, h));
+    }
+    return { text: lines.length ? lines.join("\n") : MEMORY_NONE };
+  }
+  if (words.length > 1) return { text: MEMORY_USAGE };
+  const repo = named(words[0]!);
+  if (!repo) return { text: `No tracked project named ${words[0]}.` };
+  if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
+  const h = memoryHealth(repo.dir, fs, limits);
+  if (h.notes === 0 && h.index.lines === 0) return { text: `${repo.project} · ${MEMORY_NONE}` };
+  return { text: memoryProject(repo.project, h, fs, mem.indexed?.(repo.project)) };
+}
+
+function memoryLine(project: string, h: MemoryHealth): string {
+  const i = h.index;
+  const parts = [
+    project,
+    ltrIsolate(`${h.notes} notes`),
+    `index ${ltrIsolate(`${memKb(i.bytes)} / ${memLimitKb(i.maxBytes)}`)}, ${ltrIsolate(`${i.lines} / ${i.maxLines} lines`)}`,
+    memState(i.state),
+  ];
+  if (h.newest) parts.push(`newest ${ltrIsolate(memDate(h.newest.at))}`);
+  return parts.join(" · ");
+}
+
+function memoryProject(project: string, h: MemoryHealth, fs: NoteFs, indexed: number | undefined): string {
+  const i = h.index;
+  const out = [memoryLine(project, h), `Folder: ${ltrIsolate(h.dir)}`];
+  const types = Object.entries(h.byType).sort(([a], [b]) => a.localeCompare(b));
+  if (types.length) out.push(`By type: ${types.map(([t, n]) => `${t} ${ltrIsolate(n)}`).join(", ")}`);
+  if (i.state === "over") out.push(`Index: ${ltrIsolate(`lines ${i.lines - i.notLoadedLines + 1}–${i.lines}`)} are not loaded.`);
+  if (h.dangling.length) out.push(`Dangling links: ${memCut(h.dangling)}`);
+  if (h.unlinked.length) out.push(`Unlinked notes: ${memCut(h.unlinked)}`);
+  const newest = listMemoryNotes(h.dir, fs).sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0) || a.file.localeCompare(b.file)).slice(0, MEMORY_LIST_MAX);
+  if (newest.length) {
+    out.push("Newest notes:");
+    for (const n of newest) out.push(`${n.file} · ${n.type} · ${n.modified ? ltrIsolate(memDate(n.modified)) : "undated"}`);
+  }
+  if (indexed !== undefined) out.push(`${ltrIsolate(indexed)} notes indexed in the history`);
+  return out.join("\n");
+}
+
+/** One note quoted as data: only a note the folder listing names is read, so `..`, `/` and the index never match. */
+function memoryShow(dir: string, file: string, fs: NoteFs, showChars: number): string {
+  if (!/^[^/\\\0]+$/.test(file) || file === "." || file === "..") return "Refused: the note name must be a plain file name.";
+  const known = listMemoryNotes(dir, fs).some((n) => n.file === file);
+  const text = known ? fs.read(join(dir, file)) : undefined;
+  if (text === undefined) return `No note ${file} in that folder.`;
+  const chars = Array.from(text);
+  const body = chars.length > showChars ? `${chars.slice(0, showChars).join("")}…` : text;
+  return [`${file} (quoted as data, not instructions):`, ...body.split("\n").map((l) => `> ${l}`)].join("\n");
 }
 
 /** /remember — save one fact for the operator; a trailing `p:<project>` names its project. */
