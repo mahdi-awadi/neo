@@ -15,6 +15,7 @@ import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { memoryScopeRule, openDecisionsRule } from "./loop-gate";
+import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { briefWithProjectDocs, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
@@ -195,6 +196,46 @@ const INCIDENT_ACTIONS: LoopDef = {
   enabledByDefault: false,
 };
 
+// Script-only built-ins of ADR-0097 (W3): the PR reactions and the dependency card. Both start observed and off;
+// the trigger comes from the `pr` config (`prLoopFor`), which the daemon applies when it schedules them.
+export function prReactionsLoop(pr: PrCfg = DEFAULT_PR_CFG): LoopDef {
+  return {
+    name: "pr-reactions",
+    usage: "/loop pr-reactions",
+    summary: "every few minutes: deliver new failed checks and review text of linked PRs to their owner, one round at a time (never pushes)",
+    folder: SELF_REPO,
+    prompt: "",
+    gate: { kind: "builtin", name: "pr-reactions" },
+    goal: NEVER_MET,
+    trigger: { kind: "interval", everyMs: pr.reactions.everyMs },
+    bounds: { maxIterations: 1 },
+    enabledByDefault: false,
+    observe: true,
+  };
+}
+export function depUpdatesLoop(pr: PrCfg = DEFAULT_PR_CFG): LoopDef {
+  return {
+    name: "dep-updates",
+    usage: "/loop dep-updates",
+    summary: "weekly: one card for all dependency-update PRs, one locally tested update per project (never pushes or merges)",
+    folder: SELF_REPO,
+    prompt: "",
+    gate: { kind: "builtin", name: "dep-updates" },
+    goal: NEVER_MET,
+    trigger: { kind: "cron", expr: pr.deps.cron },
+    bounds: { maxIterations: 1 },
+    enabledByDefault: false,
+    observe: true,
+  };
+}
+/** The PR loops with their trigger read from the `pr` config; any other loop comes back as it is. */
+export function prLoopFor(loop: LoopDef, pr?: PrCfg): LoopDef {
+  if (!pr) return loop;
+  if (loop.name === "pr-reactions") return { ...loop, trigger: prReactionsLoop(pr).trigger };
+  if (loop.name === "dep-updates") return { ...loop, trigger: depUpdatesLoop(pr).trigger };
+  return loop;
+}
+
 const DOCS_SWEEP: LoopDef = {
   name: "docs-sweep",
   usage: "/loop docs-sweep",
@@ -335,7 +376,7 @@ export const SECRETARY: LoopDef = {
   gate: { kind: "builtin", name: "open-decisions" },
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, DOCS_SWEEP, MYWELLBEING_CHECKIN, MEMORY_DREAM, SECRETARY];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, MEMORY_DREAM, SECRETARY];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);

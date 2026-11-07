@@ -2,7 +2,6 @@
 // row's facts, the per-(project, base) groups, the set identity, the engine card and the combined update
 // brief. No I/O: the gate and the handler are `deps-loop.ts` (T17). The producer (T13) writes the facts.
 import { createHash } from "node:crypto";
-import EN from "../frontends/web/locales/en/console.json";
 import { engineText, type Catalogue, type EngineCard, type EngineOption } from "./engine-decisions";
 import type { AttentionRow } from "./ledger";
 import type { DepsCfg } from "./pr-cfg";
@@ -103,10 +102,22 @@ export function selectFor(choice: DepChoice, prs: DepPr[]): DepPr[] {
   return [];
 }
 
-/** The card (§6.3). Catalogue text for the lines comes from the EN catalogue; the AR console renders the
- *  card from its keys and facts (T20). */
+/** The card's project lines (`deps.card.line`, `deps.card.more`) in the language of `cat`, rebuilt from the card's
+ *  stored facts. The EN catalogue serves Telegram and the decision row; the console passes the operator's own. */
+export function depCardLines(cat: Catalogue, facts: Record<string, string | number>): string {
+  const n = Number(facts.lineCount ?? 0);
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    out.push(engineText(cat, "deps.card.line", {
+      project: facts[`line${i}Project`] ?? "", count: facts[`line${i}Count`] ?? 0, major: facts[`line${i}Major`] ?? 0, failing: facts[`line${i}Failing`] ?? 0,
+    }));
+  }
+  if (facts.moreN !== undefined) out.push(engineText(cat, "deps.card.more", { n: facts.moreN }));
+  return out.join("\n");
+}
+
+/** The card (§6.3). The stored facts are numbers; the text lines are derived per locale (`depCardLines`). */
 export function depCard(groups: DepGroup[], cfg: DepsCfg): EngineCard {
-  const en = EN as Catalogue;
   const all = groups.flatMap((g) => g.prs);
   const perProject = new Map<string, { count: number; major: number; failing: number }>();
   for (const p of all) {
@@ -118,8 +129,13 @@ export function depCard(groups: DepGroup[], cfg: DepsCfg): EngineCard {
   }
   const names = [...perProject.keys()].sort();
   const shown = names.slice(0, Math.max(1, cfg.cardMaxProjects));
-  const lines = shown.map((project) => engineText(en, "deps.card.line", { project, ...perProject.get(project)! }));
-  if (names.length > shown.length) lines.push(engineText(en, "deps.card.more", { n: names.length - shown.length }));
+  // Keys and numbers only: every locale rebuilds the text lines from them (`depCardLines`).
+  const lineFacts: Record<string, string | number> = { lineCount: shown.length };
+  shown.forEach((project, i) => {
+    const e = perProject.get(project)!;
+    Object.assign(lineFacts, { [`line${i}Project`]: project, [`line${i}Count`]: e.count, [`line${i}Major`]: e.major, [`line${i}Failing`]: e.failing });
+  });
+  if (names.length > shown.length) lineFacts.moreN = names.length - shown.length;
   const severe = all.filter((p) => p.fixesAlert && SEVERE.has(p.fixesAlert.severity.toLowerCase())).length;
   const lowRisk = selectFor("test_minor", all).length;
   const applies: Record<DepChoice, boolean> = {
@@ -134,8 +150,9 @@ export function depCard(groups: DepGroup[], cfg: DepsCfg): EngineCard {
     facts: {
       total: all.length, projects: names.length, major: all.filter((p) => p.jump === "major").length, minor: lowRisk,
       failing: all.filter((p) => p.ci === "failure").length, alerts: all.filter((p) => p.fixesAlert).length, severe,
-      snoozeDays: cfg.snoozeDays, lines: lines.join("\n"),
+      snoozeDays: cfg.snoozeDays, ...lineFacts,
     },
+    expand: (cat, facts) => ({ lines: depCardLines(cat, facts) }),
     options, recommended: { id: recommended, reasonKey: `deps.reason.${recommended}` },
   };
 }
@@ -163,3 +180,4 @@ export function depBrief(group: DepGroup, picked: DepPr[], cfg: DepsCfg, day: st
     "Set each version with the project's own package manager and update the lockfiles. Do not merge or pull the bot branches: a merge needs the operator's fresh approval. Run the project's checks. If one update breaks them and a small fix does not help, leave it out and say why. Commit locally; do not push (the operator approves the push). End with `report`: the updates you applied and the ones you left out.",
   ].join("\n");
 }
+

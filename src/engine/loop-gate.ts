@@ -1,12 +1,16 @@
 /** The one loop gate path (W2 spec 3.3, ADR-0086): a bounded command (through `runCommand`, ADR-0084) or a
  *  built-in rule. Never throws; every fault is a gate error (`error: true`), never a fire. */
 import type { NeoConfig } from "../config";
+import { depUpdatesGate } from "./deps-loop";
+import type { GitRead } from "./git-read";
 import { incidentActionsGate, incidentSweepGate } from "./incident-sweep";
 import type { Ledger } from "./ledger";
 import type { LoopsCfg } from "./loop-cfg";
 import type { FireHow, GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
 import { memoryScopeEnabled } from "./memory";
+import type { PrCfg } from "./pr-cfg";
+import { prReactionsGate, type PrGateExtras } from "./pr-reactions";
 import { runCommand } from "./run-command";
 import type { TodoQueue } from "./todo-queue";
 import type { Trace } from "./trace";
@@ -17,6 +21,10 @@ export interface BuiltinGateDeps {
   now: () => number;
   todo?: TodoQueue;
   trace?: Trace;
+  /** The GitHub reads and the PR gate seams (ADR-0097); set by the daemon (T21). */
+  read?: GitRead;
+  pr?: () => PrCfg;
+  prExtras?: PrGateExtras;
 }
 export interface GateCtx { observe: boolean; how: FireHow }
 /** What a built-in receives: the configured deps, overlaid by what the call already holds. */
@@ -26,6 +34,10 @@ export interface BuiltinGateArgs {
   now?: () => number;
   todo?: TodoQueue;
   trace?: Trace;
+  read?: GitRead;
+  pr?: PrCfg;
+  /** `run`, `submitRound`, `notice`, `checkedOut`, `remoteFor`: see `PrGateExtras`. */
+  prExtras?: PrGateExtras;
 }
 export type BuiltinGate = (loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs) => Promise<GateResult> | GateResult;
 
@@ -59,6 +71,8 @@ const BUILTINS: Record<string, BuiltinGate> = {
   "open-decisions": (loop, _ctx, d) => (d.ledger ? openDecisionsRule(loop, d.ledger) : unavailable("open-decisions (no ledger)")),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
+  "pr-reactions": (loop, ctx, d) => prReactionsGate(loop, ctx, d),
+  "dep-updates": (loop, ctx, d) => depUpdatesGate(loop, ctx, d),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -85,6 +99,9 @@ export async function runGate(
         args.now = configured.now;
         if (configured.todo) args.todo = configured.todo;
         if (configured.trace) args.trace = configured.trace;
+        if (configured.read) args.read = configured.read;
+        if (configured.prExtras) args.prExtras = configured.prExtras;
+        try { const pr = configured.pr?.(); if (pr) args.pr = pr; } catch { /* the call's cfg may still serve */ }
         try { args.cfg = configured.cfg(); } catch { /* the call's cfg may still serve */ }
       }
       if (d.cfg) args.cfg = d.cfg;

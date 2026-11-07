@@ -13,6 +13,9 @@ export interface EngineOption { id: string; labelKey: string; explanationKey: st
 export interface EngineCard {
   kind: string; ref: string; titleKey: string; contextKey: string; facts: Record<string, string | number>;
   options: EngineOption[]; recommended: { id: string; reasonKey: string }; project?: string; folder?: string;
+  /** Facts derived from the catalogue at render time (a card's text lines, per locale). They are never stored:
+   *  the stored `facts` stay keys and numbers, and every locale rebuilds the text from them. */
+  expand?: (cat: Catalogue, facts: Record<string, string | number>) => Record<string, string | number>;
 }
 export type EngineAnswer = { optionId: string } | { typed: string };
 export type EngineHandler = (ref: string, answer: EngineAnswer, ctx: { decisionId: string; at: number; cause?: Cause }) => Promise<string>;
@@ -77,7 +80,8 @@ export function engineText(cat: Catalogue, key: string, facts: Record<string, st
 /** The card as a `DecisionInput` from the EN catalogue, `{fact}` placeholders filled. Numbers are not isolated:
  *  Telegram is LTR; the AR console rendering isolates them (T20). Throws on a missing key or fact. */
 export function renderEngineCard(card: EngineCard, en: Catalogue): DecisionInput {
-  const f = (key: string) => fill(text(en, key), card.facts);
+  const facts = card.expand ? { ...card.facts, ...card.expand(en, card.facts) } : card.facts;
+  const f = (key: string) => fill(text(en, key), facts);
   const options = card.options.map((o) => ({ label: f(o.labelKey), explanation: f(o.explanationKey) }));
   const pick = card.options.findIndex((o) => o.id === card.recommended.id);
   if (pick < 0) throw new Error(`engine card: recommended option "${card.recommended.id}" is not an option`);

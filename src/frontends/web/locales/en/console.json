@@ -965,6 +965,33 @@
       "security": "{{severe}} of the updates fix a high or critical security alert.",
       "test_minor": "{{minor}} of the updates are minor or patch updates, which carry the least risk.",
       "test_all": "Only major updates are waiting, so test them together and see which ones pass."
+    },
+    "reply": {
+      "queued": "{{project}}: {{count}} updates queued as todo #{{todo}}.",
+      "existing": "{{project}}: todo #{{todo}} already works on these updates.",
+      "refused": "{{project}}: not queued ({{reason}}).",
+      "failed": "{{project}}: could not queue ({{error}}).",
+      "none": "Nothing to queue: no update matches that choice.",
+      "handled": "OK. Neo stops asking about this list. New versions ask again.",
+      "later": "OK. Neo asks again in {{snoozeDays}} days, or sooner when new updates arrive.",
+      "typed": "Noted. I passed your answer to the chief of staff."
+    },
+    "inbox": {
+      "typed": "Operator's answer to the dependency-updates card: \"{{answer}}\". Waiting: {{total}} updates in {{projects}} projects ({{major}} major, {{failing}} with failing checks, {{alerts}} fix a security alert). PRs: {{list}}."
+    }
+  },
+  "pr": {
+    "notice": {
+      "merged": "PR merged: {{ref}} \"{{title}}\"",
+      "closed": "PR closed: {{ref}} \"{{title}}\"",
+      "todo": "todo #{{todo}}",
+      "todoReady": "todo #{{todo}} (ready)",
+      "rounds_one": "{{n}} round",
+      "rounds_other": "{{n}} rounds",
+      "ready": "{{hours}} h from ready to merge",
+      "dash": " — ",
+      "sep": ", ",
+      "end": "."
     }
   }
 }

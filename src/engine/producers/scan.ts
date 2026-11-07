@@ -14,6 +14,9 @@ import type { AttentionCfg } from "./engine";
 import { gitDrafts, type ProjectCfg } from "./git";
 import { DEFAULT_GITHUB_CFG, githubDrafts } from "./github";
 import { probeDeploy, probeHealth, type DeployMeta, type Fetcher } from "./probe";
+import type { PrCfg } from "../pr-cfg";
+import { syncLinks, type LinkSyncDeps } from "../pr-links";
+import type { PrFacts, PrLink } from "../pr-types";
 
 const HOUR = 3_600_000;
 
@@ -31,6 +34,13 @@ export interface ScanDeps {
   probeTimeoutMs?: number;
   /** The probes' HTTP seam (default: global fetch). */
   fetch?: Fetcher;
+  /** The `pr` config, read live (ADR-0097). Absent = the defaults, which are off: no link step. */
+  pr?: () => PrCfg;
+  /** The customer-lineage check of the link rule (default: the history firewall over the ledger). */
+  allowed?: LinkSyncDeps["allowed"];
+  /** Sends the merge notice (`pr-notice.ts` `sendNotice`, wired by the daemon). Absent = it is not sent and the
+   *  claim is released, so a later scan with a notice sends it. */
+  notice?: LinkSyncDeps["notice"];
 }
 
 /** What `gh:<project>` holds. */
@@ -108,14 +118,40 @@ async function scanProject(d: ScanDeps, folder: string, project: string): Promis
     ...(openDirty?.severity === "high" ? { dirtyKeep: { title: openDirty.title, ...(openDirty.detail ? { detail: openDirty.detail } : {}) } } : {}),
   });
   reconcileScan(d.ledger, "git", project, git.drafts, new Set([...git.failed, ...git.kept]), now);
-  const gh = await githubDrafts(d.read, { folder, project, cfg, tracked: git.tracked });
+  const pr = d.pr?.();
+  const gh = await githubDrafts(d.read, { folder, project, cfg, tracked: git.tracked, ...(pr ? { pr } : {}) });
   reconcileScan(d.ledger, "github", project, gh.drafts, new Set([...gh.failed, ...gh.partial, ...gh.unavailable]), now);
+  const linkError = pr?.links.enabled && gh.github && !gh.failed.has("pr_open") ? await linkStep(d, pr, folder, project, gh.prs) : undefined;
   const counts: Record<string, number> = {};
   for (const x of [...git.drafts, ...gh.drafts]) counts[x.kind] = (counts[x.kind] ?? 0) + 1;
   const failed = [...git.failed, ...gh.failed];
-  const error = failed.length ? gh.error ?? `could not read: ${failed.join(", ")}` : undefined;
+  const error = failed.length ? gh.error ?? `could not read: ${failed.join(", ")}` : linkError;
   writeMeta(d, project, { github: gh.github, counts, ...(error ? { error } : {}) }, failed.length === 0);
   await runProbes(d, folder, project, cfg, git.tracked);
+}
+
+/** The link step (ADR-0097, spec §4): one guarded unit after the GitHub reconcile, once per repository the project's
+ *  PRs and links name. A fault or an unreadable PR is one error line for the scan's meta row, never a scan failure.
+ *  Only called after a good PR list read: nothing is linked or ended from a failed one. */
+async function linkStep(d: ScanDeps, pr: PrCfg, folder: string, project: string, open: PrFacts[]): Promise<string | undefined> {
+  const repos = new Set<string>(open.map((p) => p.repo).filter(Boolean));
+  for (const l of d.ledger.prLinks({ project })) repos.add(l.repo);
+  const errors: string[] = [];
+  try {
+    for (const repo of [...repos].sort()) {
+      const r = await syncLinks(
+        {
+          ledger: d.ledger, read: d.read, cfg: () => pr, now: d.now,
+          notice: d.notice ?? (async (_l: PrLink) => false), ...(d.allowed ? { allowed: d.allowed } : {}),
+        },
+        { folder, project, repo, open: open.filter((p) => p.repo === repo) },
+      );
+      errors.push(...r.errors);
+    }
+  } catch (e) {
+    errors.push(e instanceof Error ? e.message : String(e));
+  }
+  return errors.length ? `PR links: ${errors.slice(0, 3).join("; ")}` : undefined;
 }
 
 /** The optional probes of one project (probe.ts). An unconfigured probe makes no call and leaves no

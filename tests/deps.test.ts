@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import EN from "../src/frontends/web/locales/en/console.json";
-import { depBrief, depCard, depGroups, depIdentity, depPrOf, selectFor, setIdentity } from "../src/engine/deps";
+import { depBrief, depCard, depCardLines, depGroups, depIdentity, depPrOf, selectFor, setIdentity } from "../src/engine/deps";
 import { renderEngineCard, type Catalogue } from "../src/engine/engine-decisions";
 import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
 import { checkDecision } from "../src/engine/structured-question";
@@ -222,3 +222,31 @@ describe("depBrief", () => {
 
 // keep the type import used
 export type { DepPr };
+
+describe("T17 the card stores keys and parameters, not English lines", () => {
+  const AR_CAT = async () => (await import("../src/frontends/web/locales/ar/console.json")).default as Catalogue;
+  test("the facts hold per-project numbers, no rendered text", () => {
+    const c = depCard(prs(MIX()), CFG);
+    expect(c.facts.lines).toBeUndefined();
+    expect(c.facts.lineCount).toBe(2);
+    expect(c.facts).toMatchObject({ line0Project: "blog", line0Count: 1, line0Major: 0, line0Failing: 0, line1Project: "shop", line1Count: 3, line1Major: 1, line1Failing: 1 });
+    expect(JSON.stringify(c.facts)).not.toContain("failing checks");
+    expect(JSON.stringify(c.facts)).not.toContain("major,");
+  });
+  test("the EN render is unchanged; the AR lines are rebuilt from the same facts, in Arabic", async () => {
+    const c = depCard(prs(MIX()), CFG);
+    const en = depCardLines(EN as Catalogue, c.facts);
+    expect(en).toContain("shop 3 (1 major, 1 failing checks)");
+    const ar = depCardLines(await AR_CAT(), c.facts);
+    expect(ar).toContain("shop 3");
+    expect(ar).not.toContain("failing checks");
+    expect(ar).toContain("رئيسي");
+  });
+  test("'and N more' is kept as a count and rebuilt per locale", async () => {
+    const rows = ["a", "b", "c", "d", "e"].map((p, i) => single(p, i + 1, "x", "1.0.0", "1.1.0", "minor"));
+    const c = depCard(prs(rows), { ...CFG, cardMaxProjects: 3 });
+    expect(c.facts.moreN).toBe(2);
+    expect(depCardLines(EN as Catalogue, c.facts)).toContain("and 2 more");
+    expect(depCardLines(await AR_CAT(), c.facts)).toContain("و2 أخرى");
+  });
+});

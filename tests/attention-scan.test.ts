@@ -10,6 +10,8 @@ import { createGitRead, type GitRead } from "../src/engine/git-read";
 import { listOpen, raise } from "../src/engine/attention";
 import { runScan, trackedRepos, type ScanDeps } from "../src/engine/producers/scan";
 import { readAttentionCfg } from "../src/engine/producers/engine";
+import { DEFAULT_PR_CFG, type PrCfg } from "../src/engine/pr-cfg";
+import type { PrLink } from "../src/engine/pr-types";
 
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -107,4 +109,119 @@ test("a tracked repo that was deleted has its git and GitHub items resolved", as
   rmSync(gold, { recursive: true, force: true });
   await runScan(d);
   expect(listOpen(d.ledger, { now: 10_000_000 })).toEqual([]);
+});
+
+// ---- W3 T15 (spec §3.9, §4): the scan's link step and the merge notice (L.4-L.6 wiring) ----
+const prOn: PrCfg = { ...DEFAULT_PR_CFG, links: { enabled: true } };
+const prJson = (n: number) => ({ number: n, title: `Fees ${n}`, url: `https://x/${n}`, headRefName: `feat/${n}`, headRefOid: `sha${n}`, baseRefName: "main", author: { login: "mahdi" }, isCrossRepository: false });
+
+/** A fake gh for a repo `acme/gold` with the given open PRs; `view` answers `pr view` calls. */
+function linkGh(open: number[], view: (args: string[]) => { ok: boolean; out: string; err?: string } | Promise<never>, calls: string[]): GitRead["gh"] {
+  return async (_f, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "repo") return { ok: true, out: JSON.stringify({ nameWithOwner: "acme/gold", url: "u" }) };
+    if (args[0] === "pr" && args[1] === "list" && !args.includes("--search")) return { ok: true, out: JSON.stringify(open.map(prJson)) };
+    if (args[0] === "pr" && args[1] === "view") return view(args);
+    return { ok: true, out: "[]" };
+  };
+}
+const madeCommits = (d: ScanDeps, folder: string, id: string, head: string) => {
+  d.ledger.recordOrder({ id, source: "neo", folder, task: "t", chatId: 1, createdAt: 5 });
+  d.ledger.recordOutcome(id, "done", "s", 6);
+  d.ledger.setOrderStart(id, { baseSha: "base" });
+  d.ledger.setOrderEnd(id, { headSha: head });
+};
+
+test("L.1 wiring: with links on the scan links a PR whose commits include a Neo order's end HEAD", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const calls: string[] = [];
+  const gh = linkGh([12], (a) => (a.join(" ") === "pr view 12 --json commits" ? { ok: true, out: JSON.stringify({ commits: [{ oid: "c1" }, { oid: "c2" }] }) } : { ok: false, out: "", err: "no" }), calls);
+  const d = deps(w, { read: reader(gh), pr: () => prOn });
+  madeCommits(d, gold, "o1", "c2");
+  await runScan(d);
+  const l = d.ledger.prLinkByPr("acme/gold", 12);
+  expect(l).toMatchObject({ origin: "agent", project: "gold", orderId: "o1", state: "open" });
+});
+
+test("L.4 wiring: a linked PR missing from the open list is read once and its end sends one notice through the scan's notice", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const calls: string[] = [];
+  const gh = linkGh([], (a) => (a.join(" ") === "pr view 12 --json state,mergedAt,closedAt,mergeCommit"
+    ? { ok: true, out: JSON.stringify({ state: "MERGED", mergedAt: "2026-11-01T10:00:00Z", mergeCommit: { oid: "m1" } }) }
+    : { ok: false, out: "", err: "no" }), calls);
+  const notices: PrLink[] = [];
+  const d = deps(w, { read: reader(gh), pr: () => prOn, notice: async (l) => { notices.push(l); return true; } });
+  d.ledger.recordOrder(order(gold));
+  d.ledger.upsertPrLink({ repo: "acme/gold", number: 12, project: "gold", folder: gold, origin: "adopted", title: "Fees", url: "u", headBranch: "feat/12", baseBranch: "main" }, 1);
+  await runScan(d);
+  await runScan(d);
+  expect(d.ledger.prLinkByPr("acme/gold", 12)).toMatchObject({ state: "merged", mergeSha: "m1" });
+  expect(notices).toHaveLength(1);
+  expect(calls.filter((c) => c.startsWith("pr view 12"))).toHaveLength(1);
+});
+
+test("L.5 wiring: a closed link whose PR is open again is open again through the scan", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const gh = linkGh([12], () => ({ ok: false, out: "", err: "no" }), []);
+  const d = deps(w, { read: reader(gh), pr: () => prOn });
+  d.ledger.recordOrder(order(gold));
+  const l = d.ledger.upsertPrLink({ repo: "acme/gold", number: 12, project: "gold", folder: gold, origin: "adopted", title: "Fees", url: "u", headBranch: "feat/12", baseBranch: "main" }, 1);
+  d.ledger.updatePrLink(l.id, { state: "closed", closedAt: 2, noticeClaimedAt: 3, noticeSentAt: 4 }, 2);
+  await runScan(d);
+  expect(d.ledger.prLinkById(l.id)).toMatchObject({ state: "open" });
+  expect(d.ledger.prLinkById(l.id)!.noticeSentAt).toBeUndefined();
+});
+
+test("L.6: with links off (or no pr config) the scan makes no link and no gh call beyond today's reads", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const run = async (pr: ScanDeps["pr"]) => {
+    const calls: string[] = [];
+    const gh = linkGh([12], () => ({ ok: true, out: JSON.stringify({ commits: [{ oid: "c2" }] }) }), calls);
+    const d = deps(w, { read: reader(gh), ...(pr ? { pr } : {}) });
+    madeCommits(d, gold, "o1", "c2");
+    d.ledger.upsertPrLink({ repo: "acme/gold", number: 99, project: "gold", folder: gold, origin: "adopted", title: "x", url: "u", headBranch: "h", baseBranch: "main" }, 1);
+    await runScan(d);
+    return { calls, links: d.ledger.prLinks({}).length };
+  };
+  const none = await run(undefined);
+  const off = await run(() => DEFAULT_PR_CFG);
+  for (const r of [none, off]) {
+    expect(r.calls.filter((c) => c.startsWith("pr view"))).toEqual([]);
+    expect(r.links).toBe(1); // only the one made by hand
+  }
+  expect(off.calls).toEqual(none.calls);
+});
+
+test("a fault in the link step is one scan-meta error line, never a scan failure; the other reads stay good", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const gh = linkGh([12], () => Promise.reject(new Error("pr view blew up")) as never, []);
+  const d = deps(w, { read: reader(gh), pr: () => prOn });
+  madeCommits(d, gold, "o1", "c2");
+  await runScan(d);
+  expect(listOpen(d.ledger, { now: 10_000_000 }).map((r) => r.kind)).toEqual(["pr_open"]);
+  expect(d.ledger.getMeta("gh:gold")?.value).toMatchObject({ github: true, lastGoodAt: 10_000_000 });
+  expect(String((d.ledger.getMeta("gh:gold")?.value as { error?: string }).error)).toContain("PR links");
+});
+
+test("a failed PR list read skips the link step (nothing is ended from a failed read)", async () => {
+  const w = root();
+  const gold = repo(w, "gold");
+  const calls: string[] = [];
+  const gh: GitRead["gh"] = async (_f, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "repo") return { ok: true, out: JSON.stringify({ nameWithOwner: "acme/gold", url: "u" }) };
+    if (args[0] === "pr" && args[1] === "list" && !args.includes("--search")) return { ok: false, out: "", err: "boom" };
+    return { ok: true, out: "[]" };
+  };
+  const d = deps(w, { read: reader(gh), pr: () => prOn });
+  d.ledger.recordOrder(order(gold));
+  d.ledger.upsertPrLink({ repo: "acme/gold", number: 12, project: "gold", folder: gold, origin: "adopted", title: "x", url: "u", headBranch: "h", baseBranch: "main" }, 1);
+  await runScan(d);
+  expect(calls.filter((c) => c.startsWith("pr view"))).toEqual([]);
+  expect(d.ledger.prLinkByPr("acme/gold", 12)!.state).toBe("open");
 });

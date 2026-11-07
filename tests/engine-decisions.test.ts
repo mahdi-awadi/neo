@@ -2,6 +2,10 @@ import { beforeEach, expect, test } from "bun:test";
 import { openLedger } from "../src/engine/ledger";
 import { raiseOperatorDecision } from "../src/engine/dispatch";
 import { checkDecision, normalizeAsk } from "../src/engine/structured-question";
+import EN from "../src/frontends/web/locales/en/console.json";
+import { depCard } from "../src/engine/deps";
+import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
+import type { DepPr } from "../src/engine/pr-types";
 import {
   answerEngineDecision, closeEngineDecision, engineMarker, openEngineDecision, parseEngineMarker,
   raiseEngineDecision, registerEngineHandler, renderEngineCard, type EngineCard, type EngineDecisionDeps,
@@ -145,8 +149,16 @@ test("E.2 a non-engine decision is not taken", async () => {
   expect(answerEngineDecision(deps, ledger.decisionById(id)!, "a")).toBe(false);
 });
 
-// E.4: every engine card the code can build passes checkDecision (the lead adds depCard at checkpoint G).
-const CARDS: Array<[string, EngineCard, typeof CAT]> = [["fixture", card(), CAT]];
+// E.4: every engine card the code can build passes checkDecision (T17 adds depCard).
+const depPr = (project: string, n: number, jump: "major" | "minor", extra: Partial<DepPr> = {}): DepPr => ({
+  project, folder: `/home/${project}`, number: n, url: "u", title: { kind: "single", name: `pkg${n}`, from: "1.0.0", to: "2.0.0" },
+  jump, base: "main", ci: "success", ageDays: 1, ...extra,
+});
+const DEP_CARDS: Array<[string, EngineCard]> = [
+  ["deps (minor and major, one alert)", depCard([{ project: "shop", folder: "/home/shop", base: "main", prs: [depPr("shop", 1, "major"), depPr("shop", 2, "minor", { fixesAlert: { number: 3, severity: "high" } })] }], DEFAULT_PR_CFG.deps)],
+  ["deps (major only)", depCard([{ project: "shop", folder: "/home/shop", base: "main", prs: [depPr("shop", 1, "major")] }], DEFAULT_PR_CFG.deps)],
+];
+const CARDS: Array<[string, EngineCard, Record<string, unknown>]> = [["fixture", card(), CAT], ...DEP_CARDS.map(([n, c]): [string, EngineCard, Record<string, unknown>] => [n, c, EN])];
 for (const [name, c, cat] of CARDS) {
   test(`E.4 card ${name} passes checkDecision`, () => {
     expect(checkDecision(renderEngineCard(c, cat)).ok).toBe(true);
