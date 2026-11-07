@@ -86,3 +86,9 @@ test("finish brief: short shas, exact lines, rebase from the start sha", () => {
   );
   expect(b.endsWith("Then end.")).toBe(true);
 });
+
+test("an order with no thread: the exact lines the section asks for (Neo-Trace: none) are ok, not missing", () => {
+  const s = trailerSetFor({ orderId: ORDER });
+  const t = { trace: ["none"], todo: [], order: [ORDER.slice(0, 8)], plan: ["none"] };
+  expect(checkTrailers([{ sha: "a".repeat(40), trailers: t }], s)).toEqual({ ok: ["a".repeat(40)], carried: [], missing: [] });
+});

@@ -24,7 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
 import { recordRunHeads } from "./run-heads";
-import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
+import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
@@ -43,7 +43,7 @@ import type { Registry } from "./registry";
 import { budgetHoldMessage, heldByReserve, DEFAULT_WORK_CLASS, type Meter, type WorkClass } from "./budget";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
-import { stopHookTimeoutS } from "./limits";
+import { engineTimeouts, stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunDeps, type RunResult } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
@@ -63,6 +63,7 @@ import {
   TOOL_LOOP_EXEMPT_DEFAULT,
   type DispatcherLink,
   type StopPoint,
+  trailerFinishLine,
 } from "./dispatch-report";
 import { frontendBackend, teamLeadPreamble } from "./agent-teams";
 import { DESKS_DIR, resolveProject } from "./project-folder";
@@ -110,8 +111,8 @@ import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
-import { QUERY_KINDS, TRAILERS_DEFAULTS, type HistoryCfg } from "./history/defaults";
-import { trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
+import { QUERY_KINDS, RUN_COMMITS_DEFAULTS, TRAILERS_DEFAULTS, type HistoryCfg } from "./history/defaults";
+import { checkTrailers, trailerFinishBrief, trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
 import { repliedContextBrief } from "./reply-routing";
 import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
@@ -1352,6 +1353,23 @@ export async function dispatchToProject(
         : undefined;
     const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
     const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(folder, deps.commitFinish!, realCommitFinishGit, baseline, trailerSet), { folder }) : undefined;
+    // The trailer finish (W7 spec §8.4): reads the run's own, unpushed commits against the trailer set. Same rules as
+    // the commit finish: one follow-up per run, never on a customer lane (the set is undefined there).
+    const trailerStart = trailerSet ? faults.guard("dispatch.trailerStart", () => laneWt?.baseSha ?? headOf(order.folder), { folder }) : undefined;
+    const trailerSince = now() - (deps.historyCfg?.runCommits ?? RUN_COMMITS_DEFAULTS).clockSkewMs;
+    const trailerRead = trailerSet && trailerStart ? createGitRead({ timeoutMs: engineTimeouts().gitReadMs }) : undefined;
+    /** The run's own commits against the set; undefined when there is nothing to check or git cannot say. Never throws. */
+    const trailerCheck = async (): Promise<ReturnType<typeof checkTrailers> | undefined> => {
+      try {
+        if (!trailerSet || !trailerStart || !trailerRead) return undefined;
+        const end = headOf(order.folder);
+        if (!end) return undefined;
+        const commits = await ownCommits(trailerRead, order.folder, { start: trailerStart, end, since: trailerSince, notPushed: true });
+        return commits ? checkTrailers(commits, trailerSet) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     /** A smaller order runs big after all (fail closed): the big preamble in place of the small one. */
     const runBig = (why: string): void => {
       const big = briefForSize("big", workerTask);
@@ -1402,6 +1420,9 @@ export async function dispatchToProject(
     let wrappingUp = false; // a stall or spin wrap-up was sent: that end is not a settled finish
     let commitBrief: string | undefined; // the commit-finish follow-up, once sent (an API retry re-sends it)
     let verifyBrief: string | undefined; // the verify finish's latest follow-up (an API retry re-sends it)
+    let trailerBrief: string | undefined; // the trailer finish follow-up, once sent (an API retry re-sends it)
+    let trailerSent = false; // at most one trailer finish per run
+    let trailerChecking = false; // a settle is reading git for the trailer finish
 
     // The verify finish (WCCA W1, spec §6.1 step 5, §3.9): the per-run controller for the settle sequence, the Claude
     // Stop hook and the end. The Stop hook only for enforce + Claude + the project's `stopHook`.
@@ -1631,6 +1652,30 @@ export async function dispatchToProject(
         runRef.followUp(brief, "after-turn");
         return true;
       }, { folder }) === true;
+    /** At a settled end, after the commit finish: send the trailer follow-up when own, unpushed commits lack Neo's
+     *  trailers (W7 spec §8.4). True when it was sent — the run stays open. */
+    const trailerFinishNow = async (): Promise<boolean> => {
+      if (!trailerSet || !trailerStart || trailerSent || wrappingUp || !lastTurn?.ok || lastTurn.apiError) return false;
+      if (deps.lifecycle?.draining() || watch?.armed() || deps.registry.get(session.id)?.blockedOn) return false;
+      const verdict = await trailerCheck();
+      if (!verdict || verdict.missing.length === 0 || !runRef || retryPending || wrappingUp) return false;
+      trailerSent = true;
+      firstEnd ??= lastTurn;
+      trailerBrief = trailerFinishBrief(verdict.missing, trailerSet, trailerStart);
+      event("trailer_finish_sent", { orderId: order.id, folder, data: { project: name, missing: verdict.missing } });
+      lastActivityAt = now();
+      runRef.followUp(trailerBrief, "after-turn");
+      return true;
+    };
+    /** The settle sequence after the follow-ups of the engine: enforce verification, else close. */
+    const settleTail = (): void => {
+      // Enforce (spec §6.3): the verification may send one more follow-up; observe never holds the run.
+      if (finish && verifyMode === "enforce" && lastTurn?.ok && !lastTurn.apiError) {
+        faults.contain("dispatch.verifySettle", settleVerify(), { folder });
+        return;
+      }
+      runRef?.close?.();
+    };
     const customerSandboxOpt = customer ? sandboxFor() : undefined;
     const run = start(
       order,
@@ -1715,7 +1760,7 @@ export async function dispatchToProject(
         // A big run's guard has no opinion (it only measures at the end): it is not a steer.
         contextSteer:
           watch || planWatch || steering
-            ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call) ?? (commitBrief ? undefined : watch?.steer(tool, input, call))
+            ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call))
             : undefined,
         onTurnComplete: (result) => {
           lastActivityAt = now();
@@ -1761,7 +1806,7 @@ export async function dispatchToProject(
                 lastActivityAt = now();
                 retryPending = false;
                 // Inside the commit finish, the retry re-sends the commit request — never the whole task.
-                runRef?.followUp(verifyBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
+                runRef?.followUp(verifyBrief ?? trailerBrief ?? commitBrief ?? apiRetryFollowUp(task), "after-turn");
               };
               const delay = (opts.sleep ?? realSleep)(delayMs);
               // ADR-0060: the wait has a handle — `todo retry` ends it now; the re-send happens once.
@@ -1790,12 +1835,19 @@ export async function dispatchToProject(
           lastActivityAt = now();
           if (retryPending || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
-          // Enforce (spec §6.3): the verification may send one more follow-up; observe never holds the run.
-          if (finish && verifyMode === "enforce" && lastTurn?.ok && !lastTurn.apiError) {
-            faults.contain("dispatch.verifySettle", settleVerify(), { folder });
+          if (trailerSet && !trailerSent) {
+            // The trailer finish reads git (async), then either follows up or goes on to the verification / close.
+            if (trailerChecking) return; // that read's own tail decides
+            trailerChecking = true;
+            void trailerFinishNow()
+              .catch(() => false)
+              .then((sent) => {
+                trailerChecking = false;
+                if (!sent) faults.guard("dispatch.settleTail", settleTail, { folder });
+              });
             return;
           }
-          runRef?.close?.();
+          settleTail();
         },
         ...(stopHookOn && finish ? { onStop: finish.atStop, stopHookTimeoutS: stopHookTimeoutS(verifyCfgNow!.totalTimeoutMs) } : {}),
         onActivity: (label) => {
@@ -1971,11 +2023,23 @@ export async function dispatchToProject(
     const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
     // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
     const verifyFollowed = verifyBrief !== undefined;
-    if (finished && firstEnd && !verifyFollowed) {
-      result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}\n${commitFinishLine(finished)}`, ...(result.tokens ? { tokens: result.tokens } : {}) };
+    // The trailer finish is a follow-up of the same kind: the run's end stays its first end.
+    const tailFollowed = !!finished || trailerSent;
+    const finishLine = finished ? `\n${commitFinishLine(finished)}` : "";
+    if (tailFollowed && firstEnd && !verifyFollowed) {
+      result = { ...firstEnd, sessionId: result.sessionId || firstEnd.sessionId, costUsd: result.costUsd, summary: `${firstEnd.summary}${finishLine}`, ...(result.tokens ? { tokens: result.tokens } : {}) };
       timedOut = false;
     } else if (finished) {
-      result = { ...result, summary: `${result.summary}\n${commitFinishLine(finished)}` };
+      result = { ...result, summary: `${result.summary}${finishLine}` };
+    }
+    // The trailer check, once per run (W7 spec §8.4): the event, and a result line for commits still without trailers.
+    if (trailerSet && result.ok) {
+      const verdict = await trailerCheck();
+      if (verdict) {
+        event("trailers_checked", { orderId: order.id, folder, data: { project: name, ok: verdict.ok, carried: verdict.carried, missing: verdict.missing } });
+        const line = trailerFinishLine(verdict.missing);
+        if (line) result = { ...result, summary: `${result.summary}\n${line}` };
+      }
     }
     // The guard's end (ADR-0072): the final measure (a late move goes out through sizeUp), and whether the
     // todo runs again as big — it ended in plan first with no plan of its own awaiting the operator.
@@ -1992,9 +2056,9 @@ export async function dispatchToProject(
     // An abnormal end (stall abort, error, crash, API give-up, interrupt) — or a run wrapped up early
     // for an engine reload — says where it stopped, so the dispatcher can resume.
     // A reload that starts inside the commit finish does not cut the task: its first end was a finish.
-    const reloading = deps.lifecycle?.draining() === true && (!finished || verifyFollowed);
+    const reloading = deps.lifecycle?.draining() === true && (!tailFollowed || verifyFollowed);
     // Handed off at a safe checkpoint (ADR-0021)? Then the task is not done — it continues fresh.
-    const armed = finished ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
+    const armed = tailFollowed ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
     const atCheckpoint =
       !!armed && result.ok && !timedOut && !reloading &&
       !handoffDeferred(folder, armed.decision, { ledger: deps.ledger, boundary: "checkpoint", occupancy: armed.occupancy, sessionId: result.sessionId || lastSessionId });

@@ -63,7 +63,7 @@ export function trailersSection(s: TrailerSet, mode: Exclude<TrailerMode, "off">
 
 export type TrailerVerdict = "ok" | "carried" | "missing";
 
-const ONE_REF = /^m[0-9a-z]+$/;
+const ONE_REF = /^(m[0-9a-z]+|none)$/; // "none": an order with no thread (trailerSetFor)
 const ONE_ID = /^\d+$/;
 const ONE_ORDER = /^[0-9a-f]{8}$/;
 const ONE_PLAN = /^(\d+|none)$/;

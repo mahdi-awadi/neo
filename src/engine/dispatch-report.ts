@@ -313,3 +313,15 @@ export function noProgressNote(p: { command: string; count: number; line: string
   const look = dx ? ` A fresh read-only look says: ${dx.length > p.noteMaxChars ? `${dx.slice(0, Math.max(0, p.noteMaxChars - 1))}…` : dx}` : "";
   return `${head}${look} Change your approach; if you are stuck, end with \`report\` status \`handback\` and say why.`;
 }
+
+/** Commit shas named in the trailer line (W7 spec §8.5 names up to 10, then `+N`). */
+const TRAILER_LINE_SHAS = 10;
+const TRAILER_SHA_LEN = 7;
+
+/** The result line for commits still without Neo's trailers after the trailer finish (W7 spec §8.4); none when nothing is missing. */
+export function trailerFinishLine(missing: string[]): string | undefined {
+  if (missing.length === 0) return undefined;
+  const shown = missing.slice(0, TRAILER_LINE_SHAS).map((s) => s.slice(0, TRAILER_SHA_LEN)).join(", ");
+  const more = missing.length > TRAILER_LINE_SHAS ? ` +${missing.length - TRAILER_LINE_SHAS}` : "";
+  return `⚠ ${missing.length} ${missing.length === 1 ? "commit" : "commits"} without Neo trailers (${shown}${more})`;
+}
