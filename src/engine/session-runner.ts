@@ -19,7 +19,7 @@
 //
 // Auth: Claude draws from your Claude subscription; Codex uses Codex SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
-import { stopHookTimeoutS } from "./limits";
+import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
 import { spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
@@ -48,7 +48,7 @@ import type { Order, OrderSource, Provider, SessionControl } from "../types";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
 import type { CauseGateCtx } from "./cause";
-import { mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScrubOptions } from "./worker-env";
+import { EFFICIENCY_ENV_NAMES, efficiencyEnv, mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScrubOptions } from "./worker-env";
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
@@ -205,6 +205,14 @@ export interface RunHandlers {
    *  the customer/ingress path leaves it unset). Then the native AskUserQuestion is redirected to
    *  ask_operator (ADR-0049); absent → the governor's plain-text steer. */
   askOperator?: boolean;
+  /** The Claude PreCompact hook (W4, spec §3.3): the transcript is still whole when this runs, so a caller can copy it
+   *  first. Awaited by the hook, bounded by `engineTimeouts().archiveHookMs`. A throw is swallowed; the compaction
+   *  always goes on. Claude only. */
+  onPreCompact?: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => Promise<void>;
+  /** The CLI's `compact_boundary`: a compaction finished. Observer only. Claude only. */
+  onCompacted?: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => void;
+  /** The Claude SessionStart hook with source `compact`: text to add as `additionalContext` (spec §6.5). Claude only. */
+  onSessionStartCompact?: (sessionId: string) => string | undefined;
 }
 
 /** Reasoning effort: "low" = minimal thinking / fastest responses … "max" = deepest. */
@@ -217,6 +225,16 @@ export interface RunDeps {
   /** What the run is for, and where its spend is booked (W4, ADR-0090). Engine-side only — never sent to the SDK.
    *  Absent: the boot sink (`spendSink()`) and the `unlabelled` labels. */
   spend?: { labels: SpendLabels; sink?: SpendSink };
+  /** The rules as a system-prompt append (spec §5.3). Absent: today's preset object, byte for byte. Claude only. */
+  systemPrompt?: { append: string; excludeDynamicSections: boolean };
+  /** Helper-agent prompt-cache lifetime (SDK setting `subagentPromptCacheTtl`). Absent: not sent. */
+  subagentCacheTtl?: "5m" | "1h";
+  /** Cap on helper agents at once (env `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`): 0 = no limit; absent = the CLI's own. */
+  maxConcurrentSubagents?: number;
+  /** The SDK's `taskBudget: { total }` in tokens (> 0). Claude only; Codex drops it with a compatibility warning. */
+  taskBudgetTokens?: number;
+  /** Sets `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC=1` (only on archived paths, spec §6.4). */
+  transcriptGc?: boolean;
   query?: QueryFn;
   /** Injectable Codex client factory for tests; default constructs `new Codex(...)`. */
   codexFactory?: CodexFactory;
@@ -443,22 +461,51 @@ export function codexUsageTokens(usage: unknown): RunTokens | undefined {
   };
 }
 
-/** At most one `rate_limit_sample` ledger event per window type per this long. W4.1 will make it a
- *  config knob; until then it is this documented constant. */
+/** The default gap between two `rate_limit_sample` events of one window type, when nothing changed. */
 export const rateLimitSampleEveryMs = 15 * 60_000;
-const lastRateLimitSample = new Map<string, number>();
+let sampleEveryMs = rateLimitSampleEveryMs;
+/** The daemon sets `spend.rateLimitSampleEveryMs` once at boot (like `setEngineTimeouts`). */
+export function setRateLimitSampleEveryMs(ms: number): void {
+  sampleEveryMs = Number.isFinite(ms) && ms >= 1 ? Math.min(Math.floor(ms), MAX_TIMER_MS) : rateLimitSampleEveryMs;
+}
+export function getRateLimitSampleEveryMs(): number {
+  return sampleEveryMs;
+}
+const lastRateLimitSample = new Map<string, { at: number; status?: string; resetsAt?: number }>();
 
-/** True when this window type is due a sample; records the sample time when it is. */
-export function takeRateLimitSample(type: string, now: number): boolean {
+/** True when this window type is due a sample: its status or `resetsAt` differs from the last sample, or `everyMs`
+ *  has passed. Records the sample when it is due. A bare type string has no status to compare (interval only). */
+export function takeRateLimitSample(info: RateLimitInfo | string, now: number, everyMs: number = sampleEveryMs): boolean {
+  const i: RateLimitInfo = typeof info === "string" ? { rateLimitType: info } : info;
+  const type = i.rateLimitType ?? "unknown";
   const last = lastRateLimitSample.get(type);
-  if (last !== undefined && now - last < rateLimitSampleEveryMs) return false;
-  lastRateLimitSample.set(type, now);
+  const changed = !!last && (last.status !== i.status || last.resetsAt !== i.resetsAt);
+  if (last && !changed && now - last.at < everyMs) return false;
+  lastRateLimitSample.set(type, { at: now, status: i.status, resetsAt: i.resetsAt });
   return true;
 }
 
 /** Test seam: forget the sample times. */
 export function resetRateLimitSamples(): void {
   lastRateLimitSample.clear();
+}
+
+/** The live context window of a session (W4, spec §3.6): what `getContextUsage` says, reduced to the fields the engine reads. */
+export type { LiveContext } from "./context-meter";
+import type { LiveContext } from "./context-meter";
+
+/** Map the SDK's `getContextUsage` answer to a `LiveContext`; undefined for a shape that does not fit. Categories are
+ *  keyed by `id`, for `kind: "used"` rows (the deferred and free rows are not in the window). */
+function toLiveContext(raw: unknown): LiveContext | undefined {
+  const r = raw as { totalTokens?: unknown; maxTokens?: unknown; percentage?: unknown; model?: unknown; categories?: unknown } | null;
+  if (!r || typeof r.totalTokens !== "number" || typeof r.maxTokens !== "number" || typeof r.percentage !== "number" || typeof r.model !== "string") return undefined;
+  const categories: Partial<Record<string, number>> = {};
+  if (Array.isArray(r.categories)) {
+    for (const c of r.categories as Array<{ id?: unknown; tokens?: unknown; kind?: unknown }>) {
+      if (c?.kind === "used" && typeof c.id === "string" && typeof c.tokens === "number") categories[c.id] = c.tokens;
+    }
+  }
+  return { totalTokens: r.totalTokens, maxTokens: r.maxTokens, percentage: r.percentage, model: r.model, categories };
 }
 
 /** A live, long-running session: push follow-ups, interrupt, await the final result. */
@@ -474,6 +521,9 @@ export interface SessionRun extends SessionControl {
   close(): void;
   /** True once close() or interrupt() ended the input channel — a follow-up now would be dropped. */
   closed(): boolean;
+  /** The session's live context (Claude only), bounded by `engineTimeouts().contextUsageMs`. Undefined on any error,
+   *  a timeout, a closed session or a CLI without the call. */
+  contextUsage?(): Promise<LiveContext | undefined>;
 }
 
 /** Env switch that makes the CLI emit `session_state_changed` (it is off by default). Its `idle` is
@@ -489,9 +539,10 @@ export const WORKER_SETTINGS = { enabledPlugins: { "telegram@claude-plugins-offi
 /** The settings a run passes to the SDK. A customer run (ADR-0093) also turns on the CLI's own write block:
  *  file-tool writes outside the working folder and to Claude settings files are refused by the CLI before
  *  any permission check (probe: docs/sdk-notes.md, "honoured: yes"). */
-export function workerSettings(blockOutsideWrites: boolean): Record<string, unknown> {
-  return blockOutsideWrites
+export function workerSettings(blockOutsideWrites: boolean, subagentCacheTtl?: "5m" | "1h"): Record<string, unknown> {
+  const base: Record<string, unknown> = blockOutsideWrites
     ? { ...WORKER_SETTINGS, permissions: { blockWritesOutsideWorkingDirectories: true, blockReadsOutsideWorkingDirectories: true } } : { ...WORKER_SETTINGS };
+  return subagentCacheTtl ? { ...base, subagentPromptCacheTtl: subagentCacheTtl } : base;
 }
 
 // Loosely-typed view of the SDK so the runner is testable with an injected fake.
@@ -510,6 +561,8 @@ type QueryObject = AsyncIterable<SdkMessage> & {
   /** ADR-0058: the SDK's Ctrl+B for one call, and stop of a background task (docs/sdk-notes.md). */
   backgroundTasks?: (toolUseId?: string) => Promise<boolean>;
   stopTask?: (taskId: string) => Promise<void>;
+  /** The live context window (SDK `getContextUsage`; docs/sdk-notes.md K.7). */
+  getContextUsage?: (opts?: { detail?: "summary" | "full" }) => Promise<unknown>;
 };
 type QueryFn = (args: {
   prompt: string | AsyncIterable<SdkUserMessage>;
@@ -561,6 +614,10 @@ export interface CallGovernance {
   instructionFiles?: InstructionGuard;
   /** Instruction files the operator approved during this run (filled by canUseTool; read by the instruction check). */
   approvedInstructions?: Set<string>;
+  /** W4: the system prompt append, the helper-agent cache lifetime and the task budget of this run. */
+  systemPrompt?: RunDeps["systemPrompt"];
+  subagentCacheTtl?: RunDeps["subagentCacheTtl"];
+  taskBudgetTokens?: number;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -711,6 +768,46 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
   };
 }
 
+/** The W4 per-run facts `sdkOptions` needs from the deps. */
+function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens"> {
+  return {
+    ...(d.systemPrompt ? { systemPrompt: d.systemPrompt } : {}),
+    ...(d.subagentCacheTtl ? { subagentCacheTtl: d.subagentCacheTtl } : {}),
+    ...(typeof d.taskBudgetTokens === "number" && d.taskBudgetTokens > 0 ? { taskBudgetTokens: d.taskBudgetTokens } : {}),
+  };
+}
+
+/** A Claude Code hook timeout in whole seconds for an engine limit in ms: rounded up; no limit = the largest timer delay. */
+function hookTimeoutS(ms: number | undefined): number {
+  return Math.ceil((limitMs(ms) ?? MAX_TIMER_MS) / 1000);
+}
+
+/** The PreCompact hook: awaits `onPreCompact` (the transcript is still whole), swallows every error, always lets the compaction go on. */
+function buildPreCompactHook(onPreCompact: NonNullable<RunHandlers["onPreCompact"]>) {
+  return async (input: { hook_event_name?: string; session_id?: string; transcript_path?: string; trigger?: string } | null): Promise<Record<string, unknown>> => {
+    try {
+      if (input?.hook_event_name !== "PreCompact" || typeof input.session_id !== "string" || typeof input.transcript_path !== "string") return {};
+      await onPreCompact({ sessionId: input.session_id, transcriptPath: input.transcript_path, trigger: input.trigger === "auto" ? "auto" : "manual" });
+    } catch {
+      // an archive that fails must never stop a compaction
+    }
+    return {};
+  };
+}
+
+/** The SessionStart hook: after a compaction (source `compact`) the handler's text goes back as `additionalContext`. */
+function buildSessionStartHook(onSessionStartCompact: NonNullable<RunHandlers["onSessionStartCompact"]>) {
+  return async (input: { hook_event_name?: string; source?: string; session_id?: string } | null): Promise<Record<string, unknown>> => {
+    try {
+      if (input?.hook_event_name !== "SessionStart" || input.source !== "compact" || typeof input.session_id !== "string") return {};
+      const text = onSessionStartCompact(input.session_id);
+      return typeof text === "string" && text !== "" ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } } : {};
+    } catch {
+      return {};
+    }
+  };
+}
+
 const DEFAULT_STOP_TIMEOUT_S = stopHookTimeoutS(DEFAULT_VERIFY_CFG.totalTimeoutMs);
 
 /** The Stop hook: a string from `onStop` blocks the stop with that reason; anything else, and any throw, lets it stop. */
@@ -749,7 +846,9 @@ function sdkOptions(
     // defaults (fragile across hosts); "all" makes superpowers + workflow skills always ready
     // for the worker, in any project folder. (SDK: the single switch to turn skills on.)
     skills: "all",
-    systemPrompt: { type: "preset", preset: "claude_code" },
+    systemPrompt: more?.systemPrompt
+      ? { type: "preset", preset: "claude_code", append: more.systemPrompt.append, excludeDynamicSections: more.systemPrompt.excludeDynamicSections, snapshot: false }
+      : { type: "preset", preset: "claude_code" },
     // Stream partial/streaming message events (SDKPartialAssistantMessage, type "stream_event")
     // during generation, so a single long turn keeps producing SDK events instead of going quiet
     // for minutes — that steady drip is what keeps the dispatch stall monitor alive (BUG 1).
@@ -759,13 +858,16 @@ function sdkOptions(
     // 0.3.286 an unset mode can start the session in auto mode, which skips canUseTool.
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
-    settings: workerSettings(more?.blockOutsideWrites === true),
+    settings: workerSettings(more?.blockOutsideWrites === true, more?.subagentCacheTtl),
+    ...(typeof more?.taskBudgetTokens === "number" && more.taskBudgetTokens > 0 ? { taskBudget: { total: more.taskBudgetTokens } } : {}),
     ...(more?.sandbox ? { sandbox: more.sandbox } : {}),
     canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, more),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
     hooks: {
       PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, more)] }],
+      ...(handlers.onPreCompact ? { PreCompact: [{ hooks: [buildPreCompactHook(handlers.onPreCompact)], timeout: hookTimeoutS(engineTimeouts().archiveHookMs) }] } : {}),
+      ...(handlers.onSessionStartCompact ? { SessionStart: [{ hooks: [buildSessionStartHook(handlers.onSessionStartCompact)] }] } : {}),
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
     },
   };
@@ -984,6 +1086,17 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         }
       } else if (msg.type === "system" && (msg.subtype === "task_started" || msg.subtype === "task_notification")) {
         observe(() => handlers.onTask?.(msg));
+      } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
+        const m = msg.compact_metadata as { trigger?: unknown; pre_tokens?: unknown; post_tokens?: unknown; duration_ms?: unknown } | undefined;
+        if (m && typeof m.pre_tokens === "number") {
+          observe(() => handlers.onCompacted?.({
+            sessionId,
+            trigger: typeof m.trigger === "string" ? m.trigger : "unknown",
+            preTokens: m.pre_tokens as number,
+            ...(typeof m.post_tokens === "number" ? { postTokens: m.post_tokens } : {}),
+            ...(typeof m.duration_ms === "number" ? { durationMs: m.duration_ms } : {}),
+          }));
+        }
       } else if (msg.type === "system" && msg.subtype === "api_retry") {
         // The SDK is retrying a retryable API failure itself (its own backoff). Not a failure yet —
         // surface it as activity so the watchdog counts it as liveness and /status shows the wait.
@@ -996,7 +1109,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         if (info) {
           handlers.onRateLimit?.(info);
           const type = info.rateLimitType ?? "unknown";
-          if (takeRateLimitSample(type, Date.now())) {
+          if (takeRateLimitSample(info, Date.now())) {
             observe(() =>
               handlers.onEvent?.("rate_limit_sample", {
                 type,
@@ -1022,6 +1135,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         // A rejected resume id is a local precondition failure, not an API failure: nothing was
         // sent, so blaming the API ("the API failed (unknown)") is both wrong and unactionable.
         if (failed && RESUME_MISSING_RE.test(summary)) resumeMissing = true;
+        if (msg.terminal_reason === "budget_exhausted" && typeof deps.taskBudgetTokens === "number" && deps.taskBudgetTokens > 0) {
+          summary = `${summary}${summary ? "\n\n" : ""}stopped at its token budget (workers.<path>.taskBudgetTokens = ${deps.taskBudgetTokens})`;
+        }
         // An API failure is a `success` result marked is_error, or one that carries an HTTP status or an
         // assistant error field. error_max_turns / error_during_execution (a turn cap, an interrupt) are
         // the run ending, not the API failing — they get no API kind (ADR-0027: no false "transient").
@@ -1292,7 +1408,8 @@ function codexUnsupportedFields(deps: RunDeps): string[] {
     const server = value as McpSdkServerConfigWithInstance | undefined;
     return !!server && server.type === "sdk" && !!registeredCodexMcpTools(server);
   });
-  return allBridged ? unsupported.filter((name) => name !== "mcpServers") : unsupported;
+  const kept = allBridged ? unsupported.filter((name) => name !== "mcpServers") : unsupported;
+  return typeof deps.taskBudgetTokens === "number" && deps.taskBudgetTokens > 0 ? [...kept, "taskBudgetTokens"] : kept;
 }
 
 function reportCodexExternalMcp(deps: RunDeps, handlers: RunHandlers): void {
@@ -1496,7 +1613,7 @@ function resolvedRunDeps(deps: RunDeps, provider: WorkerModelProvider, handlers?
   }
   // Every worker is marked, so a Claude Code hook can tell it from the operator's own session: the
   // security guard blocks a worker from secret files but only warns the operator (ADR-0024).
-  return { ...deps, model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell) } };
+  return { ...deps, model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell), ...(provider === "subscription" ? efficiencyEnv(deps) : {}) } };
 }
 
 // Only-defined keys survive into the SDK options (so absent fields aren't sent as undefined).
@@ -1513,7 +1630,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     maxTurns: deps.maxTurns || undefined,
     agents: deps.agents,
     // The keys this run's MCP server configs reference by `${NAME}` stay in the env (ADR-0062).
-    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv())]) : undefined,
+    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv()), ...EFFICIENCY_ENV_NAMES]) : undefined,
     // A fork needs a session to fork from: never sent without `resume`.
     forkSession: deps.forkSession && deps.resume ? true : undefined,
     settingSources: deps.settingSources,
@@ -1624,7 +1741,7 @@ async function runClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox, ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
+    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox, ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), h, d);
   };
@@ -1755,13 +1872,14 @@ function startClaudeOrder(
   let channel = createInputChannel(userMessage(order.task), onDeliver);
   let queryObj: QueryObject;
   let closeRequested = false;
+  let ended = false; // the run is over: its query has no session left to ask
 
   const open = (d: RunDeps) => {
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox, ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox, ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
     return consumeStream(queryObj, tracked, d);
   };
 
@@ -1784,6 +1902,7 @@ function startClaudeOrder(
     return open({ ...deps, resume: undefined });
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
+    ended = true;
     observe(() => handlers.onTurnEnd?.());
   });
 
@@ -1809,6 +1928,21 @@ function startClaudeOrder(
       channel.close();
     },
     closed: () => closeRequested,
+    contextUsage: async () => {
+      const q = queryObj;
+      if (!q?.getContextUsage || ended) return undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<undefined>((resolve) => {
+          timer = startLimitTimer(engineTimeouts().contextUsageMs, () => resolve(undefined));
+        });
+        return toLiveContext(await Promise.race([q.getContextUsage({ detail: "summary" }), timeout]));
+      } catch {
+        return undefined;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
     tools: {
       provider: "claude",
       running: () => toolCalls.running(),

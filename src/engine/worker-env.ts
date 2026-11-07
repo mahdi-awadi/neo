@@ -4,7 +4,7 @@
 //                 a worker never gets them (both modes).
 //   engine keys = the names Neo's own env file set at start. `report` keeps them and lists their
 //                 names; `strip` removes them, except the `inherit` names (the SDK auth keys).
-import { MAX_TIMER_MS } from "./limits";
+import { MAX_COUNT, MAX_TIMER_MS } from "./limits";
 
 export type WorkerEnvMode = "report" | "strip";
 
@@ -65,4 +65,20 @@ export function shellTimeoutEnv(cfg?: { defaultTimeoutMs: number; maxTimeoutMs: 
   // The background-wait ceiling is the one setting where Claude Code's own "0" means "wait indefinitely".
   const bg = typeof cfg?.bgWaitCeilingMs === "number" && cfg.bgWaitCeilingMs > 0 ? String(Math.min(Math.floor(cfg.bgWaitCeilingMs), MAX_SHELL_TIMEOUT_MS)) : "0";
   return { BASH_DEFAULT_TIMEOUT_MS: ms(cfg?.defaultTimeoutMs), BASH_MAX_TIMEOUT_MS: ms(cfg?.maxTimeoutMs), CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: bg };
+}
+
+/** The CLI's env names for the helper-agent cap and the transcript trim (W4, ADR-0091). Fixed facts of the CLI. */
+export const MAX_CONCURRENT_SUBAGENTS_ENV = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS";
+export const TRANSCRIPT_GC_ENV = "CLAUDE_CODE_TRANSCRIPT_LOCAL_GC";
+/** Both names; the scrub keeps them, as it keeps the shell timeout names. */
+export const EFFICIENCY_ENV_NAMES: readonly string[] = [MAX_CONCURRENT_SUBAGENTS_ENV, TRANSCRIPT_GC_ENV];
+
+/** The efficiency env for a worker (spec §7.1, §6.4). Each name is set only when asked for: the cap when it is
+ *  defined (0 = no limit = `MAX_COUNT`, N = N), the trim when `transcriptGc` is true. Pure. */
+export function efficiencyEnv(deps: { maxConcurrentSubagents?: number; transcriptGc?: boolean }): Record<string, string> {
+  const out: Record<string, string> = {};
+  const cap = deps.maxConcurrentSubagents;
+  if (typeof cap === "number" && Number.isFinite(cap) && cap >= 0) out[MAX_CONCURRENT_SUBAGENTS_ENV] = String(cap === 0 ? MAX_COUNT : Math.min(Math.floor(cap), MAX_COUNT));
+  if (deps.transcriptGc === true) out[TRANSCRIPT_GC_ENV] = "1";
+  return out;
 }
