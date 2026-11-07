@@ -1389,7 +1389,10 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
 function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(): void } {
   // Every run in a folder is counted, guarded or not: a change made while another session was live in the same
   // folder (the operator's own auto-memory, a second run) may not be this run's (the event records the overlap).
-  const me = enterFolder(order.folder);
+  // An observer never breaks a run: an order with no folder is not counted (and has nothing to hash).
+  const me: Pick<LiveRun, "startedAt" | "overlap" | "leave"> = typeof order.folder === "string" && order.folder
+    ? enterFolder(order.folder)
+    : { startedAt: Date.now(), overlap: new Set<LiveRun>(), leave: () => {} };
   const guard = deps.instructionFiles;
   if (!guard || !guard.cfg.check.enabled) return { deps, end: me.leave };
   const approved = deps.approvedInstructions ?? new Set<string>();
