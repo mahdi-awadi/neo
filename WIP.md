@@ -37,5 +37,5 @@ Not written: W4 spec/plan/ADRs (planner research done; resume it), W6.
 ## In flight at abort (2026-11-07)
 - W7 T1-T6 implementer was running (ledger v22, reuse run-heads.ts); its edits are UNCOMMITTED and unverified. Resume: check `git status`, verify in /tmp/neo-verify, commit green work, tick spec §23.
 
-## Customer email gateway plan (2026-06-20) — waiting on decision #d26e6934
-- All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Recommended: keep waiting (Phase 3b later; sandbox tools first).
+## Customer email gateway plan (2026-06-20) — operator: KEEP IT WAITING (decision #d26e6934, 2026-11-07)
+- All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Parked until the operator reopens it (Phase 3b later; reload and sandbox tools first). Do not act on it.
