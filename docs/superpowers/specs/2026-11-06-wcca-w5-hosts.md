@@ -1625,8 +1625,8 @@ starts. The rollout (§16) is the operator's and has no boxes.
 
 - [ ] T6 (P) Shell reader additions: assignments, stdin, ssh, scp and export calls (§3.17) — plan T6; AC 5.4.2 reader half
 - [ ] T7 (P, after T6) The policy matcher: floors, built-in rules, operator rules, modes (§7) — plan T7; AC 5.4.1–5.4.13 matcher level
-- [ ] T8 (P) Manifest, hash and migration compatibility (§8.2, §8.6) — plan T8; AC 5.5.3, compatibility rows of 5.5.1
-- [ ] T9 (P) The health judge (§8.5) — plan T9; AC 5.5.9 judge level
+- [x] T8 (P) Manifest, hash and migration compatibility (§8.2, §8.6) — plan T8; AC 5.5.3, compatibility rows of 5.5.1
+- [x] T9 (P) The health judge (§8.5) — plan T9; AC 5.5.9 judge level
 - [ ] T10 (P) The pure state machine (§8.1) — plan T10; AC 5.5.4–5.5.17 transition level
 - [ ] T11 (P) The image registry client (§3.5) — plan T11; AC 5.5.1 identity rows
 - [ ] T12 (P) The approval card renderer (§8.3, §10.1) — plan T12; AC S.1, S.2 renderer half
