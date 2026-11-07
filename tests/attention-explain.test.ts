@@ -129,3 +129,22 @@ test("T26: each loop and incident kind has a badge, reason and next step in both
     expect((ar as { attention: Record<string, string> }).attention[k]).toBeTruthy();
   }
 });
+
+
+// ADR-0094 (IF.21): the instruction_changed item explains itself and its → todo has a brief.
+test("IF.21 instruction_changed: the badge, the plain title (the paths), the reason and the → todo brief", () => {
+  const e = explainAttention(row({
+    source: "engine", kind: "instruction_changed", key: "7", project: "gold", folder: "/home/gold",
+    title: "Instruction files changed during an unattended run: /home/gold/CLAUDE.md", severity: "high",
+    facts: { paths: "/home/gold/CLAUDE.md", count: 1, launch: "loop", project: "gold", at: 1_000, since: 1_000, date: "2026-11-07" },
+  }));
+  expect(e).toMatchObject({ badge: "instruction_changed", plain: "/home/gold/CLAUDE.md", reasonOk: true });
+  expect(e.brief).toBe(
+    "Review the change to /home/gold/CLAUDE.md made during loop on 2026-11-07; keep it, or restore it from git; report which.\nDone when: the change is kept or restored from git, and the result says which.",
+  );
+});
+
+test("IF.21 an older instruction_changed row (no stored facts) still reads its paths from the title", () => {
+  const e = explainAttention(row({ source: "engine", kind: "instruction_changed", key: "7", title: "Instruction files changed during an unattended run: /home/gold/CLAUDE.md" }));
+  expect(e.facts).toMatchObject({ paths: "/home/gold/CLAUDE.md" });
+});

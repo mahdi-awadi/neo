@@ -6,6 +6,7 @@ import type { RunDeps } from "./session-runner";
 import { filterSdkEnv, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
 import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg } from "../config";
 import { implementerPrompt, plannerPrompt } from "./standing-rules";
+import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
  *  no shell, no helper agents, no slash commands. The read tools and the consult `neo` server stay.
@@ -73,6 +74,12 @@ export function profileDeps(
   // customer-driven briefs, so it keeps the fence.
   if (path !== "ingress" && cfg.governor && d.outOfFolderWrites === undefined) {
     d.outOfFolderWrites = cfg.governor.outOfFolderWrites;
+  }
+  // Instruction and memory files (ADR-0094): the operator's own sessions have no guard; a dispatch asks (a call site that
+  // forgets is still protected); every other path denies. A value the call site gives (even null) wins.
+  if (d.instructionFiles === undefined) {
+    const files = cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG;
+    d.instructionFiles = instructionGuardFor({ path, workClass: "background", customer: false }, files);
   }
   // A consult run is read-only (ADR-0050 §6): the deny-list is this path's default.
   if (path === "consult" && d.disallowedTools === undefined) d.disallowedTools = [...CONSULT_DISALLOWED_TOOLS];

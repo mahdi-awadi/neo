@@ -133,8 +133,18 @@ test("recordEvent then listEvents round-trips kind, columns, and parsed data, ne
   l.recordEvent("api_retry", { orderId: "o1", folder: "/p/safari", data: { attempt: 1, delayMs: 30000 }, at: 100 });
   l.recordEvent("dispatch_start", { orderId: "o2", folder: "/p/gold", data: { resume: false }, at: 200 });
   const events = l.listEvents();
-  expect(events[0]).toEqual({ kind: "dispatch_start", at: 200, orderId: "o2", sessionId: undefined, folder: "/p/gold", data: { resume: false } });
+  expect(events[0]).toEqual({ id: expect.any(Number), kind: "dispatch_start", at: 200, orderId: "o2", sessionId: undefined, folder: "/p/gold", data: { resume: false } });
   expect(events[1]).toMatchObject({ kind: "api_retry", at: 100, orderId: "o1", data: { attempt: 1, delayMs: 30000 } });
+});
+
+test("listEvents gives each event its row id and filters by since (ADR-0094)", () => {
+  const l = openLedger(":memory:");
+  l.recordEvent("a", { at: 10 });
+  l.recordEvent("a", { at: 20 });
+  const all = l.listEvents();
+  expect(new Set(all.map((e) => e.id)).size).toBe(2);
+  expect(l.listEvents({ since: 15 }).map((e) => e.at)).toEqual([20]);
+  expect(l.listEvents({ since: 20 })).toHaveLength(1);
 });
 
 test("listEvents filters by kind and by orderId, and respects limit", () => {
@@ -150,7 +160,7 @@ test("listEvents filters by kind and by orderId, and respects limit", () => {
 test("recordEvent with no data reads back data: undefined and null columns as undefined", () => {
   const l = openLedger(":memory:");
   l.recordEvent("session_interrupted", { at: 5 });
-  expect(l.listEvents()[0]).toEqual({ kind: "session_interrupted", at: 5, orderId: undefined, sessionId: undefined, folder: undefined, data: undefined });
+  expect(l.listEvents()[0]).toEqual({ id: expect.any(Number), kind: "session_interrupted", at: 5, orderId: undefined, sessionId: undefined, folder: undefined, data: undefined });
 });
 
 test("retention caps are configurable via openLedger opts (not hardcoded)", () => {

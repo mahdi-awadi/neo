@@ -37,6 +37,8 @@ export interface ProjectLoopOpts {
    *  so a caller can forward only real worker output (e.g. a scheduled reminder) without the chrome. */
   onMessage?: (text: string) => void;
   shouldStop?: () => boolean;
+  /** Structured run events (the instruction check's `instruction_files_changed`, ADR-0094); the caller records them. */
+  onEvent?: (kind: string, data?: Record<string, unknown>) => void;
   /** RunDeps overlay for every iteration (model/effort/skills via profileDeps(cfg, "loop")). */
   runDeps?: RunDeps;
   /** Resolve again at each iteration so provider changes take effect. */
@@ -84,6 +86,8 @@ export async function runProjectLoop(
         {
           onMessage: (t) => (opts.onMessage ?? opts.onProgress)?.(t),
           onEscalation: async () => "deny", // autonomous loop never does risky/irreversible ops
+          // Only the instruction check's event leaves a loop run (ADR-0094); the loop's other run events stay out.
+          ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") opts.onEvent!(kind, data); } } : {}),
         },
         { ...current, ...(safeResume ? { resume: safeResume } : {}) },
       );

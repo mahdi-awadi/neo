@@ -74,6 +74,7 @@ const DERIVE: Record<string, Derive> = {
   skillify_repeat: (_key, t) => clean({ days: num(/came back on (\d+) days/.exec(t)?.[1]) }),
   history_off: (key, t) => clean({ service: key, reason: /^history search off \(\w+\): (\w+)$/.exec(t)?.[1] }),
   history_degraded: (key, t) => clean({ service: key, reason: /^history \w+ down \S+: (\w+)$/.exec(t)?.[1] }),
+  instruction_changed: (_key, t) => clean({ paths: /^Instruction files changed during an unattended run: (.+)$/.exec(t)?.[1] }),
   backup_failed: (_key, t) => {
     const m = /^(?:snapshot backup|restore drill) of (.+) failed: (\S+)$/.exec(t);
     return clean({ path: m?.[1], code: m?.[2] });

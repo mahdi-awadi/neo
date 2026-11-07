@@ -33,6 +33,7 @@ const CLASS: Record<string, AttentionClass> = {
   note_question: "needs_you",
   history_off: "needs_you", // meaning search cannot start until the operator acts (ADR-0067)
   backup_failed: "needs_you",
+  instruction_changed: "needs_you", // an unattended run changed CLAUDE.md, memory or .claude/ (ADR-0094)
   policy_changed: "needs_you", // verification policy: only the operator accepts it (ADR-0085)
   acceptance: "needs_you", // a todo ready but waiting for your check
   verify_unavailable: "needs_you",

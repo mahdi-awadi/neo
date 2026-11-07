@@ -1933,3 +1933,90 @@ test("CF.28 a long-running customer run passes the setting too", async () => {
   run.close();
   await run.done;
 });
+
+
+// ---- ADR-0094: the instruction check around a guarded run (IF.17, IF.18) ----
+import { DEFAULT_INSTRUCTION_FILES_CFG, type SnapshotFs } from "../src/engine/instruction-files";
+
+/** A file system the fake run can change mid-run; counts every look at it. */
+function mutableFs(initial: Record<string, string>) {
+  const files = { ...initial };
+  const looks = { n: 0 };
+  const fs: SnapshotFs = {
+    list: (dir) => { looks.n++; return Object.keys(files).filter((f) => f.startsWith(`${dir}/`)).sort(); },
+    stat: (path) => { looks.n++; return path in files ? { size: files[path]!.length, mtimeMs: 1 } : undefined; },
+    read: (path) => { looks.n++; return path in files ? Buffer.from(files[path]!) : undefined; },
+    gitFiles: () => { looks.n++; return []; },
+  };
+  return { files, fs, looks };
+}
+const DENY = { mode: "deny" as const, cfg: DEFAULT_INSTRUCTION_FILES_CFG };
+const resultMsg = { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" };
+
+function checkRun(over: { approved?: string[]; guard?: typeof DENY | null; change?: boolean }) {
+  const m = mutableFs({ "/p/CLAUDE.md": "old" });
+  const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
+  const query = (() => (async function* () {
+    if (over.change !== false) m.files["/p/CLAUDE.md"] = "new";
+    yield resultMsg;
+  })()) as never;
+  const run = runOrder(
+    order("t", "/p"),
+    { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (kind, data) => events.push({ kind, data }) },
+    { query, instructionFiles: over.guard === undefined ? DENY : over.guard, instructionFs: m.fs, ...(over.approved ? { approvedInstructions: new Set(over.approved) } : {}) },
+  );
+  return { run, events, looks: m.looks };
+}
+const changedEvents = <T extends { kind: string }>(e: T[]) => e.filter((x) => x.kind === "instruction_files_changed");
+
+test("IF.17 a guarded run that changed CLAUDE.md by a script gives one instruction_files_changed event", async () => {
+  const c = checkRun({});
+  await c.run;
+  const ev = changedEvents(c.events);
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data).toMatchObject({ project: "p", folder: "/p", paths: ["/p/CLAUDE.md"], count: 1, truncated: false });
+  expect(typeof ev[0]!.data!.launch).toBe("string");
+});
+
+test("IF.17 a path the operator approved during the run is not reported; no change gives no event", async () => {
+  const approved = checkRun({ approved: ["/p/CLAUDE.md"] });
+  await approved.run;
+  expect(changedEvents(approved.events)).toHaveLength(0);
+  const same = checkRun({ change: false });
+  await same.run;
+  expect(changedEvents(same.events)).toHaveLength(0);
+});
+
+test("IF.17 a run with no guard never reads the file system", async () => {
+  const c = checkRun({ guard: null });
+  await c.run;
+  expect(changedEvents(c.events)).toHaveLength(0);
+  expect(c.looks.n).toBe(0);
+});
+
+test("IF.17 a live session (startOrder) gets the check too", async () => {
+  const m = mutableFs({ "/p/CLAUDE.md": "old" });
+  const events: string[] = [];
+  const f = fakeStreaming();
+  const inner = f.q;
+  const q = ((args: { prompt: any; options: any }) => { m.files["/p/CLAUDE.md"] = "new"; return inner(args); }) as never;
+  const run = startOrder(order("t", "/p"), { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (k) => events.push(k) }, { query: q, instructionFiles: DENY, instructionFs: m.fs });
+  run.close();
+  await run.done;
+  expect(events.filter((k) => k === "instruction_files_changed")).toHaveLength(1);
+});
+
+test("IF.18 a Codex run with a guard gets the check", async () => {
+  const m = mutableFs({ "/p/AGENTS.md": "old" });
+  const f = fakeCodexFactory({
+    turns: () => {
+      m.files["/p/AGENTS.md"] = "new";
+      return [{ type: "thread.started", thread_id: "t1" }, { type: "item.completed", item: { id: "i1", type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1, reasoning_output_tokens: 0 } }];
+    },
+  });
+  const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
+  await runOrder(order("t", "/p"), { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (kind, data) => events.push({ kind, data }) }, { provider: "codex", codexFactory: f.factory, instructionFiles: DENY, instructionFs: m.fs });
+  const ev = changedEvents(events);
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data).toMatchObject({ paths: ["/p/AGENTS.md"] });
+});

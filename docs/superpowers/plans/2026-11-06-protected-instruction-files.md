@@ -116,7 +116,7 @@ test("IF.9 the preview is short and never shows a secret", () => {
   only (`config.ts` imports `governor.ts`, which will import this module: no runtime cycle), and never imports
   `governor.ts`.
 - [x] **Step 5: Run the tests** — PASS; `tests/config.test.ts` passes unedited.
-- [ ] **Step 6: Commit** — `git commit -m "feat(governor): instruction-file set, mode table and preview (ADR-0094)"`
+- [x] **Step 6: Commit** — `git commit -m "feat(governor): instruction-file set, mode table and preview (ADR-0094)"`
 
 ### Task 2: One write-target reader for the cause gate and the instruction rule
 
@@ -151,7 +151,7 @@ test("writeItemsOf lists what one call writes, in walk order, from its start fol
   paths; rewrite `causeGateTarget` as "the first hidden item, or the first path in the gate root that matches no
   allow glob".
 - [x] **Step 4: Run the tests** — PASS; `tests/governor-w2-review.test.ts`, `tests/dispatch-bug.test.ts` pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "refactor(governor): one write-target reader shared by the cause gate (ADR-0094)"`
+- [x] **Step 5: Commit** — `git commit -m "refactor(governor): one write-target reader shared by the cause gate (ADR-0094)"`
 
 ### Task 3: The governor rule, at both entry points
 
@@ -213,7 +213,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `more.approvedInstructions` after an operator `"allow"`.
 - [x] **Step 4: Run the tests** — PASS; every `tests/governor*.test.ts`, `tests/lanes*.test.ts`,
   `tests/approval-resilience.test.ts` passes unedited.
-- [ ] **Step 5: Commit** — `git commit -m "feat(governor): instruction files are denied or asked on autonomous paths (ADR-0094)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(governor): instruction files are denied or asked on autonomous paths (ADR-0094)"`
 
 ### Task 4: Every launch path carries its guard
 
@@ -231,7 +231,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
 - Consumes: `instructionGuardFor` (Task 1); the governor rule (Task 3).
 - Produces: `RunDeps.instructionFiles` semantics: `null` = operator path; `undefined` = take the path's default.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - IF.11 `profileDeps(cfg, p)` for `loop`, `secretary`, `judge`, `ingress`, `handoff`, `consult`, `review` gives
     `instructionFiles.mode === "deny"`; `company`, `project` give `null`; `dispatch` with nothing given gives `"ask"`;
     `profileDeps(cfg, "dispatch", { instructionFiles: null })` keeps `null`.
@@ -240,11 +240,11 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
     fire.
   - The governor sees it: a fake `query` in `runOrder` with `instructionFiles: deny guard` gets `"ask"` from the hook for
     Write `CLAUDE.md` in the folder.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** — `profileDeps` fills `d.instructionFiles` only when it is `undefined`, from
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** — `profileDeps` fills `d.instructionFiles` only when it is `undefined`, from
   `cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG` (company/project `null`; dispatch `ask`; the rest
   `deny`); `dispatchToProject` passes `instructionGuardFor({ path: "dispatch", workClass, customer: replyChat === CUSTOMER_CHAT }, cfg)`.
-- [ ] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
+- [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
 - [ ] **Step 5: Commit** — `git commit -m "feat(governor): each launch path carries its instruction-file guard; operator paths none (ADR-0094)"`
 
 ### Task 5: The instruction check around every guarded run
@@ -262,7 +262,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `instructionChanges(before, after): { changed: string[]; added: string[]; removed: string[] }`; the event
   `instruction_files_changed` `{ project, folder, launch, paths, count, truncated }` (paths ≤ 20).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - IF.15 with a fake `SnapshotFs` that records every read: only spec §6.2's files are read (the list is asserted);
     with `maxFiles: 3` and five candidates, three are hashed and `truncated` is true; a file over `maxFileBytes` is
     hashed by size and mtime (its content is never read).
@@ -272,12 +272,12 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
     no event; with `instructionFiles: null` → the fake fs is never read.
   - IF.18 the same as IF.17's first case with a Codex `provider` (the fake Codex client) → one event.
   - IF.19 a loop iteration and an ingress run record the event in the ledger (`listEvents({ kind: "instruction_files_changed" })`).
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** spec §6.1–6.3: the snapshot through `SnapshotFs` (real one: `node:fs` reads, the bounded
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** spec §6.1–6.3: the snapshot through `SnapshotFs` (real one: `node:fs` reads, the bounded
   `git()` of `git-read.ts` for `ls-files --cached --others --exclude-standard -z`); `encodeCwd` (from
   `context-policy.ts`) for the auto-memory folder; the run-level helper takes the before-snapshot, then on the run's
   end subtracts `approvedInstructions` and emits the event; `runProjectLoop` and `runCompanyBrief` forward `onEvent`.
-- [ ] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
+- [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
 - [ ] **Step 5: Commit** — `git commit -m "feat(governor): the instruction check reports changes an unattended run made (ADR-0094)"`
 
 ### Task 6: The attention item `instruction_changed`
@@ -295,16 +295,16 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
 - Produces: attention kind `instruction_changed` (source `engine`, key = the event id, severity high, facts
   `{ paths, launch, project, at }`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - IF.20 two `instruction_files_changed` events inside `itemHours` → two open items; after `dismiss` one stays
     closed on the next scan; an event older than `itemHours` → its item resolves.
   - IF.21 both catalogues have the kind's title, explain and action keys; the brief-coverage test sees a template for
     `instruction_changed`; the rendered Arabic item shows `/home/gold/CLAUDE.md` left-to-right.
-- [ ] **Step 2: Run them to see them fail.**
-- [ ] **Step 3: Implement** the kind (spec §6.4): title "Instruction files changed during an unattended run: <paths>";
+- [x] **Step 2: Run them to see them fail.**
+- [x] **Step 3: Implement** the kind (spec §6.4): title "Instruction files changed during an unattended run: <paths>";
   the explain says another session may have made the change; the → todo brief: "Review the change to <paths> made
   during <launch> on <date>; keep it, or restore it from git; report which" (an interactive operator todo).
-- [ ] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
+- [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
 - [ ] **Step 5: Commit** — `git commit -m "feat(attention): instruction_changed item, AR and EN (ADR-0094)"`
 
 ### Task 7: Docs, security scan, review

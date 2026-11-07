@@ -1,5 +1,7 @@
 import { test, expect } from "bun:test";
 import { profileDeps } from "../src/engine/worker-profile";
+import { DEFAULT_INSTRUCTION_FILES_CFG } from "../src/engine/instruction-files";
+import { DEFAULT_GOVERNOR_CFG } from "../src/engine/governor";
 
 const cfg = {
   providers: { ownWork: "subscription" as const, customerWork: "gemini" as const },
@@ -29,7 +31,7 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
 
 test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
-  expect(Object.keys(d)).toEqual(["agents"]);
+  expect(Object.keys(d)).toEqual(["instructionFiles", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
   expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
@@ -172,4 +174,24 @@ test("profileDeps: a [1m] tier alias expands and keeps the 1M tag on the pinned 
 test("profileDeps: an alias key is matched case-insensitively", () => {
   const upper = { ...pinned, workers: { ...pinned.workers, dispatch: { model: "Opus" } } };
   expect(profileDeps(upper, "dispatch").model).toBe("claude-opus-5-5[1m]");
+});
+
+// ADR-0094 (IF.11): each launch path carries its instruction-file guard; operator paths none.
+test("IF.11 profileDeps gives the unattended paths a deny guard, the operator paths none, dispatch ask", () => {
+  for (const p of ["loop", "secretary", "judge", "ingress", "handoff", "consult", "review"] as const) {
+    expect(profileDeps(cfg, p).instructionFiles?.mode).toBe("deny");
+  }
+  expect(profileDeps(cfg, "company").instructionFiles).toBeNull();
+  expect(profileDeps(cfg, "project").instructionFiles).toBeNull();
+  expect(profileDeps(cfg, "dispatch").instructionFiles?.mode).toBe("ask");
+  expect(profileDeps(cfg, "dispatch", { instructionFiles: null }).instructionFiles).toBeNull();
+  const given = { mode: "deny" as const, cfg: DEFAULT_INSTRUCTION_FILES_CFG };
+  expect(profileDeps(cfg, "dispatch", { instructionFiles: given }).instructionFiles).toBe(given);
+});
+
+test("IF.11 the guard takes its set from governor.instructionFiles; enabled:false gives none", () => {
+  const custom = { ...DEFAULT_INSTRUCTION_FILES_CFG, names: ["NOTES.md"] };
+  const withGov = (instructionFiles: typeof custom) => ({ ...cfg, governor: { ...DEFAULT_GOVERNOR_CFG, instructionFiles } });
+  expect(profileDeps(withGov(custom), "loop").instructionFiles?.cfg.names).toEqual(["NOTES.md"]);
+  expect(profileDeps(withGov({ ...custom, enabled: false }), "loop").instructionFiles).toBeNull();
 });

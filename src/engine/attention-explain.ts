@@ -47,7 +47,7 @@ const SUBJECT: Record<string, string[]> = {
   unpushed: ["branch"], no_upstream: ["branch"], stale_branch: ["branch"], drift: ["branch"], worktree: ["path"],
   thread_waiting: ["threadTitle"], thread_failed: ["threadTitle"], decision_stale: ["question"],
   approval_stuck: ["label"], dispatch_spinning: ["label"], queue_paused: ["reason"],
-  history_off: ["step"], history_degraded: ["step"],
+  history_off: ["step"], history_degraded: ["step"], instruction_changed: ["paths"],
 };
 
 export function explainAttention(row: AttentionRow): AttentionExplain {

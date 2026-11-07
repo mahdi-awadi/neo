@@ -419,3 +419,45 @@ test("CH.21 the customer-driven dispatch tool ignores the `thread` argument: no 
   expect(out.content[0]!.text).toBe("queued");
   expect((filed[0] as { threadId?: number } | undefined)?.threadId).not.toBe(m);
 });
+
+test("IF.19 an ingress run records the instruction check's event in the ledger", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const fakeRun = async (_o: Order, h: RunHandlers): Promise<RunResult> => {
+    h.onEvent?.("instruction_files_changed", { project: "agent", folder: "/home/neo/agent", launch: "ingress", paths: ["/home/neo/agent/CLAUDE.md"], count: 1, truncated: false });
+    return { ok: true, sessionId: "co-if19", summary: "ok", costUsd: 0 };
+  };
+  await runCompanyBrief("hello", {
+    cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"),
+    reply: () => {},
+    askApproval: async () => "deny",
+    customerSandboxCheck: () => undefined,
+    run: fakeRun as never, now: () => 2,
+  });
+  expect(ledger.listEvents({ kind: "instruction_files_changed" })).toHaveLength(1);
+});
+
+test("IF.19 an ingress run records only instruction_files_changed; its other run events stay out of the ledger", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const fakeRun = async (_o: Order, h: RunHandlers): Promise<RunResult> => {
+    h.onEvent?.("session_start", { folder: "/x" });
+    h.onEvent?.("rate_limit_sample", { a: 1 });
+    h.onEvent?.("instruction_files_changed", { project: "agent", folder: "/home/neo/agent", launch: "ingress", paths: ["/home/neo/agent/CLAUDE.md"], count: 1, truncated: false });
+    return { ok: true, sessionId: "co-if19b", summary: "ok", costUsd: 0 };
+  };
+  await runCompanyBrief("hello", {
+    cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
+    meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+    trust: openTrustStore(":memory:"),
+    reply: () => {}, askApproval: async () => "deny", customerSandboxCheck: () => undefined,
+    run: fakeRun as never, now: () => 2,
+  });
+  expect(ledger.listEvents({ kind: "instruction_files_changed" })).toHaveLength(1);
+  expect(ledger.listEvents({ kind: "session_start" })).toHaveLength(0);
+  expect(ledger.listEvents({ kind: "rate_limit_sample" })).toHaveLength(0);
+});

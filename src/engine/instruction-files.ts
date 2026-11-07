@@ -2,13 +2,17 @@
 // This module holds the set (config), the launch -> mode table (code), the approval-card preview.
 // Types only from ../config and ./budget: config.ts imports governor.ts, which imports this module,
 // so there must be no runtime cycle. Never import governor.ts here.
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { basename, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import type { WorkerPathName } from "../config";
 import type { Verdict } from "../types";
 import type { WorkClass } from "./budget";
 import { realish } from "./bash-walk";
 import { findSecret } from "./secret-patterns";
+import { encodeCwd } from "./context-policy";
+import { git } from "./git-read";
 import { writeItemsOf } from "./write-paths";
 
 export interface InstructionFilesCfg {
@@ -70,6 +74,8 @@ export type InstructionMode = "ask" | "deny";
 export interface InstructionGuard {
   mode: InstructionMode;
   cfg: InstructionFilesCfg;
+  /** Which launch this guard is for (`dispatch`, `loop`, `customer`, ...): named in the check's event. */
+  launch?: string;
 }
 export interface Launch {
   path: WorkerPathName;
@@ -83,10 +89,10 @@ export interface Launch {
  *  - customer-driven work, and every other path (their escalations are denied anyway) -> deny. */
 export function instructionGuardFor(launch: Launch, cfg: InstructionFilesCfg): InstructionGuard | null {
   if (!cfg.enabled) return null;
-  if (launch.customer) return { mode: "deny", cfg };
+  if (launch.customer) return { mode: "deny", cfg, launch: "customer" };
   if (launch.path === "company" || launch.path === "project") return null;
-  if (launch.path === "dispatch") return launch.workClass === "interactive" ? null : { mode: "ask", cfg };
-  return { mode: "deny", cfg };
+  if (launch.path === "dispatch") return launch.workClass === "interactive" ? null : { mode: "ask", cfg, launch: "dispatch" };
+  return { mode: "deny", cfg, launch: launch.path };
 }
 
 /** The rule an absolute path matches (`"CLAUDE.md"`, `".claude/"`, `"memory/"`), or undefined. The path as written and
@@ -171,4 +177,123 @@ export function instructionVerdict(tool: string, input: Record<string, unknown>,
     escalate: `A background run wants to change an instruction file that every later session reads: ${named(paths)}\n\n${instructionPreview(tool, input, g.cfg.previewChars)}\n\nAllow only if you want this change kept.`,
     fenced: true,
   };
+}
+
+// ---- The instruction check (spec 6): detect what the governor cannot see ----
+
+/** The file system the snapshot reads through; tests inject a fake that records every look. */
+export interface SnapshotFs {
+  /** Regular files under `dir`, at most `maxDepth` levels deep, as absolute paths. Missing dir -> []. */
+  list(dir: string, maxDepth: number): string[];
+  stat(path: string): { size: number; mtimeMs: number } | undefined;
+  /** The file's bytes, or undefined if unreadable. */
+  read(path: string, maxBytes: number): Buffer | undefined;
+  /** Tracked and untracked (not ignored) files of the repo, relative to `folder`; undefined if it is no repo. */
+  gitFiles(folder: string): string[] | undefined;
+}
+export interface InstructionSnapshot {
+  hashes: ReadonlyMap<string, string>;
+  truncated: boolean;
+}
+
+const LIST_DEPTH = 6;
+
+export const realSnapshotFs: SnapshotFs = {
+  list(dir, maxDepth) {
+    const out: string[] = [];
+    const walk = (d: string, depth: number): void => {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(d, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        const full = join(d, e.name);
+        if (e.isDirectory()) {
+          if (depth < maxDepth) walk(full, depth + 1);
+        } else if (e.isFile() || e.isSymbolicLink()) out.push(full);
+      }
+    };
+    walk(dir, 1);
+    return out;
+  },
+  stat(path) {
+    try {
+      const st = statSync(path);
+      return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  read(path, maxBytes) {
+    try {
+      const buf = readFileSync(path);
+      return buf.length <= maxBytes ? buf : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  gitFiles(folder) {
+    const out = git(folder, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
+    return out === undefined ? undefined : out.split("\0").filter(Boolean);
+  },
+};
+
+/** The files spec 6.2 names, in a fixed order, without duplicates. Nothing here reads file content. */
+function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, home: string): string[] {
+  const out = new Set<string>();
+  const add = (p: string): void => void out.add(p);
+  for (const name of cfg.names) add(join(folder, name));
+  for (const rel of fs.gitFiles(folder) ?? []) if (cfg.names.includes(basename(rel))) add(join(folder, rel));
+  for (const entry of cfg.check.claudeEntries) {
+    const p = join(folder, ".claude", entry);
+    add(p); // a file entry; a folder entry has no stat and is listed below
+    for (const f of fs.list(p, LIST_DEPTH)) add(f);
+  }
+  for (const f of fs.list(join(folder, ".codex"), LIST_DEPTH)) add(f);
+  for (const f of fs.list(join(folder, "memory"), 1)) if (f.endsWith(".md")) add(f);
+  for (const name of ["CLAUDE.md", "settings.json", "settings.local.json"]) add(join(home, ".claude", name));
+  for (const f of fs.list(join(home, ".claude", "projects", encodeCwd(folder), "memory"), LIST_DEPTH)) add(f);
+  add(join(home, ".codex", "config.toml"));
+  add(join(home, ".codex", "AGENTS.md"));
+  return [...out];
+}
+
+/** SHA-256 of each instruction file below the caps. A file over `maxFileBytes` is hashed by size and mtime, so its
+ *  content is never read. At most `maxFiles` files; `truncated` says the cap cut the list. */
+export function snapshotInstructions(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs = realSnapshotFs, home: string = homedir()): InstructionSnapshot {
+  const hashes = new Map<string, string>();
+  let truncated = false;
+  for (const path of candidatesOf(resolve(folder), cfg, fs, home)) {
+    const st = fs.stat(path);
+    if (!st) continue;
+    if (hashes.size >= cfg.check.maxFiles) {
+      truncated = true;
+      break;
+    }
+    const h = createHash("sha256");
+    if (st.size > cfg.check.maxFileBytes) h.update(`size:${st.size}:mtime:${st.mtimeMs}`);
+    else {
+      const bytes = fs.read(path, cfg.check.maxFileBytes);
+      if (!bytes) continue;
+      h.update(bytes);
+    }
+    hashes.set(path, h.digest("hex"));
+  }
+  return { hashes, truncated };
+}
+
+/** What changed between two snapshots, each list sorted. */
+export function instructionChanges(before: InstructionSnapshot, after: InstructionSnapshot): { changed: string[]; added: string[]; removed: string[] } {
+  const changed: string[] = [];
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const [p, h] of after.hashes) {
+    const was = before.hashes.get(p);
+    if (was === undefined) added.push(p);
+    else if (was !== h) changed.push(p);
+  }
+  for (const p of before.hashes.keys()) if (!after.hashes.has(p)) removed.push(p);
+  return { changed: changed.sort(), added: added.sort(), removed: removed.sort() };
 }

@@ -654,6 +654,8 @@ function loopRunExtras(
   resolveRunDeps?: () => RunDeps;
   freshSession?: boolean;
   gateResume?: (id: string) => Promise<string | undefined>;
+  /** Records the run's structured events (ADR-0094: the instruction check) in the ledger. */
+  onEvent?: (kind: string, data?: Record<string, unknown>) => void;
   check: GoalCheck;
   /** The engine-rendered operator answers for this fire's brief ("" = none). */
   answers: string;
@@ -683,6 +685,7 @@ function loopRunExtras(
   return {
     answers,
     resolveRunDeps,
+    ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) }); } } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
       ? async (id: string) => {

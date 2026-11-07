@@ -174,6 +174,12 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
     task: "The snapshot backup of {path} failed ({reason}). Read docs/backup.md and the reason, fix the cause (free space, a corrupt source, a timeout), and check that the next snapshot works.",
     doneWhen: "the cause is fixed and a new snapshot passes its integrity check, or what blocks it is reported",
   },
+  // An unattended run changed an instruction or memory file the governor could not see (ADR-0094).
+  instruction_changed: {
+    size: "standard",
+    task: "Review the change to {paths} made during {launch} on {date}; keep it, or restore it from git; report which.",
+    doneWhen: "the change is kept or restored from git, and the result says which",
+  },
   restart_gated: {
     size: "big",
     task: "Neo has changes that are built but not running: {title}. Check the change is ready (tests and types green on the branch), then list what a restart activates. Do NOT restart or reload Neo.",

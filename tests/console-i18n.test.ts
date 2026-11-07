@@ -362,3 +362,21 @@ test("CF.27 the console labels a customer todo through the catalogue (todo sheet
   expect(APP).toContain('"todoDetail.laneCustomer"');
   expect(APP).toContain('tx("queue.customerKind"');
 });
+
+
+// ADR-0094 (IF.21): the instruction_changed item in both catalogues; the Arabic item keeps the path left-to-right.
+test("IF.21 instruction_changed has a name, a reason and a next step in EN and AR; Arabic is translated", () => {
+  for (const part of ["kind", "why", "next"] as const) {
+    for (const m of [EN, AR]) expect(m.has(`att.${part}.instruction_changed`), `${part}`).toBe(true);
+    expect(AR.get(`att.${part}.instruction_changed`)).not.toBe(EN.get(`att.${part}.instruction_changed`));
+  }
+});
+
+test("IF.21 the rendered Arabic item shows the path as a left-to-right run, in the reason", () => {
+  const item = { id: 9, badge: "instruction_changed", title: "t", project: "gold", severity: "high", ageMs: 1, facts: { paths: "/home/gold/CLAUDE.md", launch: "loop", count: 1, since: 1 } };
+  for (const lang of ["ar", "en"] as const) {
+    const html = attentionRenderer(lang)(item);
+    expect(html, lang).toContain("<bdi>/home/gold/CLAUDE.md</bdi>");
+    expect(html, lang).not.toContain("{{");
+  }
+});

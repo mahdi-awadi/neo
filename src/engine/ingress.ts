@@ -173,6 +173,9 @@ export async function runCompanyBrief(
       {
         onMessage: (t) => void deps.reply(CUSTOMER_CHAT, t, company.name),
         onEscalation: async () => "deny", // customer-driven work never auto-performs risky actions
+        // The instruction check's event (ADR-0094) goes to the ledger, under this order.
+        // Only that event: a customer-driven run's other run events never enter the operator's ledger.
+        onEvent: (kind, data) => { if (kind === "instruction_files_changed") deps.ledger.recordEvent(kind, { orderId: order.id, folder: company.order.folder, ...(data ? { data } : {}) }); },
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),
       },
       opts.tainted

@@ -7,10 +7,13 @@ import { readGovernorCfg } from "../src/config";
 import { DEFAULT_GOVERNOR_CFG } from "../src/engine/governor";
 import {
   DEFAULT_INSTRUCTION_FILES_CFG,
+  instructionChanges,
   instructionFileOf,
   instructionGuardFor,
   instructionPreview,
   readInstructionFilesCfg,
+  snapshotInstructions,
+  type SnapshotFs,
 } from "../src/engine/instruction-files";
 import type { WorkClass } from "../src/engine/budget";
 import type { WorkerPathName } from "../src/config";
@@ -86,5 +89,76 @@ describe("instruction files: set, table, preview", () => {
     expect(c.instructionFiles).toEqual(DEFAULT_INSTRUCTION_FILES_CFG);
     expect(readGovernorCfg(undefined)).toEqual({ ...DEFAULT_GOVERNOR_CFG, instructionFiles: DEFAULT_INSTRUCTION_FILES_CFG });
     expect(readGovernorCfg({ instructionFiles: { previewChars: 9 } }).instructionFiles.previewChars).toBe(9);
+  });
+});
+
+// ---- The instruction check (IF.15, IF.16) ----
+
+/** A fake file system over a map path -> { text, mtimeMs }. Records every content read. */
+function fakeFs(files: Record<string, { text?: string; size?: number; mtimeMs?: number }>, git: string[] | undefined = []) {
+  const reads: string[] = [];
+  const fs: SnapshotFs = {
+    list: (dir, maxDepth) =>
+      Object.keys(files).filter((f) => f.startsWith(`${dir}/`) && f.slice(dir.length + 1).split("/").length <= maxDepth).sort(),
+    stat: (path) => {
+      const f = files[path];
+      return f ? { size: f.size ?? (f.text ?? "").length, mtimeMs: f.mtimeMs ?? 1 } : undefined;
+    },
+    read: (path) => {
+      reads.push(path);
+      const f = files[path];
+      return f ? Buffer.from(f.text ?? "") : undefined;
+    },
+    gitFiles: () => git,
+  };
+  return { fs, reads };
+}
+
+describe("instruction check: snapshot and diff", () => {
+  test("IF.15 only spec 6.2's files are read", () => {
+    const files: Record<string, { text: string }> = {};
+    for (const f of [
+      "/p/CLAUDE.md", "/p/sub/AGENTS.md", "/p/src/notes.md", "/p/.claude/settings.json", "/p/.claude/rules/x.md", "/p/.claude/worktrees/w/CLAUDE.md",
+      "/p/.claude/stuff.log", "/p/.codex/config.toml", "/p/memory/USER.md", "/p/memory/cache.ts", "/h/.claude/CLAUDE.md", "/h/.claude/settings.json",
+      "/h/.claude/projects/-p/memory/MEMORY.md", "/h/.claude/projects/-p/abc.jsonl", "/h/.claude/security/rules.json", "/h/.codex/config.toml", "/h/.codex/AGENTS.md",
+      "/h/.codex/sessions/s.jsonl",
+    ]) files[f] = { text: f };
+    const { fs, reads } = fakeFs(files, ["CLAUDE.md", "sub/AGENTS.md", "src/notes.md"]);
+    const snap = snapshotInstructions("/p", DEFAULT_INSTRUCTION_FILES_CFG, fs, "/h");
+    expect([...reads].sort()).toEqual([
+      "/h/.claude/CLAUDE.md", "/h/.claude/projects/-p/memory/MEMORY.md", "/h/.claude/settings.json", "/h/.codex/AGENTS.md", "/h/.codex/config.toml",
+      "/p/.claude/rules/x.md", "/p/.claude/settings.json", "/p/.codex/config.toml", "/p/CLAUDE.md", "/p/memory/USER.md", "/p/sub/AGENTS.md",
+    ]);
+    expect([...snap.hashes.keys()].sort()).toEqual([...reads].sort());
+    expect(snap.truncated).toBe(false);
+  });
+
+  test("IF.15 maxFiles stops the hashing and says truncated; a big file is hashed by size and mtime, never read", () => {
+    const five: Record<string, { text: string }> = {};
+    for (const n of ["a", "b", "c", "d", "e"]) five[`/p/memory/${n}.md`] = { text: n };
+    const small = snapshotInstructions("/p", { ...DEFAULT_INSTRUCTION_FILES_CFG, check: { ...DEFAULT_INSTRUCTION_FILES_CFG.check, maxFiles: 3 } }, fakeFs(five).fs, "/h");
+    expect(small.hashes.size).toBe(3);
+    expect(small.truncated).toBe(true);
+
+    const cfg = { ...DEFAULT_INSTRUCTION_FILES_CFG, check: { ...DEFAULT_INSTRUCTION_FILES_CFG.check, maxFileBytes: 10 } };
+    const big = (mtimeMs: number) => fakeFs({ "/p/CLAUDE.md": { text: "x".repeat(50), size: 50, mtimeMs } });
+    const a = big(1);
+    const b = big(2);
+    const h1 = snapshotInstructions("/p", cfg, a.fs, "/h").hashes.get("/p/CLAUDE.md");
+    const h2 = snapshotInstructions("/p", cfg, b.fs, "/h").hashes.get("/p/CLAUDE.md");
+    expect(h1).toBeDefined();
+    expect(h1).not.toBe(h2);
+    expect(a.reads).toEqual([]);
+  });
+
+  test("IF.16 instructionChanges lists changed, added and removed paths, sorted", () => {
+    const snap = (o: Record<string, string>) => ({ hashes: new Map(Object.entries(o)), truncated: false });
+    const before = snap({ "/p/CLAUDE.md": "1", "/p/AGENTS.md": "1", "/p/same.md": "1", "/p/B.md": "1", "/p/A.md": "1" });
+    const after = snap({ "/p/CLAUDE.md": "2", "/p/.claude/rules/x.md": "1", "/p/same.md": "1", "/p/B.md": "2", "/p/A.md": "2" });
+    expect(instructionChanges(before, after)).toEqual({
+      changed: ["/p/A.md", "/p/B.md", "/p/CLAUDE.md"],
+      added: ["/p/.claude/rules/x.md"],
+      removed: ["/p/AGENTS.md"],
+    });
   });
 });

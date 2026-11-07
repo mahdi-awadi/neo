@@ -29,7 +29,7 @@ import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
 import { basename } from "node:path";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
-import { instructionTargets, type InstructionGuard } from "./instruction-files";
+import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
 import {
   Codex,
@@ -262,6 +262,13 @@ export interface RunDeps {
   lane?: SessionLane;
   /** The cause gate of a bug-flow run (ADR-0086). Engine-side only — never sent to the SDK. */
   causeGate?: CauseGateCtx;
+  /** Instruction and memory files on an unattended path (ADR-0094): `null` = an operator path (no guard);
+   *  `undefined` = take the launch path's default (profileDeps). Engine-side only. */
+  instructionFiles?: InstructionGuard | null;
+  /** Instruction files the operator approved during this run; the check does not report them. The run makes one if absent. */
+  approvedInstructions?: Set<string>;
+  /** Test seam: the file system the instruction check reads. */
+  instructionFs?: SnapshotFs;
   /** Ends a single-shot run from outside (`runOrder` only): the Claude SDK's `abortController`
    *  option, the Codex turn's `signal`. Engine-side; consult runs abort on stall (ADR-0050). */
   abortController?: AbortController;
@@ -1376,14 +1383,58 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
   return c;
 }
 
+/** The instruction check around one guarded run (ADR-0094 spec 6): hash the instruction files before, compare when the
+ *  run ends, report what changed and the operator did not approve. A run with no guard reads nothing. It is an
+ *  observer: a failure in it never changes the run. */
+function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(): void } {
+  const guard = deps.instructionFiles;
+  if (!guard || !guard.cfg.check.enabled) return { deps, end() {} };
+  const approved = deps.approvedInstructions ?? new Set<string>();
+  const fs = deps.instructionFs ?? realSnapshotFs;
+  let before: ReturnType<typeof snapshotInstructions> | undefined;
+  try {
+    before = snapshotInstructions(order.folder, guard.cfg, fs);
+  } catch {
+    before = undefined;
+  }
+  return {
+    deps: { ...deps, approvedInstructions: approved },
+    end() {
+      if (!before) return;
+      try {
+        const after = snapshotInstructions(order.folder, guard.cfg, fs);
+        const c = instructionChanges(before, after);
+        const paths = [...c.changed, ...c.added, ...c.removed].filter((p) => !approved.has(p)).sort();
+        if (paths.length === 0) return;
+        handlers.onEvent?.("instruction_files_changed", {
+          project: basename(order.folder),
+          folder: order.folder,
+          launch: guard.launch ?? guard.mode,
+          paths: paths.slice(0, INSTRUCTION_EVENT_PATHS),
+          count: paths.length,
+          truncated: before.truncated || after.truncated,
+        });
+      } catch {
+        /* observer only */
+      }
+    },
+  };
+}
+const INSTRUCTION_EVENT_PATHS = 20;
+
 /** Single-shot: open `order.folder` and run one task to completion. */
 export async function runOrder(
   order: Order,
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): Promise<RunResult> {
-  if (deps.provider === "codex") return runCodexOrder(order, handlers, deps);
-  return runClaudeOrder(order, handlers, deps);
+  const check = beginInstructionCheck(order, handlers, deps);
+  try {
+    if (deps.provider === "codex") return await runCodexOrder(order, handlers, check.deps);
+    return await runClaudeOrder(order, handlers, check.deps);
+  } finally {
+    check.end();
+  }
 }
 
 async function runClaudeOrder(
@@ -1397,7 +1448,7 @@ async function runClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox });
+    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox, ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), h);
   };
@@ -1453,8 +1504,9 @@ export function startOrder(
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): SessionRun {
-  if (deps.provider === "codex") return startCodexOrder(order, handlers, deps);
-  return startClaudeOrder(order, handlers, deps);
+  const check = beginInstructionCheck(order, handlers, deps);
+  const run = deps.provider === "codex" ? startCodexOrder(order, handlers, check.deps) : startClaudeOrder(order, handlers, check.deps);
+  return { ...run, done: run.done.finally(() => check.end()) };
 }
 
 function startClaudeOrder(
@@ -1533,7 +1585,7 @@ function startClaudeOrder(
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox }) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox, ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
     return consumeStream(queryObj, tracked);
   };
 

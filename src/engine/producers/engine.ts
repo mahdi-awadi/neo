@@ -15,13 +15,14 @@ import type { HistoryCfg } from "../history/defaults";
 import type { ServiceReport } from "../history/indexer";
 import { operatorStep, type HistoryService } from "../history/services";
 import type { BackupState } from "../backup/schedule";
+import { DEFAULT_INSTRUCTION_FILES_CFG } from "../instruction-files";
 
 const HOUR = 3_600_000;
 
 /** Every kind this producer raises (the attention briefs need one template per kind). */
 export const ENGINE_KINDS = [
   "approval_stuck", "dispatch_spinning", "queue_paused", "thread_failed", "thread_waiting", "decision_stale", "ctx_window_suspect",
-  "history_off", "history_degraded", "backup_failed",
+  "history_off", "history_degraded", "backup_failed", "instruction_changed",
 ] as const;
 export type EngineKind = (typeof ENGINE_KINDS)[number];
 
@@ -90,6 +91,8 @@ export interface EngineProducerDeps {
   history?: { cfg: Pick<HistoryCfg, "embedder" | "vectors" | "degradedAlertMinutes">; services: () => { embedder: ServiceReport; vectors: ServiceReport } | undefined };
   /** The snapshot backup schedule's state (ADR-0067 Decision 8). */
   backups?: () => Pick<BackupState, "failing">;
+  /** How long an `instruction_files_changed` event stays an item (ADR-0094: `governor.instructionFiles.check.itemHours`). */
+  instructionItemHours?: number;
 }
 
 /** What the engine sees now, as drafts. */
@@ -215,8 +218,31 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
       });
     }
   });
+
+  // The instruction check's events (ADR-0094): one item per event for itemHours; the item resolves after that, and a
+  // dismissed one stays closed (its key is the event's row id).
+  kind("instruction_changed", () => {
+    const hours = deps.instructionItemHours ?? DEFAULT_INSTRUCTION_FILES_CFG.check.itemHours;
+    for (const e of ledger.listEvents({ kind: "instruction_files_changed", since: now - hours * HOUR, limit: PAGE_MAX + 1 }).slice(0, PAGE_MAX)) {
+      if (e.id === undefined) continue;
+      const d = e.data ?? {};
+      const paths = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === "string") : [];
+      if (paths.length === 0) continue;
+      const count = typeof d.count === "number" ? d.count : paths.length;
+      const shown = paths.slice(0, INSTRUCTION_PATHS_SHOWN).join(", ") + (count > INSTRUCTION_PATHS_SHOWN ? ` and ${count - INSTRUCTION_PATHS_SHOWN} more` : "");
+      const folder = typeof d.folder === "string" ? d.folder : e.folder;
+      const launch = typeof d.launch === "string" ? d.launch : "unattended";
+      draft({
+        ...at(folder), kind: "instruction_changed", key: String(e.id), severity: "high",
+        title: `Instruction files changed during an unattended run: ${shown}`,
+        facts: { paths: shown, count, launch, project: typeof d.project === "string" ? d.project : at(folder).project, at: e.at, since: e.at, date: new Date(e.at).toISOString().slice(0, 10) },
+      });
+    }
+  });
   return { drafts: out, failed };
 }
+
+const INSTRUCTION_PATHS_SHOWN = 3;
 
 /** One heartbeat step: read the drafts, reconcile them (ADR-0018). A kind whose read failed keeps
  *  its live rows as they are — a failed read never resolves anything. */

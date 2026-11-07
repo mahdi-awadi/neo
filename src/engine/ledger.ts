@@ -699,7 +699,7 @@ export interface Ledger {
     input?: { orderId?: string; sessionId?: string; folder?: string; data?: Record<string, unknown>; at?: number; cause?: Cause },
   ): void;
   /** Recent events, newest-first. Filter by kind and/or orderId; capped by `limit` (default 50). */
-  listEvents(opts?: { kind?: string; orderId?: string; limit?: number }): EngineEvent[];
+  listEvents(opts?: { kind?: string; orderId?: string; limit?: number; since?: number }): EngineEvent[];
   /** How many events of `kind` happened at or after `since` (one parameterized COUNT). Optional filters:
    *  `folder`, `project` (the event's `data.project`), and `unrefused` (skip events whose data has `refused`). */
   countEvents(opts: { kind: string; since: number; folder?: string; project?: string; unrefused?: boolean }): number;
@@ -1030,6 +1030,8 @@ export interface DispatcherReport {
 /** One structured engine event (diagnostic trail). `data` is small structured metadata —
  *  ids/counts/timings/error codes/short messages — NEVER a full message body. */
 export interface EngineEvent {
+  /** The event's row id (stable, unique): a producer keys an item by it. */
+  id?: number;
   kind: string;
   at: number;
   orderId?: string;
@@ -2118,13 +2120,18 @@ export function openLedger(
         where.push("order_id = ?");
         params.push(opts.orderId);
       }
+      if (opts.since !== undefined) {
+        where.push("at >= ?");
+        params.push(opts.since);
+      }
       const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
       params.push(opts.limit ?? 50);
       const rows = db
         .query(
-          `SELECT kind, at, order_id, session_id, folder, data FROM events ${clause} ORDER BY at DESC, rowid DESC LIMIT ?`,
+          `SELECT rowid AS id, kind, at, order_id, session_id, folder, data FROM events ${clause} ORDER BY at DESC, rowid DESC LIMIT ?`,
         )
         .all(...params) as Array<{
+        id: number;
         kind: string;
         at: number;
         order_id: string | null;
@@ -2142,6 +2149,7 @@ export function openLedger(
           }
         }
         return {
+          id: r.id,
           kind: r.kind,
           at: r.at,
           orderId: r.order_id ?? undefined,

@@ -95,6 +95,7 @@ import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { memoryTools } from "./memory-tool";
 import { profileDeps } from "./worker-profile";
+import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
 import type { RunningCall } from "./tool-calls";
@@ -1750,6 +1751,8 @@ export async function dispatchToProject(
       },
       profileDeps(providerCfg, "dispatch", {
         resume: gatedResume,
+        // Instruction and memory files (ADR-0094): interactive -> none, background -> ask, customer chat -> deny.
+        instructionFiles: instructionGuardFor({ path: "dispatch", workClass, customer }, providerCfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG),
         ...(causeGate ? { causeGate } : {}),
         codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same

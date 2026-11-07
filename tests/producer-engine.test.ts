@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { openLedger, type Ledger, type ThreadState } from "../src/engine/ledger";
 import { createRegistry, type Registry } from "../src/engine/registry";
-import { listOpen } from "../src/engine/attention";
+import { dismiss, listOpen } from "../src/engine/attention";
 import { engineDrafts, runEngineProducer, readAttentionCfg, ENGINE_KINDS, type EngineProducerDeps } from "../src/engine/producers/engine";
 import type { Order } from "../src/types";
 
@@ -188,10 +188,54 @@ test("a new ctx_window_suspect item also records one event naming the model and 
 });
 
 test("every kind the producer emits is listed in ENGINE_KINDS", () => {
-  expect([...ENGINE_KINDS].sort()).toEqual(["approval_stuck", "backup_failed", "ctx_window_suspect", "decision_stale", "dispatch_spinning", "history_degraded", "history_off", "queue_paused", "thread_failed", "thread_waiting"]);
+  expect([...ENGINE_KINDS].sort()).toEqual(["approval_stuck", "backup_failed", "ctx_window_suspect", "decision_stale", "dispatch_spinning", "history_degraded", "history_off", "instruction_changed", "queue_paused", "thread_failed", "thread_waiting"]);
 });
 
 test("readAttentionCfg: defaults, and only well-typed positive numbers are kept", () => {
   expect(readAttentionCfg(undefined)).toEqual({ queuePausedHours: 6, waitingHours: 12, decisionStaleHours: 24, failedLookbackHours: 72, keepResolvedDays: 30, snoozeHours: 24, listLines: 30, listButtons: 10, staleBranchDays: 21, worktreeIdleHours: 12, digestAt: "0 8 * * *" });
   expect(readAttentionCfg({ waitingHours: 2, decisionStaleHours: "x", queuePausedHours: -1 })).toMatchObject({ waitingHours: 2, decisionStaleHours: 24, queuePausedHours: 6 });
+});
+
+
+// ADR-0094 (IF.20): the instruction check's event becomes an attention item for itemHours.
+function instructionEvent(l: Ledger, at: number, over: Record<string, unknown> = {}): void {
+  l.recordEvent("instruction_files_changed", { at, folder: "/home/gold", data: { project: "gold", folder: "/home/gold", launch: "loop", paths: ["/home/gold/CLAUDE.md"], count: 1, truncated: false, ...over } });
+}
+
+test("IF.20 each instruction_files_changed event inside itemHours is one open high item", () => {
+  const { ledger, deps } = setup();
+  instructionEvent(ledger, T0);
+  instructionEvent(ledger, T0 + H, { paths: ["/home/gold/.claude/settings.json", "/home/gold/AGENTS.md"], count: 2, launch: "dispatch" });
+  runEngineProducer(deps, T0 + 2 * H);
+  const open = listOpen(ledger, { now: T0 + 2 * H }).filter((r) => r.kind === "instruction_changed");
+  expect(open).toHaveLength(2);
+  expect(new Set(open.map((r) => r.key)).size).toBe(2);
+  const first = open.find((r) => r.facts?.launch === "loop")!;
+  expect(first).toMatchObject({ source: "engine", severity: "high", project: "gold", folder: "/home/gold", title: "Instruction files changed during an unattended run: /home/gold/CLAUDE.md" });
+  expect(first.facts).toMatchObject({ paths: "/home/gold/CLAUDE.md", launch: "loop", project: "gold", at: T0, since: T0 });
+});
+
+test("IF.20 a dismissed item stays closed on the next scan; an event older than itemHours resolves its item", () => {
+  const { ledger, deps } = setup();
+  instructionEvent(ledger, T0);
+  instructionEvent(ledger, T0 + H);
+  runEngineProducer(deps, T0 + 2 * H);
+  const [a, b] = listOpen(ledger, { now: T0 + 2 * H });
+  dismiss(ledger, a!.id, T0 + 2 * H);
+  runEngineProducer(deps, T0 + 3 * H);
+  expect(listOpen(ledger, { now: T0 + 3 * H }).map((r) => r.id)).toEqual([b!.id]);
+  // itemHours is 72: at T0 + 73h the first event is outside the window, the second (T0 + H) is still inside.
+  runEngineProducer(deps, T0 + 73 * H);
+  expect(listOpen(ledger, { now: T0 + 73 * H }).map((r) => r.id)).toEqual([b!.id]);
+  runEngineProducer(deps, T0 + 74 * H);
+  expect(listOpen(ledger, { now: T0 + 74 * H })).toEqual([]);
+});
+
+test("IF.20 the item window follows instructionItemHours", () => {
+  const { ledger, deps } = setup({ instructionItemHours: 2 });
+  instructionEvent(ledger, T0);
+  runEngineProducer(deps, T0 + H);
+  expect(listOpen(ledger, { now: T0 + H })).toHaveLength(1);
+  runEngineProducer(deps, T0 + 3 * H);
+  expect(listOpen(ledger, { now: T0 + 3 * H })).toEqual([]);
 });

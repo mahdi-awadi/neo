@@ -758,3 +758,40 @@ test("review 1: a manual observe fire does not cut the worker's report at 220 ch
     expect(led.getMeta("loop:rem:answersThrough")).toBeUndefined();
   });
 }
+
+// ADR-0094 (IF.14): a loop run's deps carry the deny guard, an observe fire's too.
+test("IF.14 a loop run and an observe fire both carry the instruction-file deny guard", async () => {
+  const seen: Array<string | null | undefined> = [];
+  const run = async (_o: unknown, _h: unknown, d?: RunDeps) => {
+    seen.push(d?.instructionFiles === null ? null : d?.instructionFiles?.mode);
+    return okRun();
+  };
+  await startScheduledLoop(remLoop("/home/neo-if14"), { chatId: 1, reply: () => {}, cfg: loopCfg(), run, check: async () => ({ met: false, detail: "" }) });
+  const led = openLedger(":memory:");
+  led.setObserve("rem", true);
+  await startScheduledLoop({ ...remLoop("/home/neo-if14"), bounds: { maxIterations: 1 } }, { chatId: 1, reply: () => {}, store: led, cfg: withLoops(), run, check: async () => ({ met: false, detail: "" }) });
+  expect(seen).toEqual(["deny", "deny"]);
+});
+
+test("IF.19 a loop iteration records the instruction check's event in the ledger", async () => {
+  const led = openLedger(":memory:");
+  await startScheduledLoop({ ...remLoop("/home/neo-if19"), bounds: { maxIterations: 1 } }, {
+    chatId: 1, reply: () => {}, store: led, cfg: withLoops(),
+    run: async (_o, h) => { h.onEvent?.("instruction_files_changed", { project: "neo-if19", folder: "/home/neo-if19", launch: "loop", paths: ["/home/neo-if19/CLAUDE.md"], count: 1, truncated: false }); return okRun(); },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  const ev = led.listEvents({ kind: "instruction_files_changed" });
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data).toMatchObject({ count: 1 });
+});
+
+test("IF.19 a loop records only instruction_files_changed from its run events", async () => {
+  const led = openLedger(":memory:");
+  await startScheduledLoop({ ...remLoop("/home/neo-if19b"), bounds: { maxIterations: 1 } }, {
+    chatId: 1, reply: () => {}, store: led, cfg: withLoops(),
+    run: async (_o, h) => { h.onEvent?.("session_start", { folder: "/x" }); h.onEvent?.("instruction_files_changed", { paths: ["/x/CLAUDE.md"], count: 1 }); return okRun(); },
+    check: async () => ({ met: false, detail: "" }),
+  });
+  expect(led.listEvents({ kind: "instruction_files_changed" })).toHaveLength(1);
+  expect(led.listEvents({ kind: "session_start" })).toHaveLength(0);
+});
