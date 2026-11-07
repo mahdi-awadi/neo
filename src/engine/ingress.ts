@@ -211,7 +211,7 @@ export async function runCompanyBrief(
   if (result.sessionId && !opts.tainted) {
     deps.ledger.recordSession(order.id, result.sessionId, deps.cfg.providers?.ownWork);
   }
-  deps.meter.note({ costUsd: result.costUsd }, now());
+  deps.meter.note?.({ costUsd: result.costUsd }, now());
   deps.ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary ?? "");
   return result.summary || (result.ok ? "Done." : "The company couldn't complete that.");
 }

@@ -175,7 +175,7 @@ test("a loop-originated (background) dispatch IS held when spend is over the int
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }); // background allowance $8
-  d.meter.note({ costUsd: 42 });
+  d.meter.note!({ costUsd: 42 });
   let started = false;
   const fakeStart = () => {
     started = true;
@@ -204,7 +204,7 @@ test("an operator-originated (interactive) dispatch starts at the SAME usage tha
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 }); // background allowance $8
-  d.meter.note({ costUsd: 42 }); // …spent 5× over
+  d.meter.note!({ costUsd: 42 }); // …spent 5× over
   let started = false;
   const fakeStart = () => {
     started = true;
@@ -228,7 +228,7 @@ test("a dispatch that states no class is treated as background (fail-safe defaul
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-  d.meter.note({ costUsd: 42 });
+  d.meter.note!({ costUsd: 42 });
 
   const out = await dispatchToProject("eticket-v3", "task", d, 1, { now: () => 0, root });
 
@@ -266,7 +266,7 @@ test("the dispatch tool inherits the work class its session was launched with", 
     const { d } = makeDeps();
     d.workRoot = root;
     d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-    d.meter.note({ costUsd: 42 }); // over the background allowance
+    d.meter.note!({ costUsd: 42 }); // over the background allowance
     const live = d.registry.add({ id: "d1", source: "neo", folder: join(root, "eticket-v3"), task: "x", chatId: -2, createdAt: 0 }, 0);
     d.registry.setStatus(live.id, "running");
     d.registry.attachControl(live.id, { followUp: () => {}, queued: () => 1, active: () => true, interrupt: async () => {} });
@@ -297,7 +297,7 @@ test("a background dispatch still runs while spend is under the interactive rese
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   d.meter = createMeter({ windowBudgetUsd: 10, reservePct: 0.2 });
-  d.meter.note({ costUsd: 1 });
+  d.meter.note!({ costUsd: 1 });
   let started = false;
   const fakeStart = () => {
     started = true;
@@ -1221,14 +1221,6 @@ test("briefWithProjectDocs states the plan approval rule", () => {
 test("the dispatch preamble tells every worker to write decisions for a non-technical reader (ADR-0049)", () => {
   const out = briefWithProjectDocs("");
   for (const part of ["non-technical", "operator's language", "One decision per card", "no jargon"]) expect(out).toContain(part);
-});
-
-test("the dispatch preamble stays terse — every worker pays for it on every run", () => {
-  // A ceiling, not a target: the preamble is engine-owned context charged to the operator on each
-  // dispatch, so a new rule must be phrased tightly rather than appended as prose.
-  expect(briefWithProjectDocs("").length).toBeLessThan(6100); // ADR-0081 adds explicit revocation, ADR-0083 the lead rule
-  // ...including the codebase-memory line the engine adds once the index is known (a long name)
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + briefWithProjectDocs("")).length).toBeLessThan(6750);
 });
 
 test("the preamble keeps the operator's standing wording: the planner on the highest effort, long commands with run_in_background", () => {

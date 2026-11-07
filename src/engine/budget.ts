@@ -15,6 +15,8 @@
 // never call note() either — both mean measured spend under-reports. Worth fixing when the budget
 // becomes load-bearing; today it only gates dispatch + the scheduler.
 
+import type { RateLimitInfo } from "./usage";
+
 export interface Meter {
   /** True when BACKGROUND work (dispatches, loop fires, scheduled jobs) must pause because the
    *  window is spent down to the interactive reserve.
@@ -24,8 +26,9 @@ export interface Meter {
    *  exists to prevent (see docs/adr/0001-interactive-reserve-gates-background-work-only.md). The
    *  name carries the work class so no call site can gate the operator by accident. */
   shouldThrottleBackground(now?: number): boolean;
-  /** Record usage observed from a finished/streaming run. */
-  note(usage: { costUsd?: number; turns?: number }, now?: number): void;
+  /** Record usage observed from a finished/streaming run. Transition (W4 ADR-0090): it stays until T17/T20 move every
+   *  call site to the spend journal; T25 removes it. The ledger meter has none (the journal is the record). */
+  note?(usage: { costUsd?: number; turns?: number }, now?: number): void;
   /** USD spent within the current window (for `/status`). */
   spent(now?: number): number;
   /** The background allowance: `windowBudgetUsd × (1 - reservePct)`. The rest of the window is the
@@ -33,7 +36,17 @@ export interface Meter {
   allowance(): number;
   /** USD of non-reserved budget still available within the window (for `/status`). */
   remaining(now?: number): number;
+  /** Why background work is held right now, or undefined. The budget hold comes first. Only a ledger
+   *  meter has a window hold. */
+  hold?(now?: number): Hold | undefined;
 }
+
+/** The in-memory meter keeps `note` for tests and the bot's default parameter; the engine's meter
+ *  reads the spend journal and has no `note`. */
+/** The in-memory meter (it counts what `note` records). */
+export type NotedMeter = Meter & { note(usage: { costUsd?: number; turns?: number }, now?: number): void };
+/** The journal meter (ADR-0090): no `note` (the journal is the record), and it can name its hold. */
+export type LedgerMeter = Meter & { hold(now?: number): Hold | undefined };
 
 /**
  * `windowMs` omitted → charges accumulate forever (single ever-growing window).
@@ -44,7 +57,7 @@ export function createMeter(opts: {
   windowBudgetUsd: number;
   reservePct: number;
   windowMs?: number;
-}): Meter {
+}): NotedMeter {
   const available = opts.windowBudgetUsd * (1 - opts.reservePct);
   const { windowMs } = opts;
   const charges: Array<{ at: number; usd: number }> = [];
@@ -101,5 +114,114 @@ export function budgetHoldMessage(spentUsd: number, allowanceUsd: number): strin
     `allowance is spent this window, and the rest is reserved for your own turns. This dispatch was ` +
     `NOT queued; re-send it after the window rolls off, or open the project yourself with /open — ` +
     `your own turns are never held. Raise \`budgetWindowUsd\` if this fires too often.`
+  );
+}
+
+export type Hold =
+  | { kind: "budget"; spentUsd: number; allowanceUsd: number }
+  | { kind: "window"; type: string; share: number; /** epoch SECONDS, as the SDK reports it */ resetsAt: number };
+
+export type WindowHold = Extract<Hold, { kind: "window" }>;
+export type WindowGuardSetting = "off" | "observe" | "enforce";
+
+/** A utilization as a fraction; a value over 1 is a percent (spec 4.7). */
+function shareOf(u: number): number {
+  return u > 1 ? u / 100 : u;
+}
+
+/**
+ * The meter on the spend journal (ADR-0090). `spent` is the journal's USD over `windowMs`, so every
+ * meter on one ledger agrees and a restart loses nothing. Background work is held when the window is
+ * spent to the allowance (ADR-0001) or, with the guard on `enforce`, when a live limit window is at
+ * or over `1 - reservePct`. A journal read that throws holds background work (fail closed) and is
+ * reported once per outage; `heldByReserve` still keeps interactive work free.
+ */
+export function createLedgerMeter(o: {
+  costUsdIn: (since: number, until: number) => number;
+  windowBudgetUsd: number;
+  reservePct: number;
+  windowMs: number;
+  guard: () => WindowGuardSetting;
+  limits: () => RateLimitInfo[];
+  onWouldHold?: (h: WindowHold) => void;
+  onError?: (e: unknown) => void;
+  now?: () => number;
+}): LedgerMeter {
+  const available = o.windowBudgetUsd * (1 - o.reservePct);
+  const clock = o.now ?? Date.now;
+  const lineShare = 1 - o.reservePct;
+  const reported = new Set<string>();
+  let failing = false;
+
+  /** USD in the window; when the journal cannot be read, the allowance (fail closed: nothing left). */
+  function read(now: number): { usd: number; failed: boolean } {
+    try {
+      const usd = o.costUsdIn(now - o.windowMs, now);
+      failing = false;
+      return { usd, failed: false };
+    } catch (e) {
+      if (!failing) {
+        failing = true;
+        try {
+          o.onError?.(e);
+        } catch {
+          // reporting must never break the guard
+        }
+      }
+      return { usd: available, failed: true };
+    }
+  }
+
+  function windowHold(now: number): WindowHold | undefined {
+    const mode = o.guard();
+    if (mode === "off") return undefined;
+    let worst: WindowHold | undefined;
+    for (const l of o.limits()) {
+      if (typeof l.utilization !== "number" || typeof l.resetsAt !== "number" || !l.rateLimitType) continue;
+      if (l.resetsAt * 1000 <= now) continue;
+      const share = shareOf(l.utilization);
+      if (share < lineShare) continue;
+      if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
+    }
+    if (!worst) return undefined;
+    if (mode === "observe") {
+      const key = `${worst.type}:${worst.resetsAt}`;
+      if (!reported.has(key)) {
+        reported.add(key);
+        try {
+          o.onWouldHold?.(worst);
+        } catch {
+          // observing must never break the guard
+        }
+      }
+      return undefined;
+    }
+    return worst;
+  }
+
+  function hold(now: number = clock()): Hold | undefined {
+    const { usd, failed } = read(now);
+    if (failed || usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
+    return windowHold(now);
+  }
+
+  return {
+    spent: (now = clock()) => read(now).usd,
+    allowance: () => available,
+    remaining: (now = clock()) => Math.max(0, available - read(now).usd),
+    hold,
+    shouldThrottleBackground: (now = clock()) => hold(now) !== undefined,
+  };
+}
+
+/** The hold text for a refused background dispatch. Numbers and times are LTR isolates. */
+export function holdMessage(h: Hold): string {
+  if (h.kind === "budget") return budgetHoldMessage(h.spentUsd, h.allowanceUsd);
+  const iso = (t: string) => `\u2066${t}\u2069`;
+  return (
+    `⏸ Background work is on hold — the ${h.type} limit window is at ${iso(`${Math.round(h.share * 100)}%`)}, ` +
+    `and the rest is reserved for your own turns. It resets at ${iso(new Date(h.resetsAt * 1000).toISOString())}. ` +
+    `This dispatch was NOT queued; re-send it after the window resets, or open the project yourself with /open — ` +
+    `your own turns are never held.`
   );
 }

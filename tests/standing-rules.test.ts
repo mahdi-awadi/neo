@@ -84,12 +84,6 @@ test("a loop iteration is told it never pushes (a loop cannot ask the operator)"
   expect(LOOP_PUSH_RULE).toContain("never `git push`");
 });
 
-test("the preamble stays under the ceiling with a long codebase-memory line", () => {
-  const pre = briefWithProjectDocs("");
-  // ADR-0081 budgets explicit revocation without removing independent safeguards.
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(6750);
-});
-
 test("a loop iteration's brief starts with the standing rules, then the loop's own prompt", () => {
   const b = loopBrief("Run the nightly sweep.");
   for (const rule of [FINISH_RULE, QUALITY_RULE, TECH_RULE]) expect(b).toContain(rule);

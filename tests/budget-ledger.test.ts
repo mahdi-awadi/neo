@@ -1,0 +1,147 @@
+import { describe, expect, test } from "bun:test";
+import { createLedgerMeter, heldByReserve, holdMessage, budgetHoldMessage, type Hold } from "../src/engine/budget";
+import type { RateLimitInfo } from "../src/engine/usage";
+
+const HOUR = 3_600_000;
+const NOW = 1_800_000_000_000; // ms
+const FUTURE_S = NOW / 1000 + 3600;
+const PAST_S = NOW / 1000 - 3600;
+
+type Row = { at: number; usd: number };
+function journal(rows: Row[]) {
+  return (since: number, until: number) => rows.filter((r) => r.at >= since && r.at <= until).reduce((s, r) => s + r.usd, 0);
+}
+function make(over: Partial<Parameters<typeof createLedgerMeter>[0]> = {}) {
+  return createLedgerMeter({
+    costUsdIn: journal([]),
+    windowBudgetUsd: 10,
+    reservePct: 0.2,
+    windowMs: HOUR,
+    guard: () => "off",
+    limits: () => [],
+    ...over,
+  });
+}
+
+describe("ledger meter: spent and allowance (A.9)", () => {
+  const rows = [
+    { at: NOW - 2 * HOUR, usd: 5 }, // rolled off
+    { at: NOW - 30 * 60_000, usd: 3 },
+    { at: NOW - 10 * 60_000, usd: 2.5 },
+  ];
+  test("spent is the journal USD over the window; allowance as before", () => {
+    const m = make({ costUsdIn: journal(rows) });
+    expect(m.spent(NOW)).toBe(5.5);
+    expect(m.allowance()).toBeCloseTo(8);
+    expect(m.remaining(NOW)).toBeCloseTo(2.5);
+    expect("note" in m).toBe(false);
+  });
+  test("a second meter on the same journal agrees", () => {
+    const a = make({ costUsdIn: journal(rows) });
+    const b = make({ costUsdIn: journal(rows) });
+    expect(b.spent(NOW)).toBe(a.spent(NOW));
+    expect(b.shouldThrottleBackground(NOW)).toBe(a.shouldThrottleBackground(NOW));
+  });
+  test("throttles at the allowance and not below; heldByReserve spares interactive work", () => {
+    const under = make({ costUsdIn: journal([{ at: NOW - 1, usd: 7.99 }]) });
+    const over = make({ costUsdIn: journal([{ at: NOW - 1, usd: 8 }]) });
+    expect(under.shouldThrottleBackground(NOW)).toBe(false);
+    expect(over.shouldThrottleBackground(NOW)).toBe(true);
+    expect(heldByReserve("background", over, NOW)).toBe(true);
+    expect(heldByReserve("interactive", over, NOW)).toBe(false);
+    expect(heldByReserve("background", under, NOW)).toBe(false);
+  });
+  test("now defaults to the injected clock", () => {
+    const m = make({ costUsdIn: journal([{ at: NOW - 1, usd: 9 }]), now: () => NOW });
+    expect(m.shouldThrottleBackground()).toBe(true);
+    expect(m.hold()).toEqual({ kind: "budget", spentUsd: 9, allowanceUsd: 8 } satisfies Hold);
+  });
+  test("a thrown read holds background work once-reported, never interactive", () => {
+    const errs: unknown[] = [];
+    const m = make({
+      costUsdIn: () => {
+        throw new Error("db gone");
+      },
+      onError: (e) => errs.push(e),
+    });
+    expect(m.shouldThrottleBackground(NOW)).toBe(true);
+    expect(m.hold(NOW)?.kind).toBe("budget");
+    expect(m.spent(NOW)).toBeCloseTo(8);
+    expect(errs.length).toBe(1);
+    expect(heldByReserve("background", m, NOW)).toBe(true);
+    expect(heldByReserve("interactive", m, NOW)).toBe(false);
+  });
+});
+
+describe("ledger meter: window guard (A.10)", () => {
+  const limits = (u: number, resetsAt = FUTURE_S, type = "five_hour"): RateLimitInfo[] => [{ rateLimitType: type, utilization: u, resetsAt }];
+
+  test("off never holds", () => {
+    const m = make({ limits: () => limits(0.99) });
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+    expect(m.hold(NOW)).toBeUndefined();
+  });
+  test("enforce holds at or over 1 - reservePct, not below", () => {
+    const at = make({ guard: () => "enforce", limits: () => limits(0.8) });
+    const below = make({ guard: () => "enforce", limits: () => limits(0.79) });
+    expect(at.shouldThrottleBackground(NOW)).toBe(true);
+    expect(at.hold(NOW)).toEqual({ kind: "window", type: "five_hour", share: 0.8, resetsAt: FUTURE_S });
+    expect(below.shouldThrottleBackground(NOW)).toBe(false);
+    expect(heldByReserve("interactive", at, NOW)).toBe(false);
+    expect(heldByReserve("background", at, NOW)).toBe(true);
+  });
+  test("the budget hold comes first", () => {
+    const m = make({ guard: () => "enforce", limits: () => limits(0.95), costUsdIn: journal([{ at: NOW - 1, usd: 9 }]) });
+    expect(m.hold(NOW)?.kind).toBe("budget");
+  });
+  test("a stale window is ignored", () => {
+    const m = make({ guard: () => "enforce", limits: () => limits(0.99, PAST_S) });
+    expect(m.hold(NOW)).toBeUndefined();
+  });
+  test("a percent value is divided by 100", () => {
+    const m = make({ guard: () => "enforce", limits: () => limits(85) });
+    expect(m.hold(NOW)).toMatchObject({ kind: "window", share: 0.85 });
+    const low = make({ guard: () => "enforce", limits: () => limits(50) });
+    expect(low.hold(NOW)).toBeUndefined();
+  });
+  test("a window without utilization or reset is ignored; the fullest window is named", () => {
+    const m = make({
+      guard: () => "enforce",
+      limits: () => [{ rateLimitType: "five_hour" }, { rateLimitType: "seven_day", utilization: 0.9, resetsAt: FUTURE_S + 1 }, { rateLimitType: "seven_day_opus", utilization: 0.95, resetsAt: FUTURE_S + 2 }],
+    });
+    expect(m.hold(NOW)).toMatchObject({ type: "seven_day_opus", share: 0.95 });
+  });
+  test("observe never holds and reports once per (type, reset)", () => {
+    const seen: Array<Extract<Hold, { kind: "window" }>> = [];
+    let reset = FUTURE_S;
+    const m = make({ guard: () => "observe", limits: () => limits(0.9, reset), onWouldHold: (h) => seen.push(h) });
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+    expect(m.hold(NOW)).toBeUndefined();
+    m.hold(NOW);
+    expect(seen.length).toBe(1);
+    reset = FUTURE_S + 5000;
+    m.hold(NOW);
+    expect(seen.length).toBe(2);
+  });
+  test("the guard mode is read at each call", () => {
+    let mode: "off" | "enforce" = "off";
+    const m = make({ guard: () => mode, limits: () => limits(0.9) });
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+    mode = "enforce";
+    expect(m.shouldThrottleBackground(NOW)).toBe(true);
+  });
+});
+
+describe("holdMessage", () => {
+  test("the budget text is today's text", () => {
+    expect(holdMessage({ kind: "budget", spentUsd: 8.5, allowanceUsd: 8 })).toBe(budgetHoldMessage(8.5, 8));
+  });
+  test("the window text names the window, share and reset as LTR isolates", () => {
+    const t = holdMessage({ kind: "window", type: "five_hour", share: 0.85, resetsAt: FUTURE_S });
+    expect(t).toContain("five_hour");
+    expect(t).toContain("⁦" + "85%" + "⁩");
+    expect(t).toContain(new Date(FUTURE_S * 1000).toISOString());
+    expect(t).toContain("NOT queued");
+    expect(t).toContain("/open");
+  });
+});

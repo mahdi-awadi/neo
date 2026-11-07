@@ -695,6 +695,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
+    subagents: deps.cfg.subagents, // W4 §7: team agents' caps; absent = none
     historyCfg: deps.cfg.history, // W7: run commits and trailers settings for dispatched work; absent = the defaults
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
     projectMessage: (a) => sendProjectMessage(pipeline, a),
@@ -1127,7 +1128,7 @@ function startSession(
       registry.setSdkSessionId(registryId, result.sessionId, runDeps.provider);
       ledger.recordSession(order.id, result.sessionId, runDeps.provider);
     }
-    meter.note({ costUsd: result.costUsd }, now());
+    meter.note?.({ costUsd: result.costUsd }, now());
     ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
     recordRunHeads.end(ledger, order.id, order.folder);
     // Keep the project listed as idle; drop the dead handle so the next follow-up resumes.

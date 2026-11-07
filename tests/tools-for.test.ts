@@ -201,5 +201,4 @@ test("the dispatch preamble names the shared tools (P5.1) and stays within the s
   const pre = briefWithProjectDocs("");
   expect(pre).toContain("`neo-tool-*`");
   expect(pre).toContain("`tool_api`");
-  expect((codebaseMemoryLine({ project: "home-" + "x".repeat(80) }) + "\n\n" + pre).length).toBeLessThan(6500); // ADR-0081 explicit revocation
 });

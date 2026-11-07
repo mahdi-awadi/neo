@@ -135,7 +135,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
     );
     // The cost reaches the budget meter when the run ends — also for a run the stall bound gave up on
     // and aborted (the SDK reports what it spent up to the abort).
-    void run.then((r) => deps.meter?.note({ costUsd: r.costUsd }, Date.now())).catch(() => {});
+    void run.then((r) => deps.meter?.note?.({ costUsd: r.costUsd }, Date.now())).catch(() => {});
     const settled = (r: { ok: boolean; answer: string; reason?: string }, outcome: string, tokens?: RunResult["tokens"]) => {
       deps.ledger.recordOutcome(order.id, r.ok ? "done" : "failed", outcome);
       if (tokens && job.todoId !== undefined) deps.ledger.setOrderEnd?.(order.id, { tokens });

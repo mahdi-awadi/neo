@@ -202,7 +202,7 @@ export async function reviewChange(
       tokens = addTokens(tokens, result.tokens);
       if (Number.isFinite(result.costUsd) && result.costUsd > 0) {
         costUsd += result.costUsd;
-        d.meter?.note({ costUsd: result.costUsd });
+        d.meter?.note?.({ costUsd: result.costUsd });
       }
     }
     if (timedOut) error = `review timed out after ${rc.timeoutMs}ms`;

@@ -10,3 +10,7 @@ export const CUSTOMER_CHAT = -3;
 /** The pseudo-chat side-lane orders are recorded under (ADR-0057): never the folder's resume point,
  *  reload snapshot or consult fork, which all read SUB_CHAT. */
 export const SIDE_CHAT = -5;
+/** The pseudo-chat replay orders run under (W4 replay): the task-history firewall excludes it, so a replay never
+ *  counts as a task. Taken ids: -1 loop, judge and review runs; -2 SUB_CHAT; -3 CUSTOMER_CHAT; -4 the engine's trace (ENGINE_CHAT_ID);
+ *  -5 SIDE_CHAT; -6 this; -7 todo summaries. */
+export const REPLAY_CHAT = -6;

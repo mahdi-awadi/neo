@@ -6,6 +6,7 @@ import type { RunDeps } from "./session-runner";
 import { filterSdkEnv, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
 import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg } from "../config";
 import { implementerPrompt, plannerPrompt } from "./standing-rules";
+import { agentCaps } from "./agent-teams";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
@@ -18,7 +19,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "workerShell" | "ingress">>;
+  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">>;
 
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
@@ -70,6 +71,12 @@ export function profileDeps(
   if (supportsRunConfigField(d.provider, "effort") && p.effort && d.effort === undefined) d.effort = p.effort;
   if (supportsRunConfigField(d.provider, "skills") && p.skills !== undefined && d.skills === undefined) d.skills = p.skills;
   if (supportsRunConfigField(d.provider, "maxTurns") && p.maxTurns && d.maxTurns === undefined) d.maxTurns = p.maxTurns;
+  // W4: helper-agent and task-budget controls are Claude SDK only; a Codex run drops them. Unset stays unset.
+  if (sdkProvider(d.provider) === "subscription") {
+    if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
+    if (p.maxConcurrentSubagents !== undefined && d.maxConcurrentSubagents === undefined) d.maxConcurrentSubagents = p.maxConcurrentSubagents;
+    if (p.taskBudgetTokens && d.taskBudgetTokens === undefined) d.taskBudgetTokens = p.taskBudgetTokens;
+  }
   // The operator's standing out-of-folder write approval is own work only (ADR-0012): ingress runs
   // customer-driven briefs, so it keeps the fence.
   if (path !== "ingress" && cfg.governor && d.outOfFolderWrites === undefined) {
@@ -98,8 +105,8 @@ export function profileDeps(
     const impl = readImplementerCfg(cfg.implementer);
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
-      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model, effort: planner.effort },
-      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel, effort: impl.effort },
+      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model, effort: planner.effort, ...agentCaps(cfg.subagents?.planner) },
+      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel, effort: impl.effort, ...agentCaps(cfg.subagents?.implementer) },
       ...(d.agents ?? {}),
     };
   }

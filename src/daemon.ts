@@ -162,7 +162,7 @@ async function main(): Promise<void> {
       cfg: todoSummaryCfg, model: pinnedModel(cfg.models, todoSummaryCfg.model) ?? todoSummaryCfg.model,
       provider: () => cfg.providers.ownWork,
       mayRun: () => !summaryGate.meter?.shouldThrottleBackground() && !summaryGate.cooldown?.activeAt(Date.now()),
-      noteCost: (costUsd) => summaryGate.meter?.note({ costUsd }),
+      noteCost: (costUsd) => summaryGate.meter?.note?.({ costUsd }),
     }),
     lanes: () => cfg.lanes ?? DEFAULT_LANES_CFG,
     pr: prCfg,

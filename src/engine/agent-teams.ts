@@ -9,6 +9,17 @@
 // brief with `teamLeadPreamble` is entirely driven by dispatch's opt-in `team` flag, so the default
 // single-worker path is unchanged.
 import type { AgentDefinition } from "@anthropic-ai/claude-agent-sdk";
+import type { SubagentCaps } from "./efficiency-cfg";
+import { RETURN_CONTRACT } from "./standing-rules";
+
+/** The config caps as definition fields: only a value > 0 is set (0 = no cap, spec §7), so an unset cap leaves
+ *  the definition exactly as it was. */
+export function agentCaps(caps?: Partial<SubagentCaps>): Pick<AgentDefinition, "maxTurns" | "autoCompactWindow"> {
+  return {
+    ...(caps?.maxTurns && caps.maxTurns > 0 ? { maxTurns: caps.maxTurns } : {}),
+    ...(caps?.autoCompactWindow && caps.autoCompactWindow > 0 ? { autoCompactWindow: caps.autoCompactWindow } : {}),
+  };
+}
 
 /** The tools each teammate gets: read/search the repo, write/edit code, run the toolchain.
  *  Deliberately the same governed set a normal worker has — the governor + path-fence still judge
@@ -16,7 +27,7 @@ import type { AgentDefinition } from "@anthropic-ai/claude-agent-sdk";
 const TEAM_TOOLS = ["Read", "Write", "Edit", "Bash", "Grep", "Glob"];
 
 /** Server-side engineer: owns APIs, data models, migrations, and the shared contract file. */
-const backend: AgentDefinition = {
+const backendBase: AgentDefinition = {
   description:
     "Backend engineer. Owns the server side: HTTP/RPC APIs, data models, business logic, " +
     "database schema + migrations, and the shared API contract file the frontend builds against.",
@@ -29,11 +40,11 @@ const backend: AgentDefinition = {
     "the lead assigned to you — never edit the frontend's files. You cannot message the frontend " +
     "directly (no inter-agent messaging is available); the contract file IS your hand-off. Make the " +
     "smallest change that satisfies the brief and leave the build/tests green before reporting back " +
-    "to the lead with a one-line summary of what you changed and where the contract lives.",
+    "to the lead with a one-line summary of what you changed and where the contract lives.\n" + RETURN_CONTRACT,
 };
 
 /** Client-side engineer: owns UI/client code and consumes the backend's contract. */
-const frontend: AgentDefinition = {
+const frontendBase: AgentDefinition = {
   description:
     "Frontend engineer. Owns the client side: UI, components, client-side state, and the API " +
     "client code that consumes the backend's shared API contract.",
@@ -46,11 +57,16 @@ const frontend: AgentDefinition = {
     "edit backend files. You cannot message the backend directly (no inter-agent messaging is " +
     "available); the contract file is the interface between you. Make the smallest change that " +
     "satisfies the brief and leave the build/tests green before reporting back to the lead with a " +
-    "one-line summary of what you built.",
+    "one-line summary of what you built.\n" + RETURN_CONTRACT,
 };
 
 /** The opt-in frontend+backend team, handed to the SDK as `agents` for a team dispatch. */
-export const frontendBackend: Record<string, AgentDefinition> = { backend, frontend };
+export function frontendBackend(caps?: Partial<Record<"backend" | "frontend", Partial<SubagentCaps>>>): Record<string, AgentDefinition> {
+  return {
+    backend: { ...backendBase, tools: [...(backendBase.tools ?? [])], ...agentCaps(caps?.backend) },
+    frontend: { ...frontendBase, tools: [...(frontendBase.tools ?? [])], ...agentCaps(caps?.frontend) },
+  };
+}
 
 /**
  * Prefix a brief with lead-orchestration instructions for the frontend+backend team: delegate by

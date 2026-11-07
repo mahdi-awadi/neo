@@ -3,6 +3,12 @@
 // exported here. The verification section is appended after the brief when the project's mode is not `off`;
 // the verbatim section carries the operator's own words when `verbatimOrder` is on.
 import type { AcceptanceItem } from "./acceptance";
+import type { BriefCarrier } from "./efficiency-cfg";
+import type { OrderSize } from "./order-size";
+import {
+  BIG_HEAD, BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
+  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, STANDARD_HEAD, standingRulesBlock,
+} from "./standing-rules";
 import type { RequiredKind, WorkKind } from "./verdict";
 import type { Frozen } from "./verify-policy";
 
@@ -102,4 +108,83 @@ export function verificationSection(i: VerificationSectionInput): string {
 export function verbatimSection(text: string, maxChars: number): string {
   const body = text.length > maxChars ? `${text.slice(0, maxChars)}\n[… cut at ${maxChars} characters]` : text;
   return `${VERBATIM_START}\n${body}\n${VERBATIM_END}`;
+}
+
+// ---- The brief carrier (WCCA W4 spec §3.7 and §5, ADR-0091) -----------------------------------------------------------
+
+/** How the shared rules reach the worker: in the brief itself (today), or in the cached system prompt. */
+export type Carrier = BriefCarrier;
+
+/** The size's workflow paragraphs, then the task. No shared rules: those are the rules block's (`system` carrier). */
+export function orderBody(size: OrderSize, task: string): string {
+  if (size === "quick") return `${QUICK_HEAD}The order:\n${task}`;
+  if (size === "standard") return `${STANDARD_HEAD}The order:\n${task}`;
+  return BIG_HEAD + BIG_TAIL + task;
+}
+
+/** The dispatch preamble of an order's size with its task, as the `brief` carrier sends it (ADR-0072): byte for byte
+ *  what `briefForSize` always returned. The shared paragraphs are one block; quick keeps its own short ones. */
+export function sizedBrief(size: OrderSize, task: string): string {
+  if (size === "quick") {
+    return (
+      QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
+      QUICK_ASK_PARAGRAPH + QUICK_ALIVE_PARAGRAPH + `The order:\n${task}`
+    );
+  }
+  if (size === "standard") return `${STANDARD_HEAD}${standingRulesBlock()}\n\nThe order:\n${task}`;
+  return `${BIG_HEAD}${standingRulesBlock()}\n\n${BIG_TAIL}${task}`;
+}
+
+export interface BriefParts {
+  size: OrderSize;
+  /** The lane or team text plus the task, as dispatch builds it. */
+  task: string;
+  /** The codebase-memory line. */
+  codebaseLine?: string;
+  /** The operator's own words section. */
+  verbatim?: string;
+  /** The context-handoff note. */
+  handoff?: string;
+  /** The notes block, or the held live notes on a kept resume. Carries its own trailing blank line. */
+  notes?: string;
+  /** The tools hint. Carries its own trailing blank line. */
+  tools?: string;
+  /** The memory snapshot. */
+  memory?: string;
+  /** The verification section. */
+  verification?: string;
+  /** Codex `system` carrier only: the thread already holds the rules block in its history, so leave it out. */
+  resumedCodexThread?: boolean;
+}
+
+export interface AssembledBrief {
+  prompt: string;
+  /** Claude `system` carrier only: the text appended to the system prompt. */
+  systemAppend?: string;
+}
+
+/** The one brief assembly.
+ *  - `brief`: today's dispatch bytes. Prefixes stack in the order they were added: the codebase-memory line, the handoff,
+ *    the tools hint, the notes, the memory, then the sized brief, then the verbatim and verification sections.
+ *    `tools` and `notes` carry their own trailing blank line, as their builders always returned them.
+ *  - `system`: the body (spec §5.2 order, each part once, a blank line between, a missing part leaves no gap). Claude gets
+ *    the rules block as `systemAppend`; Codex gets it in front of the body on a new thread. */
+export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude" | "codex"): AssembledBrief {
+  if (carrier === "brief") {
+    let out = sizedBrief(p.size, p.task);
+    if (p.memory) out = `${p.memory}\n\n${out}`;
+    if (p.notes) out = p.notes + out;
+    if (p.tools) out = p.tools + out;
+    if (p.handoff) out = `${p.handoff}\n\n${out}`;
+    if (p.codebaseLine) out = `${p.codebaseLine}\n\n${out}`;
+    const after = [p.verbatim, p.verification].filter((x): x is string => !!x);
+    return { prompt: after.length > 0 ? `${out}\n\n${after.join("\n\n")}` : out };
+  }
+  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.handoff, p.notes, p.tools, p.memory, p.verification]
+    .filter((x): x is string => !!x)
+    .map((x) => x.trimEnd())
+    .join("\n\n");
+  const block = standingRulesBlock();
+  if (provider === "claude") return { prompt: body, systemAppend: block };
+  return { prompt: p.resumedCodexThread ? body : `${block}\n\n${body}` };
 }

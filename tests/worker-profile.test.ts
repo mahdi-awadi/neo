@@ -195,3 +195,60 @@ test("IF.11 the guard takes its set from governor.instructionFiles; enabled:fals
   expect(profileDeps(withGov(custom), "loop").instructionFiles?.cfg.names).toEqual(["NOTES.md"]);
   expect(profileDeps(withGov({ ...custom, enabled: false }), "loop").instructionFiles).toBeNull();
 });
+
+// ---- T16: helper-agent caps and the profile pass-through (AC S.1, S.4) ----
+import { implementerPrompt, plannerPrompt, RETURN_CONTRACT } from "../src/engine/standing-rules";
+
+test("T16: no subagent caps set → the planner and implementer definitions carry no caps", () => {
+  const d = profileDeps(cfg, "dispatch");
+  for (const n of ["planner", "implementer"] as const) {
+    expect("maxTurns" in d.agents![n]).toBe(false);
+    expect("autoCompactWindow" in d.agents![n]).toBe(false);
+  }
+});
+
+test("T16: subagents caps > 0 land on the planner and implementer definitions", () => {
+  const subagents = {
+    planner: { maxTurns: 12, autoCompactWindow: 120000 }, implementer: { maxTurns: 40, autoCompactWindow: 0 },
+    backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
+  };
+  const d = profileDeps({ ...cfg, subagents }, "project");
+  expect(d.agents!.planner.maxTurns).toBe(12);
+  expect(d.agents!.planner.autoCompactWindow).toBe(120000);
+  expect(d.agents!.implementer.maxTurns).toBe(40);
+  expect("autoCompactWindow" in d.agents!.implementer).toBe(false);
+});
+
+test("T16: the engine-shipped planner and implementer prompts end with the return contract exactly once", () => {
+  const d = profileDeps(cfg, "dispatch");
+  for (const p of [d.agents!.planner.prompt, d.agents!.implementer.prompt, plannerPrompt(), implementerPrompt()]) {
+    expect(p.endsWith(RETURN_CONTRACT)).toBe(true);
+    expect(p.split(RETURN_CONTRACT).length - 1).toBe(1);
+  }
+});
+
+test("T16: subagentCacheTtl, maxConcurrentSubagents and taskBudgetTokens pass through when set, and not when unset", () => {
+  const set = { ...cfg, workers: { ...cfg.workers, dispatch: { subagentCacheTtl: "1h" as const, maxConcurrentSubagents: 2, taskBudgetTokens: 500000 } } };
+  const d = profileDeps(set, "dispatch");
+  expect(d.subagentCacheTtl).toBe("1h");
+  expect(d.maxConcurrentSubagents).toBe(2);
+  expect(d.taskBudgetTokens).toBe(500000);
+  const none = profileDeps(cfg, "dispatch");
+  expect("subagentCacheTtl" in none).toBe(false);
+  expect("maxConcurrentSubagents" in none).toBe(false);
+  expect("taskBudgetTokens" in none).toBe(false);
+});
+
+test("T16: maxConcurrentSubagents 0 (no limit) still passes through; a caller's value wins", () => {
+  const set = { ...cfg, workers: { ...cfg.workers, dispatch: { maxConcurrentSubagents: 0 } } };
+  expect(profileDeps(set, "dispatch").maxConcurrentSubagents).toBe(0);
+  expect(profileDeps(set, "dispatch", { maxConcurrentSubagents: 3 }).maxConcurrentSubagents).toBe(3);
+});
+
+test("T16: the pass-through fields are dropped for a provider that does not support them (Codex)", () => {
+  const set = { ...cfg, workers: { ...cfg.workers, dispatch: { subagentCacheTtl: "1h" as const, maxConcurrentSubagents: 2, taskBudgetTokens: 500000 } } };
+  const d = profileDeps({ ...set, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } }, "dispatch");
+  expect("subagentCacheTtl" in d).toBe(false);
+  expect("maxConcurrentSubagents" in d).toBe(false);
+  expect("taskBudgetTokens" in d).toBe(false);
+});

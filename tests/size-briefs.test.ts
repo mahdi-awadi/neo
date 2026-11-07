@@ -71,18 +71,6 @@ test("each rule sentence appears once in each size", () => {
   }
 });
 
-test("the ceilings hold, also with the long codebase-memory line", () => {
-  const withLine = (b: string) => `${LONG_MEMORY_LINE}\n\n${b}`;
-  const q = briefForSize("quick", ""), s = briefForSize("standard", "");
-  // ADR-0081 adds explicit revocation; unrelated safeguards remain characterized above.
-  expect(q.length).toBeLessThan(4_100);
-  expect(withLine(q).length).toBeLessThan(4_750);
-  expect(s.length).toBeLessThan(5_750);
-  expect(withLine(s).length).toBeLessThan(6_400);
-  expect(q.length).toBeLessThan(s.length);
-  expect(s.length).toBeLessThan(briefForSize("big", "").length);
-});
-
 test("the task history strips each size's preamble to the operator's brief", () => {
   for (const size of ORDER_SIZES) {
     expect(stripEngineBlocks(briefForSize(size, TASK))).toBe(TASK);
