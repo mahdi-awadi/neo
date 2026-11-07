@@ -6,6 +6,7 @@
 import type { AttentionFacts, AttentionRow } from "./ledger";
 import { attentionBrief } from "./attention-briefs";
 import { CODED_FACTS, factsOf } from "./attention-facts";
+import { CONVENTIONAL_PREFIX_RE, REPEATED_SCOPE_RE } from "./pr-facts";
 // The console's EN catalogue is the one source of badge names; Telegram (English) reads the same text.
 import EN from "../frontends/web/locales/en/console.json";
 
@@ -33,8 +34,8 @@ export interface AttentionExplain {
 /** A PR title, plain: a repeated scope `(x)(x)` collapsed, a conventional prefix (`chore(deps):`) dropped,
  *  a Dependabot "bump X from A to B" read as "X A → B". */
 export function plainPrTitle(raw: string): { title: string; dep?: { name: string; from: string; to: string } } {
-  let t = raw.trim().replace(/(\([^()]*\))\1+/g, "$1");
-  t = t.replace(/^[a-z]+(\([^()]*\))?!?:\s*/i, "");
+  let t = raw.trim().replace(REPEATED_SCOPE_RE, "$1");
+  t = t.replace(CONVENTIONAL_PREFIX_RE, "");
   const bump = /^bump (\S+) from (\S+) to (\S+)/i.exec(t);
   if (bump) return { title: `${bump[1]} ${bump[2]} → ${bump[3]}`, dep: { name: bump[1]!, from: bump[2]!, to: bump[3]! } };
   return { title: t ? t[0]!.toUpperCase() + t.slice(1) : raw };
@@ -58,7 +59,11 @@ export function explainAttention(row: AttentionRow): AttentionExplain {
   if (row.kind === "pr_open" && typeof facts.prTitle === "string") {
     const p = plainPrTitle(facts.prTitle);
     plain = p.title;
-    if (p.dep) {
+    // A dependency PR's own facts (the producer writes them, W3) come first; the title is for older rows.
+    if (typeof facts.dep === "string" && typeof facts.from === "string" && typeof facts.to === "string") {
+      badge = "dep_update_pr";
+      plain = `${facts.dep} ${facts.from} → ${facts.to}`;
+    } else if (p.dep) {
       badge = "dep_update_pr";
       Object.assign(facts, { dep: p.dep.name, from: p.dep.from, to: p.dep.to });
     }

@@ -38,7 +38,8 @@ function identity(r: AttentionRow): { stem: string; version: number[] } | undefi
     if (typeof f.dep === "string" && f.to !== undefined) {
       const v = /^v?(\d+(?:\.\d+)*)/.exec(String(f.to));
       // A monorepo bumps one package per folder ("… in /app"): the folder is part of what it is.
-      const dir = /\sin\s(\/\S*)\s*$/.exec(String(f.prTitle ?? ""))?.[1] ?? "";
+      // The dependency PR's own facts name the folder (W3); a row written before them has it in its title.
+      const dir = typeof f.dir === "string" ? f.dir : (/\sin\s(\/\S*)\s*$/.exec(String(f.prTitle ?? ""))?.[1] ?? "");
       return v ? { stem: `dep:${f.dep}@${dir}`, version: v[1]!.split(".").map(Number) } : undefined;
     }
   }

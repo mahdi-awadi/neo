@@ -101,6 +101,11 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
     task: "Review PR #{pr} in this project ({prTitle}). Read its diff, its CI and what it changes. A dependency update: merge it when CI is green and the app builds and its tests pass, else close it with the reason. Any other PR: review it, then merge it or comment with what must change.",
     doneWhen: "PR #{pr} is merged, or closed or commented with a stated reason",
   },
+  dep_updates: {
+    size: "standard",
+    task: "Put the open minor and patch dependency updates for branch {base} in this project on one new local branch, install, run the type check and the tests, and fix what breaks. Commit locally; never push or merge on GitHub (that needs the operator's fresh approval).",
+    doneWhen: "one local branch holds the updates with green checks, or a stated reason why an update cannot be taken",
+  },
   pr_review_requested: {
     size: "standard",
     task: "PR #{pr} waits for your review ({prTitle}). Read the diff, run its tests, and post a review: approve, or request changes with the reasons.",

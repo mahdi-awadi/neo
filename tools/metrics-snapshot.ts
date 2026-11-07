@@ -13,8 +13,10 @@ import { Database } from "bun:sqlite";
 import { LEDGER_PATH, verificationsOfOrder, verifiedRowsOf } from "../src/engine/ledger";
 import { verifiedLine, verifiedStats, type VerifiedStats } from "../src/engine/verify-metrics";
 import { totalTokens } from "../src/engine/session-runner";
+import { prMetrics } from "../src/engine/pr-metrics";
 
 const DAY_MS = 86_400_000;
+/** Shown only for a ledger below v21, which has no PR data (W3, ADR-0097). */
 const NOTE = "mergedAgentPrsPerWeek is 0 until W3 produces the data.";
 /** The ledger event the incident tick records when a fixed incident is seen again (incidents.ts). */
 const REOPENED_EVENT = "incident_reopened";
@@ -45,8 +47,17 @@ export interface Snapshot {
   verified: VerifiedStats | null;
   /** `incident_reopened` events in the window (W2). */
   reopenedIncidents: number;
-  mergedAgentPrsPerWeek: 0;
-  note: string;
+  /** PR metrics (W3, spec §11); zeros and `note` on a ledger below v21. A ratio with no PR behind it is null. */
+  mergedAgentPrsPerWeek: number;
+  medianHoursReadyToMerge: number | null;
+  /** Merged agent PRs with no ready time (left out of the median). */
+  mergedWithoutReady: number;
+  interventionsPerPr: number | null;
+  roundsPerPr: number | null;
+  depOpen: number;
+  depMedianAgeDays: number | null;
+  depOldestDays: number | null;
+  note?: string;
 }
 
 type Acc = { n: number; ok: number; withTokens: number; tokenSum: number };
@@ -151,6 +162,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
     .all(sinceMs, nowMs) as Array<{ at: number }>;
   for (const r of decisions) bump(r.at, (b) => b.interventions++);
 
+  const pr = prMetrics(db, sinceMs, nowMs);
   return {
     since: dayOf(sinceMs),
     until: dayOf(nowMs),
@@ -158,8 +170,15 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number): S
     total: finishBucket(total),
     verified: verifiedOf(db, sinceMs, nowMs),
     reopenedIncidents: reopenedOf(db, sinceMs, nowMs),
-    mergedAgentPrsPerWeek: 0,
-    note: NOTE,
+    mergedAgentPrsPerWeek: pr.mergedAgentPrsPerWeek,
+    medianHoursReadyToMerge: pr.medianHoursReadyToMerge ?? null,
+    mergedWithoutReady: pr.mergedWithoutReady,
+    interventionsPerPr: pr.interventionsPerPr ?? null,
+    roundsPerPr: pr.roundsPerPr ?? null,
+    depOpen: pr.depOpen,
+    depMedianAgeDays: pr.depMedianAgeDays ?? null,
+    depOldestDays: pr.depOldestDays ?? null,
+    ...(pr.available ? {} : { note: NOTE }),
   };
 }
 
@@ -190,7 +209,14 @@ export function renderText(s: Snapshot): string {
   ];
   for (const [k, c] of Object.entries(s.total.byWorkClass)) lines.push(`  ${k}: ${c.dispatches} dispatches, ok ${pct(c.okRate)}, ${f(c.tokensPerDispatch)} tokens/dispatch`);
   if (s.verified) lines.push(verifiedLine(s.verified));
-  lines.push(`reopenedIncidents: ${s.reopenedIncidents}  mergedAgentPrsPerWeek: ${s.mergedAgentPrsPerWeek}  (${s.note})`);
+  lines.push(`reopenedIncidents: ${s.reopenedIncidents}  mergedAgentPrsPerWeek: ${f(s.mergedAgentPrsPerWeek, 2)}${s.note ? `  (${s.note})` : ""}`);
+  if (!s.note) {
+    lines.push(
+      `agent PRs: ${f(s.medianHoursReadyToMerge, 1)} h ready to merge (median, ${s.mergedWithoutReady} without a ready time), ` +
+        `${f(s.interventionsPerPr, 2)} interventions/PR, ${f(s.roundsPerPr, 2)} rounds/PR`,
+    );
+    lines.push(`dependency PRs: ${s.depOpen} open, median age ${f(s.depMedianAgeDays, 1)} d, oldest ${f(s.depOldestDays, 1)} d`);
+  }
   return lines.join("\n");
 }
 

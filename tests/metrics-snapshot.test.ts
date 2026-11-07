@@ -69,7 +69,7 @@ test("metricsSnapshot: per day and total numbers", () => {
   expect(s.total.windowShare.five_hour).toBe(0.7);
   expect(s.reopenedIncidents).toBe(0);
   expect(s.mergedAgentPrsPerWeek).toBe(0);
-  expect(s.note).toContain("W3");
+  expect(s.note).toBeUndefined(); // a v21 ledger has the PR data: the "until W3" note is gone
   expect(renderText(s)).toContain("2026-11-01");
 });
 
@@ -212,10 +212,36 @@ test("T27 reopenedIncidents counts incident_reopened events in the window only; 
   const s = metricsSnapshot(db, SINCE, NOW);
   expect(s.reopenedIncidents).toBe(2);
   expect(JSON.parse(JSON.stringify(s)).reopenedIncidents).toBe(2);
-  expect(s.note).toContain("mergedAgentPrsPerWeek");
-  expect(s.note).toContain("W3");
-  expect(s.note).not.toContain("W2");
+  expect(s.note).toBeUndefined(); // W3: the PR data is in the ledger, the "until W3" note is gone
   const text = renderText(s);
   expect(text).toContain("reopenedIncidents: 2");
-  expect(text).toContain("W3");
+  expect(text).not.toContain("until W3");
+});
+
+test("W3 M.1: the snapshot reports the PR metrics from the ledger, in text and JSON; a ledger below v21 keeps zeros and the old note", () => {
+  const { db } = fixture();
+  const link = (id: number, mergedAt: number, rounds: number) =>
+    db.query(
+      `INSERT INTO pr_links (id, repo, number, project, folder, origin, title, url, head_branch, base_branch, state, rounds, created_at, updated_at, merged_at)
+       VALUES (?, 'o/r', ?, 'p', '/f', 'agent', 't', 'u', 'h', 'main', 'merged', ?, 1, 1, ?)`,
+    ).run(id, id, rounds, mergedAt);
+  link(1, D1, 2);
+  link(2, D2, 0);
+  const s = metricsSnapshot(db, SINCE, NOW); // window: 2.5 days
+  expect(s.mergedAgentPrsPerWeek).toBeCloseTo(2 / (2.5 / 7));
+  expect(s.roundsPerPr).toBe(1);
+  expect(s.mergedWithoutReady).toBe(2);
+  expect(s.depOpen).toBe(0);
+  expect(s.note).toBeUndefined();
+  expect(renderText(s)).toContain("mergedAgentPrsPerWeek: 5.6");
+  expect(renderText(s)).not.toContain("until W3");
+  const json = JSON.parse(JSON.stringify(s));
+  expect(json).toMatchObject({ roundsPerPr: 1, depOpen: 0, medianHoursReadyToMerge: null, interventionsPerPr: 1 });
+  // A ledger without pr_links (below v21): zeros and the old note, no throw.
+  const old = new Database(":memory:");
+  old.run(`CREATE TABLE events (kind TEXT NOT NULL, at INTEGER NOT NULL, order_id TEXT, session_id TEXT, folder TEXT, data TEXT)`);
+  old.run(`CREATE TABLE decisions (id TEXT, kind TEXT, created_at INTEGER)`);
+  const o = metricsSnapshot(old, SINCE, NOW);
+  expect(o.mergedAgentPrsPerWeek).toBe(0);
+  expect(o.note).toContain("until W3");
 });

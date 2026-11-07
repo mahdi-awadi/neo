@@ -2,7 +2,7 @@
 // resolved by the engine (dismissed, so it stays closed while still seen), with the reason recorded. No
 // branch or PR is touched.
 import { test, expect } from "bun:test";
-import { openLedger, type AttentionDraft } from "../src/engine/ledger";
+import { openLedger, type AttentionDraft, type AttentionRow } from "../src/engine/ledger";
 import { reconcile } from "../src/engine/attention";
 import { compareVersions, stemOf, supersededBy } from "../src/engine/supersede";
 
@@ -83,4 +83,18 @@ test("a series of dependency PRs for one package: the older target version is su
   const pr = (id: number, n: number, title: string) =>
     ({ id, project: "p", folder: "/p", source: "github", kind: "pr_open", key: String(n), title: `PR #${n}: ${title}`, severity: "normal", firstSeen: 1, lastSeen: 1, dismissed: false, facts: { pr: n, prTitle: title } }) as never;
   expect(supersededBy([pr(1, 30, "chore(deps): bump expo-localization from 57.0.1 to 58.0.4"), pr(2, 31, "chore(deps): bump expo-localization from 57.0.1 to 58.0.5"), pr(3, 32, "feat: refunds")])).toEqual([{ id: 1, by: 2 }]);
+});
+
+test("W3 T13: a dependency PR's identity comes from its facts (dep, to, dir); an older row keeps the title path", () => {
+  const pr = (id: number, facts: Record<string, string | number>, title = "PR: Update"): AttentionRow => ({
+    id, project: "gold", folder: "/g", source: "github", kind: "pr_open", key: String(id), title, severity: "normal", firstSeen: 0, lastSeen: 0, dismissed: false, facts,
+  });
+  const rows = [
+    pr(1, { pr: 1, prTitle: "Update", dep: "pg", from: "8.1.0", to: "8.2.0", dir: "/api" }),
+    pr(2, { pr: 2, prTitle: "Update", dep: "pg", from: "8.1.0", to: "8.3.0", dir: "/api" }),
+    pr(3, { pr: 3, prTitle: "Update", dep: "pg", from: "8.1.0", to: "8.0.1", dir: "/web" }), // other folder: its own thing
+    pr(4, { pr: 4 }, "PR #4: bump zod from 3.0.0 to 3.1.0 in /app"),
+    pr(5, { pr: 5 }, "PR #5: bump zod from 3.0.0 to 3.2.0 in /app"),
+  ];
+  expect(supersededBy(rows)).toEqual([{ id: 1, by: 2 }, { id: 4, by: 5 }]);
 });

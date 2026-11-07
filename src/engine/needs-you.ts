@@ -47,6 +47,7 @@ const CLASS: Record<string, AttentionClass> = {
   incident_source_refused: "needs_you",
   // An agent or the engine handles these; they never raise the badge.
   pr_open: "housekeeping",
+  dep_updates: "housekeeping", // W3 §9: grouped dependency PRs; the dependency card is the action
   pr_review_requested: "housekeeping",
   issue_open: "housekeeping",
   dependabot: "housekeeping",

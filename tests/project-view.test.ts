@@ -403,3 +403,19 @@ test("review 8: projectView carries incident counts only when there are some; th
   expect(renderProject(v, NOW, { maxLines: 40 })).toContain("incidents: 1 open · 1 reopened");
   expect(renderProject({ ...v, incidents: undefined }, NOW, { maxLines: 40 })).not.toContain("incidents:");
 });
+
+test("grouped dependency rows leave the attention counts and the list; the group stands for them (ADR-0097)", async () => {
+  const s = setup();
+  s.registry.add(order(s.dir), NOW - 1000);
+  const d = { project: "gold", folder: s.dir, source: "github" as const, title: "t" };
+  reconcile(s.ledger, "github", "gold", [
+    { ...d, kind: "pr_open", key: "1", title: "one", severity: "normal", facts: { pr: 1, grouped: 1 } },
+    { ...d, kind: "pr_open", key: "2", title: "two", severity: "normal", facts: { pr: 2, grouped: 1 } },
+    { ...d, kind: "pr_open", key: "3", title: "three", severity: "normal", facts: { pr: 3 } },
+    { ...d, kind: "dep_updates", key: "main", title: "group", severity: "normal", facts: { count: 2 } },
+  ], NOW);
+  const sum = projectSummary(s.deps, "gold", NOW)!;
+  expect(sum.attention).toEqual({ high: 0, normal: 2, low: 0 });
+  const v = (await projectView(s.deps, "gold", NOW))!;
+  expect(v.attention.map((a) => a.title).sort()).toEqual(["group", "three"]);
+});

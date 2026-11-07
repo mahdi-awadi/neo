@@ -167,3 +167,12 @@ test("item 14: the English reason says 'and N more' from the catalogue, only whe
   expect(whyEn(f(0), 1000)).not.toContain("more");
   expect(whyEn(f(0), 1000)).toContain("unattended loop run"); // the launch reads from the catalogue
 });
+
+test("W3 T13: a dependency PR's facts win over its title (ADR-0097); a row without them still reads from the title", () => {
+  const e = explainAttention(row({ source: "github", kind: "pr_open", key: "40", title: "PR #40: Update lodash", facts: { pr: 40, prTitle: "Update lodash", dep: "lodash", from: "4.17.20", to: "4.17.21", grouped: 1 } }));
+  expect(e.badge).toBe("dep_update_pr");
+  expect(e.plain).toBe("lodash 4.17.20 → 4.17.21");
+  expect(e.facts).toMatchObject({ dep: "lodash", to: "4.17.21" });
+  const plain = explainAttention(row({ source: "github", kind: "pr_open", key: "41", title: "PR #41: Update lodash", facts: { pr: 41, prTitle: "Update lodash" } }));
+  expect(plain.badge).toBe("pr_open");
+});

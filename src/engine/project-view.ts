@@ -275,7 +275,8 @@ function projectNeeds(d: Omit<ProjectViewDeps, "read">, name: string, all: Needs
 function common(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, now: number, all?: NeedsYouItem[]) {
   const session = part("session", name, () => d.registry.findByFolder(folder), undefined);
   const queue = part("queue", name, () => activeTodos(d.ledger, folder), []);
-  const open = part("attention", name, () => listOpen(d.ledger, { project: name, now }), []);
+  // A dependency PR the group card stands for (`grouped: 1`, ADR-0097) is not counted or listed on its own.
+  const open = part("attention", name, () => listOpen(d.ledger, { project: name, now }).filter((r) => r.facts?.grouped !== 1), []);
   const threads = part("threads", name, () => recentThreads(d.ledger, name), []);
   // Fail closed: a read that throws leaves the needs-you list unknown, and the badge says attention.
   const needs = part("needsYou", name, () => projectNeeds(d, name, all ?? allNeedsYou(d, now)), undefined);

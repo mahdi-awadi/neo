@@ -6,8 +6,11 @@
 import type { AttentionDraft } from "../ledger";
 import type { GitRead, GitResult } from "../git-read";
 import type { ProjectCfg } from "./git";
+import { DEFAULT_PR_CFG, type PrCfg } from "../pr-cfg";
+import { PR_LIST_FIELDS, ecosystemOf, isDependencyPr, jumpOf, parseDepTitle, parsePrList, rollupState } from "../pr-facts";
+import type { PrFacts } from "../pr-types";
 
-export const GITHUB_KINDS = ["pr_open", "pr_review_requested", "ci_failed", "issue_open", "dependabot", "code_scanning", "secret_scanning"] as const;
+export const GITHUB_KINDS = ["pr_open", "pr_review_requested", "ci_failed", "issue_open", "dependabot", "code_scanning", "secret_scanning", "dep_updates"] as const;
 export type GithubKind = (typeof GITHUB_KINDS)[number];
 
 /** The issue label that marks Neo's issues when a project sets none. */
@@ -21,10 +24,14 @@ export interface GithubScanInput {
   cfg: ProjectCfg;
   /** The branches that matter (the git scan's tracked branches): CI on them counts, and is high. */
   tracked: string[];
+  /** The `pr` config (deps detection and its switch). Absent: the defaults, which are off. */
+  pr?: PrCfg;
 }
 
 export interface GithubScan {
   drafts: AttentionDraft[];
+  /** The open PRs, typed (empty when the list read failed). The link sync reads them. */
+  prs: PrFacts[];
   failed: Set<GithubKind>;
   /** Read, but cut at its limit: its drafts count, and its other live rows are kept. */
   partial: Set<GithubKind>;
@@ -55,14 +62,15 @@ export async function githubDrafts(read: GitRead, i: GithubScanInput): Promise<G
   const unavailable = new Set<GithubKind>();
   let rateLimited = false;
   let error: string | undefined;
+  const pr = i.pr ?? DEFAULT_PR_CFG;
   const at = { project: i.project, folder: i.folder, source: "github" as const, severity: "normal" as const };
   const draft = (d: Omit<AttentionDraft, "project" | "folder" | "source" | "severity" | "kind"> & { kind: GithubKind; severity?: AttentionDraft["severity"] }): void =>
     void drafts.push({ ...at, ...d });
 
   const repo = await read.gh(i.folder, ["repo", "view", "--json", "nameWithOwner,url"]);
   if (!repo.ok) {
-    if (NO_GITHUB.test(repo.err ?? "")) return { drafts: [], failed, partial, unavailable, github: false, rateLimited: false };
-    return { drafts: [], failed: new Set(GITHUB_KINDS), partial, unavailable, github: true, rateLimited: RATE_LIMIT.test(repo.err ?? ""), error: repo.err || "gh failed" };
+    if (NO_GITHUB.test(repo.err ?? "")) return { drafts: [], prs: [], failed, partial, unavailable, github: false, rateLimited: false };
+    return { drafts: [], prs: [], failed: new Set(GITHUB_KINDS), partial, unavailable, github: true, rateLimited: RATE_LIMIT.test(repo.err ?? ""), error: repo.err || "gh failed" };
   }
 
   /** One JSON list read for `kinds`: undefined when it failed (its kinds are marked failed). A list
@@ -96,9 +104,14 @@ export async function githubDrafts(read: GitRead, i: GithubScanInput): Promise<G
   const LIMIT = Number(LIST_LIMIT);
   type Item = { number: number; title: string; url: string };
 
-  for (const p of (await json<Item & { isDraft?: boolean }>(["pr_open"], ["pr", "list", "--state", "open", "--limit", LIST_LIMIT, "--json", "number,title,url,isDraft"], LIMIT)) ?? []) {
-    draft({ kind: "pr_open", key: String(p.number), title: `PR #${p.number}${p.isDraft ? " (draft)" : ""}: ${p.title}`, url: p.url, facts: { pr: p.number, prTitle: p.title, draft: p.isDraft ? 1 : 0 } });
+  // The PR facts are made after the alerts are read: a dependency PR's `fixesAlert` needs them.
+  let repoName = "";
+  try {
+    repoName = (JSON.parse(repo.out || "{}") as { nameWithOwner?: string }).nameWithOwner ?? "";
+  } catch {
+    repoName = "";
   }
+  const prs = parsePrList(await json<unknown>(["pr_open"], ["pr", "list", "--state", "open", "--limit", LIST_LIMIT, "--json", PR_LIST_FIELDS], LIMIT), repoName);
   for (const p of (await json<Item>(["pr_review_requested"], ["pr", "list", "--state", "open", "--search", "review-requested:@me", "--limit", LIST_LIMIT, "--json", "number,title,url"], LIMIT)) ?? []) {
     draft({ kind: "pr_review_requested", key: String(p.number), title: `PR #${p.number} waits for your review: ${p.title}`, url: p.url, facts: { pr: p.number, prTitle: p.title } });
   }
@@ -129,10 +142,13 @@ export async function githubDrafts(read: GitRead, i: GithubScanInput): Promise<G
   }
 
   const ALERTS_PAGE = 100;
+  const depAlerts: Array<{ pkg: string; number: number; severity: string }> = [];
   const alerts = (path: string) => ["api", `repos/{owner}/{repo}/${path}?state=open&per_page=${ALERTS_PAGE}`];
   const highSev = (s?: string) => s === "critical" || s === "high";
-  for (const a of (await json<{ number: number; html_url: string; security_advisory?: { severity?: string; summary?: string } }>(["dependabot"], alerts("dependabot/alerts"), ALERTS_PAGE, true)) ?? []) {
-    draft({ kind: "dependabot", key: String(a.number), severity: highSev(a.security_advisory?.severity) ? "high" : "normal", title: `dependabot #${a.number} (${a.security_advisory?.severity ?? "?"}): ${a.security_advisory?.summary ?? ""}`, url: a.html_url, facts: { alert: a.number, severity: a.security_advisory?.severity ?? "?", summary: a.security_advisory?.summary ?? "" } });
+  for (const a of (await json<{ number: number; html_url: string; dependency?: { package?: { name?: string } }; security_advisory?: { severity?: string; summary?: string } }>(["dependabot"], alerts("dependabot/alerts"), ALERTS_PAGE, true)) ?? []) {
+    const pkg = a.dependency?.package?.name;
+    if (pkg) depAlerts.push({ pkg, number: a.number, severity: a.security_advisory?.severity ?? "?" });
+    draft({ kind: "dependabot", key: String(a.number), severity: highSev(a.security_advisory?.severity) ? "high" : "normal", title: `dependabot #${a.number} (${a.security_advisory?.severity ?? "?"}): ${a.security_advisory?.summary ?? ""}`, url: a.html_url, facts: { alert: a.number, severity: a.security_advisory?.severity ?? "?", summary: a.security_advisory?.summary ?? "", ...(pkg ? { package: pkg } : {}) } });
   }
   for (const a of (await json<{ number: number; html_url: string; rule?: { description?: string; security_severity_level?: string } }>(["code_scanning"], alerts("code-scanning/alerts"), ALERTS_PAGE, true)) ?? []) {
     draft({ kind: "code_scanning", key: String(a.number), severity: highSev(a.rule?.security_severity_level) ? "high" : "normal", title: `code scanning #${a.number}: ${a.rule?.description ?? ""}`, url: a.html_url, facts: { alert: a.number, severity: a.rule?.security_severity_level ?? "?", summary: a.rule?.description ?? "" } });
@@ -141,8 +157,61 @@ export async function githubDrafts(read: GitRead, i: GithubScanInput): Promise<G
     draft({ kind: "secret_scanning", key: String(a.number), severity: "high", title: `secret leaked #${a.number}: ${a.secret_type_display_name ?? "secret"}`, url: a.html_url, facts: { alert: a.number, secretType: a.secret_type_display_name ?? "secret" } });
   }
 
+  prDrafts(prs, pr, depAlerts, draft);
+
   const ignore = new Set(i.cfg.ignoreKinds ?? []);
-  return { drafts: drafts.filter((d) => !ignore.has(d.kind)), failed, partial, unavailable, github: true, rateLimited, ...(error ? { error: rateLimited ? `GitHub rate limit: ${error}` : error } : {}) };
+  return { drafts: drafts.filter((d) => !ignore.has(d.kind)), prs, failed, partial, unavailable, github: true, rateLimited, ...(error ? { error: rateLimited ? `GitHub rate limit: ${error}` : error } : {}) };
+}
+
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, moderate: 2, low: 1 };
+
+/** The `pr_open` drafts and, with `pr.deps.enabled`, the dependency facts and one `dep_updates` draft per
+ *  base branch (spec §6.2). A dependency PR's row is `grouped: 1`: the group stands for it. */
+function prDrafts(
+  prs: PrFacts[],
+  cfg: PrCfg,
+  alerts: Array<{ pkg: string; number: number; severity: string }>,
+  draft: (d: { kind: GithubKind; key: string; title: string; url?: string; facts: Record<string, string | number> }) => void,
+): void {
+  const groups = new Map<string, { numbers: number[]; major: number; minor: number; patch: number; unknown: number; failing: number }>();
+  for (const p of prs) {
+    const ci = rollupState(p.checks, cfg.reactions.failConclusions);
+    const facts: Record<string, string | number> = { pr: p.number, prTitle: p.title, draft: p.isDraft ? 1 : 0 };
+    if (p.author.login) facts.author = p.author.login;
+    if (p.author.isBot) facts.bot = 1;
+    if (p.headBranch) facts.head = p.headBranch;
+    if (p.baseBranch) facts.base = p.baseBranch;
+    facts.ci = ci;
+    if (cfg.deps.enabled && isDependencyPr(p, cfg.deps)) {
+      const t = parseDepTitle(p.title);
+      let jump: ReturnType<typeof jumpOf> = "unknown";
+      if (t.kind === "single") {
+        jump = jumpOf(t.from, t.to);
+        Object.assign(facts, { dep: t.name, from: t.from, to: t.to, ...(t.dir ? { dir: t.dir } : {}) });
+        const hit = alerts.filter((a) => a.pkg === t.name).sort((a, b) => (SEVERITY_RANK[b.severity] ?? 0) - (SEVERITY_RANK[a.severity] ?? 0))[0];
+        if (hit) Object.assign(facts, { fixesAlert: hit.number, fixesSeverity: hit.severity });
+      } else if (t.kind === "multi") {
+        Object.assign(facts, { deps: t.names.join(", "), count: t.names.length, ...(t.dir ? { dir: t.dir } : {}) });
+      } else if (t.kind === "group") {
+        Object.assign(facts, { group: t.group, ...(t.count !== undefined ? { count: t.count } : {}), ...(t.dir ? { dir: t.dir } : {}) });
+      }
+      const eco = ecosystemOf(p.headBranch);
+      Object.assign(facts, { bot: 1, jump, grouped: 1, ...(eco ? { ecosystem: eco } : {}) });
+      const g = groups.get(p.baseBranch) ?? { numbers: [], major: 0, minor: 0, patch: 0, unknown: 0, failing: 0 };
+      g.numbers.push(p.number);
+      g[jump]++;
+      if (ci === "failure") g.failing++;
+      groups.set(p.baseBranch, g);
+    }
+    draft({ kind: "pr_open", key: String(p.number), title: `PR #${p.number}${p.isDraft ? " (draft)" : ""}: ${p.title}`, url: p.url, facts });
+  }
+  for (const [base, g] of groups) {
+    draft({
+      kind: "dep_updates", key: base,
+      title: `${g.numbers.length} dependency updates (${g.major} major, ${g.failing} failing checks)`,
+      facts: { count: g.numbers.length, major: g.major, minor: g.minor, patch: g.patch, unknown: g.unknown, failing: g.failing, base, prs: g.numbers.join(",") },
+    });
+  }
 }
 
 /** Config `github` (config.json): how often the scan runs and how long one git/gh call may take. */
