@@ -1,10 +1,13 @@
 /**
- * Verb registry and host-side validation (spec §5.5). T14 owns the framework plus `version`, `status` and `job`;
- * T15 registers the rest into `readHandlers` and `jobRunners`. Names in a request are NAME_RE-safe, so errors may
+ * Verb registry and host-side validation (spec §5.5). T14 owns the framework plus `version` and `job`; T15 adds
+ * `status`, `health`, `logs` and the job runners `pull`, `backup`, `migrate` and `up`. Names in a request are NAME_RE-safe, so errors may
  * echo them; nothing else from a request is echoed.
  */
+import { statfsSync } from "node:fs";
 import { JOB_VERBS, type ErrorCode, type RequestOf, type Verb } from "../../../src/engine/deploy-protocol";
-import type { Driver, JobCtx, JobOutcome } from "./drivers/driver";
+import { readHealth } from "./drivers/health";
+import { pullImages, readLogs, runBackup, runMigrate } from "./drivers/docker";
+import type { Driver, JobCtx, JobOutcome, RunningService } from "./drivers/driver";
 import type { HostConfig, HostProjectCfg } from "./host-config";
 import type { ShimDeps } from "./jobs";
 import { readRecord, runningJobs } from "./jobs";
@@ -59,25 +62,68 @@ readHandlers.version = async (_req, { cfg }) => ({
   ok: true, data: { shim: SHIM_VERSION, build: SHIM_BUILD, protocol: PROTOCOL, host: cfg.host, env: cfg.env, platform: platform() },
 });
 
+/** Free space under the state directory in MB; undefined when the filesystem cannot be read. */
+function diskFreeMb(dir: string): number | undefined {
+  try {
+    const st = statfsSync(dir);
+    return Math.floor((st.bavail * st.bsize) / 1_048_576);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The Docker server version, or null when the daemon does not answer. */
+async function dockerVersion(exec: ShimDeps["exec"]): Promise<string | null> {
+  const r = await exec(["docker", "version", "--format", "{{.Server.Version}}"]);
+  const v = r.stdout.trim();
+  return r.exit === 0 && v ? v : null;
+}
+
 readHandlers.status = (async (req: RequestOf<"status">, { cfg, d }) => {
   const names = req.project ? [req.project] : Object.keys(cfg.projects);
   const projects: Record<string, unknown> = {};
   for (const n of names) {
     const p = cfg.projects[n];
     if (!p) continue;
-    const services = await d.drivers[p.driver].running(p).catch(() => []);
-    projects[n] = { driver: p.driver, services };
+    const found = await d.drivers[p.driver].running(p).catch(() => undefined);
+    // Every configured service is listed: no container is "missing", an unreadable driver is "unknown".
+    const services = Object.entries(p.services).map(([name, s]): RunningService =>
+      found?.find((r) => r.name === name) ?? { name, repo: s.repo, state: found ? "missing" : "unknown", restarts: 0 });
+    projects[n] = {
+      driver: p.driver, services,
+      migrate: p.migrate ? { service: p.migrate.service } : null, backup: p.backup !== undefined,
+      metrics: p.metrics !== undefined, logs: { allowed: p.logs?.allowed === true },
+    };
   }
   return {
     ok: true,
     data: {
-      host: cfg.host, env: cfg.env, platform: platform(), projects,
+      host: cfg.host, env: cfg.env, platform: platform(), docker: await dockerVersion(d.exec),
+      diskFreeMb: diskFreeMb(d.stateDir), projects,
       ops: readOps(d.stateDir, cfg.limits.opsLogKeep, STATUS_OPS_LIMIT, OPS_VERBS)
         .map((e) => ({ opId: e.opId, verb: e.verb, project: e.project, at: e.at, ok: e.ok })),
       locks: heldLocks(d.stateDir, d.now()), jobs: runningJobs(d.stateDir),
     },
   };
 }) as ReadHandler;
+
+readHandlers.health = (async (req: RequestOf<"health">, { d, p }) => {
+  if (!p) return { ok: false, code: "internal", message: "no project" };
+  return { ok: true, data: await readHealth(req, p, { exec: d.exec, now: d.now }) };
+}) as ReadHandler;
+
+readHandlers.logs = (async (req: RequestOf<"logs">, { d, cfg, p }) => {
+  if (!p) return { ok: false, code: "internal", message: "no project" };
+  return readLogs(req, p, { exec: d.exec, cfg });
+}) as ReadHandler;
+
+jobRunners.pull = (req, p, c) => pullImages(req as RequestOf<"pull">, p, c.ctx);
+jobRunners.backup = (req, p, c) => runBackup(req, p, c.ctx);
+jobRunners.migrate = (req, p, c) => runMigrate(req as RequestOf<"migrate">, p, c.ctx);
+jobRunners.up = (req, p, c) => {
+  const r = req as RequestOf<"up">;
+  return c.driver.apply(p, r.images, r.services, c.ctx);
+};
 
 readHandlers.job = (async (req: RequestOf<"job">, { d, cfg }) => {
   const rec = readRecord(d.stateDir, req.job);

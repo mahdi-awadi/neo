@@ -6,6 +6,7 @@
  * Flags `--config <path>` and `--state <dir>` come from the trusted authorized_keys command line or from the shim.
  */
 import { JOB_VERBS, MAX_REQUEST_BYTES, decodeCommand, type Verb } from "../../../src/engine/deploy-protocol";
+import { composeDriver } from "./drivers/compose";
 import { realExec, realSpawnDetached } from "./exec";
 import { DEFAULT_LIMITS, checkConfig, realStat } from "./host-config";
 import { runJob, startJob, type ShimDeps } from "./jobs";
@@ -88,7 +89,7 @@ export function realDeps(argv: string[], drivers: ShimDeps["drivers"]): ShimDeps
   };
 }
 
-/** Drivers register in T15 and T16; until then a project's driver answers like an unavailable one. */
+/** The compose driver is T15's; the coolify driver is T16's and answers like an unavailable one until then. */
 const noDriver = {
   running: async () => [], busy: async () => false,
   apply: async () => ({ ok: false, exit: 78, tail: "driver not available" }),
@@ -96,6 +97,7 @@ const noDriver = {
 
 export async function main(argv: string[]): Promise<number> {
   const d = realDeps(argv, { compose: noDriver, coolify: noDriver });
+  d.drivers.compose = composeDriver(d);
   if (argv.includes("--check-config")) {
     const path = argv[argv.indexOf("--check-config") + 1];
     const res = checkConfig(path && !path.startsWith("--") ? path : d.cfgPath, { uid: d.uid, stat: realStat });

@@ -9,6 +9,9 @@ export interface RunningService {
 export interface JobCtx { opId: string; stateDir: string; exec: ExecFn; now: () => number }
 export interface JobOutcome { ok: boolean; exit: number; result?: unknown; tail?: string }
 
+/** What a driver needs from the shim: the process seam, where state lives, and the clock. `ShimDeps` satisfies it. */
+export interface DriverEnv { exec: ExecFn; stateDir: string; now: () => number }
+
 export interface Driver {
   running(p: HostProjectCfg): Promise<RunningService[]>;
   apply(p: HostProjectCfg, images: Record<string, string>, services: string[], job: JobCtx): Promise<JobOutcome>;
