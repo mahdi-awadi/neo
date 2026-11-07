@@ -6,6 +6,7 @@ import { runOrder, type RunDeps, type RunTokens } from "./session-runner";
 import { runCommand } from "./run-command";
 import { limitMs, startLimitTimer } from "./limits";
 import type { Order } from "../types";
+import type { SpendLabels } from "./spend-sink";
 
 /** `output`: a command goal's whole stdout (capped at GOAL_OUTPUT_MAX), for a loop that reports its
  *  goal (ADR-0045). `detail` stays the one-line summary. `costUsd`: what the check itself spent (a
@@ -65,6 +66,8 @@ export function judgeGoal(opts: {
   runDeps?: RunDeps;
   /** Receives the judge run's instruction check (ADR-0094): only `instruction_files_changed`. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
+  /** What the judge run is booked as (W4 §4.5: source `judge`, with the loop run id). Absent: unlabelled. */
+  spend?: SpendLabels;
 }): GoalCheck {
   const run = opts.run ?? runOrder;
   return async () => {
@@ -80,7 +83,7 @@ export function judgeGoal(opts: {
     let timedOut = false;
     const abort = limitMs(opts.timeoutMs) !== undefined ? new AbortController() : undefined; // 0 or absent = no limit
     const timer = abort ? startLimitTimer(opts.timeoutMs, () => ((timedOut = true), abort.abort())) : undefined;
-    const base = opts.runDeps ?? { disallowedTools: READONLY_DENY };
+    const base: RunDeps = { ...(opts.runDeps ?? { disallowedTools: READONLY_DENY }), ...(opts.spend ? { spend: { labels: opts.spend } } : {}) };
     let result;
     try {
       result = await run(
@@ -105,9 +108,9 @@ export function judgeGoal(opts: {
 
 /** Build the GoalCheck for a declarative Goal. Verifiable command is preferred; judge is for
  * docs/refactor-style sweeps (docs/loops.md). */
-export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps; onEvent?: (kind: string, data?: Record<string, unknown>) => void }): GoalCheck {
+export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps; onEvent?: (kind: string, data?: Record<string, unknown>) => void; spend?: SpendLabels }): GoalCheck {
   if (goal.kind === "command") {
     return commandGoal({ command: goal.command, cwd: deps.cwd, timeoutMs: goal.timeoutMs });
   }
-  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps, onEvent: deps.onEvent });
+  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps, onEvent: deps.onEvent, ...(deps.spend ? { spend: deps.spend } : {}) });
 }

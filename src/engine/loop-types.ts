@@ -3,10 +3,10 @@
  */
 import type { RunTokens } from "./session-runner";
 
-export const BUILTIN_GATES = ["open-decisions", "incident-sweep", "incident-actions", "pr-reactions", "dep-updates", "memory-tidy", "corrections"] as const;
+export const BUILTIN_GATES = ["open-decisions", "incident-sweep", "incident-actions", "pr-reactions", "dep-updates", "memory-tidy", "corrections", "docs-audit", "docs-changed"] as const;
 export type BuiltinGateName = (typeof BUILTIN_GATES)[number];
 /** The built-ins an operator-authored loop may name; the others belong to code-defined loops. */
-export const CUSTOM_BUILTIN_GATES: readonly BuiltinGateName[] = ["incident-sweep"];
+export const CUSTOM_BUILTIN_GATES: readonly BuiltinGateName[] = ["incident-sweep", "docs-audit"];
 
 export type LoopGate =
   | { kind: "command"; command: string[]; timeoutMs?: number } // run through runCommand in the loop folder

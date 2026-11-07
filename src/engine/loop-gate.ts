@@ -17,7 +17,11 @@ import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
 import { listMemoryNotes, memoryHealth, nodeNoteFs, type MemoryHealth, type NoteFs } from "./memory-dir";
 import type { RepoTarget } from "./history/repo-feed";
 import { runCommand } from "./run-command";
-import { join } from "node:path";
+import { auditDocsReport, fsDocsReader, type DocsAuditReport, type DocsFinding, type DocsReader } from "./docs-audit";
+import { DOCS_AUDIT_DEFAULTS, type DocsAuditCfg } from "./efficiency-cfg";
+import { git, type GitRunner } from "./git-read";
+import { raise, reconcile } from "./attention";
+import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
 
@@ -33,7 +37,11 @@ export interface BuiltinGateDeps {
   prExtras?: PrGateExtras;
   /** The tracked repositories with their auto-memory folder (the `memory-tidy` gate, W7 T27). */
   memory?: MemoryGateSeam;
+  /** The docs gates' seams (tests): the file reader and the git reader. Absent: the real ones. */
+  docs?: DocsGateSeam;
 }
+/** What the docs gates read: tests give a fake reader and a fake git; the daemon gives nothing. */
+export interface DocsGateSeam { reader?: (folder: string, cfg: DocsAuditCfg) => DocsReader; git?: GitRunner }
 /** What the `memory-tidy` gate reads: the daemon's newest target list and (tests) a file seam. */
 export interface MemoryGateSeam { targets: () => readonly RepoTarget[]; fs?: NoteFs }
 export interface GateCtx { observe: boolean; how: FireHow }
@@ -49,6 +57,9 @@ export interface BuiltinGateArgs {
   /** `run`, `submitRound`, `notice`, `checkedOut`, `remoteFor`: see `PrGateExtras`. */
   prExtras?: PrGateExtras;
   memory?: MemoryGateSeam;
+  docs?: DocsGateSeam;
+  /** The loops config of the call (the output cap the docs gates use). */
+  loops?: LoopsCfg;
 }
 export type BuiltinGate = (loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs) => Promise<GateResult> | GateResult;
 
@@ -199,6 +210,76 @@ export function correctionsGate(_loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArg
   };
 }
 
+const DOCS_SOURCE = "docs";
+const DOCS_KIND_PREFIX = "docs_";
+export const DOCS_UNREADABLE_EVENT = "docs_audit_unreadable";
+
+type AttentionLedger = Pick<Ledger, "attentionRows" | "transaction" | "recordEvent">;
+/** The ledger as the attention helpers need it, or undefined when the call holds only a narrow fake. */
+function attentionLedger(l: BuiltinGateArgs["ledger"]): Ledger | undefined {
+  const x = l as Partial<AttentionLedger> | undefined;
+  return x && typeof x.attentionRows === "function" && typeof x.transaction === "function" && typeof x.recordEvent === "function" ? (l as unknown as Ledger) : undefined;
+}
+
+function runAudit(loop: LoopDef, d: BuiltinGateArgs): { report: DocsAuditReport; cfg: DocsAuditCfg } {
+  const cfg = d.cfg?.docsAudit ?? DOCS_AUDIT_DEFAULTS;
+  const reader = (d.docs?.reader ?? fsDocsReader)(loop.folder, cfg);
+  return { report: auditDocsReport(reader, cfg), cfg };
+}
+
+const findingLine = (f: DocsFinding): string => `- ${DOCS_KIND_PREFIX}${f.kind} · ${f.path} · ${f.detail}`;
+
+/** The `docs-audit` gate (W4 §8.2, D.2): a zero-token audit of the loop's folder. Each finding becomes a housekeeping
+ *  item (source `docs`) for the project, and a fixed one resolves. It never fires a worker: the answer is always a
+ *  skip, with the count. In observe mode it lists what it would raise and raises nothing. A file the audit could not
+ *  read is reported once as `docs_audit_unreadable`; then nothing is resolved (an unreadable file is not a fixed one). */
+export function docsAuditGate(loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs): GateResult {
+  const { report } = runAudit(loop, d);
+  const n = report.findings.length;
+  if (ctx.observe) {
+    if (n === 0) return { fire: false, detail: "0 findings" };
+    return { fire: true, context: [`observe: ${n} docs findings would be raised as items (nothing raised):`, ...report.findings.map(findingLine)].join("\n") };
+  }
+  const ledger = attentionLedger(d.ledger);
+  if (!ledger) return unavailable("docs-audit (no ledger)");
+  const now = (d.now ?? Date.now)();
+  const project = basename(loop.folder);
+  const drafts = report.findings.map((f) => ({
+    project, folder: loop.folder, source: DOCS_SOURCE as "docs", kind: `${DOCS_KIND_PREFIX}${f.kind}`, key: f.key, title: f.detail,
+    severity: "low" as const, facts: { path: f.path },
+  }));
+  if (report.unreadable.length > 0) {
+    ledger.recordEvent(DOCS_UNREADABLE_EVENT, { folder: loop.folder, data: { loop: loop.name, paths: report.unreadable }, at: now });
+    for (const draft of drafts) raise(ledger, draft, now);
+  } else {
+    reconcile(ledger, DOCS_SOURCE, project, drafts, now);
+  }
+  return { fire: false, detail: `${n} findings` };
+}
+
+const capText = (text: string, max: number): string => (max > 0 && text.length > max ? `${text.slice(0, max)}\n[output truncated at ${max} chars]` : text);
+
+/** The `docs-changed` gate (W4 §8.3, D.3): the docs sweep wakes a model only when the lookback holds a commit.
+ *  `git log` goes through the bounded reader. No commit -> a quiet skip; commits -> a fire whose context is the commit
+ *  list and the audit findings; a folder git cannot read -> a gate error. */
+export function docsChangedGate(loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs): GateResult {
+  const run = d.docs?.git ?? git;
+  if (run(loop.folder, ["rev-parse", "--is-inside-work-tree"])?.trim() !== "true") {
+    return { fire: false, error: true, detail: `docs-changed: ${loop.folder} is not a git repository` };
+  }
+  const { report, cfg } = runAudit(loop, d);
+  const hours = cfg.lookbackHours;
+  const args = ["log", "--no-merges", "--name-only", "--format=%h %s"];
+  if (hours > 0) args.push(`--since=${hours} hours ago`);
+  const log = run(loop.folder, args);
+  if (log === undefined) return { fire: false, error: true, detail: "docs-changed: cannot read the git log" };
+  if (log.trim() === "") return { fire: false, detail: `no commits in the last ${hours} hours` };
+  const max = d.loops?.gateMaxOutputChars ?? d.cfg?.loops?.gateMaxOutputChars ?? 0;
+  const parts = [`Commits in the last ${hours} hours (newest first, files under each):`, capText(log.trim(), max)];
+  parts.push("", report.findings.length > 0 ? `Docs audit findings (${report.findings.length}):` : "Docs audit findings: none", ...report.findings.map(findingLine));
+  return { fire: true, context: parts.join("\n") };
+}
+
 const BUILTINS: Record<string, BuiltinGate> = {
   "open-decisions": (loop, _ctx, d) => (d.ledger ? openDecisionsRule(loop, d.ledger) : unavailable("open-decisions (no ledger)")),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
@@ -207,6 +288,8 @@ const BUILTINS: Record<string, BuiltinGate> = {
   "dep-updates": (loop, ctx, d) => depUpdatesGate(loop, ctx, d),
   "memory-tidy": (loop, ctx, d) => memoryTidyGate(loop, ctx, d),
   corrections: (loop, ctx, d) => correctionsGate(loop, ctx, d),
+  "docs-audit": (loop, ctx, d) => docsAuditGate(loop, ctx, d),
+  "docs-changed": (loop, ctx, d) => docsChangedGate(loop, ctx, d),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -227,7 +310,7 @@ export async function runGate(
     if (gate.kind === "builtin") {
       const fn = BUILTINS[gate.name];
       if (!fn) return unavailable(gate.name);
-      const args: BuiltinGateArgs = {};
+      const args: BuiltinGateArgs = { loops: d.loops };
       if (configured) {
         args.ledger = configured.ledger;
         args.now = configured.now;
@@ -236,6 +319,7 @@ export async function runGate(
         if (configured.read) args.read = configured.read;
         if (configured.prExtras) args.prExtras = configured.prExtras;
         if (configured.memory) args.memory = configured.memory;
+        if (configured.docs) args.docs = configured.docs;
         try { const pr = configured.pr?.(); if (pr) args.pr = pr; } catch { /* the call's cfg may still serve */ }
         try { args.cfg = configured.cfg(); } catch { /* the call's cfg may still serve */ }
       }

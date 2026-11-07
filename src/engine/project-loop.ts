@@ -9,6 +9,7 @@ import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import { runOrder, type RunDeps } from "./session-runner";
 import type { Order } from "../types";
 import { loopBrief } from "./standing-rules";
+import type { SpendLabels } from "./spend-sink";
 
 const LOOP_CHAT_ID = -1; // loops aren't bound to a chat
 
@@ -49,6 +50,12 @@ export interface ProjectLoopOpts {
   gateResume?: (resumeId: string) => Promise<string | undefined>;
   /** Builds each iteration's `order.task` from the loop prompt. Default `loopBrief`. */
   brief?: (prompt: string) => string;
+  /** What each iteration is booked as (W4 §4.5): source `loop`/`secretary`, background, the loop run id. */
+  spendLabels?: SpendLabels;
+  /** The `system` carrier (W4 §5.3): the loop's rules ride as a system-prompt append and each iteration's task is the
+   *  loop prompt only (the caller's `brief` then adds nothing but its own sections). Claude gets the append; Codex gets
+   *  the block in front of the prompt on a new thread only. Absent: the `brief` carries the rules, as before. */
+  systemRules?: { append: string; excludeDynamicSections: boolean };
 }
 
 export async function runProjectLoop(
@@ -56,7 +63,7 @@ export async function runProjectLoop(
   deps: { run?: typeof runOrder; check?: GoalCheck } = {},
 ): Promise<LoopOutcome> {
   const run = deps.run ?? runOrder;
-  const check = deps.check ?? makeGoalCheck(opts.goal, { cwd: opts.folder, run, ...(opts.onEvent ? { onEvent: opts.onEvent } : {}) });
+  const check = deps.check ?? makeGoalCheck(opts.goal, { cwd: opts.folder, run, ...(opts.onEvent ? { onEvent: opts.onEvent } : {}), ...(opts.spendLabels ? { spend: { ...opts.spendLabels, source: "judge" as const } } : {}) });
   let lastProvider: RunDeps["provider"];
 
   return runLoop({
@@ -68,19 +75,25 @@ export async function runProjectLoop(
     check,
     gateResume: opts.freshSession ? async () => undefined : opts.gateResume,
     iterate: async (resumeId) => {
-      const order: Order = {
-        id: crypto.randomUUID(),
-        source: "neo",
-        folder: opts.folder,
-        // The standing rules first (ADR-0063), then the loop's own standing prompt, unchanged.
-        task: (opts.brief ?? loopBrief)(opts.prompt),
-        chatId: LOOP_CHAT_ID,
-        createdAt: Date.now(),
-      };
       const current = { ...(opts.resolveRunDeps?.() ?? opts.runDeps) };
       const provider = current.provider ?? "subscription";
       delete current.resume;
       const safeResume = lastProvider === provider ? resumeId : undefined;
+      const rules = opts.systemRules;
+      const codex = provider === "codex";
+      // The standing rules first (ADR-0063), then the loop's own standing prompt, unchanged. On the system carrier the
+      // rules are not in the task: Claude takes them as an append, Codex only on a thread that has none yet.
+      const body = (opts.brief ?? (rules ? (p: string) => p : loopBrief))(opts.prompt);
+      const order: Order = {
+        id: crypto.randomUUID(),
+        source: "neo",
+        folder: opts.folder,
+        task: rules && codex && !safeResume ? `${rules.append}\n\n${body}` : body,
+        chatId: LOOP_CHAT_ID,
+        createdAt: Date.now(),
+      };
+      if (rules && !codex) current.systemPrompt = rules;
+      if (opts.spendLabels) current.spend = { labels: opts.spendLabels };
       const result = await run(
         order,
         {

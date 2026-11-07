@@ -1,0 +1,10 @@
+{
+  "name": "docs-audit-example",
+  "summary": "Nightly: audit this project's CLAUDE.md, memory index, rule files and ADRs; raise housekeeping items, no worker (W4). Starts in observe mode",
+  "folder": "/home/neo",
+  "triggerKind": "cron",
+  "cronExpr": "30 4 * * *",
+  "gateBuiltin": "docs-audit",
+  "enabledByDefault": false,
+  "observe": true
+}

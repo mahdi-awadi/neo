@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect, afterEach } from "bun:test";
 import { runGate, configureLoopBuiltins, openDecisionsRule, gateSection } from "../src/engine/loop-gate";
 import { runCommand } from "../src/engine/run-command";
@@ -101,4 +104,29 @@ test("a throwing built-in is a gate error", async () => {
 
 test("gateSection", () => {
   expect(gateSection("2 new")).toBe("## Gate output (what changed)\n2 new");
+});
+
+// ---- W4 T21: the docs built-ins ----
+
+test("W4 docs-audit without a ledger is a gate error; observe needs none; unknown cfg falls back to the defaults", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-docs-"));
+  try {
+    writeFileSync(join(dir, "CLAUDE.md"), "short\n");
+    const loop = loopOf({ kind: "builtin", name: "docs-audit" }, dir);
+    expect(await runGate(loop, CTX, d)).toMatchObject({ fire: false, error: true });
+    expect(await runGate(loop, { observe: true, how: "manual" }, d)).toEqual({ fire: false, detail: "0 findings" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("W4 docs-changed in a plain folder is a gate error that names the folder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-docs-git-"));
+  try {
+    const r = await runGate(loopOf({ kind: "builtin", name: "docs-changed" }, dir), CTX, d);
+    expect(r).toMatchObject({ fire: false, error: true });
+    expect((r as { detail: string }).detail).toContain(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

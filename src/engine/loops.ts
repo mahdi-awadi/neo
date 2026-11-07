@@ -20,7 +20,7 @@ import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type Dispat
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
 import type { runOrder, RunDeps } from "./session-runner";
-import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief } from "./standing-rules";
+import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
 import { sessionContext, contextWindows, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
@@ -31,6 +31,11 @@ import { headSha, onRunEndPlans, type PlanDeps } from "./plans";
 import { refSuffix, type Cause, type Trace } from "./trace";
 import type { MessageKind } from "./ledger";
 import { instructionEventSink } from "./instruction-files";
+import { measureContext, type MeasureDeps } from "./context-meter";
+
+/** The journal reader the resume gate asks first (the daemon's spend book); absent: the transcript answers. */
+export interface SpendBookFacts { sessionFacts: NonNullable<MeasureDeps["facts"]> }
+import type { SpendLabels } from "./spend-sink";
 import type { TaskHistory } from "./history/index";
 import { proposeMemoryEditTool, proposeRuleTool, PROPOSE_MEMORY_EDIT, PROPOSE_RULE } from "./proposal-tools";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readReviewRun, type ProposalDeps } from "./proposals";
@@ -114,6 +119,8 @@ export interface LoopDeps {
   postDecision?: DispatchDeps["postDecision"];
   /** The proposer loops' seams (W7); set by the daemon. Absent: a proposer loop runs read-only with no propose tool. */
   proposer?: ProposerDeps;
+  /** The spend book's journal reader for the resume gate (W4); absent: the transcript. */
+  spendBook?: SpendBookFacts;
 }
 
 /** A loop fire is engine-started work: it gets its own thread (spec §4.2, background roots). Returns
@@ -252,6 +259,23 @@ const DOCS_SWEEP: LoopDef = {
   },
   trigger: { kind: "cron", expr: "45 3 * * *" },
   bounds: { maxIterations: 3, budgetUsd: 10 },
+  // W4 §8.3: a model wakes only on a day with commits; the context is the commit list and the audit findings.
+  gate: { kind: "builtin", name: "docs-changed" },
+  enabledByDefault: false,
+};
+
+// The docs audit (W4 §8.2, ADR-0091): script-only and zero-token. The gate audits the folder's instruction and decision
+// files and raises (or resolves) housekeeping items; no worker runs, so it also runs while the folder is busy.
+export const DOCS_AUDIT: LoopDef = {
+  name: "docs-audit",
+  usage: "/loop docs-audit",
+  summary: "nightly: audit CLAUDE.md, the memory index, rule files and ADRs; raise housekeeping items (zero tokens, never edits)",
+  folder: SELF_REPO,
+  prompt: "",
+  goal: { kind: "command", command: ["true"] }, // script-only: the goal is never run
+  trigger: { kind: "cron", expr: "30 4 * * *" },
+  bounds: { maxIterations: 1 },
+  gate: { kind: "builtin", name: "docs-audit" },
   enabledByDefault: false,
 };
 
@@ -382,7 +406,7 @@ export const CORRECTIONS_REVIEW: LoopDef = {
   enabledByDefault: false,
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
@@ -666,6 +690,12 @@ export function loopPreambleBrief(prompt: string): string {
   return briefWithProjectDocs(prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
 }
 
+/** The `system` carrier's text for a loop (W4 §5.3, P.6): the loop rules block, or for a `preamble` loop the standing
+ *  rules with the loop push rule in place of the interactive one. */
+function loopRulesAppend(loop: LoopDef, silentToken?: string): string {
+  return loop.preamble ? standingRulesBlock().replace(PUSH_RULE, LOOP_PUSH_RULE) : loopRulesBlock(silentToken ? { silentToken } : undefined);
+}
+
 const ANSWERS_HEADING = "## Operator answers since the last fire";
 const ANSWERS_MAX = 20;
 const ANSWER_CHARS = 500;
@@ -713,9 +743,11 @@ function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<
  *  cfg omitted ⇒ today's behavior (no profile, no gate). `loop` must already be resolved (resolveLoopCfg). */
 function loopRunExtras(
   loop: LoopDef,
-  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps },
+  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps; spendBook?: SpendBookFacts },
   readOnly = false,
   chatId?: number,
+  runId?: number,
+  silentToken?: string,
 ): {
   runDeps?: RunDeps;
   resolveRunDeps?: () => RunDeps;
@@ -726,6 +758,9 @@ function loopRunExtras(
   check: GoalCheck;
   /** The engine-rendered operator answers for this fire's brief ("" = none). */
   answers: string;
+  spendLabels: SpendLabels;
+  /** Set on the `system` carrier (cfg.briefs.carrier): the rules ride in the system prompt, not the brief. */
+  systemRules?: { append: string; excludeDynamicSections: boolean };
 } {
   const cfg = deps.cfg;
   // W2 §4.5: only a loop the operator switched on (config AND the loop) may ask; never an observe fire.
@@ -753,16 +788,22 @@ function loopRunExtras(
   } : undefined;
   const rawRunDeps = baseRunDeps ?? (alwaysReadOnly ? () => ({} as RunDeps) : undefined);
   const resolveRunDeps = rawRunDeps ? () => readOnlyDeps(withProposer(rawRunDeps())) : undefined;
+  const spendLabels: SpendLabels = {
+    source: loop.secretary ? "secretary" : "loop", workClass: "background", folder: loop.folder, project: basename(loop.folder),
+    ...(runId !== undefined ? { loopRunId: runId } : {}),
+  };
   return {
     answers,
+    spendLabels,
+    ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
     ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) }); } } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
       ? async (id: string) => {
-          const ctx = await sessionContext(loop.folder, id, {
-            windowTokensByModel: deps.store ? contextWindows(deps.store, cfg.contextPolicy.windowTokensByModel) : cfg.contextPolicy.windowTokensByModel,
-          });
+          const windowTokensByModel = deps.store ? contextWindows(deps.store, cfg.contextPolicy.windowTokensByModel) : cfg.contextPolicy.windowTokensByModel;
+          const book = deps.spendBook;
+          const ctx = measureContext(loop.folder, id, { windowTokensByModel, ...(book ? { facts: (sid: string) => book.sessionFacts(sid) } : {}) });
           const obs = deps.store?.listCacheObservations(cfg.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW) ?? [];
           const ttlMs = effectiveCacheTtlMs(obs, cfg.contextPolicy);
           const decision = decideContext(ctx, cfg.contextPolicy, ttlMs, { boundary: "resume" });
@@ -784,6 +825,7 @@ function loopRunExtras(
         run: deps.run,
         runDeps: cfg ? profileDeps(cfg, "judge", { disallowedTools: READONLY_DENY }) : undefined,
         onEvent: instructionEventSink(ledger, { folder: loop.folder }),
+        spend: { ...spendLabels, source: "judge" },
       })()),
   };
 }
@@ -835,7 +877,7 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
   const loop = plan.loop;
   const { line, cause } = loopThread(deps.trace, loop, chatId, deps.cfg);
   await deps.reply(chatId, `🔁 ${loop.name}: starting on ${loop.folder}…`);
-  const { check, answers, ...extras } = loopRunExtras(loop, deps, plan.readOnly, chatId);
+  const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, chatId, plan.runId);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
   let out: LoopOutcome;
   try {
@@ -852,7 +894,9 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
           void deps.reply(chatId, text);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(loop.preamble ? loopPreambleBrief : (p) => loopBrief(p), answers),
+        brief: withAnswers(systemRules ? (p) => p : loop.preamble ? loopPreambleBrief : (p) => loopBrief(p), answers),
+        spendLabels,
+        ...(systemRules ? { systemRules } : {}),
         ...extras,
       },
       { run: deps.run, check },
@@ -907,6 +951,8 @@ export interface ScheduledLoopDeps {
   postDecision?: DispatchDeps["postDecision"];
   /** The proposer loops' seams (W7); set by the daemon. */
   proposer?: ProposerDeps;
+  /** The spend book's journal reader for the resume gate (W4); absent: the transcript. */
+  spendBook?: SpendBookFacts;
   now?: () => number;
 }
 
@@ -942,7 +988,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
   const loop = plan.loop;
   const silentToken = fd.loops.silentToken;
   const { line, cause } = loopThread(deps.trace, loop, deps.chatId, deps.cfg);
-  const { check, answers, ...extras } = loopRunExtras(loop, deps, plan.readOnly, deps.chatId);
+  const { check, answers, spendLabels, systemRules, ...extras } = loopRunExtras(loop, deps, plan.readOnly, deps.chatId, plan.runId, silentToken);
   const planStart = deps.plans ? headSha(loop.folder) : undefined;
   let delivered = false;
   let out: LoopOutcome;
@@ -962,7 +1008,9 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
           void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined), answers),
+        brief: withAnswers(systemRules ? (p) => p : loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined), answers),
+        spendLabels,
+        ...(systemRules ? { systemRules } : {}),
         ...extras,
       },
       { run: deps.run, check },
