@@ -294,16 +294,17 @@ test("T28: the loop form has LTR gate, at-time and number inputs; rows isolate t
 import { CODED_FACTS } from "../src/engine/attention-facts";
 
 /** Run the console's own `attentionItemHtml` (sliced out of app.ts) against the real catalogue, with plain stand-ins for the DOM helpers. */
-function attentionRenderer(lang: "en" | "ar"): (it: Record<string, unknown>) => string {
+function attentionRenderer(lang: "en" | "ar", distinct = false): (it: Record<string, unknown>) => string {
   const from = APP.indexOf("const VERIFY_BADGES");
   const src = APP.slice(from, APP.indexOf("/** A console link `#project=", from));
   const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   const i18n = createConsoleI18n(lang);
   const tx = (key: string, vars?: Record<string, unknown>) => i18n.t(key, { ...vars, interpolation: { escapeValue: false } }) as string;
   const wrap = (s: unknown) => `<bdi>${String(s)}</bdi>`;
+  const ltrWrap = distinct ? (s: unknown) => `<ltr>${String(s)}</ltr>` : wrap;
   const body = `${js}\nreturn attentionItemHtml;`;
   const make = new Function("i18n", "tx", "esc", "ltr", "iso", "age", "SEV_ICON", "CODED_FACTS", body);
-  const fn = make(i18n, tx, String, wrap, wrap, () => "1h", {}, CODED_FACTS) as (it: Record<string, unknown>, chip: string, from: string) => string;
+  const fn = make(i18n, tx, String, ltrWrap, wrap, () => "1h", {}, CODED_FACTS) as (it: Record<string, unknown>, chip: string, from: string) => string;
   return (it) => fn(it, "", "");
 }
 
@@ -379,4 +380,30 @@ test("IF.21 the rendered Arabic item shows the path as a left-to-right run, in t
     expect(html, lang).toContain("<bdi>/home/gold/CLAUDE.md</bdi>");
     expect(html, lang).not.toContain("{{");
   }
+});
+
+// ADR-0094 final review item 14: launch values and "and N more" read from the catalogue; paths are left-to-right runs.
+test("item 14: every launch value has an Arabic and an English name; the Arabic one is not the English word", () => {
+  for (const l of ["customer", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review", "unattended"]) {
+    expect(EN.has(`att.launch.${l}`), `en ${l}`).toBe(true);
+    expect(AR.has(`att.launch.${l}`), `ar ${l}`).toBe(true);
+    expect(AR.get(`att.launch.${l}`)).not.toBe(EN.get(`att.launch.${l}`));
+  }
+  expect(EN.has("att.andMore") && AR.has("att.andMore")).toBe(true);
+  expect(CODED_FACTS.instruction_changed?.launch).toBe("att.launch");
+});
+
+test("item 14: the Arabic item names the launch and the extra count in Arabic and keeps the paths as one left-to-right run", () => {
+  const item = { id: 9, badge: "instruction_changed", title: "t", project: "gold", severity: "high", ageMs: 1, facts: { paths: "/home/gold/a.md, /home/gold/b.md, /home/gold/c.md", launch: "loop", more: 2, count: 5, since: 1 } };
+  const ar = attentionRenderer("ar", true)(item);
+  expect(ar).toContain("<ltr>/home/gold/a.md, /home/gold/b.md, /home/gold/c.md</ltr>");
+  expect(ar).toContain(AR.get("att.launch.loop")!);
+  expect(ar).not.toContain(" and 2 more");
+  expect(ar).not.toMatch(/\bloop\b/);
+  expect(ar).toContain("<ltr>2</ltr>");
+  expect(ar).not.toContain("{{");
+  const en = attentionRenderer("en", true)(item);
+  expect(en).toContain("and <ltr>2</ltr> more");
+  const none = attentionRenderer("ar", true)({ ...item, facts: { ...item.facts, more: 0 } });
+  expect(none).not.toContain("<ltr>0</ltr>");
 });

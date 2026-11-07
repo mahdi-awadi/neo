@@ -74,7 +74,10 @@ const DERIVE: Record<string, Derive> = {
   skillify_repeat: (_key, t) => clean({ days: num(/came back on (\d+) days/.exec(t)?.[1]) }),
   history_off: (key, t) => clean({ service: key, reason: /^history search off \(\w+\): (\w+)$/.exec(t)?.[1] }),
   history_degraded: (key, t) => clean({ service: key, reason: /^history \w+ down \S+: (\w+)$/.exec(t)?.[1] }),
-  instruction_changed: (_key, t) => clean({ paths: /^Instruction files changed during an unattended run: (.+)$/.exec(t)?.[1] }),
+  instruction_changed: (_key, t) => {
+    const m = /^Instruction files changed during an unattended run: (.+?)(?: and (\d+) more)?$/.exec(t);
+    return clean({ paths: m?.[1], more: m ? (m[2] ? Number(m[2]) : 0) : undefined });
+  },
   backup_failed: (_key, t) => {
     const m = /^(?:snapshot backup|restore drill) of (.+) failed: (\S+)$/.exec(t);
     return clean({ path: m?.[1], code: m?.[2] });
@@ -88,6 +91,7 @@ export const CODED_FACTS: Readonly<Record<string, Readonly<Record<string, string
   history_degraded: { reason: "history.reason" },
   incident_no_todo: { state: "todoDetail.incidentState" },
   incident_stuck: { state: "todoDetail.incidentState" },
+  instruction_changed: { launch: "att.launch" },
 };
 
 /** The item's facts: the stored ones over the ones its key and title carry. Never throws. */

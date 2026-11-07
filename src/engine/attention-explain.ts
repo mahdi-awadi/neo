@@ -111,7 +111,7 @@ export const HASH_SHOWN = 12;
  *  a reason with a gap is not shown — the item's own title stands in (an older row, before its next scan). */
 export function reasonComplete(e: Pick<AttentionExplain, "badge" | "facts">): boolean {
   const tpl = (EN as AttCatalogue).att?.why?.[e.badge] ?? "";
-  return [...tpl.matchAll(/\{\{(\w+)\}\}/g)].every(([, k]) => (k === "age" ? typeof e.facts.since === "number" : e.facts[k!] !== undefined && e.facts[k!] !== ""));
+  return [...tpl.matchAll(/\{\{(\w+)\}\}/g)].every(([, k]) => (k === "more" ? true : k === "age" ? typeof e.facts.since === "number" : e.facts[k!] !== undefined && e.facts[k!] !== ""));
 }
 
 /** The item's reason in English (the EN catalogue's `att.why.<badge>`, filled from its facts), for Telegram:
@@ -121,12 +121,19 @@ export function whyEn(e: Pick<AttentionExplain, "badge" | "facts">, now: number)
   const tpl = (EN as AttCatalogue).att?.why?.[e.badge] ?? "";
   return tpl.replace(/\{\{(\w+)\}\}/g, (_, k: string) => {
     if (k === "age") return typeof e.facts.since === "number" ? shortAge(now - e.facts.since) : "?";
+    if (k === "more") return typeof e.facts.more === "number" && e.facts.more > 0 ? ` ${enAndMore(e.facts.more)}` : "";
     const v = e.facts[k];
     if (v === undefined || v === "") return "?";
     const coded = codedEn(e.badge, k, v);
     if (coded !== undefined) return coded;
     return REFS.has(k) ? `#${v}` : k === "pct" ? `${v}%` : k === "hash" ? String(v).slice(0, HASH_SHOWN) : String(v);
   });
+}
+
+/** "and N more", from the EN catalogue. */
+function enAndMore(n: number): string {
+  const tpl = (EN as { att?: { andMore?: string } }).att?.andMore ?? "and {{n}} more";
+  return tpl.replace("{{n}}", String(n));
 }
 
 /** "45m", "7h", "3d". */

@@ -42,7 +42,7 @@ import { budgetHoldMessage, heldByReserve, DEFAULT_WORK_CLASS, type Meter, type 
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { stopHookTimeoutS } from "./limits";
-import { runOrder, startOrder, type RunResult } from "./session-runner";
+import { runOrder, startOrder, type RunDeps, type RunResult } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
   dispatchResultText,
@@ -95,7 +95,7 @@ import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
 import { memoryTools } from "./memory-tool";
 import { profileDeps } from "./worker-profile";
-import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
+import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
 import type { RunningCall } from "./tool-calls";
@@ -662,6 +662,12 @@ export type DispatchOpts = NonNullable<Parameters<typeof dispatchToProject>[4]>;
  * return the project's final result text. Kept as an idle entry afterwards (resumable; the idle
  * watchdog or /kill removes it).
  */
+/** The handoff turn of an operator's dispatch has no instruction guard (the operator ordered it: ADR-0094, same as the
+ *  work itself); every other dispatch's handoff keeps the helper-run deny guard. */
+function handoffGuardBase(workClass: WorkClass, customer: boolean, cfg: { governor?: { instructionFiles?: InstructionFilesCfg } }): RunDeps {
+  return instructionGuardFor({ path: "dispatch", workClass, customer }, cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG) === null ? { instructionFiles: null } : {};
+}
+
 export async function dispatchToProject(
   project: string,
   task: string,
@@ -1117,7 +1123,7 @@ export async function dispatchToProject(
           await handoff(target, policy, {
             registry: deps.registry,
             ledger: deps.ledger,
-            runDeps: profileDeps(providerCfg, "handoff"),
+            runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)),
             memoryFlush: !!memoryGate(deps, folder),
             decision,
             boundary: "resume",
@@ -2087,7 +2093,7 @@ export async function dispatchToProject(
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
         const handoff = opts.handoff ?? runHandoff;
-        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff"), memoryFlush: !!memoryGate(deps, folder), notify };
+        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), memoryFlush: !!memoryGate(deps, folder), notify };
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };

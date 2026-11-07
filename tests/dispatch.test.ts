@@ -2426,3 +2426,21 @@ test('Codex dispatch is not instructed to use the unavailable codebase-memory se
   expect(task).toContain('read the files directly');
   expect(task).not.toContain('REQUIRED — use the `codebase-memory` MCP FIRST');
 });
+
+test("ADR-0094 item 17: a handoff after an interactive dispatch has no guard; after a background one it is denied", async () => {
+  for (const [workClass, expected] of [["interactive", "null"], ["background", "deny"]] as const) {
+    const { root } = gitProject();
+    const { d } = makeDeps();
+    let seen = "unset";
+    const fakeStart = () => ({ followUp: () => {}, queued: () => 0, interrupt: async () => {}, close: () => {}, done: Promise.resolve(finished("s1")) });
+    await dispatchToProject("eticket-v3", "task", { ...d, contextPolicy: TEST_CONTEXT_POLICY }, 1, {
+      start: fakeStart as never,
+      root,
+      workClass,
+      signals: () => ({ occupancy: 0.7, turns: 5, ageMs: 0, idleMs: 0 }),
+      handoff: (async (_s: unknown, _c: unknown, hd: { runDeps?: { instructionFiles?: { mode: string } | null } }) => void (seen = hd.runDeps?.instructionFiles === null ? "null" : (hd.runDeps?.instructionFiles?.mode ?? "undefined"))) as never,
+    });
+    await tick();
+    expect(seen).toBe(expected);
+  }
+});

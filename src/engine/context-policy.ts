@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import type { Order, SessionInfo } from "../types";
 import type { Registry } from "./registry";
 import type { Ledger, ContextEventRow } from "./ledger";
+import { instructionEventSink } from "./instruction-files";
 import { runOrder, startOrder, type RunResult, type RunDeps } from "./session-runner";
 import { gitFacts, uncommittedIn } from "./dispatch-report";
 import { humanAge } from "./liveness";
@@ -843,16 +844,18 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
     id: crypto.randomUUID(),
     source: "neo",
     folder: session.order.folder,
-    task: deps.memoryFlush ? MEMORY_FLUSH_SENTENCE + "\n\n" + handoffPrompt(session.order.folder) : handoffPrompt(session.order.folder),
+    // A guarded turn is denied every instruction/memory write (ADR-0094): it must not be asked to save memory.
+    task: deps.memoryFlush && !deps.runDeps?.instructionFiles ? MEMORY_FLUSH_SENTENCE + "\n\n" + handoffPrompt(session.order.folder) : handoffPrompt(session.order.folder),
     chatId: session.order.chatId,
     createdAt: now(),
   };
   const start = deps.start ?? (deps.run ? wrapRunAsStart(deps.run) : startOrder);
+  const sink = instructionEventSink(deps.ledger, { orderId: order.id, folder: order.folder });
   let reply: string | undefined; // the turn's final text: the note, when the worker could not write the file
   try {
     const run = start(
       order,
-      { onMessage: () => {}, onEscalation: async () => "deny" },
+      { onMessage: () => {}, onEscalation: async () => "deny", ...(sink ? { onEvent: sink } : {}) },
       { resume: session.sdkSessionId || undefined, effort: "low", ...deps.runDeps },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;

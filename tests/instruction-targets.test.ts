@@ -89,3 +89,19 @@ test("IT.7 the memory tool writes memory/MEMORY.md or USER.md", () => {
   expect(t("mcp__memory__memory", { file: "USER.md", op: "add", text: "x" })).toEqual([join(proj, "memory/USER.md")]);
   expect(t("mcp__neo__memory", { file: "OTHER.md", op: "add" })).toEqual([]);
 });
+
+test("IT.8 item 16: rm -r or mv of a folder that holds protected files is a write to them (a tree item)", () => {
+  expect(bash("rm -rf .")).toEqual([join(proj, "CLAUDE.md"), join(proj, "memory")]);
+  expect(bash("rm -r ../proj")).toEqual([join(proj, "CLAUDE.md"), join(proj, "memory")]);
+  expect(bash(`rm -rf ${base}`)).toContain(join(proj, "CLAUDE.md"));
+  expect(bash(`rm -rf ${base}`)).toContain(join(base, "repo", "docs", "CLAUDE.md"));
+  expect(bash(`mv ${proj} /tmp/gone`)).toEqual([join(proj, "CLAUDE.md"), join(proj, "memory")]);
+  expect(bash("rm -R ./")).toContain(join(proj, "CLAUDE.md"));
+  // No protected file inside, a plain file, or no recursion: not a write.
+  expect(bash("rm -rf .", join(base, "plain"))).toEqual([]);
+  expect(bash("rm -f README.md")).toEqual([]);
+  expect(bash("rm README.md")).toEqual([]);
+  expect(bash(`rm ${join(base, "plain")}`)).toEqual([]);
+  // A protected folder named directly is still just that folder.
+  expect(bash("rm -rf memory")).toEqual([join(proj, "memory")]);
+});

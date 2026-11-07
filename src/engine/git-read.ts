@@ -14,9 +14,9 @@ export type GitRunner = (folder: string, args: string[]) => string | undefined;
 
 /** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
  *  heartbeat: bounded by `engineTimeouts.gitReadMs` (default 5 s; 0 = no bound). */
-export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs): string | undefined {
+export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): string | undefined {
   try {
-    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
+    const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), ...(maxBuffer ? { maxBuffer } : {}), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
     return r.status === 0 ? r.stdout : undefined;
   } catch {
     return undefined;

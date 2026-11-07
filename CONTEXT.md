@@ -794,6 +794,24 @@ The operator's permanent "yes" to file writes outside the project folder
 work and ingress keep the fence (ADR-0012).
 _Avoid_: write allowlist, trusted writes
 
+**Instruction file**:
+A file that tells or configures every later agent session in a folder: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`MEMORY.md` and the project's `memory/` folder, `.mcp.json`, and anything under `.claude/` or `.codex/` (the
+project's or the user's). On an autonomous path a worker may not change one by itself (ADR-0094).
+_Avoid_: protected file (a disk-cleanup word), config file, memory (unqualified)
+
+**Autonomous path**:
+A launch path that no operator turn started: a loop fire, a background dispatch the engine started (an incident
+todo), customer-driven work, and the engine's helper runs (handoff, consult, review, the goal judge). Not a synonym
+of background work: background work says who is waiting; an autonomous path says who can answer an escalation.
+_Avoid_: unattended run, automation
+
+**Instruction check**:
+The engine's look at a folder's instruction files at the start and the end of an autonomous run. A change it finds,
+which the operator did not approve, raises one attention item. It catches writes the governor cannot read, such as
+a script's or a Codex worker's.
+_Avoid_: tripwire, file watch
+
 **Approval patience**:
 How long a pending approval waits: a reminder to the operator every `approvalRemindMs`, then a
 deny after `approvalTimeoutMs` (fails closed). An approval never waits silently forever (ADR-0012).

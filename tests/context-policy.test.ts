@@ -629,3 +629,39 @@ test("ADR-0054 D3: the engine facts say when finished work on the Neo repo is no
   setDeployFacts({ neoFolder: "/home/neo", gap: () => undefined });
   expect(deployFactFor("/home/neo")).toBeUndefined();
 });
+
+// ADR-0094 final review, items 17 and 9: a guarded handoff does not ask for a memory write; its check result is kept.
+test("a handoff turn that runs under an instruction guard does not ask to save memory (item 17)", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add({ id: "h17", source: "neo", folder: "/p/gold", task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "fat-17");
+  const tasks: string[] = [];
+  const fakeRun = async (o: Order) => {
+    tasks.push(o.task);
+    return { ok: true, sessionId: "fat-17", summary: "written", costUsd: 0 };
+  };
+  const guard = { mode: "deny" as const, cfg: (await import("../src/engine/instruction-files")).DEFAULT_INSTRUCTION_FILES_CFG };
+  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, memoryFlush: true, runDeps: { instructionFiles: guard } });
+  expect(tasks[0]).toBe(handoffPrompt("/p/gold"));
+  // An operator session's handoff has no guard: the memory write is allowed and asked for.
+  registry.setSdkSessionId(s.id, "fat-17b");
+  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, memoryFlush: true, runDeps: { instructionFiles: null } });
+  expect(tasks[1]?.startsWith(MEMORY_FLUSH_SENTENCE)).toBe(true);
+});
+
+test("a handoff turn records the instruction check's event in the ledger (item 9)", async () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const s = registry.add({ id: "h9", source: "neo", folder: "/p/gold", task: "t", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(s.id, "fat-9");
+  const fakeRun = async (_o: Order, h: RunHandlers) => {
+    h.onEvent?.("instruction_files_changed", { paths: ["/p/gold/CLAUDE.md"], count: 1 });
+    h.onEvent?.("something_else", { x: 1 });
+    return { ok: true, sessionId: "fat-9", summary: "written", costUsd: 0 };
+  };
+  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never });
+  const events = ledger.listEvents({ kind: "instruction_files_changed", limit: 10 });
+  expect(events.length).toBe(1);
+  expect(ledger.listEvents({ kind: "something_else", limit: 10 }).length).toBe(0);
+});

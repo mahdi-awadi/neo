@@ -1573,7 +1573,7 @@ const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailab
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch"];
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay
@@ -1584,8 +1584,10 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
   // A ref keeps its "#", a percentage its "%", and both stay one left-to-right unit in Arabic (#31, not 31#).
   for (const k of ATT_FACTS) {
     const v = facts[k];
-    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN)) : iso(v);
+    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : k === "paths" ? ltr(v) : k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN)) : iso(v);
   }
+  // "and N more" after the shown paths: from the catalogue, the number a left-to-right run; nothing when there are no more.
+  vars.more = typeof facts.more === "number" && facts.more > 0 ? ` ${tx("att.andMore", { n: ltr(facts.more) })}` : "";
   if (typeof facts.since === "number") vars.age = iso(age(Date.now() - facts.since));
   // A coded fact (a history reason code) reads in the operator's language from its own catalogue section.
   for (const [k, section] of Object.entries(CODED_FACTS[it.badge] ?? {})) {

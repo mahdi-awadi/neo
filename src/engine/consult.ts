@@ -9,6 +9,7 @@
 import { nonNegMs } from "./limits";
 import type { NeoConfig } from "../config";
 import type { Ledger } from "./ledger";
+import { instructionEventSink } from "./instruction-files";
 import type { Order } from "../types";
 import { runOrder, type RunDeps, type RunResult } from "./session-runner";
 import { profileDeps } from "./worker-profile";
@@ -72,7 +73,7 @@ export interface ConsultRunnerDeps {
   history?: TaskHistory;
   /** The order is recorded with the asker's cause and closed with a fixed outcome line (never the
    *  answer text: a withheld secret must not reach the ledger by this side door). Never recordSession (the spec's "saveSession"). */
-  ledger: Pick<Ledger, "recordOrder" | "recordOutcome"> & Partial<Pick<Ledger, "setOrderStart" | "setOrderEnd">>;
+  ledger: Pick<Ledger, "recordOrder" | "recordOutcome"> & Partial<Pick<Ledger, "setOrderStart" | "setOrderEnd" | "recordEvent">>;
   /** The budget meter the reserve check reads (ruling R11): every consult's cost is noted on it. */
   meter?: Pick<Meter, "note">;
 }
@@ -120,6 +121,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
       };
       timer = setTimeout(check, stallMs);
     });
+    const onEvent = instructionEventSink(deps.ledger, { orderId: order.id, folder: order.folder });
     const run = deps.runOrder(
       order,
       {
@@ -127,6 +129,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
         onHeartbeat: () => void (lastBeat = Date.now()),
         // A consult never does anything risky: every escalation is denied, nothing reaches the operator.
         onEscalation: async () => "deny",
+        ...(onEvent ? { onEvent } : {}),
       },
       runDeps,
     );

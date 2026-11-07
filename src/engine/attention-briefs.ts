@@ -187,6 +187,12 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
   },
 };
 
+/** A list of paths for a brief: control characters (newlines too) and quote marks removed, each path quoted. */
+function quotedPaths(list: string, more: number): string {
+  const one = (s: string): string => `"${s.replace(/[\u0000-\u001f\u007f\u2028\u2029"]/g, " ").trim()}"`;
+  return list.split(", ").map(one).join(", ") + (more > 0 ? ` and ${more} more` : "");
+}
+
 /** The todo brief for an item: its template, the facts and the URL. Undefined: no template (the
  *  test makes that impossible for a known kind). */
 export function attentionBrief(
@@ -198,6 +204,8 @@ export function attentionBrief(
   const facts = factsOf({ kind: row.kind, key: row.key ?? "", title: row.title, facts: row.facts });
   // One pass, so a filled value (a title holding "{lang}") is never scanned again.
   const values: Record<string, string | number | undefined> = { ...facts, title: row.title, from: row.fromProject ?? "?", id: row.id ?? "?" };
+  // The paths come from a run that may have been steered by hostile text: each is one quoted token, on one line.
+  if (row.kind === "instruction_changed" && typeof facts.paths === "string") values.paths = quotedPaths(facts.paths, typeof facts.more === "number" ? facts.more : 0);
   const fill = (s: string) => s.replace(/\{([A-Za-z]+)\}/g, (_, k: string) => (values[k] !== undefined && values[k] !== "" ? String(values[k]) : "?"));
   const lines = [fill(t.task)];
   if (row.source === "note") {

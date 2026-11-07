@@ -1644,3 +1644,21 @@ test('SDK switching waits for a pending API retry before closing the old worker'
   run.h.onTurnComplete?.(ok('s1')); run.h.onSettled?.();
   expect(run.closed).toBe(true);
 });
+
+test("ADR-0094 item 17: the handoff of an operator session runs without an instruction guard", async () => {
+  const dir = scratch();
+  let guard: unknown = "unset";
+  const start = (): SessionRun => ({ followUp: () => {}, interrupt: async () => {}, queued: () => 0, done: new Promise<never>(() => {}) }) as unknown as SessionRun;
+  const h = harness({ start });
+  h.ledger.recordOrder({ id: "p17", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
+  h.ledger.recordSession("p17", "fat-17");
+  await handleMessage(`/open ${dir} continue`, 9, {
+    ...h.base,
+    signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }),
+    handoff: async (s, _p, hd) => {
+      guard = (hd as { runDeps?: { instructionFiles?: unknown } }).runDeps?.instructionFiles;
+      h.ledger.clearSessionsFor(s.order.folder);
+    },
+  });
+  expect(guard).toBeNull();
+});

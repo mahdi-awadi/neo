@@ -245,7 +245,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG` (company/project `null`; dispatch `ask`; the rest
   `deny`); `dispatchToProject` passes `instructionGuardFor({ path: "dispatch", workClass, customer: replyChat === CUSTOMER_CHAT }, cfg)`.
 - [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
-- [ ] **Step 5: Commit** — `git commit -m "feat(governor): each launch path carries its instruction-file guard; operator paths none (ADR-0094)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(governor): each launch path carries its instruction-file guard; operator paths none (ADR-0094)"`
 
 ### Task 5: The instruction check around every guarded run
 
@@ -278,7 +278,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `context-policy.ts`) for the auto-memory folder; the run-level helper takes the before-snapshot, then on the run's
   end subtracts `approvedInstructions` and emits the event; `runProjectLoop` and `runCompanyBrief` forward `onEvent`.
 - [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
-- [ ] **Step 5: Commit** — `git commit -m "feat(governor): the instruction check reports changes an unattended run made (ADR-0094)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(governor): the instruction check reports changes an unattended run made (ADR-0094)"`
 
 ### Task 6: The attention item `instruction_changed`
 
@@ -305,7 +305,7 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   the explain says another session may have made the change; the → todo brief: "Review the change to <paths> made
   during <launch> on <date>; keep it, or restore it from git; report which" (an interactive operator todo).
 - [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
-- [ ] **Step 5: Commit** — `git commit -m "feat(attention): instruction_changed item, AR and EN (ADR-0094)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(attention): instruction_changed item, AR and EN (ADR-0094)"`
 
 ### Task 7: Docs, security scan, review
 
@@ -316,13 +316,13 @@ test("IF.7 no guard (an operator path): today's verdicts", () => {
   `docs/superpowers/plans/2026-11-02-world-class-coding-agent.md` (W7.5 row: "designed: ADR-0094"),
   `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` (step 20: "built on dev, not live")
 
-- [ ] **Step 1: Write the docs** (plain English; paths as code).
-- [ ] **Step 2: Security check** — run `/security-scan` on the change (governor input handling); fix new high or
+- [x] **Step 1: Write the docs** (plain English; paths as code).
+- [x] **Step 2: Security check** — run `/security-scan` on the change (governor input handling); fix new high or
   critical findings in the code; never edit `.security/baseline.json`.
-- [ ] **Step 3: Final review** — dispatch the `planner` agent to review the change against the spec (IF.1–IF.21, edge
+- [x] **Step 3: Final review** — dispatch the `planner` agent to review the change against the spec (IF.1–IF.21, edge
   cases 1–13); fix its findings test-first.
-- [ ] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) green.
-- [ ] **Step 5: Commit** — `git commit -m "docs: protected instruction files (ADR-0094 accepted, CONTEXT terms, ADR-0012 note)"`
+- [x] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) green.
+- [x] **Step 5: Commit** — `git commit -m "docs: protected instruction files (ADR-0094 accepted, CONTEXT terms, ADR-0012 note)"`
 
 ## Operator steps after the build
 

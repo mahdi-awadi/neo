@@ -263,7 +263,7 @@ export function createVerifyHub(d: {
         if (d.meter && heldByReserve(workClass, d.meter, d.now())) {
           return { called: false, deficiencies: [], costUsd: 0, error: "budget reserve" };
         }
-        return d.review(ri, { run: d.runOrder, cfg: d.cfg(), ...(d.meter ? { meter: d.meter } : {}), workClass, ...(i.signal ? { signal: i.signal } : {}) });
+        return d.review(ri, { run: d.runOrder, cfg: d.cfg(), ...(d.meter ? { meter: d.meter } : {}), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}) });
       };
       const deps: VerifyDeps = {
         cfg, run: d.run, git,

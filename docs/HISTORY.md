@@ -1588,3 +1588,11 @@ A customer-driven brief never enters, resumes or reports into an operator sessio
 customer session (code in a `customer/<key>` worktree), with no operator tools, no auto-memory and the CLI's write
 block; customer todos start only on the customer path; a customer branch is merged only after the operator accepts it
 (`55ab552`, `c151036`, `024aba6`). Built on dev, live after the next reload.
+
+## 2026-11-07 — instruction files are write-protected on autonomous paths (ADR-0094, W7.5)
+
+Loops, customer work, engine helper runs and engine-started background dispatches can no longer change
+`CLAUDE.md`, `AGENTS.md`, `MEMORY.md`/`memory/`, `.mcp.json`, `.claude/` or `.codex/` by themselves (deny, or an
+approval card for a background dispatch); the operator's own sessions are unchanged. A before/after check of those
+files around each guarded run raises one `instruction_changed` item for an unapproved change (`939ab1b`, `d9c984b`).
+Built on dev, live after the next reload.

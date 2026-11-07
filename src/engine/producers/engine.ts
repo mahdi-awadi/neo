@@ -223,21 +223,39 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
   // dismissed one stays closed (its key is the event's row id).
   kind("instruction_changed", () => {
     const hours = deps.instructionItemHours ?? DEFAULT_INSTRUCTION_FILES_CFG.check.itemHours;
-    for (const e of ledger.listEvents({ kind: "instruction_files_changed", since: now - hours * HOUR, limit: PAGE_MAX + 1 }).slice(0, PAGE_MAX)) {
+    const rows = ledger.listEvents({ kind: "instruction_files_changed", since: now - hours * HOUR, limit: PAGE_MAX + 1 });
+    // A read cut at one page is partial (the page() rule): the items past it stay open.
+    if (rows.length > PAGE_MAX) failed.add("instruction_changed");
+    // Runs whose lives overlapped (the operator's session, a second run) all saw the same change: the first
+    // event to end claims a path, and a later event that began before it ended adds no second item for it.
+    const claimed = new Map<string, number>();
+    const drafts: Array<{ id: number; make: () => void }> = [];
+    for (const e of rows.slice(0, PAGE_MAX).sort((a, b) => a.at - b.at || (a.id ?? 0) - (b.id ?? 0))) {
       if (e.id === undefined) continue;
       const d = e.data ?? {};
-      const paths = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === "string") : [];
+      const all = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === "string") : [];
+      if (all.length === 0) continue;
+      const startedAt = typeof d.startedAt === "number" ? d.startedAt : e.at;
+      const overlap = typeof d.overlap === "number" ? d.overlap : 0;
+      const paths = overlap > 0 ? all.filter((p) => (claimed.get(p) ?? -1) < startedAt) : all;
+      for (const p of all) claimed.set(p, Math.max(claimed.get(p) ?? -1, e.at));
       if (paths.length === 0) continue;
-      const count = typeof d.count === "number" ? d.count : paths.length;
-      const shown = paths.slice(0, INSTRUCTION_PATHS_SHOWN).join(", ") + (count > INSTRUCTION_PATHS_SHOWN ? ` and ${count - INSTRUCTION_PATHS_SHOWN} more` : "");
+      const total = typeof d.count === "number" ? d.count : all.length;
+      const count = paths.length === all.length ? total : paths.length;
+      const more = Math.max(0, count - Math.min(paths.length, INSTRUCTION_PATHS_SHOWN));
+      const shown = paths.slice(0, INSTRUCTION_PATHS_SHOWN).join(", ");
       const folder = typeof d.folder === "string" ? d.folder : e.folder;
       const launch = typeof d.launch === "string" ? d.launch : "unattended";
-      draft({
-        ...at(folder), kind: "instruction_changed", key: String(e.id), severity: "high",
-        title: `Instruction files changed during an unattended run: ${shown}`,
-        facts: { paths: shown, count, launch, project: typeof d.project === "string" ? d.project : at(folder).project, at: e.at, since: e.at, date: new Date(e.at).toISOString().slice(0, 10) },
-      });
+      drafts.push({ id: e.id, make: () => draft({
+        ...at(folder), kind: "instruction_changed", key: String(e.id),
+        // Another session was live in the folder: the change may be theirs, so it is not a high item.
+        severity: overlap > 0 ? "normal" : "high",
+        title: `Instruction files changed during an unattended run: ${shown}${more > 0 ? ` and ${more} more` : ""}`,
+        facts: { paths: shown, more, count, launch, overlap, project: typeof d.project === "string" ? d.project : at(folder).project, at: e.at, since: e.at, date: new Date(e.at).toISOString().slice(0, 10) },
+      }) });
     }
+    // Emitted newest first, as the read lists them.
+    for (const d of drafts.sort((a, b) => b.id - a.id)) d.make();
   });
   return { drafts: out, failed };
 }

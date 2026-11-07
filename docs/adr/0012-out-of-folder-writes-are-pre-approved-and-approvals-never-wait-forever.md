@@ -53,6 +53,7 @@ always presume its already approved, always for all project its always accepted"
 
 ## Consequences
 
+- Narrowed by ADR-0094: not for instruction files on autonomous paths.
 - A worker can write anywhere the daemon user can, without a prompt. Bash could already do that
   without asking. The fence remains for customer work and is one config flip away for own work.
 - A risky action nobody answers is denied after 2 h. The worker gets the deny and reports. The

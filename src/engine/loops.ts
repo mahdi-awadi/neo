@@ -31,6 +31,7 @@ import { faults } from "./fault";
 import { headSha, onRunEndPlans, type PlanDeps } from "./plans";
 import { refSuffix, type Cause, type Trace } from "./trace";
 import type { MessageKind } from "./ledger";
+import { instructionEventSink } from "./instruction-files";
 
 /** Persistence of operator-authored (custom) loop defs — opaque JSON keyed by name. */
 export interface LoopDefStore {
@@ -712,6 +713,7 @@ function loopRunExtras(
         cwd: loop.folder,
         run: deps.run,
         runDeps: cfg ? profileDeps(cfg, "judge", { disallowedTools: READONLY_DENY }) : undefined,
+        onEvent: instructionEventSink(ledger, { folder: loop.folder }),
       })()),
   };
 }

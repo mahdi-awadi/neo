@@ -27,7 +27,7 @@ import { isCodexWriterConflict } from "./codex-session-conflict";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
@@ -1387,22 +1387,28 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
  *  run ends, report what changed and the operator did not approve. A run with no guard reads nothing. It is an
  *  observer: a failure in it never changes the run. */
 function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(): void } {
+  // Every run in a folder is counted, guarded or not: a change made while another session was live in the same
+  // folder (the operator's own auto-memory, a second run) may not be this run's (the event records the overlap).
+  const me = enterFolder(order.folder);
   const guard = deps.instructionFiles;
-  if (!guard || !guard.cfg.check.enabled) return { deps, end() {} };
+  if (!guard || !guard.cfg.check.enabled) return { deps, end: me.leave };
   const approved = deps.approvedInstructions ?? new Set<string>();
   const fs = deps.instructionFs ?? realSnapshotFs;
+  // A run with Claude Code auto-memory off (customer and tainted runs) cannot write the operator's memory folder.
+  const autoMemory = (deps.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY) !== "1";
   let before: ReturnType<typeof snapshotInstructions> | undefined;
   try {
-    before = snapshotInstructions(order.folder, guard.cfg, fs);
+    before = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { autoMemory });
   } catch {
     before = undefined;
   }
   return {
     deps: { ...deps, approvedInstructions: approved },
     end() {
+      me.leave();
       if (!before) return;
       try {
-        const after = snapshotInstructions(order.folder, guard.cfg, fs);
+        const after = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { autoMemory });
         const c = instructionChanges(before, after);
         const paths = [...c.changed, ...c.added, ...c.removed].filter((p) => !approved.has(p)).sort();
         if (paths.length === 0) return;
@@ -1413,12 +1419,37 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
           paths: paths.slice(0, INSTRUCTION_EVENT_PATHS),
           count: paths.length,
           truncated: before.truncated || after.truncated,
+          startedAt: me.startedAt,
+          overlap: me.overlap.size,
         });
       } catch {
         /* observer only */
       }
     },
   };
+}
+
+/** The runs live in each folder right now. Two runs whose lives overlap see each other (`overlap`). */
+interface LiveRun { startedAt: number; overlap: Set<LiveRun>; leave(): void }
+const liveRuns = new Map<string, Set<LiveRun>>();
+function enterFolder(folder: string): LiveRun {
+  const key = resolve(folder);
+  const set = liveRuns.get(key) ?? new Set<LiveRun>();
+  liveRuns.set(key, set);
+  const me: LiveRun = {
+    startedAt: Date.now(),
+    overlap: new Set(),
+    leave() {
+      set.delete(me);
+      if (set.size === 0 && liveRuns.get(key) === set) liveRuns.delete(key);
+    },
+  };
+  for (const other of set) {
+    other.overlap.add(me);
+    me.overlap.add(other);
+  }
+  set.add(me);
+  return me;
 }
 const INSTRUCTION_EVENT_PATHS = 20;
 

@@ -63,6 +63,8 @@ export function judgeGoal(opts: {
   /** RunDeps overlay for the judge worker (model/effort/skills via profileDeps(cfg, "judge", …)).
    *  Unset ⇒ the fixed read-only denial list only (today's behavior). */
   runDeps?: RunDeps;
+  /** Receives the judge run's instruction check (ADR-0094): only `instruction_files_changed`. */
+  onEvent?: (kind: string, data?: Record<string, unknown>) => void;
 }): GoalCheck {
   const run = opts.run ?? runOrder;
   return async () => {
@@ -83,7 +85,7 @@ export function judgeGoal(opts: {
     try {
       result = await run(
         order,
-        { onMessage: (t) => void (text += `${t}\n`), onEscalation: async () => "deny" },
+        { onMessage: (t) => void (text += `${t}\n`), onEscalation: async () => "deny", ...(opts.onEvent ? { onEvent: (k, d) => { if (k === "instruction_files_changed") opts.onEvent!(k, d); } } : {}) },
         abort ? { ...base, abortController: abort } : base,
       );
     } finally {
@@ -103,9 +105,9 @@ export function judgeGoal(opts: {
 
 /** Build the GoalCheck for a declarative Goal. Verifiable command is preferred; judge is for
  * docs/refactor-style sweeps (docs/loops.md). */
-export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps }): GoalCheck {
+export function makeGoalCheck(goal: Goal, deps: { cwd: string; run?: typeof runOrder; runDeps?: RunDeps; onEvent?: (kind: string, data?: Record<string, unknown>) => void }): GoalCheck {
   if (goal.kind === "command") {
     return commandGoal({ command: goal.command, cwd: deps.cwd, timeoutMs: goal.timeoutMs });
   }
-  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps });
+  return judgeGoal({ criteria: goal.criteria, cwd: deps.cwd, run: deps.run, timeoutMs: goal.timeoutMs, runDeps: deps.runDeps, onEvent: deps.onEvent });
 }

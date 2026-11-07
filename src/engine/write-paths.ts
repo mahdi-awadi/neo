@@ -9,7 +9,7 @@ import { existsSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { gitCall, walkBash, writeTargets, writesFiles, type BashSegment } from "./bash-walk";
 
-export type WriteItem = { path: string } | { hidden: string; guarded?: true } | { tree: string };
+export type WriteItem = { path: string } | { hidden: string; guarded?: true } | { tree: string; deep?: true };
 
 const isDir = (abs: string): boolean => {
   try {
@@ -65,6 +65,13 @@ function rewritesTree(sub: string, args: string[], base: string): boolean {
     default:
       return false;
   }
+}
+
+/** The operands of `rm -r` and `mv` that can name a folder (its sources, not the destination). */
+function removedFolders(prog: string, args: string[], targets: string[]): string[] {
+  if (prog === "rm") return args.some((w) => /^-[A-Za-z]*[rR]/.test(w) || w === "--recursive") ? targets : [];
+  if (prog === "mv") return args.some((w) => /^-t./.test(w) || w === "-t" || w.startsWith("--target-directory")) ? targets.slice(1) : targets.slice(0, -1);
+  return [];
 }
 
 /** The file `patch` edits (its first operand), `-o` output, or none. */
@@ -148,6 +155,11 @@ export function writeItemsOf(tool: string, input: Record<string, unknown>, start
         }
         const targets = writeTargets(seg);
         for (const p of targets) at(p, seg.cwd);
+        // A recursive removal, or a move, of a folder takes every file below it: a `deep` tree item.
+        for (const p of removedFolders(prog, seg.words.slice(1), targets)) {
+          const abs = resolve(resolve(seg.cwd), p);
+          if (isDir(abs)) items.push({ tree: abs, deep: true });
+        }
         // Under xargs the real operands come from stdin: only a copy-like command with a readable destination is read.
         if (seg.xargs && writesFiles(seg.words) && (targets.length === 0 || !/^(cp|install|rsync|ln|dd|mkdir|tee|curl|wget)$/.test(prog))) {
           items.push({ hidden: hiddenText, guarded: true });

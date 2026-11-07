@@ -571,7 +571,7 @@
       "history_off": "Meaning search over the task history is off: {{reason}}. Only word and id matches work.",
       "history_degraded": "Meaning search over the task history has been down for {{age}}: {{reason}}.",
       "backup_failed": "The snapshot backup of {{path}} failed: {{reason}}.",
-      "instruction_changed": "During an unattended {{launch}} run, {{paths}} changed. Another session may have made the change at the same time, so check before you act.",
+      "instruction_changed": "During an unattended {{launch}} run, {{paths}}{{more}} changed. Another session may have made the change at the same time, so check before you act.",
       "policy_changed": "This project's verification policy changed (new policy {{hash}}). Neo keeps the accepted policy until you accept this one.",
       "acceptance": "Todo {{todo}} is ready, but {{unmet}} acceptance items wait for your check: {{items}}.",
       "verify_unavailable": "Todo {{todo}} could not be verified: {{reason}}.",
@@ -633,7 +633,20 @@
     "showBrief": "what the worker gets",
     "nextLabel": "→ todo:",
     "unknown": "?",
-    "openLink": "open link"
+    "openLink": "open link",
+    "launch": {
+      "customer": "customer",
+      "dispatch": "dispatch",
+      "loop": "loop",
+      "judge": "judge",
+      "ingress": "ingress",
+      "handoff": "handoff",
+      "secretary": "secretary",
+      "consult": "consult",
+      "review": "review",
+      "unattended": "unattended"
+    },
+    "andMore": "and {{n}} more"
   },
   "toast": {
     "done": "Done",

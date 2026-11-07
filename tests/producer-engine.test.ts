@@ -239,3 +239,33 @@ test("IF.20 the item window follows instructionItemHours", () => {
   runEngineProducer(deps, T0 + 3 * H);
   expect(listOpen(ledger, { now: T0 + 3 * H })).toEqual([]);
 });
+
+test("item 10: an instruction event read cut at one page is partial: the items past the page stay open", () => {
+  const { ledger, deps } = setup();
+  instructionEvent(ledger, T0, { paths: ["/home/gold/first.md"] });
+  runEngineProducer(deps, T0 + H);
+  for (let i = 0; i < 100; i++) instructionEvent(ledger, T0 + H + i, { paths: [`/home/gold/f${i}.md`] });
+  runEngineProducer(deps, T0 + 2 * H);
+  // (listOpen is itself capped at one page: count the live rows.)
+  const live = ledger.attentionRows("gold", "engine").filter((r) => r.kind === "instruction_changed" && r.resolvedAt === undefined);
+  expect(live).toHaveLength(101);
+});
+
+test("item 11: overlapping runs that changed the same path give one item; a later separate run gives its own", () => {
+  const { ledger, deps } = setup();
+  const p = "/home/gold/memory/MEMORY.md";
+  // A and B lived at the same time (B started before A ended); both saw the change.
+  instructionEvent(ledger, T0 + 10, { paths: [p], startedAt: T0, overlap: 1 });
+  instructionEvent(ledger, T0 + 20, { paths: [p], startedAt: T0 + 5, overlap: 1 });
+  runEngineProducer(deps, T0 + H);
+  const one = listOpen(ledger, { now: T0 + H }).filter((r) => r.kind === "instruction_changed");
+  expect(one).toHaveLength(1);
+  expect(one[0]!.severity).toBe("normal"); // another session was live in the folder: not certainly the unattended run's
+  expect(one[0]!.facts).toMatchObject({ overlap: 1 });
+  // A run that started after those ended is a separate event with its own item (and no overlap: high).
+  instructionEvent(ledger, T0 + 2 * H, { paths: [p], startedAt: T0 + 2 * H - 5, overlap: 0 });
+  runEngineProducer(deps, T0 + 3 * H);
+  const two = listOpen(ledger, { now: T0 + 3 * H }).filter((r) => r.kind === "instruction_changed");
+  expect(two).toHaveLength(2);
+  expect(two.map((r) => r.severity).sort()).toEqual(["high", "normal"]);
+});

@@ -2020,3 +2020,44 @@ test("IF.18 a Codex run with a guard gets the check", async () => {
   expect(ev).toHaveLength(1);
   expect(ev[0]!.data).toMatchObject({ paths: ["/p/AGENTS.md"] });
 });
+
+// ---- ADR-0094 final review item 11: memory off, overlapping runs ----
+import { encodeCwd } from "../src/engine/encode-cwd";
+import { homedir as homeOf } from "node:os";
+import { join as joinPath } from "node:path";
+
+test("item 11: a run whose auto-memory is off does not hash the operator's memory folder", async () => {
+  const mem = joinPath(homeOf(), ".claude", "projects", encodeCwd("/p"), "memory", "note.md");
+  for (const [env, expected] of [[{ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, 0], [undefined, 1]] as const) {
+    const m = mutableFs({ [mem]: "old" });
+    const events: string[] = [];
+    const query = (() => (async function* () { m.files[mem] = "new"; yield resultMsg; })()) as never;
+    await runOrder(
+      order("t", "/p"),
+      { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (k) => events.push(k) },
+      { query, instructionFiles: DENY, instructionFs: m.fs, ...(env ? { env } : {}) },
+    );
+    expect(events.filter((k) => k === "instruction_files_changed")).toHaveLength(expected);
+  }
+});
+
+test("item 11: a change made while another run is live in the same folder records the overlap", async () => {
+  const m = mutableFs({ "/p/CLAUDE.md": "old" });
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  const other = (() => (async function* () { await gate; yield resultMsg; })()) as never;
+  const mine = (() => (async function* () { m.files["/p/CLAUDE.md"] = "new"; yield resultMsg; })()) as never;
+  const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
+  const operator = runOrder(order("o", "/p"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: other });
+  await runOrder(order("t", "/p"), { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (kind, data) => events.push({ kind, data }) }, { query: mine, instructionFiles: DENY, instructionFs: m.fs });
+  release();
+  await operator;
+  const ev = events.filter((e) => e.kind === "instruction_files_changed");
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data!.overlap).toBe(1);
+  expect(typeof ev[0]!.data!.startedAt).toBe("number");
+  // A run with nobody else in the folder says overlap 0.
+  const solo = checkRun({});
+  await solo.run;
+  expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
+});

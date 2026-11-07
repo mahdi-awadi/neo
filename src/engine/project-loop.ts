@@ -56,7 +56,7 @@ export async function runProjectLoop(
   deps: { run?: typeof runOrder; check?: GoalCheck } = {},
 ): Promise<LoopOutcome> {
   const run = deps.run ?? runOrder;
-  const check = deps.check ?? makeGoalCheck(opts.goal, { cwd: opts.folder, run });
+  const check = deps.check ?? makeGoalCheck(opts.goal, { cwd: opts.folder, run, ...(opts.onEvent ? { onEvent: opts.onEvent } : {}) });
   let lastProvider: RunDeps["provider"];
 
   return runLoop({

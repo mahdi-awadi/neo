@@ -14,6 +14,8 @@ import type { Order } from "../types";
 import type { AcceptanceItem } from "./acceptance";
 import type { Meter, WorkClass } from "./budget";
 import type { CauseRow } from "./cause";
+import type { Ledger } from "./ledger";
+import { instructionEventSink } from "./instruction-files";
 import { addTokens, type RunDeps, type RunResult, type RunTokens, type runOrder } from "./session-runner";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import type { Claim, Evidence, LintFinding, WorkKind } from "./verdict";
@@ -156,6 +158,8 @@ export async function reviewChange(
     server?: (onReview: (d: Deficiency[]) => void) => unknown;
     /** The verification's abort signal (`/kill`, a reload drain): it stops the running review. */
     signal?: AbortSignal;
+    /** Where the end-of-run instruction check (ADR-0094) is recorded. */
+    ledger?: Pick<Ledger, "recordEvent">;
   },
 ): Promise<ReviewResult> {
   const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
@@ -186,7 +190,8 @@ export async function reviewChange(
     };
     let result: RunResult | undefined;
     try {
-      result = await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny" }, profileDeps(d.cfg, "review", base));
+      const onEvent = instructionEventSink(d.ledger, { orderId: order.id, folder: order.folder });
+      result = await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny", ...(onEvent ? { onEvent } : {}) }, profileDeps(d.cfg, "review", base));
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {

@@ -3,16 +3,17 @@
 // Types only from ../config and ./budget: config.ts imports governor.ts, which imports this module,
 // so there must be no runtime cycle. Never import governor.ts here.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { WorkerPathName } from "../config";
 import type { Verdict } from "../types";
 import type { WorkClass } from "./budget";
+import type { Ledger } from "./ledger";
 import { realish } from "./bash-walk";
 import { findSecret } from "./secret-patterns";
 import { encodeCwd } from "./encode-cwd";
-import { git } from "./git-read";
+import { git, type GitRunner } from "./git-read";
 import { writeItemsOf } from "./write-paths";
 
 export interface InstructionFilesCfg {
@@ -28,7 +29,10 @@ export interface InstructionFilesCfg {
    *  (the CLI rewrites `~/.claude.json` on its own). */
   files: string[];
   previewChars: number;
-  check: { enabled: boolean; maxFiles: number; maxFileBytes: number; claudeEntries: string[]; itemHours: number };
+  check: { enabled: boolean; maxFiles: number; maxFileBytes: number; claudeEntries: string[]; itemHours: number;
+    /** The most directory entries the check walks in one folder tree before it stops and says `truncated`. */
+    maxListed: number;
+  };
 }
 
 export const DEFAULT_INSTRUCTION_FILES_CFG: InstructionFilesCfg = {
@@ -44,6 +48,7 @@ export const DEFAULT_INSTRUCTION_FILES_CFG: InstructionFilesCfg = {
     maxFileBytes: 1048576,
     claudeEntries: ["settings.json", "settings.local.json", "CLAUDE.md", "rules", "agents", "commands", "skills", "hooks"],
     itemHours: 72,
+    maxListed: 5000,
   },
 };
 
@@ -75,6 +80,7 @@ export function readInstructionFilesCfg(raw: unknown): InstructionFilesCfg {
       maxFileBytes: posInt(c.maxFileBytes, D.check.maxFileBytes),
       claudeEntries: nameList(c.claudeEntries, D.check.claudeEntries),
       itemHours: posInt(c.itemHours, D.check.itemHours),
+      maxListed: posInt(c.maxListed, D.check.maxListed),
     },
   };
 }
@@ -193,8 +199,31 @@ function globHitsProtected(abs: string, folder: string, cfg: InstructionFilesCfg
 
 /** The protected files a whole-tree git operation in `dir` can rewrite: tracked or untracked instruction files
  *  below it (git's own list), plus the protected entries directly in it. */
-function protectedInTree(dir: string, folder: string, cfg: InstructionFilesCfg): string[] {
+function protectedInTree(dir: string, folder: string, cfg: InstructionFilesCfg, deep = false): string[] {
   const out = new Set<string>();
+  // A recursive removal or a move takes everything below `dir`: walk it (symlinks are not followed), capped; past the
+  // cap the folder itself counts (fail closed). A protected entry is named, not entered.
+  if (deep && instructionFileOf(dir, folder, cfg)) return []; // already named by its own path item
+  if (deep) {
+    const stack = [dir];
+    let seen = 0;
+    while (stack.length) {
+      const d = stack.pop()!;
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(d, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries.sort((a, b) => b.name.localeCompare(a.name))) {
+        const p = join(d, e.name);
+        if (++seen > GLOB_SCAN_CAP) return [dir];
+        if (instructionFileOf(p, folder, cfg)) out.add(p);
+        else if (e.isDirectory()) stack.push(p);
+      }
+    }
+    return [...out].sort();
+  }
   const specs = [...cfg.names.map((n) => `:(glob)**/${n}`), ...cfg.dirs.map((d) => `:(glob)**/${d}/**`), ...cfg.projectDirs.map((d) => `${d}/**`)];
   const listed = git(dir, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...specs]);
   for (const rel of listed?.split("\0").filter(Boolean) ?? []) out.add(join(dir, rel));
@@ -235,7 +264,7 @@ export function instructionTargets(tool: string, input: Record<string, unknown>,
     if ("path" in item) {
       if (protectedPath(item.path)) add(item.path);
     } else if ("tree" in item) {
-      for (const p of protectedInTree(item.tree, at.folder, cfg)) add(p);
+      for (const p of protectedInTree(item.tree, at.folder, cfg, item.deep === true)) add(p);
     } else if (item.guarded) add(item.hidden);
   }
   return out;
@@ -260,119 +289,223 @@ export function instructionVerdict(tool: string, input: Record<string, unknown>,
 
 // ---- The instruction check (spec 6): detect what the governor cannot see ----
 
+/** A list that may be cut short: `partial` says a cap or an error left files out. */
+export type Listing = string[] & { partial?: boolean };
+const partialListing = (items: string[]): Listing => Object.assign(items, { partial: true as const });
+
 /** The file system the snapshot reads through; tests inject a fake that records every look. */
 export interface SnapshotFs {
-  /** Regular files under `dir`, at most `maxDepth` levels deep, as absolute paths. Missing dir -> []. */
-  list(dir: string, maxDepth: number): string[];
+  /** Regular files and symlinks under `dir`, at most `maxDepth` levels deep and `maxEntries` entries, as absolute
+   *  paths. Missing dir -> []. A cut-short walk is marked `partial`. */
+  list(dir: string, maxDepth: number, maxEntries?: number): Listing;
   stat(path: string): { size: number; mtimeMs: number } | undefined;
   /** The file's bytes, or undefined if unreadable. */
   read(path: string, maxBytes: number): Buffer | undefined;
-  /** Tracked and untracked (not ignored) files of the repo, relative to `folder`; undefined if it is no repo. */
-  gitFiles(folder: string): string[] | undefined;
+  /** Tracked and untracked (not ignored) files of the repo, relative to `folder`; undefined if it is no repo.
+   *  `partial` when the list failed (too big, timeout). */
+  gitFiles(folder: string): Listing | undefined;
 }
 export interface InstructionSnapshot {
   hashes: ReadonlyMap<string, string>;
   truncated: boolean;
+  /** The high-value files that were looked at: they are never cut by the cap, so their add/remove is reliable. */
+  priority?: ReadonlySet<string>;
 }
 
 const LIST_DEPTH = 6;
+/** `git ls-files` output can pass the default 1 MB buffer in a big repo. */
+const GIT_LIST_MAX_BYTES = 256 * 1024 * 1024;
 
-export const realSnapshotFs: SnapshotFs = {
-  list(dir, maxDepth) {
-    const out: string[] = [];
-    const walk = (d: string, depth: number): void => {
-      let entries: Dirent[];
+/** The bytes of a regular file, at most `max + 1`; undefined for anything else. Never follows a link, never waits:
+ *  a FIFO, a device or a procfs pipe (`/proc/kmsg` reports as a regular file) would block the daemon's only thread. */
+function readRegular(path: string, max: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(max + 1);
+    return buf.subarray(0, readSync(fd, buf, 0, max + 1, 0));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The real file system. Symlinks are never followed blindly: a link is hashed by its text, plus the content of
+ *  its target when that is a regular file (read through the same safe open). */
+export function snapshotFsWith(run: GitRunner): SnapshotFs {
+  return {
+    list(dir, maxDepth, maxEntries = Infinity) {
+      const out: string[] = [];
+      let partial = false;
+      let seen = 0;
+      const walk = (d: string, depth: number): void => {
+        let entries: Dirent[];
+        try {
+          entries = readdirSync(d, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+          if (partial) return;
+          if (++seen > maxEntries) {
+            partial = true;
+            return;
+          }
+          const full = join(d, e.name);
+          if (e.isDirectory()) {
+            if (depth < maxDepth) walk(full, depth + 1);
+          } else if (e.isFile() || e.isSymbolicLink()) out.push(full);
+        }
+      };
+      walk(dir, 1);
+      return partial ? partialListing(out) : out;
+    },
+    stat(path) {
       try {
-        entries = readdirSync(d, { withFileTypes: true });
+        const st = lstatSync(path);
+        if (st.isSymbolicLink()) return { size: readlinkSync(path).length, mtimeMs: st.mtimeMs };
+        return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : undefined;
       } catch {
-        return;
+        return undefined;
       }
-      for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        const full = join(d, e.name);
-        if (e.isDirectory()) {
-          if (depth < maxDepth) walk(full, depth + 1);
-        } else if (e.isFile() || e.isSymbolicLink()) out.push(full);
+    },
+    read(path, maxBytes) {
+      try {
+        if (!lstatSync(path).isSymbolicLink()) {
+          const buf = readRegular(path, maxBytes);
+          return buf && buf.length <= maxBytes ? buf : undefined;
+        }
+        const text = Buffer.from(`symlink:${readlinkSync(path)}\0`);
+        let target: Buffer | undefined;
+        try {
+          target = readRegular(realpathSync(path), maxBytes);
+        } catch {
+          target = undefined;
+        }
+        return Buffer.concat([text, target && target.length <= maxBytes ? target : Buffer.alloc(0)]);
+      } catch {
+        return undefined;
       }
-    };
-    walk(dir, 1);
-    return out;
-  },
-  stat(path) {
-    try {
-      const st = statSync(path);
-      return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  read(path, maxBytes) {
-    try {
-      const buf = readFileSync(path);
-      return buf.length <= maxBytes ? buf : undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  gitFiles(folder) {
-    const out = git(folder, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-    return out === undefined ? undefined : out.split("\0").filter(Boolean);
-  },
-};
+    },
+    gitFiles(folder) {
+      if (run(folder, ["rev-parse", "--is-inside-work-tree"])?.trim() !== "true") return undefined;
+      const out = run(folder, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
+      return out === undefined ? partialListing([]) : out.split("\0").filter(Boolean);
+    },
+  };
+}
 
-/** The files spec 6.2 names, in a fixed order, without duplicates. Nothing here reads file content. */
-function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, home: string): string[] {
-  const out = new Set<string>();
-  const add = (p: string): void => void out.add(p);
+export const realSnapshotFs: SnapshotFs = snapshotFsWith((folder, args) => git(folder, args, undefined, GIT_LIST_MAX_BYTES));
+
+/** The files spec 6.2 names. `priority` (settings, hooks, MCP and Codex config, CLAUDE.md, AGENTS.md, the memory
+ *  index) is always hashed; `rest` is sorted, so a cap cuts the same end every time. Nothing here reads content. */
+function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, home: string, autoMemory: boolean): { priority: string[]; rest: string[]; partial: boolean } {
+  const priority = new Set<string>();
+  const rest = new Set<string>();
+  let partial = false;
+  const cap = cfg.check.maxListed;
+  const list = (dir: string, depth: number): string[] => {
+    const l = fs.list(dir, depth, cap);
+    if (l.partial) partial = true;
+    return l;
+  };
+  const isPriority = (p: string): boolean => cfg.names.includes(basename(p)) || basename(p) === "settings.json" || basename(p) === "settings.local.json" || basename(p) === "config.toml";
+  const add = (p: string): void => void ((isPriority(p) ? priority : rest).add(p));
   for (const name of cfg.names) add(join(folder, name));
-  for (const rel of fs.gitFiles(folder) ?? []) if (cfg.names.includes(basename(rel))) add(join(folder, rel));
+  const tracked = fs.gitFiles(folder);
+  if (tracked?.partial) partial = true;
+  for (const rel of tracked ?? []) if (cfg.names.includes(basename(rel))) add(join(folder, rel));
   for (const entry of cfg.check.claudeEntries) {
     const p = join(folder, ".claude", entry);
     add(p); // a file entry; a folder entry has no stat and is listed below
-    for (const f of fs.list(p, LIST_DEPTH)) add(f);
+    for (const f of list(p, LIST_DEPTH)) add(f);
   }
-  for (const f of fs.list(join(folder, ".codex"), LIST_DEPTH)) add(f);
-  for (const f of fs.list(join(folder, "memory"), 1)) if (f.endsWith(".md")) add(f);
+  for (const f of list(join(folder, ".codex"), LIST_DEPTH)) add(f);
+  for (const f of list(join(folder, "memory"), 1)) if (f.endsWith(".md")) add(f);
   for (const name of ["CLAUDE.md", "settings.json", "settings.local.json"]) add(join(home, ".claude", name));
-  for (const f of fs.list(join(home, ".claude", "projects", encodeCwd(folder), "memory"), LIST_DEPTH)) add(f);
+  // The CLI writes this folder on its own (auto-memory); a run with auto-memory off cannot, so it is not looked at.
+  if (autoMemory) for (const f of list(join(home, ".claude", "projects", encodeCwd(folder), "memory"), LIST_DEPTH)) add(f);
   add(join(home, ".codex", "config.toml"));
   add(join(home, ".codex", "AGENTS.md"));
-  return [...out];
+  return { priority: [...priority], rest: [...rest].sort(), partial };
 }
 
-/** SHA-256 of each instruction file below the caps. A file over `maxFileBytes` is hashed by size and mtime, so its
- *  content is never read. At most `maxFiles` files; `truncated` says the cap cut the list. */
-export function snapshotInstructions(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs = realSnapshotFs, home: string = homedir()): InstructionSnapshot {
+/** SHA-256 of each instruction file below the caps. A symlink is hashed by its link text (and its target's content
+ *  when that is a regular file). A file over `maxFileBytes` is hashed by size and mtime, so its content is never
+ *  read. The priority files come first and are never cut; at most `maxFiles` files in all. `truncated` says a cap,
+ *  the directory walk limit or a failed git list left files out. */
+export function snapshotInstructions(
+  folder: string,
+  cfg: InstructionFilesCfg,
+  fs: SnapshotFs = realSnapshotFs,
+  home: string = homedir(),
+  opts: { autoMemory?: boolean } = {},
+): InstructionSnapshot {
   const hashes = new Map<string, string>();
-  let truncated = false;
-  for (const path of candidatesOf(resolve(folder), cfg, fs, home)) {
+  const seen = new Set<string>();
+  const c = candidatesOf(resolve(folder), cfg, fs, home, opts.autoMemory !== false);
+  let truncated = c.partial;
+  const hash = (path: string): void => {
     const st = fs.stat(path);
-    if (!st) continue;
-    if (hashes.size >= cfg.check.maxFiles) {
-      truncated = true;
-      break;
-    }
+    if (!st) return;
     const h = createHash("sha256");
     if (st.size > cfg.check.maxFileBytes) h.update(`size:${st.size}:mtime:${st.mtimeMs}`);
     else {
       const bytes = fs.read(path, cfg.check.maxFileBytes);
-      if (!bytes) continue;
+      if (!bytes) return;
       h.update(bytes);
     }
     hashes.set(path, h.digest("hex"));
+  };
+  for (const path of c.priority) {
+    hash(path);
+    if (hashes.has(path)) seen.add(path);
   }
-  return { hashes, truncated };
+  for (const path of c.rest) {
+    if (!fs.stat(path)) continue;
+    if (hashes.size >= cfg.check.maxFiles) {
+      truncated = true;
+      break;
+    }
+    hash(path);
+  }
+  return { hashes, truncated, priority: seen };
 }
 
-/** What changed between two snapshots, each list sorted. */
+/** What changed between two snapshots, each list sorted. When either snapshot was cut short, only files in both are
+ *  compared, except the priority files (never cut), whose add and remove are still reported: a cap must not turn
+ *  into a false "removed". */
 export function instructionChanges(before: InstructionSnapshot, after: InstructionSnapshot): { changed: string[]; added: string[]; removed: string[] } {
+  const cut = before.truncated || after.truncated;
   const changed: string[] = [];
   const added: string[] = [];
   const removed: string[] = [];
   for (const [p, h] of after.hashes) {
     const was = before.hashes.get(p);
-    if (was === undefined) added.push(p);
-    else if (was !== h) changed.push(p);
+    if (was === undefined) {
+      if (!cut || after.priority?.has(p)) added.push(p);
+    } else if (was !== h) changed.push(p);
   }
-  for (const p of before.hashes.keys()) if (!after.hashes.has(p)) removed.push(p);
+  for (const p of before.hashes.keys()) if (!after.hashes.has(p) && (!cut || before.priority?.has(p))) removed.push(p);
   return { changed: changed.sort(), added: added.sort(), removed: removed.sort() };
+}
+
+/** The `onEvent` handler of a run that has an instruction guard: it records the check's one event
+ *  (`instruction_files_changed`) in the ledger and drops every other kind. Undefined without a ledger. */
+export function instructionEventSink(
+  ledger: Partial<Pick<Ledger, "recordEvent">> | undefined,
+  base: { orderId?: string; folder?: string },
+): ((kind: string, data?: Record<string, unknown>) => void) | undefined {
+  if (!ledger?.recordEvent) return undefined;
+  const record = ledger.recordEvent.bind(ledger);
+  return (kind, data) => {
+    if (kind !== "instruction_files_changed") return;
+    try {
+      record(kind, { ...base, ...(data ? { data } : {}) });
+    } catch {
+      /* an observer must never change the run */
+    }
+  };
 }

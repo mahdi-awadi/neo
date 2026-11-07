@@ -322,7 +322,7 @@ async function applyContextPolicy(
     await handoff(target, policy, {
       registry: deps.registry,
       ledger: deps.ledger,
-      runDeps: profileDeps(deps.cfg, "handoff"),
+      runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
       memoryFlush: memoryEnabledFor(deps.cfg.memory, folder, deps.cfg.companyFolder),
       decision,
       boundary: "resume",
@@ -1129,7 +1129,7 @@ function startSession(
       const handoffDeps = {
         registry,
         ledger,
-        runDeps: profileDeps(deps.cfg, "handoff"),
+        runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
         memoryFlush: memoryEnabledFor(deps.cfg.memory, folder, deps.cfg.companyFolder),
         notify,
       };
