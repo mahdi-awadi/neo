@@ -151,7 +151,7 @@ test("a dispatch into an idle live session carries the held frame in front of th
   const c = control(false);
   r.open(join(r.root, "prod-ops"), c);
   r.notes.send(r.main, fyi("prod-ops"), 10);
-  await dispatchToProject("prod-ops", "next brief", dispatchDeps(r), 1, { root: r.root, start: (() => { throw new Error("must not start"); }) as never });
+  await dispatchToProject("prod-ops", "next brief", dispatchDeps(r), 1, { root: r.root, workClass: "interactive", start: (() => { throw new Error("must not start"); }) as never });
   expect(c.sent.length).toBe(1);
   expect(c.sent[0]!.text.startsWith(LIVE_FRAME_HEAD)).toBe(true);
   expect(c.sent[0]!.text.endsWith("next brief")).toBe(true);

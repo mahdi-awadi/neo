@@ -206,6 +206,7 @@ test("dispatch to a project awaiting the operator names that state, not 'working
   d.registry.noteBlocked(s.id, { kind: "decision", label: "Postgres or Mongo?", since: 0 });
 
   const out = await dispatchToProject("acme", "next task", d, 1, {
+    workClass: "interactive", // an operator brief into the operator's live session (ADR-0094: a background brief waits)
     start: (() => {
       throw new Error("must not start");
     }) as never,
