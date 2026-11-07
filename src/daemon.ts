@@ -58,6 +58,7 @@ import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { retiredMemoryAlert } from "./engine/learn-cfg";
+import { requireWithoutVerify } from "./engine/trailers";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
@@ -367,6 +368,12 @@ async function main(): Promise<void> {
     if (retired) {
       alertOperator(`⚠️ ${retired}`);
       ledger.recordEvent("memory_retired_config", { data: { keys: cfg.retiredMemoryKeys } });
+    }
+  }
+  // Trailer mode `require` with verification `off` acts as `ask` (W7 spec §8.5): one warning per project at boot.
+  if (cfg.history && cfg.verify) {
+    for (const project of requireWithoutVerify(cfg.history.trailers, cfg.verify)) {
+      ledger.recordEvent("config_warning", { data: { key: "history.trailers", project } });
     }
   }
   // The disk guard's heartbeat step (ADR-0068); off with NEO_DISK_GUARD=0 or config diskGuard.enabled.

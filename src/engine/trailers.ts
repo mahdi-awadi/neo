@@ -4,6 +4,8 @@
  */
 
 import { msgRef } from "./trace";
+import type { TrailersCfg } from "./history/defaults";
+import { verifyModeFor, type VerifyCfg } from "./verify-cfg";
 
 /** The trailer values of a commit as git parsed them (`git interpret-trailers --parse`): one list per key. */
 export interface TrailerValues { trace: string[]; todo: string[]; order: string[]; plan: string[] }
@@ -114,4 +116,19 @@ export function trailerFinishBrief(missing: string[], s: TrailerSet, startSha: s
     `merge: git rebase --exec 'git commit --amend --no-edit ${trailerFlags(s)}' ${startSha}`,
     "Then end.",
   ].join("\n");
+}
+
+/** The trailer mode of one project: its own entry wins over the global mode (the one resolver dispatch and run commits share). */
+export function trailerModeFor(cfg: Readonly<TrailersCfg>, project: string): TrailerMode {
+  return cfg.projects[project] ?? cfg.mode;
+}
+
+/** Wildcard name for the global defaults when no project is named (spec §8.5). */
+export const ALL_PROJECTS = "*";
+
+/** Projects whose trailer mode is `require` while verification is `off` (spec §8.5): they behave as `ask`; boot warns. */
+export function requireWithoutVerify(trailers: Readonly<TrailersCfg>, verify: VerifyCfg): string[] {
+  const named = [...new Set([...Object.keys(trailers.projects), ...Object.keys(verify.projects)])].sort();
+  const hits = named.filter((p) => trailerModeFor(trailers, p) === "require" && verifyModeFor(verify, p) === "off");
+  return trailers.mode === "require" && verify.mode === "off" ? [ALL_PROJECTS, ...hits] : hits;
 }
