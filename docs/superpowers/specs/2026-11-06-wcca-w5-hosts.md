@@ -1629,7 +1629,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 - [x] T9 (P) The health judge (§8.5) — plan T9; AC 5.5.9 judge level
 - [x] T10 (P) The pure state machine (§8.1) — plan T10; AC 5.5.4–5.5.17 transition level
 - [ ] T11 (P) The image registry client (§3.5) — plan T11; AC 5.5.1 identity rows
-- [ ] T12 (P) The approval card renderer (§8.3, §10.1) — plan T12; AC S.1, S.2 renderer half
+- [x] T12 (P) The approval card renderer (§8.3, §10.1) — plan T12; AC S.1, S.2 renderer half
 - [ ] T13 (P) The SSH transport and the known-hosts file (§5.3) — plan T13; AC 5.2.1–5.2.4
 - [x] T14 (H) Shim core: request parsing, host config, host jobs, ops log, lock (§5.4–5.6) — plan T14; AC 5.2.5–5.2.10
 - [x] T15 (H, after T14) Shim compose driver and the driver-independent verbs (§5.5, §5.7) — plan T15; AC 5.2.11
