@@ -19,7 +19,10 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">>;
+  Partial<Pick<NeoConfig, "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
+    /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
+    localEnv?: string;
+  };
 
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
@@ -44,6 +47,15 @@ export function pinnedModel(models: ModelsCfg | undefined, chosen: string | unde
   const tagged = tier ? models?.aliases?.[tier] : undefined;
   return tagged ? withLongContext(tagged) : named;
 }
+
+let neoEnvWarned = false;
+function warnNeoEnvOnce(): void {
+  if (neoEnvWarned) return;
+  neoEnvWarned = true;
+  console.warn("workers: NEO_ENV in workerEnv or a launch env is ignored; the engine sets it from the registry (ADR-0095)");
+}
+/** Test hook: allow the once-per-process warning again. */
+export function resetNeoEnvWarning(): void { neoEnvWarned = false; }
 
 export function profileDeps(
   cfg: WorkerProfileConfig,
@@ -118,6 +130,11 @@ export function profileDeps(
     if (model) d.codexPlanner = { model, effort, instructions: plannerPrompt() };
   }
   const env = filterSdkEnv(d.provider, { ...cfg.workerEnv, ...(base.env ?? {}) });
+  // ADR-0095: with neoEnv on, NEO_ENV is the engine's own value, set after the merge so no config or call site wins.
+  if (cfg.neoEnv?.enabled === true) {
+    if ("NEO_ENV" in env) warnNeoEnvOnce();
+    env.NEO_ENV = cfg.localEnv?.trim() || "dev";
+  }
   if (Object.keys(env).length) d.env = env;
   return d;
 }

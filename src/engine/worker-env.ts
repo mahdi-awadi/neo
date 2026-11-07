@@ -38,6 +38,17 @@ export function scrubWorkerEnv(env: Record<string, string>, o: EnvScrubOptions):
   return { env: out, stripped, reported };
 }
 
+/** The names a worker never gets, in both modes: the tool-card relay keys plus the image-registry
+ *  credential names of `deploy.imageAuth` (ADR-0095). One list for the scrub; pass it as `relayKeys`. Names only. */
+export function alwaysStripped(cfg: {
+  relayKeys: Iterable<string>;
+  deploy?: { imageAuth?: Record<string, { usernameEnv: string; tokenEnv: string }> };
+}): Set<string> {
+  const out = new Set<string>(cfg.relayKeys);
+  for (const a of Object.values(cfg.deploy?.imageAuth ?? {})) { out.add(a.usernameEnv); out.add(a.tokenEnv); }
+  return out;
+}
+
 /** The env names the run's external MCP server configs reference as `${NAME}` (or `${NAME:-default}`)
  *  (ADR-0062). The Claude CLI expands them from the worker env, so the scrub must keep them; the in-process
  *  `sdk` servers are skipped. */

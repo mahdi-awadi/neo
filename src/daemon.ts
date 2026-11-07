@@ -14,7 +14,7 @@ import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } fr
 import { fsSkillSource } from "./engine/tool-skills";
 import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
-import { reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
+import { alwaysStripped, reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
@@ -314,7 +314,7 @@ async function main(): Promise<void> {
   // are listed by name in `report` mode (the default) and removed only in `strip` mode.
   {
     const wcfg = (cfg.tools ?? DEFAULT_TOOLS_CFG).workerEnv;
-    const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys, inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
+    const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys: alwaysStripped({ relayKeys, deploy: cfg.deploy }), inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
