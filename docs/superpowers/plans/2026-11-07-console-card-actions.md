@@ -185,7 +185,7 @@ the web channel's (`web-channel.ts:201-202`) into the engine.
   keyed by the decision id, and stops replaying it on `answered` or `closed`
 - Modify: `src/frontends/web.ts` — `WebAppDeps.desk`
 - Modify: `src/daemon.ts` — build the desk once; give it to `startTelegram` and `WebAppDeps`; `closeOrphans` at boot,
-  before the frontends start
+  once both frontends have registered their sinks (so stored cards get edited)
 - Test: `tests/escalation-desk.test.ts` (new); update `tests/escalation-decision.test.ts` (an ignored escalation now
   closes at the next boot), `tests/web-channel.test.ts` (escalation ids are decision ids), the Telegram approval tests
 
@@ -246,16 +246,18 @@ test("two answers in one tick: the waiting call resolves once, with the first ve
   - Web channel: "an escalation from a console session is answered by a Telegram tap, and the console stops replaying
     it".
 - [ ] **Step 2: Run `bun test tests/escalation-desk.test.ts`.** Expected: FAIL (`createEscalationDesk` is missing).
-- [ ] **Step 3: Write `createEscalationDesk`** as spec §4 says: a synchronous `answer`; an `onDecisionClosed`
-  listener that releases a waiting call when its row closes elsewhere; `closeOrphans(at)` over rows created before
-  `at` that `isEscalationRow` matches, with one `escalations_orphaned` event.
+- [ ] **Step 3: Write `createEscalationDesk`** as spec §4 says: a synchronous `answer` that takes the waiting entry
+  out of its map before it claims (its own claim fires the close hook); an `onDecisionClosed` listener that releases a
+  waiting call when its row closes elsewhere; `closeOrphans(at)` over rows created before `at` that `isEscalationRow`
+  matches, with one `escalations_orphaned` event.
 - [ ] **Step 4: Give `patientApproval`'s prompt abort a reason** (`"timeout"`, `"run_ended"`) and map it to the row's
   answer text in the desk.
 - [ ] **Step 5: Pass `ctx` through** `pipeline.ts` (`project`, `order.folder`, `registryId`), `dispatch.ts` (`name`,
   `folder`, `session.id`) and `recorded()`.
 - [ ] **Step 6: Switch both frontends' `askApproval` to the desk;** delete both waiting maps and the "⏳ approval
   pending" mirror lines; add the poster and the `esc:` callback; handle the `card` line in both sinks.
-- [ ] **Step 7: Build the desk in `src/daemon.ts`** and call `closeOrphans(Date.now())` at boot.
+- [ ] **Step 7: Build the desk in `src/daemon.ts`** and call `closeOrphans(bootAt)` once both frontends have
+  registered their sinks.
 - [ ] **Step 8: Run** `bun test tests/escalation-desk.test.ts tests/escalation-decision.test.ts tests/approval-patience.test.ts tests/approval-resilience.test.ts tests/web-channel.test.ts tests/telegram-sink.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
 - [ ] **Step 9: Commit:** `feat(escalation): one escalation desk for Telegram and the console (ADR-0102)`.
 
@@ -330,7 +332,8 @@ test("decision race: one resume; the loser is already with the winner's answer, 
   - "decision: the resume runs on the resumer that owns the home chat, detached; with no owner, on the other one".
   - "parity: twin decisions answered by a telegram actor and a web actor give the same outcome, code and row, except
     answered_via" (AC1.2).
-  - "busy: a second action on a subject while the first runs is busy at once, naming the surface".
+  - "busy: a second action on a plan, attention, tool or inbox subject while the first runs is busy at once, naming
+    the surface; a decision or escalation subject takes no slot, so its loser is always already".
   - "a throw inside a handler is unavailable and reported once; apply never throws".
   - "an unknown id is gone; a text over TELEGRAM_MAX is invalid; picks that miss a question are invalid".
   - "every call writes one journal row, and the journal never holds the answer text".
@@ -338,8 +341,8 @@ test("decision race: one resume; the loser is already with the winner's answer, 
   - Telegram: "a decision tap, a Submit, an Other answer and a reply to the card each call apply once with a telegram
     actor"; "a reply to an approval card answers use Allow or Deny and leaves it open".
 - [ ] **Step 2: Run `bun test tests/card-actions.test.ts`.** Expected: FAIL (the module does not exist).
-- [ ] **Step 3: Write the core of `card-actions.ts`:** field checks, the single-flight map, the journal row, the
-  result, contained faults (spec §3.3).
+- [ ] **Step 3: Write the core of `card-actions.ts`:** field checks, the single-flight map (plan, attention, tool and
+  inbox subjects only), the journal row, the result, contained faults (spec §3.3).
 - [ ] **Step 4: Write the escalation and decision handlers** (spec §3.4), `routeAnswer`, the resumers (§3.6), and
   `card-text.ts`'s `resultText`.
 - [ ] **Step 5: Switch Telegram's escalation and decision taps, its Other answer and its reply-to-card path to

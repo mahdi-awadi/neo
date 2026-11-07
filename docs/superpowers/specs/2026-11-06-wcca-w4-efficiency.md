@@ -233,6 +233,8 @@ export interface SpendBook extends SpendSink {
   sessionFacts(sessionId: string): ContextFacts | undefined;
 }
 export function createSpendBook(d: { ledger: SpendLedger; limits: () => RateLimitInfo[]; now: () => number }): SpendBook;
+// The types SpendSource, SpendLabels, BookInput, SpendSink and the boot registry live in the small leaf
+// `src/engine/spend-sink.ts` (so the runner never imports the ledger); spend-book.ts re-exports them:
 export function configureSpend(sink: SpendSink | undefined): void;   // set once at boot (like configureLoopBuiltins)
 export function spendSink(): SpendSink | undefined;
 ```
@@ -588,7 +590,8 @@ paragraphs.
   two other tests.
 - The length assertions in `tests/dispatch.test.ts`, `tests/standing-rules.test.ts`, `tests/size-briefs.test.ts` and
   `tests/tools-for.test.ts` move into the new file. Only the length assertions move; the rest of each test stays.
-- This, and the migration pin (T3), are the only allowed edits of existing tests in W4.
+- The allowed edits of existing tests in W4 are: this move, the migration pin (T3), and, only if an existing
+  assertion pins the old `contextPolicy.maxTurns` default of 200, that one value (T5; §0, exception 3).
 
 ### 5.5 Measurement
 
@@ -1324,8 +1327,8 @@ read at boot.
 ## 20. Files
 
 **New:**
-- `src/engine/spend.ts`, `spend-book.ts`, `efficiency-cfg.ts`, `context-meter.ts`, `transcript-archive.ts`,
-  `docs-audit.ts`, `replay.ts`;
+- `src/engine/spend.ts`, `spend-sink.ts`, `spend-book.ts`, `efficiency-cfg.ts`, `context-meter.ts`,
+  `transcript-archive.ts`, `docs-audit.ts`, `replay.ts`;
 - `tools/replay.ts`;
 - `tests/sdk-live/probe-kit.ts` and `tests/sdk-live/*.live.test.ts`;
 - `docs/loops/docs-audit.example.json`;

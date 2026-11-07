@@ -194,7 +194,9 @@ apply, as today.
 
 1. Check the action's fields (types, ranges, lengths: a text is 1–`TELEGRAM_MAX` characters; picks as
    `web-channel.ts:647-652` checks them today). Bad → `invalid`.
-2. Take the subject's single-flight slot. Taken → `busy` at once, naming the surface that holds it. No waiting.
+2. For a plan, attention, tool or inbox subject, take the subject's single-flight slot. Taken → `busy` at once,
+   naming the surface that holds it. No waiting. A decision or escalation subject takes no slot: its conditional
+   write (§5.1) is the guard, so the loser always gets `already` with the winner's answer, never `busy`.
 3. Run the kind's handler (§3.4). A throw → `unavailable`, reported through `faults.report("cards.apply", …)`.
 4. Write one action-journal row (any outcome): subject, action, outcome, code, surface, operator id, time. No free
    text: never a command, a reason or a draft.
@@ -325,16 +327,21 @@ export interface EscalationDeskDeps {
 - **Fail closed:** when the Telegram post fails and the console is not bound, the desk denies at once (engine,
   "no surface could show it") and reports the fault. When the console is bound, the ask keeps waiting: the console
   shows it, and the patience timeout (ADR-0012) still denies an approval nobody answers.
-- **answer:** synchronous. No waiting call → the open row is superseded (`notWaiting`). Else
-  `claimDecision(id, verdict, by, { from: ["open"] })`; the winner resolves the waiting call; the loser gets
-  `already`. Two answers in one tick cannot both resolve: nothing awaits between the check and the resolve.
+- **answer:** synchronous. No waiting call → the open row is superseded (`notWaiting`). Else the desk takes the
+  entry out of its map **first**, then `claimDecision(id, verdict, by, { from: ["open"] })`, then resolves the
+  waiting call with the verdict (or, on a lost claim, with the row's answer). Taking the entry out first matters: the
+  claim fires `onDecisionClosed` synchronously, and the desk's own listener (below) must find nothing to deny. Two
+  answers in one tick cannot both resolve: nothing awaits between the check and the resolve. The abort path does the
+  same: entry out, claim `deny` by the engine, resolve.
 - **The waiting call ends without an answer:** `patientApproval` aborts the ask's signal with a reason (`timeout` or
   `run_ended`, a small change to `escalation.ts:57-124`). The desk claims the row as `deny — <reason>` by the engine.
 - **A row closed by another path** (thread close, the waiting sweep): the desk's `onDecisionClosed` listener resolves
   the waiting call with deny. The row and the call never disagree.
 - **closeOrphans (boot):** supersedes every open escalation row created before this boot: "not answered: the engine
   restarted, so the command that asked is no longer waiting". Worker questions, plan cards, engine decisions and
-  alerts stay open. One `escalations_orphaned` event with the count.
+  alerts stay open. One `escalations_orphaned` event with the count. It runs once both surfaces have registered
+  their sinks, so a row whose card message is stored gets its Telegram card edited. A press that arrives before it
+  runs gets `notWaiting`, the same result.
 - **Who asks:** Telegram's and the console's `askApproval` become
   `(chatId, reason, signal, cause, ctx) => desk.ask({ chatId, reason, cause, ...ctx }, signal)`. `askApproval` gains
   an optional `ctx: { project?, folder?, sessionId? }`, filled by `pipeline.ts:907-930` and `dispatch.ts:1643-1657`,
