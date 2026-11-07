@@ -1633,7 +1633,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 - [ ] T13 (P) The SSH transport and the known-hosts file (§5.3) — plan T13; AC 5.2.1–5.2.4
 - [x] T14 (H) Shim core: request parsing, host config, host jobs, ops log, lock (§5.4–5.6) — plan T14; AC 5.2.5–5.2.10
 - [x] T15 (H, after T14) Shim compose driver and the driver-independent verbs (§5.5, §5.7) — plan T15; AC 5.2.11
-- [ ] T16 (H, after T14) Shim Coolify driver against the pinned API fixture (§5.7) — plan T16; AC 5.2.12
+- [x] T16 (H, after T14) Shim Coolify driver against the pinned API fixture (§5.7) — plan T16; AC 5.2.12
 - [x] T17 (H, after T14) Shim build, the host install script and the key tool (§5.2, §5.3) — plan T17; AC 5.2.13, 5.2.14
 
 **Checkpoint P/H:** tsc + tests green, commit

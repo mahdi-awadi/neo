@@ -30,6 +30,8 @@ const project = z.strictObject({
   coolify: z.strictObject({
     apiUrl: z.url(), tokenFile: abs, appUuid: z.string().min(1),
     imageVar: z.string().refine((s) => s.includes("{SERVICE}"), "must contain {SERVICE}").default("NEO_IMAGE_{SERVICE}"),
+    pollMs: z.number().int().positive().default(2000), rolloutTimeoutMs: z.number().int().positive().default(1_800_000),
+    specFile: abs.optional(), // the OpenAPI document of the running Coolify; `--check-config` checks the driver's operations in it
   }).optional(),
   services: z.record(name, service).refine((r) => Object.keys(r).length > 0, "at least one service"),
   metrics: z.strictObject({ url: z.url(), requests: series, errors: series }).optional(),

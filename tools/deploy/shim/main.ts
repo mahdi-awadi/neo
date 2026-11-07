@@ -7,6 +7,7 @@
  */
 import { JOB_VERBS, MAX_REQUEST_BYTES, decodeCommand, type Verb } from "../../../src/engine/deploy-protocol";
 import { composeDriver } from "./drivers/compose";
+import { coolifyConfigProblems, coolifyDriver } from "./drivers/coolify";
 import { realExec, realSpawnDetached } from "./exec";
 import { DEFAULT_LIMITS, checkConfig, realStat } from "./host-config";
 import { runJob, startJob, type ShimDeps } from "./jobs";
@@ -89,7 +90,7 @@ export function realDeps(argv: string[], drivers: ShimDeps["drivers"]): ShimDeps
   };
 }
 
-/** The compose driver is T15's; the coolify driver is T16's and answers like an unavailable one until then. */
+/** Placeholder until `main` builds the real drivers from the shim's deps. */
 const noDriver = {
   running: async () => [], busy: async () => false,
   apply: async () => ({ ok: false, exit: 78, tail: "driver not available" }),
@@ -98,11 +99,13 @@ const noDriver = {
 export async function main(argv: string[]): Promise<number> {
   const d = realDeps(argv, { compose: noDriver, coolify: noDriver });
   d.drivers.compose = composeDriver(d);
+  d.drivers.coolify = coolifyDriver(d);
   if (argv.includes("--check-config")) {
     const path = argv[argv.indexOf("--check-config") + 1];
     const res = checkConfig(path && !path.startsWith("--") ? path : d.cfgPath, { uid: d.uid, stat: realStat });
-    if (res.ok) { console.log("config ok"); return 0; }
-    for (const p of res.problems) console.error(p);
+    const problems = res.ok ? coolifyConfigProblems(res.cfg) : res.problems;
+    if (problems.length === 0) { console.log("config ok"); return 0; }
+    for (const p of problems) console.error(p);
     return 78;
   }
   const job = flag(argv, "--job");
