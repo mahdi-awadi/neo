@@ -83,6 +83,33 @@ export function projectTagPrefix(project?: string): string {
 /** Telegram's hard cap on one message's text. */
 const TELEGRAM_TEXT_MAX = 4096;
 
+/** The first `n` UTF-16 units of `text`, cut on a code-point boundary: a lone high surrogate (half an
+ *  emoji) renders as a broken character, so it is dropped. The ONE surrogate-safe cut for every card. */
+function cutAtCodePoint(text: string, n: number): string {
+  const end = n > 0 && text.length > n && /[\uD800-\uDBFF]/.test(text[n - 1] ?? "") ? n - 1 : n;
+  return text.slice(0, Math.max(0, end));
+}
+
+/** One card's text within Telegram's 4096 limit (an over-long send fails with "message is too long"
+ *  and the card is lost). `head` (badge, title, project/tool line) stays whole; `body` (the long
+ *  tool input or message) is cut on a code-point boundary and a note says how much was cut. The full
+ *  text stays in the console. Offsets are UTF-16 units, as Telegram counts them. Pure. */
+export function fitCardText(head: string, body: string, opts: { max?: number } = {}): string {
+  const max = opts.max ?? TELEGRAM_TEXT_MAX;
+  const full = head + body;
+  if (full.length <= max) return full;
+  // Reserve room for the note at its widest (the count has at most as many digits as the full length).
+  const note = (n: number) => `… (${n} chars cut — full text in the console)`;
+  const kept = cutAtCodePoint(full, max - note(full.length).length);
+  return kept + note(full.length - kept.length);
+}
+
+/** An inbox item view (header lines, a blank line, then the message): the header stays whole. */
+function fitInboxView(text: string): string {
+  const at = text.indexOf("\n\n");
+  return at < 0 ? fitCardText("", text) : fitCardText(text.slice(0, at + 2), text.slice(at + 2));
+}
+
 /** The Decisions-group card (plain text): badge, #project tag, the decision — the whole body
  *  (`decisionBody`: context, numbered options with their explanations, the recommendation) when the
  *  decision carries a spec (ADR-0049), else the bare question — then, when the decision has a thread
@@ -98,10 +125,7 @@ export function decisionCard(
   const suffix = showRef ? ` · ${rec.ref}` : "";
   const full = `${priorityBadge("decision")} ${projectTagPrefix(rec.project)}${spec ? decisionBody(spec) : question}`;
   const room = TELEGRAM_TEXT_MAX - suffix.length;
-  // Cut on a code-point boundary: a lone high surrogate (half an emoji) renders as a broken character.
-  let cut = room - 1;
-  if (full.length > room && /[\uD800-\uDBFF]/.test(full[cut - 1] ?? "")) cut--;
-  const body = full.length > room ? `${full.slice(0, cut)}…` : full;
+  const body = full.length > room ? `${cutAtCodePoint(full, room - 1)}…` : full;
   if (!showRef) return { text: body };
   const text = body + suffix;
   return { text, entities: [{ type: "code", offset: text.length - rec.ref!.length, length: rec.ref!.length }] };
@@ -550,7 +574,7 @@ export function createTelegramBot(
         // An approval nobody can see can never be pressed: when the post fails, the gate fails CLOSED
         // (deny) and the fault is reported — the worker is never left waiting forever.
         bot.api
-          .sendMessage(surfaceChat(cid, "decision"), `${priorityBadge("decision")} Approve this action?\n${reason}`, { reply_markup: kb })
+          .sendMessage(surfaceChat(cid, "decision"), fitCardText(`${priorityBadge("decision")} Approve this action?\n`, reason), { reply_markup: kb })
           .catch((e) => {
             if (!pending.delete(token)) return;
             faults.guard("telegram.approval", () => resolveEscalationDecision(ledger, decisionId, "deny"));
@@ -699,7 +723,7 @@ export function createTelegramBot(
       }
       inbox.setDraft(editId, ctx.message.text); // stages the edited reply (status stays 'drafted')
       const view = renderInboxItem(inbox, editId)!;
-      say(chatId, view.text, { reply_markup: inboxItemKeyboard(editId, view.item.status)! });
+      say(chatId, fitInboxView(view.text), { reply_markup: inboxItemKeyboard(editId, view.item.status)! });
       return;
     }
 
@@ -856,7 +880,7 @@ export function createTelegramBot(
         return;
       }
       const kb = inboxItemKeyboard(view.item.id, view.item.status);
-      await ctx.reply(view.text, kb ? { reply_markup: kb } : undefined);
+      await ctx.reply(fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
       return;
     }
 
@@ -882,7 +906,7 @@ export function createTelegramBot(
             const view = renderInboxItem(inbox, id);
             if (view) {
               const kb = inboxItemKeyboard(view.item.id, view.item.status);
-              await bot.api.sendMessage(chatId, view.text, kb ? { reply_markup: kb } : undefined);
+              await bot.api.sendMessage(chatId, fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
             }
             return;
           }
@@ -893,7 +917,7 @@ export function createTelegramBot(
           const view = renderInboxItem(inbox, id);
           if (view) {
             const kb = inboxItemKeyboard(view.item.id, view.item.status);
-            await bot.api.sendMessage(chatId, view.text, kb ? { reply_markup: kb } : undefined);
+            await bot.api.sendMessage(chatId, fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
           }
         },
         { item: id },
@@ -969,7 +993,7 @@ export function createTelegramBot(
             // (current draft + buttons) for the operator's next move.
             const reshow = async () => {
               const fresh = renderInboxItem(inbox, id);
-              if (fresh) await bot.api.sendMessage(chatId, fresh.text, { reply_markup: inboxItemKeyboard(id, fresh.item.status) });
+              if (fresh) await bot.api.sendMessage(chatId, fitInboxView(fresh.text), { reply_markup: inboxItemKeyboard(id, fresh.item.status) });
             };
             if (decision !== "allow") {
               await bot.api.sendMessage(chatId, "Send cancelled.");
@@ -1121,7 +1145,7 @@ export function createTelegramBot(
         // A build's verdict (ADR-0034) is a message, not only a toast: the operator sees why nothing
         // new started, or where it runs. A done plan offers Run anyway.
         const kb = r.offer ? new InlineKeyboard().text(PLAN_LABELS[r.offer], `plan:${planId}:${version}:${r.offer}`) : undefined;
-        await bot.api.sendMessage(chatId, r.text, kb ? { reply_markup: kb } : {}).catch((e) => faults.report("telegram.planReply", e, { planId }));
+        await bot.api.sendMessage(chatId, fitCardText("", r.text), kb ? { reply_markup: kb } : {}).catch((e) => faults.report("telegram.planReply", e, { planId }));
       }
       bus?.mirror("telegram", { kind: "notice", text: `plan #${planId}: ${r.text}` });
       return;
