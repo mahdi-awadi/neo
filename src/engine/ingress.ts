@@ -8,9 +8,15 @@ import type { TrustStore } from "./trust";
 import { profileDeps } from "./worker-profile";
 import { faults } from "./fault";
 import type { Cause } from "./ledger";
-import { CUSTOMER_ENV, NO_DISPATCHER } from "./customer-session";
+import { CUSTOMER_ENV, CUSTOMER_SANDBOX_REFUSAL, NO_DISPATCHER, customerSandbox, sandboxMissing } from "./customer-session";
+import { mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+/** Neo's own repository (this file is `<repo>/src/engine/ingress.ts`): never a customer target (ADR-0093). */
+const NEO_REPO = resolve(import.meta.dir, "../..");
 import type { SessionLane } from "./lanes";
-import type { TodoLauncher } from "./todo-queue";
+import type { TodoLauncher, TodoQueue } from "./todo-queue";
 
 /** The title of an ingress brief's thread — fixed, so no customer text reaches the operator's thread list. */
 export const INGRESS_TITLE = "ingress brief";
@@ -46,6 +52,12 @@ export const TAINTED_DISALLOWED_TOOLS = [
  *  bugs, deals) into a run whose prompt is customer text. Isolation means no history AND no memory. */
 export const TAINTED_ENV = CUSTOMER_ENV;
 
+/** The queue handle a customer run holds (ADR-0093): `submit` only. No list, cancel, retry, pause, reorder or
+ *  decision answer exists on it, so a customer-driven chief of staff cannot read or steer the operator's queues. */
+export function submitOnlyQueue(q: TodoQueue | undefined): TodoQueue | undefined {
+  return q ? new Proxy(q, { get: (t, k) => (k === "submit" ? t.submit.bind(t) : undefined) }) : undefined;
+}
+
 export type IngressDeps = DispatchDeps & {
   cfg: NeoConfig;
   run?: typeof runOrder;
@@ -61,7 +73,13 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     // Customer-driven: dispatches run as source "neo", so strip the operator's standing
     // write approval here explicitly — they keep the fence (ADR-0012).
     governor: undefined,
-    // A customer-driven run never sends or reads project notes (ADR-0043).
+    // The operator's memory never reaches a customer run (ADR-0020, ADR-0093); the folders it may never target are named.
+    memory: undefined,
+    companyFolder: undefined,
+    protectedFolders: [NEO_REPO, deps.neoFolder, deps.companyFolder, deps.registry.getDefault()?.order.folder].filter((f): f is string => !!f),
+    // The queue handle can only submit (ADR-0093): no list, cancel, retry, pause or reorder.
+    todo: submitOnlyQueue(deps.todo),
+    // A customer run never sends or reads project notes (ADR-0043).
     notes: undefined,
     // Nor does it reach the API relay (ADR-0044): keys stay behind operator surfaces.
     tools: undefined,
@@ -114,7 +132,23 @@ export async function runCompanyBrief(
   const company = deps.registry.getDefault();
   if (!company) return "The company is not online right now.";
 
-  const order: Order = { id: crypto.randomUUID(), source: "neo", folder: company.order.folder, task: brief, chatId: CUSTOMER_CHAT, createdAt: now() };
+  // ADR-0093: an untainted customer run has tools, so it runs only on the Claude worker with the OS sandbox. A
+  // tainted draft has zero tools and needs neither. Nothing here ever falls back to an unfenced run.
+  if (!opts.tainted) {
+    const why =
+      (deps.cfg.providers?.ownWork ?? "subscription") !== "subscription"
+        ? "customer work runs only on the Claude worker with the sandbox"
+        : ((deps.customerSandboxCheck ?? sandboxMissing)() ? `${CUSTOMER_SANDBOX_REFUSAL}: ${(deps.customerSandboxCheck ?? sandboxMissing)()}` : undefined);
+    if (why) {
+      deps.ledger.recordEvent("dispatch_refused", { data: { project: company.name, reason: "customer_fence", text: why } });
+      return `Customer work did not run: ${why}.`;
+    }
+  }
+
+  // A fresh, empty folder of its own per brief (ADR-0093): the run never sits in the company folder, so the CLI's
+  // read block and the OS sandbox have nothing of the operator's inside the working directory.
+  const scratch = mkdtempSync(join(tmpdir(), "neo-customer-"));
+  const order: Order = { id: crypto.randomUUID(), source: "neo", folder: scratch, task: brief, chatId: CUSTOMER_CHAT, createdAt: now() };
   // Engine-started work gets its own root (spec §4.2) — but only an untainted brief, and only with a
   // neutral title: customer text never becomes an operator thread title. A tainted brief is an
   // isolated one-shot with no tools, so it produces nothing to file and stays unrooted.
@@ -128,6 +162,9 @@ export async function runCompanyBrief(
   // company entry is not resumed, saved into, marked running or touched. Tainted briefs register one too.
   const lane: SessionLane = { kind: "read-only", projectFolder: company.order.folder, customer: true };
   const own = deps.registry.add(order, now(), { lane });
+  // /kill reaches this session (ADR-0093): its control aborts the run.
+  const abort = new AbortController();
+  deps.registry.attachControl(own.id, { followUp: () => {}, interrupt: async () => abort.abort(), close: () => abort.abort(), queued: () => 0, active: () => true });
 
   let result: RunResult;
   try {
@@ -141,13 +178,15 @@ export async function runCompanyBrief(
       opts.tainted
         // Tainted runs are fully isolated one-shots: no resume (must not see prior company/
         // operator conversation history) and no persisted session id (see below).
-        ? profileDeps(deps.cfg, "ingress", { disallowedTools: TAINTED_DISALLOWED_TOOLS, env: TAINTED_ENV })
+        ? profileDeps(deps.cfg, "ingress", { disallowedTools: TAINTED_DISALLOWED_TOOLS, env: TAINTED_ENV, blockOutsideWrites: true, abortController: abort })
         : profileDeps(deps.cfg, "ingress", {
             // Never resume: a customer session is always fresh (ADR-0093).
             // The Codex read-only lane cannot attach MCP tools, so the run-level lane is for Claude only.
             ...((deps.cfg.providers?.ownWork ?? "subscription") === "subscription" ? { lane } : {}),
             env: CUSTOMER_ENV,
             blockOutsideWrites: true,
+            abortController: abort,
+            sandbox: customerSandbox({ cwd: scratch, writable: [scratch], home: homedir() }),
             mcpServers: neoMcpServers(
               ingressToolDeps(deps),
               CUSTOMER_CHAT,
@@ -162,6 +201,7 @@ export async function runCompanyBrief(
     return `The company hit an error: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     deps.registry.remove(own.id);
+    rmSync(scratch, { recursive: true, force: true });
   }
 
   // Never persist a tainted session id; and a customer session id never becomes the company's

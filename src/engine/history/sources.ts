@@ -162,6 +162,8 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
     // The run took a customer-driven brief before it ended: its result may carry that turn.
     if (ctx.look.customerDelivery(o.folder, o.createdAt, r.at, o.id)) return { status: "excluded", ref, rule: "customer_delivery" };
     const t = o.todoId !== undefined ? ctx.look.todo(o.todoId) : undefined;
+    // A customer todo's result is not the operator's task history (ADR-0093).
+    if (t?.createdBy === "customer") return { status: "excluded", ref, rule: "customer_todo" };
     const title = `Result: ${t ? todoLabel(t) : summarizeBrief(briefText(o.task, ctx))}`;
     return made(ref, "result", r.orderId, {
       project: t?.project ?? basename(o.folder), at: r.at, title, text: r.summary.trim(),
@@ -171,6 +173,7 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
 
   project_todos(t: TodoSourceRow, ctx) {
     const ref = `todo:${t.id}`;
+    if (t.createdBy === "customer") return { status: "excluded", ref, rule: "customer_todo" }; // ADR-0093
     const thread = t.threadId ?? t.cause?.threadId;
     const v = anchoredVerdict({ orderId: t.orderId, threadId: thread }, ctx.look, "wait");
     if (v.verdict !== "ok") return gate(ref, v);

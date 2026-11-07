@@ -13,7 +13,9 @@ export type FirewallRule =
   | "customer_chat" | "not_neo_source" | "ingress_thread" | "missing_thread" | "ancestor_excluded"
   | "missing_order" | "missing_parent" | "too_deep" | "unclassified" | "unknown_table"
   /** A customer-driven brief was delivered into the live run (or session) that wrote the row. */
-  | "customer_delivery";
+  | "customer_delivery"
+  /** The row is a todo made by customer activity (ADR-0093), or the result of one. */
+  | "customer_todo";
 
 /** `wait`: the row cannot be placed yet (a todo with no order and no thread) — not indexed, not counted. */
 export type Verdict = { verdict: "ok" } | { verdict: "wait" } | { verdict: "excluded"; rule: FirewallRule };

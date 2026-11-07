@@ -84,7 +84,7 @@ test("a customer (ingress) brief never gets project_notes, even when the operato
     seen = x;
     return { ok: true, sessionId: "co-1", summary: "ok", costUsd: 0 };
   };
-  await runCompanyBrief("customer asks about a booking", { ...d, cfg: { workers: {}, workerEnv: {} } as never, run: fakeRun as never, now: () => 2 });
+  await runCompanyBrief("customer asks about a booking", { ...d, cfg: { workers: {}, workerEnv: {} } as never, customerSandboxCheck: () => undefined, run: fakeRun as never, now: () => 2 });
   expect(seen?.mcpServers).toBeDefined();
   expect(Object.keys(neoTools(seen!.mcpServers!))).not.toContain("project_notes");
 });

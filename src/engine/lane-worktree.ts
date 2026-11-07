@@ -3,7 +3,7 @@
 // watcher in the project sees it), and removed when the lane ends. Removal is never forced: uncommitted
 // work keeps its worktree, and the caller raises it. A branch with commits stays for the merge todo.
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runCommandBaseEnv } from "./run-command";
 import { engineTimeouts, limitMs } from "./limits";
@@ -77,6 +77,18 @@ export function createLaneWorktree(
     return { error: `git worktree add failed for ${branch}` };
   }
   return { path, branch, base, baseSha };
+}
+
+/** The git directories a session in `wt` must write to commit on its own branch, and nothing wider (ADR-0093 OS
+ *  sandbox): its per-worktree git dir, the shared object store, and the loose-ref and reflog folders of its
+ *  branch prefix. Never the shared `refs/heads` root, `packed-refs`, `config` or `hooks`. Undefined when git
+ *  cannot say. */
+export function laneGitWritePaths(wt: LaneWorktree, run: GitRunner = gitWrite): string[] | undefined {
+  const gitDir = run(wt.path, ["rev-parse", "--absolute-git-dir"])?.trim();
+  const common = run(wt.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+  const prefix = dirname(wt.branch);
+  if (!gitDir || !common || prefix === "." || prefix === "/") return undefined;
+  return [gitDir, join(common, "objects"), join(common, "refs", "heads", prefix), join(common, "logs", "refs", "heads", prefix)];
 }
 
 export interface LaneWorktreeEnd {

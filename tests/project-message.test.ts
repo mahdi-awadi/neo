@@ -159,7 +159,7 @@ test("the customer (ingress) path never gets project_message, even when the deps
     seen = x;
     return { ok: true, sessionId: "co-1", summary: "ok", costUsd: 0 };
   };
-  await runCompanyBrief("a customer asks something", { ...d, cfg: { workers: {}, workerEnv: {} } as never, run: fakeRun as never, now: () => 2 });
+  await runCompanyBrief("a customer asks something", { ...d, cfg: { workers: {}, workerEnv: {} } as never, customerSandboxCheck: () => undefined, run: fakeRun as never, now: () => 2 });
   expect(seen?.mcpServers).toBeDefined();
   expect(Object.keys(toolsOf(seen!.mcpServers!))).not.toContain("project_message");
 });

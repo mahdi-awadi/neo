@@ -253,6 +253,8 @@ export interface RunDeps {
   /** A customer run (ADR-0093): the SDK gets `permissions.blockWritesOutsideWorkingDirectories`, so the CLI
    *  itself refuses file-tool writes outside the folder and to Claude settings files. */
   blockOutsideWrites?: boolean;
+  /** A customer run (ADR-0093): the SDK `sandbox` option (shell commands in the OS sandbox). Absent for operator runs. */
+  sandbox?: Record<string, unknown>;
   /** The project fence (ADR-0031): set by profileDeps for dispatch and loop workers. Engine-side only. */
   projectFence?: ProjectFence;
   /** A side-lane run (ADR-0057): the governor denies what its kind may not do. Engine-side only. */
@@ -469,7 +471,8 @@ export const WORKER_SETTINGS = { enabledPlugins: { "telegram@claude-plugins-offi
  *  file-tool writes outside the working folder and to Claude settings files are refused by the CLI before
  *  any permission check (probe: docs/sdk-notes.md, "honoured: yes"). */
 export function workerSettings(blockOutsideWrites: boolean): Record<string, unknown> {
-  return blockOutsideWrites ? { ...WORKER_SETTINGS, permissions: { blockWritesOutsideWorkingDirectories: true } } : { ...WORKER_SETTINGS };
+  return blockOutsideWrites
+    ? { ...WORKER_SETTINGS, permissions: { blockWritesOutsideWorkingDirectories: true, blockReadsOutsideWorkingDirectories: true } } : { ...WORKER_SETTINGS };
 }
 
 // Loosely-typed view of the SDK so the runner is testable with an injected fake.
@@ -532,6 +535,8 @@ export interface CallGovernance {
   shells?: ShellFolderLog;
   /** A customer run (ADR-0093): the CLI refuses writes outside the working folder. */
   blockOutsideWrites?: boolean;
+  /** A customer run (ADR-0093): the OS sandbox for its shell commands. */
+  sandbox?: Record<string, unknown>;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -725,6 +730,7 @@ function sdkOptions(
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
     settings: workerSettings(more?.blockOutsideWrites === true),
+    ...(more?.sandbox ? { sandbox: more.sandbox } : {}),
     canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, more),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
@@ -1379,7 +1385,7 @@ async function runClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites });
+    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox });
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), h);
   };
@@ -1515,7 +1521,7 @@ function startClaudeOrder(
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites }) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox }) });
     return consumeStream(queryObj, tracked);
   };
 

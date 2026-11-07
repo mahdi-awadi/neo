@@ -119,6 +119,26 @@ function within(p: string, dir: string): boolean {
   return t === d || t.startsWith(d + sep);
 }
 
+/** The git subcommands a customer session may run (ADR-0093): an allowlist, never a denylist. Reading history and
+ *  the tree; a `code` session adds the ones that change only its own worktree and branch. */
+const CUSTOMER_GIT_READ = new Set(["status", "log", "diff", "show", "ls-files", "ls-tree", "cat-file", "rev-parse", "blame", "grep", "describe", "shortlog", "rev-list", "show-ref", "for-each-ref", "merge-base", "diff-tree", "name-rev", "branch"]);
+const CUSTOMER_GIT_CODE = new Set(["add", "commit", "rm", "mv", "restore", "checkout"]);
+/** `git branch` forms that only list. */
+const BRANCH_LIST_FLAGS = new Set(["-a", "-r", "-v", "-vv", "-l", "--list", "--all", "--remotes", "--show-current", "--verbose"]);
+
+/** Why a customer session may not run this git command, or undefined (ADR-0093). Beyond the allowlist: no `-c` or
+ *  exec-path override (they run code), and the repository must be the session's own folder. */
+function customerGitVerdict(git: { repo: string; sub: string; args: string[] }, words: string[], folder: string, kind: LaneKind): string | undefined {
+  const head = words.slice(0, words.length - git.args.length);
+  if (head.some((w) => w === "-c" || w.startsWith("--config-env") || w.startsWith("--exec-path"))) return "`git -c` / `--exec-path` (they run code)";
+  if (!within(git.repo, folder)) return `git outside its own folder (${git.repo})`;
+  const allowed = CUSTOMER_GIT_READ.has(git.sub) || (kind === "code" && CUSTOMER_GIT_CODE.has(git.sub));
+  if (!allowed) return `\`git ${git.sub}\``;
+  if (git.sub === "branch" && !git.args.every((a) => BRANCH_LIST_FLAGS.has(a))) return "`git branch` other than listing";
+  if (git.sub === "checkout" && !git.args.includes("--")) return "`git checkout` of another branch";
+  return undefined;
+}
+
 /** Why a side lane may not do this — the deny text — or undefined when the lane rules allow it (the
  *  normal governor rules still apply after). Shared-folder kinds (`read-only`, `ops`, `test`) never
  *  write the project's files, run a git write or touch container lifecycle; `read-only` writes only in
@@ -136,6 +156,8 @@ export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: {
   const writable = (p: string): boolean => {
     if (p === "/dev/null" || p === "/dev/stdout" || p === "/dev/stderr") return true; // discarding output
     if (within(p, lane.projectFolder)) return false;
+    // A customer `code` session writes only inside its own worktree (ADR-0093), never anywhere else on the host.
+    if (lane.customer && kind === "code") return within(p, ctx.folder);
     // read-only: only under the temp dir — and not through a link there that leads elsewhere.
     return kind === "read-only" ? within(p, temp) : true;
   };
@@ -154,6 +176,10 @@ export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: {
     if (life) return no(`\`${life}\` (it would restart or change containers or services the main task uses)`);
     const git = gitCall(seg);
     if (git) {
+      if (lane.customer) {
+        const bad = customerGitVerdict(git, seg.words, ctx.folder, kind);
+        return bad ? no(`${bad} in a customer session (it could move the operator's branches or leave its folder)`) : undefined;
+      }
       if (kind !== "code") return GIT_WRITE.test(git.sub) ? no(`\`git ${git.sub}\` (git writes belong to the main lane)`) : undefined;
       if (within(git.repo, lane.projectFolder) && GIT_WRITE.test(git.sub)) return no(`\`git ${git.sub}\` in the main project folder`);
       if (git.sub === "push") return no("`git push`");

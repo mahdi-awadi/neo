@@ -310,7 +310,7 @@ test("an untainted ingress brief is rooted with a neutral title and its cause tr
     return { ok: true, sessionId: "", summary: "answered", costUsd: 0 };
   }) as never;
   const customerText = "Customer Ahmed asks: where is my order #7?";
-  await runCompanyBrief(customerText, { ...s.deps, cfg: s.cfg, run });
+  await runCompanyBrief(customerText, { ...s.deps, cfg: s.cfg, customerSandboxCheck: () => undefined, run });
   expect(dispatched).toContain("started as a customer session (read-only) of"); // ADR-0093: a customer brief runs in its own fenced session
 
   const threads = s.db().query(`SELECT id, origin, title FROM threads WHERE origin = 'ingress'`).all() as Array<{ id: number; origin: string; title: string }>;

@@ -173,7 +173,7 @@ test("verbatim order: only the operator's own message, before the verification s
   const { root, head } = project();
   const run = async (opts: { enabled: boolean; engine?: boolean; chat?: number; cut?: boolean }) => {
     const rig = fakeHub("observe", head);
-    const { d } = makeDeps({ verify: rig.hub, verbatimOrder: { enabled: opts.enabled, maxChars: opts.cut ? 10 : 4000 } });
+    const { d } = makeDeps({ verify: rig.hub, customerSandboxCheck: () => undefined, verbatimOrder: { enabled: opts.enabled, maxChars: opts.cut ? 10 : 4000 } });
     const trace = createTrace({ ledger: d.ledger, registry: d.registry, now: () => 1000, settleCfg: () => DEFAULT_DECISION_SETTLE });
     const cause = trace.inbound({ chatId: 7, text: "please fix the wallet totals now", surface: "telegram" });
     const { ctl, start } = drivenStart();

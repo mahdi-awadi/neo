@@ -343,17 +343,19 @@ test("review 8: the console project page shows the incident line from the catalo
   expect(EN.get("pj.incidents")).toBe("{{open}} open · {{reopened}} reopened");
 });
 
-test("CF.27 the customer-branch strings exist in both catalogues; the Arabic line keeps the branch and todo number left-to-right", async () => {
+test("CF.27 the customer-branch acceptance item stores a catalogue key + params (English fallback text), never joined languages", async () => {
   for (const key of ["acceptance.customerBranch", "todoDetail.laneCustomer", "queue.customerKind"]) for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
-  const { customerBranchText } = await import("../src/engine/todo-queue");
-  const text = customerBranchText("customer/k1", 12);
-  // Both languages are in the stored text, and each number/branch is an LTR isolate (U+2066 … U+2069).
-  const isolated = (s: string) => s.includes("\u2066customer/k1\u2069") && s.includes("\u2066#12\u2069");
-  const [enPart, arPart] = text.split(" · ");
-  expect(isolated(enPart!)).toBe(true);
-  expect(isolated(arPart!)).toBe(true);
-  expect(arPart).toMatch(/[\u0600-\u06FF]/);
-  expect(text).not.toContain("{{");
+  const { customerBranchItem } = await import("../src/engine/todo-queue");
+  const item = customerBranchItem("customer/k1", 12);
+  expect(item.i18n).toEqual({ key: "acceptance.customerBranch", params: { branch: "customer/k1", todo: "#12" } });
+  expect(item.text).toContain("customer/k1");
+  expect(item.text).toContain("#12");
+  expect(item.text).not.toMatch(/[\u0600-\u06FF]/); // Telegram and the fallback read English
+  expect(item.text).not.toContain("{{");
+  // The console renders the key per locale with the branch and the number as LTR isolates.
+  const body = APP.slice(APP.indexOf("function renderTodoSheet"));
+  expect(body).toContain("a.i18n");
+  expect(body).toContain("ltr(a.i18n.params");
 });
 
 test("CF.27 the console labels a customer todo through the catalogue (todo sheet lane and queue row)", () => {

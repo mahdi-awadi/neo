@@ -2660,6 +2660,7 @@ export function openLedger(
                  result = 'finished by #' || ?2 || ' later in this thread' || CASE WHEN result IS NULL OR result = '' THEN '' ELSE ' — earlier: ' || result END
            WHERE thread_id = ?3 AND folder = ?4 AND id < ?2
              AND lane = (SELECT lane FROM project_todos WHERE id = ?2)
+             AND created_by <> 'customer' AND (SELECT created_by FROM project_todos WHERE id = ?2) <> 'customer'
              AND (status IN ('failed', 'retry') OR (status = 'queued' AND attempts > 0))
              AND ended_at IS NOT NULL AND ended_at < (SELECT created_at FROM project_todos WHERE id = ?2)
            RETURNING id`,

@@ -17,9 +17,10 @@ import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
-import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
-import { createLaneWorktree, endLaneWorktree, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
-import { realpathSync, statSync } from "node:fs";
+import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
+import { createLaneWorktree, endLaneWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
@@ -279,6 +280,11 @@ export interface DispatchDeps {
   lanes?: LanesCfg;
   /** Customer sessions (ADR-0093): where a customer brief runs. Absent = DEFAULT_CUSTOMER_SESSIONS_CFG. */
   customerSessions?: CustomerSessionsCfg;
+  /** Why the OS sandbox cannot run on this host (undefined = it can). Absent = the real check (bubblewrap + socat).
+   *  A customer session never starts without it (ADR-0093). */
+  customerSandboxCheck?: () => string | undefined;
+  /** Folders a customer brief may never target: Neo's repo, the company folder (ADR-0093). The customer deps set it. */
+  protectedFolders?: string[];
   /** Stop/background one running tool call (ADR-0058). Absent = DEFAULT_TOOL_CONTROL_CFG. */
   toolControl?: ToolControlCfg;
   /** Order sizes (ADR-0072): the preambles, the upgrade guard's rules and limits, the quick result's
@@ -412,7 +418,8 @@ export const PREPARING_LABEL = "preparing: indexing + context gate";
  *  of scope, or the customer/ingress path which never passes these deps). `dispatchToProject`'s
  *  snapshot injection and `neoMcpServers`' memory-tool attachment both call this ONE function so
  *  the two checks can never drift apart. */
-function memoryGate(deps: DispatchDeps, folder: string): MemoryCfg | undefined {
+function memoryGate(deps: DispatchDeps, folder: string, replyChat?: number): MemoryCfg | undefined {
+  if (replyChat === CUSTOMER_CHAT) return undefined; // a customer run never reads or writes the operator's memory (ADR-0093)
   return memoryEnabledFor(deps.memory, folder, deps.companyFolder) ? deps.memory : undefined;
 }
 
@@ -774,6 +781,7 @@ export async function dispatchToProject(
         gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
         running: deps.registry.list().filter((s) => s.lane?.customer && s.lane.projectFolder === folder && (s.status === "running" || s.status === "idle")).length,
         hostRunning: deps.ledger.listTodos({ statuses: ["running"] }).length,
+        ...customerHostFacts(folder, { ...deps, providers: { ownWork } }),
       },
       customerCfg,
       deps.lanes ?? DEFAULT_LANES_CFG,
@@ -806,7 +814,9 @@ export async function dispatchToProject(
     if ("error" in wt) {
       event("dispatch_refused", { data: { project, workClass, reason: "lane_worktree", error: wt.error } });
       hooks.onRefused?.("lane_worktree");
-      return `I could not make a worktree for this code side lane (${wt.error}), so it did not run. Queue it in the main lane instead (lane "queue").`;
+      return customer
+        ? `Not started: a customer code session could not get a worktree of its own (${wt.error}), so it did not run.`
+        : `I could not make a worktree for this code side lane (${wt.error}), so it did not run. Queue it in the main lane instead (lane "queue").`;
     }
     laneWt = wt;
   }
@@ -841,6 +851,23 @@ export async function dispatchToProject(
           : codexWorker
             ? "the worker SDK is Codex"
             : "a team order";
+  // A customer run's shell commands run in the OS sandbox (ADR-0093): `code` writes only its worktree and the git
+  // directories its own branch needs; every other kind writes only a scratch dir of its own and never the project.
+  let customerScratch: string | undefined;
+  const cleanScratch = (): void => {
+    if (customerScratch) rmSync(customerScratch, { recursive: true, force: true });
+    customerScratch = undefined;
+  };
+  const sandboxFor = (): Record<string, unknown> | undefined => {
+    if (!customer || ownWork === "codex") return undefined;
+    if (laneWt) {
+      const git = laneGitWritePaths(laneWt);
+      if (!git) throw new Error("cannot find the git directories of the customer worktree");
+      return customerSandbox({ cwd: laneWt.path, writable: [laneWt.path, ...git], home: homedir() });
+    }
+    customerScratch ??= mkdtempSync(join(tmpdir(), "neo-customer-"));
+    return customerSandbox({ cwd: folder, writable: [customerScratch], denyWrite: [folder], home: homedir() });
+  };
   const sessionLane = sideKind ? { kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}) } : undefined;
 
   // Build + record the order with its BASE task (project-docs preamble only — no memory snapshot
@@ -1094,7 +1121,7 @@ export async function dispatchToProject(
     // breaking the snapshot's frozen semantics. Gated exactly like pipeline.ts's own fresh-start
     // injection (`!runDeps.resume`) and dispatch's own memory-tool attachment (memoryGate).
     if (gatedResume === undefined) {
-      const memCfgForSnapshot = memoryGate(deps, folder);
+      const memCfgForSnapshot = memoryGate(deps, folder, replyChat);
       if (memCfgForSnapshot) {
         order.task = memorySnapshot(folder, memCfgForSnapshot) + order.task;
         deps.ledger.recordOrder(order); // keep the recorded task in sync with what the worker gets
@@ -1548,6 +1575,7 @@ export async function dispatchToProject(
         runRef.followUp(brief, "after-turn");
         return true;
       }, { folder }) === true;
+    const customerSandboxOpt = customer ? sandboxFor() : undefined;
     const run = start(
       order,
       {
@@ -1737,7 +1765,7 @@ export async function dispatchToProject(
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ? { lane: sessionLane } : {}),
-        ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true } : {}),
+        ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true, ...(customerSandboxOpt ? { sandbox: customerSandboxOpt } : {}) } : {}),
       }),
     );
     runRef = run;
@@ -2107,6 +2135,7 @@ export async function dispatchToProject(
     }
     // A `code` side lane's worktree goes now (kept when dirty); the queue merges or raises the branch.
     const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
+    cleanScratch();
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
       await hooks.onEnd?.({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}) });
@@ -2160,6 +2189,7 @@ export async function dispatchToProject(
     }
     for (const threadId of answered) refreshThread(deps, threadId);
     const laneEnd = laneWt ? faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, laneWt!), { folder }) : undefined;
+    cleanScratch();
     try {
       await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
     } catch {
@@ -2416,7 +2446,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
    *  else its own new thread (origin `dispatcher`). A string is the refusal for an unknown ref. */
   const workCauseFor = (thread: string | undefined, title: string, project?: string): Cause | string | undefined => {
     const trace = deps.trace;
-    if (thread !== undefined) {
+    // A customer-driven run never files work under an operator thread it names (ADR-0093).
+    if (thread !== undefined && replyChat !== CUSTOMER_CHAT) {
       const msgId = trace?.parseRef(thread);
       const threadId = msgId === undefined ? undefined : deps.ledger.messageById(msgId)?.threadId;
       if (msgId === undefined || threadId === undefined) return `unknown thread "${thread}" — nothing was done. Use a thread ref you were given (m…), or leave \`thread\` out.`;
@@ -2487,7 +2518,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       "the thread ref (m…) this work belongs to — the ref on the result, note or message you are acting on. Set it whenever that is not the operator message you are answering now; omit it otherwise.",
     );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const tools: SdkMcpToolDefinition<any>[] = consult ? [] : [
+  const tools: SdkMcpToolDefinition<any>[] = consult || replyChat === CUSTOMER_CHAT ? [] : [
     tool(
       "send_file",
       "Send a file you produced in THIS project back to the operator (Telegram/web). `path` must be inside the project folder.",
@@ -2991,7 +3022,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // folder is in scope. The ingress/customer path passes neither deps.memory nor
   // deps.companyFolder, so memoryGate always returns undefined there — firewall by construction,
   // not by an extra flag that could drift out of sync.
-  const memCfg = memoryGate(deps, opts.folder);
+  const memCfg = memoryGate(deps, opts.folder, consult ? undefined : replyChat);
   if (memCfg) {
     // model:undefined — neoMcpServers builds the MCP tool set at worker-launch time, before the
     // SDK has reported which model this session is actually using (that only appears in the
@@ -3003,6 +3034,10 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
     const mem = memoryTools(opts.folder, memCfg, windowTokens);
     tools.push(...(consult ? mem.filter((t) => t.name === "memory_search") : mem));
   }
+  // A customer run's tool list is an allowlist (ADR-0093): `dispatch` only (the company hop; a project's customer
+  // session has `dispatch:false` and so none). Whatever else a dep could add never reaches a customer run.
+  // (CONSULT_CHAT shares the id -3, so a consult profile is excluded by name.)
+  if (replyChat === CUSTOMER_CHAT && !consult) tools.splice(0, tools.length, ...tools.filter((t) => t.name === "dispatch"));
   const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools });
   const server = makeServer();
   registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);

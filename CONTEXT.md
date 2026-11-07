@@ -302,6 +302,23 @@ What a side-lane todo declares it will do, so the governor knows what to allow:
   removes the worktree when the task ends. A main-lane todo later merges the branch.
 _Avoid_: type, category, mode
 
+**Customer session**:
+A new session that runs one customer brief and nothing else. It never shares a conversation with an operator
+session, in either direction. It runs fenced: no operator tools, no trust, no standing write approval, no
+auto-memory, and every risky action is denied. A project's customer session runs beside the main lane: in its own
+worktree for code, in the project folder for reading and checks. It ends with its brief (ADR-0093).
+_Avoid_: customer lane, ingress session
+
+**Customer todo**:
+A todo that a customer brief made. It waits only for a customer-session slot or a hold, never for the main lane,
+and only the customer path can start it.
+_Avoid_: customer job
+
+**Customer branch**:
+The `customer/<key>` branch a code customer session leaves. It is merged only after the operator checks it and
+accepts it; the merge is then the operator's own todo.
+_Avoid_: customer PR
+
 **Busy project**:
 A project that cannot take a new brief now: a todo of its is running, its session is preparing or
 closing, or its session is in a turn or has a follow-up waiting. A brief for a busy project is

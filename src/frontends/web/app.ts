@@ -2004,7 +2004,7 @@ function renderTodoSheet(d: Any): void {
   if ((d.attention ?? []).length) h += `<h4>${esc(tx("todoDetail.items"))}</h4>` + (d.attention as Any[]).map((a) => `<div class="rfo" dir="auto">${ltr("#" + a.id)} ${esc(a.title)}</div>`).join("");
   if (d.verification) h += verificationHtml(d.verification);
   if ((d.acceptance ?? []).length) {
-    h += `<h4>${esc(tx("todoDetail.acceptance"))}</h4>` + (d.acceptance as Any[]).map((a) => `<div class="rfo" dir="auto">${a.passed ? "✓" : "○"} ${iso(a.text)} · ${esc(tx(`todoDetail.acceptKind.${a.kind}`))} · ${esc(tx(a.passed ? "todoDetail.acceptDone" : "todoDetail.acceptOpen"))}</div>`).join("");
+    h += `<h4>${esc(tx("todoDetail.acceptance"))}</h4>` + (d.acceptance as Any[]).map((a) => `<div class="rfo" dir="auto">${a.passed ? "✓" : "○"} ${a.i18n ? tx(a.i18n.key, { branch: ltr(a.i18n.params.branch), todo: ltr(a.i18n.params.todo) }) : iso(a.text)} · ${esc(tx(`todoDetail.acceptKind.${a.kind}`))} · ${esc(tx(a.passed ? "todoDetail.acceptDone" : "todoDetail.acceptOpen"))}</div>`).join("");
   }
   h += `<details><summary>${esc(tx("todoDetail.brief"))}</summary><pre dir="auto">${esc(d.brief)}</pre></details><div class="acts" id="tdacts"></div>`;
   $("tdbody").innerHTML = h;

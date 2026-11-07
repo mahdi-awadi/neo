@@ -2,6 +2,7 @@
 // dispatch it makes) runs in a fresh, fenced session of its own, beside a project's main lane, never inside,
 // resumed from or resumed by an operator session. This module is the one pure seam that answers start / wait /
 // refuse; dispatch and the todo queue ask it first. No I/O.
+import { resolve, sep } from "node:path";
 import { isLaneKind, type LaneKind, type LanesCfg } from "./lanes";
 import type { DispatcherLink } from "./dispatch-report";
 
@@ -56,16 +57,60 @@ export interface CustomerPlaceInput {
   running: number;
   /** Dispatch runs on the host (main, side and customer). */
   hostRunning: number;
+  /** Why the OS sandbox cannot run on this host (undefined = it can). A customer session never starts without it. */
+  sandboxMissing?: string;
+  /** Why the target folder may never be a customer target (Neo's own repo, the company folder); undefined = fine. */
+  protectedTarget?: string;
   /** engine reloading | API cooldown | interactive reserve | session writer conflict. */
   hold?: string;
 }
 
 export type CustomerPlacement = { start: { kind: LaneKind; worktree: boolean } } | { wait: string } | { refuse: string };
 
+/** The kinds a customer brief may use (ADR-0093 review fix): `ops` and `test` run shell commands against the
+ *  project's own services and files; they stay operator-only until the sandbox is proven for them. */
+export const CUSTOMER_KINDS: readonly LaneKind[] = ["read-only", "code"];
+
+/** The refusal text when a customer session cannot get the OS sandbox. */
+export const CUSTOMER_SANDBOX_REFUSAL = "customer work runs only with the OS sandbox, and it is not available";
+
+/** Why the Agent SDK's OS sandbox cannot run here, or undefined when it can. On Linux it needs `bwrap`
+ *  (bubblewrap) and `socat` on PATH. The CLI's `failIfUnavailable` is the second gate. */
+export function sandboxMissing(which: (cmd: string) => string | null = (c) => Bun.which(c), platform: string = process.platform): string | undefined {
+  if (platform !== "linux" && platform !== "darwin") return `the OS sandbox does not support ${platform}`;
+  if (platform === "darwin") return undefined;
+  const missing = ["bwrap", "socat"].filter((c) => !which(c));
+  return missing.length ? `${missing.join(" and ")} not installed (bubblewrap and socat are needed)` : undefined;
+}
+
+/** The SDK `sandbox` option of every customer session (ADR-0093 review fix): shell commands run in the OS
+ *  sandbox, fail closed when it is missing, no unsandboxed escape, write only in `writable`, the operator's
+ *  home unreadable except the session's own folder, and no network host allowed. */
+export function customerSandbox(i: { cwd: string; writable: string[]; home: string; denyWrite?: string[] }) {
+  return {
+    enabled: true,
+    failIfUnavailable: true,
+    allowUnsandboxedCommands: false,
+    autoAllowBashIfSandboxed: false,
+    filesystem: {
+      allowWrite: [...i.writable],
+      ...(i.denyWrite?.length ? { denyWrite: [...i.denyWrite] } : {}),
+      denyRead: [i.home],
+      allowRead: [i.cwd, ...i.writable],
+    },
+    network: { allowedDomains: [] as string[], strictAllowlist: true },
+  };
+}
+
 /** Where a customer brief runs. First match wins (spec §4.2). */
 export function placeCustomerBrief(i: CustomerPlaceInput, cfg: CustomerSessionsCfg, lanes: Pick<LanesCfg, "maxDispatchesHost">): CustomerPlacement {
   const kind = i.kind ?? cfg.defaultKind;
   if (cfg.maxPerProject === 0) return { refuse: "customer sessions are off (customerSessions.maxPerProject = 0)" };
+  if (i.protectedTarget) return { refuse: i.protectedTarget };
+  if (i.sandboxMissing) return { refuse: `${CUSTOMER_SANDBOX_REFUSAL}: ${i.sandboxMissing}` };
+  if (!CUSTOMER_KINDS.includes(kind)) {
+    return { refuse: `a customer ${kind} session is not allowed: its shell commands could write outside its folder; customers may use only ${CUSTOMER_KINDS.join(" and ")}` };
+  }
   if (i.codex && kind !== "read-only") {
     return { refuse: `a customer ${kind} session needs the Claude worker's governor; with Codex, customer work is read-only` };
   }
@@ -118,4 +163,31 @@ export const NO_DISPATCHER: DispatcherLink = Object.freeze({ deliver: () => true
 /** What the operator hears when a message, a focus or a pin would reach a customer session (ADR-0093). */
 export function CUSTOMER_SESSION_REFUSAL(name: string): string {
   return `${name} runs customer-driven work; Neo keeps your messages out of it. /kill ${name} stops it.`;
+}
+
+/** True when `a` is `b` or inside it (lexical, on resolved absolute paths). */
+function insideOrSame(a: string, b: string): boolean {
+  const x = resolve(a), y = resolve(b);
+  return x === y || x.startsWith(y.endsWith(sep) ? y : y + sep);
+}
+
+/** Why `folder` may not be a customer target: it is, holds, or sits inside one of Neo's own folders (the repo,
+ *  the company folder). Undefined = allowed. Both directions count: a parent folder holds the protected one. */
+export function protectedTargetReason(folder: string, protectedFolders: ReadonlyArray<string | undefined>): string | undefined {
+  for (const f of protectedFolders) {
+    if (f && (insideOrSame(folder, f) || insideOrSame(f, folder))) return "customer work never runs on Neo's own repository or the company folder";
+  }
+  return undefined;
+}
+
+/** The two host facts every customer placement needs (ADR-0093): can the OS sandbox run, and is the target a
+ *  folder of Neo's own. Codex uses its own read-only sandbox, so the Claude sandbox check is skipped for it.
+ *  One function for the dispatch seam and the todo queue's seam. */
+export function customerHostFacts(
+  folder: string,
+  deps: { providers?: { ownWork?: string }; customerSandboxCheck?: () => string | undefined; protectedFolders?: string[]; neoFolder?: string; companyFolder?: string },
+): Pick<CustomerPlaceInput, "sandboxMissing" | "protectedTarget"> {
+  const sandbox = deps.providers?.ownWork === "codex" ? undefined : (deps.customerSandboxCheck ?? sandboxMissing)();
+  const target = protectedTargetReason(folder, deps.protectedFolders ?? [deps.neoFolder, deps.companyFolder]);
+  return { ...(sandbox ? { sandboxMissing: sandbox } : {}), ...(target ? { protectedTarget: target } : {}) };
 }

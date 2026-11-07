@@ -145,7 +145,7 @@ test("forced big: a Codex worker, a team order and a customer reply chat — the
   expect(codex.ledger.todoById(1)).toMatchObject({ size: "big", sizeBy: "engine" });
   const team = queueSetup();
   expect(await team.submit("build it", { size: "quick", team: "frontend-backend" })).toContain("— size big (a team order is always big)");
-  const customer = queueSetup();
+  const customer = queueSetup({ deps: { customerSandboxCheck: () => undefined } });
   expect(await customer.submit("fix it", { size: "quick" }, CUSTOMER_CHAT)).toContain("— size big (a customer-driven run is always big)");
   expect(customer.ledger.listEvents({ kind: "todo_size_set" })[0]!.data).toMatchObject({ size: "big", by: "engine", forced: "customer" });
 });

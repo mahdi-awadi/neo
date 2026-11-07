@@ -324,7 +324,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   from `customerSessions`, operator side caps counting operator side todos only.
 - [x] **Step 4: Run the tests** — PASS; `tests/todo-queue.test.ts`, `tests/todo-lanes.test.ts`, `tests/todo-sizes.test.ts`,
   `tests/todo-retry.test.ts` pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "feat(customer): customer todos wait in the queue; only the customer path can start one (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(customer): customer todos wait in the queue; only the customer path can start one (ADR-0093)"`
 
 ### Task 8: Wire the queue and the customer launcher into both frontends
 
@@ -344,7 +344,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - [x] **Step 2: Run them to see them fail.**
 - [x] **Step 3: Implement** the helper and the three one-line wirings.
 - [x] **Step 4: Run the tests** — PASS; full `bun test` and `bunx tsc --noEmit` green.
-- [ ] **Step 5: Commit** — `git commit -m "feat(customer): both frontends give customer work the queue and its own launcher (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(customer): both frontends give customer work the queue and its own launcher (ADR-0093)"`
 
 ### Task 9: A customer branch waits for the operator's check
 
@@ -372,7 +372,7 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
 - [x] **Step 2: Run them to see them fail.**
 - [x] **Step 3: Implement** spec §4.5.
 - [x] **Step 4: Run the tests** — PASS; `tests/acceptance.test.ts` and `tests/todo-verify.test.ts` pass unedited.
-- [ ] **Step 5: Commit** — `git commit -m "feat(customer): a customer branch is merged only after the operator accepts it (ADR-0093)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(customer): a customer branch is merged only after the operator accepts it (ADR-0093)"`
 
 ### Task 10: Docs, security scan, review
 
@@ -382,13 +382,13 @@ test("CF.4 an ingress brief never resumes, saves into or changes the operator's 
   `docs/CONFIG.md` (`customerSessions`, done in Task 2: re-check), `docs/HISTORY.md` (one line),
   `docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md` (step 7: "built on dev, not live")
 
-- [ ] **Step 1: Write the docs** (plain English; numbers and paths as code).
-- [ ] **Step 2: Security check** — run `/security-scan` on the change (customer input handling); fix new high or
+- [x] **Step 1: Write the docs** (plain English; numbers and paths as code).
+- [x] **Step 2: Security check** — run `/security-scan` on the change (customer input handling); fix new high or
   critical findings in the code; never edit `.security/baseline.json`.
-- [ ] **Step 3: Final review** — dispatch the `planner` agent to review the change against the spec (CF.1–CF.28, edge
+- [x] **Step 3: Final review** — dispatch the `planner` agent to review the change against the spec (CF.1–CF.28, edge
   cases 1–15, §8); fix its findings test-first.
-- [ ] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) green.
-- [ ] **Step 5: Commit** — `git commit -m "docs: customer sessions (ADR-0093 accepted, CONTEXT terms, ADR-0061 note)"`
+- [x] **Step 4: Verify** — `bunx tsc --noEmit` and the full `bun test` (background) green.
+- [x] **Step 5: Commit** — `git commit -m "docs: customer sessions (ADR-0093 accepted, CONTEXT terms, ADR-0061 note)"`
 
 ## Operator steps after the build
 

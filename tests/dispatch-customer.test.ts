@@ -22,6 +22,7 @@ function makeDeps(over: Partial<DispatchDeps> = {}) {
     trust: openTrustStore(":memory:"),
     reply: (chat, text) => void replies.push({ chat, text }),
     askApproval: async () => "deny",
+    customerSandboxCheck: () => undefined, // the OS sandbox is "installed" here; CH.* tests cover the missing case
     ...over,
   };
   return { d, replies };
@@ -182,4 +183,105 @@ test("CF.12 + CF.13 no dispatcher report on ok, failed or failed-start; the resu
     expect(replies.some((r) => r.chat === CUSTOMER_CHAT && /gold-customer/.test(r.text))).toBe(true);
     expect(d.registry.list().some((s) => s.lane?.customer)).toBe(false);
   }
+});
+
+// ---- security review fixes (2026-11-07) ----
+
+test("CH.4 every customer run carries the OS sandbox option; code writes only its worktree and the branch's git dirs", async () => {
+  const p = project(true);
+  const wtRoot = mkdtempSync(join(tmpdir(), "neo-dc-wt-"));
+  const { d } = makeDeps({ lanes: { enabled: true, maxSidePerProject: 1, maxDispatchesHost: 3, worktreeRoot: wtRoot, noLaneClassifier: "none" } as never });
+  const a = recordingStart();
+  await dispatchToProject("gold", "look", d, CUSTOMER_CHAT, { start: a.start as never, root: p.root });
+  await settle();
+  const ro = a.runs[0]!.deps.sandbox as { enabled: boolean; failIfUnavailable: boolean; allowUnsandboxedCommands: boolean; filesystem: { allowWrite: string[]; denyWrite?: string[] } };
+  expect([ro.enabled, ro.failIfUnavailable, ro.allowUnsandboxedCommands]).toEqual([true, true, false]);
+  expect(ro.filesystem.allowWrite).toHaveLength(1);
+  expect(ro.filesystem.allowWrite[0]).not.toBe(p.folder);
+  expect(ro.filesystem.denyWrite).toEqual([p.folder]);
+  a.runs[0]!.finish();
+  await settle();
+  await dispatchToProject("gold", "fix", d, CUSTOMER_CHAT, { start: a.start as never, root: p.root, lane: { kind: "code", todoId: 5 } });
+  await settle(60);
+  const code = a.runs[1]!.deps.sandbox as { filesystem: { allowWrite: string[] } };
+  const wt = join(wtRoot, "gold-side-5");
+  expect(code.filesystem.allowWrite).toContain(wt);
+  expect(code.filesystem.allowWrite.some((w) => w.endsWith("/objects"))).toBe(true);
+  expect(code.filesystem.allowWrite.some((w) => w.includes("/refs/heads/customer"))).toBe(true);
+  expect(code.filesystem.allowWrite).not.toContain(join(p.folder, ".git"));
+  expect(code.filesystem.allowWrite).not.toContain(p.folder);
+  a.runs[1]!.finish();
+  await settle(100);
+});
+
+test("CH.5 ops and test are refused for customers; read-only and code stay", async () => {
+  for (const kind of ["ops", "test"] as const) {
+    const p = project(true);
+    const { d } = makeDeps();
+    const { runs, start } = recordingStart();
+    const refused: string[] = [];
+    const out = await dispatchToProject("gold", "x", d, CUSTOMER_CHAT, { start: start as never, root: p.root, lane: { kind }, hooks: { onRefused: (r) => void refused.push(r) } });
+    expect(out).toContain("Not started:");
+    expect(refused).toEqual(["customer_fence"]);
+    expect(runs).toHaveLength(0);
+  }
+});
+
+test("CH.6 a missing OS sandbox refuses the customer start (customer_fence), never an unsandboxed run", async () => {
+  const p = project();
+  const { d } = makeDeps({ customerSandboxCheck: () => "bwrap not installed" });
+  const { runs, start } = recordingStart();
+  const refused: string[] = [];
+  const out = await dispatchToProject("gold", "x", d, CUSTOMER_CHAT, { start: start as never, root: p.root, hooks: { onRefused: (r) => void refused.push(r) } });
+  expect(out).toContain("sandbox");
+  expect(refused).toEqual(["customer_fence"]);
+  expect(runs).toHaveLength(0);
+});
+
+test("CH.7 an operator dispatch carries no sandbox option", async () => {
+  const p = project();
+  const { d } = makeDeps({ customerSandboxCheck: () => "bwrap not installed" });
+  const { runs, start } = recordingStart();
+  await dispatchToProject("gold", "x", d, SUB_CHAT, { start: start as never, root: p.root });
+  await settle();
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.deps.sandbox).toBeUndefined();
+});
+
+test("CH.8 a customer dispatch gets no memory: no snapshot in the brief, no memory tools, even with the memory deps wired", async () => {
+  const p = project();
+  mkdirSync(join(p.folder, "memory"));
+  writeFileSync(join(p.folder, "memory", "MEMORY.md"), "§ operator secret fact");
+  const memory = { enabled: true, scopes: [p.folder], maxSnapshotBytes: 4000, memoryDir: "memory" } as never;
+  const { d } = makeDeps({ memory, companyFolder: "/tmp/agent" });
+  const { runs, start } = recordingStart();
+  await dispatchToProject("gold", "answer", d, CUSTOMER_CHAT, { start: start as never, root: p.root });
+  await settle();
+  expect(runs[0]!.order.task).not.toContain("operator secret fact");
+  expect(runs[0]!.order.task).not.toContain("[MEMORY");
+  const tools = Object.keys((runs[0]!.deps.mcpServers?.neo as { instance: { _registeredTools: Record<string, unknown> } }).instance._registeredTools);
+  expect(tools.filter((t) => t.startsWith("memory"))).toEqual([]);
+  expect(tools).not.toContain("send_file");
+});
+
+test("CH.9 a customer dispatch to Neo's own repo or the company folder is refused", async () => {
+  const p = project();
+  for (const protectedFolders of [[p.folder], [join(p.root)], [join(p.folder, "sub")]]) {
+    const { d } = makeDeps({ protectedFolders });
+    const { runs, start } = recordingStart();
+    const refused: string[] = [];
+    const out = await dispatchToProject("gold", "x", d, CUSTOMER_CHAT, { start: start as never, root: p.root, hooks: { onRefused: (r) => void refused.push(r) } });
+    expect(out).toContain("Not started:");
+    expect(refused).toEqual(["customer_fence"]);
+    expect(runs).toHaveLength(0);
+  }
+});
+
+test("CH.10 the customer-session refusal for a missing worktree and the main-lane hint are customer text", async () => {
+  const p = project(true);
+  const { d } = makeDeps({ lanes: { enabled: true, maxSidePerProject: 1, maxDispatchesHost: 3, worktreeRoot: "/proc/nope/x", noLaneClassifier: "none" } as never });
+  const { start } = recordingStart();
+  const out = await dispatchToProject("gold", "x", d, CUSTOMER_CHAT, { start: start as never, root: p.root, lane: { kind: "code", todoId: 9 } });
+  expect(out).not.toContain("main lane");
+  expect(out).not.toContain('lane "queue"');
 });

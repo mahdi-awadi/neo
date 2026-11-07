@@ -54,6 +54,8 @@ export function createTodoSummarizer(deps: {
   // its deterministic summary.
   let busy = false;
   return async (t) => {
+    // A customer brief is customer text: it never reaches an extra worker run (ADR-0093); its deterministic line stays.
+    if (t.createdBy === "customer") return undefined;
     if (!deps.cfg.ai || busy || (deps.provider && deps.provider() !== "subscription") || deps.mayRun?.() === false) return undefined;
     busy = true;
     const order: Order = { id: crypto.randomUUID(), source: "neo", folder: t.folder, task: summaryPrompt(t.brief), chatId: SUMMARY_CHAT, createdAt: (deps.now ?? Date.now)() };

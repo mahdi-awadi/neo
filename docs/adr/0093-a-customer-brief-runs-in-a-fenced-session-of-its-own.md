@@ -1,6 +1,6 @@
 # A customer brief runs in a fenced session of its own
 
-**Status:** proposed (2026-11-06) · roadmap step 7 (§2.2 "Customer work in your session") · amends ADR-0061 (the
+**Status:** accepted (2026-11-06; built `55ab552`, `c151036`, `024aba6`; the probe showed the CLI honours `blockWritesOutsideWorkingDirectories` — `docs/sdk-notes.md`) · roadmap step 7 (§2.2 "Customer work in your session") · amends ADR-0061 (the
 customer-driven mark), ADR-0057 (a customer session uses the side-lane machinery), ADR-0012 (no standing write
 approval for customer work; now also enforced by the CLI) and ADR-0020 (auto-memory is off for every customer
 session, not only tainted ones). Every firewall rule in `CLAUDE.md` stays. Spec:
@@ -44,7 +44,7 @@ directions (facts and lines: spec §1):
    lane rules. It never resumes, saves into or changes the status of the operator's company session.
 4. **The project hop.** A customer dispatch never enters, resumes or reuses a project's main session. It always runs
    as a customer session beside the main lane, with the rules of its kind (ADR-0057): `read-only` (the default),
-   `ops` or `test` in the project folder; `code` in its own temporary worktree on a `customer/<key>` branch. It is
+   `ops` or `test` in the project folder (refused for customers until the sandbox is proven, item 9); `code` in its own temporary worktree on a `customer/<key>` branch. It is
    refused, never moved to the main lane, when it cannot be fenced: Codex for any kind but `read-only`; `code` in a
    folder that is not a git repository; customer sessions turned off.
 5. **It waits when it cannot start now.** A hold or a full customer slot makes it wait as a customer todo
@@ -57,7 +57,22 @@ directions (facts and lines: spec §1):
    Reject fails the todo and keeps the branch, unmerged.
 8. **Never the other way.** An operator message, a focus, `project_message`, a reply route or a decision answer
    never goes into a customer session.
-9. **One seam.** `src/engine/customer-session.ts` decides where a customer brief runs (start, wait, refuse); dispatch
+9. **The OS sandbox (security review, 2026-11-07).** The CLI write block covers file tools only; a shell command
+   writes anywhere. So every customer session that runs tools (the company hop and every project session) runs its
+   shell in the Agent SDK's OS sandbox: `sandbox: { enabled, failIfUnavailable, allowUnsandboxedCommands: false,
+   filesystem: { allowWrite, denyRead: [home], allowRead }, network: { allowedDomains: [] } }`
+   (`customerSandbox()`). It writes only its worktree (plus the git directories its own branch needs: its
+   per-worktree git dir, the object store, the loose-ref and reflog folders of the `customer/` prefix) or a per-session
+   scratch dir, and reads not the home directory except its own folder. It is refused, never run unsandboxed, when
+   bubblewrap and socat are missing (`customer_fence`, and the CLI's own `failIfUnavailable`). Until the sandbox is
+   proven on a host, a customer may use only the kinds `read-only` and `code`: `ops` and `test` are refused.
+   Beyond the shell: the CLI blocks reads outside the working folder too (`blockReadsOutsideWorkingDirectories`);
+   the company hop runs in a fresh empty folder per brief; Neo's own repo, the company folder and anything inside or
+   above them are never a customer target; a customer's git is an allowlist inside its own worktree (no fetch, pull,
+   worktree, config, update-ref, push, `-c`, or another repository); the company hop holds the `dispatch` tool only,
+   over a submit-only queue handle; a customer run gets no memory, no `send_file` and ignores the `thread`
+   argument; customer todos stay out of the task history and the superseded-todo close; a Codex company hop is refused.
+10. **One seam.** `src/engine/customer-session.ts` decides where a customer brief runs (start, wait, refuse); dispatch
    and the todo queue call it first. The registry, the worktree, the lane rules and the acceptance flow are reused.
 
 ## Considered options
@@ -69,6 +84,10 @@ directions (facts and lines: spec §1):
 - **Refuse while an operator session is open.** Rejected: customer work would be lost at random.
 - **Run code work in the main folder beside the operator's session.** Rejected: two writers in one working tree, and
   customer commits on the operator's branch. Kinds that never write project files may share the folder.
+- **Rely on the lane rules for shell writes** (security review). Rejected: `lanes.ts` lets `ops`, `test` and `code`
+  write any path outside the project folder, and `read-only` misses interpreter one-liners
+  (`python3 -c "open(...,'w')"`). A command-string reader cannot see what a program does; the OS can.
+- **A separate OS user for customer sessions.** Declined by the operator (decision 2) for all workers.
 - **Swap the governor of the operator's session during the customer brief.** Rejected: the SDK fixes the governor
   when a query starts, and the conversation would still be shared.
 - **A separate customer queue table.** Rejected: one table per thing; `created_by` takes the value `customer`.
@@ -83,4 +102,7 @@ directions (facts and lines: spec §1):
 - The default kind is `read-only`; the ingress run must ask for `code`. With Codex, customer work is read-only.
 - Customer sessions have their own slot limit and never take the operator's side-lane slots.
 - A rollback with waiting customer todos must cancel them first.
+- **On a host without bubblewrap and socat, every customer session that runs tools is refused** (probe:
+  `spike/customer-sandbox-probe.ts`; the CLI answers "Sandbox required but unavailable"). Install both to enable
+  customer work. The positive confinement (a write outside the worktree fails) is proven only once a host has them.
 - No ledger migration. Built after todo #1194 lands. Not live until the operator's reload (ADR-0054).

@@ -98,7 +98,7 @@ describe("tools_for reply", () => {
       seen = x;
       return { ok: true, sessionId: "co-1", summary: "ok", costUsd: 0 };
     };
-    await runCompanyBrief("take a screenshot of the login page", { ...d, cfg: { workers: {}, workerEnv: {} } as never, run: fakeRun as never, now: () => 2 });
+    await runCompanyBrief("take a screenshot of the login page", { ...d, cfg: { workers: {}, workerEnv: {} } as never, customerSandboxCheck: () => undefined, run: fakeRun as never, now: () => 2 });
     expect(seen?.mcpServers).toBeDefined();
     expect(Object.keys(neoTools(seen!.mcpServers!))).not.toContain("tools_for");
   });

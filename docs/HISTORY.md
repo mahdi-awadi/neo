@@ -1581,3 +1581,10 @@ Every shell rule (size guard, project fence, held-out fence, cause gate, side la
 call from the folder its shell is in, as the CLI reports it (`41a44fd`, `bd5370c`). Fixes gold #1190 (a `package.json`
 bump in `ui/` moved a quick order to big) and two fence gaps (`../..` out of a subfolder; a `cd` into the held-out
 suite). Built on dev, live after the next reload.
+
+## 2026-11-06 — customer briefs run in their own fenced session (ADR-0093, roadmap step 7)
+
+A customer-driven brief never enters, resumes or reports into an operator session: it runs in its own read-only
+customer session (code in a `customer/<key>` worktree), with no operator tools, no auto-memory and the CLI's write
+block; customer todos start only on the customer path; a customer branch is merged only after the operator accepts it
+(`55ab552`, `c151036`, `024aba6`). Built on dev, live after the next reload.

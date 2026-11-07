@@ -42,7 +42,12 @@ test("CF.2 placeCustomerBrief: first match wins", () => {
   for (const [i, c, want] of rows) expect(Object.keys(placeCustomerBrief({ ...base, ...i }, { ...cfg, ...c }, lanes))[0]).toBe(want);
   expect(placeCustomerBrief(base, cfg, lanes)).toEqual({ start: { kind: "read-only", worktree: false } });
   expect(placeCustomerBrief({ ...base, kind: "code" }, cfg, lanes)).toEqual({ start: { kind: "code", worktree: true } });
-  expect(placeCustomerBrief(base, { ...cfg, defaultKind: "test" }, lanes)).toEqual({ start: { kind: "test", worktree: false } });
+  // Security review: ops and test are refused for customers (their shell is not confined to the session).
+  expect(placeCustomerBrief(base, { ...cfg, defaultKind: "test" }, lanes)).toHaveProperty("refuse");
+  expect(placeCustomerBrief({ ...base, kind: "ops" }, cfg, lanes)).toHaveProperty("refuse");
+  // A missing OS sandbox and a protected target refuse before anything else.
+  expect(placeCustomerBrief({ ...base, sandboxMissing: "bwrap not installed" }, cfg, lanes)).toHaveProperty("refuse");
+  expect(placeCustomerBrief({ ...base, protectedTarget: "never Neo's repo" }, cfg, lanes)).toHaveProperty("refuse");
 });
 
 test("a refusal outranks a wait (row order)", () => {

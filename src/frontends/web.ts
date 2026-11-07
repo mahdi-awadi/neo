@@ -13,7 +13,7 @@ import type { UsageMeter } from "../engine/usage";
 import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
 import type { CommandDeps } from "../engine/commands";
-import { runCompanyBrief, TaintedIsolationUnavailable } from "../engine/ingress";
+import { customerLauncher, runCompanyBrief, TaintedIsolationUnavailable } from "../engine/ingress";
 import { draftInboxReply, sendInboxReply } from "../engine/inbox-actions";
 import type { Inbox } from "../engine/inbox";
 import type { OperatorBus } from "../engine/operator-bus";
@@ -75,6 +75,13 @@ export interface WebApp {
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder });
+
+  // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
+  // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
+  deps.engine.todo?.setCustomerLauncher(
+    () => customerLauncher({ ...deps.engine, askApproval: async () => "deny", reply: () => {} }, deps.engine.cfg, (_c, text, project) => channel.notify(text, project)),
+    { ifUnset: true },
+  );
 
   function sessionToken(req: Request): string | undefined {
     const m = (req.headers.get("cookie") ?? "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
@@ -170,6 +177,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         reply: (_c, text, project) => channel.notify(text, project),
         askApproval: async () => "deny",
         todo: deps.engine.todo, // a customer dispatch the project cannot take now waits in the queue (ADR-0093)
+        // A reload drain and an API cooldown hold customer work like any other (ADR-0093).
+        lifecycle: deps.engine.lifecycle,
+        cooldown: deps.engine.cooldown,
       });
       return Response.json({ ok: true, result }, { headers: { "cache-control": "no-store" } });
     }

@@ -267,7 +267,7 @@ export interface TodoDetail {
   /** The check the verdict rests on. Private (held-out) evidence is left out. */
   verification?: DetailVerification;
   /** The acceptance items with their state. */
-  acceptance: Array<{ id: string; text: string; kind: AcceptanceKind; passed: boolean }>;
+  acceptance: Array<{ id: string; text: string; kind: AcceptanceKind; passed: boolean; i18n?: { key: string; params: Record<string, string | number> } }>;
   /** The todo's newest recorded cause (WCCA W2 §8.3); absent when it has none. */
   cause?: { status: CauseStatus; revision: number; file?: string; line?: number; condition?: string; causeProject?: string };
   /** The incident this todo works on. */
@@ -364,7 +364,7 @@ export function todoDetail(ledger: Ledger, id: number, now: number = Date.now())
     ...sizeOf(t),
     workKind: t.workKind,
     ...verificationOf(ledger, t),
-    acceptance: t.acceptance.map((i) => ({ id: i.id, text: i.text, kind: i.kind, passed: t.passes[i.id] !== undefined })),
+    acceptance: t.acceptance.map((i) => ({ id: i.id, text: i.text, kind: i.kind, passed: t.passes[i.id] !== undefined, ...(i.i18n ? { i18n: i.i18n } : {}) })),
     ...causeAndIncident(ledger, t),
   };
 }

@@ -120,6 +120,7 @@ async function run(o: {
   const { root, head } = project();
   const d = makeDeps({
     ...(o.codex ? { providers: { ownWork: "codex" } as never } : {}),
+    customerSandboxCheck: () => undefined, // the OS sandbox is "installed" here
     ...(o.whatChanged ? { whatChanged: { ...DEFAULT_WHAT_CHANGED_CFG, enabled: true } } : {}),
   });
   const rig = fakeHub(o.mode, d.ledger, { bug: o.bug, withBugMethods: o.withBugMethods, causeGate: o.causeGate, faultyFinish: o.faultyFinish });

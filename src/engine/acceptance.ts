@@ -6,7 +6,9 @@
 import { decide } from "./governor";
 
 export type AcceptanceKind = "required-auto" | "required-human" | "info";
-export interface AcceptanceItem { id: string; text: string; kind: AcceptanceKind; check?: string[] }
+/** `i18n`: an engine-made item (ADR-0093) names its catalogue key + params, so the console renders it per locale;
+ *  `text` is the English rendering Telegram and any fallback show. */
+export interface AcceptanceItem { id: string; text: string; kind: AcceptanceKind; check?: string[]; i18n?: { key: string; params: Record<string, string | number> } }
 export interface AcceptancePass { by: "engine" | "operator"; at: number; verificationId?: number }
 export type AcceptancePasses = Record<string, AcceptancePass>;
 

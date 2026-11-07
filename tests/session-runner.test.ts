@@ -1903,7 +1903,7 @@ test("CF.28 workerSettings adds the CLI write block only when asked", () => {
   expect(workerSettings(false)).toEqual(W);
   expect(workerSettings(true)).toEqual({
     enabledPlugins: { "telegram@claude-plugins-official": false },
-    permissions: { blockWritesOutsideWorkingDirectories: true },
+    permissions: { blockWritesOutsideWorkingDirectories: true, blockReadsOutsideWorkingDirectories: true },
   });
 });
 
@@ -1919,7 +1919,7 @@ test("CF.28 a run with blockOutsideWrites passes the setting to the SDK; without
   await runOrder(order(), h, { query: q as never, blockOutsideWrites: true });
   expect(seen.settings).toEqual({
     enabledPlugins: { "telegram@claude-plugins-official": false },
-    permissions: { blockWritesOutsideWorkingDirectories: true },
+    permissions: { blockWritesOutsideWorkingDirectories: true, blockReadsOutsideWorkingDirectories: true },
   });
   await runOrder(order(), h, { query: q as never });
   expect(seen.settings).toEqual({ enabledPlugins: { "telegram@claude-plugins-official": false } });
@@ -1929,7 +1929,7 @@ test("CF.28 a long-running customer run passes the setting too", async () => {
   const { q, seenOptions } = scriptedQuery([{ type: "result", subtype: "success", result: "done", total_cost_usd: 0 }], Promise.resolve());
   const run = startOrder(order("x"), { onMessage: () => {}, onEscalation: async () => "deny" }, { query: q as never, blockOutsideWrites: true });
   while (seenOptions.length === 0) await new Promise((r) => setTimeout(r, 1));
-  expect((seenOptions[0] as { settings?: { permissions?: unknown } }).settings?.permissions).toEqual({ blockWritesOutsideWorkingDirectories: true });
+  expect((seenOptions[0] as { settings?: { permissions?: unknown } }).settings?.permissions).toEqual({ blockWritesOutsideWorkingDirectories: true, blockReadsOutsideWorkingDirectories: true });
   run.close();
   await run.done;
 });

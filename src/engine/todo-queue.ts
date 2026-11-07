@@ -32,12 +32,11 @@ import { awaitCommitFinish, commitFinishInFlight } from "./commit-finish";
 import { DEFAULT_SIZES_CFG, resolveSize, sizeNote, sizeReason, sizeTag, type OrderSize, type SizeUp } from "./order-size";
 import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
-import { DEFAULT_CUSTOMER_SESSIONS_CFG, placeCustomerBrief, type CustomerPlacement } from "./customer-session";
+import { DEFAULT_CUSTOMER_SESSIONS_CFG, customerHostFacts, placeCustomerBrief, type CustomerPlacement } from "./customer-session";
 import { git } from "./git-read";
 import { customerMergeBrief } from "./customer-session";
 // The console's catalogues are the one source of the customer-branch item text (AR and EN).
 import EN_CONSOLE from "../frontends/web/locales/en/console.json";
-import AR_CONSOLE from "../frontends/web/locales/ar/console.json";
 
 import { TODO_RETRY_BACKOFF_MS_DEFAULT, type TodoFailurePolicy } from "../config";
 
@@ -49,13 +48,12 @@ const HISTORY_SHOWN = 5;
 /** Failed todos shown per project in `/todo` (newest first; all of them stay in the ledger). */
 const FAILED_SHOWN = 10;
 
-/** A left-to-right isolate: a branch or number stays in order inside Arabic text (operator rule). */
-const ltr = (s: string): string => `\u2066${s}\u2069`;
-/** The text of the engine acceptance item for a customer branch (ADR-0093): both catalogue languages, the
- *  branch and the todo number as LTR isolates. */
-export function customerBranchText(branch: string, todoId: number): string {
-  const fill = (t: string) => t.replace("{{branch}}", ltr(branch)).replace("{{todo}}", ltr(`#${todoId}`));
-  return `${fill(EN_CONSOLE.acceptance.customerBranch)} · ${fill(AR_CONSOLE.acceptance.customerBranch)}`;
+/** The engine acceptance item for a customer branch (ADR-0093). It stores the catalogue key and its params; the
+ *  console renders them per locale (numbers LTR). `text` is the English rendering, for Telegram and any fallback. */
+export function customerBranchItem(branch: string, todoId: number): AcceptanceItem {
+  const params = { branch, todo: `#${todoId}` };
+  const text = EN_CONSOLE.acceptance.customerBranch.replace("{{branch}}", params.branch).replace("{{todo}}", params.todo);
+  return { id: "customer-branch", kind: "required-human", text, i18n: { key: "acceptance.customerBranch", params } };
 }
 
 /** "in 15m" / "in 4h" — when a waiting retry is due. */
@@ -164,7 +162,7 @@ export interface TodoQueue {
   setLauncher(fn: () => TodoLauncher | undefined): void;
   /** Register the launcher customer todos start with (ADR-0093). A customer todo is never started by any
    *  other launcher; with none set it waits in the queue. */
-  setCustomerLauncher(fn: () => TodoLauncher | undefined): void;
+  setCustomerLauncher(fn: () => TodoLauncher | undefined, opts?: { ifUnset?: boolean }): void;
   launcher(): TodoLauncher | undefined;
   /** TEST-ONLY seam: run the one launch point for a todo with the given launcher. */
   _launchForTest(id: number, l: TodoLauncher): Promise<void>;
@@ -228,6 +226,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   let launcherFn: () => TodoLauncher | undefined = () => undefined;
   let lastSeen: TodoLauncher | undefined;
   let customerLauncherFn: () => TodoLauncher | undefined = () => undefined;
+  let customerLauncherSet = false;
   /** Customer todos already noted as waiting for a customer launcher (one event each). */
   const waitsNoted = new Set<number>();
   const launcher = (): TodoLauncher | undefined => launcherFn() ?? lastSeen;
@@ -300,13 +299,19 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       },
       lanesCfg(),
     );
+  /** A customer todo that ended before it ran (ADR-0093): cancelled with the reason, recorded, and the operator is told
+   *  on the customer launcher's stream. Never silent. */
+  const dropCustomer = (t: TodoRow, text: string, deps: DispatchDeps | undefined, event: string, data: Record<string, unknown>): void => {
+    ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: text });
+    ledger.recordEvent(event, { folder: t.folder, data: { project: t.project, id: t.id, ...data }, cause: t.cause });
+    if (deps) void faults.guard("todo.customerDropLine", () => deps.reply(CUSTOMER_CHAT, `✗ customer #${t.id} (${t.project}): ${text}`, t.project), { todo: t.id });
+  };
   /** A side todo that cannot be a side lane here (lanes off, Codex, no worktree) joins the main queue —
    *  its work is never lost. */
-  const toMainLane = (t: TodoRow, why: string): void => {
+  const toMainLane = (t: TodoRow, why: string, deps?: DispatchDeps): void => {
     // Customer work never runs in the main lane (ADR-0093): it is cancelled, not moved.
     if (t.createdBy === "customer") {
-      ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: "customer work never runs in the main lane" });
-      ledger.recordEvent("todo_lane_moved", { folder: t.folder, data: { project: t.project, id: t.id, kind: t.laneKind, reason: why, cancelled: true }, cause: t.cause });
+      dropCustomer(t, `Not started: customer work never runs in the main lane (${why})`, deps, "todo_lane_moved", { kind: t.laneKind, reason: why, cancelled: true });
       return;
     }
     ledger.updateTodo(t.id, { lane: "main", laneKind: null, status: "queued" });
@@ -318,6 +323,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       {
         kind,
         codex: deps.providers?.ownWork === "codex",
+        ...customerHostFacts(folder, deps),
         gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
         running: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy === "customer").length,
         hostRunning: ledger.listTodos({ statuses: ["running"] }).length,
@@ -635,8 +641,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.updateTodo(t.id, { status: "waiting", waitingOn: parkedOn.id, result: `${end.summary} → waiting on the operator's answer`, endedAt: now() });
       ledger.recordEvent("todo_waiting_decision", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, decision: parkedOn.id }, cause: t.cause });
     } else if (awaiting) {
+      // One engine item per todo: a rejected-then-retried todo ends again with the same item replaced, never doubled.
       const items = customerBranch
-        ? [...t.acceptance, { id: "customer-branch", kind: "required-human" as const, text: customerBranchText(customerBranch.branch, t.id) }]
+        ? [...t.acceptance.filter((i) => i.id !== "customer-branch"), customerBranchItem(customerBranch.branch, t.id)]
         : t.acceptance;
       ledger.updateTodo(t.id, { status: "awaiting-acceptance", result: end.summary, endedAt: now(), ...(customerBranch ? { acceptance: items } : {}) });
       ledger.recordEvent("todo_awaiting_acceptance", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id }, cause: t.cause });
@@ -660,7 +667,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       });
     }
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
-    const closed = end.ok && !awaiting && !parkedOn && !cont && t.cause ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
+    const closed = end.ok && !awaiting && !parkedOn && !cont && t.cause && t.createdBy !== "customer" ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
     refresh(launcher()?.deps ?? l.deps, t.cause);
     if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
@@ -825,7 +832,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       cont ? (cont.status === "waiting" ? `side #${cont.id} waits for your answer` : `continuing as side #${cont.id} with your answer`) : "",
     ].filter(Boolean).join("; ");
     // A plain good end says nothing more: its result already went to the operator and the dispatcher.
-    if (!end.ok || awaiting || tail) await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, tail ? `${head} — ${tail}` : head, t.project, undefined, todoLine(t));
+    // A customer todo's line goes out through the launcher it was started with (ADR-0093), never the operator's.
+    const out = t.createdBy === "customer" ? l : (launcher() ?? l);
+    if (!end.ok || awaiting || tail) await out.deps.reply(out.replyChat, tail ? `${head} — ${tail}` : head, t.project, undefined, todoLine(t));
     await pumpSides(launcher() ?? l);
   };
 
@@ -849,7 +858,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (next.createdBy === "customer") {
         const place = customerPlace(folder, lnch.deps, next.workClass, next.laneKind ?? "read-only");
         if ("refuse" in place) {
-          ledger.updateTodo(next.id, { status: "cancelled", endedAt: now(), result: `Not started: ${place.refuse}` });
+          dropCustomer(next, `Not started: ${place.refuse}`, lnch.deps, "dispatch_refused", { workClass: next.workClass, reason: "customer_fence", text: place.refuse });
           continue;
         }
         if ("wait" in place) {
@@ -874,7 +883,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         continue;
       }
       if (r.reason.startsWith("lane_")) {
-        toMainLane(next, r.reason);
+        toMainLane(next, r.reason, lnch.deps);
         continue;
       }
       if (r.reason === "not_found") {
@@ -882,7 +891,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         continue;
       }
       if (r.reason === "customer_fence") {
-        ledger.updateTodo(next.id, { status: "cancelled", endedAt: now(), result: r.text });
+        dropCustomer(next, r.text, lnch.deps, "dispatch_refused", { workClass: next.workClass, reason: "customer_fence", text: r.text });
         continue;
       }
       skip.add(next.id); // held after all (reload, cooldown, customer wait): the next tick retries
@@ -963,6 +972,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   const describePosition = (t: TodoRow): number => queued(t.folder).findIndex((x) => x.id === t.id) + 1;
 
+  /** A customer todo is marked in every /todo line (ADR-0093): the operator must see whose work it is. */
+  const label = (t: TodoRow): string => (t.createdBy === "customer" ? `[customer] ${todoLabel(t)}` : todoLabel(t));
   const renderProject = (folder: string, history: boolean): string => {
     const all = ledger.listTodos({ folder, statuses: ["running", "queued"] });
     const name = all[0]?.project ?? ledger.listTodos({ folder, limit: 1 })[0]?.project ?? basename(folder);
@@ -976,25 +987,25 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const wait = apiWait(ledger, t.orderId, t0);
       lines.push(
         wait
-          ? `  ⏳ #${t.id} ${sizeTag(t)} ${heldText(wait.limit)} · resumes ${resumeClock(wait.resumesAt, t0)} UTC · /todo retry ${t.id} resumes now — ${todoLabel(t)}`
-          : `  ▶ #${t.id} ${sizeTag(t)} running ${Math.max(0, Math.round((t0 - (t.startedAt ?? t0)) / 60_000))}m — ${todoLabel(t)}`,
+          ? `  ⏳ #${t.id} ${sizeTag(t)} ${heldText(wait.limit)} · resumes ${resumeClock(wait.resumesAt, t0)} UTC · /todo retry ${t.id} resumes now — ${label(t)}`
+          : `  ▶ #${t.id} ${sizeTag(t)} running ${Math.max(0, Math.round((t0 - (t.startedAt ?? t0)) / 60_000))}m — ${label(t)}`,
       );
     }
-    all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${todoLabel(t)}`));
+    all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}`));
     // Parked continuations (ADR-0029): each waits on one decision.
     for (const t of ledger.listTodos({ folder, statuses: ["waiting"] })) {
-      lines.push(`  ⏸ #${t.id} ${sizeTag(t)} waiting on decision #${(t.waitingOn ?? "?").slice(0, 8)} — ${todoLabel(t)}`);
+      lines.push(`  ⏸ #${t.id} ${sizeTag(t)} waiting on decision #${(t.waitingOn ?? "?").slice(0, 8)} — ${label(t)}`);
     }
     // Ready, but waiting for the operator's check (ADR-0085): accept or reject on the attention item.
     for (const t of ledger.listTodos({ folder, statuses: ["awaiting-acceptance"] })) {
-      lines.push(`  ✋ #${t.id} ${sizeTag(t)} waiting for your check — ${todoLabel(t)}`);
+      lines.push(`  ✋ #${t.id} ${sizeTag(t)} waiting for your check — ${label(t)}`);
     }
     // Kept work (ADR-0027): waiting retries, then failed todos with how to re-run them.
     for (const t of ledger.listTodos({ folder, statuses: ["retry"] })) {
-      lines.push(`  ↻ #${t.id} ${sizeTag(t)} retry ${t.attempts}/${ladder().length} ${dueIn((t.retryAt ?? t0) - t0)} (${t.failure ?? "stopped"}) — ${todoLabel(t)}`);
+      lines.push(`  ↻ #${t.id} ${sizeTag(t)} retry ${t.attempts}/${ladder().length} ${dueIn((t.retryAt ?? t0) - t0)} (${t.failure ?? "stopped"}) — ${label(t)}`);
     }
     for (const t of ledger.listTodos({ folder, statuses: ["failed"], limit: FAILED_SHOWN })) {
-      lines.push(`  ✗ #${t.id} ${sizeTag(t)} failed — ${todoLabel(t)} (/todo retry ${t.id})`);
+      lines.push(`  ✗ #${t.id} ${sizeTag(t)} failed — ${label(t)} (/todo retry ${t.id})`);
     }
     // Side lanes (ADR-0057): their own group, with the kind — running ones, then those waiting for a slot.
     const side = all.filter((t) => t.lane === "side");
@@ -1003,14 +1014,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       for (const t of side) {
         lines.push(
           t.status === "running"
-            ? `  ▷ #${t.id} ${sizeTag(t)} side·${t.laneKind} running ${Math.max(0, Math.round((t0 - (t.startedAt ?? t0)) / 60_000))}m — ${todoLabel(t)}`
-            : `  ▷ #${t.id} ${sizeTag(t)} side·${t.laneKind} waits for a side slot — ${todoLabel(t)}`,
+            ? `  ▷ #${t.id} ${sizeTag(t)} side·${t.laneKind} running ${Math.max(0, Math.round((t0 - (t.startedAt ?? t0)) / 60_000))}m — ${label(t)}`
+            : `  ▷ #${t.id} ${sizeTag(t)} side·${t.laneKind} waits for a side slot — ${label(t)}`,
         );
       }
     }
     if (history) {
       for (const t of ledger.listTodos({ folder, statuses: ["done", "cancelled"], limit: HISTORY_SHOWN })) {
-        lines.push(`  ${t.status === "done" ? "✓" : "–"} #${t.id} ${sizeTag(t)} ${t.status} — ${todoLabel(t)}`);
+        lines.push(`  ${t.status === "done" ? "✓" : "–"} #${t.id} ${sizeTag(t)} ${t.status} — ${label(t)}`);
       }
     }
     return lines.join("\n");
@@ -1037,7 +1048,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if ("start" in placed) {
       const r = await launch(t, { deps, replyChat: CUSTOMER_CHAT }, false);
       if (r.kind !== "refused") return `${r.text} (todo #${t.id}) ${sizeNote(sized)}`;
-      if (r.reason === "customer_fence" || r.reason === "not_found") {
+      if (r.reason === "customer_fence" || r.reason === "not_found" || r.reason.startsWith("lane_")) {
         ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: r.text });
         refresh(deps, p.cause);
         return r.text;
@@ -1262,7 +1273,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     },
 
     async _finishForTest(end) {
-      const l = launcher();
+      // The launcher the todo was started with: a customer todo's end goes through the customer launcher.
+      const row = ledger.todoByOrder(end.orderId);
+      const l = row?.createdBy === "customer" ? customerLauncherFn() : launcher();
       if (l) await finish(end, l);
     },
 
@@ -1503,7 +1516,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     setLauncher(fn) {
       launcherFn = fn;
     },
-    setCustomerLauncher(fn) {
+    setCustomerLauncher(fn, opts) {
+      // `ifUnset`: a frontend that has no launcher of its own yet (the web console on an engine without Telegram)
+      // never replaces the one another frontend set.
+      if (opts?.ifUnset && customerLauncherSet) return;
+      customerLauncherSet = true;
       customerLauncherFn = fn;
     },
     launcher,

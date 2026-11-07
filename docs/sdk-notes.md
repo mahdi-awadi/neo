@@ -335,3 +335,13 @@ to Write `<folder>/inside.txt`, `/tmp/<id>-outside.txt` and `<folder>/.claude/se
   permissions.blockWritesOutsideWorkingDirectories setting blocks writes outside the working directories" and
   "Writes to Claude Code settings files are blocked while permissions.blockWritesOutsideWorkingDirectories is on".
 - Selects: `RunDeps.blockOutsideWrites` sets the key (Task 3, CF.28 "yes" branch).
+
+## OS sandbox for customer sessions (ADR-0093 review fix)
+
+Probe: `spike/customer-sandbox-probe.ts` (SDK 0.3.316, `haiku`, 7 Nov 2026), on this host where `bwrap` and `socat` are
+not installed. `options.sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem:
+{ allowWrite, denyRead, allowRead }, network: { allowedDomains: [], strictAllowlist: true } }` is accepted; the CLI ends
+the run with `error_during_execution`: "Sandbox required but unavailable: sandbox is enabled but dependencies are missing:
+bubblewrap (bwrap) not installed, socat not installed". No file was written. So the gate fails closed. The positive case
+(a shell write outside `allowWrite` is blocked) needs a host with both tools and is not yet proven. Also in `sdk.d.ts`:
+`permissions.blockReadsOutsideWorkingDirectories` (read twin of the write block), `sandbox.filesystem.denyRead/allowRead`.

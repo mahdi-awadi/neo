@@ -42,6 +42,7 @@ and type "resume" or "status?". So, with a session held on a limit wait, it told
 
 ## Consequences
 
+- Amended by ADR-0093: the customer-driven mark is set only on a customer session, at its birth.
 - "resume", "status?" and "continue" go through `project_message`; the tool card, the tool description and
   `agent/CLAUDE.md` say so, and that `/kill` is never the answer for this.
 - Restart-gated: the tool exists only on a daemon that has this code.

@@ -30,6 +30,7 @@ function setup(over: { lanes?: Partial<LanesCfg>; maxPerProject?: number } = {})
   const cuDeps: DispatchDeps = {
     ...base, trust: openTrustStore(":memory:"), reply: (_c, t) => void cuReplies.push(t),
     customerSessions: { ...DEFAULT_CUSTOMER_SESSIONS_CFG, ...(over.maxPerProject !== undefined ? { maxPerProject: over.maxPerProject } : {}) },
+    customerSandboxCheck: () => undefined, // the OS sandbox is "installed" here; CH.* tests cover the missing case
   };
   const runs: Array<{ task: string; folder: string; deps: RunDeps; chat: number; finish: (r: RunResult) => void }> = [];
   const start = (order: { task: string; folder: string; chatId: number }, _h: unknown, d: RunDeps) => {
@@ -164,7 +165,8 @@ test("CF.23 an ok customer code end with commits waits for the operator's check,
   expect(r.acceptance![0]!.text).toContain("customer/k1");
   expect(s.ledger.listEvents({ kind: "todo_lane_merge_held" })).toHaveLength(1);
   expect(s.ledger.listTodos({})).toHaveLength(before);
-  expect(s.opReplies.join("\n")).toContain("customer/k1");
+  expect(s.cuReplies.join("\n")).toContain("customer/k1");
+  expect(s.opReplies.join("\n")).not.toContain("customer/k1"); // lines go out through the CUSTOMER launcher, never the operator's
 });
 
 test("CF.24 accepting queues exactly one operator merge todo that holds no customer text", async () => {
@@ -201,7 +203,8 @@ test("CF.26 a failed customer code end keeps its branch: no merge, no acceptance
   expect(s.ledger.todoById(t.id)!.acceptance ?? []).toHaveLength(0);
   expect(s.ledger.listTodos({})).toHaveLength(1);
   expect(s.ledger.listEvents({ kind: "todo_lane_merge" })).toHaveLength(0);
-  expect(s.opReplies.join("\n")).toMatch(/branch customer\/k1 kept/);
+  expect(s.cuReplies.join("\n")).toMatch(/branch customer\/k1 kept/);
+  expect(s.opReplies).toEqual([]);
 });
 
 test("the console data flags a customer todo (its label is a customer session, not an operator side lane)", () => {
@@ -213,4 +216,90 @@ test("the console data flags a customer todo (its label is a customer session, n
   expect(rows.find((r) => r.id === o.id)?.customer).toBeUndefined();
   expect(todoDetail(s.ledger, c.id)).toMatchObject({ customer: true });
   expect(todoDetail(s.ledger, o.id)?.customer).toBeUndefined();
+});
+
+// ---- security review fixes (2026-11-07) ----
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+
+function gitProject(s: ReturnType<typeof setup>) {
+  const folder = join(s.root, "gold");
+  const g = (...a: string[]) => spawnSync("git", ["-C", folder, ...a], { encoding: "utf8" });
+  g("init", "-q", "-b", "dev"); g("config", "user.email", "t@t"); g("config", "user.name", "t");
+  writeFileSync(join(folder, "a.txt"), "a\n"); g("add", "-A"); g("commit", "-qm", "init");
+  return folder;
+}
+
+test("CF.21b a queued customer todo that cannot be a session is cancelled by toMainLane, never moved to the main lane", async () => {
+  const s = setup({ lanes: { worktreeRoot: "/proc/nope/wt" } });
+  s.queue.setCustomerLauncher(() => s.cuLauncher);
+  gitProject(s);
+  const t = s.ledger.addTodo({ project: "gold", folder: join(s.root, "gold"), brief: "b", workClass: "background", createdBy: "customer", lane: "side", laneKind: "code", size: "big" }, 1);
+  await s.queue.pump();
+  await settle();
+  const r = s.ledger.todoById(t.id)!;
+  expect(r.lane).toBe("side");
+  expect(r.status).toBe("cancelled");
+  expect(r.result).toContain("customer");
+  expect(s.ledger.listEvents({ kind: "todo_lane_moved" })[0]?.data).toMatchObject({ id: t.id, cancelled: true });
+  expect(s.cuReplies.join("\n")).toContain(`#${t.id}`); // the operator is told
+});
+
+test("CH.16 a customer submit is refused for ops/test, a missing sandbox and a protected target; nothing is queued", async () => {
+  const s = setup();
+  s.queue.setCustomerLauncher(() => s.cuLauncher);
+  for (const [deps, kind] of [[s.cuDeps, "ops"], [s.cuDeps, "test"], [{ ...s.cuDeps, customerSandboxCheck: () => "bwrap not installed" }, "read-only"], [{ ...s.cuDeps, protectedFolders: [join(s.root, "gold")] }, "read-only"]] as Array<[DispatchDeps, string]>) {
+    const out = await s.queue.submit({ project: "gold", brief: "x", workClass: "background", kind: kind as never }, deps, CUSTOMER_CHAT);
+    expect(out).toStartWith("Not started:");
+  }
+  expect(s.ledger.listTodos({})).toHaveLength(0);
+  expect(s.runs).toHaveLength(0);
+});
+
+test("CH.17 a customer code submit whose worktree cannot be made fails clearly: no 'queued … a hold', the todo is closed", async () => {
+  const s = setup({ lanes: { worktreeRoot: "/proc/nope/wt" } });
+  s.queue.setCustomerLauncher(() => s.cuLauncher);
+  gitProject(s);
+  const out = await s.submitCustomer("gold", "x", "code");
+  expect(out).not.toContain("queued");
+  expect(out).not.toContain("a hold");
+  expect(out).toContain("worktree");
+  expect(s.ledger.listTodos({ statuses: ["queued"] })).toHaveLength(0);
+});
+
+test("CH.18 a refusal at release records the event and tells the operator", async () => {
+  const s = setup({ maxPerProject: 1 });
+  const flaky = { ...s.cuLauncher, deps: { ...s.cuDeps } };
+  s.queue.setCustomerLauncher(() => flaky);
+  const t = s.ledger.addTodo({ project: "gold", folder: join(s.root, "gold"), brief: "b", workClass: "background", createdBy: "customer", lane: "side", laneKind: "read-only", size: "big" }, 1);
+  flaky.deps.customerSandboxCheck = () => "bwrap not installed";
+  await s.queue.pump();
+  expect(s.ledger.todoById(t.id)!.status).toBe("cancelled");
+  expect(s.ledger.listEvents({ kind: "dispatch_refused" })[0]?.data).toMatchObject({ reason: "customer_fence" });
+  expect(s.cuReplies.join("\n")).toContain(`#${t.id}`);
+});
+
+test("CH.19 reject then retry then end again keeps ONE customer-branch acceptance item", async () => {
+  const s = setup();
+  s.queue.setCustomerLauncher(() => s.cuLauncher);
+  const t = runningCodeTodo(s);
+  await s.queue._finishForTest({ orderId: "o1", ok: true, summary: "made the change", lane });
+  await s.queue.rejectTodo(t.id, 5_000);
+  s.queue.retry(t.id);
+  s.ledger.updateTodo(t.id, { status: "running", orderId: "o2", startedAt: 2 });
+  await s.queue._finishForTest({ orderId: "o2", ok: true, summary: "again", lane });
+  const r = s.ledger.todoById(t.id)!;
+  expect(r.status).toBe("awaiting-acceptance");
+  expect(r.acceptance!.filter((i) => i.id === "customer-branch")).toHaveLength(1);
+});
+
+test("CH.20 /todo marks a customer todo as customer", async () => {
+  const s = setup({ maxPerProject: 1 });
+  s.queue.setCustomerLauncher(() => s.cuLauncher);
+  await s.submitCustomer("gold", "one");
+  await s.submitCustomer("gold", "two");
+  const text = s.queue.list();
+  const lines = text.split("\n").filter((l) => /#\d/.test(l));
+  expect(lines.length).toBeGreaterThanOrEqual(2);
+  for (const l of lines) expect(l.toLowerCase()).toContain("customer");
 });

@@ -415,3 +415,35 @@ describe("secrets and injection", () => {
     expect(source(extract(led, "orders", "d1")).title).not.toContain("<system-reminder");
   });
 });
+
+describe("customer todos stay out of the operator's task history (ADR-0093)", () => {
+  test("a created_by customer todo is excluded, and so is its result", () => {
+    const led = openLedger(":memory:");
+    const t = operatorThread(led);
+    const row = led.addTodo(todo({ createdBy: "customer", brief: "customer asks about order 7", cause: { msgId: t, threadId: t } }), 5_000);
+    led.updateTodo(row.id, { orderId: "oc" });
+    led.recordOrder(order({ id: "oc", todoId: row.id } as never), { cause: { msgId: t, threadId: t } });
+    led.recordOutcome("oc", "done", "order 7 ships tomorrow");
+    expect(extract(led, "project_todos", row.id)).toMatchObject({ status: "excluded", rule: "customer_todo" });
+    expect(extract(led, "outcomes", "oc")).toMatchObject({ status: "excluded", rule: "customer_todo" });
+  });
+});
+
+describe("closeSupersededTodos leaves customer todos alone", () => {
+  test("a customer todo neither closes nor is closed by an operator todo of the same thread", () => {
+    const led = openLedger(":memory:");
+    const t = operatorThread(led);
+    const cause = { msgId: t, threadId: t };
+    const failedOp = led.addTodo(todo({ cause }), 10);
+    led.updateTodo(failedOp.id, { status: "failed", endedAt: 11 });
+    const failedCu = led.addTodo(todo({ createdBy: "customer", cause, lane: "side", laneKind: "read-only" }), 10);
+    led.updateTodo(failedCu.id, { status: "failed", endedAt: 11 });
+    const later = led.addTodo(todo({ cause }), 20);
+    expect(led.closeSupersededTodos(t, "/home/eticket", later.id, 30)).toEqual([failedOp.id]);
+    const laterCu = led.addTodo(todo({ createdBy: "customer", cause, lane: "side", laneKind: "read-only" }), 40);
+    const failedOp2 = led.addTodo(todo({ cause, lane: "side", laneKind: "ops" }), 41);
+    led.updateTodo(failedOp2.id, { status: "failed", endedAt: 42 });
+    expect(led.closeSupersededTodos(t, "/home/eticket", laterCu.id, 50)).toEqual([]);
+    expect(led.todoById(failedCu.id)!.status).toBe("failed");
+  });
+});

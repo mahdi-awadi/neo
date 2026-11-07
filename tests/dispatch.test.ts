@@ -1779,6 +1779,7 @@ test("ADR-0061: a dispatch made for a customer-driven run marks its session; an 
   mkdirSync(join(root, "eticket-v3"));
   mkdirSync(join(root, "gold"));
   const { d } = makeDeps();
+  d.customerSandboxCheck = () => undefined; // the OS sandbox is "installed" here
   const { start } = drivenStart();
   await dispatchToProject("eticket-v3", "t", d, CUSTOMER_CHAT, { start: start as never, root });
   await dispatchToProject("gold", "t", d, 1, { start: start as never, root });

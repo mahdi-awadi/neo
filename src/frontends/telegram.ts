@@ -592,6 +592,8 @@ export function createTelegramBot(
     reply: (_cid, text, project) => faults.contain("telegram.send", () => sendWorkerLine(chatId, text, { project }), { project }),
     askApproval: async () => "deny",
     todo: reload?.todo, // ADR-0093: the same queue the launcher above serves
+    lifecycle: reload?.lifecycle, // customer work is held in a reload drain and an API cooldown like any other
+    cooldown: reload?.cooldown,
     trace, // a tainted (customer) brief is never rooted — ingress decides; an untainted one gets its root
   });
 

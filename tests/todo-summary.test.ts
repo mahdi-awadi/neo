@@ -120,3 +120,10 @@ test('the tainted summary worker does not call Claude while Codex is selected', 
   expect(await summarize(todo)).toBe('A useful short title');
   expect(calls).toBe(1);
 });
+
+test("a customer todo is never sent to the AI summariser (ADR-0093): its deterministic line stays", async () => {
+  let ran = false;
+  const s = createTodoSummarizer({ cfg: DEFAULT_TODO_SUMMARY_CFG, model: "m", run: (async () => { ran = true; return { ok: true, sessionId: "", summary: "", costUsd: 0 }; }) as never });
+  expect(await s({ ...(todo as object), createdBy: "customer" } as never)).toBeUndefined();
+  expect(ran).toBe(false);
+});

@@ -121,7 +121,7 @@ describe("the attachment matrix", () => {
     let seen: { mcpServers?: Record<string, unknown> } | undefined;
     const run = async (_o: Order, _h: RunHandlers, x?: { mcpServers?: Record<string, unknown> }): Promise<RunResult> => ((seen = x), { ok: true, sessionId: "co-1", summary: "ok", costUsd: 0 });
     const cfg = { workers: {}, workerEnv: {} } as never;
-    await runCompanyBrief("a customer asks about seats", { ...d, cfg, run: run as never, now: () => 2 });
+    await runCompanyBrief("a customer asks about seats", { ...d, cfg, customerSandboxCheck: () => undefined, run: run as never, now: () => 2 });
     const names = Object.keys(toolsOf(seen?.mcpServers));
     expect(names).toContain("dispatch");
     expect(names).not.toContain("history_search");

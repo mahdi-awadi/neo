@@ -38,6 +38,7 @@ test("runCompanyBrief runs the brief on the company and returns its result", asy
     trust: openTrustStore(":memory:"),
     reply: (_c, t) => void replies.push(t),
     askApproval: async () => "deny",
+    customerSandboxCheck: () => undefined,
     run: fakeRun as never, now: () => 2,
   });
 
@@ -133,7 +134,7 @@ test("untainted brief keeps MCP servers and no disallowedTools (unchanged path)"
     cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
     meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
     trust: openTrustStore(":memory:"),
-    reply: () => {},
+    reply: () => {}, customerSandboxCheck: () => undefined,
     askApproval: async () => "deny",
     run: fakeRun as never, now: () => 2,
   });
@@ -172,7 +173,7 @@ test("the customer/ingress path never gets ask_operator: its run handlers carry 
     cfg: { workers: {}, workerEnv: {} } as never, ledger, registry,
     meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
     trust: openTrustStore(":memory:"),
-    reply: () => {},
+    reply: () => {}, customerSandboxCheck: () => undefined,
     askApproval: async () => "deny",
     run: fakeRun as never, now: () => 2,
   });
@@ -223,7 +224,8 @@ test("CF.3 ingressToolDeps strips every operator-only dep at one point", async (
   expect(d.trust.isTrusted("/home/gold")).toBe(false);
   expect(await d.askApproval(0, "x")).toBe("deny");
   expect(d.dispatcher).toBe(NO_DISPATCHER);
-  expect(d.todo).toBe(todo as never);
+  // ADR-0093 review fix: a customer run holds a submit-only handle, never the operator's queue.
+  expect(d.todo).not.toBe(todo as never);
   expect(d.workerShell).toBeDefined();
 });
 
@@ -241,6 +243,7 @@ function ingressDeps(registry: ReturnType<typeof createRegistry>, ledger: Return
     reply: () => {},
     askApproval: async () => "deny" as const,
     now: () => 2,
+    customerSandboxCheck: () => undefined,
   };
 }
 
@@ -311,4 +314,108 @@ test("customerLauncher: the customer chat, operator-only deps stripped, nothing 
   expect(l.deps.dispatcher).toBe(NO_DISPATCHER);
   void l.deps.reply(CUSTOMER_CHAT, "hello", "gold");
   expect(lines).toEqual(["hello"]);
+});
+
+// ---- security review fixes (2026-11-07) ----
+import { ingressToolDeps } from "../src/engine/ingress";
+import { resolve } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+
+const toolsOf = (seen: RunDeps | undefined) =>
+  (seen?.mcpServers?.neo as { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<unknown> }> } }).instance._registeredTools;
+
+test("CH.11 the company hop holds ONLY the dispatch tool, and its queue handle can only submit", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let seen: RunDeps | undefined;
+  const fakeRun = async (_o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => { seen = d; return { ok: true, sessionId: "", summary: "ok", costUsd: 0 }; };
+  const calls: string[] = [];
+  const todo = { submit: async () => "queued", list: () => { calls.push("list"); return ""; }, cancel: () => { calls.push("cancel"); return ""; } };
+  const full = { ...ingressDeps(registry, ledger), todo: todo as never, postDecision: (() => {}) as never, postPlan: (() => {}) as never, history: {} as never, notes: {} as never };
+  await runCompanyBrief("brief", { ...full, run: fakeRun as never });
+  expect(Object.keys(toolsOf(seen)).sort()).toEqual(["dispatch"]);
+  const handle = ingressToolDeps({ ...full, cfg: { workers: {}, workerEnv: {} } as never }).todo as unknown as Record<string, unknown>;
+  expect(typeof handle.submit).toBe("function");
+  expect(handle.list).toBeUndefined();
+  expect(handle.cancel).toBeUndefined();
+  expect(handle.retry).toBeUndefined();
+  expect(handle.pause).toBeUndefined();
+  expect(handle.up).toBeUndefined();
+});
+
+test("CH.12 the company hop runs with the OS sandbox, in a fresh empty folder that is removed after the run", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const companyFolder = registry.getDefault()!.order.folder;
+  let seen: RunDeps | undefined; let folder = ""; let entries: string[] = [];
+  const fakeRun = async (o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => {
+    seen = d; folder = o.folder; entries = readdirSync(o.folder);
+    return { ok: true, sessionId: "", summary: "ok", costUsd: 0 };
+  };
+  await runCompanyBrief("brief", { ...ingressDeps(registry, ledger), run: fakeRun as never });
+  const sb = seen?.sandbox as { enabled: boolean; failIfUnavailable: boolean; allowUnsandboxedCommands: boolean; filesystem: { allowWrite: string[] } };
+  expect([sb.enabled, sb.failIfUnavailable, sb.allowUnsandboxedCommands]).toEqual([true, true, false]);
+  expect(folder).not.toBe(companyFolder);
+  expect(entries).toEqual([]);
+  expect(sb.filesystem.allowWrite).toEqual([folder]);
+  expect(existsSync(folder)).toBe(false);
+});
+
+test("CH.13 the company hop is refused when the sandbox is missing, and on Codex; the run never starts", async () => {
+  for (const [over, text] of [
+    [{ customerSandboxCheck: () => "bwrap not installed" }, "sandbox"],
+    [{ cfg: { workers: {}, workerEnv: {}, providers: { ownWork: "codex" } } as never }, "customer work runs only on the Claude worker with the sandbox"],
+  ] as const) {
+    const registry = createRegistry(); const ledger = openLedger(":memory:");
+    registerDefaultProject(registry, ledger, undefined, () => 1);
+    let ran = 0;
+    const out = await runCompanyBrief("brief", { ...ingressDeps(registry, ledger), ...over, run: (async () => { ran++; return { ok: true, sessionId: "", summary: "x", costUsd: 0 }; }) as never });
+    expect(ran).toBe(0);
+    expect(out).toContain(text);
+    expect(registry.list().some((s) => s.lane?.customer)).toBe(false);
+  }
+});
+
+test("CH.14 /kill reaches the company-hop customer session: its control aborts the run", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let seen: RunDeps | undefined; let controlBefore = false;
+  const fakeRun = async (_o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => {
+    seen = d;
+    const own = registry.list().find((s) => s.lane?.customer)!;
+    const c = registry.getControl(own.id);
+    controlBefore = c !== undefined;
+    await c?.interrupt();
+    return { ok: false, sessionId: "", summary: "stopped", costUsd: 0 };
+  };
+  await runCompanyBrief("brief", { ...ingressDeps(registry, ledger), run: fakeRun as never });
+  expect(controlBefore).toBe(true);
+  expect(seen?.abortController?.signal.aborted).toBe(true);
+});
+
+test("CH.15 the customer deps carry no memory, and name the folders a customer may never target", () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  const d = ingressToolDeps({ ...ingressDeps(registry, ledger), memory: { enabled: true } as never, companyFolder: "/home/neo/agent", neoFolder: "/home/neo", cfg: { workers: {}, workerEnv: {} } as never });
+  expect(d.memory).toBeUndefined();
+  expect(d.companyFolder).toBeUndefined();
+  expect(d.protectedFolders).toEqual(expect.arrayContaining(["/home/neo/agent", "/home/neo", resolve(import.meta.dir, "..")]));
+});
+
+test("CH.21 the customer-driven dispatch tool ignores the `thread` argument: no operator thread is named or filed under", async () => {
+  const registry = createRegistry(); const ledger = openLedger(":memory:");
+  registerDefaultProject(registry, ledger, undefined, () => 1);
+  let seen: RunDeps | undefined;
+  const fakeRun = async (_o: Order, _h: RunHandlers, d?: RunDeps): Promise<RunResult> => { seen = d; return { ok: true, sessionId: "", summary: "ok", costUsd: 0 }; };
+  const filed: unknown[] = [];
+  const todo = { submit: async (p: { cause?: unknown }) => { filed.push(p.cause); return "queued"; } };
+  // A real operator thread exists; the customer-driven run names it.
+  const m = ledger.insertMessage({ chatId: 1, role: "user", content: "operator talk", at: 1, surface: "telegram", project: "gold" });
+  ledger.setMessageThread(m, m);
+  const { createTrace } = await import("../src/engine/trace");
+  const trace = createTrace({ ledger, registry, now: () => 5 });
+  await runCompanyBrief("brief", { ...ingressDeps(registry, ledger), trace, todo: todo as never, run: fakeRun as never });
+  const out = (await toolsOf(seen).dispatch!.handler({ project: "gold", task: "x", thread: trace.ref(m) }, {})) as { content: Array<{ text: string }> };
+  expect(out.content[0]!.text).toBe("queued");
+  expect((filed[0] as { threadId?: number } | undefined)?.threadId).not.toBe(m);
 });
