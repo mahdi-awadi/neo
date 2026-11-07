@@ -27,7 +27,15 @@ export function nonNegMs(v: unknown, dflt: number): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), MAX_TIMER_MS) : dflt;
 }
 
-/** Config `engineTimeouts` (ms). The first seven are engine-internal guards that keep the daemon from blocking
+/** "No limit" for a count an API needs as a number (the largest 32-bit integer). */
+export const MAX_COUNT = 2_147_483_647;
+
+/** A config reader for a count: a whole number >= 0 (capped at `MAX_COUNT`) is kept, 0 meaning none; anything else is the default. */
+export function nonNegCount(v: unknown, dflt: number): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? Math.min(v, MAX_COUNT) : dflt;
+}
+
+/** Config `engineTimeouts` (ms). The first seven (and the two W4 ones) are engine-internal guards that keep the daemon from blocking
  *  on a stuck call. `worktreeGitMs` is one of them: it bounds a synchronous git call on the daemon thread (a hang
  *  would freeze the whole engine), so it keeps 60 s; 0 still means no bound if the operator sets it. */
 export interface EngineTimeoutsCfg {
@@ -39,11 +47,16 @@ export interface EngineTimeoutsCfg {
   diskKitMs: number;
   stopFrontendsMs: number;
   worktreeGitMs: number;
+  /** W4: the daemon never waits on a stuck `getContextUsage` control call (kept guard; 0 = none). */
+  contextUsageMs: number;
+  /** W4: a worker never waits on a stuck transcript-archive copy in the PreCompact hook (kept guard; 0 = none). */
+  archiveHookMs: number;
 }
 
 export const DEFAULT_ENGINE_TIMEOUTS: EngineTimeoutsCfg = {
   gitReadMs: 5_000, revParseMs: 5_000, worktreeRemoveMs: 30_000, dockerApiMs: 5_000,
   codexMcpListMs: 10_000, diskKitMs: 15_000, stopFrontendsMs: 5_000, worktreeGitMs: 60_000,
+  contextUsageMs: 5_000, archiveHookMs: 60_000,
 };
 
 let engineNow: EngineTimeoutsCfg = DEFAULT_ENGINE_TIMEOUTS;
@@ -78,6 +91,8 @@ export function readEngineTimeoutsCfg(raw: unknown): EngineTimeoutsCfg {
     // >= 1: the shutdown failsafe is built from it, so 0 must not let the process exit before the drain.
     stopFrontendsMs: typeof r.stopFrontendsMs === "number" && Number.isFinite(r.stopFrontendsMs) && r.stopFrontendsMs >= 1 ? Math.floor(r.stopFrontendsMs) : d.stopFrontendsMs,
     worktreeGitMs: nonNegMs(r.worktreeGitMs, d.worktreeGitMs),
+    contextUsageMs: nonNegMs(r.contextUsageMs, d.contextUsageMs),
+    archiveHookMs: nonNegMs(r.archiveHookMs, d.archiveHookMs),
   };
 }
 

@@ -1,0 +1,207 @@
+// Config readers for WCCA W4 (efficiency, ADR-0090, spec §14): `spend`, `briefs`, `context`, `transcripts`,
+// `subagents`, `docsAudit`, `replay` and the three new worker-profile fields. Pure, key by key: a value of the right
+// type and range is kept, anything else is its default, so one bad key never turns a guard off and a bad switch
+// never turns a feature on. Switches default off; a cap defaults to 0 (no limit) unless spec §2.2 keeps it.
+import { isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { MAX_COUNT, nonNegCount } from "./limits";
+
+type Raw = Record<string, unknown>;
+
+const obj = (v: unknown): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : {});
+const bool = (v: unknown, d: boolean): boolean => (typeof v === "boolean" ? v : d);
+/** A whole number at least 1, else the default (0 would turn a period or a threshold into nonsense). */
+const posInt = (v: unknown, d: number): number => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? Math.min(v, MAX_COUNT) : d);
+const str = (v: unknown, d: string): string => (typeof v === "string" && v.trim() !== "" ? v : d);
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T => (allowed.includes(v as T) ? (v as T) : d);
+
+// ---- spend ----------------------------------------------------------------------------------------------------
+export const WINDOW_GUARD_MODES = ["off", "observe", "enforce"] as const;
+export type WindowGuardMode = (typeof WINDOW_GUARD_MODES)[number];
+
+export interface SpendCfg {
+  /** Retention of journal rows; 0 = keep. */
+  keepDays: number;
+  rateLimitSampleEveryMs: number;
+  windowGuard: WindowGuardMode;
+}
+
+export const SPEND_DEFAULTS: Readonly<SpendCfg> = { keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" };
+
+export function readSpendCfg(raw: unknown): SpendCfg {
+  const r = obj(raw);
+  return {
+    keepDays: nonNegCount(r.keepDays, SPEND_DEFAULTS.keepDays),
+    rateLimitSampleEveryMs: posInt(r.rateLimitSampleEveryMs, SPEND_DEFAULTS.rateLimitSampleEveryMs),
+    windowGuard: oneOf(r.windowGuard, WINDOW_GUARD_MODES, SPEND_DEFAULTS.windowGuard),
+  };
+}
+
+// ---- briefs ---------------------------------------------------------------------------------------------------
+export const BRIEF_CARRIERS = ["brief", "system"] as const;
+export type BriefCarrier = (typeof BRIEF_CARRIERS)[number];
+
+export interface BriefsCfg {
+  carrier: BriefCarrier;
+  /** Used with `carrier: "system"` only. */
+  excludeDynamicSections: boolean;
+}
+
+export const BRIEFS_DEFAULTS: Readonly<BriefsCfg> = { carrier: "brief", excludeDynamicSections: true };
+
+export function readBriefsCfg(raw: unknown): BriefsCfg {
+  const r = obj(raw);
+  return {
+    carrier: oneOf(r.carrier, BRIEF_CARRIERS, BRIEFS_DEFAULTS.carrier),
+    excludeDynamicSections: bool(r.excludeDynamicSections, BRIEFS_DEFAULTS.excludeDynamicSections),
+  };
+}
+
+// ---- context --------------------------------------------------------------------------------------------------
+export interface ContextCfg {
+  live: boolean;
+  compactFacts: boolean;
+}
+
+export const CONTEXT_DEFAULTS: Readonly<ContextCfg> = { live: false, compactFacts: false };
+
+export function readContextCfg(raw: unknown): ContextCfg {
+  const r = obj(raw);
+  return { live: bool(r.live, CONTEXT_DEFAULTS.live), compactFacts: bool(r.compactFacts, CONTEXT_DEFAULTS.compactFacts) };
+}
+
+// ---- transcripts ----------------------------------------------------------------------------------------------
+export interface TranscriptArchiveCfg {
+  enabled: boolean;
+  /** Absolute: a relative value is resolved against the engine folder. */
+  dir: string;
+  /** Kept limit (protects the disk); 0 = keep forever. */
+  keepDays: number;
+}
+
+export interface TranscriptsCfg {
+  archive: TranscriptArchiveCfg;
+  /** True only together with `archive.enabled`. */
+  localGc: boolean;
+  factsDirtySample: number;
+  /** 0 = no cap. */
+  factsMaxChars: number;
+}
+
+export const TRANSCRIPTS_DEFAULTS = {
+  archiveDir: "data/transcripts", archiveKeepDays: 30, factsDirtySample: 10, factsMaxChars: 1500,
+} as const;
+
+/** `refused` is set when `localGc: true` was read without the archive; the caller records it as one config event. */
+export function readTranscriptsCfg(raw: unknown, neoDir: string): { cfg: TranscriptsCfg; refused?: string } {
+  const r = obj(raw);
+  const a = obj(r.archive);
+  const dir = str(a.dir, TRANSCRIPTS_DEFAULTS.archiveDir);
+  const enabled = bool(a.enabled, false);
+  const wantsGc = r.localGc === true;
+  const cfg: TranscriptsCfg = {
+    archive: { enabled, dir: isAbsolute(dir) ? dir : resolve(neoDir, dir), keepDays: nonNegCount(a.keepDays, TRANSCRIPTS_DEFAULTS.archiveKeepDays) },
+    localGc: wantsGc && enabled,
+    factsDirtySample: posInt(r.factsDirtySample, TRANSCRIPTS_DEFAULTS.factsDirtySample),
+    factsMaxChars: nonNegCount(r.factsMaxChars, TRANSCRIPTS_DEFAULTS.factsMaxChars),
+  };
+  return wantsGc && !enabled
+    ? { cfg, refused: "transcripts.localGc is read as false: it needs transcripts.archive.enabled (a trimmed transcript must be archived first)" }
+    : { cfg };
+}
+
+// ---- subagents ------------------------------------------------------------------------------------------------
+export const SUBAGENT_NAMES = ["planner", "implementer", "backend", "frontend"] as const;
+export type SubagentName = (typeof SUBAGENT_NAMES)[number];
+
+export interface SubagentCaps {
+  /** 0 = none. */
+  maxTurns: number;
+  /** 0 = none. */
+  autoCompactWindow: number;
+}
+
+export type SubagentsCfg = Record<SubagentName, SubagentCaps>;
+
+export function readSubagentsCfg(raw: unknown): SubagentsCfg {
+  const r = obj(raw);
+  const one = (v: unknown): SubagentCaps => {
+    const o = obj(v);
+    return { maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0) };
+  };
+  return { planner: one(r.planner), implementer: one(r.implementer), backend: one(r.backend), frontend: one(r.frontend) };
+}
+
+// ---- docsAudit ------------------------------------------------------------------------------------------------
+export interface DocsAuditCfg {
+  claudeMdMaxLines: number;
+  memoryIndexMaxLines: number;
+  memoryIndexMaxBytes: number;
+  adrDir: string;
+  rulesDir: string;
+  checkLinks: boolean;
+  lookbackHours: number;
+  /** 0 = none. */
+  maxFiles: number;
+  /** Kept engine guard; 0 = none. */
+  maxFileBytes: number;
+}
+
+export const DOCS_AUDIT_DEFAULTS: Readonly<DocsAuditCfg> = {
+  claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, adrDir: "docs/adr", rulesDir: ".claude/rules",
+  checkLinks: true, lookbackHours: 24, maxFiles: 0, maxFileBytes: 1_048_576,
+};
+
+export function readDocsAuditCfg(raw: unknown): DocsAuditCfg {
+  const r = obj(raw);
+  const d = DOCS_AUDIT_DEFAULTS;
+  return {
+    claudeMdMaxLines: posInt(r.claudeMdMaxLines, d.claudeMdMaxLines),
+    memoryIndexMaxLines: posInt(r.memoryIndexMaxLines, d.memoryIndexMaxLines),
+    memoryIndexMaxBytes: posInt(r.memoryIndexMaxBytes, d.memoryIndexMaxBytes),
+    adrDir: str(r.adrDir, d.adrDir),
+    rulesDir: str(r.rulesDir, d.rulesDir),
+    checkLinks: bool(r.checkLinks, d.checkLinks),
+    lookbackHours: posInt(r.lookbackHours, d.lookbackHours),
+    maxFiles: nonNegCount(r.maxFiles, d.maxFiles),
+    maxFileBytes: nonNegCount(r.maxFileBytes, d.maxFileBytes),
+  };
+}
+
+// ---- replay ---------------------------------------------------------------------------------------------------
+export interface ReplayCfg {
+  enabled: boolean;
+  /** Absolute. */
+  worktreeRoot: string;
+}
+
+export function readReplayCfg(raw: unknown): ReplayCfg {
+  const r = obj(raw);
+  return {
+    enabled: bool(r.enabled, false),
+    // Read time: the process TMPDIR now, not at module load.
+    worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : join(tmpdir(), "neo-replay"),
+  };
+}
+
+// ---- workers.<path> additions ---------------------------------------------------------------------------------
+export const SUBAGENT_CACHE_TTLS = ["5m", "1h"] as const;
+export type SubagentCacheTtl = (typeof SUBAGENT_CACHE_TTLS)[number];
+
+export interface WorkerEfficiency {
+  subagentCacheTtl?: SubagentCacheTtl;
+  /** Kept limit (guards the 5-hour window); 0 = no limit, unset = the CLI's own cap. */
+  maxConcurrentSubagents?: number;
+  /** A whole number >= 1; unset = none. */
+  taskBudgetTokens?: number;
+}
+
+/** The three new worker-profile fields, validated; an invalid or absent field is left out (unset). */
+export function readWorkerEfficiency(raw: unknown): WorkerEfficiency {
+  const r = obj(raw);
+  const out: WorkerEfficiency = {};
+  if (SUBAGENT_CACHE_TTLS.includes(r.subagentCacheTtl as SubagentCacheTtl)) out.subagentCacheTtl = r.subagentCacheTtl as SubagentCacheTtl;
+  if (typeof r.maxConcurrentSubagents === "number" && Number.isInteger(r.maxConcurrentSubagents) && r.maxConcurrentSubagents >= 0) out.maxConcurrentSubagents = Math.min(r.maxConcurrentSubagents, MAX_COUNT);
+  if (typeof r.taskBudgetTokens === "number" && Number.isInteger(r.taskBudgetTokens) && r.taskBudgetTokens >= 1) out.taskBudgetTokens = Math.min(r.taskBudgetTokens, MAX_COUNT);
+  return out;
+}

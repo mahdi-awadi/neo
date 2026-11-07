@@ -44,7 +44,7 @@ test("nonNegMs: a finite number >= 0 is kept (floored), anything else is the def
 test("readEngineTimeoutsCfg: defaults, values, bad values", () => {
   expect(lim.readEngineTimeoutsCfg(undefined)).toEqual({
     gitReadMs: 5000, revParseMs: 5000, worktreeRemoveMs: 30000, dockerApiMs: 5000,
-    codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000,
+    codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000, contextUsageMs: 5000, archiveHookMs: 60000,
   });
   const c = lim.readEngineTimeoutsCfg({ gitReadMs: 100, worktreeGitMs: 60000, diskKitMs: -1, dockerApiMs: "x" });
   expect(c.gitReadMs).toBe(100);
@@ -55,4 +55,25 @@ test("readEngineTimeoutsCfg: defaults, values, bad values", () => {
   expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: 0 }).stopFrontendsMs).toBe(5000);
   expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: "x" }).stopFrontendsMs).toBe(5000);
   expect(lim.readEngineTimeoutsCfg({ stopFrontendsMs: 1200 }).stopFrontendsMs).toBe(1200);
+});
+
+// W4 T5 (spec §14): MAX_COUNT, nonNegCount and the two new engine timeouts.
+test("MAX_COUNT is the largest 32-bit count", () => {
+  expect(lim.MAX_COUNT).toBe(2_147_483_647);
+});
+
+test("nonNegCount: a whole number >= 0 is kept (capped), anything else is the default", () => {
+  expect(lim.nonNegCount(0, 7)).toBe(0);
+  expect(lim.nonNegCount(12, 7)).toBe(12);
+  expect(lim.nonNegCount(3e10, 7)).toBe(lim.MAX_COUNT);
+  for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "3", null, undefined, {}]) expect(lim.nonNegCount(bad, 7)).toBe(7);
+});
+
+test("engineTimeouts gains contextUsageMs 5000 and archiveHookMs 60000 (0 = none)", () => {
+  expect(lim.DEFAULT_ENGINE_TIMEOUTS.contextUsageMs).toBe(5000);
+  expect(lim.DEFAULT_ENGINE_TIMEOUTS.archiveHookMs).toBe(60_000);
+  expect(lim.readEngineTimeoutsCfg(undefined)).toMatchObject({ contextUsageMs: 5000, archiveHookMs: 60_000 });
+  expect(lim.readEngineTimeoutsCfg({ contextUsageMs: 0, archiveHookMs: 0 })).toMatchObject({ contextUsageMs: 0, archiveHookMs: 0 });
+  expect(lim.readEngineTimeoutsCfg({ contextUsageMs: 900, archiveHookMs: 1500.9 })).toMatchObject({ contextUsageMs: 900, archiveHookMs: 1500 });
+  expect(lim.readEngineTimeoutsCfg({ contextUsageMs: -1, archiveHookMs: "x" })).toMatchObject({ contextUsageMs: 5000, archiveHookMs: 60_000 });
 });

@@ -1,0 +1,122 @@
+// W4 T5 (AC F.3): the §14 readers. Each returns its defaults for undefined and keeps the default for a bad value.
+import { expect, test } from "bun:test";
+import { isAbsolute, join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg,
+  readWorkerEfficiency, SPEND_DEFAULTS, BRIEFS_DEFAULTS, CONTEXT_DEFAULTS, DOCS_AUDIT_DEFAULTS,
+} from "../src/engine/efficiency-cfg";
+
+const NEO = "/neo";
+const junk: unknown[] = [undefined, null, "x", 7, [], true];
+
+test("defaults for undefined and non-objects", () => {
+  for (const j of junk) {
+    expect(readSpendCfg(j)).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" });
+    expect(readBriefsCfg(j)).toEqual({ carrier: "brief", excludeDynamicSections: true });
+    expect(readContextCfg(j)).toEqual({ live: false, compactFacts: false });
+    expect(readTranscriptsCfg(j, NEO).cfg).toEqual({
+      archive: { enabled: false, dir: "/neo/data/transcripts", keepDays: 30 }, localGc: false, factsDirtySample: 10, factsMaxChars: 1500,
+    });
+    expect(readTranscriptsCfg(j, NEO).refused).toBeUndefined();
+    expect(readSubagentsCfg(j)).toEqual({
+      planner: { maxTurns: 0, autoCompactWindow: 0 }, implementer: { maxTurns: 0, autoCompactWindow: 0 },
+      backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
+    });
+    expect(readDocsAuditCfg(j)).toEqual({
+      claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, adrDir: "docs/adr", rulesDir: ".claude/rules",
+      checkLinks: true, lookbackHours: 24, maxFiles: 0, maxFileBytes: 1_048_576,
+    });
+    expect(readReplayCfg(j)).toEqual({ enabled: false, worktreeRoot: join(tmpdir(), "neo-replay") });
+  }
+  expect(SPEND_DEFAULTS.windowGuard).toBe("off");
+  expect(BRIEFS_DEFAULTS.carrier).toBe("brief");
+  expect(CONTEXT_DEFAULTS.live).toBe(false);
+  expect(DOCS_AUDIT_DEFAULTS.maxFiles).toBe(0);
+});
+
+test("spend: good values kept, bad values keep the default", () => {
+  expect(readSpendCfg({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce" })).toEqual({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce" });
+  expect(readSpendCfg({ windowGuard: "observe" }).windowGuard).toBe("observe");
+  expect(readSpendCfg({ keepDays: 0 }).keepDays).toBe(0);
+  for (const bad of [-1, 1.5, "3", Number.NaN, null]) expect(readSpendCfg({ keepDays: bad }).keepDays).toBe(0);
+  for (const bad of [0, -5, "x", 2.5]) expect(readSpendCfg({ rateLimitSampleEveryMs: bad }).rateLimitSampleEveryMs).toBe(900_000);
+  for (const bad of ["ON", "", 1, true, "Enforce"]) expect(readSpendCfg({ windowGuard: bad }).windowGuard).toBe("off");
+});
+
+test("briefs: carrier enum and flag", () => {
+  expect(readBriefsCfg({ carrier: "system", excludeDynamicSections: false })).toEqual({ carrier: "system", excludeDynamicSections: false });
+  for (const bad of ["SYSTEM", "x", 1, null]) expect(readBriefsCfg({ carrier: bad }).carrier).toBe("brief");
+  for (const bad of ["false", 0, null]) expect(readBriefsCfg({ excludeDynamicSections: bad }).excludeDynamicSections).toBe(true);
+});
+
+test("context: flags are booleans only", () => {
+  expect(readContextCfg({ live: true, compactFacts: true })).toEqual({ live: true, compactFacts: true });
+  for (const bad of ["true", 1, null]) expect(readContextCfg({ live: bad, compactFacts: bad })).toEqual({ live: false, compactFacts: false });
+});
+
+test("transcripts: archive, dir resolution, keepDays, samples", () => {
+  const t = readTranscriptsCfg({ archive: { enabled: true, dir: "var/t", keepDays: 0 }, factsDirtySample: 3, factsMaxChars: 0 }, NEO).cfg;
+  expect(t.archive).toEqual({ enabled: true, dir: "/neo/var/t", keepDays: 0 });
+  expect(t.factsDirtySample).toBe(3);
+  expect(t.factsMaxChars).toBe(0); // 0 = none
+  expect(readTranscriptsCfg({ archive: { dir: "/abs/t" } }, NEO).cfg.archive.dir).toBe("/abs/t");
+  for (const bad of ["", 5, null]) expect(readTranscriptsCfg({ archive: { dir: bad } }, NEO).cfg.archive.dir).toBe("/neo/data/transcripts");
+  for (const bad of [-1, 1.5, "x"]) {
+    expect(readTranscriptsCfg({ archive: { keepDays: bad }, factsMaxChars: bad }, NEO).cfg.archive.keepDays).toBe(30);
+    expect(readTranscriptsCfg({ factsMaxChars: bad }, NEO).cfg.factsMaxChars).toBe(1500);
+  }
+  for (const bad of [0, -1, "x"]) expect(readTranscriptsCfg({ factsDirtySample: bad }, NEO).cfg.factsDirtySample).toBe(10);
+  for (const bad of ["yes", 1, null, []]) expect(readTranscriptsCfg({ archive: { enabled: bad } }, NEO).cfg.archive.enabled).toBe(false);
+});
+
+test("transcripts.localGc is refused without the archive, with a note", () => {
+  const r = readTranscriptsCfg({ localGc: true }, NEO);
+  expect(r.cfg.localGc).toBe(false);
+  expect(r.refused).toContain("transcripts.localGc");
+  const off = readTranscriptsCfg({ localGc: true, archive: { enabled: false } }, NEO);
+  expect(off.cfg.localGc).toBe(false);
+  expect(off.refused).toBeDefined();
+  const ok = readTranscriptsCfg({ localGc: true, archive: { enabled: true } }, NEO);
+  expect(ok.cfg.localGc).toBe(true);
+  expect(ok.refused).toBeUndefined();
+  expect(readTranscriptsCfg({ localGc: false }, NEO).refused).toBeUndefined();
+  expect(readTranscriptsCfg({ localGc: "true", archive: { enabled: true } }, NEO).cfg.localGc).toBe(false);
+});
+
+test("subagents: caps, 0 = none, bad keeps 0, partial merges per agent", () => {
+  const s = readSubagentsCfg({ planner: { maxTurns: 40, autoCompactWindow: 120000 }, backend: { maxTurns: -1, autoCompactWindow: 1.5 }, frontend: "x", other: { maxTurns: 9 } });
+  expect(s.planner).toEqual({ maxTurns: 40, autoCompactWindow: 120000 });
+  expect(s.backend).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
+  expect(s.frontend).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
+  expect(s.implementer).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
+  expect(Object.keys(s)).toEqual(["planner", "implementer", "backend", "frontend"]);
+  expect(readSubagentsCfg({ implementer: { maxTurns: 5 } }).implementer).toEqual({ maxTurns: 5, autoCompactWindow: 0 });
+});
+
+test("docsAudit: good kept, bad keeps default, 0 = none for the caps", () => {
+  const d = readDocsAuditCfg({ claudeMdMaxLines: 150, memoryIndexMaxBytes: 1000, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
+  expect(d).toMatchObject({ claudeMdMaxLines: 150, memoryIndexMaxBytes: 1000, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
+  for (const bad of [-1, 0, 1.5, "x"]) {
+    expect(readDocsAuditCfg({ claudeMdMaxLines: bad, memoryIndexMaxLines: bad, memoryIndexMaxBytes: bad, lookbackHours: bad })).toMatchObject({ claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, lookbackHours: 24 });
+  }
+  for (const bad of [-1, 1.5, "x"]) expect(readDocsAuditCfg({ maxFiles: bad, maxFileBytes: bad })).toMatchObject({ maxFiles: 0, maxFileBytes: 1_048_576 });
+  for (const bad of ["", 3, null]) expect(readDocsAuditCfg({ adrDir: bad, rulesDir: bad })).toMatchObject({ adrDir: "docs/adr", rulesDir: ".claude/rules" });
+  expect(readDocsAuditCfg({ checkLinks: "no" }).checkLinks).toBe(true);
+});
+
+test("replay: enabled flag, absolute worktreeRoot kept, relative or bad = tmpdir default", () => {
+  expect(readReplayCfg({ enabled: true, worktreeRoot: "/var/r" })).toEqual({ enabled: true, worktreeRoot: "/var/r" });
+  for (const bad of ["rel/r", "", 4, null]) expect(isAbsolute(readReplayCfg({ worktreeRoot: bad }).worktreeRoot)).toBe(true);
+  expect(readReplayCfg({ worktreeRoot: "rel" }).worktreeRoot).toBe(join(tmpdir(), "neo-replay"));
+  expect(readReplayCfg({ enabled: "yes" }).enabled).toBe(false);
+});
+
+test("worker efficiency fields: subagentCacheTtl, maxConcurrentSubagents, taskBudgetTokens", () => {
+  expect(readWorkerEfficiency(undefined)).toEqual({});
+  expect(readWorkerEfficiency({ subagentCacheTtl: "1h", maxConcurrentSubagents: 0, taskBudgetTokens: 1 })).toEqual({ subagentCacheTtl: "1h", maxConcurrentSubagents: 0, taskBudgetTokens: 1 });
+  expect(readWorkerEfficiency({ subagentCacheTtl: "5m", maxConcurrentSubagents: 4, taskBudgetTokens: 50000 })).toEqual({ subagentCacheTtl: "5m", maxConcurrentSubagents: 4, taskBudgetTokens: 50000 });
+  for (const bad of ["2h", "", 5, null]) expect(readWorkerEfficiency({ subagentCacheTtl: bad })).toEqual({});
+  for (const bad of [-1, 1.5, "3", null]) expect(readWorkerEfficiency({ maxConcurrentSubagents: bad })).toEqual({});
+  for (const bad of [0, -1, 1.5, "3", null]) expect(readWorkerEfficiency({ taskBudgetTokens: bad })).toEqual({});
+});

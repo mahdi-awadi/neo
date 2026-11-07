@@ -144,7 +144,7 @@ test("contextPolicy defaults per spec", () => {
     emergencyPct: 0.9,
     handoffNoteMaxChars: 20_000,
     handoffOrientationMaxSteps: 70,
-    maxTurns: 200,
+    maxTurns: 100,
     maxAgeMs: 604_800_000,
     handoffTimeoutMs: 180_000,
     staleResumePct: 0.35,
@@ -593,4 +593,68 @@ test("W7: a memory.* key in config.json is listed as retired", () => {
   const d = dir();
   writeFileSync(join(d, "config.json"), JSON.stringify({ memory: { scopes: ["/a"], dreamMaxOps: 3 } }));
   expect(loadConfig(d).retiredMemoryKeys).toEqual(["memory.scopes", "memory.dreamMaxOps"]);
+});
+
+// W4 T5 (AC F.3, F.4)
+test("W4 sections default when config.json is absent", () => {
+  const c = loadConfig(dir());
+  expect(c.spend).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" });
+  expect(c.briefs).toEqual({ carrier: "brief", excludeDynamicSections: true });
+  expect(c.context).toEqual({ live: false, compactFacts: false });
+  expect(c.transcripts?.archive.enabled).toBe(false);
+  expect(c.transcripts?.localGc).toBe(false);
+  expect(c.subagents?.planner).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
+  expect(c.docsAudit?.claudeMdMaxLines).toBe(200);
+  expect(c.replay?.enabled).toBe(false);
+  expect(c.engineTimeouts).toMatchObject({ contextUsageMs: 5000, archiveHookMs: 60_000 });
+});
+
+test("W4 sections: config.json values are read, bad ones keep defaults, relative archive dir is under the engine folder", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({
+    spend: { windowGuard: "observe", keepDays: -3 }, briefs: { carrier: "system" }, context: { live: true },
+    transcripts: { archive: { enabled: true, dir: "t" }, localGc: true }, subagents: { planner: { maxTurns: 30 } },
+    docsAudit: { maxFiles: 10 }, replay: { enabled: true },
+  }));
+  const c = loadConfig(d);
+  expect(c.spend).toMatchObject({ windowGuard: "observe", keepDays: 0 });
+  expect(c.briefs?.carrier).toBe("system");
+  expect(c.context?.live).toBe(true);
+  expect(c.transcripts?.archive.dir).toBe(join(d, "t"));
+  expect(c.transcripts?.localGc).toBe(true);
+  expect(c.subagents?.planner.maxTurns).toBe(30);
+  expect(c.docsAudit?.maxFiles).toBe(10);
+  expect(c.replay?.enabled).toBe(true);
+});
+
+test("transcripts.localGc without the archive reads false and is noted once per load", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ transcripts: { localGc: true } }));
+  const seen: string[] = [];
+  const orig = console.warn;
+  console.warn = (m: unknown) => { seen.push(String(m)); };
+  try {
+    const c = loadConfig(d);
+    expect(c.transcripts?.localGc).toBe(false);
+  } finally { console.warn = orig; }
+  expect(seen.filter((m) => m.includes("transcripts.localGc")).length).toBe(1);
+});
+
+test("workers: the new profile fields are validated, other fields pass through", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workers: {
+    dispatch: { model: "opus", subagentCacheTtl: "1h", maxConcurrentSubagents: 0, taskBudgetTokens: 5000 },
+    loop: { subagentCacheTtl: "2h", maxConcurrentSubagents: -1, taskBudgetTokens: 0 },
+  } }));
+  const w = loadConfig(d).workers;
+  expect(w.dispatch).toEqual({ model: "opus", subagentCacheTtl: "1h", maxConcurrentSubagents: 0, taskBudgetTokens: 5000 });
+  expect(w.loop).toEqual({});
+  expect(w.company).toEqual({ effort: "low" });
+});
+
+test("contextPolicy.maxTurns defaults to 100 (it counts responses); an explicit 200 is kept", () => {
+  expect(loadConfig(dir()).contextPolicy.maxTurns).toBe(100);
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ contextPolicy: { maxTurns: 200 } }));
+  expect(loadConfig(d).contextPolicy.maxTurns).toBe(200);
 });

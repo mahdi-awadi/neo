@@ -39,6 +39,11 @@ import {
   type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
 } from "./engine/diagnose-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
+import {
+  readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg, readWorkerEfficiency,
+  type SpendCfg, type BriefsCfg, type ContextCfg, type TranscriptsCfg, type SubagentsCfg, type DocsAuditCfg, type ReplayCfg,
+  type SubagentCacheTtl,
+} from "./engine/efficiency-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
@@ -65,6 +70,12 @@ export interface WorkerProfile {
   effort?: WorkerEffort;
   skills?: "all" | string[];
   maxTurns?: number;
+  /** W4 (ADR-0090): the cache lifetime of helper-agent prompts; unset = the CLI's own. */
+  subagentCacheTtl?: SubagentCacheTtl;
+  /** W4: kept limit on helper agents running at once; 0 = no limit, unset = the CLI's own cap. */
+  maxConcurrentSubagents?: number;
+  /** W4: a whole-number token budget for one task; unset = none. */
+  taskBudgetTokens?: number;
 }
 
 /** Which model workers run. OPERATOR CHOICE, stated once: before this existed no key set a model
@@ -376,6 +387,14 @@ export interface NeoConfig {
   runCommand?: RunCommandCfg;
   /** Engine-internal guards + the worktree git bound (ms). See `readEngineTimeoutsCfg`. */
   engineTimeouts?: EngineTimeoutsCfg;
+  /** W4 efficiency (ADR-0090, spec §14). All optional; `loadConfig` always fills them. */
+  spend?: SpendCfg;
+  briefs?: BriefsCfg;
+  context?: ContextCfg;
+  transcripts?: TranscriptsCfg;
+  subagents?: SubagentsCfg;
+  docsAudit?: DocsAuditCfg;
+  replay?: ReplayCfg;
   /** Verified-done (W1 spec §10): modes, retries, clean-checkout verification. Default mode `off`. */
   verify?: VerifyCfg;
   /** Repeated-failing-command detector (W1 spec §10). Off by default. */
@@ -566,7 +585,8 @@ const DEFAULTS = {
     handoffNoteMaxChars: 20_000,
     // p75 of measured orientation (model calls before the first edit/commit after a handoff).
     handoffOrientationMaxSteps: 70,
-    maxTurns: 200,
+    // ADR-0090: the policy now counts responses; before it counted transcript lines, about two per response.
+    maxTurns: 100,
     maxAgeMs: 7 * 24 * 3600 * 1000,
     handoffTimeoutMs: 180_000,
     // ratio: occupancy above which a resume idle past the effective cache TTL is stale enough to
@@ -648,6 +668,18 @@ function contextPolicyFrom(file: (Partial<ContextPolicyCfg> & { handoffPct?: num
   };
 }
 
+/** The worker profiles from config.json over the defaults (a per-path object replaces the default for that path).
+ *  The W4 fields are validated; an invalid one is dropped (unset), other fields pass through unchanged. */
+function workersFrom(file: Partial<Record<WorkerPathName, WorkerProfile>> | undefined): Record<WorkerPathName, WorkerProfile> {
+  const merged = { ...DEFAULTS.workers, ...(file ?? {}) } as Record<WorkerPathName, WorkerProfile>;
+  for (const [path, p] of Object.entries(merged) as Array<[WorkerPathName, WorkerProfile]>) {
+    if (!p || typeof p !== "object") continue;
+    const { subagentCacheTtl: _t, maxConcurrentSubagents: _m, taskBudgetTokens: _b, ...rest } = p;
+    merged[path] = { ...rest, ...readWorkerEfficiency(p) };
+  }
+  return merged;
+}
+
 /** A whole number at least `min`, else the default (a bad config value never disables a guard). */
 function wholeAtLeast(v: unknown, min: number, d: number): number {
   return typeof v === "number" && Number.isInteger(v) && v >= min ? v : d;
@@ -668,6 +700,8 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
   }
 
   const workRoot = process.env.WORK_ROOT ?? fileCfg.workRoot ?? DEFAULTS.workRoot;
+  const transcripts = readTranscriptsCfg(fileCfg.transcripts, dir);
+  if (transcripts.refused) console.warn(`config: ${transcripts.refused}`);
   return {
     telegramToken: process.env.TELEGRAM_TOKEN ?? "",
     telegramAllowFrom: fileCfg.telegramAllowFrom ?? [],
@@ -776,6 +810,13 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
+    spend: readSpendCfg(fileCfg.spend),
+    briefs: readBriefsCfg(fileCfg.briefs),
+    context: readContextCfg(fileCfg.context),
+    transcripts: transcripts.cfg,
+    subagents: readSubagentsCfg(fileCfg.subagents),
+    docsAudit: readDocsAuditCfg(fileCfg.docsAudit),
+    replay: readReplayCfg(fileCfg.replay),
     verify: readVerifyCfg(fileCfg.verify, dir),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
@@ -803,7 +844,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
         ...lowercaseKeys(fileCfg.models?.aliases ?? {}),
       },
     },
-    workers: { ...DEFAULTS.workers, ...(fileCfg.workers ?? {}) },
+    workers: workersFrom(fileCfg.workers),
     workerEnv: fileCfg.workerEnv ?? DEFAULTS.workerEnv,
     updates: {
       ...DEFAULT_UPDATES,

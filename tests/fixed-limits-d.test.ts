@@ -220,7 +220,7 @@ describe("engineTimeouts + todoSummary.maxTurns config", () => {
     const c = loadConfig("/nonexistent-dir");
     expect(c.engineTimeouts).toEqual({
       gitReadMs: 5000, revParseMs: 5000, worktreeRemoveMs: 30000, dockerApiMs: 5000,
-      codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000,
+      codexMcpListMs: 10000, diskKitMs: 15000, stopFrontendsMs: 5000, worktreeGitMs: 60000, contextUsageMs: 5000, archiveHookMs: 60000,
     });
     expect(c.todoSummary?.maxTurns).toBe(1);
   });
