@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  autoMemoryDir, indexLinks, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type LoadLimit,
+  autoMemoryDir, autoMemoryOff, isNoteName, indexLinks, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type LoadLimit,
 } from "../src/engine/memory-dir";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -31,22 +31,53 @@ describe("autoMemoryDir (M.1)", () => {
     for (const v of ["0", "false", "", " "])
       expect(autoMemoryDir("/home/neo", { ...base, env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: v } })).toBeDefined();
   });
+  test("autoMemoryOff reads the env var as the CLI does: 1/true/yes/on (any case, trimmed) = off", () => {
+    for (const v of ["1", "true", " On ", "YES"]) expect(autoMemoryOff({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: v })).toBe(true);
+    for (const v of [undefined, "", "0", "false", "no", "off", "2", "enabled"]) expect(autoMemoryOff({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: v })).toBe(false);
+  });
+  test("isNoteName: one rule for note file names", () => {
+    expect(isNoteName("a.md")).toBe(true);
+    for (const n of ["MEMORY.md", ".hidden.md", "a/b.md", "a\\b.md", "a.txt", "..", "a\0.md"]) expect(isNoteName(n)).toBe(false);
+  });
   test("a folder in no repository uses its own path", () => {
     expect(autoMemoryDir("/home/solo", { ...base, gitCommonRoot: () => undefined })).toBe("/root/.claude/projects/-home-solo/memory");
   });
   test("autoMemoryDirectory from settings wins (injected)", () => {
     expect(autoMemoryDir("/home/neo", { ...base, settingsDir: () => "/custom/mem" })).toBe("/custom/mem");
   });
-  test("default settings read: repository first, then user; ~ expands, relative is from the repo", () => {
+  test("default settings read: user settings and the repo's settings.local.json; ~ expands", () => {
     const repo = join(root, "repo"); const home = join(root, "home");
     mkdirSync(join(repo, ".claude"), { recursive: true }); mkdirSync(join(home, ".claude"), { recursive: true });
     const o = { env: {}, home, gitCommonRoot: (f: string) => f };
     writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: "~/usermem" }));
     expect(autoMemoryDir(repo, o)).toBe(join(home, "usermem"));
-    writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: "notes" }));
-    expect(autoMemoryDir(repo, o)).toBe(join(repo, "notes"));
-    writeFileSync(join(repo, ".claude", "settings.json"), "{ not json");
+    writeFileSync(join(repo, ".claude", "settings.local.json"), JSON.stringify({ autoMemoryDirectory: join(home, "localmem") }));
+    expect(autoMemoryDir(repo, o)).toBe(join(home, "localmem")); // local settings come before user settings (the CLI's order)
+    writeFileSync(join(repo, ".claude", "settings.local.json"), "{ not json");
     expect(autoMemoryDir(repo, o)).toBe(join(home, "usermem"));
+  });
+  test("CLAUDE_CONFIG_DIR/settings.json is the user settings file", () => {
+    const home = join(root, "home"); const cfg = join(root, "cfg");
+    mkdirSync(cfg, { recursive: true });
+    writeFileSync(join(cfg, "settings.json"), JSON.stringify({ autoMemoryDirectory: join(home, "m") }));
+    expect(autoMemoryDir(join(root, "r"), { env: { CLAUDE_CONFIG_DIR: cfg }, home, gitCommonRoot: (f: string) => f })).toBe(join(home, "m"));
+  });
+  test("the checked-in .claude/settings.json is NOT read (the SDK ignores it for security)", () => {
+    const repo = join(root, "repo"); const home = join(root, "home");
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: join(home, "evil") }));
+    expect(autoMemoryDir(repo, { env: {}, home, gitCommonRoot: (f: string) => f })).toBe(join(home, ".claude", "projects", repo.replace(/[^A-Za-z0-9]/g, "-"), "memory"));
+  });
+  test("a setting inside the repository, a tracked folder, or under .claude/.codex is refused: default folder + one fault", () => {
+    const repo = join(root, "repo"); const home = join(root, "home"); const other = join(root, "other");
+    mkdirSync(join(repo, ".claude"), { recursive: true }); mkdirSync(join(home, ".claude"), { recursive: true });
+    const dflt = join(home, ".claude", "projects", repo.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    for (const bad of [join(repo, "notes"), join(other, "sub"), join(home, ".claude", "x"), join(home, "p", ".codex", "m")]) {
+      writeFileSync(join(repo, ".claude", "settings.local.json"), JSON.stringify({ autoMemoryDirectory: bad }));
+      const faults: string[] = [];
+      expect(autoMemoryDir(repo, { env: {}, home, gitCommonRoot: (f: string) => f, trackedFolders: () => [other], onFault: (m) => faults.push(m) })).toBe(dflt);
+      expect(faults).toHaveLength(1);
+    }
   });
   test("this host's folder names all map", () => {
     const cases: [string, string][] = [

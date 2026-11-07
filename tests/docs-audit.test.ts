@@ -13,7 +13,7 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); rmSync(home, { 
 
 const put = (rel: string, text: string): void => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); };
 const cfg = (o: Partial<DocsAuditCfg> = {}): DocsAuditCfg => ({ ...DOCS_AUDIT_DEFAULTS, ...o });
-const run = (c: DocsAuditCfg = cfg()) => auditDocs(fsDocsReader(dir, c, { env: {}, home }), c);
+const run = (c: DocsAuditCfg = cfg()) => auditDocs(fsDocsReader(dir, c), c);
 const kinds = (c?: DocsAuditCfg) => run(c).map((f) => f.kind);
 
 test("a clean folder has no findings", () => {
@@ -36,13 +36,11 @@ test("claude_md_long: over the line limit only", () => {
   expect(f[0]!.detail).toContain("5");
 });
 
-test("memory_index_long: lines or bytes, at the auto-memory location", () => {
+test("a long memory index raises no docs finding (W7's memory health owns that limit)", () => {
   const memDir = join(home, ".claude", "projects", dir.replace(/[^A-Za-z0-9]/g, "-"), "memory");
   mkdirSync(memDir, { recursive: true });
-  writeFileSync(join(memDir, "MEMORY.md"), "x\n".repeat(3));
-  expect(kinds(cfg({ memoryIndexMaxLines: 3, memoryIndexMaxBytes: 100 }))).toEqual([]);
-  expect(kinds(cfg({ memoryIndexMaxLines: 2, memoryIndexMaxBytes: 100 }))).toEqual(["memory_index_long"]);
-  expect(kinds(cfg({ memoryIndexMaxLines: 10, memoryIndexMaxBytes: 5 }))).toEqual(["memory_index_long"]);
+  writeFileSync(join(memDir, "MEMORY.md"), "x\n".repeat(5000));
+  expect(kinds(cfg({}))).toEqual([]);
 });
 
 test("rule_unscoped: no paths: in the front matter", () => {
@@ -125,7 +123,7 @@ test("an unreadable file gives no finding for that check and one note", () => {
   put("CLAUDE.md", "a\n".repeat(50));
   put("docs/adr/0001-a.md", "x\n");
   const c = cfg({ claudeMdMaxLines: 5, maxFileBytes: 20 });
-  const rep = auditDocsReport(fsDocsReader(dir, c, { env: {}, home }), c);
+  const rep = auditDocsReport(fsDocsReader(dir, c), c);
   expect(rep.findings.map((f) => f.kind)).not.toContain("claude_md_long");
   expect(rep.unreadable).toContain("CLAUDE.md");
 });
@@ -134,7 +132,7 @@ test("a chmod-000 file is unreadable (skipped, noted)", () => {
   put("CLAUDE.md", "a\n".repeat(50));
   chmodSync(join(dir, "CLAUDE.md"), 0);
   const c = cfg({ claudeMdMaxLines: 5 });
-  const rep = auditDocsReport(fsDocsReader(dir, c, { env: {}, home }), c);
+  const rep = auditDocsReport(fsDocsReader(dir, c), c);
   chmodSync(join(dir, "CLAUDE.md"), 0o644);
   if (process.getuid?.() === 0) return; // root reads anything
   expect(rep.findings).toEqual([]);
@@ -150,7 +148,7 @@ test("maxFiles caps the ADR and rule files looked at (0 = none)", () => {
 test("auditDocs never throws, whatever the reader does", () => {
   const bad: DocsReader = {
     read: () => { throw new Error("boom"); }, list: () => { throw new Error("boom"); },
-    exists: () => { throw new Error("boom"); }, memoryIndex: () => { throw new Error("boom"); },
+    exists: () => { throw new Error("boom"); },
   };
   const rep = auditDocsReport(bad, readDocsAuditCfg(undefined));
   expect(rep.findings).toEqual([]);
@@ -160,7 +158,7 @@ test("auditDocs never throws, whatever the reader does", () => {
 
 test("the reader will not read outside the folder", () => {
   writeFileSync(join(home, "outside.md"), "s");
-  const r = fsDocsReader(dir, cfg(), { env: {}, home });
+  const r = fsDocsReader(dir, cfg());
   expect(r.read("../" + home.split("/").pop() + "/outside.md")).toBeUndefined();
   expect(r.exists("../x")).toBe(false);
 });

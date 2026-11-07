@@ -6,7 +6,7 @@ import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import type { AutoMemoryTidyCfg } from "./learn-cfg";
 import { parseMemoryNote } from "./history/repo-parse";
-import { indexLinks, type LoadLimit as MemoryDirLoadLimit } from "./memory-dir";
+import { indexLinks, isNoteName, type LoadLimit as MemoryDirLoadLimit } from "./memory-dir";
 
 export interface TidyInput { project: string; index: string; remove: string[]; rewrite: Array<{ file: string; text: string }>; why: string }
 export interface SnapshotNote { file: string; type: string; text: string }
@@ -29,7 +29,6 @@ export const TIDY_WHY_MAX_CHARS = 600;
 const bytes = (s: string): number => Buffer.byteLength(s, "utf8");
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const lineCount = (s: string): number => (s === "" ? 0 : s.replace(/\n$/, "").split("\n").length);
-const PLAIN_MD = /^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
 
 /** The type of a note's front matter (nested under `metadata:` or top level), lower-case; "unknown" when there is none. */
 export function noteType(text: string): string {
@@ -75,7 +74,7 @@ export function checkTidy(t: TidyInput, before: DirSnapshot, cfg: TidyCfg, limit
   const byFile = new Map(before.notes.map((n) => [n.file, n]));
   const touched = [...t.remove, ...t.rewrite.map((r) => r.file)];
   for (const f of touched) {
-    if (!PLAIN_MD.test(f) || f === INDEX_FILE) return refuse(`file name "${f}" is not a plain .md note name`);
+    if (!isNoteName(f)) return refuse(`file name "${f}" is not a plain .md note name`);
     if (!byFile.has(f)) return refuse(`note "${f}" does not exist in the memory folder`);
   }
   if (new Set(touched).size !== touched.length) return refuse("a note is named more than once (removed and rewritten, or repeated)");

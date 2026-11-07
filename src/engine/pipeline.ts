@@ -886,7 +886,9 @@ function startSession(
   // files changed since; a version already sent is never sent again, so the repeats cost one git read.
   const planStart = deps.postPlan ? headSha(folder) : undefined;
   // Run commits (W7 spec §8.1): each turn's end records the commits since the last mark under that turn's cause.
-  const runCommits = faults.guard("pipeline.runCommits", () => createRunCommitsRecorder(ledger, runCommitsEnv(deps.cfg.history, project ?? basename(folder)), { orderId: order.id, folder: order.folder }), ctx);
+  // An operator session was never asked to add the trailers (only dispatched work gets that ask), so its commits are
+  // not checked: mode `off` keeps trailers_ok unset and out of the coverage that gates the switch to `require`.
+  const runCommits = faults.guard("pipeline.runCommits", () => createRunCommitsRecorder(ledger, { ...runCommitsEnv(deps.cfg.history, project ?? basename(folder)), trailerMode: "off" }, { orderId: order.id, folder: order.folder }), ctx);
   const sendPlans = (cause: Cause | undefined): void => {
     runCommits?.mark(cause);
     if (!deps.postPlan) return;

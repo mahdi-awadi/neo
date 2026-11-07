@@ -240,6 +240,31 @@ describe("wiring", () => {
     await wait(300);
     expect(ledger.runCommitsForOrder(id)).toHaveLength(1); // the run's end re-marks nothing new
   });
+
+  test("an operator-session turn never checks trailers, even when the project's mode is require (trailers_ok stays unset)", async () => {
+    const { dir } = project();
+    const ledger = openLedger(":memory:");
+    const cfg = loadConfig(mkdtempSync(join(tmpdir(), "neo-rc-cfg-")));
+    cfg.history = { ...cfg.history!, trailers: { mode: "require", projects: {} } };
+    let handlers!: RunHandlers;
+    const done = new Promise<RunResult>(() => {});
+    const start = (_o: Order, h: RunHandlers) => {
+      handlers = h;
+      return { followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done };
+    };
+    const deps = {
+      cfg, ledger, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }),
+      trust: openTrustStore(":memory:"), reply: () => {}, askApproval: async () => "allow" as const, start,
+    };
+    await handleMessage(`/open ${dir} do the thing`, 9, deps as never);
+    const id = ledger.listRecent()[0]!.id;
+    const c = commit(dir);
+    handlers.onTurnEnd?.();
+    await wait(400);
+    const rows = ledger.runCommitsForOrder(id);
+    expect(rows.map((r) => r.sha)).toEqual([c]);
+    expect(rows[0]!.trailersOk).toBeUndefined();
+  });
 });
 
 test("the pipeline hands the config's history section to dispatched work (run commits and trailers)", async () => {

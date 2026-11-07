@@ -64,6 +64,8 @@ export interface TaskHistory {
   search(q: HistoryQuery, opts?: { session?: string }): Promise<HistoryResult>;
   /** Save an explicit entry. Keyword-searchable at once, meaning-searchable after its vector is made. */
   remember(e: RememberInput): RememberResult;
+  /** How many notes of the project's auto-memory the history has indexed; a cheap count. Absent in stand-ins. */
+  indexedMemory?(project: string): number | undefined;
   /** One indexer pass, single-flight. Never throws. */
   indexTick(now: number): Promise<IndexReport>;
   /** Operator surfaces only: remove one entry everywhere and keep a tombstone, so it never comes back. */
@@ -79,6 +81,8 @@ export interface TaskHistoryDeps {
   /** The bounded git reader and the tracked repositories (`repoTargets()`): both present = the repo feed runs (W7 §5). */
   read?: GitRead;
   targets?: () => Promise<RepoTarget[]>;
+  /** `customerSessions.branchPrefix`: the repo feed leaves these lane branches out (customer firewall). */
+  excludeBranchPrefix?: string;
   /** The auto-memory folder's file seam (default: the real one). */
   noteFs?: NoteFs;
   /** `observability.prodTelemetry`, read at each pass; absent = `"never"`. */
@@ -126,7 +130,7 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
   const next = deps.next ?? openNext(cfg, deps.env, vectors);
   const gate = createQueryGate();
   const repoFeed = deps.read && deps.targets
-    ? createRepoFeed({ read: deps.read, targets: deps.targets, ledger: deps.ledger, fs: deps.noteFs ?? nodeNoteFs, store, cfg, now })
+    ? createRepoFeed({ read: deps.read, targets: deps.targets, ledger: deps.ledger, fs: deps.noteFs ?? nodeNoteFs, store, cfg, now, ...(deps.excludeBranchPrefix ? { excludeBranchPrefix: deps.excludeBranchPrefix } : {}) })
     : undefined;
   const indexer = createIndexer({
     store, ledger: deps.ledger, cfg, workRoot: deps.workRoot, embedder, vectors, ...(next ? { next } : {}), events, gate, pid,
@@ -251,6 +255,9 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
       }
     },
     remember,
+    indexedMemory(project) {
+      try { return store.countSources("memory", project); } catch { return undefined; }
+    },
     indexTick: (t) => indexer.tick(t),
     forget,
     status() {

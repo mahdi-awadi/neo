@@ -14,6 +14,7 @@
 // what it did and records one `memory_write` event per file. A rerun finds nothing left to do.
 // `NEO_DIR=<folder>` names the Neo folder (config, `.env`, `data/`); default: this checkout.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -38,7 +39,7 @@ export interface MemoryAdminCtx {
   fs: NoteFs;
   gitCommonRoot(folder: string): string | undefined;
   /** Append a `memory_write` event; called only with --apply. */
-  recordEvent(data: { project: string; file: string; action: string; moved?: string }): void;
+  recordEvent(data: { project: string; file: string; action: string; sha256: string; moved?: string }): void;
   out(line: string): void;
   now(): number;
 }
@@ -51,6 +52,7 @@ const USAGE = [
 ].join("\n");
 
 const INDEX = "MEMORY.md";
+const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 const STRAY_PREFIX = "-tmp-";
 const DESCRIPTION_MAX = 150;
 
@@ -116,7 +118,9 @@ function strays(ctx: MemoryAdminCtx, apply: boolean): number {
     for (const n of s.notes) {
       try {
         const r = removeNote(s.dir, ctx.fs, n.file, join(trashRoot(ctx), s.key), ctx.now());
-        ctx.recordEvent({ project: s.key, file: n.file, action: "stray_trashed", moved: r.moved });
+        const gone = ctx.fs.read(r.moved);
+        ctx.recordEvent({ project: s.key, file: n.file, action: "stray_trashed", sha256: sha256(gone ?? ""), moved: r.moved });
+        ctx.recordEvent({ project: s.key, file: INDEX, action: "stray_trashed", sha256: r.indexSha256 });
         ctx.out(`  moved ${n.file} -> ${r.moved}`);
       } catch (e) {
         failed++;
@@ -165,8 +169,10 @@ function migrate(ctx: MemoryAdminCtx, apply: boolean): number {
       const moved = join(trashRoot(ctx), "agent-memory", `${stamp(at)}-${f}`);
       ctx.fs.mkdirp(dirname(moved), 0o700);
       ctx.fs.move(join(src, f), moved);
-      ctx.recordEvent({ project: basename(ctx.neoDir), file: note, action: "migrated", moved });
-      ctx.out(`  wrote ${note}; original -> ${moved}`);
+      const project = basename(ctx.neoDir);
+      ctx.recordEvent({ project, file: note.file, action: "migrated", sha256: note.sha256, moved });
+      ctx.recordEvent({ project, file: INDEX, action: "migrated", sha256: note.indexSha256 });
+      ctx.out(`  wrote ${note.file}; original -> ${moved}`);
     } catch (e) {
       failed++;
       ctx.out(`  NOT migrated ${f}: ${e instanceof Error ? e.message : String(e)}`);
@@ -177,8 +183,8 @@ function migrate(ctx: MemoryAdminCtx, apply: boolean): number {
 }
 
 /** Write `text` as a `project` note (a free name, never an overwrite) and add its index line. If the index cannot
- *  be written the note is removed again. Returns the note's file name. */
-function writeProjectNote(ctx: MemoryAdminCtx, dir: string, file: string, description: string, text: string, at: number): string {
+ *  be written the note is removed again. Returns the note's file name and the sha256 of the note and of the new index. */
+function writeProjectNote(ctx: MemoryAdminCtx, dir: string, file: string, description: string, text: string, at: number): { file: string; sha256: string; indexSha256: string } {
   ctx.fs.mkdirp(dir);
   const base = ctx.fs.realpath(dir);
   if (!base) throw new Error(`memory folder is not usable: ${dir}`);
@@ -187,23 +193,26 @@ function writeProjectNote(ctx: MemoryAdminCtx, dir: string, file: string, descri
   if (st && (!st.file || st.symlink)) throw new Error(`${INDEX} is not a regular file`);
   const stem = file.slice(0, -3);
   let name = "";
+  let written = "";
   for (let i = 1; i <= 99 && !name; i++) {
     const candidate = i === 1 ? file : `${stem}-${i}.md`;
     const content = `---\nname: ${candidate.slice(0, -3)}\ndescription: ${JSON.stringify(description)}\nmetadata:\n  node_type: memory\n  type: project\n  originSessionId: neo-migrate\n  modified: ${new Date(at).toISOString()}\n---\n${text.endsWith("\n") ? text : `${text}\n`}`;
-    try { ctx.fs.writeNew(join(base, candidate), content); name = candidate; } catch (e) {
+    try { ctx.fs.writeNew(join(base, candidate), content); name = candidate; written = content; } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
   }
   if (!name) throw new Error("no free note name");
+  let indexText = "";
   try {
     const before = st ? ctx.fs.read(indexPath) ?? "" : "";
     const entry = `- [${description.replace(/\[/g, "(").replace(/\]/g, ")")}](${name}) — migrated from agent/memory`;
-    ctx.fs.writeAtomic(indexPath, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${entry}\n`);
+    indexText = `${before}${before && !before.endsWith("\n") ? "\n" : ""}${entry}\n`;
+    ctx.fs.writeAtomic(indexPath, indexText);
   } catch (e) {
     try { ctx.fs.remove(join(base, name)); } catch { /* best effort */ }
     throw e;
   }
-  return name;
+  return { file: name, sha256: sha256(written), indexSha256: sha256(indexText) };
 }
 
 // -------------------------------------------------------------------------------------------------- main

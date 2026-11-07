@@ -36,6 +36,9 @@ export interface RepoFeedDeps {
   store: HistoryStore;
   cfg: HistoryCfg;
   now(): number;
+  /** Customer lane branches (`customerSessions.branchPrefix`, e.g. `customer/`): refs under `refs/heads/<prefix>` are
+   *  never read, so a customer lane's commits cannot become history entries (the customer firewall). */
+  excludeBranchPrefix?: string;
 }
 
 export type RepoOp =
@@ -156,6 +159,8 @@ export function createRepoFeed(d: RepoFeedDeps): RepoFeed {
     return r.out;
   }
 
+  const customerRef = d.excludeBranchPrefix ? `refs/heads/${d.excludeBranchPrefix}` : undefined;
+
   async function readTips(folder: string): Promise<Record<string, string>> {
     const patterns = cfg.repos.commitRefs.map((s) => SELECTORS[s] ?? (s.startsWith("refs/") ? s : undefined)).filter((p): p is string => p !== undefined);
     if (!patterns.length) return {};
@@ -163,7 +168,7 @@ export function createRepoFeed(d: RepoFeedDeps): RepoFeed {
     const tips: Record<string, string> = {};
     for (const line of out.split("\n")) {
       const m = /^([0-9a-f]{40}) (.+)$/.exec(line);
-      if (m) tips[m[2]!] = m[1]!;
+      if (m && !(customerRef && m[2]!.startsWith(customerRef))) tips[m[2]!] = m[1]!;
     }
     return tips;
   }

@@ -12,7 +12,7 @@ import type { WorkClass } from "./budget";
 import type { Ledger } from "./ledger";
 import { realish } from "./bash-walk";
 import { findSecret } from "./secret-patterns";
-import { encodeCwd } from "./encode-cwd";
+import { autoMemoryDir } from "./memory-dir";
 import { git, type GitRunner } from "./git-read";
 import { writeItemsOf } from "./write-paths";
 
@@ -158,8 +158,6 @@ export function instructionPreview(tool: string, input: Record<string, unknown>,
     full = s(input.new_source);
   } else if (tool === "Bash" || tool === "Monitor") {
     full = s(input.command);
-  } else if (isMemoryTool(tool)) {
-    full = `${s(input.op)} ${s(input.file)}: ${s(input.text) || s(input.old_text)}`;
   } else {
     full = "";
   }
@@ -172,12 +170,8 @@ const GUARDED_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "Ba
 const SHOWN_PATHS = 5;
 /** Argument names a foreign MCP tool uses for the file it writes. */
 const MCP_PATH_KEYS = ["file_path", "filePath", "path", "output"];
-const MEMORY_FILES = new Set(["MEMORY.md", "USER.md"]);
 const GLOB_CHARS = /[*?[{]/;
 const GLOB_SCAN_CAP = 5000;
-
-/** Neo's memory tool (`mcp__<server>__memory`): it edits memory/MEMORY.md or memory/USER.md of the project. */
-const isMemoryTool = (tool: string): boolean => /^mcp__.+__memory$/.test(tool);
 
 /** Does the glob `abs` expand to something protected? Judged on what exists now (shell expansion), capped:
  *  past the cap it counts as protected (fail closed). */
@@ -243,11 +237,6 @@ export function instructionTargets(tool: string, input: Record<string, unknown>,
   const out: string[] = [];
   const add = (p: string): void => void (out.includes(p) || out.push(p));
   const protectedPath = (p: string): boolean => (GLOB_CHARS.test(p) ? globHitsProtected(p, at.folder, cfg) : !!instructionFileOf(p, at.folder, cfg));
-  if (isMemoryTool(tool)) {
-    const file = input.file;
-    if (typeof file === "string" && MEMORY_FILES.has(file)) add(join(resolve(at.folder), "memory", file));
-    return out;
-  }
   if (tool.startsWith("mcp__")) {
     if (tool.startsWith("mcp__neo__")) return out;
     for (const key of MCP_PATH_KEYS) {
@@ -401,7 +390,7 @@ export const realSnapshotFs: SnapshotFs = snapshotFsWith((folder, args) => git(f
 
 /** The files spec 6.2 names. `priority` (settings, hooks, MCP and Codex config, CLAUDE.md, AGENTS.md, the memory
  *  index) is always hashed; `rest` is sorted, so a cap cuts the same end every time. Nothing here reads content. */
-function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, home: string, autoMemory: boolean): { priority: string[]; rest: string[]; partial: boolean } {
+function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, home: string, memoryDir: string | undefined): { priority: string[]; rest: string[]; partial: boolean } {
   const priority = new Set<string>();
   const rest = new Set<string>();
   let partial = false;
@@ -426,7 +415,7 @@ function candidatesOf(folder: string, cfg: InstructionFilesCfg, fs: SnapshotFs, 
   for (const f of list(join(folder, "memory"), 1)) if (f.endsWith(".md")) add(f);
   for (const name of ["CLAUDE.md", "settings.json", "settings.local.json"]) add(join(home, ".claude", name));
   // The CLI writes this folder on its own (auto-memory); a run with auto-memory off cannot, so it is not looked at.
-  if (autoMemory) for (const f of list(join(home, ".claude", "projects", encodeCwd(folder), "memory"), LIST_DEPTH)) add(f);
+  if (memoryDir) for (const f of list(memoryDir, LIST_DEPTH)) add(f);
   add(join(home, ".codex", "config.toml"));
   add(join(home, ".codex", "AGENTS.md"));
   return { priority: [...priority], rest: [...rest].sort(), partial };
@@ -441,11 +430,12 @@ export function snapshotInstructions(
   cfg: InstructionFilesCfg,
   fs: SnapshotFs = realSnapshotFs,
   home: string = homedir(),
-  opts: { autoMemory?: boolean } = {},
+  opts: { memoryDir?: string | false } = {},
 ): InstructionSnapshot {
   const hashes = new Map<string, string>();
   const seen = new Set<string>();
-  const c = candidatesOf(resolve(folder), cfg, fs, home, opts.autoMemory !== false);
+  const c = candidatesOf(resolve(folder), cfg, fs, home,
+    opts.memoryDir === false ? undefined : opts.memoryDir ?? autoMemoryDir(resolve(folder), { env: {}, home, gitCommonRoot: () => undefined }));
   let truncated = c.partial;
   const hash = (path: string): void => {
     const st = fs.stat(path);

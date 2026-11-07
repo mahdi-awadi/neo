@@ -192,7 +192,6 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
   },
   // docs-audit findings (W4 §11.4): `→ todo` makes a docs todo. {title} is the finding in plain words, {path} the file.
   docs_claude_md_long: docsBrief("quick", "Shorten {path}: move detail into docs it links to and keep the rules a session needs"),
-  docs_memory_index_long: docsBrief("quick", "Shorten the memory index {path}: merge or drop stale notes so the index fits the load limit"),
   docs_rule_unscoped: docsBrief("quick", "Add a `paths:` list to the front matter of {path} so the rule loads only where it applies"),
   docs_adr_supersede_unmarked: docsBrief("standard", "Fix the ADR status lines so the supersede chain is true in both directions ({path})"),
   docs_adr_number_duplicate: docsBrief("standard", "Give each ADR in {path} its own number and fix every link that names the old number"),

@@ -186,13 +186,10 @@ test("IF.23 on a guarded run every escalation is fenced, so trust never approves
   expect(decide("Bash", { command: "rm x" }, ctx())).toEqual({ escalate: expect.any(String) });
 });
 
-test("IF.24 Monitor, foreign MCP path arguments and the memory tool go through the rule", () => {
+test("IF.24 Monitor, foreign MCP path arguments go through the rule", () => {
   expect(decide("Monitor", { command: "echo x >> CLAUDE.md" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
   expect(decide("mcp__fs__write_file", { path: "/home/gold/CLAUDE.md", content: "x" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("Instruction file") });
   expect(decide("mcp__fs__write_file", { filePath: "/home/gold/.claude/settings.json" }, ctx("ask"))).toMatchObject({ escalate: expect.stringContaining("settings.json"), fenced: true });
-  expect(decide("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" }, ctx("deny"))).toMatchObject({ deny: expect.stringContaining("memory/MEMORY.md") });
-  expect(decide("mcp__neo__memory", { file: "USER.md", op: "add", text: "x" }, ctx("ask"))).toMatchObject({ escalate: expect.stringContaining("memory/USER.md"), fenced: true });
-  expect(decide("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" }, ctx())).toEqual({ allow: true });
 });
 
 test("IF.25 a whole-tree git operation or a find/xargs writer in a folder with instruction files is guarded", () => {

@@ -23,6 +23,7 @@ import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } fro
 import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
+import { createTargetList } from "./engine/memory-targets";
 import { repoTargets, runScan } from "./engine/producers/scan";
 import type { RepoTarget } from "./engine/history/repo-feed";
 import { DEFAULT_OBSERVABILITY_CFG } from "./engine/diagnose-cfg";
@@ -88,6 +89,7 @@ import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
 import { planDepsFrom } from "./engine/plans";
 import { createEngineUpdater, registryBusy } from "./engine/update-engine";
+import { DEFAULT_CUSTOMER_SESSIONS_CFG } from "./engine/customer-session";
 import { HISTORY_DEFAULTS } from "./engine/history/defaults";
 import { servicesOf, startTaskHistory, type HistoryRuntime } from "./engine/history/runtime";
 import { BACKUP_DEFAULTS } from "./engine/backup/cfg";
@@ -190,7 +192,7 @@ async function main(): Promise<void> {
         ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
         backups: () => backups.state(),
         // W7 §9.6: memory health over the repo feed's newest target list (kept by the scan tick below).
-        ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: () => repoTargetList } } : {}),
+        ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: targetList.get } } : {}),
       },
       Date.now(),
     );
@@ -386,16 +388,20 @@ async function main(): Promise<void> {
   const historyCfg = cfg.history ?? HISTORY_DEFAULTS;
   // The repo feed's targets (W7 §5.1) and the newest list of them, which `/memory` and `/correct` read (they are sync).
   const historyRead = createGitRead({ timeoutMs: historyCfg.repos.gitTimeoutMs });
-  let repoTargetList: RepoTarget[] = [];
-  const historyTargets = async (): Promise<RepoTarget[]> =>
-    (repoTargetList = await repoTargets({ ledger, read: historyRead, workRoot: cfg.workRoot, neoFolder, repos: historyCfg.repos, env: process.env }));
-  faults.contain("history.targets", historyTargets);
+  const loadTargets = (): Promise<RepoTarget[]> =>
+    repoTargets({ ledger, read: historyRead, workRoot: cfg.workRoot, neoFolder, repos: historyCfg.repos, env: process.env });
+  // Filled here at boot and refreshed on the engine tick (below), so `/memory` and the memory health do not wait on
+  // the history pass (which is off with history); that pass also sets it when it lists the targets.
+  const targetList = createTargetList<RepoTarget>({ load: loadTargets, everyMs: (cfg.github ?? DEFAULT_GITHUB_CFG).scanEveryMs, now: Date.now });
+  faults.contain("memory.targets", () => targetList.refresh());
+  const historyTargets = async (): Promise<RepoTarget[]> => { const t = await loadTargets(); targetList.set(t); return t; };
   const historyRuntime: HistoryRuntime = startTaskHistory({
     cfg: historyCfg,
     ledger,
     workRoot: cfg.workRoot,
     read: historyRead,
     targets: historyTargets,
+    excludeBranchPrefix: (cfg.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG).branchPrefix,
     prodTelemetry: () => (cfg.observability ?? DEFAULT_OBSERVABILITY_CFG).prodTelemetry,
     env: process.env,
     events: (kind, data) => ledger.recordEvent(kind, { data }),
@@ -649,7 +655,7 @@ async function main(): Promise<void> {
     cfg: () => cfg, ledger, now: Date.now, todo, trace,
     read: prRead, pr: prCfg,
     // The `memory-tidy` gate reads the newest repo-feed targets (W7 §9.7).
-    memory: { targets: () => repoTargetList },
+    memory: { targets: targetList.get },
     prExtras: {
       submitRound: submitRoundVia(todo), notice: prNotice, engine: engineDecisions, cause: causeOfThread(ledger),
       run: runCommand, checkedOut: branchCheckedOut, remoteFor: remoteForRepo,
@@ -662,7 +668,7 @@ async function main(): Promise<void> {
   // timeout for the check at HEAD; no governor rule store yet (W5.4), so `policy_rule` is refused.
   const proposalDeps = cfg.autoMemory
     ? {
-        ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: () => repoTargetList,
+        ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: targetList.get,
         // The memory_tidy card goes to the operator with the proposal's tidy.diff as a file (spec §9.7).
         ...(operatorApi ? { announce: (c: TidyCard) => {
           const row = ledger.attentionById(c.id);
@@ -689,7 +695,7 @@ async function main(): Promise<void> {
     }).catch((e) => faults.report("loop.memoryTidy", e, { loop: def.name })), { loop: def.name });
   };
   // One memory seam for `/memory` (Telegram) and the console Memory panel.
-  const memoryView = memoryViewDepsOf(() => repoTargetList, basename(neoFolder));
+  const memoryView = memoryViewDepsOf(targetList.get, basename(neoFolder), (p) => (historyRuntime.available ? historyRuntime.history?.indexedMemory?.(p) : undefined));
   const prWiring: PrWiring = {
     ...(proposalDeps ? { proposals: proposalDeps, memoryTidy: { fire: memoryTidyFire } } : {}),
     deps: { ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch },
@@ -815,6 +821,7 @@ async function main(): Promise<void> {
           // failed/waiting threads, stale decisions, an impossible ctx%. Ledger + registry only.
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
+          ["memory.targets", () => targetList.refresh()],
           ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest }, Date.now())],
           // What is built but not running (spec §8.4): git + the boot record + the updater.
           ["notes.prune", () => notes.prune(Date.now())],

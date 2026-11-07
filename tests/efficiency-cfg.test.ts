@@ -24,7 +24,7 @@ test("defaults for undefined and non-objects", () => {
       backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
     });
     expect(readDocsAuditCfg(j)).toEqual({
-      claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, adrDir: "docs/adr", rulesDir: ".claude/rules",
+      claudeMdMaxLines: 200, adrDir: "docs/adr", rulesDir: ".claude/rules",
       checkLinks: true, lookbackHours: 24, maxFiles: 0, maxFileBytes: 1_048_576,
     });
     expect(readReplayCfg(j)).toEqual({ enabled: false, worktreeRoot: join(tmpdir(), "neo-replay") });
@@ -95,10 +95,10 @@ test("subagents: caps, 0 = none, bad keeps 0, partial merges per agent", () => {
 });
 
 test("docsAudit: good kept, bad keeps default, 0 = none for the caps", () => {
-  const d = readDocsAuditCfg({ claudeMdMaxLines: 150, memoryIndexMaxBytes: 1000, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
-  expect(d).toMatchObject({ claudeMdMaxLines: 150, memoryIndexMaxBytes: 1000, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
+  const d = readDocsAuditCfg({ claudeMdMaxLines: 150, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
+  expect(d).toMatchObject({ claudeMdMaxLines: 150, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
   for (const bad of [-1, 0, 1.5, "x"]) {
-    expect(readDocsAuditCfg({ claudeMdMaxLines: bad, memoryIndexMaxLines: bad, memoryIndexMaxBytes: bad, lookbackHours: bad })).toMatchObject({ claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, lookbackHours: 24 });
+    expect(readDocsAuditCfg({ claudeMdMaxLines: bad, lookbackHours: bad })).toMatchObject({ claudeMdMaxLines: 200, lookbackHours: 24 });
   }
   for (const bad of [-1, 1.5, "x"]) expect(readDocsAuditCfg({ maxFiles: bad, maxFileBytes: bad })).toMatchObject({ maxFiles: 0, maxFileBytes: 1_048_576 });
   for (const bad of ["", 3, null]) expect(readDocsAuditCfg({ adrDir: bad, rulesDir: bad })).toMatchObject({ adrDir: "docs/adr", rulesDir: ".claude/rules" });

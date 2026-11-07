@@ -14,7 +14,7 @@ import { verifyTelegramLogin } from "../engine/telegram-auth";
 import { createWebChannel, type EngineDeps, type WebChannel } from "../engine/web-channel";
 import { applyMemoryForget, type CommandDeps } from "../engine/commands";
 import type { MemoryViewDeps } from "../engine/memory-dir";
-import { listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
+import { isNoteName, listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
 import { memoryPanelView } from "../engine/project-view";
 import { autoMemoryCfgOf } from "../engine/learn-cfg";
 import { requestMemoryTidy } from "../engine/producers/engine";
@@ -642,7 +642,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json({ ok: true, queued: !fired }, NO_STORE);
     }
 
-    if (typeof body.file !== "string" || !NOTE_FILE.test(body.file) || body.file === "MEMORY.md" || body.file.length > FORGET_FIELD_MAX) return refuse("bad_file", 400);
+    if (typeof body.file !== "string" || !isNoteName(body.file) || body.file.length > FORGET_FIELD_MAX) return refuse("bad_file", 400);
     if (typeof body.sha256 !== "string" || !SHA256.test(body.sha256)) return refuse("bad_hash", 400);
     const fs = mem.fs ?? nodeNoteFs;
     const file = body.file;
@@ -699,8 +699,7 @@ const PAGE_DEFAULT = 50;
 const NO_STORE = { headers: { "cache-control": "no-store" } };
 /** A forget ref or reason longer than this is refused (a ref is short; a reason is one line). */
 const FORGET_FIELD_MAX = 500;
-/** A note is a plain `*.md` file name in the auto-memory folder; the content hash is a SHA-256 in hex. */
-const NOTE_FILE = /^[^/\\\0]+\.md$/;
+/** The content hash of a note is a SHA-256 in hex. */
 const SHA256 = /^[0-9a-f]{64}$/;
 /** The reason the history keeps for a note removed from the console's Memory panel. */
 const MEMORY_FORGET_REASON = "removed from the console Memory panel";

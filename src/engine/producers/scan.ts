@@ -85,10 +85,11 @@ export async function repoTargets(
   const include = new Set(d.repos.include);
   const exclude = new Set(d.repos.exclude);
   const out: RepoTarget[] = [];
-  for (const folder of await trackedRepos(d)) {
+  const tracked = await trackedRepos(d);
+  for (const folder of tracked) {
     const project = basename(folder);
     if ((include.size && !include.has(project)) || exclude.has(project)) continue;
-    const memoryDir = autoMemoryDir(folder, { env: d.env, home: d.home ?? homedir(), gitCommonRoot: () => folder });
+    const memoryDir = autoMemoryDir(folder, { env: d.env, home: d.home ?? homedir(), gitCommonRoot: () => folder, trackedFolders: () => tracked });
     out.push({ project, folder, ...(memoryDir ? { memoryDir } : {}) });
   }
   return out;
@@ -98,7 +99,8 @@ export async function repoTargets(
  *  never stops the others. */
 export async function runScan(d: ScanDeps): Promise<void> {
   const scanned = new Set<string>();
-  for (const folder of await trackedRepos(d)) {
+  const tracked = await trackedRepos(d);
+  for (const folder of tracked) {
     const project = basename(folder);
     scanned.add(project);
     try {

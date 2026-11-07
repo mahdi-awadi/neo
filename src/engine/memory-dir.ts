@@ -8,7 +8,8 @@ import {
   realpathSync, renameSync, chmodSync, copyFileSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
+import { encodeCwd } from "./encode-cwd";
 import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import { parseMemoryNote } from "./history/repo-parse";
@@ -90,7 +91,14 @@ export const nodeNoteFs: NoteFs = {
 
 // ------------------------------------------------------------------------------------------ folder resolution
 
-const OFF_VALUES = new Set(["", "0", "false", "no", "off"]);
+const OFF_TRUTHY = new Set(["1", "true", "yes", "on"]);
+
+/** Is Claude Code auto-memory switched off by `CLAUDE_CODE_DISABLE_AUTO_MEMORY`? The CLI's own parse (checked in
+ *  the CLI binary): `1`, `true`, `yes` or `on`, any case, trimmed. Anything else leaves auto-memory on.
+ *  The one reader: the folder resolver and the session runner both use it. */
+export function autoMemoryOff(env: Record<string, string | undefined>): boolean {
+  return OFF_TRUTHY.has((env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? "").trim().toLowerCase());
+}
 
 export interface AutoMemoryDirDeps {
   env: Record<string, string | undefined>;
@@ -98,8 +106,13 @@ export interface AutoMemoryDirDeps {
   /** The repository's main folder (the git common root), undefined outside a repository. */
   gitCommonRoot(folder: string): string | undefined;
   /** The `autoMemoryDirectory` the settings set for this repository, already resolved; undefined when none.
-   *  Default: read the repository's `.claude/settings.json`, then the user settings (only these two files). */
+   *  Default: read `<repo>/.claude/settings.local.json`, then the user settings (`CLAUDE_CONFIG_DIR` or `~/.claude`).
+   *  Never the checked-in `<repo>/.claude/settings.json`: the SDK ignores the key there for security (sdk.d.ts). */
   settingsDir?(root: string): string | undefined;
+  /** Other tracked repository folders: a setting inside one is refused. The repository itself always is. */
+  trackedFolders?(): string[];
+  /** Called once when a setting is refused (the default folder is used). */
+  onFault?(message: string): void;
 }
 
 function settingsValue(file: string, base: string, home: string): string | undefined {
@@ -114,18 +127,35 @@ function settingsValue(file: string, base: string, home: string): string | undef
   return isAbsolute(p) ? p : resolve(base, p);
 }
 
+const inside = (path: string, folder: string): boolean => {
+  const f = resolve(folder);
+  const p = resolve(path);
+  return p === f || p.startsWith(f.endsWith(sep) ? f : f + sep);
+};
+
+/** Why a setting may not be used, or undefined when it is fine: the folder must be outside every tracked repository
+ *  and must not sit under a `.claude/` or `.codex/` folder (those hold instructions and settings). */
+function refusedReason(dir: string, repos: string[]): string | undefined {
+  if (resolve(dir).split(sep).some((s) => s === ".claude" || s === ".codex")) return "it is under a .claude or .codex folder";
+  if (repos.some((r) => inside(dir, r))) return "it is inside a tracked repository";
+  return undefined;
+}
+
 /** The auto-memory folder of `folder`'s repository; undefined when auto-memory is off for the engine's workers. */
 export function autoMemoryDir(folder: string, o: AutoMemoryDirDeps): string | undefined {
-  const off = o.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
-  if (off !== undefined && !OFF_VALUES.has(off.trim().toLowerCase())) return undefined;
+  if (autoMemoryOff(o.env)) return undefined;
   const root = o.gitCommonRoot(folder) ?? folder;
   const configDir = o.env.CLAUDE_CONFIG_DIR?.trim() || join(o.home, ".claude");
   const set = o.settingsDir
     ? o.settingsDir(root)
-    : settingsValue(join(root, ".claude", "settings.json"), root, o.home)
+    : settingsValue(join(root, ".claude", "settings.local.json"), root, o.home)
       ?? settingsValue(join(configDir, "settings.json"), o.home, o.home);
-  if (set) return set;
-  return join(configDir, "projects", root.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+  if (set) {
+    const why = refusedReason(set, [root, ...(o.trackedFolders?.() ?? [])]);
+    if (!why) return set;
+    o.onFault?.(`autoMemoryDirectory ${set} was not used: ${why}`);
+  }
+  return join(configDir, "projects", encodeCwd(root), "memory");
 }
 
 // ------------------------------------------------------------------------------------------------- the notes
@@ -142,7 +172,9 @@ export interface MemoryHealth {
   dangling: string[]; unlinked: string[]; newest?: { file: string; at: number };
 }
 
-const isNoteName = (n: string): boolean => /^[^/\\\0]+\.md$/.test(n) && n !== INDEX && !n.startsWith(".");
+/** THE note-name rule: a plain `*.md` file name (no path part, no NUL), not the index, not hidden. Every place that
+ *  takes a note name from outside (`/memory forget`, the console, the tidy plan) uses this one. */
+export const isNoteName = (n: string): boolean => /^[^/\\\0]+\.md$/.test(n) && n !== INDEX && !n.startsWith(".");
 
 /** The note files an index text links (`](file.md)`), de-duplicated, in order; anchors are cut and web links
  *  (`scheme:`) are skipped. Targets are not checked further: callers decide what a path or non-note link means. */
@@ -302,7 +334,7 @@ export function writeFeedbackNote(
 /** Move a note to `trashDir` (made with mode 0700) and drop every index line that links to it. The caller adds the
  *  project to `trashDir`. Throws for anything but a plain, regular `*.md` note in the folder. */
 export function removeNote(dir: string, fs: NoteFs, file: string, trashDir: string, at: number): { moved: string; indexSha256: string } {
-  if (!isNoteName(file) || file === "." || file === "..") throw new Error(`not a note name: ${file}`);
+  if (!isNoteName(file)) throw new Error(`not a note name: ${file}`);
   const base = openFolder(dir, fs);
   const from = join(base, file);
   const st = fs.stat(from);

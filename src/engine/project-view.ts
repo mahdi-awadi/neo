@@ -234,8 +234,11 @@ export interface MemoryPanelView {
 }
 
 /** The memory seam `/memory`, the Telegram bot and the console panel share: the repo feed's newest targets and the company name. */
-export const memoryViewDepsOf = (targets: () => readonly RepoTarget[], company: string): MemoryViewDeps => ({
+export const memoryViewDepsOf = (
+  targets: () => readonly RepoTarget[], company: string, indexed?: (project: string) => number | undefined,
+): MemoryViewDeps => ({
   repos: () => targets().map((t) => ({ project: t.project, dir: t.memoryDir })), company,
+  ...(indexed ? { indexed } : {}),
 });
 
 /** One project's Memory panel, or undefined when the project is not among the tracked repositories. Never throws

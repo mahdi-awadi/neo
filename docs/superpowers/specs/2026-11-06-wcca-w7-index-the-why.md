@@ -6,7 +6,7 @@
 (`docs/HISTORY.md`, "2026-11-06 — roadmap decisions"). **ADRs:**
 `docs/adr/0099-the-why-is-indexed-in-the-task-history-with-provenance-and-each-commit-is-linked-to-its-run.md` and
 `docs/adr/0100-auto-memory-is-the-one-project-memory-and-a-repeated-correction-becomes-a-proposed-rule.md` (both
-proposed). **Plan:** `docs/superpowers/plans/2026-11-06-wcca-w7.md`. **Terms:** §21 lists the new and changed terms
+proposed). **Plan:** none; built from spec §23 (no separate plan file). **Terms:** §21 lists the new and changed terms
 for `CONTEXT.md` (the build adds them; this spec does not edit `CONTEXT.md`).
 
 **In scope:** 7.1 commit trailers, 7.2 new history sources, 7.3 provenance on hits, 7.6 `/memory` and typed
@@ -617,8 +617,12 @@ only through the operator." No preamble changes.
 ### 9.2 The auto-memory folder (`memory-dir.ts`)
 
 `autoMemoryDir(folder)`: off (undefined) when `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is truthy in the engine's worker
-environment; `autoMemoryDirectory` from the repository's `.claude/settings.json` or the user settings when set
-(ADR-0020's resolution order, reading only these two files); else
+environment; `autoMemoryDirectory` from the user settings (`CLAUDE_CONFIG_DIR` or `~/.claude/settings.json`) or the repository's
+`.claude/settings.local.json` when set, local first (the CLI's order). The checked-in `.claude/settings.json` is never
+read: the SDK ignores the key there for security (`sdk.d.ts`, `autoMemoryDirectory`: "Ignored if set in projectSettings").
+A setting that points inside a tracked repository or under a `.claude/` or `.codex/` folder is refused: the default
+folder is used and one fault is reported. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is read as the CLI reads it (`1`, `true`,
+`yes`, `on`; one exported reader, `autoMemoryOff`); else
 `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<key>/memory` where `<key>` is the repository's main folder (the git common
 root, so every worktree maps to one folder) with every character that is not a letter or digit replaced by `-`
 (`/home/eticket-v3` → `-home-eticket-v3`; `/home/eticket-v3/.worktrees/x` → the same). A folder in no repository uses

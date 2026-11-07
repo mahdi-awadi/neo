@@ -82,7 +82,7 @@ interface Rig {
   settle(max?: number): Promise<IndexReport[]>;
 }
 let at = T0;
-function rig(b: Bench, targets: RepoTarget[], over: { now?: () => number } = {}): Rig {
+function rig(b: Bench, targets: RepoTarget[], over: { now?: () => number; excludeBranchPrefix?: string } = {}): Rig {
   const r: Rig = {
     b, targets,
     async tick() {
@@ -99,7 +99,7 @@ function rig(b: Bench, targets: RepoTarget[], over: { now?: () => number } = {})
       return out;
     },
   };
-  const feed = createRepoFeed({ read, targets: async () => r.targets, ledger: b.led, fs: nodeNoteFs, store: b.store, cfg: b.cfg, now: over.now ?? (() => at) });
+  const feed = createRepoFeed({ read, targets: async () => r.targets, ledger: b.led, fs: nodeNoteFs, store: b.store, cfg: b.cfg, now: over.now ?? (() => at), ...(over.excludeBranchPrefix ? { excludeBranchPrefix: over.excludeBranchPrefix } : {}) });
   const ix = createIndexer({
     store: b.store, ledger: b.led, cfg: b.cfg, workRoot: b.workRoot, embedder: b.embedder, vectors: b.vectors,
     events: b.record, gate: createQueryGate(), pid: process.pid, repoFeed: feed,
@@ -215,6 +215,38 @@ describe("S.7 commit links", () => {
     expect(commitLink(t, rows).link).toMatchObject({ via: "both", agree: true, order: "abcdef0123456789" });
     expect(commitLink(t, []).link).toMatchObject({ via: "trailer", order: "abcdef01" });
     expect(commitLink({ ...t, order: ["11111111"] }, rows).link).toMatchObject({ via: "both", agree: false });
+  });
+});
+
+describe("customer lane branches stay out of the history (firewall)", () => {
+  test("a commit only on customer/<key> is never indexed; one on main and on customer/<key> is indexed once from main", async () => {
+    const b = setup();
+    const dir = repo();
+    const base = commit(dir, "Base commit of the shop", { "a.txt": "a\n" });
+    git(dir, "checkout", "-q", "-b", "customer/abc123", base);
+    const secret = commit(dir, "Zebrafish customer complaint ticket", { "cust-file.txt": "x\n" });
+    git(dir, "checkout", "-q", "main");
+    const shared = commit(dir, "Shared fix on main", { "b.txt": "b\n" });
+    git(dir, "branch", "-f", "customer/def456", shared);
+    const r = rig(b, [target(dir)], { excludeBranchPrefix: "customer/" });
+    await r.settle();
+    const refs = b.store.listRefs(["commit"], undefined, 100);
+    expect(refs.sort()).toEqual([base, shared].map((s) => `commit:shop/${s}`).sort());
+    expect(refs).not.toContain(`commit:shop/${secret}`);
+    expect(found(b, "zebrafish")).toEqual([]);
+  });
+
+  test("the weekly full list leaves them out too", async () => {
+    const b = setup();
+    const dir = repo();
+    const base = commit(dir, "Base commit of the shop", { "a.txt": "a\n" });
+    git(dir, "checkout", "-q", "-b", "customer/abc123", base);
+    commit(dir, "Zebrafish customer complaint ticket", { "cust-file.txt": "x\n" });
+    git(dir, "checkout", "-q", "main");
+    const r = rig(b, [target(dir)], { excludeBranchPrefix: "customer/" });
+    await r.settle();
+    for (let i = 0; i < 3; i++) at += 8 * 24 * 60 * MIN, await r.settle();
+    expect(b.store.listRefs(["commit"], undefined, 100)).toEqual([`commit:shop/${base}`]);
   });
 });
 

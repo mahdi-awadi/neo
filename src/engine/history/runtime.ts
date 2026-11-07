@@ -33,6 +33,8 @@ export interface HistoryRuntimeDeps {
   /** The repo feed's git reader and tracked repositories (`repoTargets()`); both absent = no repo feed. */
   read?: GitRead;
   targets?: TaskHistoryDeps["targets"];
+  /** `customerSessions.branchPrefix`: customer lane branches stay out of the repo feed. */
+  excludeBranchPrefix?: string;
   /** `observability.prodTelemetry`, read at each pass. */
   prodTelemetry?: TaskHistoryDeps["prodTelemetry"];
   /** process.env after loadConfig (the engine's env loader); read once by the adapters. */
@@ -148,7 +150,7 @@ export function startTaskHistory(deps: HistoryRuntimeDeps): HistoryRuntime {
   try {
     history = (deps.open ?? openTaskHistory)({
       cfg, ledger, workRoot: deps.workRoot, env: deps.env, events, now,
-      ...(deps.read ? { read: deps.read } : {}), ...(deps.targets ? { targets: deps.targets } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
+      ...(deps.read ? { read: deps.read } : {}), ...(deps.targets ? { targets: deps.targets } : {}), ...(deps.excludeBranchPrefix ? { excludeBranchPrefix: deps.excludeBranchPrefix } : {}), ...(deps.prodTelemetry ? { prodTelemetry: deps.prodTelemetry } : {}),
     });
   } catch (err) {
     available = false;

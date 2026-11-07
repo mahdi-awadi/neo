@@ -29,7 +29,7 @@ export const PR_KINDS = ["pr_paused", "pr_round_blocked", "pr_comment_withheld",
 export const visibleRow = (r: { facts?: { grouped?: unknown } }): boolean => r.facts?.grouped !== 1;
 
 /** The docs-audit finding kinds (W4 §11.4, source `docs`): the docs-audit loop gate raises them. All housekeeping. */
-export const DOCS_ATTENTION_KINDS = ["docs_claude_md_long", "docs_memory_index_long", "docs_rule_unscoped", "docs_adr_supersede_unmarked", "docs_adr_number_duplicate", "docs_link_missing"] as const;
+export const DOCS_ATTENTION_KINDS = ["docs_claude_md_long", "docs_rule_unscoped", "docs_adr_supersede_unmarked", "docs_adr_number_duplicate", "docs_link_missing"] as const;
 
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {

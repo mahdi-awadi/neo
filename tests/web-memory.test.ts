@@ -320,3 +320,12 @@ test("memoryViewDepsOf: the daemon's one seam maps the newest repo-feed targets 
   const panel = memoryPanelView("alpha", memoryViewDepsOf(() => [{ project: "alpha", memoryDir: undefined }] as never[], "neo"), AUTO_MEMORY_DEFAULTS);
   expect(panel?.state).toBe("off");
 });
+
+test("memoryViewDepsOf carries the history's indexed count when given one (W7 review #15)", async () => {
+  const { memoryViewDepsOf } = await import("../src/engine/project-view");
+  const none = memoryViewDepsOf(() => [], "neo");
+  expect(none.indexed).toBeUndefined();
+  const withCount = memoryViewDepsOf(() => [], "neo", (p) => (p === "a" ? 3 : undefined));
+  expect(withCount.indexed?.("a")).toBe(3);
+  expect(withCount.indexed?.("b")).toBeUndefined();
+});

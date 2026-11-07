@@ -368,3 +368,16 @@ test("point ids derive from the model tag, the ref and the chunk seq (UUID v5 sh
   expect(s.pointsToUpload("m1", 10).map((p) => p.pointId)).toEqual([ids[0]]);
   s.close();
 });
+
+test("countSources counts the live sources of one kind and project (W7 review #15)", () => {
+  const s = openHistoryStore(dbPath());
+  s.putSource(src({ ref: "mem:a/1", kind: "memory", project: "a" }), [{ text: "one" }], 1);
+  s.putSource(src({ ref: "mem:a/2", kind: "memory", project: "a" }), [{ text: "two" }], 1);
+  s.putSource(src({ ref: "mem:b/1", kind: "memory", project: "b" }), [{ text: "three" }], 1);
+  s.putSource(src({ ref: "adr:a/1", kind: "adr", project: "a" }), [{ text: "four" }], 1);
+  s.markGone(["mem:a/2"], 9);
+  expect(s.countSources("memory", "a")).toBe(1);
+  expect(s.countSources("memory", "b")).toBe(1);
+  expect(s.countSources("memory", "none")).toBe(0);
+  s.close();
+});

@@ -135,8 +135,6 @@ export function readSubagentsCfg(raw: unknown): SubagentsCfg {
 // ---- docsAudit ------------------------------------------------------------------------------------------------
 export interface DocsAuditCfg {
   claudeMdMaxLines: number;
-  memoryIndexMaxLines: number;
-  memoryIndexMaxBytes: number;
   adrDir: string;
   rulesDir: string;
   checkLinks: boolean;
@@ -148,7 +146,7 @@ export interface DocsAuditCfg {
 }
 
 export const DOCS_AUDIT_DEFAULTS: Readonly<DocsAuditCfg> = {
-  claudeMdMaxLines: 200, memoryIndexMaxLines: 200, memoryIndexMaxBytes: 25_000, adrDir: "docs/adr", rulesDir: ".claude/rules",
+  claudeMdMaxLines: 200, adrDir: "docs/adr", rulesDir: ".claude/rules",
   checkLinks: true, lookbackHours: 24, maxFiles: 0, maxFileBytes: 1_048_576,
 };
 
@@ -157,8 +155,6 @@ export function readDocsAuditCfg(raw: unknown): DocsAuditCfg {
   const d = DOCS_AUDIT_DEFAULTS;
   return {
     claudeMdMaxLines: posInt(r.claudeMdMaxLines, d.claudeMdMaxLines),
-    memoryIndexMaxLines: posInt(r.memoryIndexMaxLines, d.memoryIndexMaxLines),
-    memoryIndexMaxBytes: posInt(r.memoryIndexMaxBytes, d.memoryIndexMaxBytes),
     adrDir: str(r.adrDir, d.adrDir),
     rulesDir: str(r.rulesDir, d.rulesDir),
     checkLinks: bool(r.checkLinks, d.checkLinks),

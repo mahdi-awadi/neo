@@ -47,7 +47,7 @@ verification policy).
    `feedback` in the project's folder, puts its index line in an "Operator corrections" section at the top of
    `MEMORY.md` (so it loads even when the index is long), saves a remembered history entry, and records a
    correction row.
-5. **Corrections are durable pointers.** The ledger table `corrections` (v25) records each sign that the operator
+5. **Corrections are durable pointers.** The ledger table `corrections` (v22) records each sign that the operator
    corrected Neo: an explicit Deny tap on an approval (not a timeout), `/kill`, `/correct`, and, only when its window
    is set, a message to a project soon after its result. A row holds pointers (order, thread, message, tool and a
    normalized pattern, the note and the remembered ref), never text. Nothing is recorded for a customer-driven

@@ -144,7 +144,7 @@ function docsFolder(lines: number): string {
   writeFileSync(join(dir, "CLAUDE.md"), Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n") + "\n");
   return dir;
 }
-const cfgDocs = { workers: {}, docsAudit: { ...DOCS_AUDIT_DEFAULTS, claudeMdMaxLines: 5, memoryIndexMaxLines: 1000 } } as unknown as NeoConfig;
+const cfgDocs = { workers: {}, docsAudit: { ...DOCS_AUDIT_DEFAULTS, claudeMdMaxLines: 5 } } as unknown as NeoConfig;
 const docsLoop = (folder: string): LoopDef => ({ ...effectiveLoops().find((l) => l.name === "docs-audit")!, folder });
 const ctx = (observe = false) => ({ observe, how: "scheduled" as const });
 

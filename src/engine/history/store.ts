@@ -214,6 +214,8 @@ export interface HistoryStore {
   setCommits(ref: string, commits: string[]): void;
   /** The refs of `kinds` that are not archived, in ref order after `afterRef` (the reconcile's archive walk). */
   listRefs(kinds: string[], afterRef: string | undefined, limit: number): string[];
+  /** How many sources of `kind` the project has indexed and not archived (one indexed COUNT, no scan of the texts). */
+  countSources(kind: HistoryKind, project: string): number;
   /** Refs that start with `prefix` (a decision id prefix), in ref order. */
   refsWithPrefix(prefix: string, limit: number): string[];
   /** Refs whose meta names this todo, order or thread, newest first. */
@@ -577,6 +579,10 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
           )
           .all(JSON.stringify(kinds), afterRef ?? null, afterRef ?? null, limit) as Array<{ ref: string }>
       ).map((r) => r.ref);
+    },
+
+    countSources(kind, project) {
+      return (db.query(`SELECT COUNT(*) AS n FROM sources WHERE kind = ? AND project = ? AND gone_at IS NULL`).get(kind, project) as { n: number }).n;
     },
 
     refsWithPrefix(prefix, limit) {

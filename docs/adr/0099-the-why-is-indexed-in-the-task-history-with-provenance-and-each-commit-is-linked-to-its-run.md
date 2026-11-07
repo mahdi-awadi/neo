@@ -3,7 +3,7 @@
 **Status:** accepted (2026-11-07; the operator approved the W7 spec; built on `dev` `1e2609a`…`d040d0a` plus the wiring `5014c98`, ledger v22). Proposed 2026-11-06. Phase W7 "Index the why" of the world-class plan
 (`docs/superpowers/plans/2026-11-02-world-class-coding-agent.md`, tasks 7.1–7.3), as narrowed by the roadmap of
 2026-11-06 (§3.1: 7.4 cut, 7.5 designed on its own as ADR-0094). Spec:
-`docs/superpowers/specs/2026-11-06-wcca-w7-index-the-why.md`. Plan: `docs/superpowers/plans/2026-11-06-wcca-w7.md`.
+`docs/superpowers/specs/2026-11-06-wcca-w7-index-the-why.md`. Plan: none; built from spec §23 (no separate plan file).
 Builds on ADR-0067 (the task history), ADR-0085 (verification), ADR-0086 (causes and incidents). Related: ADR-0100
 (auto-memory and corrections), ADR-0094 (protected instruction files), ADR-0037 (the commit finish).
 
@@ -34,7 +34,7 @@ Facts checked on 2026-11-06 (read-only):
 ## Decision
 
 1. **Six new kinds in the one archive.** `incident` and `cause` come from the ledger through the change feed (ledger
-   v25 adds their triggers). `commit`, `adr` and `term` come from the tracked repositories. `memory` (auto-memory
+   v22 adds their triggers). `commit`, `adr` and `term` come from the tracked repositories. `memory` (auto-memory
    notes) comes from each tracked repository's auto-memory folder (ADR-0100). Every new kind uses ADR-0067's
    chunks, word index, secret and injection rules, firewall, model tag, forget and tombstones. A repository-backed
    ref is `<kind>:<project>/<key>` (a project name has no `/`), for example `commit:neo/<sha>`,
@@ -97,7 +97,7 @@ Facts checked on 2026-11-06 (read-only):
 
 ## Consequences
 
-- Ledger v25 (migration) adds `run_commits`, `corrections` (ADR-0100) and the change-feed triggers for `incidents`,
+- Ledger v22 (migration) adds `run_commits`, `corrections` (ADR-0100) and the change-feed triggers for `incidents`,
   `causes` and `run_commits`. `history.db` v3 adds `repo_heads`, `repo_files` and `source_paths`.
 - The first repo pass is a backfill of about 20,000 small chunks (commits, ADRs, terms, notes): keyword-searchable
   within minutes, meaning-searchable when the embedder runs (hours of CPU, commits last).

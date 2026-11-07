@@ -3,6 +3,7 @@
 // Temp folders only (home, config dir, Neo folder and trash all under one temp root).
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeNoteFs } from "../src/engine/memory-dir";
@@ -84,13 +85,14 @@ test("strays --apply moves the notes to the trash and records events; a rerun ch
   expect(readdirSync(trash).some((f) => f.endsWith("-s.md"))).toBe(true);
   expect(existsSync(join(r.folder("-tmp-abc"), "s.md"))).toBe(false);
   expect(existsSync(join(r.folder("-home-keep"), "k.md"))).toBe(true);
-  expect(r.events).toHaveLength(1);
-  expect(r.events[0]).toMatchObject({ project: "-tmp-abc", file: "s.md", action: "stray_trashed" });
+  expect(r.events).toHaveLength(2);
+  expect(r.events[0]).toMatchObject({ project: "-tmp-abc", file: "s.md", action: "stray_trashed", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  expect(r.events[1]).toMatchObject({ project: "-tmp-abc", file: "MEMORY.md", action: "stray_trashed", sha256: createHash("sha256").update("").digest("hex") });
   const after = r.snapshot(r.root);
   r.out.length = 0;
   expect(r.run("strays", "--apply")).toBe(0);
   expect(r.snapshot(r.root)).toEqual(after);
-  expect(r.events).toHaveLength(1);
+  expect(r.events).toHaveLength(2);
   expect(r.out.join("\n")).toContain("no stray");
 });
 
@@ -137,12 +139,15 @@ test("migrate-agent-memory --apply writes project notes with index lines and tra
   expect(index.trim().split("\n")).toHaveLength(2);
   expect(readdirSync(src)).toEqual([]);
   expect(readdirSync(join(r.neo, "data/memory-trash/agent-memory")).sort()).toHaveLength(2);
-  expect(r.events).toHaveLength(2);
+  expect(r.events).toHaveLength(4); // a note event and an index event per note
+  const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+  expect(r.events).toContainEqual(expect.objectContaining({ file: "projects.md", action: "migrated", sha256: sha(note) }));
+  expect(r.events).toContainEqual(expect.objectContaining({ file: "MEMORY.md", action: "migrated", sha256: sha(index) }));
   const after = r.snapshot(r.root);
   r.out.length = 0;
   expect(r.run("migrate-agent-memory", "--apply")).toBe(0);
   expect(r.snapshot(r.root)).toEqual(after);
-  expect(r.events).toHaveLength(2);
+  expect(r.events).toHaveLength(4);
 });
 
 test("migrate-agent-memory never overwrites an existing note", () => {

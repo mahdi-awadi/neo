@@ -2028,7 +2028,7 @@ import { join as joinPath } from "node:path";
 
 test("item 11: a run whose auto-memory is off does not hash the operator's memory folder", async () => {
   const mem = joinPath(homeOf(), ".claude", "projects", encodeCwd("/p"), "memory", "note.md");
-  for (const [env, expected] of [[{ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, 0], [undefined, 1]] as const) {
+  for (const [env, expected] of [[{ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, 0], [{ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "true" }, 0], [{ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" }, 1], [undefined, 1]] as const) {
     const m = mutableFs({ [mem]: "old" });
     const events: string[] = [];
     const query = (() => (async function* () { m.files[mem] = "new"; yield resultMsg; })()) as never;
@@ -2039,6 +2039,19 @@ test("item 11: a run whose auto-memory is off does not hash the operator's memor
     );
     expect(events.filter((k) => k === "instruction_files_changed")).toHaveLength(expected);
   }
+});
+
+test("item 11: the memory folder the check hashes is the CLI's (CLAUDE_CONFIG_DIR honoured)", async () => {
+  const mem = joinPath("/cfgdir", "projects", encodeCwd("/p"), "memory", "note.md");
+  const m = mutableFs({ [mem]: "old" });
+  const events: string[] = [];
+  const query = (() => (async function* () { m.files[mem] = "new"; yield resultMsg; })()) as never;
+  await runOrder(
+    order("t", "/p"),
+    { onMessage: () => {}, onEscalation: async () => "deny", onEvent: (k) => events.push(k) },
+    { query, instructionFiles: DENY, instructionFs: m.fs, env: { CLAUDE_CONFIG_DIR: "/cfgdir" } },
+  );
+  expect(events.filter((k) => k === "instruction_files_changed")).toHaveLength(1);
 });
 
 test("item 11: a change made while another run is live in the same folder records the overlap", async () => {

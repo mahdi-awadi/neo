@@ -109,6 +109,16 @@ describe("S.2 production text rule", () => {
   }
 });
 
+describe("S.2b an unknown env fails closed (W7 review #18)", () => {
+  test("only dev gets full text; any other env value is held back like prod", () => {
+    const led = openLedger(":memory:");
+    const row = led.upsertIncidentFromSource(issue({ env: "staging" as never, title: "Payment crash for card holder", excerpt: "stack: pay.ts:9" }), 1_000).row;
+    const s = source(extract(led, "incidents", row.id, ctxFor(led)));
+    expect(s.text).not.toContain("Payment crash");
+    expect(s.firewall).toBe("prod_incident_text");
+  });
+});
+
 describe("S.3 cause", () => {
   test("a suspected cause gives cause:<id> with its fields; at = recorded", () => {
     const led = openLedger(":memory:");

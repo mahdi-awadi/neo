@@ -284,13 +284,13 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
     // The linked cause follows its order's lineage like any cause; one the firewall refuses is left out.
     const linked = i.causeId !== undefined ? ctx.look.cause(i.causeId) : undefined;
     const cause = linked && anchoredVerdict({ orderId: linked.orderId }, ctx.look, "unclassified").verdict === "ok" ? linked : undefined;
-    // Production text is indexed only on both switches (W7 §4.1); otherwise the entry holds the structured fields.
-    const text = i.env !== "prod" || (ctx.cfg.prodIncidentText && ctx.prodTelemetry === "redacted");
+    // Only a dev incident gets full text; production (and any env that is not dev: fail closed) needs both switches (W7 §4.1); otherwise the entry holds the structured fields.
+    const text = i.env === "dev" || (ctx.cfg.prodIncidentText && ctx.prodTelemetry === "redacted");
     const day = (ms: number | undefined) => (ms === undefined ? "" : new Date(ms).toISOString().slice(0, 10));
     const dates = ([["opened", i.openedAt], ["fix verified", i.fixVerifiedAt], ["deployed", i.deployedAt], ["observed", i.observedAt], ["resolved", i.resolvedAt]] as const)
       .filter(([, at]) => at !== undefined).map(([name, at]) => `${name} ${day(at)}`);
     const todo = ctx.look.incidentTodo(i.id);
-    const title = text ? i.title : `incident #${i.id} (${i.project}, prod)`;
+    const title = text ? i.title : `incident #${i.id} (${i.project}, ${i.env})`;
     const body = [
       text ? i.title : "", text ? (i.excerpt ?? "") : "",
       [`state ${i.state}`, ...dates].join(" · "),

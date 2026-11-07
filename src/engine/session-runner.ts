@@ -31,6 +31,9 @@ import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-
 import { createToolCalls, markCommand } from "./tool-calls";
 import type { SessionLane } from "./lanes";
 import { basename, resolve } from "node:path";
+import { homedir } from "node:os";
+import { autoMemoryDir } from "./memory-dir";
+import { repoOf } from "./plan-execute";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
 import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
@@ -1657,10 +1660,15 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
   const approved = deps.approvedInstructions ?? new Set<string>();
   const fs = deps.instructionFs ?? realSnapshotFs;
   // A run with Claude Code auto-memory off (customer and tainted runs) cannot write the operator's memory folder.
-  const autoMemory = (deps.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY) !== "1";
+  // The folder is the one the CLI writes: autoMemoryDir (CLAUDE_CONFIG_DIR, the main repository of a worktree run).
+  const runEnv = { ...process.env, ...deps.env };
+  let memoryDir: string | false = false;
+  try {
+    memoryDir = autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }) ?? false;
+  } catch { /* an observer: the memory folder is then not looked at */ }
   let before: ReturnType<typeof snapshotInstructions> | undefined;
   try {
-    before = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { autoMemory });
+    before = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { memoryDir });
   } catch {
     before = undefined;
   }
@@ -1670,7 +1678,7 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
       me.leave();
       if (!before) return;
       try {
-        const after = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { autoMemory });
+        const after = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { memoryDir });
         const c = instructionChanges(before, after);
         const paths = [...c.changed, ...c.added, ...c.removed].filter((p) => !approved.has(p)).sort();
         if (paths.length === 0) return;

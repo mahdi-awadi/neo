@@ -84,10 +84,8 @@ test("IT.6 a foreign MCP tool with a path argument is judged like a file write; 
   expect(t("mcp__neo__dispatch", { path: "CLAUDE.md" })).toEqual([]);
 });
 
-test("IT.7 the memory tool writes memory/MEMORY.md or USER.md", () => {
-  expect(t("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" })).toEqual([join(proj, "memory/MEMORY.md")]);
-  expect(t("mcp__memory__memory", { file: "USER.md", op: "add", text: "x" })).toEqual([join(proj, "memory/USER.md")]);
-  expect(t("mcp__neo__memory", { file: "OTHER.md", op: "add" })).toEqual([]);
+test("IT.7 the retired memory tool (Phase 2) no longer has a special rule: Neo's own tools name no path", () => {
+  expect(t("mcp__neo__memory", { file: "MEMORY.md", op: "add", text: "x" })).toEqual([]);
 });
 
 test("IT.8 item 16: rm -r or mv of a folder that holds protected files is a write to them (a tree item)", () => {

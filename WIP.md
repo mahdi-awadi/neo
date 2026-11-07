@@ -34,8 +34,19 @@ Not written: W4 spec/plan/ADRs (planner research done; resume it), W6.
 - Writing a big plan file holds the whole run at the plan gate: build first, write designs last.
 - Full-suite loop-gate/loops failures under load pass when re-run alone.
 
-## In flight at abort (2026-11-07)
-- W7 T1-T6 implementer was running (ledger v22, reuse run-heads.ts); its edits are UNCOMMITTED and unverified. Resume: check `git status`, verify in /tmp/neo-verify, commit green work, tick spec §23.
+## Operator order 2026-11-07: finish W7 → W4 → W5 → W6 → console card actions, non-stop, no questions
+- W7: spec §23 ticks are the progress record. T1-T33 committed by d040d0a (ledger v22). Left: wiring/dedupe
+  follow-ups (in flight), T34 (docs, CONTEXT terms, w7-check, final review).
+- W4 (spec §22 ticks are its record; ledger v23): T1-T16 committed by 43feba6. Checkpoint K clean (K.5 Codex
+  unanswered: its MCP config failed; default kept). `Meter.note` is optional until T25 removes it. In flight: T17, T20,
+  T21. Then T18, T19, T22-T26.
+- W7: T34 docs committed 96a50c3; `/memory tidy` fixed f60eb09. Final planner review found 4 High + Medium/Low
+  (customer-lane commits in history feed; repo-controlled autoMemoryDirectory; propose_rule check runs before a tap;
+  propose tools denied by the governor (not on the `neo` server); observe-only proposer fires; replay corrections;
+  concurrent tidy fires; dup memory path rules). Fix batches A (firewall/memory) and C (misc) in flight; batch B
+  (#3 #4 #5 #8 #9: proposals.ts, corrections.ts, loops.ts, dispatch neoMcpServers, replay.ts, escalation.ts) after
+  W4 T19 frees dispatch.ts. Then tick T34.
+- Sync + verify helper: `/tmp/neo-vscripts/sync.sh` mirrors HEAD + working tree into /tmp/neo-verify.
 
 ## Customer email gateway plan (2026-06-20) — operator: KEEP IT WAITING (decision #d26e6934, 2026-11-07)
 - All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Parked until the operator reopens it (Phase 3b later; reload and sandbox tools first). Do not act on it.

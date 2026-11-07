@@ -4,14 +4,12 @@
 // `auditDocs` is pure over a `DocsReader` and never throws: a check that cannot read its file is skipped and the
 // path goes in the report's `unreadable` list (the caller books one `docs_audit_unreadable` event for it).
 // `fsDocsReader` is the real reader: fenced to the folder, symlinks are not followed out, reads capped by config.
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DocsAuditCfg } from "./efficiency-cfg";
-import { autoMemoryDir } from "./memory-dir";
 
 export type DocsFindingKind =
-  | "claude_md_long" | "memory_index_long" | "rule_unscoped" | "adr_supersede_unmarked" | "adr_number_duplicate"
+  | "claude_md_long" | "rule_unscoped" | "adr_supersede_unmarked" | "adr_number_duplicate"
   | "doc_link_missing";
 
 export interface DocsFinding {
@@ -30,8 +28,6 @@ export interface DocsReader {
   /** File names directly in a folder inside the repo; [] when missing. */
   list(relDir: string): string[];
   exists(rel: string): boolean;
-  /** The project's auto-memory `MEMORY.md`; undefined when there is none. */
-  memoryIndex(): string | undefined;
   /** Paths the reader found but could not read (too big, no permission). Optional. */
   unreadablePaths?(): string[];
 }
@@ -39,7 +35,6 @@ export interface DocsReader {
 export interface DocsAuditReport { findings: DocsFinding[]; unreadable: string[] }
 
 const CLAUDE_MD = "CLAUDE.md";
-const MEMORY_INDEX = "MEMORY.md";
 const ADR_FILE = /^(\d{4})-.+\.md$/;
 const SUPERSEDES = /supersedes\s+ADR-(\d+)/gi;
 const SUPERSEDED_BY = /superseded\s+by\s+ADR-(\d+)/gi;
@@ -119,16 +114,7 @@ export function auditDocsReport(r: DocsReader, cfg: DocsAuditCfg): DocsAuditRepo
     }
   });
 
-  check(MEMORY_INDEX, () => {
-    const t = r.memoryIndex();
-    if (t === undefined) return;
-    const lines = countLines(t);
-    const bytes = Buffer.byteLength(t);
-    if (lines > cfg.memoryIndexMaxLines || bytes > cfg.memoryIndexMaxBytes) {
-      add("memory_index_long", MEMORY_INDEX,
-        `The memory index has ${lines} lines and ${bytes} bytes; Claude Code loads at most ${cfg.memoryIndexMaxLines} lines and ${cfg.memoryIndexMaxBytes} bytes.`);
-    }
-  });
+  // The memory index's load limit is W7's (memory_over_limit / memory_near_limit health items), not this audit's.
 
   check(cfg.rulesDir, () => {
     for (const f of capFiles(names(cfg.rulesDir).filter((n) => n.endsWith(".md")), cfg)) {
@@ -186,7 +172,6 @@ export function auditDocs(r: DocsReader, cfg: DocsAuditCfg): DocsFinding[] {
 
 // ---------------------------------------------------------------------------------------------- the real reader
 
-export interface DocsReaderEnv { env: Record<string, string | undefined>; home: string }
 
 /** Text of a regular file; throws when it is not a regular file or is bigger than `cap` bytes (0 = no cap). */
 function readCapped(abs: string, cap: number): string {
@@ -207,7 +192,7 @@ function readCapped(abs: string, cap: number): string {
   } finally { closeSync(fd); }
 }
 
-export function fsDocsReader(folder: string, cfg: DocsAuditCfg, deps: DocsReaderEnv = { env: process.env, home: homedir() }): DocsReader {
+export function fsDocsReader(folder: string, cfg: DocsAuditCfg): DocsReader {
   const bad = new Set<string>();
   let realRoot: string | undefined;
   try { realRoot = realpathSync(folder); } catch { realRoot = undefined; }
@@ -234,13 +219,6 @@ export function fsDocsReader(folder: string, cfg: DocsAuditCfg, deps: DocsReader
       try { return readdirSync(abs, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name); } catch { bad.add(relDir); return []; }
     },
     exists: (rel) => safe(rel) !== undefined,
-    memoryIndex() {
-      const dir = autoMemoryDir(folder, { env: deps.env, home: deps.home, gitCommonRoot: () => folder });
-      if (dir === undefined) return undefined;
-      const file = join(dir, MEMORY_INDEX);
-      try { if (!lstatSync(file).isFile()) return undefined; } catch { return undefined; }
-      try { return readCapped(file, cfg.maxFileBytes); } catch { bad.add(MEMORY_INDEX); return undefined; }
-    },
     unreadablePaths: () => [...bad],
   };
 }
