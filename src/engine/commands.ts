@@ -19,6 +19,8 @@ import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
 import type { UsageMeter, RateLimitInfo } from "./usage";
+import { spendView, type SpendView, type SpendWindowView } from "./dashboard";
+import type { SpendBook } from "./spend-book";
 import type { TrustStore } from "./trust";
 import type { Inbox } from "./inbox";
 import { renderInboxList, type InboxListEntry } from "./inbox-actions";
@@ -64,6 +66,10 @@ export interface CommandDeps {
   toolControl?: ToolControlCfg;
   /** Measured subscription usage (for /usage). Optional so tests/glue can omit it. */
   usage?: UsageMeter;
+  /** The spend journal's queries (for /usage). Absent = the meter lines only, as before. */
+  spendBook?: Pick<SpendBook, "window" | "inLimitWindow">;
+  /** Epoch ms of the first spend journal row, for the "counted once since" line. Absent = no such line. */
+  spendSince?: number;
   /** Injectable clock (session ages). Defaults to Date.now. */
   now?: () => number;
   /** Per-project trust store (for /trust and the 🔓 marker). */
@@ -87,7 +93,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -374,7 +380,7 @@ const COMMANDS: Command[] = [
     name: "usage",
     usage: "/usage",
     summary: "subscription token usage (hourly/daily/weekly)",
-    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now, deps.ledger, deps.cfg?.verify) }),
+    run: ({ deps, now }) => ({ text: renderUsage(deps.usage, now, deps.ledger, deps.cfg?.verify, deps) }),
   },
   {
     name: "sdk",
@@ -1142,8 +1148,13 @@ function renderRateLine(r: RateLimitInfo): string {
 }
 
 /** `/usage` ends with the verified-solved lines (spec §6.9): one per project with verification on, last 7 days. */
-function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg): string {
-  const base = renderMeter(usage, now);
+function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
+  const spend = deps?.spendBook && usage
+    ? faults.guard("usage.spend", () =>
+        spendView({ book: deps.spendBook!, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince }),
+      )
+    : undefined;
+  const base = renderMeter(usage, now, spend);
   const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now)) ?? [] : [];
   const out = lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
   const pr = ledger ? faults.guard("usage.prMetrics", () => prUsageLines(ledger.prMetrics(now - VERIFIED_WINDOW_DAYS * 86_400_000, now))) ?? [] : [];
@@ -1163,16 +1174,42 @@ function prUsageLines(m: PrMetrics): string[] {
   return lines;
 }
 
-function renderMeter(usage: UsageMeter | undefined, now: number): string {
+const pct = (part: number, whole: number): string => ltrIsolate(`${whole > 0 ? Math.round((part / whole) * 100) : 0}%`);
+
+/** The "Neo in this window" lines (spec 11.1): the total, the class split, then the sources. */
+function spendWindowLines(w: SpendWindowView): string[] {
+  const head = w.lastFiveHours
+    ? "Neo in the last 5 hours (no 5-hour sample yet)"
+    : w.type === "seven_day" ? "Neo in this 7-day window" : "Neo in this 5-hour window";
+  const lines = [`${head}: ${ltrIsolate(formatTokens(w.total))} tokens · background ${pct(w.background, w.total)} · interactive ${pct(w.interactive, w.total)}`];
+  if (w.sources.length) lines.push("  " + w.sources.map((x) => `${x.source} ${pct(x.total, w.total)}`).join(" · "));
+  return lines;
+}
+
+/** The spend, cache and guard lines; a part with no data adds no line. */
+function spendLines(v: SpendView): string[] {
+  const lines = v.windows.flatMap(spendWindowLines);
+  if (v.cache?.readShare !== undefined) {
+    const fresh = v.cache.freshShare !== undefined ? ` · fresh starts ${ltrIsolate(Math.round(v.cache.freshShare * 100) + "%")} from cache (${ltrIsolate(v.cache.freshStarts)} starts, ${ltrIsolate(v.cache.days)} days)` : "";
+    lines.push(`cache: ${ltrIsolate(Math.round(v.cache.readShare * 100) + "%")} of input read from cache${fresh}`);
+  }
+  if (v.guard) lines.push(`window guard: ${v.guard.mode} — would have held ${ltrIsolate(v.guard.holds)} times in ${ltrIsolate(v.guard.days)} days`);
+  return lines;
+}
+
+function renderMeter(usage: UsageMeter | undefined, now: number, spend?: SpendView): string {
   if (!usage) return "Usage tracking unavailable.";
   const s = usage.snapshot(now);
   const lines = ["📊 subscription usage"];
   if (s.rateLimits.length === 0) lines.push("(limit status shows after the first run since restart)");
   for (const r of s.rateLimits) lines.push(renderRateLine(r));
+  if (spend) lines.push(...spendLines(spend));
+  const tok = (n: number): string => (spend ? ltrIsolate(formatTokens(n)) : formatTokens(n));
   lines.push(
-    `measured: hourly ${formatTokens(s.perWindow.hourly.consumedTokens)} · daily ${formatTokens(s.perWindow.daily.consumedTokens)} · weekly ${formatTokens(s.perWindow.weekly.consumedTokens)} tokens · context ${formatTokens(s.contextOccupancy)}`,
+    `${spend ? "measured on this host (Claude Code transcripts, each response once)" : "measured"}: hourly ${tok(s.perWindow.hourly.consumedTokens)} · daily ${tok(s.perWindow.daily.consumedTokens)} · weekly ${tok(s.perWindow.weekly.consumedTokens)} tokens · context ${tok(s.contextOccupancy)}`,
   );
   if (s.weeklyResetAt) lines.push(`weekly resets ${new Date(s.weeklyResetAt).toUTCString()}`);
+  if (spend?.since !== undefined) lines.push(`spend counted once per result since ${ltrIsolate(new Date(spend.since).toISOString().slice(0, 10))} (ADR-0090)`);
   return lines.join("\n");
 }
 

@@ -156,7 +156,22 @@
     "weeklyResets": "يتجدد الأسبوعي في {{when}}",
     "foot5h": "5 س ✓",
     "foot7d": "7 أ ✓",
-    "live": "مباشر"
+    "live": "مباشر",
+    "spendTitle": "استهلاك Neo",
+    "spend5h": "Neo في نافذة 5 ساعات الحالية",
+    "spend7d": "Neo في نافذة 7 أيام الحالية",
+    "spendLast5h": "Neo في آخر 5 ساعات (لا توجد عينة 5 ساعات بعد)",
+    "classBackground": "خلفية {{pct}}",
+    "classInteractive": "تفاعلي {{pct}}",
+    "windowShare": "{{pct}} من حد {{name}} مستهلك",
+    "cacheTitle": "الذاكرة المؤقتة",
+    "cacheRead": "المدخلات المقروءة من الذاكرة المؤقتة",
+    "cacheFresh": "البدايات الجديدة المقروءة من الذاكرة المؤقتة",
+    "cacheStarts": "{{n}} بداية جديدة، {{days}} أيام",
+    "guard": "حارس النافذة: {{mode}} — كان سيوقف العمل {{n}} مرات خلال {{days}} أيام",
+    "guardMode": { "observe": "مراقبة", "enforce": "إنفاذ" },
+    "spendSince": "يُحتسب الاستهلاك مرة واحدة لكل نتيجة منذ {{when}}",
+    "sources": { "dispatch": "الإرسال", "project": "المشروع", "company": "الشركة", "loop": "الحلقات", "judge": "الحكم", "review": "المراجعة", "consult": "الاستشارة", "ingress": "الوارد", "summary": "الملخصات", "handoff": "التسليم", "secretary": "السكرتير", "dream": "الأحلام", "replay": "الإعادة", "unlabelled": "أخرى" }
   },
   "queue": {
     "title": "طوابير المهام",

@@ -337,3 +337,20 @@ test("S.3: depGroupsOf counts a project's dependency PRs by jump and checks and 
   expect(g[1]!.prs[0]).toMatchObject({ number: 1, dep: "react", from: "18.0.0", to: "19.0.0", jump: "major", ci: "failure", url: "https://x/1" });
   expect(g[1]!.prs[2]).toMatchObject({ number: 3, group: "npm", jump: "unknown" });
 });
+
+// ── WCCA W4 T23 (spec 11.2): the snapshot's `spend` ─────────────────────────────────────────────────
+test("U.2 dashboardSnapshot carries spend built from the seeded limits, and none without a book", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const win = { total: 100, entries: 2, byClass: { interactive: 25, background: 75 }, bySource: { loop: 20, dispatch: 80 }, cacheRead: 90, inputSide: 100, freshStarts: 2, freshCacheRead: 50, freshInputSide: 100 };
+  const seen: Array<[string, number]> = [];
+  const book = { inLimitWindow: (t: string, r: number) => (seen.push([t, r]), t === "five_hour" ? win : { ...win, entries: 0 }), window: () => win };
+  const usage = { snapshot: () => ({ perWindow: {}, rateLimits: [{ status: "allowed", rateLimitType: "five_hour", resetsAt: 9_999_999 }], weeklyResetAt: null, turnCount: 0, contextOccupancy: 0, computedAt: 0 }) };
+  const s = dashboardSnapshot({ registry, ledger, usage: usage as any, spendBook: book, windowGuard: "observe", chatId: 0, now: 5000, reposRoot: "/nonexistent" });
+  expect(seen[0]).toEqual(["five_hour", 9_999_999]);
+  expect(s.spend?.windows).toEqual([{ type: "five_hour", total: 100, interactive: 25, background: 75, sources: [{ source: "dispatch", total: 80 }, { source: "loop", total: 20 }], resetsAt: 9_999_999 }]);
+  expect(s.spend?.cache).toEqual({ readShare: 0.9, freshShare: 0.5, freshStarts: 2, days: 7 });
+  expect(s.spend?.guard).toEqual({ mode: "observe", holds: 0, days: 7 });
+  const bare = dashboardSnapshot({ registry, ledger, usage: usage as any, chatId: 0, now: 5000, reposRoot: "/nonexistent" });
+  expect("spend" in bare).toBe(false);
+});

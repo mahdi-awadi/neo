@@ -21,6 +21,7 @@ import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
+import { spendCardsHtml } from "./usage-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
 import { THREAD_ORIGINS } from "../../engine/thread-origins";
 import { CODED_FACTS } from "../../engine/attention-facts";
@@ -181,7 +182,7 @@ function renderAll(): void {
   renderRunning(); // clock-dependent ages: always
   renderTodos(); // clock-dependent ("running 4m"): always
   if (changed("loops", S.loops)) renderLoops();
-  if (changed("usage", S.usage)) renderUsage();
+  if (changed("usage", [S.usage, S.spend ?? null])) renderUsage();
   if (changed("recent", [S.recent, S.contextEvents])) renderRecent();
 }
 
@@ -540,6 +541,7 @@ function renderUsage(): void {
   h += "</div>";
   if (u.weeklyResetAt) h += `<div class="ls" style="margin-top:8px">${t("usage.weeklyResets", { when: new Date(u.weeklyResetAt).toLocaleString(LOCALE) })}</div>`;
   h += "</div>";
+  h += spendCardsHtml(S.spend, u.rateLimits || [], FMT, fmt);
   v.innerHTML = h;
   $("ftl").textContent =
     u.rateLimits && u.rateLimits.length ? u.rateLimits.map((r: Any) => tx(r.rateLimitType === "five_hour" ? "usage.foot5h" : "usage.foot7d")).join(" · ") : tx("usage.live");

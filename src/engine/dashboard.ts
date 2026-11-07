@@ -11,7 +11,9 @@ import type { Registry } from "./registry";
 import type { Ledger, TodoRow } from "./ledger";
 import type { IncidentState } from "./incidents";
 import type { CauseStatus } from "./cause";
-import type { UsageMeter, UsageSnapshot } from "./usage";
+import type { UsageMeter, UsageSnapshot, RateLimitInfo } from "./usage";
+import type { SpendBook } from "./spend-book";
+import type { WindowGuardMode } from "./efficiency-cfg";
 import type { Provider } from "../types";
 import { listLoops, type LoopInfo } from "./loops";
 import { basename } from "node:path";
@@ -180,10 +182,90 @@ export interface DashContextEvent {
   success?: boolean;
 }
 
+/** The ledger event the window guard writes when it would have held work (observe mode). */
+export const WINDOW_GUARD_HOLD_EVENT = "window_guard_would_hold";
+/** The span of the cache figures and the guard count in `/usage` and the console: the seven-day limit window. */
+export const SPEND_VIEW_DAYS = 7;
+
+/** One limit window of Neo's own spend (spec 11.1, 11.2). Shares are worked out by the renderer from these totals. */
+export interface SpendWindowView {
+  type: "five_hour" | "seven_day";
+  total: number;
+  interactive: number;
+  background: number;
+  /** Largest first. */
+  sources: Array<{ source: string; total: number }>;
+  /** Epoch seconds, when a live or persisted sample names it. */
+  resetsAt?: number;
+  /** No 5-hour sample: the figures cover the last 5 hours. */
+  lastFiveHours?: true;
+}
+
+/** What the usage views show of the spend journal. Absent parts have no data. */
+export interface SpendView {
+  windows: SpendWindowView[];
+  /** Shares are 0..1; a share with no input is left out. */
+  cache?: { readShare?: number; freshShare?: number; freshStarts: number; days: number };
+  guard?: { mode: Exclude<WindowGuardMode, "off">; holds: number; days: number };
+  /** Epoch ms of the first journal row, when the caller knows it. */
+  since?: number;
+}
+
+/** The spend figures for `/usage` and the dashboard, from the book and the persisted limit samples. Never throws:
+ *  a broken book gives `undefined`, and the views fall back to today's output. */
+export function spendView(d: {
+  book: Pick<SpendBook, "window" | "inLimitWindow">;
+  limits: readonly RateLimitInfo[];
+  now: number;
+  ledger?: Pick<Ledger, "countEvents">;
+  windowGuard?: WindowGuardMode;
+  since?: number;
+}): SpendView | undefined {
+  try {
+    const nowSec = d.now / 1000;
+    const reset = (type: "five_hour" | "seven_day"): number | undefined => {
+      let found: number | undefined;
+      for (const l of d.limits) if (l.rateLimitType === type && typeof l.resetsAt === "number" && l.resetsAt > nowSec) found = l.resetsAt;
+      return found;
+    };
+    const windows: SpendWindowView[] = [];
+    for (const type of ["five_hour", "seven_day"] as const) {
+      const resetsAt = reset(type);
+      if (type === "seven_day" && resetsAt === undefined) continue;
+      const w = d.book.inLimitWindow(type, resetsAt ?? 0);
+      if (w.entries === 0) continue;
+      windows.push({
+        type, total: w.total, interactive: w.byClass.interactive, background: w.byClass.background,
+        sources: Object.entries(w.bySource).map(([source, total]) => ({ source, total: total ?? 0 })).sort((a, b) => b.total - a.total),
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+        ...(w.lastFiveHours ? { lastFiveHours: true as const } : {}),
+      });
+    }
+    const out: SpendView = { windows };
+    const span = d.book.window({ since: d.now - SPEND_VIEW_DAYS * 86_400_000, until: d.now });
+    if (span.entries > 0 && span.inputSide > 0) {
+      out.cache = {
+        readShare: span.cacheRead / span.inputSide,
+        ...(span.freshInputSide > 0 ? { freshShare: span.freshCacheRead / span.freshInputSide } : {}),
+        freshStarts: span.freshStarts, days: SPEND_VIEW_DAYS,
+      };
+    }
+    if (d.windowGuard && d.windowGuard !== "off" && d.ledger) {
+      out.guard = { mode: d.windowGuard, holds: d.ledger.countEvents({ kind: WINDOW_GUARD_HOLD_EVENT, since: d.now - SPEND_VIEW_DAYS * 86_400_000 }), days: SPEND_VIEW_DAYS };
+    }
+    if (d.since !== undefined) out.since = d.since;
+    return windows.length || out.cache ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface DashState {
   projects: DashProject[];
   sdk: WorkerSdkState;
   usage: UsageSnapshot | null;
+  /** Neo's own spend by limit window, from the spend journal. Absent when no spend book is wired or it has no data. */
+  spend?: SpendView;
   loops: LoopInfo[];
   recent: Array<{ folder: string; task: string; status: string }>;
   repos: string[];
@@ -511,6 +593,12 @@ export function dashboardSnapshot(opts: {
   registry: Registry;
   ledger: Ledger;
   usage?: UsageMeter;
+  /** The spend journal's queries; absent = today's snapshot with no `spend`. */
+  spendBook?: Pick<SpendBook, "window" | "inLimitWindow">;
+  /** cfg.spend.windowGuard, for the guard line. */
+  windowGuard?: WindowGuardMode;
+  /** Epoch ms of the first journal row. */
+  spendSince?: number;
   chatId: number;
   now?: number;
   reposRoot?: string;
@@ -611,6 +699,10 @@ export function dashboardSnapshot(opts: {
       switching.push({ name: session.name, provider: actual, blocked: !control.closed?.() });
     }
   }
+  const usageSnap = opts.usage ? opts.usage.snapshot(now) : null;
+  const spend = opts.spendBook
+    ? spendView({ book: opts.spendBook, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince })
+    : undefined;
   return {
     todos,
     contextEvents,
@@ -620,7 +712,8 @@ export function dashboardSnapshot(opts: {
     running: runningCalls(opts.registry),
     projects,
     sdk: { ...workerSdkState(selectedSdk), switching },
-    usage: opts.usage ? opts.usage.snapshot(now) : null,
+    usage: usageSnap,
+    ...(spend ? { spend } : {}),
     loops: listLoops(opts.ledger),
     recent,
     repos: listRepos(opts.reposRoot),
