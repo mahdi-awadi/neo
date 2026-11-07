@@ -899,3 +899,103 @@ test("T27 /incidents and /incident are refused for a non-admin", () => {
   const allowed = { ...d, isAdmin: (c: number) => c === 7 };
   expect(handleCommand("/incidents", 7, allowed)!.text).toContain("cannot read HEAD");
 });
+
+// ── WCCA W3 T20 (ADR-0097, spec 10.1; S.1, M.1): /pr, /attention <project> deps, /usage PR lines ─────
+import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
+
+function prRig(extra: Record<string, unknown> = {}) {
+  const ledger = openLedger(":memory:");
+  const link = (project: string, n: number, over: Record<string, unknown> = {}) =>
+    ledger.upsertPrLink({ repo: `o/${project}`, number: n, project, folder: `/home/${project}`, origin: "agent", title: `T${n}`, url: `https://x/${n}`, headBranch: `b${n}`, baseBranch: "main", ...over } as never, 1);
+  const d = { ...deps({ ledger }), isAdmin: (c: number) => c === 1, ...extra };
+  const run = async (text: string, chat = 1) => {
+    const r = handleCommand(text, chat, d as never)!;
+    return r.later ? await r.later : r;
+  };
+  return { ledger, link, d, run };
+}
+
+test("S.1: /pr lists open and paused links by project with rounds and the last event; /pr <project> adds dependency groups and the card", async () => {
+  const r = prRig();
+  const a = r.link("mirshad", 12);
+  r.ledger.updatePrLink(a.id, { rounds: 2 }, 5);
+  r.ledger.insertPrEvents(a.id, [{ key: "ci:abc1234:1", kind: "ci", headSha: "abc1234", state: "new" }, { key: "ci:abc1234:2", kind: "ci", headSha: "abc1234", state: "new" }], 7);
+  const b = r.link("mirshad", 13);
+  r.ledger.updatePrLink(b.id, { state: "paused", pausedReason: "max_rounds" }, 8);
+  const gone = r.link("shop", 4);
+  r.ledger.updatePrLink(gone.id, { state: "merged", mergedAt: 9 }, 9);
+  const raw = (await r.run("/pr")).text;
+  expect(raw).toContain("\u2066mirshad#12\u2069"); // a PR number is an LTR isolate
+  const all = raw.replace(/[\u2066\u2069]/g, "");
+  expect(all).toContain("mirshad#12");
+  expect(all).toContain("open · 2 rounds · last: 2 failed checks (abc1234)");
+  expect(all).toContain("mirshad#13");
+  expect(all).toContain("paused");
+  expect(all).not.toContain("shop#4");
+  r.ledger.insertAttention({ project: "mirshad", folder: "/home/mirshad", source: "github", kind: "pr_open", key: "31", title: "PR #31", severity: "low", facts: { pr: 31, bot: 1, base: "main", grouped: 1, jump: "major", ci: "failure" } }, 1);
+  const one = (await r.run("/pr mirshad")).text;
+  expect(one).toContain("mirshad#12");
+  expect(one).toMatch(/dependency updates.*1/s);
+  expect((await r.run("/pr nothere")).text).toContain("No PR links");
+});
+
+test("S.1: /pr pause, resume and forget change the link and answer plainly; refusals say why", async () => {
+  const r = prRig();
+  const a = r.link("mirshad", 12);
+  expect((await r.run("/pr pause mirshad 12")).text).toContain("paused");
+  expect(r.ledger.prLinkById(a.id)).toMatchObject({ state: "paused", pausedReason: "operator" });
+  expect((await r.run("/pr pause mirshad 12")).text).toMatch(/already paused/);
+  expect((await r.run("/pr resume mirshad 12")).text).toContain("resumed");
+  expect(r.ledger.prLinkById(a.id)).toMatchObject({ state: "open" });
+  expect(r.ledger.prLinkById(a.id)?.pausedReason).toBeUndefined();
+  expect((await r.run("/pr resume mirshad 12")).text).toMatch(/not paused/);
+  expect((await r.run("/pr forget mirshad 12")).text).toContain("forgotten");
+  expect(r.ledger.prLinkById(a.id)?.state).toBe("forgotten");
+  expect((await r.run("/pr pause mirshad 99")).text).toMatch(/no PR link/i);
+  expect((await r.run("/pr pause mirshad x")).text).toMatch(/usage/i);
+});
+
+test("S.1: /pr adopt goes through adoptPr; a refusal gives the reason", async () => {
+  const gh = async (_f: string, a: string[]) =>
+    a[0] === "repo"
+      ? { ok: true, out: JSON.stringify({ nameWithOwner: "o/mirshad" }), err: "" }
+      : { ok: true, out: JSON.stringify({ number: 5, title: "Fix", url: "u", headRefName: "fix", baseRefName: "main", headRefOid: "abc", isDraft: false, isCrossRepository: false, author: { login: "neo", is_bot: false }, labels: [], statusCheckRollup: [] }), err: "" };
+  const make = (links: boolean) => ({
+    cfg: () => ({ ...DEFAULT_PR_CFG, links: { ...DEFAULT_PR_CFG.links, enabled: links } }), now: () => 50, notice: async () => false, read: { gh, git: async () => ({ ok: false, out: "", err: "" }) },
+  });
+  const ledger = openLedger(":memory:");
+  const folderOf = () => "/home/mirshad";
+  const mk = (links: boolean) => prRig({ ledger, prLinks: () => ({ ...make(links), ledger }), projectFolder: folderOf });
+  const on = mk(true);
+  expect((await on.run("/pr adopt mirshad 5")).text).toContain("watching");
+  expect(ledger.prLinkByPr("o/mirshad", 5)).toMatchObject({ origin: "adopted" });
+  const off = mk(false);
+  expect((await off.run("/pr adopt mirshad 6")).text).toContain("links");
+});
+
+test("S.1: every /pr form is refused to a non-admin caller", async () => {
+  const r = prRig();
+  r.link("mirshad", 12);
+  for (const t of ["/pr", "/pr mirshad", "/pr pause mirshad 12", "/pr adopt mirshad 12"]) expect((await r.run(t, 2)).text).toMatch(/admin only/i);
+  expect(r.ledger.prLinkByPr("o/mirshad", 12)?.state).toBe("open");
+});
+
+test("D.2: /attention <project> deps lists the grouped dependency PRs the plain list leaves out", async () => {
+  const r = prRig();
+  r.ledger.insertAttention({ project: "shop", folder: "/home/shop", source: "github", kind: "pr_open", key: "31", title: "PR #31: bump x from 1.0.0 to 2.0.0", severity: "low", facts: { pr: 31, bot: 1, base: "main", grouped: 1, dep: "x", from: "1.0.0", to: "2.0.0", jump: "major", ci: "success", prTitle: "bump x" } }, 1);
+  expect((await r.run("/attention shop")).text).toContain("nothing needs attention");
+  const t = (await r.run("/attention shop deps")).text;
+  expect(t).toContain("31");
+  expect(t).toContain("1.0.0");
+  expect(t).toContain("2.0.0");
+  expect(t).toContain("major");
+});
+
+test("M.1: /usage shows the PR metrics when there is a merged agent PR", async () => {
+  const r = prRig({ usage: fakeUsage() });
+  const a = r.link("mirshad", 12);
+  r.ledger.updatePrLink(a.id, { state: "merged", mergedAt: 90_000 }, 90_000);
+  const text = (await r.run("/usage")).text;
+  expect(text).toContain("pull requests");
+  expect(text).toMatch(/merged agent PRs per week/);
+});

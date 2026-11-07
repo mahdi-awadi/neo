@@ -178,3 +178,27 @@ test("T26: the loop and incident kinds are classed needs-you and listed", () => 
   });
   expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10).map((i) => i.attentionId).sort()).toEqual([...ids].sort());
 });
+
+// ── WCCA W3 T19 (ADR-0097, spec 10.2): the PR kinds are classed; grouped dependency rows stay out ───
+import { PR_KINDS, visibleRow } from "../src/engine/needs-you";
+
+test("T19 S.2: the PR kinds are classed in the table, needs-you ones listed with their project", () => {
+  expect([...PR_KINDS].sort()).toEqual(["pr_comment_withheld", "pr_diverged", "pr_paused", "pr_round_blocked"]);
+  for (const k of PR_KINDS) expect(CLASSED_KINDS.has(k)).toBe(true);
+  expect(attentionClass("pr_comment_withheld")).toBe("housekeeping");
+  expect(attentionClass("dep_updates")).toBe("housekeeping");
+  for (const k of ["pr_paused", "pr_round_blocked", "pr_diverged"]) expect(attentionClass(k)).toBe("needs_you");
+  const led = openLedger(":memory:");
+  const ids = PR_KINDS.map((k) => led.insertAttention(item({ source: "loop", kind: k, key: `link:${k}`, title: `${k} item` }), 1));
+  const got = needsYou({ ledger: led, keepPatterns: KEEP }, 10);
+  expect(got.map((i) => i.attentionId).sort()).toEqual([ids[PR_KINDS.indexOf("pr_diverged")], ids[PR_KINDS.indexOf("pr_paused")], ids[PR_KINDS.indexOf("pr_round_blocked")]].sort());
+});
+
+test("T19 D.2: visibleRow hides a grouped row; needs-you never lists one", () => {
+  expect(visibleRow({ facts: { grouped: 1 } })).toBe(false);
+  expect(visibleRow({ facts: { grouped: 0 } })).toBe(true);
+  expect(visibleRow({})).toBe(true);
+  const led = openLedger(":memory:");
+  led.insertAttention(item({ source: "loop", kind: "pr_paused", key: "link:1", title: "grouped", facts: { grouped: 1 } }), 1);
+  expect(needsYou({ ledger: led, keepPatterns: KEEP }, 10)).toEqual([]);
+});

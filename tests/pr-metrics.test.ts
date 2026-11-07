@@ -94,3 +94,16 @@ test("a ledger below v21 (no pr_links) reports zeros and never throws", () => {
   const db = new Database(":memory:");
   expect(prMetrics(db, SINCE, UNTIL)).toEqual({ available: false, mergedAgentPrsPerWeek: 0, mergedWithoutReady: 0, depOpen: 0 });
 });
+
+// WCCA W3 T20: the Ledger accessor is a plain wrapper of prMetrics over its own handle (the /usage reader).
+import { openLedger as openLedgerForMetrics } from "../src/engine/ledger";
+test("Ledger.prMetrics wraps prMetrics: a merged agent PR counts per week", () => {
+  const led = openLedgerForMetrics(":memory:");
+  const link = led.upsertPrLink({ repo: "o/r", number: 1, project: "p", folder: "/p", origin: "agent", title: "t", url: "u", headBranch: "b", baseBranch: "main" }, 1);
+  led.updatePrLink(link.id, { state: "merged", mergedAt: 5 * 86_400_000, rounds: 2 }, 5 * 86_400_000);
+  const m = led.prMetrics(0, 7 * 86_400_000);
+  expect(m.available).toBe(true);
+  expect(m.mergedAgentPrsPerWeek).toBeCloseTo(1, 5);
+  expect(m.roundsPerPr).toBe(2);
+  expect(led.prMetrics(6 * 86_400_000, 7 * 86_400_000).mergedAgentPrsPerWeek).toBe(0);
+});

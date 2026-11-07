@@ -419,3 +419,31 @@ test("grouped dependency rows leave the attention counts and the list; the group
   const v = (await projectView(s.deps, "gold", NOW))!;
   expect(v.attention.map((a) => a.title).sort()).toEqual(["group", "three"]);
 });
+
+// ── WCCA W3 T20 (ADR-0097, spec 10.3; S.3): the view carries the PR links and the dependency groups ───
+test("S.3: the project view has a Pull requests block and the dependency groups; the Telegram dashboard names them", async () => {
+  const s = setup();
+  s.ledger.recordOrder(order(s.dir));
+  const link = s.ledger.upsertPrLink({ repo: "o/gold", number: 12, project: "gold", folder: s.dir, origin: "agent", title: "Fix fees", url: "u", headBranch: "fix", baseBranch: "main" }, 1);
+  s.ledger.updatePrLink(link.id, { rounds: 1 }, 2);
+  s.ledger.insertAttention({ project: "gold", folder: s.dir, source: "github", kind: "pr_open", key: "31", title: "PR #31", severity: "low", facts: { pr: 31, bot: 1, base: "main", grouped: 1, dep: "x", from: "1.0.0", to: "2.0.0", jump: "major", ci: "failure" } }, 1);
+  const v = (await projectView(s.deps, "gold", NOW))!;
+  expect(v.prs).toHaveLength(1);
+  expect(v.prs![0]).toMatchObject({ number: 12, rounds: 1, state: "open" });
+  expect(v.depGroups).toHaveLength(1);
+  expect(v.depGroups![0]).toMatchObject({ base: "main", count: 1, major: 1, failing: 1 });
+  s.ledger.insertAttention({ project: "gold", folder: s.dir, source: "github", kind: "dep_updates", key: "main", title: "1 dependency updates", severity: "low", facts: { count: 1, base: "main" } }, 1);
+  const v2 = (await projectView(s.deps, "gold", NOW))!;
+  expect(v2.attention.map((a) => a.kind)).toEqual(["dep_updates"]); // D.2: the group stands for its rows
+  expect(v2.attention[0]!.actions).toEqual(["deps_test", "deps_test_all", "deps_handled", "snooze"]);
+  expect(v2.attention[0]!.cls).toBe("housekeeping");
+  const text = renderProject(v, NOW, { maxLines: 40 });
+  expect(text).toContain("PRs: 1 linked");
+  expect(text).toContain("dependency updates: 1");
+  const s2 = setup();
+  s2.ledger.recordOrder(order(s2.dir));
+  const bare = (await projectView(s2.deps, "gold", NOW))!;
+  expect(bare.prs).toBeUndefined();
+  expect(bare.depGroups).toBeUndefined();
+  expect(renderProject(bare, NOW, { maxLines: 40 })).not.toContain("PRs:");
+});

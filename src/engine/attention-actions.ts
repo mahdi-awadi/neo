@@ -16,7 +16,11 @@ import { faults } from "./fault";
 import { exec } from "./update-sys";
 import type { ExecResult } from "./updater";
 import type { Registry } from "./registry";
-import { attentionClass } from "./needs-you";
+import { attentionClass, visibleRow } from "./needs-you";
+import { applyDepChoice, currentGroups, type DepsHandlerDeps } from "./deps-loop";
+import type { DepChoice } from "./pr-types";
+import { adoptPr, type LinkSyncDeps } from "./pr-links";
+import { ADOPT_REFUSED } from "./pr-command";
 import { factsOf } from "./attention-facts";
 import { headOf } from "./git-read";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
@@ -26,13 +30,27 @@ import { incidentBrief, operatorStep, type IncidentRow } from "./incidents";
 import { DEFAULT_INCIDENTS_CFG } from "./diagnose-cfg";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
 
+/** What the daemon passes the frontends so the PR taps and `/pr` work (W3, wired in T21): the dependency card's
+ *  handler deps and the link-sync deps. Absent: those taps answer "unavailable". */
+export interface PrWiring {
+  deps?: DepsHandlerDeps;
+  links?: () => LinkSyncDeps;
+}
+
 /** A remove that deletes ignored files needs a second tap within this window. */
 const REMOVE_CONFIRM_MS = 5 * 60_000;
 /** Ignored files named by name in the warning (git collapses an ignored folder to one line). */
 const REMOVE_NAMED_MAX = 20;
 
-export type AttentionAction = "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify" | "golive" | "resolve" | "deployed";
-const ACTIONS: AttentionAction[] = ["remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed"];
+export type AttentionAction =
+  | "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify" | "golive" | "resolve" | "deployed"
+  | "deps_test" | "deps_test_all" | "deps_security" | "deps_handled" | "watch" | "resume";
+const ACTIONS: AttentionAction[] = [
+  "remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed",
+  "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume",
+];
+
+export { visibleRow };
 export const isAttentionAction = (s: string): s is AttentionAction => (ACTIONS as string[]).includes(s);
 
 /** The Telegram button labels (engine text, like the plan buttons); snooze names its configured hours. */
@@ -47,6 +65,12 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "golive": return "go live";
     case "resolve": return "resolve";
     case "deployed": return "deployed";
+    case "deps_test": return "test minor+patch";
+    case "deps_test_all": return "test all";
+    case "deps_security": return "security only";
+    case "deps_handled": return "I'll handle it";
+    case "watch": return "watch";
+    case "resume": return "resume";
     default: return "dismiss";
   }
 }
@@ -74,6 +98,19 @@ const W2_ACTIONS: Record<string, AttentionAction[]> = {
 };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
+/** The group item's taps and the PR taps (W3 spec 10.2). The group item has no `→ todo`: its buttons are the choices. */
+const DEPS_CHOICE: Partial<Record<AttentionAction, DepChoice>> = { deps_test: "test_minor", deps_test_all: "test_all", deps_security: "security" };
+const PR_ONLY_ACTIONS: Record<string, AttentionAction[]> = {
+  pr_comment_withheld: ["dismiss"],
+  pr_round_blocked: ["dismiss"],
+  pr_diverged: ["dismiss"],
+  pr_paused: ["resume", "dismiss"],
+};
+/** Which kinds a W3 tap works on. */
+const W3_TAP_KINDS: Partial<Record<AttentionAction, string>> = {
+  deps_test: "dep_updates", deps_test_all: "dep_updates", deps_security: "dep_updates", deps_handled: "dep_updates", resume: "pr_paused", watch: "pr_open",
+};
+
 /** What a leftover worktree item knows (the git scan's facts, spec §8.6). */
 interface WorktreeFacts {
   path: string;
@@ -93,7 +130,15 @@ const worktreeFacts = (row: Pick<AttentionRow, "kind" | "detail">): WorktreeFact
 
 /** The buttons an item offers, in order: a clean leftover worktree whose branch is pushed or merged
  *  can be removed; every item can become a todo, be snoozed or dismissed. */
-export function attentionActions(row: Pick<AttentionRow, "kind" | "detail">): AttentionAction[] {
+export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: string; facts?: AttentionRow["facts"] }): AttentionAction[] {
+  if (row.kind === "dep_updates") {
+    const alerts = typeof row.facts?.alerts === "number" && row.facts.alerts > 0;
+    return ["deps_test", "deps_test_all", ...(alerts ? (["deps_security"] as AttentionAction[]) : []), "deps_handled", "snooze"];
+  }
+  const prOnly = PR_ONLY_ACTIONS[row.kind];
+  if (prOnly) return [...prOnly];
+  // A PR that is not a dependency update can be watched (adopted); a linked one answers with its link.
+  const watch: AttentionAction[] = row.kind === "pr_open" && row.facts?.bot !== 1 && row.facts?.grouped !== 1 ? ["watch"] : [];
   const verify = VERIFY_ACTIONS[row.kind];
   if (verify) return [...verify];
   const w2 = W2_ACTIONS[row.kind];
@@ -102,7 +147,7 @@ export function attentionActions(row: Pick<AttentionRow, "kind" | "detail">): At
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
   const todo: AttentionAction[] = ATTENTION_BRIEFS[row.kind] ? ["todo"] : [];
-  return [...(removable ? (["remove"] as AttentionAction[]) : []), ...todo, "snooze", "dismiss"];
+  return [...watch, ...(removable ? (["remove"] as AttentionAction[]) : []), ...todo, "snooze", "dismiss"];
 }
 
 export interface AttentionActionDeps {
@@ -124,6 +169,10 @@ export interface AttentionActionDeps {
   verifyCfg?: VerifyCfg;
   /** The observe window an operator's `deployed` tap opens (config incidents.observeDays). Default: DEFAULT_INCIDENTS_CFG. */
   incidentsCfg?: () => { observeDays: number };
+  /** The dependency card's handler deps: the group item's buttons apply a choice to ONE project (W3 §6.4). */
+  deps?: DepsHandlerDeps;
+  /** The PR link deps: the Watch tap adopts a PR (W3 §4.3). */
+  links?: LinkSyncDeps;
 }
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
@@ -157,7 +206,23 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   if (row.resolvedAt !== undefined) return { ok: false, text: `#${id} is already resolved`, drop: true };
   // A verification tap only works on the kinds that offer it (one rule set for every surface).
   if ((VERIFY_TAPS.has(action) || W2_TAPS.has(action)) && !attentionActions(row).includes(action)) return { ok: false, text: `${action} does not apply to ${row.kind}` };
+  // A W3 tap only works on its own kind (one rule set for every surface).
+  const w3Kind = W3_TAP_KINDS[action];
+  if (w3Kind !== undefined && row.kind !== w3Kind) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   switch (action) {
+    case "deps_test":
+    case "deps_test_all":
+    case "deps_security":
+    case "deps_handled":
+    case "resume":
+    case "watch":
+      // Contained (ADR-0010): a fault in the queue, the ledger or `gh` is the tap's answer, never a throw.
+      try {
+        return await w3Tap(deps, row, action, now);
+      } catch (e) {
+        faults.report("attention.w3Tap", e, { id, action });
+        return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
     case "accept":
     case "reject":
     case "reverify":
@@ -277,6 +342,39 @@ async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "
   return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
 }
 
+/** The dependency choices, resume and watch (W3 spec 10.2). The group item's choice reaches only its own project and
+ *  base branch; `handled` only dismisses the item (the PRs stay on GitHub; a new version raises it again). */
+async function w3Tap(deps: AttentionActionDeps, row: AttentionRow, action: AttentionAction, now: number): Promise<AttentionActionResult> {
+  const { ledger } = deps;
+  if (action === "deps_handled") {
+    dismiss(ledger, row.id, now);
+    return { ok: true, text: `#${row.id} dismissed — ${row.project} dependency updates are yours on GitHub; new versions raise it again` };
+  }
+  const choice = DEPS_CHOICE[action];
+  if (choice) {
+    if (!deps.deps) return { ok: false, text: "dependency updates are unavailable — this tap needs them" };
+    const groups = currentGroups(ledger, now).filter((g) => g.project === row.project && g.base === row.key);
+    return { ok: true, text: await applyDepChoice(deps.deps, groups, choice) };
+  }
+  if (action === "resume") {
+    const id = Number(/^link:(\d+)$/.exec(row.key)?.[1]);
+    const link = Number.isSafeInteger(id) ? ledger.prLinkById(id) : undefined;
+    if (!link) return { ok: false, text: `#${row.id} names no PR link` };
+    if (link.state !== "paused") return { ok: false, text: `${link.project}#${link.number} is ${link.state}, not paused`, drop: true };
+    ledger.transaction(() => {
+      ledger.updatePrLink(link.id, { state: "open", pausedReason: null }, now);
+      ledger.updateAttention(row.id, { resolvedAt: now });
+    });
+    return { ok: true, text: `${link.project}#${link.number} resumed — Neo reacts to it again` };
+  }
+  // watch
+  const n = typeof factsOf(row).pr === "number" ? (factsOf(row).pr as number) : NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, text: `#${row.id} names no PR` };
+  if (!deps.links) return { ok: false, text: "PR links are unavailable — watch needs them" };
+  const r = await adoptPr(deps.links, { project: row.project, folder: row.folder, number: n });
+  if (!r.ok) return { ok: false, text: `cannot watch ${row.project}#${n}: ${ADOPT_REFUSED[r.reason]}` };
+  return { ok: true, text: `watching ${row.project}#${n} — Neo reacts to its checks and reviews` };
+}
 /** golive / resolve / deployed (spec 8.2). `golive` turns the loop's observe override off (which resolves its item);
  *  `resolve` and `deployed` run the incident's operator step: a refusal returns `ok: false` and keeps the buttons. */
 function w2Tap(deps: AttentionActionDeps, row: AttentionRow, action: "golive" | "resolve" | "deployed", now: number): AttentionActionResult {
@@ -375,9 +473,10 @@ const SEVERITY_ICON: Record<AttentionRow["severity"], string> = { high: "🔴", 
  *  items that get one-tap buttons (the first `maxButtons` shown). */
 export function renderAttention(
   ledger: Ledger,
-  o: { project?: string; now: number; maxLines: number; maxButtons: number; consoleUrl?: string },
+  o: { project?: string; now: number; maxLines: number; maxButtons: number; consoleUrl?: string; deps?: boolean },
 ): { text: string; buttons: AttentionRow[] } {
-  const rows = listOpen(ledger, { project: o.project, now: o.now });
+  if (o.deps) return renderGrouped(ledger, o);
+  const rows = listOpen(ledger, { project: o.project, now: o.now }).filter(visibleRow);
   if (!rows.length) return { text: o.project ? `✓ nothing needs attention in ${o.project}` : "✓ nothing needs attention", buttons: [] };
   const byProject = new Map<string, AttentionRow[]>();
   // Needs-you items first (ADR-0065), each class in listOpen's order (severity, then newest).
@@ -402,6 +501,21 @@ export function renderAttention(
   return { text: lines.join("\n"), buttons };
 }
 
+/** `/attention <project> deps`: the grouped dependency PRs the plain list leaves out (D.2), one bounded line each. */
+function renderGrouped(ledger: Ledger, o: { project?: string; now: number; maxLines: number }): { text: string; buttons: AttentionRow[] } {
+  const rows = listOpen(ledger, { project: o.project, now: o.now }).filter((r) => !visibleRow(r));
+  if (!rows.length) return { text: `✓ no grouped dependency updates${o.project ? ` in ${o.project}` : ""}`, buttons: [] };
+  const lines = [`dependency updates: ${rows.length} open${o.project ? ` in ${o.project}` : ""}`];
+  for (const r of rows.slice(0, Math.max(1, o.maxLines - 1))) {
+    const f = factsOf(r);
+    const what = typeof f.dep === "string" && typeof f.from === "string" && typeof f.to === "string" ? `${f.dep} ${f.from} → ${f.to}` : todoTitle(r.title);
+    const extra = [f.jump, f.ci !== undefined ? `checks ${f.ci}` : undefined].filter((x) => x !== undefined && x !== "").join(", ");
+    lines.push(`  ${o.project ? "" : `${r.project} `}${f.pr !== undefined ? `#${f.pr} ` : ""}${what}${extra ? ` (${extra})` : ""}`);
+  }
+  if (rows.length > o.maxLines - 1) lines.push(`… +${rows.length - (o.maxLines - 1)} more`);
+  return { text: lines.join("\n"), buttons: [] };
+}
+
 /** The daily digest (spec §7, AC5.5): per project the count by severity and its top `TOP_HIGH` high
  *  items (each with → todo), at most `maxLines` lines, then the console link; `result` priority (the
  *  Decisions group) only when something is high. Nothing new and nothing high → one line. Counts
@@ -410,7 +524,7 @@ export function renderDigest(
   ledger: Ledger,
   o: { now: number; prevIds: number[]; consoleUrl?: string; maxLines: number },
 ): { text: string; priority: "result" | "progress"; buttons: Array<AttentionRow & { actions: AttentionAction[] }>; ids: number[] } {
-  const rows = ledger.allOpenAttention(o.now);
+  const rows = ledger.allOpenAttention(o.now).filter(visibleRow);
   const ids = rows.map((r) => r.id);
   const prev = new Set(o.prevIds);
   const fresh = rows.filter((r) => !prev.has(r.id)).length;

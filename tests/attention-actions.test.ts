@@ -489,3 +489,133 @@ test("T24: incident_no_todo, incident_reopened and incident_stuck have a standar
     expect(b!.doneWhen).toContain("regression test");
   }
 });
+
+// ── WCCA W3 T19 (ADR-0097, spec 10.2 and 6.4; S.2, D.2, D.8) ────────────────────────────────────────
+import { renderDigest, visibleRow } from "../src/engine/attention-actions";
+import { PR_KINDS } from "../src/engine/needs-you";
+import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
+import type { DepsHandlerDeps } from "../src/engine/deps-loop";
+import type { LinkSyncDeps } from "../src/engine/pr-links";
+
+test("S.2: each W3 kind offers the actions of the spec table", () => {
+  const acts = (kind: string, facts?: Record<string, string | number>) => attentionActions({ kind, facts });
+  expect(acts("dep_updates", { count: 3 })).toEqual(["deps_test", "deps_test_all", "deps_handled", "snooze"]);
+  expect(acts("dep_updates", { count: 3, alerts: 1 })).toEqual(["deps_test", "deps_test_all", "deps_security", "deps_handled", "snooze"]);
+  expect(acts("pr_comment_withheld")).toEqual(["dismiss"]);
+  expect(acts("pr_round_blocked")).toEqual(["dismiss"]);
+  expect(acts("pr_diverged")).toEqual(["dismiss"]);
+  expect(acts("pr_paused")).toEqual(["resume", "dismiss"]);
+  expect(acts("pr_open", { pr: 7 })).toEqual(["watch", "todo", "snooze", "dismiss"]);
+  expect(acts("pr_open", { pr: 7, bot: 1 })).toEqual(["todo", "snooze", "dismiss"]);
+  expect(PR_KINDS.length).toBe(4);
+});
+
+test("D.2: /attention and the digest never show or count a grouped row; the group item stands for them", () => {
+  const r = rig();
+  const base = { project: "shop", folder: "/home/shop", source: "github" as const };
+  reconcile(r.ledger, "github", "shop", [
+    draft({ ...base, kind: "pr_open", key: "1", title: "PR #1", severity: "low", facts: { pr: 1, bot: 1, grouped: 1 } }),
+    draft({ ...base, kind: "pr_open", key: "2", title: "PR #2", severity: "low", facts: { pr: 2, bot: 1, grouped: 1 } }),
+    draft({ ...base, kind: "dep_updates", key: "main", title: "2 dependency updates (0 major, 0 failing checks)", severity: "low", facts: { count: 2, major: 0, failing: 0, base: "main" } }),
+  ], 100);
+  const list = renderAttention(r.ledger, { now: 200, maxLines: 30, maxButtons: 10 });
+  expect(list.text).toContain("attention: 1 open");
+  expect(list.text).not.toContain("PR #1");
+  expect(list.buttons.map((b) => b.kind)).toEqual(["dep_updates"]);
+  const dg = renderDigest(r.ledger, { now: 200, prevIds: [], maxLines: 30 });
+  expect(dg.text).toContain("1 open");
+  expect(dg.ids).toHaveLength(1);
+  expect(visibleRow({ facts: { grouped: 1 } })).toBe(false);
+  // Only grouped rows: the list reads as empty.
+  reconcile(r.ledger, "github", "solo", [draft({ ...base, project: "solo", kind: "pr_open", key: "9", title: "PR #9", severity: "low", facts: { pr: 9, grouped: 1 } })], 100);
+  expect(renderAttention(r.ledger, { project: "solo", now: 200, maxLines: 30, maxButtons: 10 }).text).toBe("✓ nothing needs attention in solo");
+});
+
+function depsRig() {
+  const r = rig();
+  const subs: string[] = [];
+  const todo = {
+    launcher: () => ({ deps: {} as never, replyChat: 1 }),
+    submit: async (p: { project: string; brief: string }) => {
+      subs.push(p.project);
+      const t = r.ledger.addTodo({ project: basename(p.project), folder: p.project, brief: p.brief, workClass: "background", createdBy: "operator" }, 1000);
+      return `queued #${t.id}`;
+    },
+  } as unknown as TodoQueue;
+  const hd: DepsHandlerDeps = { ledger: r.ledger, cfg: () => ({ ...DEFAULT_PR_CFG, deps: { ...DEFAULT_PR_CFG.deps, enabled: true } }), todo: () => todo, now: () => 1000 };
+  const add = (project: string, n: number, jump = "minor") =>
+    reconcile(r.ledger, "github", project, [
+      ...listOpen(r.ledger, { project, now: 1 }).map((x) => draft({ project, folder: `/home/${project}`, source: "github", kind: x.kind, key: x.key, title: x.title, severity: "low", facts: x.facts })),
+      draft({ project, folder: `/home/${project}`, source: "github", kind: "pr_open", key: String(n), title: `PR #${n}`, severity: "low", facts: { pr: n, bot: 1, base: "main", ci: "success", grouped: 1, dep: `pkg${n}`, from: "1.0.0", to: "1.1.0", jump } }),
+    ], 100);
+  return { ...r, subs, hd, add };
+}
+
+test("D.8: the group item's button queues one update for ITS project and base only, and a second tap shows the todo", async () => {
+  const r = depsRig();
+  r.add("shop", 1); r.add("blog", 2);
+  for (const p of ["shop", "blog"]) reconcile(r.ledger, "github", p, [
+    ...r.ledger.attentionRows(p, "github").filter((x) => x.kind === "pr_open").map((x) => draft({ project: p, folder: `/home/${p}`, source: "github", kind: "pr_open", key: x.key, title: x.title, severity: "low", facts: x.facts })),
+    draft({ project: p, folder: `/home/${p}`, source: "github", kind: "dep_updates", key: "main", title: "1 dependency updates", severity: "low", facts: { count: 1, major: 0, failing: 0, base: "main" } }),
+  ], 101);
+  const item = r.ledger.attentionRows("shop", "github").find((x) => x.kind === "dep_updates")!;
+  const res = await applyAttentionAction({ ...r.deps, deps: r.hd }, item.id, "deps_test", 1000);
+  expect(res.ok).toBe(true);
+  expect(res.text).toContain("shop");
+  expect(r.subs).toEqual(["/home/shop"]);
+  expect(r.ledger.attentionById(item.id)?.todoId).toBeDefined();
+  const again = await applyAttentionAction({ ...r.deps, deps: r.hd }, item.id, "deps_test", 1001);
+  expect(r.subs).toHaveLength(1);
+  expect(again.text).toContain("todo #");
+});
+
+test("D.8: deps_handled dismisses the group item and queues nothing; the deps taps refuse on other kinds and without the deps wiring", async () => {
+  const r = depsRig();
+  reconcile(r.ledger, "github", "shop", [draft({ project: "shop", folder: "/home/shop", source: "github", kind: "dep_updates", key: "main", title: "d", severity: "low", facts: { count: 1, base: "main" } })], 100);
+  const item = r.ledger.attentionRows("shop", "github")[0]!;
+  const res = await applyAttentionAction({ ...r.deps, deps: r.hd }, item.id, "deps_handled", 1000);
+  expect(res.ok).toBe(true);
+  expect(r.subs).toEqual([]);
+  expect(r.ledger.attentionById(item.id)?.dismissed).toBe(true);
+  const other = r.ledger.insertAttention(draft(), 1);
+  expect((await applyAttentionAction({ ...r.deps, deps: r.hd }, other, "deps_test", 1000)).ok).toBe(false);
+  reconcile(r.ledger, "github", "blog", [draft({ project: "blog", folder: "/home/blog", source: "github", kind: "dep_updates", key: "main", title: "d", severity: "low", facts: { count: 1, base: "main" } })], 100);
+  const blog = r.ledger.attentionRows("blog", "github")[0]!;
+  expect(await applyAttentionAction(r.deps, blog.id, "deps_test", 1000)).toMatchObject({ ok: false, text: expect.stringContaining("unavailable") });
+});
+
+test("resume: a paused link opens again with no reason and its item resolves; other states refuse", async () => {
+  const r = rig();
+  const link = r.ledger.upsertPrLink({ repo: "o/mirshad", number: 12, project: "mirshad", folder: "/home/mirshad", origin: "agent", title: "t", url: "u", headBranch: "b", baseBranch: "main" }, 1);
+  r.ledger.updatePrLink(link.id, { state: "paused", pausedReason: "max_rounds" }, 2);
+  const id = r.ledger.insertAttention(draft({ project: "mirshad", folder: "/home/mirshad", source: "loop", kind: "pr_paused", key: `link:${link.id}`, title: "paused", facts: { pr: 12, rounds: 3 } }), 3);
+  const res = await applyAttentionAction(r.deps, id, "resume", 10);
+  expect(res.ok).toBe(true);
+  expect(r.ledger.prLinkById(link.id)).toMatchObject({ state: "open" });
+  expect(r.ledger.prLinkById(link.id)?.pausedReason).toBeUndefined();
+  expect(r.ledger.attentionById(id)?.resolvedAt).toBe(10);
+  const wrong = r.ledger.insertAttention(draft({ source: "loop", kind: "pr_comment_withheld", key: "link:1" }), 3);
+  expect((await applyAttentionAction(r.deps, wrong, "resume", 10)).ok).toBe(false);
+});
+
+test("watch: adopts the PR of a pr_open item through adoptPr; a refusal is the tap's answer", async () => {
+  const r = rig();
+  const calls: string[][] = [];
+  const reply = (args: string[]) => {
+    calls.push(args);
+    if (args[0] === "repo") return { ok: true, out: JSON.stringify({ nameWithOwner: "o/shop" }) };
+    return { ok: true, out: JSON.stringify({ number: 7, title: "Fix cart", url: "https://github.com/o/shop/pull/7", headRefName: "fix/cart", baseRefName: "main", headRefOid: "abc", isDraft: false, isCrossRepository: false, author: { login: "neo", is_bot: false }, labels: [], statusCheckRollup: [] }) };
+  };
+  const links: LinkSyncDeps = {
+    ledger: r.ledger, cfg: () => ({ ...DEFAULT_PR_CFG, links: { ...DEFAULT_PR_CFG.links, enabled: true } }), now: () => 50, notice: async () => false,
+    read: { gh: async (_f: string, a: string[]) => ({ ...reply(a), err: "" }), git: async () => ({ ok: false, out: "", err: "" }) } as never,
+  };
+  const id = r.ledger.insertAttention(draft({ project: "shop", folder: "/home/shop", source: "github", kind: "pr_open", key: "7", title: "PR #7: Fix cart", facts: { pr: 7, prTitle: "Fix cart" } }), 1);
+  const res = await applyAttentionAction({ ...r.deps, links }, id, "watch", 60);
+  expect(res.ok).toBe(true);
+  expect(r.ledger.prLinkByPr("o/shop", 7)).toMatchObject({ origin: "adopted", project: "shop" });
+  expect((await applyAttentionAction(r.deps, id, "watch", 60)).ok).toBe(false); // no wiring -> unavailable
+  const off = await applyAttentionAction({ ...r.deps, links: { ...links, cfg: () => DEFAULT_PR_CFG } }, id, "watch", 60);
+  expect(off).toMatchObject({ ok: false });
+  expect(off.text).toContain("links");
+});

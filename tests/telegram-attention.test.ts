@@ -118,3 +118,12 @@ test("accept / reject / re-verify buttons carry the item id like → todo does (
     [["#12 accept", "att:12:accept"], ["snooze 24h", "att:12:snooze"], ["dismiss", "att:12:dismiss"]],
   ]);
 });
+
+// WCCA W3 T20 (ADR-0097): the W3 action names have an underscore (deps_handled): their taps reach the engine.
+test("tapping a W3 action (deps_handled) with an underscore reaches the shared rules", async () => {
+  const r = rig();
+  reconcile(r.ledger, "github", "shop", [{ project: "shop", folder: "/home/shop", source: "github", kind: "dep_updates", key: "main", title: "2 dependency updates (0 major, 0 failing checks)", severity: "low", facts: { count: 2, base: "main" } }], 100);
+  await r.press("att:1:deps_handled");
+  expect(r.calls.find((c) => c.method === "answerCallbackQuery")?.payload.text).toContain("dismissed");
+  expect(listOpen(r.ledger, { now: Date.now() })).toEqual([]);
+});

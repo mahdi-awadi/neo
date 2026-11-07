@@ -16,6 +16,7 @@ import { DEFAULT_GOVERNOR_CFG } from "../src/engine/governor";
 import { createTrace } from "../src/engine/trace";
 import { reconcile, listOpen } from "../src/engine/attention";
 import { withAttachments } from "../src/engine/files";
+import { DEFAULT_PR_CFG } from "../src/engine/pr-cfg";
 
 function cfg(): NeoConfig {
   return {
@@ -742,6 +743,36 @@ test("/attention emits an attention event; attentionAction applies the shared ru
   expect(ev?.items.map((i) => i.id)).toEqual([1]);
   expect(await ch.attentionAction(1, "dismiss")).toMatchObject({ ok: true });
   expect(listOpen(eng.ledger, { now: Date.now() })).toEqual([]);
+});
+
+// WCCA W3 T20 (ADR-0097): the PR wiring reaches the console's attention taps and its /pr command.
+test("W3: the console's group tap and /pr use the PR wiring the daemon passes", async () => {
+  const eng = engine(fakeStart().start);
+  const queued: string[] = [];
+  const todo = {
+    launcher: () => ({ deps: {} as never, replyChat: 1 }),
+    submit: async (p: { project: string; brief: string }) => {
+      queued.push(p.project);
+      const t = eng.ledger.addTodo({ project: "shop", folder: p.project, brief: p.brief, workClass: "background", createdBy: "operator" }, 1000);
+      return `queued #${t.id}`;
+    },
+  };
+  const pr = { deps: { ledger: eng.ledger, cfg: () => ({ ...DEFAULT_PR_CFG, deps: { ...DEFAULT_PR_CFG.deps, enabled: true } }), todo: () => todo as never, now: () => 1000 } };
+  reconcile(eng.ledger, "github", "shop", [
+    { project: "shop", folder: "/home/shop", source: "github", kind: "pr_open", key: "1", title: "PR #1", severity: "low", facts: { pr: 1, bot: 1, base: "main", ci: "success", grouped: 1, dep: "x", from: "1.0.0", to: "1.1.0", jump: "minor" } },
+    { project: "shop", folder: "/home/shop", source: "github", kind: "dep_updates", key: "main", title: "1 dependency updates", severity: "low", facts: { count: 1, base: "main" } },
+  ], 100);
+  const item = eng.ledger.attentionRows("shop", "github").find((r) => r.kind === "dep_updates")!;
+  const off = createWebChannel({ engine: eng, chatId: 42 });
+  expect((await off.attentionAction(item.id, "deps_test")).ok).toBe(false);
+  const ch = createWebChannel({ engine: eng, chatId: 42, pr });
+  expect(await ch.attentionAction(item.id, "deps_test")).toMatchObject({ ok: true });
+  expect(queued).toEqual(["/home/shop"]);
+  const events: WebEvent[] = [];
+  ch.subscribe((e) => events.push(e));
+  eng.ledger.upsertPrLink({ repo: "o/shop", number: 5, project: "shop", folder: "/home/shop", origin: "agent", title: "Fix", url: "u", headBranch: "b", baseBranch: "main" }, 1);
+  await ch.send("/pr");
+  expect(JSON.stringify(events)).toContain("shop#5");
 });
 
 // ADR-0025: the server renders each feed line once — Markdown or a step line as code — with its tone.

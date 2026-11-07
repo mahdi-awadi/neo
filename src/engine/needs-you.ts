@@ -21,6 +21,13 @@ export const INCIDENT_KINDS = [
   "incident_reopened", "incident_no_todo", "incident_stuck", "incident_no_test", "incident_undeployed", "incident_source_refused",
 ] as const;
 
+/** The kinds the PR reactions raise (source `loop`, W3 spec 10.2); `pr_diverged` is raised by the PR lane (T18). */
+export const PR_KINDS = ["pr_paused", "pr_round_blocked", "pr_comment_withheld", "pr_diverged"] as const;
+
+/** False for a row a group item stands for (`grouped: 1`, ADR-0097): the lists, the digest and the counts skip it;
+ *  the group's own sheet lists it. */
+export const visibleRow = (r: { facts?: { grouped?: unknown } }): boolean => r.facts?.grouped !== 1;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -39,6 +46,9 @@ const CLASS: Record<string, AttentionClass> = {
   verify_unavailable: "needs_you",
   verdict_stale: "needs_you",
   loop_observing: "needs_you", // an observed loop waits for your go-live (ADR-0086)
+  pr_paused: "needs_you", // a PR hit the round limit: only the operator resumes it (ADR-0097)
+  pr_round_blocked: "needs_you", // a round cannot start (worktree, Codex, remote)
+  pr_diverged: "needs_you", // the local PR branch is behind or diverged: the operator syncs it
   incident_reopened: "needs_you",
   incident_no_todo: "needs_you",
   incident_stuck: "needs_you",
@@ -46,6 +56,7 @@ const CLASS: Record<string, AttentionClass> = {
   incident_undeployed: "needs_you",
   incident_source_refused: "needs_you",
   // An agent or the engine handles these; they never raise the badge.
+  pr_comment_withheld: "housekeeping", // text from a non-allowed author was not passed to the worker
   pr_open: "housekeeping",
   dep_updates: "housekeeping", // W3 §9: grouped dependency PRs; the dependency card is the action
   pr_review_requested: "housekeeping",
@@ -185,7 +196,7 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   // already listed (the operator hid it); beside its decision, or once it is answered, it is moot (ADR-0071).
   const moot = (r: AttentionRow): boolean => r.kind === "decision_stale" && (seen.has(`dec:${r.key}`) || !staleDecisionOf(r, d.ledger));
   for (const r of d.ledger.allOpenAttention(now)) {
-    if (attentionClass(r.kind) === "needs_you" && !moot(r)) add(attentionItem(r, pins.get(`att:${r.id}`) === "pinned", d.ledger));
+    if (attentionClass(r.kind) === "needs_you" && visibleRow(r) && !moot(r)) add(attentionItem(r, pins.get(`att:${r.id}`) === "pinned", d.ledger));
   }
   for (const [ref, state] of pins) {
     if (state !== "pinned" || seen.has(ref)) continue;

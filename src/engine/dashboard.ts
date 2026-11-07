@@ -78,6 +78,94 @@ export function incidentLine(c: IncidentCounts): string {
   return `${c.open} open · ${c.reopened} reopened`;
 }
 
+/** One PR link as the console's Pull requests block shows it (ADR-0097, spec 10.3). */
+export interface DashPrLink {
+  id: number;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "paused";
+  origin: "agent" | "adopted";
+  rounds: number;
+  /** The newest batch of PR events: the kind, how many, and for checks the head sha. Absent when none. */
+  last?: { kind: "ci" | "review" | "review_comment" | "comment"; count: number; sha?: string };
+}
+
+/** A project's open and paused PR links, oldest first. Plain reads. */
+export function prLinksOf(ledger: Ledger, project: string): DashPrLink[] {
+  return ledger
+    .prLinks({ project })
+    .filter((l) => l.state === "open" || l.state === "paused")
+    .map((l): DashPrLink => {
+      const events = ledger.prEvents(l.id);
+      const at = events.length ? Math.max(...events.map((e) => e.seenAt)) : undefined;
+      const batch = events.filter((e) => e.seenAt === at);
+      const kind = batch[0]?.kind;
+      const same = batch.filter((e) => e.kind === kind);
+      const sha = kind === "ci" ? same.find((e) => e.headSha)?.headSha : undefined;
+      return {
+        id: l.id, repo: l.repo, number: l.number, title: l.title, url: l.url, state: l.state as "open" | "paused", origin: l.origin, rounds: l.rounds,
+        ...(kind ? { last: { kind, count: same.length, ...(sha ? { sha } : {}) } } : {}),
+      };
+    });
+}
+
+/** One dependency PR in a group's sheet. */
+export interface DashDepPr {
+  number: number;
+  url?: string;
+  dep?: string;
+  from?: string;
+  to?: string;
+  /** A group PR (`bump the <name> group`). */
+  group?: string;
+  jump: "major" | "minor" | "patch" | "unknown";
+  ci: "success" | "failure" | "pending" | "none";
+}
+/** A project's dependency PRs on one base branch: the counts by jump and failing checks, and the PRs. */
+export interface DashDepGroup {
+  base: string;
+  count: number;
+  major: number;
+  minor: number;
+  patch: number;
+  unknown: number;
+  failing: number;
+  prs: DashDepPr[];
+}
+
+const JUMPS = ["major", "minor", "patch", "unknown"] as const;
+const CIS = ["success", "failure", "pending", "none"] as const;
+const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+
+/** The dependency groups of a project from its open grouped `pr_open` rows (the producer's facts). */
+export function depGroupsOf(ledger: Ledger, project: string, now: number): DashDepGroup[] {
+  const rows = ledger.attentionRows(project, "github").filter((r) => r.kind === "pr_open" && r.resolvedAt === undefined && r.facts?.grouped === 1 && r.facts?.bot === 1 && (r.snoozedUntil === undefined || r.snoozedUntil <= now));
+  const groups = new Map<string, DashDepGroup>();
+  for (const r of rows) {
+    const f = r.facts ?? {};
+    const base = str(f.base) ?? "";
+    const jump = JUMPS.find((j) => j === f.jump) ?? "unknown";
+    const ci = CIS.find((c) => c === f.ci) ?? "none";
+    const g = groups.get(base) ?? { base, count: 0, major: 0, minor: 0, patch: 0, unknown: 0, failing: 0, prs: [] };
+    g.count++;
+    g[jump]++;
+    if (ci === "failure") g.failing++;
+    g.prs.push({
+      number: typeof f.pr === "number" ? f.pr : Number(r.key),
+      ...(r.url ? { url: r.url } : {}),
+      ...(str(f.dep) ? { dep: str(f.dep) } : {}), ...(str(f.from) ? { from: str(f.from) } : {}), ...(str(f.to) ? { to: str(f.to) } : {}),
+      ...(str(f.group) ? { group: str(f.group) } : {}),
+      jump, ci,
+    });
+    groups.set(base, g);
+  }
+  const out = [...groups.values()].sort((a, b) => a.base.localeCompare(b.base));
+  for (const g of out) g.prs.sort((a, b) => a.number - b.number);
+  return out;
+}
+
 /** One row of the console's context-reset timeline (ADR-0021). */
 export interface DashContextEvent {
   project: string;
@@ -272,6 +360,8 @@ export interface TodoDetail {
   cause?: { status: CauseStatus; revision: number; file?: string; line?: number; condition?: string; causeProject?: string };
   /** The incident this todo works on. */
   incident?: { id: number; state: IncidentState };
+  /** The PR link this todo belongs to (ADR-0097): the one it opened, or the one it answers with its round. */
+  pr?: { id: number; repo: string; number: number; project: string; url: string; state: string; round?: number };
 }
 
 export interface DetailVerification {
@@ -366,7 +456,15 @@ export function todoDetail(ledger: Ledger, id: number, now: number = Date.now())
     ...verificationOf(ledger, t),
     acceptance: t.acceptance.map((i) => ({ id: i.id, text: i.text, kind: i.kind, passed: t.passes[i.id] !== undefined, ...(i.i18n ? { i18n: i.i18n } : {}) })),
     ...causeAndIncident(ledger, t),
+    ...prOf(ledger, t),
   };
+}
+
+/** The PR link of a todo: the link a round answers (`prLinkId`), else the link this todo opened (`todoId`). */
+function prOf(ledger: Ledger, t: TodoRow): Pick<TodoDetail, "pr"> {
+  const link = (t.prLinkId !== undefined ? ledger.prLinkById(t.prLinkId) : undefined) ?? ledger.prLinks({ project: t.project }).find((l) => l.todoId === t.id);
+  if (!link) return {};
+  return { pr: { id: link.id, repo: link.repo, number: link.number, project: link.project, url: link.url, state: link.state, ...(t.prRound !== undefined ? { round: t.prRound } : {}) } };
 }
 
 /** The todo's newest cause and its incident, both optional (plain reads). */

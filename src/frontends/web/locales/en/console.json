@@ -347,7 +347,13 @@
     "reverify": "re-verify",
     "golive": "go live",
     "resolve": "resolve",
-    "deployed": "deployed"
+    "deployed": "deployed",
+    "deps_test": "test minor + patch",
+    "deps_test_all": "test all",
+    "deps_security": "security only",
+    "deps_handled": "I'll handle it",
+    "watch": "watch",
+    "resume": "resume"
   },
   "pj": {
     "pick": "Pick a project to see its dashboard.",
@@ -398,7 +404,9 @@
       "incidents": "Incidents",
       "restart": "Restart-gated",
       "needsYou": "Needs you ({{n}})",
-      "housekeeping": "Housekeeping ({{n}})"
+      "housekeeping": "Housekeeping ({{n}})",
+      "prs": "Pull requests ({{n}})",
+      "deps": "Dependency updates ({{n}})"
     },
     "git": {
       "unpushed": "{{n}} unpushed",
@@ -538,7 +546,12 @@
       "incident_stuck": "Incident stuck",
       "incident_no_test": "Fix without a test",
       "incident_undeployed": "Fix not deployed",
-      "incident_source_refused": "Incident source refused"
+      "incident_source_refused": "Incident source refused",
+      "dep_updates": "Dependency updates",
+      "pr_paused": "PR paused",
+      "pr_round_blocked": "PR round blocked",
+      "pr_comment_withheld": "PR comment withheld",
+      "pr_diverged": "PR branch out of step"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -583,7 +596,12 @@
       "incident_stuck": "Incident {{incident}} in {{project}} is {{state}}: the sweep tried and gave up.",
       "incident_no_test": "Incident {{incident}} in {{project}} has a fix but no regression test.",
       "incident_undeployed": "Incident {{incident}} in {{project}} has a verified fix that is not deployed yet.",
-      "incident_source_refused": "The incident source {{key}} for {{project}} is refused by the data policy."
+      "incident_source_refused": "The incident source {{key}} for {{project}} is refused by the data policy.",
+      "dep_updates": "{{count}} dependency updates wait on branch {{base}} ({{major}} major, {{failing}} with failing checks).",
+      "pr_paused": "Pull request {{pr}} is paused after {{rounds}} rounds. Neo records its events but does not react.",
+      "pr_round_blocked": "A round for pull request {{pr}} could not start: {{why}}.",
+      "pr_comment_withheld": "{{count}} comments on pull request {{pr}} from {{authors}} were not passed to the worker.",
+      "pr_diverged": "The local branch of pull request {{pr}} ({{local}}) is behind or has diverged from the PR head ({{remote}})."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -628,7 +646,12 @@
       "incident_stuck": "→ todo queues a new bug fix. Resolve closes the incident.",
       "incident_no_test": "Ask the worker for a regression test, or snooze or dismiss this item.",
       "incident_undeployed": "Deployed starts the observe window. Resolve closes the incident.",
-      "incident_source_refused": "Change the data policy for this source, or snooze or dismiss this item."
+      "incident_source_refused": "Change the data policy for this source, or snooze or dismiss this item.",
+      "dep_updates": "The buttons put the updates on one new local branch and run the checks. Nothing is pushed or merged.",
+      "pr_paused": "Resume lets Neo react to this PR again. Dismiss keeps it paused.",
+      "pr_round_blocked": "Fix what blocks the round; the next fire tries again. Dismiss hides this item.",
+      "pr_comment_withheld": "Read the comments on GitHub yourself. Dismiss hides this item.",
+      "pr_diverged": "Sync the local branch with the PR head; the next fire tries again. Dismiss hides this item."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",
@@ -647,7 +670,12 @@
       "review": "review",
       "unattended": "unattended"
     },
-    "andMore": "and {{n}} more"
+    "andMore": "and {{n}} more",
+    "blockedWhy": {
+      "no remote": "no git remote names this repository",
+      "codex": "Codex cannot run a PR round",
+      "worktree": "its branch is checked out in another worktree"
+    }
   },
   "toast": {
     "done": "Done",
@@ -684,6 +712,7 @@
     "customerBranch": "A customer session changed code on branch {{branch}} (todo {{todo}}). Read its diff before you accept; accepting queues the merge."
   },
   "todoDetail": {
+    "pr": "Pull request",
     "close": "Close",
     "open": "Open todo #{{id}}",
     "loading": "Opening…",
@@ -992,6 +1021,27 @@
       "dash": " — ",
       "sep": ", ",
       "end": "."
+    },
+    "view": {
+      "state": { "open": "open", "paused": "paused" },
+      "origin": { "agent": "by Neo", "adopted": "adopted" },
+      "rounds_one": "{{n}} round",
+      "rounds_other": "{{n}} rounds",
+      "last": "last: {{what}}",
+      "noEvents": "no events yet",
+      "event": {
+        "ci_one": "{{n}} failed check", "ci_other": "{{n}} failed checks",
+        "review_one": "{{n}} review", "review_other": "{{n}} reviews",
+        "review_comment_one": "{{n}} review comment", "review_comment_other": "{{n}} review comments",
+        "comment_one": "{{n}} comment", "comment_other": "{{n}} comments"
+      },
+      "line": "{{ref}} {{what}} ({{jump}}, {{checks}})",
+      "groupWhat": "the {{group}} group",
+      "head": "{{base}}: {{count}} updates ({{major}} major, {{minor}} minor, {{patch}} patch, {{unknown}} other, {{failing}} with failing checks)",
+      "jump": { "major": "major", "minor": "minor", "patch": "patch", "unknown": "unknown" },
+      "checks": { "success": "checks pass", "failure": "checks fail", "pending": "checks running", "none": "no checks" },
+      "todoLink": "{{ref}} ({{state}}){{round}}",
+      "round": " · round {{n}}"
     }
   }
 }

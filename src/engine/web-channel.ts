@@ -5,7 +5,7 @@
 // All logic lives here (tested); frontends/web.ts is just Bun.serve glue over it.
 import { controlTool, DEFAULT_TOOL_CONTROL_CFG, type ToolAction, type ToolControlResult } from "./tool-control";
 import type { RunningBuild } from "./producers/restart";
-import { applyAttentionAction, type AttentionAction, type AttentionActionResult } from "./attention-actions";
+import { applyAttentionAction, type AttentionAction, type AttentionActionResult, type PrWiring } from "./attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import { rmSync } from "node:fs";
 import { basename } from "node:path";
@@ -189,7 +189,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string }): WebChannel {
+export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -352,6 +352,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         todo: opts.engine.todo,
         trace: opts.engine.trace,
         neoFolder: opts.neoFolder,
+        ...(opts.pr?.links ? { prLinks: opts.pr.links } : {}),
         // The task history (ADR-0067): /find, /remember and /forget, as on Telegram.
         ...(opts.engine.history ? { history: opts.engine.history } : {}),
         historySurface: "console",
@@ -604,7 +605,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     async attentionAction(id, action) {
       const { ledger, registry, todo, trace, cfg } = opts.engine;
-      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}) }, id, action, Date.now());
+      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}), ...(opts.pr?.deps ? { deps: opts.pr.deps } : {}), ...(opts.pr?.links ? { links: opts.pr.links() } : {}) }, id, action, Date.now());
       opts.bus?.mirror("web", { kind: "notice", text: `attention #${id}: ${r.text} (web console)` });
       return r;
     },

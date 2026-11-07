@@ -20,6 +20,7 @@ import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
+import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
 import { THREAD_ORIGINS } from "../../engine/thread-origins";
 import { CODED_FACTS } from "../../engine/attention-facts";
 
@@ -67,6 +68,10 @@ function iso(s: unknown): string {
 }
 /** The page's helpers as one object, for the pure render modules (History, the size marks). */
 const FMT: Fmt = { esc, ltr, iso, t, tx, date: numericDate };
+/** The operator's catalogue (for the engine cards, which rebuild their lines per language). */
+const catalogue = (): Record<string, unknown> => i18n.getResourceBundle(i18n.language, "console") as Record<string, unknown>;
+/** A decision's question: an engine card's title in the operator's language, else the stored text. */
+const questionHtml = (d: Any): string => engineTitleHtml(d.spec, catalogue(), FMT) ?? iso(d.question);
 function post(p: string, b: unknown): Promise<Response> {
   return fetch(p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
 }
@@ -1258,6 +1263,9 @@ function messageHtml(m: Any, html?: string): string {
  *  direction; numbers stay LTR. An old multi-question row lists each question first. Empty when the
  *  decision has no spec. */
 function decisionCardHtml(spec: Any): string {
+  // An engine card (ADR-0097) renders from its i18n keys in the operator's language; any other card as before.
+  const engine = engineCardHtml(spec, catalogue(), FMT);
+  if (engine) return engine;
   const qs: Any[] = spec?.questions ?? [];
   if (!qs.length) return "";
   let h = spec.context ? `<div dir="auto" class="rfo">${esc(spec.context)}</div>` : "";
@@ -1288,7 +1296,7 @@ function renderThreadPane(v: Any): void {
   h += `<div id="tmsgs">${(v.messages as Any[]).slice().reverse().map((m) => messageHtml(m)).join("")}</div>`;
   if (v.decisions.length) {
     h += `<div class="tsect"><h4>${t("threads.decisions")}</h4>`;
-    h += v.decisions.map((d: Any) => `<div class="tart"><span class="tchip">${t(`threads.decisionStatus.${d.status}`)}</span>${iso(d.question)}${d.answer ? ` → ${iso(d.answer)}` : ""}${d.status === "open" ? decisionCardHtml(d.spec) : ""}</div>`).join("");
+    h += v.decisions.map((d: Any) => `<div class="tart"><span class="tchip">${t(`threads.decisionStatus.${d.status}`)}</span>${questionHtml(d)}${d.answer ? ` → ${iso(d.answer)}` : ""}${d.status === "open" ? decisionCardHtml(d.spec) : ""}</div>`).join("");
     h += "</div>";
   }
   if (v.todos.length) {
@@ -1492,7 +1500,7 @@ function renderProjectPane(v: Any): void {
   // DECIDE — open decisions, oldest first.
   h += pjSect(
     "pj.sect.decide",
-    (v.decisions as Any[]).map((d) => `<div class="tart"><span dir="auto">${esc(d.question)}</span><span class="rfo">${esc(age(d.ageMs))}</span>${d.ref ? ltr(d.ref) : ""}${decisionCardHtml(d.spec)}</div>`),
+    (v.decisions as Any[]).map((d) => `<div class="tart"><span dir="auto">${engineTitleHtml(d.spec, catalogue(), FMT) ?? esc(d.question)}</span><span class="rfo">${esc(age(d.ageMs))}</span>${d.ref ? ltr(d.ref) : ""}${decisionCardHtml(d.spec)}</div>`),
   );
   // PLANS — status and steps; a plan whose file is gone says so (spec §11.7).
   h += pjSect(
@@ -1503,6 +1511,9 @@ function renderProjectPane(v: Any): void {
         `${p.fileMissing ? `<span class="tchip st-failed">${t("pj.fileMissing")}</span>` : ""}${p.ref ? ltr(p.ref) : ""}</div>`,
     ),
   );
+  // PULL REQUESTS and DEPENDENCY UPDATES (ADR-0097): the project's PR links, and each base branch's group sheet.
+  if (v.prs) h += pjSect("pj.sect.prs", prBlockHtml(v.prs as Any[], FMT), { n: (v.prs as Any[]).length });
+  if (v.depGroups) h += pjSect("pj.sect.deps", (v.depGroups as Any[]).map((g) => depSheetHtml(g, FMT)), { n: (v.depGroups as Any[]).reduce((n: number, g: Any) => n + g.count, 0) });
   // ATTENTION — each item with the shared one-tap buttons (filled in below).
   // ADR-0065: what needs the operator first; housekeeping collapsed under its count.
   // Grouped by the needs-you list itself, so the section always matches the badge: a hidden needs-you
@@ -1573,7 +1584,7 @@ const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailab
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more"];
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay
@@ -2000,6 +2011,7 @@ function renderTodoSheet(d: Any): void {
     const where = c.file ? ltr(`${c.file}:${c.line}`) + (c.causeProject ? " · " + tx("todoDetail.causeProject", { project: iso(c.causeProject) }) : "") : "";
     rows.push(["todoDetail.cause", [esc(tx(`todoDetail.causeStatus.${c.status}`)), tx("todoDetail.causeRevision", { rev: ltr(c.revision) }), where, c.condition ? iso(c.condition) : ""].filter(Boolean).join(" · ")]);
   }
+  if (d.pr) rows.push(["todoDetail.pr", todoPrHtml(d.pr, FMT)]);
   if (d.incident) rows.push(["todoDetail.incident", ltr("#" + d.incident.id) + " · " + esc(tx(`todoDetail.incidentState.${d.incident.state}`))]);
   let h = `<h2 id="tdtitle" dir="auto">${esc(d.title)}</h2><dl>${rows.map(([k, v]) => `<dt>${esc(tx(k))}</dt><dd>${v}</dd>`).join("")}</dl>`;
   if (d.result) h += `<h4>${esc(tx("todoDetail.result"))}</h4><pre dir="auto">${esc(d.result)}</pre>`;

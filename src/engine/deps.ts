@@ -2,7 +2,10 @@
 // row's facts, the per-(project, base) groups, the set identity, the engine card and the combined update
 // brief. No I/O: the gate and the handler are `deps-loop.ts` (T17). The producer (T13) writes the facts.
 import { createHash } from "node:crypto";
-import { engineText, type Catalogue, type EngineCard, type EngineOption } from "./engine-decisions";
+import type { EngineCard, EngineOption } from "./engine-decisions";
+import { depCardLines } from "./deps-card-lines";
+
+export { depCardLines };
 import type { AttentionRow } from "./ledger";
 import type { DepsCfg } from "./pr-cfg";
 import type { DepChoice, DepGroup, DepPr, DepTitle, Jump } from "./pr-types";
@@ -100,20 +103,6 @@ export function selectFor(choice: DepChoice, prs: DepPr[]): DepPr[] {
   if (choice === "test_all") return [...prs];
   if (choice === "security") return prs.filter((p) => p.fixesAlert !== undefined);
   return [];
-}
-
-/** The card's project lines (`deps.card.line`, `deps.card.more`) in the language of `cat`, rebuilt from the card's
- *  stored facts. The EN catalogue serves Telegram and the decision row; the console passes the operator's own. */
-export function depCardLines(cat: Catalogue, facts: Record<string, string | number>): string {
-  const n = Number(facts.lineCount ?? 0);
-  const out: string[] = [];
-  for (let i = 0; i < n; i++) {
-    out.push(engineText(cat, "deps.card.line", {
-      project: facts[`line${i}Project`] ?? "", count: facts[`line${i}Count`] ?? 0, major: facts[`line${i}Major`] ?? 0, failing: facts[`line${i}Failing`] ?? 0,
-    }));
-  }
-  if (facts.moreN !== undefined) out.push(engineText(cat, "deps.card.more", { n: facts.moreN }));
-  return out.join("\n");
 }
 
 /** The card (§6.3). The stored facts are numbers; the text lines are derived per locale (`depCardLines`). */

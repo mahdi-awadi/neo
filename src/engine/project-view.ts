@@ -15,7 +15,7 @@ import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead, type GitResult 
 import type { ProjectCfg } from "./producers/git";
 import type { ScanMeta } from "./producers/scan";
 import type { DeployMeta, ProbeMeta } from "./producers/probe";
-import { activeTodos, incidentCounts, incidentLine, type DashTodo, type IncidentCounts } from "./dashboard";
+import { activeTodos, depGroupsOf, incidentCounts, incidentLine, prLinksOf, type DashDepGroup, type DashPrLink, type DashTodo, type IncidentCounts } from "./dashboard";
 import { sizeTag } from "./order-size";
 import { describeSession, stateOf } from "./session-status";
 import { listOpen } from "./attention";
@@ -187,6 +187,10 @@ export interface ProjectView {
   restartGated?: RestartGatedItem[];
   /** Non-resolved incidents of the project (WCCA W2 §8.3); absent when it has none. */
   incidents?: IncidentCounts;
+  /** The project's open and paused PR links (ADR-0097, spec 10.3); absent when it has none. */
+  prs?: DashPrLink[];
+  /** The project's dependency PRs, grouped per base branch (the group's sheet); absent when none are open. */
+  depGroups?: DashDepGroup[];
   health: ProjectHealth;
 }
 
@@ -420,6 +424,14 @@ export async function projectView(d: ProjectViewDeps, name: string, now: number)
       const inc = incidentCounts(d.ledger, name);
       return inc ? { incidents: inc } : {};
     }, {}),
+    ...part("prs", name, () => {
+      const prs = prLinksOf(d.ledger, name);
+      return prs.length ? { prs } : {};
+    }, {}),
+    ...part("depGroups", name, () => {
+      const depGroups = depGroupsOf(d.ledger, name, now);
+      return depGroups.length ? { depGroups } : {};
+    }, {}),
     health: c.health,
   };
 }
@@ -627,6 +639,15 @@ export function renderProject(v: ProjectView, now: number, o: { maxLines: number
   const counts = [...(needs ? [`${needs} need${needs === 1 ? "s" : ""} you`] : []), ...(house ? [`${house} housekeeping`] : [])];
   L.push(v.attention.length || needs ? `attention: ${v.attention.length} open — ${counts.join(" · ")}` : "attention: nothing open");
   if (v.incidents) L.push(`incidents: ${incidentLine(v.incidents)}`);
+  if (v.prs) {
+    const paused = v.prs.filter((p) => p.state === "paused").length;
+    const rounds = v.prs.reduce((n, p) => n + p.rounds, 0);
+    L.push(`PRs: ${v.prs.length} linked${paused ? `, ${paused} paused` : ""}${rounds ? `, ${plural(rounds, "round")}` : ""} — /pr ${v.name}`);
+  }
+  if (v.depGroups) {
+    const all = v.depGroups.reduce((n, g) => ({ count: n.count + g.count, major: n.major + g.major, failing: n.failing + g.failing }), { count: 0, major: 0, failing: 0 });
+    L.push(`dependency updates: ${all.count} (${all.major} major, ${all.failing} failing checks) — /attention ${v.name} deps`);
+  }
   for (const r of v.restartGated ?? []) L.push(`restart-gated: ${todoTitle(r.title)}`);
 
   if (L.length <= o.maxLines) return L.join("\n");

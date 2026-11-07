@@ -1,5 +1,6 @@
 // Durable record of orders and their outcomes. The deterministic bookkeeping layer —
 // the part of operant that already was an "engine" (ported to bun:sqlite, trimmed).
+import { prMetrics as prMetricsOf, type PrMetrics } from "./pr-metrics";
 import { isLaneKind, type LaneKind } from "./lanes";
 import { isOrderSize, type OrderSize, type SizeBy, type SizeUp } from "./order-size";
 import { Database } from "bun:sqlite";
@@ -832,6 +833,8 @@ export interface Ledger {
   newestPolicy(folder: string): StoredPolicy | undefined;
   /** Raw per-order cohort rows (orders with an outcome ended in [since, until)) for `verify-metrics.ts`. */
   verifiedRows(opts: { folder?: string; since: number; until: number }): VerifiedRow[];
+  /** The PR metrics of a window (ADR-0097, spec §11): a plain wrapper of `pr-metrics.ts` over this ledger. */
+  prMetrics(since: number, until: number): PrMetrics;
   /** Days to keep verification excerpts (default 90). */
   setVerificationRetention(days: number): void;
 
@@ -2611,6 +2614,7 @@ export function openLedger(
       return r ? mapPolicy(r) : undefined;
     },
     verifiedRows: (opts) => verifiedRowsOf(db, opts),
+    prMetrics: (since, until) => prMetricsOf(db, since, until),
     setVerificationRetention(days) {
       excerptKeepDays = days;
     },

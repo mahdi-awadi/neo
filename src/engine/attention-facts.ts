@@ -92,6 +92,7 @@ export const CODED_FACTS: Readonly<Record<string, Readonly<Record<string, string
   incident_no_todo: { state: "todoDetail.incidentState" },
   incident_stuck: { state: "todoDetail.incidentState" },
   instruction_changed: { launch: "att.launch" },
+  pr_round_blocked: { why: "att.blockedWhy" },
 };
 
 /** The item's facts: the stored ones over the ones its key and title carry. Never throws. */

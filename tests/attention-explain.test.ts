@@ -176,3 +176,47 @@ test("W3 T13: a dependency PR's facts win over its title (ADR-0097); a row witho
   const plain = explainAttention(row({ source: "github", kind: "pr_open", key: "41", title: "PR #41: Update lodash", facts: { pr: 41, prTitle: "Update lodash" } }));
   expect(plain.badge).toBe("pr_open");
 });
+
+// ── WCCA W3 T19 (ADR-0097, spec 10.2, S.2): the new kinds read right in both languages ─────────────
+import EN from "../src/frontends/web/locales/en/console.json";
+import AR from "../src/frontends/web/locales/ar/console.json";
+import { reasonComplete } from "../src/engine/attention-explain";
+import { PR_KINDS } from "../src/engine/needs-you";
+
+const W3_KINDS = ["dep_updates", ...PR_KINDS];
+
+test("S.2: every W3 kind has a badge, a reason and a next step in the EN and AR catalogues, with the same placeholders", () => {
+  for (const k of W3_KINDS) {
+    for (const part of ["kind", "why", "next"] as const) {
+      const en = (EN.att[part] as Record<string, string>)[k];
+      const ar = (AR.att[part] as Record<string, string>)[k];
+      expect(typeof en, `${part}.${k} en`).toBe("string");
+      expect(typeof ar, `${part}.${k} ar`).toBe("string");
+      const names = (s: string) => [...s.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]).sort();
+      expect(names(ar), `${part}.${k} placeholders`).toEqual(names(en));
+    }
+  }
+});
+
+test("S.2: each W3 kind explains itself with its badge and a complete reason from its facts", () => {
+  const facts: Record<string, Record<string, string | number>> = {
+    dep_updates: { count: 5, major: 2, failing: 1, base: "main", prs: "1,2,3,4,5" },
+    pr_paused: { pr: 12, rounds: 3 },
+    pr_round_blocked: { pr: 12, why: "worktree" },
+    pr_comment_withheld: { pr: 12, count: 2, authors: "mallory" },
+    pr_diverged: { pr: 12, local: "3f2a91c", remote: "9be01aa" },
+  };
+  for (const k of W3_KINDS) {
+    const e = explainAttention(row({ source: k.startsWith("pr_") ? "loop" : "github", kind: k, key: "link:1", title: `${k} title`, facts: facts[k] }));
+    expect(e.badge).toBe(k);
+    expect(badgeLabel(e.badge)).not.toBe(badgeLabel("other"));
+    expect(reasonComplete(e), k).toBe(true);
+    expect(whyEn(e, 0), k).not.toContain("?");
+  }
+  expect(whyEn(explainAttention(row({ kind: "pr_round_blocked", facts: facts.pr_round_blocked })), 0)).toContain("checked out in another worktree");
+  expect(whyEn(explainAttention(row({ kind: "dep_updates", facts: facts.dep_updates })), 0)).toContain("5");
+});
+
+test("S.2: a W3 item missing a fact falls back to its own title", () => {
+  expect(explainAttention(row({ kind: "pr_paused", title: "mirshad#12 is paused after 3 rounds", facts: { pr: 12 } })).reasonOk).toBe(false);
+});

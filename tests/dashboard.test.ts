@@ -288,3 +288,52 @@ test("T27 todoDetail carries the latest cause and the incident; none when the to
   expect(d.cause).toEqual({ status: "suspected", revision: 2, file: "src/b.ts", line: 7, condition: "second", causeProject: "beta" });
   expect(d.incident).toEqual({ id: inc.id, state: "open" });
 });
+
+// ── WCCA W3 T20 (ADR-0097, spec 10.3; S.3) ──────────────────────────────────────────────────────────
+import { prLinksOf, depGroupsOf } from "../src/engine/dashboard";
+
+const linkBase = { repo: "o/mirshad", number: 12, project: "mirshad", folder: "/home/mirshad", origin: "agent" as const, title: "Fix cart", url: "https://github.com/o/mirshad/pull/12", headBranch: "fix/cart", baseBranch: "main" };
+
+test("S.3: the todo detail names the PR link and round of a round todo, and the link of the origin todo", () => {
+  const led = openLedger(":memory:");
+  const link = led.upsertPrLink(linkBase, 1);
+  const origin = led.addTodo({ project: "mirshad", folder: "/home/mirshad", brief: "fix the cart", workClass: "interactive", createdBy: "operator" }, 2);
+  led.updatePrLink(link.id, { rounds: 2 }, 3);
+  const round = led.addTodo({ project: "mirshad", folder: "/home/mirshad", brief: "round 2", workClass: "background", createdBy: "operator", prLinkId: link.id, prRound: 2 }, 4);
+  expect(todoDetail(led, round.id, 5)?.pr).toEqual({ id: link.id, repo: "o/mirshad", number: 12, project: "mirshad", url: linkBase.url, state: "open", round: 2 });
+  led.upsertPrLink({ ...linkBase, number: 20, todoId: origin.id }, 6);
+  expect(todoDetail(led, origin.id, 7)?.pr).toMatchObject({ number: 20, state: "open" });
+  expect(todoDetail(led, origin.id, 7)?.pr?.round).toBeUndefined();
+  const plain = led.addTodo({ project: "mirshad", folder: "/home/mirshad", brief: "other", workClass: "interactive", createdBy: "operator" }, 8);
+  expect(todoDetail(led, plain.id, 9)?.pr).toBeUndefined();
+});
+
+test("S.3: prLinksOf lists a project's open and paused links with rounds and the last event", () => {
+  const led = openLedger(":memory:");
+  const a = led.upsertPrLink(linkBase, 1);
+  led.updatePrLink(a.id, { rounds: 2 }, 2);
+  led.insertPrEvents(a.id, [{ key: "ci:abc1234:1", kind: "ci", headSha: "abc1234", state: "new" }], 3);
+  const b = led.upsertPrLink({ ...linkBase, number: 13 }, 4);
+  led.updatePrLink(b.id, { state: "paused", pausedReason: "max_rounds" }, 5);
+  led.updatePrLink(led.upsertPrLink({ ...linkBase, number: 14 }, 6).id, { state: "merged", mergedAt: 7 }, 7);
+  led.upsertPrLink({ ...linkBase, number: 5, project: "shop", repo: "o/shop" }, 8);
+  const got = prLinksOf(led, "mirshad");
+  expect(got.map((l) => [l.number, l.state, l.rounds])).toEqual([[12, "open", 2], [13, "paused", 0]]);
+  expect(got[0]!.last).toEqual({ kind: "ci", count: 1, sha: "abc1234" });
+  expect(got[1]!.last).toBeUndefined();
+});
+
+test("S.3: depGroupsOf counts a project's dependency PRs by jump and checks and lists them with from → to", () => {
+  const led = openLedger(":memory:");
+  const pr = (n: number, f: Record<string, string | number>) =>
+    led.insertAttention({ project: "mirshad", folder: "/home/mirshad", source: "github", kind: "pr_open", key: String(n), title: `PR #${n}`, severity: "low", url: `https://x/${n}`, facts: { pr: n, bot: 1, base: "main", grouped: 1, ci: "success", ...f } }, 1);
+  pr(1, { dep: "react", from: "18.0.0", to: "19.0.0", jump: "major", ci: "failure" });
+  pr(2, { dep: "lodash", from: "4.17.20", to: "4.17.21", jump: "patch" });
+  pr(3, { group: "npm", count: 4, jump: "unknown" });
+  pr(4, { dep: "x", from: "1.0.0", to: "1.1.0", jump: "minor", base: "dev" });
+  led.insertAttention({ project: "other", folder: "/home/other", source: "github", kind: "pr_open", key: "9", title: "PR #9", severity: "low", facts: { pr: 9, bot: 1, base: "main", grouped: 1, jump: "minor" } }, 1);
+  const g = depGroupsOf(led, "mirshad", 100);
+  expect(g.map((x) => [x.base, x.count, x.major, x.minor, x.patch, x.unknown, x.failing])).toEqual([["dev", 1, 0, 1, 0, 0, 0], ["main", 3, 1, 0, 1, 1, 1]]);
+  expect(g[1]!.prs[0]).toMatchObject({ number: 1, dep: "react", from: "18.0.0", to: "19.0.0", jump: "major", ci: "failure", url: "https://x/1" });
+  expect(g[1]!.prs[2]).toMatchObject({ number: 3, group: "npm", jump: "unknown" });
+});

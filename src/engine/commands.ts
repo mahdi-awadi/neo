@@ -4,6 +4,9 @@
 // caller falls through to the order pipeline. `select` is the set of tappable projects for
 // /list; BOTH frontends render it as buttons and call selectProject() on a tap (one engine,
 // two thin renderers). Operator command shape inspired by operant, trimmed to the SDK model.
+import { prCommand } from "./pr-command";
+import type { LinkSyncDeps } from "./pr-links";
+import type { PrMetrics } from "./pr-metrics";
 import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
 import { callLine, controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolAction, type ToolControlCfg } from "./tool-control";
 import { gapLine, type IntegrationGap } from "./producers/restart";
@@ -100,6 +103,10 @@ export interface CommandDeps {
   /** The surface that typed the history command: its `/remember` rate-limit session and its default
    *  `/forget` reason (default Telegram; the console's chat box shares the History tab's `console`). */
   historySurface?: "telegram" | "console";
+  /** The PR link sync deps (`/pr adopt` reads `gh`). Absent → adopt says it is unavailable. */
+  prLinks?: () => LinkSyncDeps;
+  /** Where a project lives (default: under the work root). */
+  projectFolder?: (project: string) => string | undefined;
 }
 
 /** A tappable project in a /list result — frontends render these as buttons/rows. */
@@ -221,6 +228,15 @@ const COMMANDS: Command[] = [
     run: ({ deps, args, now }) => verifyCommand(args.trim(), deps, now),
   },
   {
+    name: "pr",
+    usage: "/pr · /pr <project> · /pr adopt|pause|resume|forget <project> <n>",
+    summary: "PR links Neo watches: open and paused by project, a project's dependency updates, and adopt/pause/resume/forget one (admin)",
+    run: ({ deps, args, chatId, now }) => {
+      const r = prCommand(args, chatId, { ledger: deps.ledger, isAdmin: deps.isAdmin, ...(deps.prLinks ? { links: deps.prLinks } : {}), folderOf: deps.projectFolder ?? ((p) => resolveProject(p, deps.cfg?.workRoot)) }, now);
+      return r;
+    },
+  },
+  {
     name: "incidents",
     usage: "/incidents [<project>]",
     summary: "list the incidents that are not resolved, newest activity first, with counts by state (admin)",
@@ -259,11 +275,13 @@ const COMMANDS: Command[] = [
   },
   {
     name: "attention",
-    usage: "/attention [<project>]",
+    usage: "/attention [<project> [deps]]",
     summary: "what needs you: open items by project, severity first, with → todo / snooze / dismiss",
     run: ({ deps, args, now }) => {
       const c = deps.cfg?.attention ?? DEFAULT_ATTENTION_CFG;
-      const r = renderAttention(deps.ledger, { project: args.trim() || undefined, now, maxLines: c.listLines, maxButtons: c.listButtons, consoleUrl: deps.cfg?.publicUrl || undefined });
+      const words = args.trim().split(/\s+/).filter(Boolean);
+      const depsList = words.length === 2 && words[1] === "deps";
+      const r = renderAttention(deps.ledger, { project: words[0] || undefined, now, maxLines: c.listLines, maxButtons: c.listButtons, consoleUrl: deps.cfg?.publicUrl || undefined, ...(depsList ? { deps: true } : {}) });
       return { text: r.text, attention: r.buttons.map((b) => ({ id: b.id, project: b.project, title: b.title, severity: b.severity, actions: attentionActions(b) })) };
     },
   },
@@ -858,7 +876,22 @@ function renderRateLine(r: RateLimitInfo): string {
 function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg): string {
   const base = renderMeter(usage, now);
   const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now)) ?? [] : [];
-  return lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
+  const out = lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
+  const pr = ledger ? faults.guard("usage.prMetrics", () => prUsageLines(ledger.prMetrics(now - VERIFIED_WINDOW_DAYS * 86_400_000, now))) ?? [] : [];
+  return pr.length ? [out, `pull requests, last ${VERIFIED_WINDOW_DAYS} days:`, ...pr].join("\n") : out;
+}
+
+/** The PR metrics as plain lines (M.1); nothing when there is nothing to show. */
+function prUsageLines(m: PrMetrics): string[] {
+  if (!m.available) return [];
+  const f = (n: number): string => ltrIsolate(Math.round(n * 10) / 10);
+  const lines: string[] = [];
+  if (m.mergedAgentPrsPerWeek > 0) {
+    lines.push(`merged agent PRs per week ${f(m.mergedAgentPrsPerWeek)}${m.medianHoursReadyToMerge !== undefined ? ` · median hours ready to merge ${f(m.medianHoursReadyToMerge)}` : ""}`);
+    lines.push(`rounds per PR ${f(m.roundsPerPr ?? 0)} · interventions per PR ${f(m.interventionsPerPr ?? 0)}`);
+  }
+  if (m.depOpen > 0) lines.push(`dependency PRs open ${ltrIsolate(m.depOpen)} · median age ${f(m.depMedianAgeDays ?? 0)} days · oldest ${f(m.depOldestDays ?? 0)} days`);
+  return lines;
 }
 
 function renderMeter(usage: UsageMeter | undefined, now: number): string {

@@ -10,7 +10,7 @@ import type { VerifyHub } from "../engine/verify-hub";
 import type { ConsultRunner } from "../engine/project-notes";
 import { forgetReply } from "../engine/history/operator";
 import { randomBytes } from "node:crypto";
-import { applyAttentionAction, isAttentionAction, attentionLabel, type AttentionAction } from "../engine/attention-actions";
+import { applyAttentionAction, isAttentionAction, attentionLabel, type AttentionAction, type PrWiring } from "../engine/attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "../engine/producers/engine";
 import { Api, Bot, GrammyError, InlineKeyboard, InputFile, type Context } from "grammy";
 import type { ApiClientOptions } from "grammy";
@@ -260,7 +260,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; verify?: VerifyHub; consult?: ConsultRunner },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -305,7 +305,7 @@ export function createTelegramBot(
   // The plan registry (ADR-0019): plan taps, and the loops this bot starts (only where a card can be posted).
   const planDeps = () => planDepsFrom({ ledger, postPlan: reload?.postPlan, editPlan: reload?.editPlan, trace, todo: reload?.todo, registry }, cfg.plans);
   const loopPlans = reload?.postPlan ? planDeps() : undefined;
-  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify });
+  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(reload?.pr?.deps ? { deps: reload.pr.deps } : {}), ...(reload?.pr?.links ? { links: reload.pr.links() } : {}) });
   /** Trace an operator line (spec §4.1). Contained (ADR-0010): a trace fault costs the thread, never
    *  the message — without a cause the pipeline records the line itself, as before. */
   const inbound = (chatId: number, text: string, msg?: TracedMessage, threadId?: number): Cause | undefined => {
@@ -643,6 +643,7 @@ export function createTelegramBot(
     windowTokensByModel: cfg.contextPolicy.windowTokensByModel,
     contextPolicy: cfg.contextPolicy,
     todo: reload?.todo,
+    ...(reload?.pr?.links ? { prLinks: reload.pr.links } : {}),
     updates: reload?.updates,
     gated: reload?.gated,
     deployGap: reload?.deployGap,
@@ -1050,7 +1051,7 @@ export function createTelegramBot(
 
     // Tap on an attention item (ADR-0018): → todo, snooze, dismiss — the engine owns the rules. A
     // snoozed or dismissed item's row leaves the message; → todo keeps it (a second tap shows the todo).
-    const attTap = /^att:(\d+):([a-z]+)$/.exec(cb);
+    const attTap = /^att:(\d+):([a-z_]+)$/.exec(cb);
     if (attTap && isAttentionAction(attTap[2]!)) {
       const id = Number(attTap[1]);
       const action = attTap[2];
