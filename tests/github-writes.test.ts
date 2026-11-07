@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { publicationAction } from "../src/engine/github-actions-policy";
+import { publicationAction, type PublicationAction } from "../src/engine/github-actions-policy";
 import { decide } from "../src/engine/governor";
 
 const F = "/p";
@@ -73,4 +73,35 @@ test("G.3 decide(): a trusted-like folder context still escalates fenced", () =>
 test("G.3 decide(): other publication reasons do not carry the workflow warning", () => {
   const v = decide("Bash", { command: "git push origin dev" }, { folder: F });
   expect("escalate" in v && v.escalate).not.toContain("can start GitHub workflows");
+});
+
+// Final review 1 and 19: a group's own flags before the subcommand (separate value, equals, attached) are skipped.
+const FLAGGED: Array<[string, PublicationAction]> = [
+  ["gh pr -R o/r comment 1 -b x", "GitHub write"],
+  ["gh pr --repo o/r comment 1 -b x", "GitHub write"],
+  ["gh pr --repo=o/r comment 1 -b x", "GitHub write"],
+  ["gh pr -Ro/r comment 1 -b x", "GitHub write"],
+  ["gh issue --repo=o/r create -t x", "GitHub write"],
+  ["gh issue -R o/r develop 4", "GitHub write"],
+  ["gh issue develop 4", "GitHub write"],
+  ["gh pr -R o/r merge 1", "remote merge"],
+  ["gh run -R o/r rerun 123", "GitHub Actions launch/rerun"],
+  ["gh run --repo=o/r rerun 123", "GitHub Actions launch/rerun"],
+  ["gh workflow -R o/r run ci.yml", "GitHub Actions launch/rerun"],
+  ["gh workflow --repo o/r run ci.yml", "GitHub Actions launch/rerun"],
+  ["gh workflow -R o/r enable ci.yml", "remote release configuration"],
+  ["gh release -R o/r create v1", "image/artifact publication"],
+  // an unknown flag before the subcommand fails closed
+  ["gh pr --weird comment 1 -b x", "GitHub write"],
+  ["gh run --weird rerun 1", "GitHub Actions launch/rerun"],
+];
+for (const [command, action] of FLAGGED) {
+  test(`final review 1: ${command}`, () => {
+    expect(publicationAction(command, F)).toBe(action);
+  });
+}
+test("final review 1: group flags before a read subcommand stay reads", () => {
+  expect(publicationAction("gh pr -R o/r view 3", F)).toBeUndefined();
+  expect(publicationAction("gh issue --repo=o/r list", F)).toBeUndefined();
+  expect(publicationAction("gh run -R o/r view 5", F)).toBeUndefined();
 });

@@ -1,9 +1,13 @@
-import { test, expect, mock } from "bun:test";
+import { test, expect, mock, afterAll } from "bun:test";
 import { openLedger } from "../src/engine/ledger";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
 
 // A built-in sweep gate that answers "paused at the daily cap" (its own cap), then a plain "nothing to do".
 let detail = "paused at the daily cap";
+// bun keeps a module mock for the whole test process: keep the real module and put it back after this file, so
+// the files that run after it (pr-reactions, deps-loop) get the real runGate.
+const realGate = { ...(await import("../src/engine/loop-gate")) };
+afterAll(() => { mock.module("../src/engine/loop-gate", () => realGate); });
 mock.module("../src/engine/loop-gate", () => ({
   runGate: async () => ({ fire: false, detail }),
   gateSection: (c: string) => c,

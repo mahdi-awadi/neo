@@ -266,6 +266,26 @@ describe("D.7 test_minor, test_all and security queue one update per group", () 
   });
 });
 
+describe("final review 15: a card answer acts on the card's own set", () => {
+  test("a PR opened after the card is not queued and is asked about on the next card", async () => {
+    const r = rig();
+    r.pr("shop", 1); r.group("shop");
+    await r.fire();
+    const dec = r.cards()[0]!;
+    r.pr("shop", 2); // opened after the card
+    const label = r.led.decisionById(dec.id)!.spec!.questions[0]!.options.find((o) => o.startsWith("Test all"))!;
+    answerEngineDecision(r.engine, r.led.decisionById(dec.id)!, label);
+    await tick();
+    expect(r.subs).toHaveLength(1);
+    expect(r.subs[0]!.brief).toContain("#1 ");
+    expect(r.subs[0]!.brief).not.toContain("#2 ");
+    // the new PR is not covered by the answered card: a later fire raises a new card
+    r.advance(1000);
+    const again = await r.fire();
+    expect("fire" in again && again.fire).toBe(true);
+  });
+});
+
 describe("D.9 handled, later and a typed answer", () => {
   test("handled and later queue nothing and post their reply", async () => {
     const r = rig();

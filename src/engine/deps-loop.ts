@@ -13,7 +13,7 @@ import {
   closeEngineDecision, engineText, parseEngineMarker, raiseEngineDecision, renderEngineCard,
   type Catalogue, type EngineHandler,
 } from "./engine-decisions";
-import { depBrief, depCard, depGroups, selectFor, setIdentities, setIdentity } from "./deps";
+import { depBrief, depCard, depGroups, depIdentity, selectFor, setIdentities, setIdentity } from "./deps";
 import { faults } from "./fault";
 import type { AttentionRow, Cause, Ledger } from "./ledger";
 import type { BuiltinGate, BuiltinGateArgs } from "./loop-gate";
@@ -183,7 +183,12 @@ export function depsHandler(d: DepsHandlerDeps): EngineHandler {
   return async (ref, answer, ctx) => {
     const cat = d.catalogue ?? (EN as Catalogue);
     const pr = d.cfg();
-    const groups = currentGroups(d.ledger, ctx.at);
+    const current = currentGroups(d.ledger, ctx.at);
+    // The card's own set: what it asked about, still open now. Anything newer waits for the next card.
+    const asked = readHistory(d.ledger).find((r) => r.id === ctx.decisionId)?.ids;
+    const groups = asked
+      ? current.map((g) => ({ ...g, prs: g.prs.filter((p) => asked.includes(depIdentity(p))) })).filter((g) => g.prs.length > 0)
+      : current;
     const ids = setIdentities(groups);
     if ("typed" in answer) {
       markAnswered(d, ctx.decisionId, ref, ids, "typed", ctx.at);

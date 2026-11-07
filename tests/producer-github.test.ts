@@ -204,3 +204,12 @@ test("T21: the dep_updates item carries an alerts count — the PRs that fix a s
   const none = await githubDrafts(fakeGh({ ...base, "pr list": ok([dependabot(31, "bump left-pad from 1.0.0 to 1.1.0")]) }), { ...input, pr: depsOn });
   expect(none.drafts.find((d) => d.kind === "dep_updates")!.facts).toMatchObject({ alerts: 0 });
 });
+
+test("final review 6: a bot PR that is not a dependency update has bot but no grouped fact", async () => {
+  const gh = fakeGh({ ...base, "pr list": ok([pull(30, { title: "Fix the thing", author: { login: "app/copilot-swe-agent", is_bot: true } }), dependabot(31, "chore(deps): bump pg from 8.18.0 to 8.23.1")]) });
+  const r = await githubDrafts(gh, { ...input, pr: depsOn });
+  const facts = (k: string) => r.drafts.find((d) => d.kind === "pr_open" && d.key === k)!.facts!;
+  expect(facts("30")).toMatchObject({ bot: 1 });
+  expect("grouped" in facts("30")).toBe(false);
+  expect(facts("31")).toMatchObject({ bot: 1, grouped: 1 });
+});

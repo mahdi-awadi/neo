@@ -11,7 +11,7 @@ export type PublicationAction = "git push" | "git merge" | "remote merge" | "Git
  *  checkout) and `pr merge` (its own action) are not here. */
 const GITHUB_WRITE_SUBCOMMANDS: Record<string, readonly string[]> = {
   pr: ["create", "ready", "reopen", "close", "comment", "review", "edit", "update-branch", "lock", "unlock"],
-  issue: ["create", "comment", "close", "reopen", "edit", "delete", "transfer", "lock", "unlock", "pin", "unpin"],
+  issue: ["create", "comment", "close", "reopen", "edit", "delete", "transfer", "lock", "unlock", "pin", "unpin", "develop"],
   label: ["create", "edit", "delete", "clone"],
 };
 const GITHUB_WRITE_ENDPOINT = /^(?:https?:\/\/[^/]+\/)?\/?repos\/[^/]+\/[^/]+\/(?:pulls|issues|labels)(?:\/.*)?$/;
@@ -43,8 +43,25 @@ function afterOptions(words: string[], i: number, valued: readonly string[]): nu
   return i;
 }
 
+const GH_GROUPS_WITH_SUBCOMMAND = new Set(["pr", "issue", "label", "run", "workflow", "release", "repo"]);
+/** Marker put where the subcommand should be when an unrecognised flag sits between the group and it: the real
+ *  subcommand is then unknown, so every reader fails closed on it. */
+const UNKNOWN_SUBCOMMAND = "\0unknown-flag";
+
+/** The words after `gh` and its global options, with the group's own flags (`gh pr -R o/r comment`) dropped
+ *  before the subcommand. An unknown flag there makes the subcommand unreadable (fails closed). */
 function githubArgs(words: string[]): string[] {
-  return words.slice(afterOptions(words, 1, ["-R", "--repo", "--hostname"]));
+  const at = afterOptions(words, 1, ["-R", "--repo", "--hostname"]);
+  const group = words[at];
+  if (!group || !GH_GROUPS_WITH_SUBCOMMAND.has(group)) return words.slice(at);
+  let i = at + 1;
+  while (words[i]?.startsWith("-")) {
+    const flag = words[i]!;
+    if (flag === "-R" || flag === "--repo" || flag === "--hostname") i += 2;
+    else if (/^(?:--repo=|--hostname=|-R.)/.test(flag)) i += 1;
+    else return [group, UNKNOWN_SUBCOMMAND, ...words.slice(i)];
+  }
+  return [group, ...words.slice(i)];
 }
 
 function mutatesApi(args: string[]): boolean {
@@ -64,7 +81,7 @@ export function startsGithubActions(command: string, folder: string): boolean {
   return walkBash(command, folder, ({ words }) => {
     if (basename(words[0] ?? "") !== "gh") return undefined;
     const args = githubArgs(words);
-    if ((args[0] === "workflow" && args[1] === "run") || (args[0] === "run" && args[1] === "rerun")) return true;
+    if ((args[0] === "workflow" && [ "run", UNKNOWN_SUBCOMMAND].includes(args[1] ?? "")) || (args[0] === "run" && ["rerun", UNKNOWN_SUBCOMMAND].includes(args[1] ?? ""))) return true;
     if (args[0] !== "api") return undefined;
     // gh api defaults to POST when fields or an input body are supplied.
     if (!mutatesApi(args)) return undefined;
@@ -95,6 +112,7 @@ export function publicationAction(command: string, folder: string): PublicationA
     const args = words.slice(1);
     if (tool === "gh") {
       const gh = githubArgs(words);
+      if (gh[1] === UNKNOWN_SUBCOMMAND) return "GitHub write";
       if (gh[0] === "pr" && gh[1] === "merge") return "remote merge";
       if (gh[0] === "workflow" && ["enable", "disable"].includes(gh[1] ?? "")) return "remote release configuration";
       if (gh[0] === "release" && ["create", "upload", "edit", "delete", "delete-asset"].includes(gh[1] ?? "")) return "image/artifact publication";
