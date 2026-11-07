@@ -20,6 +20,9 @@
 // Auth: Claude draws from your Claude subscription; Codex uses Codex SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
 import { stopHookTimeoutS } from "./limits";
+import { randomUUID } from "node:crypto";
+import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
+import { spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
 import { createCodexPlannerRole } from "./codex-planner";
@@ -186,7 +189,7 @@ export interface RunHandlers {
   onSessionState?: (state: string) => void;
   /** Raw stream facts for the context checkpoint watch (ADR-0021): each assistant message's model +
    *  usage, each tool call, and each tool result. Observers only — never change the run. */
-  onUsage?: (model: string | undefined, usage: Record<string, number>) => void;
+  onUsage?: (model: string | undefined, usage: Record<string, number>, mainThread?: boolean) => void;
   /** `shellFolder`: the folder the call's shell was in (ADR-0092); the project folder when the CLI did not say. */
   onToolUse?: (id: string | undefined, name: string, input: unknown, shellFolder?: string) => void;
   onToolResult?: (id: string | undefined, isError: boolean, text?: string) => void;
@@ -211,6 +214,9 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export interface RunDeps {
   /** Worker SDK/provider to use. Default "subscription" = Claude Agent SDK; "codex" = Codex SDK. */
   provider?: Provider;
+  /** What the run is for, and where its spend is booked (W4, ADR-0090). Engine-side only — never sent to the SDK.
+   *  Absent: the boot sink (`spendSink()`) and the `unlabelled` labels. */
+  spend?: { labels: SpendLabels; sink?: SpendSink };
   query?: QueryFn;
   /** Injectable Codex client factory for tests; default constructs `new Codex(...)`. */
   codexFactory?: CodexFactory;
@@ -366,11 +372,15 @@ export interface RunResult {
   resumeMissing?: boolean;
   /** Another writer owns this saved Codex thread. Never retry as an API outage or start fresh. */
   sessionConflict?: boolean;
-  /** Token totals for the whole run (Claude: the latest cumulative `modelUsage`; Codex: summed per-turn
-   *  usage). Absent when the provider reported none. */
+  /** The run's OWN spend (ADR-0090): the sum of what its entries booked, not the session's cumulative total.
+   *  Absent when nothing was booked or computed. */
   tokens?: RunTokens;
   /** Tools the governor or a rule refused during the run (names only, never inputs). Claude only. */
   permissionDenials?: Array<{ tool: string }>;
+  /** The first main-thread call of the query (fresh or resumed): its input side and model (W4 §4.2). */
+  firstCall?: TallySpan["firstCall"];
+  /** The rule of the run's first spend entry (ADR-0090). */
+  spendRule?: SpendRule;
 }
 
 /** Token counts for a run. The metric the plan reports in (W0.7) — never dollars. */
@@ -782,8 +792,130 @@ function observe(fn: () => void): void {
   }
 }
 
+/** The CLI's refusal of a helper spawn over its concurrency cap (verified, docs/sdk-notes.md). */
+export const SUBAGENT_REFUSED_PREFIX = "Concurrent subagent limit reached";
+/** The tools whose spawn the CLI can refuse. */
+const HELPER_SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
+
+/** The labels of a run launched with none (spec §4.4 point 7). */
+const UNLABELLED: SpendLabels = { source: "unlabelled", workClass: "background" };
+/** One `spend_unlabelled` event per (source, local day): the keys already recorded in this process. */
+const unlabelledNoted = new Set<string>();
+export function resetSpendUnlabelledNotes(): void {
+  unlabelledNoted.clear();
+}
+function localDay(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** The text of a tool_result's content (a string, or an array of text blocks). */
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((b) => (b && typeof b === "object" && typeof (b as { text?: unknown }).text === "string" ? (b as { text: string }).text : "")).join("");
+}
+
+/** One run's spend accounting (W4 §4.4, ADR-0090): books one entry per Claude result, Codex turn or partial span,
+ *  and keeps the run's own spend. Never throws: a sink that throws is reported once and the delta is computed here. */
+interface SpendRun {
+  tally: StreamTally;
+  /** A Claude `result`: its reading (undefined when `modelUsage` was unusable) and the streamed span since the last one. */
+  result(sessionId: string, reading: Reading | undefined): void;
+  /** A Codex `turn.completed`. */
+  turn(sessionId: string, usage: unknown): void;
+  /** Streamed usage that no result closed (an interrupt, a crash, or messages after the last result). */
+  flushPartial(sessionId: string): void;
+  tokens(): RunTokens | undefined;
+  costUsd(): number | undefined;
+  /** The optional RunResult fields; only those with a value. */
+  fields(): Pick<RunResult, "tokens" | "firstCall" | "spendRule">;
+}
+
+function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: RunHandlers): SpendRun {
+  const sink = deps.spend?.sink ?? spendSink();
+  const labels = deps.spend?.labels ?? UNLABELLED;
+  const runKey = randomUUID();
+  const tally = createStreamTally();
+  let seq = 0;
+  let previous: Reading | undefined;
+  let own: Reading | undefined;
+  let firstCall: TallySpan["firstCall"];
+  let spendRule: SpendRule | undefined;
+  let faultReported = false;
+
+  const noteUnlabelled = (at: number): void => {
+    if (deps.spend) return;
+    const key = `${labels.source}|${localDay(at)}`;
+    if (unlabelledNoted.has(key)) return;
+    unlabelledNoted.add(key);
+    observe(() => handlers.onEvent?.("spend_unlabelled", { source: labels.source, day: localDay(at) }));
+  };
+
+  const book = (sessionId: string, reading: Reading | undefined, span: TallySpan): void => {
+    seq++;
+    const first = seq === 1;
+    const prev = first ? undefined : previous;
+    if (span.firstCall && !firstCall) firstCall = span.firstCall;
+    const compute = (): Delta =>
+      reading
+        ? spendDelta({ provider, reading, streamed: span.streamed, first, resumed: !!deps.resume, previous: prev })
+        : partialDelta(prev, span.streamed);
+    let delta: Delta;
+    if (sink) {
+      const at = Date.now();
+      noteUnlabelled(at);
+      try {
+        delta = sink.book({
+          provider, sessionId, runKey, seq, at, span, first, labels,
+          ...(deps.resume ? { resumedFrom: deps.resume } : {}),
+          ...(reading ? { reading } : {}),
+          ...(prev ? { previous: prev } : {}),
+        });
+      } catch (err) {
+        if (!faultReported) {
+          faultReported = true;
+          observe(() => handlers.onEvent?.("spend_sink_error", { error: err instanceof Error ? err.message : String(err) }));
+        }
+        delta = compute();
+      }
+    } else {
+      delta = compute();
+    }
+    own = sumReadings(own, delta.spent);
+    previous = delta.booked;
+    spendRule ??= delta.rule;
+  };
+
+  const tokens = (): RunTokens | undefined =>
+    own ? { input: own.input, output: own.output, cacheRead: own.cacheRead, cacheCreation: own.cacheCreation } : undefined;
+
+  return {
+    tally,
+    result(sessionId, reading) {
+      const span = tally.take();
+      if (reading) book(sessionId, reading, span);
+      else if (span.firstCall && !firstCall) firstCall = span.firstCall;
+    },
+    turn(sessionId, usage) {
+      const reading = codexReading(usage);
+      if (reading) book(sessionId, reading, { streamed: reading, apiCalls: 0, subagentCalls: 0 });
+    },
+    flushPartial(sessionId) {
+      if (tally.pending()) book(sessionId, undefined, tally.take());
+    },
+    tokens,
+    costUsd: () => own?.costUsd,
+    fields() {
+      const t = tokens();
+      return { ...(t ? { tokens: t } : {}), ...(firstCall ? { firstCall } : {}), ...(spendRule ? { spendRule } : {}) };
+    },
+  };
+}
+
 // Drain the SDK message stream into a RunResult, forwarding assistant text to the channel.
-async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Promise<RunResult> {
+async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps: RunDeps = {}): Promise<RunResult> {
   let ok = false;
   let sessionId = "";
   let summary = "";
@@ -793,8 +925,8 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
   let resumeMissing = false; // the SDK rejected our resume id — recoverable by starting fresh
   const toolShortById = new Map<string, string>(); // tool_use id -> short name, to gate its later result
   // modelUsage on a Claude result is CUMULATIVE for this query() (SDK: "read the latest result rather than
-  // summing"), like total_cost_usd — so the latest usable report wins; a result without one keeps it.
-  let tokens: RunTokens | undefined;
+  // summing"), like total_cost_usd. Each result is booked as a delta (ADR-0090); the run's own spend is the sum.
+  const spend = createSpendRun("claude", deps, handlers);
   let permissionDenials: Array<{ tool: string }> | undefined;
 
   try {
@@ -809,8 +941,12 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
         // The API-error fallback: the CLI gives up after its own retries and emits an assistant
         // message carrying the error kind. Remember it — the result that follows only has a status.
         if (typeof msg.error === "string") apiError = msg.error as ApiErrorKind;
-        const message = msg.message as { content?: unknown; usage?: Record<string, number>; model?: string } | undefined;
-        if (message?.usage) observe(() => handlers.onUsage?.(message.model, message.usage!));
+        const message = msg.message as { id?: string; content?: unknown; usage?: Record<string, number>; model?: string } | undefined;
+        if (message?.usage) {
+          const mainThread = typeof msg.parent_tool_use_id !== "string"; // the SDK sets it on helper frames
+          observe(() => spend.tally.add({ id: message.id, model: message.model, mainThread, usage: message.usage! }));
+          observe(() => handlers.onUsage?.(message.model, message.usage!, mainThread));
+        }
         const content = message?.content;
         if (Array.isArray(content)) {
           for (const b of content as Array<{ type?: string; text?: string; name?: string; input?: unknown; id?: string }>) {
@@ -838,6 +974,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
             if (b?.type !== "tool_result") continue;
             observe(() => handlers.onToolResult?.(b.tool_use_id, b.is_error === true, typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "")));
             const short = b.tool_use_id ? toolShortById.get(b.tool_use_id) : undefined;
+            if (short && HELPER_SPAWN_TOOLS.has(short) && toolResultText(b.content).startsWith(SUBAGENT_REFUSED_PREFIX)) {
+              observe(() => handlers.onEvent?.("subagent_refused", { tool: short }));
+            }
             if (!short || RESULT_SILENT_TOOLS.has(short)) continue; // unknown or low-signal → stay quiet
             const preview = toolResultPreview(b.content);
             if (preview) handlers.onMessage(`${b.is_error ? "⚠️ ↳" : "↳"} ${preview}`, "tool");
@@ -894,12 +1033,12 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
         costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : 0;
         handlers.onCost?.(costUsd);
         reportContextWindows(msg.modelUsage, handlers.onContextWindow);
-        tokens = sumModelUsage(msg.modelUsage) ?? tokens;
+        spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd));
         permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
         // watchdog must not treat this as silence or a grinding activity (F1).
         handlers.onActivity?.("waiting");
-        handlers.onTurnComplete?.({ ok, sessionId, summary, costUsd, apiError: turnError });
+        handlers.onTurnComplete?.({ ok, sessionId, summary, costUsd: spend.costUsd() ?? costUsd, apiError: turnError });
         lastApiError = turnError;
         apiError = undefined; // reset per-turn so this turn's throttle can't taint the next turn
       }
@@ -917,7 +1056,9 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers): Prom
     }
   }
 
-  return { ok, sessionId, summary, costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...(tokens ? { tokens } : {}), ...(permissionDenials ? { permissionDenials } : {}) };
+  // Streamed usage no result closed (an interrupt, a crash, or messages after the last result): one partial entry.
+  spend.flushPartial(sessionId);
+  return { ok, sessionId, summary, costUsd: spend.costUsd() ?? costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...spend.fields(), ...(permissionDenials ? { permissionDenials } : {}) };
 }
 
 /** Tool names from a result's `permission_denials`; undefined when none has a string `tool_name`. */
@@ -1240,6 +1381,7 @@ async function consumeCodexTurn(
   thread: CodexThreadLike,
   input: string,
   handlers: RunHandlers,
+  spend: SpendRun,
   signal?: AbortSignal,
 ): Promise<RunResult> {
   let ok = false;
@@ -1247,7 +1389,6 @@ async function consumeCodexTurn(
   let summary = "";
   let apiError: ApiErrorKind | undefined;
   let sessionConflict = false;
-  let tokens: RunTokens | undefined; // Codex usage is per turn: summed over the turns of this run
 
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
@@ -1276,7 +1417,7 @@ async function consumeCodexTurn(
           }
         }
       } else if (event.type === "turn.completed") {
-        tokens = addTokens(tokens, codexUsageTokens(event.usage));
+        spend.turn(sessionId || thread.id || "", event.usage); // one `turn` entry per turn (ADR-0090)
         ok = !sessionConflict;
         handlers.onActivity?.("waiting");
         const result = { ok, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}) };
@@ -1307,7 +1448,7 @@ async function consumeCodexTurn(
     else handlers.onEvent?.("worker_error", { provider: "codex", error: reason });
   }
 
-  return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}), ...(tokens ? { tokens } : {}) };
+  return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}), ...spend.fields() };
 }
 
 function createTextTurnQueue(first: string) {
@@ -1485,7 +1626,7 @@ async function runClaudeOrder(
     const h = withShellFolders(handlers, shells, order.folder);
     const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox, ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
-    return consumeStream(query({ prompt: order.task, options }), h);
+    return consumeStream(query({ prompt: order.task, options }), h, d);
   };
   const first = await run(deps);
   if (!first.resumeMissing || !deps.resume) return first;
@@ -1520,7 +1661,7 @@ async function runCodexOrder(
       const client = await makeCodexClient(turn.deps, order.folder, handlers, bridges);
       const options = codexThreadOptions(order, turn.deps);
       const thread = turn.deps.resume ? client.resumeThread(turn.deps.resume, options) : client.startThread(options);
-      return await consumeCodexTurn(thread, codexTurnInput(order.task, turn.deps), handlers, turn.deps.abortController?.signal);
+      return await consumeCodexTurn(thread, codexTurnInput(order.task, turn.deps), handlers, createSpendRun("codex", turn.deps, handlers), turn.deps.abortController?.signal);
     } finally {
       await Promise.all(bridges.map((bridge) => bridge.close()));
     }
@@ -1621,7 +1762,7 @@ function startClaudeOrder(
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
     queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox, ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
-    return consumeStream(queryObj, tracked);
+    return consumeStream(queryObj, tracked, d);
   };
 
   const done = (async () => {
@@ -1729,6 +1870,7 @@ function startCodexOrder(
     reportCodexExternalMcp(deps, handlers);
     let final: RunResult = { ok: false, sessionId: deps.resume ?? "", summary: "", costUsd: 0 };
     let threadId = deps.resume;
+    const spend = createSpendRun("codex", deps, handlers); // one run across the session's turns
     try {
       for (;;) {
         const next = await queue.next();
@@ -1747,7 +1889,7 @@ function startCodexOrder(
             turnSince = Date.now();
             turnActive = true;
             observe(() => handlers.onTurnStart?.(1));
-            const turn = await consumeCodexTurn(thread, codexTurnInput(next, turnDeps.deps), handlers, currentAbort.signal);
+            const turn = await consumeCodexTurn(thread, codexTurnInput(next, turnDeps.deps), handlers, spend, currentAbort.signal);
             final = { ...turn, sessionId: turn.sessionId || threadId || "" };
             if (turn.sessionId) threadId = turn.sessionId;
             turnActive = false;
