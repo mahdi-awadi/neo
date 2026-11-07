@@ -35,7 +35,7 @@ export interface ExactLookup {
   /** Refs that start with this (a decision id prefix). */
   prefix?: string;
   /** Sources whose meta names this todo, order or thread. */
-  meta?: { field: "todo" | "order" | "thread"; value: string | number };
+  meta?: { field: "todo" | "order" | "thread" | "adr"; value: string | number };
   /** An FTS5 query on `body`: a sha prefix, or a PNR-like code as a phrase. */
   fts?: string;
 }
@@ -50,6 +50,8 @@ export function exactLookup(t: IdToken): ExactLookup {
       return { refs: [], prefix: `dec:${t.value}` };
     case "todo":
       return { refs: [`todo:${t.value}`], meta: { field: "todo", value: Number(t.value) } };
+    case "adr":
+      return { refs: [], meta: { field: "adr", value: t.value } };
     case "plan":
       return { refs: [`plan:${t.value}`] };
     case "note":

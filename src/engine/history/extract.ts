@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { CONTINUATION_MARK } from "../todo-title";
 import { VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
+import { TRAILERS_END, TRAILERS_START } from "../trailers";
 import { normalize } from "./normalize";
 
 /** A sha-256 hex of `text`: the hash of a chunk, a source or a paragraph. */
@@ -38,7 +39,7 @@ export function findShas(text: string): string[] {
   return [...new Set(shaSpans(text).map((s) => s.value))];
 }
 
-export type IdKind = "ref" | "order" | "decision" | "todo" | "plan" | "note" | "thread" | "sha" | "pnr";
+export type IdKind = "ref" | "order" | "decision" | "todo" | "plan" | "note" | "thread" | "sha" | "pnr" | "adr";
 
 export interface IdToken extends Span {
   kind: IdKind;
@@ -46,9 +47,23 @@ export interface IdToken extends Span {
   value: string;
 }
 
+const ADR_DIGITS = 4;
+
 /** The id rules, highest priority first. A later rule never takes a span an earlier one took. */
 const ID_RULES: Array<{ kind: IdKind; re: RegExp; value: (m: RegExpMatchArray) => string | undefined }> = [
   { kind: "ref", re: /\b(?:todo|order|result|msg|plan|note|att|dec|mem|line):[0-9a-z-]+/gi, value: (m) => m[0].toLowerCase() },
+  // W7 refs of the why sources: `inc:12`, `cause:3`, and the repo refs `<kind>:<project>/<path>` (a project has no
+  // `/`; the match ends on a character that is not trailing punctuation). Only the kind is case-folded.
+  { kind: "ref", re: /\b(?:inc|cause):\d{1,9}\b/gi, value: (m) => m[0].toLowerCase() },
+  {
+    kind: "ref",
+    re: /\b(?:commit|adr|term|memory):[^\s/:]+\/\S*[^\s.,;:)\]]/gi,
+    value: (m) => m[0].replace(/^[a-z]+/i, (k) => k.toLowerCase()),
+  },
+  // `incident #12` is ref `inc:12`; before the todo rules, so it is never read as todo 12.
+  { kind: "ref", re: /\bincident\s+#?(\d{1,9})\b/gi, value: (m) => `inc:${m[1]}` },
+  // `ADR 67`, `adr-0067`: the number, zero-padded to 4 digits like the stored adr meta.
+  { kind: "adr", re: /\badr[- ]?(\d{1,5})\b/gi, value: (m) => m[1]!.padStart(ADR_DIGITS, "0") },
   { kind: "order", re: UUID, value: (m) => m[0].toLowerCase() },
   { kind: "decision", re: /#([0-9a-f]{8})(?![0-9A-Za-z_])/gi, value: (m) => (/[a-f]/i.test(m[1]!) ? m[1]!.toLowerCase() : undefined) },
   { kind: "todo", re: /(?<![\w#])#(\d{1,9})(?!\w)/g, value: (m) => m[1] },
@@ -107,6 +122,8 @@ const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
   // brief-sections.ts, appended after the brief (WCCA W1, spec §6.4): built from the exported markers.
   { builder: "verbatimSection", re: between(VERBATIM_START, VERBATIM_END) },
   { builder: "verificationSection", re: between(VERIFICATION_START, VERIFICATION_END) },
+  // trailers.ts trailersSection (WCCA W7, spec §8.3): the per-order commit trailer lines, after the brief.
+  { builder: "trailersSection", re: between(TRAILERS_START, TRAILERS_END) },
 ];
 
 /** `text` without the engine blocks, trimmed. */

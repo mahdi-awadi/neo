@@ -159,3 +159,28 @@ test("engine blocks: the verification and verbatim sections strip to the brief (
   })}`;
   expect(stripEngineBlocks(`${briefWithProjectDocs(TASK)}\n\n${sections}`)).toBe(TASK);
 });
+
+test("ids (W7 K.4): ADR numbers, incident and cause refs, and full repo refs", () => {
+  const kinds = (q: string) => findIdTokens(q).map((t) => [t.kind, t.value]);
+  expect(kinds("ADR 67")).toEqual([["adr", "0067"]]);
+  expect(kinds("adr-0067")).toEqual([["adr", "0067"]]);
+  expect(kinds("see Adr12345 now")).toEqual([["adr", "12345"]]);
+  expect(kinds("incident #12")).toEqual([["ref", "inc:12"]]); // never todo 12
+  expect(kinds("Incident 7")).toEqual([["ref", "inc:7"]]);
+  expect(kinds("inc:12 cause:3")).toEqual([["ref", "inc:12"], ["ref", "cause:3"]]);
+  expect(kinds("INC:12")).toEqual([["ref", "inc:12"]]);
+  expect(kinds("commit:neo/0123456789abcdef0123456789abcdef01234567.")).toEqual([["ref", "commit:neo/0123456789abcdef0123456789abcdef01234567"]]);
+  expect(kinds("(adr:neo/docs/adr/0067-x.md),")).toEqual([["ref", "adr:neo/docs/adr/0067-x.md"]]);
+  expect(kinds("term:neo/CONTEXT.md#Run-Commit;")).toEqual([["ref", "term:neo/CONTEXT.md#Run-Commit"]]);
+  expect(kinds("memory:neo/feedback_x.md]")).toEqual([["ref", "memory:neo/feedback_x.md"]]);
+  expect(kinds("Neo-Todo: 1189")).toEqual([["todo", "1189"]]);
+  expect(kinds("adr: nothing")).toEqual([]);
+});
+
+test("engine blocks: the trailers section strips to the brief (T.5), tested against the real builder", async () => {
+  const { trailersSection, trailerSetFor } = await import("../src/engine/trailers");
+  const set = trailerSetFor({ threadId: 5, todoId: 1189, orderId: "abcdef0123456789", planId: undefined });
+  for (const mode of ["ask", "require"] as const) {
+    expect(stripEngineBlocks(`${briefWithProjectDocs(TASK)}\n\n${trailersSection(set, mode)}`)).toBe(TASK);
+  }
+});

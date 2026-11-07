@@ -139,7 +139,7 @@ export interface HistoryStore {
   /** Refs that start with `prefix` (a decision id prefix), in ref order. */
   refsWithPrefix(prefix: string, limit: number): string[];
   /** Refs whose meta names this todo, order or thread, newest first. */
-  refsByMeta(field: "todo" | "order" | "thread", value: string | number, limit: number): string[];
+  refsByMeta(field: "todo" | "order" | "thread" | "adr", value: string | number, limit: number): string[];
   /** The chunks behind Qdrant point ids (any tag), in the order of `pointIds`; unknown ids are left out. */
   chunksByPointIds(pointIds: string[]): Array<{ pointId: string; chunkId: number; ref: string; textHash: string }>;
   /** Which of `pointIds` this file does not know (Qdrant orphans). */
@@ -459,7 +459,7 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     refsByMeta(field, value, limit) {
-      const path = { todo: "$.todo", order: "$.order", thread: "$.thread" }[field];
+      const path = { todo: "$.todo", order: "$.order", thread: "$.thread", adr: "$.adr" }[field];
       return (
         db.query(`SELECT ref FROM sources WHERE json_extract(meta, ?) = ? ORDER BY at DESC, ref LIMIT ?`).all(path, value, limit) as Array<{ ref: string }>
       ).map((r) => r.ref);
