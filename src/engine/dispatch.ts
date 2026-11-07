@@ -110,7 +110,8 @@ import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
-import { QUERY_KINDS, type HistoryCfg } from "./history/defaults";
+import { QUERY_KINDS, TRAILERS_DEFAULTS, type HistoryCfg } from "./history/defaults";
+import { trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
 import { repliedContextBrief } from "./reply-routing";
 import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
@@ -1324,6 +1325,14 @@ export async function dispatchToProject(
         }), { folder });
       if (section) sections.push(section);
     }
+    // Neo's commit trailers (W7 spec §8.3): per order, after the brief and the verification section. Customer lanes never.
+    const trailerCfg = deps.historyCfg?.trailers ?? TRAILERS_DEFAULTS;
+    const trailerMode: TrailerMode = customer ? "off" : trailerCfg.projects[basename(folder)] ?? trailerCfg.mode;
+    const trailerSet = trailerMode === "off" ? undefined : faults.guard("dispatch.trailers", () => {
+      const planId = todoId === undefined ? undefined : deps.ledger.todoById(todoId)?.planId;
+      return trailerSetFor({ orderId: order.id, ...(cause ? { threadId: cause.threadId } : {}), ...(todoId !== undefined ? { todoId } : {}), ...(planId !== undefined ? { planId } : {}) });
+    }, { folder });
+    if (trailerSet && trailerMode !== "off") sections.push(trailersSection(trailerSet, trailerMode));
     if (sections.length > 0) {
       order.task = `${order.task}\n\n${sections.join("\n\n")}`;
       faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
@@ -1342,7 +1351,7 @@ export async function dispatchToProject(
         ? faults.guard("dispatch.runBaseline", () => readRunBaseline(order.folder), { folder: order.folder }) ?? { kind: "failed", error: "an engine fault, reported" }
         : undefined;
     const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
-    const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(folder, deps.commitFinish!, realCommitFinishGit, baseline), { folder }) : undefined;
+    const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(folder, deps.commitFinish!, realCommitFinishGit, baseline, trailerSet), { folder }) : undefined;
     /** A smaller order runs big after all (fail closed): the big preamble in place of the small one. */
     const runBig = (why: string): void => {
       const big = briefForSize("big", workerTask);

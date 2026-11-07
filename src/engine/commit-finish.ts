@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { git, headOf } from "./git-read";
 import { uncommittedIn } from "./dispatch-report";
 import { repoOf } from "./plan-execute";
+import { trailerLines, type TrailerSet } from "./trailers";
 
 /** Config `commitFinish` (docs/CONFIG.md). */
 export interface CommitFinishCfg {
@@ -44,12 +45,14 @@ function fileList(files: string[]): string {
 }
 
 /** The fixed follow-up (ADR-0037 §1). */
-export function commitFinishBrief(files: string[]): string {
-  return (
+export function commitFinishBrief(files: string[], trailers?: readonly string[]): string {
+  const base =
     `Your run ended with uncommitted changes: ${fileList(files)}. ` +
     "Finish now: run the project's checks that apply, then commit your work with a clear message (never `--no-verify`), " +
-    "or, if a change must not be committed, say why. Then end."
-  );
+    "or, if a change must not be committed, say why.";
+  // W7 (spec §8.3): when the project asks for trailers, the commit this follow-up makes carries them. Absent → today's text.
+  if (!trailers?.length) return `${base} Then end.`;
+  return `${base} End the message with the Neo trailers of this order, as the last paragraph (git trailers):\n${trailers.join("\n")}\nThen end.`;
 }
 
 /** What the commit finish achieved, read from git after the run. */
@@ -184,6 +187,7 @@ export function createCommitFinish(
   cfg: CommitFinishCfg,
   g: CommitFinishGit = realCommitFinishGit,
   baseline: RunBaseline | undefined = cfg.enabled ? runBaseline(folder, g) : undefined,
+  trailers?: TrailerSet,
 ): CommitFinish {
   const matchers = cfg.ignore.map((p) => new Bun.Glob(p));
   const root = cfg.enabled ? baseline?.root : undefined;
@@ -222,7 +226,7 @@ export function createCommitFinish(
       const timer = setTimeout(() => drop(), cfg.holdMaxMs);
       timer.unref?.();
       void done.then(() => clearTimeout(timer));
-      return { brief: commitFinishBrief(files), files };
+      return { brief: commitFinishBrief(files, trailers ? trailerLines(trailers) : undefined), files };
     },
     nudged: () => sent,
     end() {

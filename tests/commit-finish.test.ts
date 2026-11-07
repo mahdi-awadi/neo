@@ -209,3 +209,15 @@ test("inRepo: an empty .git folder above is not a repository; one with HEAD, or 
   expect(realCommitFinishGit.inRepo!(sub)).toBe(true);
   rmSync(root, { recursive: true, force: true });
 });
+
+test("W7 T.9: commitFinishBrief names the trailer lines when given, and is today's text without them", () => {
+  const files = ["a.ts"];
+  const today = commitFinishBrief(files);
+  expect(commitFinishBrief(files, [])).toBe(today);
+  expect(commitFinishBrief(files, undefined)).toBe(today);
+  const t = commitFinishBrief(files, ["Neo-Trace: m4f2", "Neo-Todo: 1189", "Neo-Plan: none"]);
+  expect(t.startsWith(today.replace(/ Then end\.$/, ""))).toBe(true);
+  expect(t).toContain("End the message with the Neo trailers of this order, as the last paragraph (git trailers):");
+  expect(t).toContain("Neo-Trace: m4f2\nNeo-Todo: 1189\nNeo-Plan: none");
+  expect(t.endsWith("Then end.")).toBe(true);
+});

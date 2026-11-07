@@ -1353,7 +1353,7 @@ Removed: `src/engine/memory.ts`, `src/engine/memory-tool.ts`, `src/engine/memory
 - [ ] T18 (H) Worker and Telegram rendering — files: `src/engine/history/tool-text.ts`, `src/engine/history/operator.ts`; tests: `tests/history-tool-text-w7.test.ts` (P.7 text half)
 - [ ] T19 (H) Console History tab: kinds, badges, stale lines, forget note, AR+EN — files: `src/frontends/web/history.ts`, `src/frontends/web/locales/{en,ar}/console.json`; tests: `tests/web-history-w7.test.ts` + RTL screenshot (P.7 console half)
 - [x] T20 (R) `run-commits.ts` and recording at dispatch run end and operator turn end — files: `src/engine/run-commits.ts`, `src/engine/dispatch.ts`, `src/engine/pipeline.ts`; tests: `tests/run-commits.test.ts` (T.1–T.3, T.10)
-- [ ] T21 (R) The trailers section and the commit finish line — files: `src/engine/dispatch.ts`, `src/engine/commit-finish.ts`; tests: `tests/dispatch-trailers.test.ts`, `tests/commit-finish.test.ts` (appended) (T.4, T.5, T.9)
+- [x] T21 (R) The trailers section and the commit finish line — files: `src/engine/dispatch.ts`, `src/engine/commit-finish.ts`; tests: `tests/dispatch-trailers.test.ts`, `tests/commit-finish.test.ts` (appended) (T.4, T.5, T.9)
 - [ ] T22 (R) The trailer finish, the result line, the events — files: `src/engine/dispatch.ts`, `src/engine/dispatch-report.ts`; tests: `tests/dispatch-trailer-finish.test.ts` (T.7)
 - [ ] T23 (R) W1 evidence `trailers` for `require` — files: `src/engine/verify-profile.ts`, `src/engine/verify-producers.ts`, `src/engine/verify.ts`, `src/engine/dispatch.ts`; tests: `tests/verify-trailers.test.ts` (T.8)
 - [x] T24 (M) `/memory` views — files: `src/engine/commands.ts`; tests: `tests/commands-memory.test.ts` (M.3, M.4)
