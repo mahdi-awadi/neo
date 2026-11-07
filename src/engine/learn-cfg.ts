@@ -44,6 +44,10 @@ export const AUTO_MEMORY_DEFAULTS: Readonly<AutoMemoryCfg> = {
   tidy: { cron: "", keepTypes: ["feedback", "user"], maxNoteChanges: 0, maxTokens: 300_000, proposalDir: "data/proposals", keepDays: 90 },
 };
 
+/** The effective auto-memory settings: config over the defaults (one resolver for `/memory`, the console and the panel). */
+export const autoMemoryCfgOf = (cfg: { autoMemory?: Partial<AutoMemoryCfg> } | undefined): AutoMemoryCfg =>
+  cfg?.autoMemory ? { ...AUTO_MEMORY_DEFAULTS, ...cfg.autoMemory } : { ...AUTO_MEMORY_DEFAULTS };
+
 export const RULE_PROPOSAL_KINDS = ["rule_line", "check", "policy_rule"] as const;
 export type RuleProposalKind = (typeof RULE_PROPOSAL_KINDS)[number];
 

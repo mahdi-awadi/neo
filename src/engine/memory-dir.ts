@@ -327,3 +327,13 @@ export function removeNote(dir: string, fs: NoteFs, file: string, trashDir: stri
     throw e;
   }
 }
+
+/** What the `/memory` views, `/correct` and the console Memory panel read (W7 §11). A leaf type: the project view
+ *  and the history code must not import the commands module (customer firewall: history never reaches the inbox). */
+export interface MemoryViewDeps {
+  repos(): Array<{ project: string; dir: string | undefined }>;
+  fs?: NoteFs;
+  indexed?(project: string): number | undefined;
+  /** The company's repository: `/correct` writes there when no project is named, replied to or focused. */
+  company?: string;
+}

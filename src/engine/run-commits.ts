@@ -15,7 +15,7 @@ import { COMMIT_LOG_FORMAT, parseCommitLog } from "./history/repo-parse";
 import { RUN_COMMITS_DEFAULTS, TRAILERS_DEFAULTS, type HistoryCfg, type RunCommitsCfg } from "./history/defaults";
 import { repoOf } from "./plan-execute";
 import type { Ledger, NewRunCommit } from "./ledger";
-import { checkTrailers, trailerSetFor, type TrailerMode, type TrailerValues } from "./trailers";
+import { checkTrailers, trailerModeFor, trailerSetFor, type TrailerMode, type TrailerValues } from "./trailers";
 
 /** One non-merge commit of a run. `at` is the committer time, ms. */
 export interface OwnCommit { sha: string; at: number; trailers: TrailerValues }
@@ -66,7 +66,7 @@ export function runCommitsEnv(history: HistoryCfg | undefined, project: string, 
   return {
     read: read ?? createGitRead({ timeoutMs: engineTimeouts().gitReadMs }),
     cfg: history?.runCommits ?? RUN_COMMITS_DEFAULTS,
-    trailerMode: trailers.projects[project] ?? trailers.mode,
+    trailerMode: trailerModeFor(trailers, project),
     now,
   };
 }

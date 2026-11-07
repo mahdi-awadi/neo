@@ -7,7 +7,7 @@
 // proposal read). The attention item's facts carry `{project, dir, hash}`; the HASH in the ledger is the trusted copy,
 // so a proposal file changed on disk since it was written is refused at Apply (fail closed).
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AutoMemoryCfg } from "./learn-cfg";
 import type { AttentionActionResult } from "./attention-actions";
@@ -40,7 +40,12 @@ export interface ProposalDeps {
   fs?: NoteFs;
   /** The rule proposals' seams (T31); absent = `propose_rule` answers that it is not available. */
   rules?: RuleDeps;
+  /** A new tidy card was raised (spec §9.7): the daemon sends the proposal's `tidy.diff` with it. A throw is contained. */
+  announce?: (card: TidyCard) => void;
 }
+
+/** What `announce` gets: the raised item and where its diff file is. */
+export interface TidyCard { id: number; project: string; title: string; diffPath: string }
 
 /** What a rule proposal (`corrections-review`, spec §10) needs besides the store. */
 export interface RuleDeps {
@@ -220,7 +225,34 @@ export function raiseTidyProposal(deps: ProposalDeps, t: TidyInput, before: DirS
     },
   }, now, { reopenOnChange: true });
   deps.ledger.recordEvent("memory_tidy_proposed", { folder: before.dir, at: now, data: { project: before.project, hash: layout.hash, dir: layout.dirName } });
+  try {
+    deps.announce?.({ id, project: before.project, title: `memory tidy proposed for ${before.project}: ${s.removed} removed, ${s.rewritten} rewritten`, diffPath: join(proposalRoot(deps), layout.dirName, "tidy.diff") });
+  } catch { /* the card is also in the digest and the console: the proposal stands */ }
   return { ok: true, text: `proposal ${layout.dirName} recorded as attention item #${id}`, id, dir: layout.dirName };
+}
+
+/** Retention (`autoMemory.tidy.keepDays`): remove proposal folders whose stamp is older than that, except the folder an
+ *  open `memory_tidy` item still points at. Returns the names removed; best effort, a failure keeps the folder. */
+export function pruneProposals(deps: ProposalDeps): string[] {
+  const fs = fsOf(deps);
+  const root = proposalRoot(deps);
+  const cutoff = deps.now() - deps.cfg.tidy.keepDays * 86_400_000;
+  const inUse = new Set<string>();
+  for (const t of deps.targets()) {
+    for (const r of deps.ledger.attentionRows(t.project, "loop")) {
+      if (r.kind === MEMORY_TIDY_KIND && r.resolvedAt === undefined) inUse.add(factStr(r, "dir"));
+    }
+  }
+  const removed: string[] = [];
+  for (const name of fs.list(root)) {
+    const m = DIR_NAME.exec(name);
+    const s = /(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(name);
+    if (!m || !s || inUse.has(name)) continue;
+    const at = Date.UTC(+s[1]!, +s[2]! - 1, +s[3]!, +s[4]!, +s[5]!, +s[6]!);
+    if (!(at < cutoff)) continue;
+    try { rmSync(join(root, name), { recursive: true, force: true }); removed.push(name); } catch { /* keep it */ }
+  }
+  return removed.sort();
 }
 
 interface Done { file: string; original: string | undefined; trashed?: string }

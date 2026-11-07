@@ -113,7 +113,7 @@ import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
 import { QUERY_KINDS, RUN_COMMITS_DEFAULTS, TRAILERS_DEFAULTS, type HistoryCfg } from "./history/defaults";
-import { checkTrailers, trailerFinishBrief, trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
+import { checkTrailers, trailerFinishBrief, trailerModeFor, trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
 import { repliedContextBrief } from "./reply-routing";
 import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
@@ -1331,7 +1331,7 @@ export async function dispatchToProject(
     }
     // Neo's commit trailers (W7 spec §8.3): per order, after the brief and the verification section. Customer lanes never.
     const trailerCfg = deps.historyCfg?.trailers ?? TRAILERS_DEFAULTS;
-    const trailerMode: TrailerMode = customer ? "off" : trailerCfg.projects[basename(folder)] ?? trailerCfg.mode;
+    const trailerMode: TrailerMode = customer ? "off" : trailerModeFor(trailerCfg, basename(folder));
     const trailerSet = trailerMode === "off" ? undefined : faults.guard("dispatch.trailers", () => {
       const planId = todoId === undefined ? undefined : deps.ledger.todoById(todoId)?.planId;
       return trailerSetFor({ orderId: order.id, ...(cause ? { threadId: cause.threadId } : {}), ...(todoId !== undefined ? { todoId } : {}), ...(planId !== undefined ? { planId } : {}) });

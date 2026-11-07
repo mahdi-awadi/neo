@@ -47,13 +47,14 @@ import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
-import { listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type NoteFs } from "./memory-dir";
+import { listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type MemoryViewDeps, type NoteFs } from "./memory-dir";
+export type { MemoryViewDeps } from "./memory-dir";
 import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import { groupKey } from "./corrections";
 import { createHash } from "node:crypto";
 import { noteCorrection } from "./escalation";
-import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
+import { autoMemoryCfgOf } from "./learn-cfg";
 
 export interface CommandDeps {
   registry: Registry;
@@ -120,13 +121,6 @@ export interface CommandDeps {
 
 /** What `/memory` reads: the tracked repositories with their auto-memory folder (undefined = auto-memory is off
  *  for the engine's workers), the file seam (default: the real one) and the history's note count per project. */
-export interface MemoryViewDeps {
-  repos(): Array<{ project: string; dir: string | undefined }>;
-  fs?: NoteFs;
-  indexed?(project: string): number | undefined;
-  /** The company's repository: `/correct` writes there when no project is named, replied to or focused. */
-  company?: string;
-}
 
 /** A tappable project in a /list result — frontends render these as buttons/rows. */
 export interface SelectableProject {
@@ -583,9 +577,6 @@ const memState = (s: MemoryHealth["index"]["state"]): string => (s === "ok" ? "o
 const memCut = (items: string[]): string =>
   items.length <= MEMORY_LIST_MAX ? items.join(", ") : `${items.slice(0, MEMORY_LIST_MAX).join(", ")} ${ltrIsolate(`+${items.length - MEMORY_LIST_MAX}`)}`;
 
-function memoryLimits(deps: CommandDeps): AutoMemoryCfg {
-  return deps.cfg?.autoMemory ? { ...AUTO_MEMORY_DEFAULTS, ...deps.cfg.autoMemory } : AUTO_MEMORY_DEFAULTS;
-}
 
 /** /memory — read-only views of the auto-memory folders (spec §9.3). `forget` and `tidy` are separate steps. */
 function memoryCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
@@ -609,9 +600,9 @@ function memoryCommand(args: string, chatId: number, deps: CommandDeps): Command
     const repo = named(project);
     if (!repo) return { text: `No tracked project named ${project}.` };
     if (!repo.dir) return { text: `${repo.project} · auto-memory is off.` };
-    return { text: memoryShow(repo.dir, file, fs, memoryLimits(deps).showChars) };
+    return { text: memoryShow(repo.dir, file, fs, autoMemoryCfgOf(deps.cfg).showChars) };
   }
-  const cfg = memoryLimits(deps);
+  const cfg = autoMemoryCfgOf(deps.cfg);
   const limits = { maxLines: cfg.indexMaxLines, maxBytes: cfg.indexMaxBytes, nearRatio: cfg.nearRatio };
   if (words.length === 0) {
     const lines: string[] = [];
@@ -705,7 +696,7 @@ export async function applyMemoryForget(card: MemoryForgetCard, deps: CommandDep
   const content = fs.stat(path) ? fs.read(path) : undefined;
   if (content === undefined) return `${card.file} is already gone: nothing to remove.`;
   if (sha256Of(content) !== card.sha256) return `${card.file} changed since the card was made: nothing removed. Send /memory forget again.`;
-  const cfg = memoryLimits(deps);
+  const cfg = autoMemoryCfgOf(deps.cfg);
   try {
     const trash = join(isAbsolute(cfg.trashDir) ? cfg.trashDir : join(deps.neoFolder ?? process.cwd(), cfg.trashDir), card.project);
     const r = removeNote(repo.dir, fs, card.file, trash, now);
@@ -749,7 +740,7 @@ function correctCommand(args: string, chatId: number, deps: CommandDeps, now: nu
   if (bad) return { text: `Not stored: ${bad}` };
   if (!deps.history) return { text: HISTORY_UNAVAILABLE };
 
-  const cfg = memoryLimits(deps);
+  const cfg = autoMemoryCfgOf(deps.cfg);
   const fs = mem.fs ?? nodeNoteFs;
   const thread = replied?.threadId !== undefined ? msgRef(replied.threadId) : undefined;
   let note: ReturnType<typeof writeFeedbackNote>;

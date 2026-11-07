@@ -32,8 +32,9 @@ import type { AttentionFacts, AttentionRow } from "./ledger";
 import { attentionClass, needsYou, type AttentionClass, type NeedsYouItem } from "./needs-you";
 import { DEFAULT_KEEP_PATTERNS } from "./decision-settle";
 import { listMemoryNotes, memoryHealth, nodeNoteFs } from "./memory-dir";
-import { AUTO_MEMORY_DEFAULTS, type AutoMemoryCfg } from "./learn-cfg";
-import type { MemoryViewDeps } from "./commands";
+import { type AutoMemoryCfg } from "./learn-cfg";
+import type { RepoTarget } from "./history/repo-feed";
+import type { MemoryViewDeps } from "./memory-dir";
 import { createHash } from "node:crypto";
 
 /** Recent threads a project view lists (spec §9). */
@@ -232,9 +233,10 @@ export interface MemoryPanelView {
   indexed?: number;
 }
 
-/** The effective auto-memory settings: config over the defaults (the `/memory` command resolves them the same way). */
-export const autoMemoryCfgOf = (cfg: { autoMemory?: Partial<AutoMemoryCfg> } | undefined): AutoMemoryCfg =>
-  cfg?.autoMemory ? { ...AUTO_MEMORY_DEFAULTS, ...cfg.autoMemory } : { ...AUTO_MEMORY_DEFAULTS };
+/** The memory seam `/memory`, the Telegram bot and the console panel share: the repo feed's newest targets and the company name. */
+export const memoryViewDepsOf = (targets: () => readonly RepoTarget[], company: string): MemoryViewDeps => ({
+  repos: () => targets().map((t) => ({ project: t.project, dir: t.memoryDir })), company,
+});
 
 /** One project's Memory panel, or undefined when the project is not among the tracked repositories. Never throws
  *  (ADR-0010): an unreadable folder reads as empty. Every path comes from `mem.repos()`, never from a request. */

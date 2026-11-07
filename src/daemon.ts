@@ -58,6 +58,8 @@ import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { retiredMemoryAlert } from "./engine/learn-cfg";
+import { pruneProposals, type TidyCard } from "./engine/proposals";
+import { memoryViewDepsOf } from "./engine/project-view";
 import { requireWithoutVerify } from "./engine/trailers";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
@@ -77,7 +79,7 @@ import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
-import { startTelegram, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard } from "./frontends/telegram";
+import { startTelegram, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
 import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
@@ -661,7 +663,18 @@ async function main(): Promise<void> {
   const proposalDeps = cfg.autoMemory
     ? {
         ledger, cfg: cfg.autoMemory, root: neoFolder, now: Date.now, targets: () => repoTargetList,
-        ...(cfg.corrections ? { rules: { cfg: cfg.corrections, policyRules: false, ...(cfg.verify ? { verify: cfg.verify } : {}) } } : {}),
+        // The memory_tidy card goes to the operator with the proposal's tidy.diff as a file (spec §9.7).
+        ...(operatorApi ? { announce: (c: TidyCard) => {
+          const row = ledger.attentionById(c.id);
+          if (!row) return;
+          const post = createTidyCardPoster(operatorApi, () => cfg.decisionsChatId ?? admin.adminId(), (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours);
+          void post({ ...c, actions: attentionActions(row) });
+        } } : {}),
+        // `addPolicyRule` stays unwired until W5 builds the policy rule store (`policy_rule` is refused until then).
+        ...(cfg.corrections ? { rules: {
+          cfg: cfg.corrections, policyRules: false, ...(cfg.verify ? { verify: cfg.verify } : {}),
+          ...(history ? { remember: (text: string, project: string) => history.remember({ text, project, by: "operator", session: "proposal" }) } : {}),
+        } } : {}),
       }
     : undefined;
   const proposerDeps: ProposerDeps | undefined = proposalDeps ? { proposals: proposalDeps, ...(history ? { history } : {}) } : undefined;
@@ -675,6 +688,8 @@ async function main(): Promise<void> {
       cfg, store: ledger, trace, alert: alertOperator, ...(proposerDeps ? { proposer: proposerDeps } : {}),
     }).catch((e) => faults.report("loop.memoryTidy", e, { loop: def.name })), { loop: def.name });
   };
+  // One memory seam for `/memory` (Telegram) and the console Memory panel.
+  const memoryView = memoryViewDepsOf(() => repoTargetList, basename(neoFolder));
   const prWiring: PrWiring = {
     ...(proposalDeps ? { proposals: proposalDeps, memoryTidy: { fire: memoryTidyFire } } : {}),
     deps: { ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch },
@@ -803,6 +818,8 @@ async function main(): Promise<void> {
           ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest }, Date.now())],
           // What is built but not running (spec §8.4): git + the boot record + the updater.
           ["notes.prune", () => notes.prune(Date.now())],
+          // Proposal folders older than autoMemory.tidy.keepDays go (an open item's folder stays).
+          ["proposals.prune", () => { if (proposalDeps) pruneProposals(proposalDeps); }],
           ["notes.sweepQuestions", () => notes.sweepQuestions(Date.now())],
           ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
           ["attention.skillify", () => skillify?.(Date.now())],
@@ -842,7 +859,7 @@ async function main(): Promise<void> {
 
   const gatewaySendUrl = cfg.gatewaySendUrl;
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: { repos: () => repoTargetList.map((t) => ({ project: t.project, dir: t.memoryDir })), company: basename(neoFolder) }, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -853,7 +870,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring, memory: memoryView };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

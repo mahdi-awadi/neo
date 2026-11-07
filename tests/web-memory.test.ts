@@ -25,7 +25,7 @@ import { openTrustStore } from "../src/engine/trust";
 import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
 import { MEMORY_TIDY_REQUEST_KEY } from "../src/engine/producers/engine";
 import { memoryHealth, nodeNoteFs } from "../src/engine/memory-dir";
-import { memoryPanelView, MEMORY_PANEL_NEWEST } from "../src/engine/project-view";
+import { memoryPanelView, memoryViewDepsOf, MEMORY_PANEL_NEWEST } from "../src/engine/project-view";
 
 const TOKEN = "123456:TESTTOKEN";
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -308,4 +308,15 @@ test("the client wires the panel: it renders in the project pane, Tidy and Remov
 test("the catalogue has the panel in both languages and the shell styles the panel and the History hooks", () => {
   expect(Object.keys(en.mem).sort()).toEqual(Object.keys(ar.mem).sort());
   for (const cls of [".mem", ".hprov", ".hpl", ".hwarn", ".hpb", ".hfnote"]) expect(SHELL, cls).toContain(cls);
+});
+
+test("memoryViewDepsOf: the daemon's one seam maps the newest repo-feed targets to /memory and the console panel", () => {
+  let targets = [{ project: "alpha", memoryDir: "/m/alpha" }] as never[];
+  const deps = memoryViewDepsOf(() => targets, "neo");
+  expect(deps.company).toBe("neo");
+  expect(deps.repos()).toEqual([{ project: "alpha", dir: "/m/alpha" }]);
+  targets = [];
+  expect(deps.repos()).toEqual([]);
+  const panel = memoryPanelView("alpha", memoryViewDepsOf(() => [{ project: "alpha", memoryDir: undefined }] as never[], "neo"), AUTO_MEMORY_DEFAULTS);
+  expect(panel?.state).toBe("off");
 });

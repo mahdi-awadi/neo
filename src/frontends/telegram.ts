@@ -1382,6 +1382,23 @@ export function createDecisionPoster(
   };
 }
 
+/** The memory_tidy card (W7 spec §9.7): the proposal's `tidy.diff` as a document, captioned with the card's title and
+ *  carrying the item's buttons. `target` is read at send time; a failed send is reported and returns undefined (the
+ *  digest and the console still show the item). */
+export function createTidyCardPoster(api: Pick<Api, "sendDocument">, target: () => number | undefined, snoozeHours: number) {
+  return async (c: { id: number; project: string; title: string; diffPath: string; actions: AttentionAction[] }): Promise<{ chatId: number; messageId: number } | undefined> => {
+    const chatId = target();
+    if (chatId === undefined) return undefined;
+    try {
+      const m = await api.sendDocument(chatId, new InputFile(c.diffPath), { caption: c.title.slice(0, 1024), reply_markup: attentionKeyboard([{ id: c.id, actions: c.actions }], snoozeHours) });
+      return { chatId, messageId: m.message_id };
+    } catch (e) {
+      faults.report("telegram.tidyCard", e, { project: c.project, chatId });
+      return undefined;
+    }
+  };
+}
+
 /** The one plan poster (ADR-0019): the plan file as a document with its caption and buttons, in the
  *  Decisions channel (else the admin DM; `target` is read at send time). The daemon builds it once
  *  over the operator Bot API, so a plan from any surface, dispatch or loop reaches the operator the
