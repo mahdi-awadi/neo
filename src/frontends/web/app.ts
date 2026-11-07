@@ -16,6 +16,7 @@ import { type Attachment, type SendBody, createAttachments, formatSize } from ".
 import { bindComposeBoxes, clearBox } from "./compose-box";
 import { linesHtml } from "./text-lines";
 import { buildLabel } from "./build-label";
+import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
 import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
 import { mountHistory, numericDate, type Fmt } from "./history";
@@ -778,6 +779,17 @@ const NARROW = matchMedia("(max-width:768px)");
 function reducedMotion(): boolean {
   return matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
+/** Standard chat scrolling for one scroll area (sticky at the bottom, jump button, unread count): the one
+ *  place the console follows new lines; the button is the `.jump` next to the area in its `.scrollbox`. */
+function stickyList(area: HTMLElement) {
+  const ctl = createStickyScroll(area, { reducedMotion });
+  const btn = area.parentElement!.querySelector<HTMLButtonElement>(".jump")!;
+  bindJumpButton(btn, btn.querySelector<HTMLElement>(".jbadge")!, ctl, {
+    toLatest: tx("scroll.toLatest"),
+    newCount: (count) => tx("scroll.newCount", { count }),
+  });
+  return ctl;
+}
 /** The sidebar as a drawer on medium and narrow screens: closed it is off-canvas and inert (no focus,
  *  no screen reader); the menu button's aria-expanded and label follow the state. */
 function setDrawer(open: boolean, moveFocus: boolean): void {
@@ -863,11 +875,13 @@ const feed = $("feed");
 const ph = $("ph");
 const fbar = $("fbar");
 const feedNodes: FeedNode[] = [];
+const feedScroll = stickyList(feed);
 let filterProject: string | null = null; // null = show every project's activity
 function nodeVisible(n: FeedNode): boolean {
   return filterProject === null || n._kind === "esc" || n._project === filterProject;
 }
-function refreshFeed(): void {
+/** `reopen`: a full re-render (a new filter) goes to the bottom; a card that just left does not move the view. */
+function refreshFeed(reopen: boolean): void {
   let any = false;
   for (const n of feedNodes) {
     if (!n.isConnected) continue;
@@ -879,25 +893,29 @@ function refreshFeed(): void {
   ph.textContent = filterProject ? tx("feed.emptyFor", { project: filterProject }) : tx("feed.placeholder");
   fbar.classList.toggle("on", filterProject !== null);
   if (filterProject !== null) fbar.innerHTML = `${t("feed.showing")} <b>${esc(filterProject)}</b><a data-act="clear-filter">${t("feed.showAll")}</a>`;
-  if (any) feed.scrollTop = feed.scrollHeight;
+  if (any && reopen) feedScroll.reset();
 }
 function setFilter(p: string): void {
   filterProject = p;
-  refreshFeed();
+  refreshFeed(true);
 }
 function clearFilter(): void {
   filterProject = null;
-  refreshFeed();
+  refreshFeed(true);
 }
 // O(1) per event (ADR-0014): style only the new row, keep at most FEED_WINDOW rows (a pending
 // escalation card is never dropped), and scroll at most once per animation frame (scheduleTail).
 let tailQueued = false;
+let tailAdded = 0;
 function scheduleTail(): void {
+  tailAdded++;
   if (tailQueued) return;
   tailQueued = true;
   requestAnimationFrame(() => {
     tailQueued = false;
-    feed.scrollTop = feed.scrollHeight;
+    const n = tailAdded;
+    tailAdded = 0;
+    feedScroll.contentAdded(n);
   });
 }
 function pushFeed(node: FeedNode, kind: string, project: string | null | undefined): void {
@@ -1112,6 +1130,7 @@ const TH = {
   started: false,
   seq: 0,
 };
+const threadScroll = stickyList($("tbody"));
 function fillSelect(id: string, values: string[], keyOf: (v: string) => string): void {
   const sel = $(id) as HTMLSelectElement;
   sel.innerHTML = "";
@@ -1322,8 +1341,7 @@ function renderThreadPane(v: Any): void {
   $("tbody").innerHTML = h;
   enhanceCode($("tbody"));
   ($("tform") as HTMLFormElement).hidden = false;
-  const msgs = $("tbody");
-  msgs.scrollTop = msgs.scrollHeight;
+  threadScroll.reset();
 }
 function olderMessages(): void {
   const id = TH.open;
@@ -1333,9 +1351,12 @@ function olderMessages(): void {
     .then((v) => {
       if (TH.open !== id) return;
       TH.msgNext = v.next;
-      $("tmsgs").insertAdjacentHTML("afterbegin", (v.messages as Any[]).slice().reverse().map((m) => messageHtml(m)).join(""));
-      enhanceCode($("tmsgs"));
-      if (!v.next) document.getElementById("tolder")?.remove();
+      // Older lines go above the viewport: the line being read keeps its place.
+      threadScroll.preserve(() => {
+        $("tmsgs").insertAdjacentHTML("afterbegin", (v.messages as Any[]).slice().reverse().map((m) => messageHtml(m)).join(""));
+        enhanceCode($("tmsgs"));
+        if (!v.next) document.getElementById("tolder")?.remove();
+      });
     })
     .catch(() => {});
 }
@@ -1345,8 +1366,7 @@ function appendThreadLine(m: Any, html?: string): void {
   if (!box) return;
   box.insertAdjacentHTML("beforeend", messageHtml(m, html));
   enhanceCode(box);
-  const b = $("tbody");
-  b.scrollTop = b.scrollHeight;
+  threadScroll.contentAdded();
 }
 /** A thread changed (SSE — a new line or a new state): its row moves to the top with its counts, or
  *  a new matching thread appears. The event is the whole list row. */
@@ -2271,7 +2291,7 @@ es.onmessage = (ev) => {
           c.remove();
           const ix = feedNodes.indexOf(c);
           if (ix >= 0) feedNodes.splice(ix, 1);
-          refreshFeed();
+          refreshFeed(false);
         });
       a.appendChild(b);
     });

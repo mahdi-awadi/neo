@@ -1043,5 +1043,9 @@
       "todoLink": "{{ref}} ({{state}}){{round}}",
       "round": " · الجولة {{n}}"
     }
+  },
+  "scroll": {
+    "toLatest": "الانتقال إلى الأحدث",
+    "newCount": "{{count}} جديد"
   }
 }
