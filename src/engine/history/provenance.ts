@@ -10,7 +10,98 @@ import type { HistoryCfg, ProvenanceCfg } from "./defaults";
 import { findCodeRefs, lineWindowState, type CodeRef } from "./code-refs";
 import { hashText } from "./extract";
 import type { HeadMove } from "./repo-feed";
-import type { HistoryStore, SourceInput, SourcePathResult, SourcePathRow } from "./store";
+import type { AdrStatus } from "./repo-parse";
+import type { HistoryStore, SourceInput, SourceMeta, SourcePathResult, SourcePathRow, SourceRow } from "./store";
+
+/** How a commit is tied to an order (spec §6.4); the stored form of `SourceMeta.link`. */
+export interface CommitLink { via: "trailer" | "run" | "both"; agree: boolean; thread?: number; todo?: number; order?: string; plan?: number | null }
+
+/** A code reference of an entry that a later change touched (spec §6.3); `head` is the commit it was last checked at. */
+export interface StaleRef { path: string; from?: number; to?: number; state: "changed" | "moved" | "gone"; nowPath?: string; nowFrom?: number; nowTo?: number; head: string }
+
+/** Where a hit comes from and what a reader must weigh about it (spec §6.1). Built from stored rows only: no git call. */
+export interface Provenance {
+  origin: "ledger" | "repo" | "memory" | "remembered";
+  file?: string;
+  readAt?: string;
+  changedIn?: string;
+  indexedAt: number;
+  adr?: { number?: string; status: AdrStatus; supersededBy: string[]; mentionedBy: string[] };
+  link?: CommitLink;
+  unreachable?: boolean;
+  noteType?: string;
+  stale: StaleRef[];
+}
+
+const ADR_STATUSES: ReadonlySet<string> = new Set<AdrStatus>(["accepted", "proposed", "superseded", "deprecated", "rejected", "unknown"]);
+
+function originOf(kind: SourceRow["kind"]): Provenance["origin"] {
+  if (kind === "commit" || kind === "adr" || kind === "term") return "repo";
+  if (kind === "memory") return "memory";
+  return kind === "remembered" ? "remembered" : "ledger";
+}
+
+/** The provenance of one stored entry. `rows` are its `source_paths` rows; `inbound` maps an ADR ref to the numbers of
+ *  the ADRs that say they supersede it (`inboundAdrMentions`). Pure. */
+export function provenanceOf(src: SourceRow, rows: SourcePathRow[], inbound: ReadonlyMap<string, string[]>): Provenance {
+  const m: SourceMeta = src.meta;
+  const origin = originOf(src.kind);
+  const stale: StaleRef[] = [];
+  // A commit's message names no code to weigh: its references are never shown as stale.
+  if (src.kind !== "commit") {
+    for (const r of rows) {
+      if (r.ref !== src.ref || (r.state !== "changed" && r.state !== "moved" && r.state !== "gone")) continue;
+      stale.push({
+        path: r.path, ...(r.from > 0 ? { from: r.from, to: r.to } : {}), state: r.state,
+        ...(r.nowPath ? { nowPath: r.nowPath } : {}), ...(r.nowFrom !== undefined ? { nowFrom: r.nowFrom, nowTo: r.nowTo ?? r.nowFrom } : {}),
+        head: r.checkedHead ?? "",
+      });
+    }
+  }
+  const file = origin === "ledger" ? m.path : m.file;
+  const supersededBy = m.supersededBy ?? [];
+  return {
+    origin, indexedAt: src.indexedAt,
+    ...(file !== undefined && src.kind !== "commit" ? { file } : {}),
+    ...(src.kind === "adr" || src.kind === "term" ? { ...(m.readAt ? { readAt: m.readAt } : {}), ...(m.changedIn ? { changedIn: m.changedIn } : {}) } : {}),
+    ...(src.kind === "adr"
+      ? {
+          adr: {
+            ...(m.adr ? { number: m.adr } : {}), status: ADR_STATUSES.has(m.status ?? "") ? (m.status as AdrStatus) : "unknown",
+            supersededBy, mentionedBy: (inbound.get(src.ref) ?? []).filter((n) => !supersededBy.includes(n)),
+          },
+        }
+      : {}),
+    ...(src.kind === "commit" && m.link ? { link: m.link } : {}),
+    ...(src.kind === "commit" && m.unreachable ? { unreachable: true } : {}),
+    ...(src.kind === "memory" && m.noteType ? { noteType: m.noteType } : {}),
+    stale,
+  };
+}
+
+/** For each ADR source: the numbers of the ADR entries of its project that say they supersede it (spec §6.2).
+ *  The `supersedes` list is in the meta, so this reads the project's ADR entries once, never git. */
+export function inboundAdrMentions(store: Pick<HistoryStore, "listRefs" | "getSource">, sources: SourceRow[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const wanted = sources.filter((s) => s.kind === "adr" && s.meta.adr);
+  if (!wanted.length) return out;
+  const projects = new Set(wanted.map((s) => s.project));
+  const all: SourceRow[] = [];
+  for (let after: string | undefined; ; ) {
+    const refs = store.listRefs(["adr"], after, 500);
+    if (!refs.length) break;
+    for (const ref of refs) {
+      const s = store.getSource(ref);
+      if (s && projects.has(s.project)) all.push(s);
+    }
+    after = refs[refs.length - 1];
+  }
+  for (const w of wanted) {
+    const by = all.filter((a) => a.project === w.project && a.ref !== w.ref && a.meta.adr && a.meta.supersedes?.includes(w.meta.adr!)).map((a) => a.meta.adr!);
+    if (by.length) out.set(w.ref, [...new Set(by)].sort());
+  }
+  return out;
+}
 
 /** The code references of an entry that is to be anchored: none when provenance is off or the kind is not listed. */
 export function candidateRefs(src: Pick<SourceInput, "kind" | "project" | "title"> & { text: string }, cfg: ProvenanceCfg, workRoot: string): CodeRef[] {

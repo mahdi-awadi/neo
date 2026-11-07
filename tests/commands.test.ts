@@ -621,7 +621,7 @@ import { numbersLtrText } from "../src/engine/bidi";
 import { findReply, parseFindArgs, TELEGRAM_MAX } from "../src/engine/history/operator";
 
 function hit(over: Partial<HistoryHit> = {}): HistoryHit {
-  return { ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats not freeing up", snippet: "the \u0002seats\u0003 stay taken", todo: 884, commits: ["479236d"], archived: false, via: ["words"], ...over };
+  return { ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats not freeing up", snippet: "the \u0002seats\u0003 stay taken", todo: 884, commits: ["479236d"], archived: false, via: ["words"], provenance: { origin: "ledger", indexedAt: Date.UTC(2026, 9, 20), stale: [] }, ...over };
 }
 function fakeHistory(result: HistoryResult = { ok: true, mode: { meaning: "on" }, hits: [hit()] }) {
   const calls = { queries: [] as HistoryQuery[], saved: [] as RememberInput[] };

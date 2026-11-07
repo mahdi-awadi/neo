@@ -24,7 +24,7 @@ function rig() {
   const forgot: Array<{ ref: string; reason: string }> = [];
   const history: TaskHistory = {
     async search() {
-      return { ok: true, mode: { meaning: "on" }, hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats", snippet: "seats", todo: 884, commits: [], archived: false, via: ["exact"] }] };
+      return { ok: true, mode: { meaning: "on" }, hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats", snippet: "seats", todo: 884, commits: [], archived: false, via: ["exact"], provenance: { origin: "ledger", indexedAt: Date.UTC(2026, 9, 20), stale: [] } }] };
     },
     remember: () => ({ ok: true, ref: "mem:1", duplicate: false }),
     async indexTick() {

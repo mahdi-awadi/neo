@@ -45,10 +45,12 @@ const RESULT: HistoryResult = {
       snippet: `The seats are ${SNIPPET_OPEN}not released${SNIPPET_CLOSE} after a cancelled\nbooking.`,
       todo: 884, order: "0b6c1d2e-aaaa-bbbb-cccc-000000000001", thread: 991, commits: ["479236d", "a1b2c3d"], archived: false,
       via: ["exact", "words"], alsoIn: ["order:0b6c1d2e-aaaa-bbbb-cccc-000000000001"],
+      provenance: { origin: "ledger", indexedAt: AT, stale: [] },
     },
     {
       ref: "plan:12", kind: "plan", at: AT - 86_400_000, title: "Seat release plan", snippet: "Release the seat when the booking ends.",
       path: "docs/superpowers/plans/2026-10-27-seats.md", commits: [], archived: true, via: ["meaning"],
+      provenance: { origin: "ledger", indexedAt: AT, stale: [] },
     },
   ],
 };

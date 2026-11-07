@@ -968,7 +968,7 @@ function webHistory() {
   const h: TaskHistory = {
     async search(q) {
       calls.queries.push(q);
-      return { ok: true, mode: { meaning: "on" }, hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats not freeing up", snippet: "the seats stay taken", todo: 884, commits: [], archived: false, via: ["words"] }] };
+      return { ok: true, mode: { meaning: "on" }, hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus seats not freeing up", snippet: "the seats stay taken", todo: 884, commits: [], archived: false, via: ["words"], provenance: { origin: "ledger", indexedAt: Date.UTC(2026, 9, 20), stale: [] } }] };
     },
     remember(e) {
       calls.saved.push(e);

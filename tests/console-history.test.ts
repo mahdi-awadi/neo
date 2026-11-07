@@ -42,7 +42,7 @@ function fakeHistory(): Fake {
       f.queries.push(q);
       return f.next ?? {
         ok: true, mode: { meaning: "partial", coverage: 0.42 },
-        hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus <b>seats</b>", snippet: `the ${SNIPPET_OPEN}seats${SNIPPET_CLOSE} <script>`, todo: 884, commits: ["479236d"], archived: false, via: ["exact", "words"] }],
+        hits: [{ ref: "todo:884", kind: "todo", project: "gold", at: Date.UTC(2026, 9, 20), title: "bus <b>seats</b>", snippet: `the ${SNIPPET_OPEN}seats${SNIPPET_CLOSE} <script>`, todo: 884, commits: ["479236d"], archived: false, via: ["exact", "words"], provenance: { origin: "ledger", indexedAt: Date.UTC(2026, 9, 20), stale: [] } }],
       };
     },
     remember(e): RememberResult {

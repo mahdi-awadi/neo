@@ -20,9 +20,10 @@ import { anchoredVerdict } from "./firewall";
 import { fuse, type ListName, type Ranked } from "./fuse";
 import { normalize } from "./normalize";
 import type { MeaningOffReason, QueryGate } from "./services";
+import { inboundAdrMentions, provenanceOf, type Provenance } from "./provenance";
 import { makeSnippet } from "./snippet";
 import { defang, ledgerLookups } from "./sources";
-import type { HistoryFilter, HistoryKind, HistoryStore, SourceRow } from "./store";
+import type { HistoryFilter, HistoryKind, HistoryStore, SourcePathRow, SourceRow } from "./store";
 import type { VectorIndex } from "./vector-index";
 
 /** `todo:884` `order:<uuid>` `result:<order uuid>` `msg:991` `plan:12` `note:470` `att:31` `dec:<uuid>`
@@ -65,6 +66,8 @@ export interface HistoryHit {
   via: ListName[];
   /** Other refs with the same text. */
   alsoIn?: HistoryRef[];
+  /** Where the hit comes from and what to weigh about it (W7 §6); always set, read from `history.db` only. */
+  provenance: Provenance;
 }
 
 export interface HistoryResult {
@@ -167,6 +170,11 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
   ].filter(Boolean);
   let hits: HistoryHit[];
   try {
+    // Provenance reads stored rows only (one query for all the hits' code references): a search never calls git.
+    const stored = fused.flatMap((f) => (f.ref.startsWith(LINE) ? [] : [store.getSource(f.ref)])).filter((s): s is SourceRow => !!s);
+    const pathRows = new Map<string, SourcePathRow[]>();
+    for (const r of store.sourcePathsOf(stored.map((s) => s.ref))) pathRows.set(r.ref, [...(pathRows.get(r.ref) ?? []), r]);
+    const inbound = inboundAdrMentions(store, stored);
     hits = fused.flatMap((f): HistoryHit[] => {
       if (f.ref.startsWith(LINE)) {
         const h = lineHits.get(f.ref);
@@ -174,7 +182,7 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
         return [{
           ref: f.ref, kind: "line", ...(h.project !== undefined ? { project: h.project } : {}), at: h.at,
           title: defang(todoTitle(h.snippet.replace(MARKS, ""))).text, snippet: h.snippet, ...(h.threadId !== undefined ? { thread: h.threadId } : {}),
-          ...(h.orderId !== undefined ? { order: h.orderId } : {}), commits: [], archived: false, via: f.via,
+          ...(h.orderId !== undefined ? { order: h.orderId } : {}), commits: [], archived: false, via: f.via, provenance: { origin: "ledger", indexedAt: h.at, stale: [] },
         }];
       }
       const src = store.getSource(f.ref);
@@ -187,6 +195,7 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
         ...(mt.todo !== undefined ? { todo: mt.todo } : {}), ...(mt.order !== undefined ? { order: mt.order } : {}),
         ...(mt.thread !== undefined ? { thread: mt.thread } : {}), ...(mt.path !== undefined ? { path: mt.path } : {}),
         commits: mt.commits ?? [], archived: src.goneAt !== undefined, via: f.via, ...(f.alsoIn ? { alsoIn: f.alsoIn } : {}),
+        provenance: provenanceOf(src, pathRows.get(src.ref) ?? [], inbound),
       }];
     });
   } catch {

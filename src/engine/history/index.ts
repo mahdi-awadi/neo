@@ -99,8 +99,9 @@ export interface TaskHistoryDeps {
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-/** A ref that names an entry of `history.db` (a `line:` ref names a ledger line: nothing to forget). */
-export const FORGETTABLE = /^(?:todo|order|result|msg|plan|note|att|dec|mem):[0-9a-z-]+$/i;
+/** A ref that names an entry of `history.db` (a `line:` ref names a ledger line: nothing to forget): the ledger refs,
+ *  the incident and cause refs (`inc:12`), and the repo and memory refs (`<kind>:<project>/<path>`, W7 §7). */
+export const FORGETTABLE = /^(?:(?:todo|order|result|msg|plan|note|att|dec|mem):[0-9a-z-]+|(?:inc|cause):\d{1,9}|(?:commit|adr|term|memory):[^\s/:]+\/\S+)$/i;
 const MEM = "mem:";
 
 /** The next model's embedder and index: the same collection when the dimensions match, else its own
