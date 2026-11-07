@@ -73,8 +73,7 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     // Customer-driven: dispatches run as source "neo", so strip the operator's standing
     // write approval here explicitly — they keep the fence (ADR-0012).
     governor: undefined,
-    // The operator's memory never reaches a customer run (ADR-0020, ADR-0093); the folders it may never target are named.
-    memory: undefined,
+    // The folders a customer run may never target are named (ADR-0093).
     companyFolder: undefined,
     protectedFolders: [NEO_REPO, deps.neoFolder, deps.companyFolder, deps.registry.getDefault()?.order.folder].filter((f): f is string => !!f),
     // The queue handle can only submit (ADR-0093): no list, cancel, retry, pause or reorder.

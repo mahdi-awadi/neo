@@ -176,11 +176,14 @@ describe("writes that give no feed row", () => {
     const sql = Object.fromEntries(rows.map((r) => [r.name, r.sql]));
     expect(Object.keys(sql)).toEqual([
       "history_feed_attention_ad", "history_feed_attention_ai", "history_feed_attention_au",
+      "history_feed_causes_ai", "history_feed_causes_au",
       "history_feed_decisions_ad", "history_feed_decisions_ai", "history_feed_decisions_au",
+      "history_feed_incidents_ai", "history_feed_incidents_au",
       "history_feed_messages_ai", "history_feed_messages_au",
       "history_feed_orders_ai", "history_feed_orders_au",
       "history_feed_outcomes_ai", "history_feed_outcomes_au",
       "history_feed_plans_ai", "history_feed_plans_au",
+      "history_feed_run_commits_ai", "history_feed_run_commits_au",
       "history_feed_todos_ad", "history_feed_todos_ai", "history_feed_todos_au",
     ]);
     const oneLine = (s: string) => s.replace(/\s+/g, " ");

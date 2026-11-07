@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from "bun:test";
-import { runGate, configureLoopBuiltins, memoryScopeRule, openDecisionsRule, gateSection } from "../src/engine/loop-gate";
+import { runGate, configureLoopBuiltins, openDecisionsRule, gateSection } from "../src/engine/loop-gate";
 import { runCommand } from "../src/engine/run-command";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
 import type { LoopDef } from "../src/engine/loops";
@@ -66,39 +66,25 @@ test("a loop without a gate fires", async () => {
   expect(await runGate({ name: "t", folder: "/tmp" } as unknown as LoopDef, CTX, d)).toEqual({ fire: true });
 });
 
-const cfgOf = (scopes: string[]): NeoConfig => ({ memory: { scopes }, companyFolder: "/tmp/co" } as unknown as NeoConfig);
-
-test("memoryScopeRule: scoped, unscoped, no cfg", () => {
-  const loop = loopOf({ kind: "builtin", name: "memory-scope" }, "/tmp/co");
-  expect(memoryScopeRule(loop, cfgOf(["company"]))).toEqual({ fire: true });
-  const off = { fire: false as const, error: true as const, detail: "memory disabled (company not in memory.scopes)" };
-  expect(memoryScopeRule(loop, cfgOf([]))).toEqual(off);
-  expect(memoryScopeRule(loop)).toEqual(off);
-});
-
 test("openDecisionsRule: empty and non-empty queue", () => {
   const loop = loopOf({ kind: "builtin", name: "open-decisions" });
   expect(openDecisionsRule(loop, { listOpenDecisions: () => [] })).toEqual({ fire: false, detail: "no open decisions — nothing to digest" });
   expect(openDecisionsRule(loop, { listOpenDecisions: () => [{}] as never })).toEqual({ fire: true });
 });
 
-test("built-ins through runGate: the call's cfg/ledger serve with no configuration", async () => {
-  const ms = loopOf({ kind: "builtin", name: "memory-scope" }, "/tmp/co");
-  expect(await runGate(ms, CTX, { ...d, cfg: cfgOf(["company"]) })).toEqual({ fire: true });
+test("built-ins through runGate: the call's ledger serves with no configuration", async () => {
   const od = loopOf({ kind: "builtin", name: "open-decisions" });
   expect(await runGate(od, CTX, { ...d, ledger: { listOpenDecisions: () => [] } })).toMatchObject({ fire: false });
 });
 
-test("built-ins use the configured cfg; the call's cfg wins", async () => {
-  const ms = loopOf({ kind: "builtin", name: "memory-scope" }, "/tmp/co");
-  configureLoopBuiltins({ cfg: () => cfgOf(["company"]), ledger: {} as never, now: () => 0 });
-  expect(await runGate(ms, CTX, d)).toEqual({ fire: true });
-  expect((await runGate(ms, CTX, { ...d, cfg: cfgOf([]) })).fire).toBe(false);
+test("built-ins use the configured ledger; the call's ledger wins", async () => {
+  const od = loopOf({ kind: "builtin", name: "open-decisions" });
+  configureLoopBuiltins({ cfg: () => ({}) as never, ledger: { listOpenDecisions: () => [{}] as never } as never, now: () => 0 });
+  expect(await runGate(od, CTX, d)).toEqual({ fire: true });
+  expect((await runGate(od, CTX, { ...d, ledger: { listOpenDecisions: () => [] } })).fire).toBe(false);
 });
 
 test("a missing dependency or an unregistered built-in is a gate error", async () => {
-  const none = await runGate(loopOf({ kind: "builtin", name: "memory-scope" }), CTX, d);
-  expect(none).toEqual({ fire: false, error: true, detail: "memory disabled (company not in memory.scopes)" });
   const od = await runGate(loopOf({ kind: "builtin", name: "open-decisions" }), CTX, d);
   expect(od.fire).toBe(false);
   expect((od as { error?: true }).error).toBe(true);

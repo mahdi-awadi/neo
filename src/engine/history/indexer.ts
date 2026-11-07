@@ -76,9 +76,11 @@ export interface Indexer {
 const TABLES: HistoryTable[] = ["orders", "outcomes", "project_todos", "plans", "attention_items", "decisions", "messages"];
 const REF_PREFIXES: Record<HistoryTable, string[]> = {
   orders: ["order"], outcomes: ["result"], project_todos: ["todo"], plans: ["plan"], attention_items: ["note", "att"], decisions: ["dec"], messages: ["msg"],
+  incidents: ["inc"], causes: ["cause"], run_commits: [],
 };
 const KINDS_OF: Record<HistoryTable, HistoryKind[]> = {
   orders: ["order"], outcomes: ["result"], project_todos: ["todo"], plans: ["plan"], attention_items: ["note", "attention"], decisions: ["decision"], messages: ["message", "digest"],
+  incidents: [], causes: [], run_commits: [], // T14 (W7) gives these their kinds
 };
 /** The tables whose briefs count toward boilerplate, and the text each counts. */
 const COUNTED: Partial<Record<HistoryTable, (row: unknown) => string>> = {

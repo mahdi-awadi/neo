@@ -17,7 +17,9 @@ import { normalize } from "./normalize";
 
 export type HistoryKind =
   | "todo" | "order" | "result" | "digest" | "message" | "plan"
-  | "note" | "attention" | "decision" | "remembered" | "line";
+  | "note" | "attention" | "decision" | "remembered" | "line"
+  // W7 (ADR-0099): the why sources.
+  | "incident" | "cause" | "commit" | "adr" | "term" | "memory";
 
 export interface SourceMeta {
   todo?: number;
@@ -252,6 +254,15 @@ interface SourceDbRow {
  *  is not a database, or cannot be read, throws a `HistoryStoreError`. */
 export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyTimeoutMs?: number } = {}): HistoryStore {
   const lockStaleMs = opts.lockStaleMs ?? STORE_DEFAULTS.lockStaleMs;
+  const priorityJson = JSON.stringify(opts.embedPriority ?? STORE_DEFAULTS.embedPriority);
+  const keywordOnly = opts.keywordOnlyKinds ?? STORE_DEFAULTS.keywordOnlyKinds;
+  const keywordOnlyJson = JSON.stringify(keywordOnly);
+  /** SQL true for a chunk (alias `c`) that may be embedded: its source is not of a keyword-only kind. With no such
+   *  kind it is empty, so the common case adds nothing to a query. The binding is `keywordOnlyJson`. */
+  const embeddable = (c: string): { sql: string; params: string[] } =>
+    keywordOnly.length === 0
+      ? { sql: "1", params: [] }
+      : { sql: `NOT EXISTS (SELECT 1 FROM sources ks WHERE ks.ref = ${c}.ref AND ks.kind IN (SELECT value FROM json_each(?)))`, params: [keywordOnlyJson] };
   const onDisk = path !== ":memory:" && path !== "";
   let db: Database;
   try {
@@ -401,6 +412,7 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
             .query(`DELETE FROM vectors WHERE text_hash IN (${inList(hashes.length)}) AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.text_hash = vectors.text_hash)`)
             .run(...hashes).changes;
         }
+        db.query(`DELETE FROM source_paths WHERE ref = ?`).run(ref);
         db.query(`DELETE FROM sources WHERE ref = ?`).run(ref);
         return { chunks: rows.length, points, vectors };
       })();
@@ -500,20 +512,25 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     textsWithoutVector(tag, limit) {
+      const e = embeddable("c");
+      // Best rank first: the lowest index of the source's kind in the priority list (an unlisted kind ranks last),
+      // then chunk id. A text shared by several chunks takes the best rank among its embeddable chunks.
       return db
         .query(
-          `SELECT c.text_hash AS textHash, MIN(c.text) AS text FROM chunks c
-           WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)
-           GROUP BY c.text_hash ORDER BY MIN(c.id) LIMIT ?`,
+          `SELECT c.text_hash AS textHash, MIN(c.text) AS text FROM chunks c LEFT JOIN sources s ON s.ref = c.ref
+           WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)
+           GROUP BY c.text_hash
+           ORDER BY MIN(COALESCE((SELECT p.key FROM json_each(?) p WHERE p.value = s.kind), 1000000)), MIN(c.id) LIMIT ?`,
         )
-        .all(tag, limit) as Array<{ textHash: string; text: string }>;
+        .all(...e.params, tag, priorityJson, limit) as Array<{ textHash: string; text: string }>;
     },
 
     countWithoutVector(tag) {
+      const e = embeddable("c");
       return (
         db
-          .query(`SELECT count(DISTINCT c.text_hash) AS n FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)`)
-          .get(tag) as { n: number }
+          .query(`SELECT count(DISTINCT c.text_hash) AS n FROM chunks c WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM vectors v WHERE v.text_hash = c.text_hash AND v.tag = ?)`)
+          .get(...e.params, tag) as { n: number }
       ).n;
     },
 
@@ -535,12 +552,13 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
 
     addMissingPoints(tag, limit) {
       return db.transaction(() => {
+        const e = embeddable("c");
         const ids = db
           .query(
             `SELECT c.id, c.ref, c.seq FROM chunks c JOIN vectors v ON v.text_hash = c.text_hash AND v.tag = ?
-             WHERE NOT EXISTS (SELECT 1 FROM points p WHERE p.chunk_id = c.id AND p.tag = ?) ORDER BY c.id LIMIT ?`,
+             WHERE ${e.sql} AND NOT EXISTS (SELECT 1 FROM points p WHERE p.chunk_id = c.id AND p.tag = ?) ORDER BY c.id LIMIT ?`,
           )
-          .all(tag, tag, limit) as Array<{ id: number; ref: string; seq: number }>;
+          .all(tag, ...e.params, tag, limit) as Array<{ id: number; ref: string; seq: number }>;
         const ins = db.query(`INSERT INTO points (chunk_id, tag, point_id, uploaded_at) VALUES (?, ?, ?, NULL)`);
         for (const c of ids) {
           const pointId = pointIdOf(tag, c.ref, c.seq);
@@ -633,8 +651,12 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
     },
 
     coverage(tag) {
-      const chunks = (db.query(`SELECT count(*) AS n FROM chunks`).get() as { n: number }).n;
-      const uploaded = (db.query(`SELECT count(*) AS n FROM points WHERE tag = ? AND uploaded_at IS NOT NULL`).get(tag) as { n: number }).n;
+      // Only chunks that may be embedded count (a keyword-only kind never gets a vector, so it must not hold the ratio down).
+      const e = embeddable("c");
+      const chunks = (db.query(`SELECT count(*) AS n FROM chunks c WHERE ${e.sql}`).get(...e.params) as { n: number }).n;
+      const uploaded = (
+        db.query(`SELECT count(*) AS n FROM points p JOIN chunks c ON c.id = p.chunk_id WHERE p.tag = ? AND p.uploaded_at IS NOT NULL AND ${e.sql}`).get(tag, ...e.params) as { n: number }
+      ).n;
       return { chunks, uploaded, ratio: chunks === 0 ? 1 : uploaded / chunks };
     },
 

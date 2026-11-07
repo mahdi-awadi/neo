@@ -6,17 +6,6 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import { sweepIdle } from "../src/engine/idle";
 import type { Order } from "../src/types";
-import type { MemoryCfg } from "../src/config";
-
-const MEMORY_CFG: MemoryCfg = {
-  scopes: [] as string[],
-  snapshotMaxPct: 0.004,
-  userMaxPct: 0.0025,
-  dreamMaxMutations: 3,
-  dreamMaxAdds: 1,
-  dreamMaxNetChars: 250,
-  dreamLookbackDays: 14,
-};
 
 const scratch = () => mkdtempSync(join(tmpdir(), "neo-idle-"));
 
@@ -144,9 +133,9 @@ test("sweepIdle never closes the default project, however old", () => {
   expect(reg.getDefault()?.id).toBe("company");
 });
 
-// --- memory boundary capture: deterministic idle-close log line ---------------------------------
+// --- no daily memory log at idle close (Phase 2 retired, ADR-0100) -----------------------------------------
 
-test("sweepIdle appends a deterministic log line to today's memory log when the folder is in scope", () => {
+test("sweepIdle closes a session without creating a memory/ dir", () => {
   const dir = scratch();
   const reg = createRegistry();
   const led = openLedger(":memory:");
@@ -155,54 +144,8 @@ test("sweepIdle appends a deterministic log line to today's memory log when the 
   reg.setSdkSessionId(o.id, "sdk-a");
   reg.attachControl(o.id, fakeControl());
 
-  sweepIdle(reg, led, {
-    idleMs: 1000,
-    now: 2000,
-    writeStateNote: () => {}, // don't also write a real HANDOFF.md — irrelevant to this assertion
-    memory: { ...MEMORY_CFG, scopes: [dir] },
-    companyFolder: "/tmp/agent",
-  });
+  const closed = sweepIdle(reg, led, { idleMs: 1000, now: 2000, writeStateNote: () => {} });
 
-  const today = new Date();
-  const y = today.getFullYear();
-  const m = String(today.getMonth() + 1).padStart(2, "0");
-  const d = String(today.getDate()).padStart(2, "0");
-  const logPath = join(dir, "memory", "log", `${y}-${m}-${d}.md`);
-  const content = readFileSync(logPath, "utf-8");
-  expect(content).toContain("idle-closed:");
-  expect(content.trim().split("\n").length).toBe(1); // exactly one line for this one closed session
-});
-
-test("sweepIdle creates NO memory/ dir for a folder out of scope (default scopes: [])", () => {
-  const dir = scratch();
-  const reg = createRegistry();
-  const led = openLedger(":memory:");
-  const o = order({ id: "a", folder: dir, chatId: 9 });
-  reg.add(o, 0);
-  reg.setSdkSessionId(o.id, "sdk-a");
-  reg.attachControl(o.id, fakeControl());
-
-  sweepIdle(reg, led, {
-    idleMs: 1000,
-    now: 2000,
-    writeStateNote: () => {},
-    memory: MEMORY_CFG, // scopes: []
-    companyFolder: "/tmp/agent",
-  });
-
-  expect(existsSync(join(dir, "memory"))).toBe(false);
-});
-
-test("sweepIdle creates NO memory/ dir when memory/companyFolder are absent (default threading)", () => {
-  const dir = scratch();
-  const reg = createRegistry();
-  const led = openLedger(":memory:");
-  const o = order({ id: "a", folder: dir, chatId: 9 });
-  reg.add(o, 0);
-  reg.setSdkSessionId(o.id, "sdk-a");
-  reg.attachControl(o.id, fakeControl());
-
-  sweepIdle(reg, led, { idleMs: 1000, now: 2000, writeStateNote: () => {} });
-
+  expect(closed.map((c) => c.id)).toEqual(["a"]);
   expect(existsSync(join(dir, "memory"))).toBe(false);
 });

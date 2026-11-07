@@ -883,6 +883,12 @@
       "attention": "Attention",
       "decision": "Decision",
       "remembered": "Remembered",
+      "incident": "Incident",
+      "cause": "Cause",
+      "commit": "Commit",
+      "adr": "ADR",
+      "term": "Term",
+      "memory": "Memory note",
       "line": "Worker line"
     },
     "via": {

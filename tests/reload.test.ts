@@ -14,9 +14,8 @@ import { handleMessage, type PipelineDeps } from "../src/engine/pipeline";
 import { dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
 import { handleCommand } from "../src/engine/commands";
 import { loadConfig } from "../src/config";
-import { MEMORY_FLUSH_SENTENCE } from "../src/engine/context-policy";
+import { FACTS_LINE } from "../src/engine/context-policy";
 import type { Order, SessionControl } from "../src/types";
-import type { MemoryCfg } from "../src/config";
 
 test("the shutdown failsafe is derived from the drain window, never a hand-picked literal", () => {
   // The sequence is stopFrontends (≤ its own timeout) THEN drainAndPersist (≤ drainMs), with a
@@ -32,16 +31,6 @@ test("the shutdown failsafe is derived from the drain window, never a hand-picke
 test("the shutdown failsafe is capped at the largest timer delay (a larger one fires at once)", () => {
   expect(shutdownFailsafeMs(2_000_000_000, 5_000_000_000)).toBe(2_147_483_647);
 });
-
-const MEMORY_CFG: MemoryCfg = {
-  scopes: [] as string[],
-  snapshotMaxPct: 0.004,
-  userMaxPct: 0.0025,
-  dreamMaxMutations: 3,
-  dreamMaxAdds: 1,
-  dreamMaxNetChars: 250,
-  dreamLookbackDays: 14,
-};
 
 function order(folder: string, chatId = 7): Order {
   return { id: crypto.randomUUID(), source: "neo", folder, task: "work", chatId, createdAt: 1000 };
@@ -176,25 +165,24 @@ test("drainAndPersist interrupts a session that outlives the drain window", asyn
   expect(ledger.takeOpenSessions()[0]).toMatchObject({ folder: "/home/slow", sdkSessionId: "sdk-slow" });
 });
 
-// --- memory boundary capture: pre-drain flush sentence -------------------------------------------
+// --- where durable facts go: the wrap-up carries the facts line (ADR-0100) ---------------------------------
 
-test("wrapUpFollowUp prepends the memory flush sentence only when memoryFlush is true", () => {
-  const plain = wrapUpFollowUp(90_000);
-  expect(plain).not.toContain(MEMORY_FLUSH_SENTENCE);
-  const flushed = wrapUpFollowUp(90_000, true);
-  expect(flushed.startsWith(MEMORY_FLUSH_SENTENCE)).toBe(true);
-  expect(flushed).toContain(plain);
+test("wrapUpFollowUp carries the facts line in front of the wrap-up text", () => {
+  const text = wrapUpFollowUp(90_000);
+  expect(text.startsWith(FACTS_LINE)).toBe(true);
+  expect(text).toContain("Neo is restarting for an engine reload");
+  expect(text).toContain("~90s");
 });
 
-test("drainAndPersist's wrap-up follow-up carries the flush sentence only for a scoped folder", async () => {
+test("drainAndPersist's wrap-up follow-up carries the facts line for every running session", async () => {
   const registry = createRegistry();
   const ledger = openLedger(":memory:");
-  const scoped = registry.add(order("/home/gold"));
-  registry.setSdkSessionId(scoped.id, "sdk-gold");
-  const outOfScope = registry.add(order("/home/silver"));
-  registry.setSdkSessionId(outOfScope.id, "sdk-silver");
+  const a = registry.add(order("/home/gold"));
+  registry.setSdkSessionId(a.id, "sdk-gold");
+  const b = registry.add(order("/home/silver"));
+  registry.setSdkSessionId(b.id, "sdk-silver");
   const followUps: Record<string, string> = {};
-  for (const s of [scoped, outOfScope]) {
+  for (const s of [a, b]) {
     registry.attachControl(s.id, {
       followUp: (t) => {
         followUps[s.order.folder] = t;
@@ -204,18 +192,10 @@ test("drainAndPersist's wrap-up follow-up carries the flush sentence only for a 
     });
   }
 
-  await drainAndPersist({
-    registry,
-    ledger,
-    drainMs: 90_000,
-    pollMs: 1,
-    sleep: async () => {},
-    memory: { ...MEMORY_CFG, scopes: ["/home/gold"] },
-    companyFolder: "/tmp/agent",
-  });
+  await drainAndPersist({ registry, ledger, drainMs: 90_000, pollMs: 1, sleep: async () => {} });
 
-  expect(followUps["/home/gold"].startsWith(MEMORY_FLUSH_SENTENCE)).toBe(true);
-  expect(followUps["/home/silver"]).not.toContain(MEMORY_FLUSH_SENTENCE);
+  expect(followUps["/home/gold"]!.startsWith(FACTS_LINE)).toBe(true);
+  expect(followUps["/home/silver"]!.startsWith(FACTS_LINE)).toBe(true);
 });
 
 test("drainAndPersist backfills a missing sdk id from the ledger's last session", async () => {

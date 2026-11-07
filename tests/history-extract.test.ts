@@ -11,9 +11,15 @@ import {
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { lanePreamble } from "../src/engine/lanes";
 import { teamLeadPreamble } from "../src/engine/agent-teams";
-import { applyMemoryOp, memorySnapshot } from "../src/engine/memory";
 import { continuationBrief, handoffPreamble } from "../src/engine/context-policy";
 import { normalize } from "../src/engine/history/normalize";
+
+/** What the retired memory snapshot builder put in front of a brief (ADR-0100). Old briefs in the ledger may still
+ *  hold it, so the history keeps stripping it; the builder is gone, so this is a fixed sample of its output. */
+const memorySnapshot = (fact: string, user?: string): string =>
+  "[MEMORY — authoritative ground truth. Facts here override guesses. Written by you in past\n" +
+  "sessions; update via the memory tool (writes apply next session, never this one).]\n" +
+  `§ ${fact}` + (user ? `\n[USER]\n§ ${user}` : "") + "\n[END MEMORY]";
 
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 
@@ -87,9 +93,7 @@ test("engine blocks: the lane preamble of each kind and the team-lead preamble a
 
 test("engine blocks: a memory snapshot and a handoff note are removed", () => {
   const dir = mkdtempSync(join(tmpdir(), "neo-hist-extract-"));
-  applyMemoryOp(dir, "MEMORY.md", { kind: "add", text: "Runs Bun on Linux" }, 5_000);
-  applyMemoryOp(dir, "USER.md", { kind: "add", text: "Prefers short answers" }, 5_000);
-  const snap = memorySnapshot(dir, { scopes: ["company"], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 1, dreamMaxNetChars: 250, dreamLookbackDays: 14 });
+  const snap = memorySnapshot("Runs Bun on Linux", "Prefers short answers");
   expect(snap).toContain("Runs Bun on Linux");
   expect(stripEngineBlocks(snap + TASK)).toBe(TASK);
 
@@ -104,8 +108,7 @@ test("engine blocks: a memory snapshot and a handoff note are removed", () => {
 
 test("engine blocks: a fully composed order task strips to the operator's brief", () => {
   const dir = mkdtempSync(join(tmpdir(), "neo-hist-extract-"));
-  applyMemoryOp(dir, "MEMORY.md", { kind: "add", text: "Fact" }, 5_000);
-  const snap = memorySnapshot(dir, { scopes: ["company"], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 1, dreamMaxNetChars: 250, dreamLookbackDays: 14 });
+  const snap = memorySnapshot("Fact");
   const ledger = { pendingHandoff: () => ({ id: 1, occupancy: 0.5 }), recordContextEvent: () => 2 } as never;
   const pre = handoffPreamble(dir, ledger, { handoffNoteMaxChars: 20_000 }, 1)!;
   let task = briefWithProjectDocs(teamLeadPreamble(`${lanePreamble("test", "neo")}\n\n${TASK}`));

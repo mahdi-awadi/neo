@@ -21,7 +21,6 @@ import { neoMcpServers, withLiveNotes, type DispatchDeps, type ReplyMeta } from 
 import type { TodoQueue } from "./todo-queue";
 import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
-import { memorySnapshot, memoryEnabledFor } from "./memory";
 import {
   sessionContext,
   contextWindows,
@@ -324,7 +323,6 @@ async function applyContextPolicy(
       registry: deps.registry,
       ledger: deps.ledger,
       runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
-      memoryFlush: memoryEnabledFor(deps.cfg.memory, folder, deps.cfg.companyFolder),
       decision,
       boundary: "resume",
       notify,
@@ -698,7 +696,6 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     governor: deps.cfg.governor,
     workerEnv: deps.cfg.workerEnv,
     workerShell: deps.cfg.workerShell,
-    memory: deps.cfg.memory,
     companyFolder: deps.cfg.companyFolder,
     plans: deps.cfg.plans,
     commitFinish: deps.cfg.commitFinish,
@@ -862,14 +859,7 @@ function startSession(
           onHold: (p) => registry.noteBlocked(registryId, { kind: "decision", label: `plan approval: ${p.title}`, since: now() }),
         })
       : undefined;
-  // Frozen memory snapshot: computed ONCE here, at worker start, gated the same way as the
-  // HANDOFF.md note above (`!runDeps.resume` = an actual fresh SDK start, never a queued
-  // follow-up into a live worker). Default `scopes: []` → memoryEnabledFor is always false.
-  if (!runDeps.resume && memoryEnabledFor(deps.cfg.memory, order.folder, deps.cfg.companyFolder)) {
-    const snap = memorySnapshot(order.folder, deps.cfg.memory);
-    if (snap) order = { ...order, task: `${snap}\n\n${order.task}` };
-  }
-  // The notes block (ADR-0043): same fresh-start gate as the snapshot; only where the operator surface
+  // The notes block (ADR-0043): fresh start only (`!runDeps.resume`, an actual fresh SDK start, never a queued follow-up into a live worker); only where the operator surface
   // wired deps.notes. The company folder reads as `main` there (block maps it by folder).
   if (!runDeps.resume && deps.notes) {
     const notesName = project ?? basename(order.folder);
@@ -1134,8 +1124,7 @@ function startSession(
         registry,
         ledger,
         runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
-        memoryFlush: memoryEnabledFor(deps.cfg.memory, folder, deps.cfg.companyFolder),
-        notify,
+          notify,
       };
       if (info && pc?.kind === "checkpoint") {
         // The worker wrote its note in its own context at the checkpoint — no extra handoff turn,

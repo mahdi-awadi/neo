@@ -14,7 +14,7 @@ import type { Trigger } from "./trigger";
 import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
-import { memoryScopeRule, openDecisionsRule } from "./loop-gate";
+import { openDecisionsRule } from "./loop-gate";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { briefWithProjectDocs, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
@@ -24,8 +24,6 @@ import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
 import { sessionContext, contextWindows, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
-import { memoryDir } from "./memory";
-import { memoryTools } from "./memory-tool";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
 import { faults } from "./fault";
@@ -61,17 +59,7 @@ export interface LoopDef extends SchedulableLoop {
   /** A scheduled run sends only the goal's output, once, when it is not empty; the worker's text is
    *  recorded in the loop's thread but never sent (ADR-0045). Unset: the worker's text is sent. */
   report?: "goal";
-  /** Marks the memory-dream consolidation loop (additive, optional — every other loop leaves this
-   *  unset and is untouched). The static `folder`/`prompt` above are placeholders: the fire path
-   *  (resolveDreamLoop) rewrites `folder` to `cfg.companyFolder` and interpolates `prompt`'s
-   *  lookback-days placeholder from `cfg.memory.dreamLookbackDays`, because the real company path
-   *  isn't known until cfg loads (unlike the other built-ins' fixed SELF_REPO/`/home/...` folders).
-   *  loopRunExtras also attaches a dream-budgeted `memory` MCP server ONLY when this is set, and
-   *  the fire path pre-checks `memoryScopeEnabled` so a company folder that isn't in
-   *  `cfg.memory.scopes` no-ops instead of burning a worker run (the `memory-scope` gate). */
-  dreamMemory?: boolean;
-  /** Marks the secretary digest loop (additive, optional — every other loop leaves this unset). Like
-   *  `dreamMemory`, the static `folder`/`prompt`/`trigger` are placeholders: the fire path
+  /** Marks the secretary digest loop (additive, optional — every other loop leaves this unset). The static `folder`/`prompt`/`trigger` are placeholders: the fire path
    *  (resolveSecretaryLoop) rewrites `folder` to `cfg.companyFolder`, `trigger` to `cfg.secretaryCron`,
    *  and interpolates the open-decisions queue into `prompt` (stamping a reminder on each). The fire
    *  path pre-checks the queue so an empty queue no-ops instead of burning a worker run
@@ -287,54 +275,6 @@ const MYWELLBEING_CHECKIN: LoopDef = {
   enabledByDefault: false,
 };
 
-// Placeholder in MEMORY_DREAM.prompt, interpolated with cfg.memory.dreamLookbackDays at fire time
-// (resolveDreamLoop) — the static def is built before cfg loads, so the real lookback window
-// isn't known until then (same reason `folder` below is a sentinel — see resolveDreamLoop).
-const DREAM_LOOKBACK_PLACEHOLDER = "{{DREAM_LOOKBACK_DAYS}}";
-
-// Nightly memory consolidation ("dreaming"): reviews the company workspace's recent daily-log
-// entries plus MEMORY.md/USER.md and proposes consolidations via the `memory` tool, running in
-// DREAM MODE — engine-enforced mutation/add/net-chars budgets (cfg.memory.dreamMax*) attached
-// ONLY to this loop's run (loopRunExtras + dreamMcpServers), never to any other worker.
-//
-// Folder: `folder` below is a SENTINEL, not a real path — the company workspace's actual path
-// (cfg.companyFolder) isn't known until cfg loads, so resolveDreamLoop rewrites it at fire time
-// (mirrors how `prompt`'s lookback-days placeholder is resolved). The daemon's scheduler tick
-// resolves every loop's folder (via this exported resolveDreamLoop) BEFORE checking
-// scheduler.ts's folderBusy, so the busy-guard sees the REAL company folder here, not the
-// sentinel — and folderBusy is company-folder aware (only a RUNNING company session counts as
-// busy; the always-registered IDLE default project never starves this loop). See scheduler.ts's
-// folderBusy for the full reasoning.
-//
-// Fire-once, same "goal never met" shape as mywellbeing-checkin (docs/loops.md gotcha): runLoop
-// checks the goal BEFORE each iteration, so a goal that can be met on the FIRST check (e.g. exit 0
-// with zero iterations run) would skip the worker run entirely — the opposite of what this loop is
-// for (the run itself, and its "zero changes is success" verdict, IS the point). `sh -c false`
-// (exit 1, never met) with maxIterations 1 fires exactly one iteration, same as mywellbeing.
-const MEMORY_DREAM: LoopDef = {
-  name: "memory-dream",
-  usage: "/loop memory-dream",
-  summary: "nightly: consolidate memory/log/ + MEMORY.md/USER.md via dream-budgeted memory writes (never pushes)",
-  folder: "company", // sentinel — see the comment above; resolveDreamLoop rewrites this at fire time
-  prompt:
-    `Review the last ${DREAM_LOOKBACK_PLACEHOLDER} days of \`memory/log/\` entries, plus MEMORY.md and USER.md, ` +
-    "in this company workspace. Propose consolidations via the `memory` tool, in priority order: prefer " +
-    "`replace` over `remove` over `add`. Supersede facts that have gone stale with an updated `replace`; " +
-    "`remove` entries that no longer apply; only `add` a genuinely new, durable fact. If two entries " +
-    "contradict each other and you can't tell which is current, do not guess — `add` a `CONFLICT: <summary>` " +
-    "entry describing the contradiction for a human to resolve later. Every `memory` call is budget-enforced " +
-    "by the engine (mutation/add/net-char caps) — a rejection just means this run's budget is spent, not an " +
-    "error to retry. Making ZERO changes is a fully successful run when nothing needs consolidating — do not " +
-    "force a change just to have something to show.",
-  goal: { kind: "command", command: ["sh", "-c", "false"] }, // never met → fire-once with maxIterations 1
-  trigger: { kind: "cron", expr: "0 3 * * *" },
-  bounds: { maxIterations: 1, budgetUsd: 3 },
-  enabledByDefault: false,
-  freshSession: true,
-  dreamMemory: true,
-  gate: { kind: "builtin", name: "memory-scope" },
-};
-
 // Placeholders in SECRETARY.prompt, interpolated at fire time (resolveSecretaryLoop) once the queue
 // is known — the static def is built before cfg/the ledger load (same reason `folder`/`trigger` below
 // are placeholders). The engine renders the queue DETERMINISTICALLY into {{OPEN_DECISIONS}}; the
@@ -349,10 +289,10 @@ const DEFAULT_STALE_HOURS = 24;
 // spending a worker run). Read-only over the queue — only the operator (answer/dismiss) or the engine
 // changes decision state; the data reaches the worker through the prompt, not a tool.
 //
-// Fire-once, same "goal never met" shape as memory-dream/mywellbeing (docs/loops.md gotcha): the run
+// Fire-once, same "goal never met" shape as mywellbeing (docs/loops.md gotcha): the run
 // itself IS the point, so `sh -c false` (exit 1, never met) + maxIterations 1 fires exactly once.
 // `folder`/`trigger` are placeholders resolved from cfg at fire time (resolveSecretaryLoop), like the
-// dream loop — the real company path + cadence aren't known until cfg loads.
+// the other company-folder loops — the real company path + cadence aren't known until cfg loads.
 export const SECRETARY: LoopDef = {
   name: "secretary",
   usage: "/loop secretary",
@@ -376,7 +316,7 @@ export const SECRETARY: LoopDef = {
   gate: { kind: "builtin", name: "open-decisions" },
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, MEMORY_DREAM, SECRETARY];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, MYWELLBEING_CHECKIN, SECRETARY];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);
@@ -517,21 +457,10 @@ function formatLoops(store?: LoopStore): string {
   return ["Available loops:", ...effectiveLoops(store).map((l) => `${l.usage} — ${l.summary}${schedLabel(l, store)}${marks(l)}`)].join("\n");
 }
 
-/** Rewrites `loop`'s `folder` (sentinel "company" → cfg.companyFolder) and interpolates its
- *  `prompt`'s lookback-days placeholder from cfg — the ONE resolution step every dream-memory
- *  fire path (startLoop, startScheduledLoop) runs before doing anything else with the loop, so
- *  every downstream use (reply text, loopRunExtras, runProjectLoop, loopProjectTag,
- *  memory-scope gate) sees the real folder/prompt. A no-op for every other loop (dreamMemory unset)
- *  and for a dream loop fired with no cfg (falls back to the static placeholders — the memory-scope gate
- *  refuses to run in that case anyway, so the placeholder folder is never actually opened). */
-export function resolveDreamLoop(loopIn: LoopDef, cfg?: NeoConfig): LoopDef {
-  const loop = withGoalTimeout(loopIn, cfg);
-  if (!loop.dreamMemory) return loop;
-  return {
-    ...loop,
-    folder: cfg ? cfg.companyFolder : loop.folder,
-    prompt: cfg ? loop.prompt.replace(DREAM_LOOKBACK_PLACEHOLDER, String(cfg.memory.dreamLookbackDays)) : loop.prompt,
-  };
+/** Applies the config's goal timeout to `loop` — the ONE resolution step every fire path (startLoop,
+ *  startScheduledLoop) runs before doing anything else with the loop, so every downstream use sees it. */
+export function resolveLoopCfg(loopIn: LoopDef, cfg?: NeoConfig): LoopDef {
+  return withGoalTimeout(loopIn, cfg);
 }
 
 /** Render the open-decisions queue into a compact, factual list for the secretary prompt — one line
@@ -558,7 +487,7 @@ function withGoalTimeout(loop: LoopDef, cfg?: NeoConfig): LoopDef {
   return { ...loop, goal: { ...loop.goal, timeoutMs: ms } };
 }
 
-/** Fire-time resolution for the secretary loop (mirrors resolveDreamLoop). Rewrites the sentinel
+/** Fire-time resolution for the secretary loop (like resolveLoopCfg). Rewrites the sentinel
  *  `folder` to `cfg.companyFolder` and `trigger` to `cfg.secretaryCron` (both known only once cfg
  *  loads). WITH a ledger it also does the full fire-time step: render the open-decisions queue into
  *  the `{{OPEN_DECISIONS}}` placeholder and stamp a reminder on each open row (the operator keeps
@@ -606,38 +535,6 @@ export function loopPreambleBrief(prompt: string): string {
   return briefWithProjectDocs(prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
 }
 
-/** Builds the dream-mode `memory` MCP server for one dream-loop run: dream-budgeted
- *  `memory`/`memory_search` tools (memory-tool.ts) scoped to `folder`, with a diary callback that
- *  appends every mutation ATTEMPT (applied or rejected) to `<folder>/memory/DREAMS.md`, engine-side
- *  and deterministic (plain appendFileSync with a timestamp prefix — no AI in the engine). A fresh
- *  server (and so a fresh, zeroed budget closure) is built per call — callers must build one per
- *  run, never share/reuse across fires. */
-function dreamMcpServers(folder: string, cfg: NeoConfig): Record<string, unknown> {
-  const dir = memoryDir(folder);
-  const diaryPath = join(dir, "DREAMS.md");
-  const diary = (line: string): void => {
-    try {
-      mkdirSync(dir, { recursive: true });
-      appendFileSync(diaryPath, `[${new Date().toISOString()}] ${line}\n`, "utf-8");
-    } catch {
-      // best-effort — a diary write failure must never block or fail the dream run
-    }
-  };
-  const windowTokens = windowTokensFor(undefined, cfg.contextPolicy.windowTokensByModel);
-  const tools = memoryTools(folder, cfg.memory, windowTokens, {
-    dream: {
-      maxMutations: cfg.memory.dreamMaxMutations,
-      maxAdds: cfg.memory.dreamMaxAdds,
-      maxNetChars: cfg.memory.dreamMaxNetChars,
-      diary,
-    },
-  });
-  const makeServer = () => createSdkMcpServer({ name: "memory", version: "1.0.0", tools });
-  const server = makeServer();
-  registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);
-  return { memory: server };
-}
-
 const ANSWERS_HEADING = "## Operator answers since the last fire";
 const ANSWERS_MAX = 20;
 const ANSWER_CHARS = 500;
@@ -682,10 +579,7 @@ function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<
 /** cfg-derived extras for a loop run: per-path RunDeps profiles (loop worker + judge), the
  *  freshSession flag, and a context-policy gate on the carried resume id — plus the (possibly
  *  test-injected) GoalCheck, so every run site spreads exactly ONE object into runProjectLoop.
- *  cfg omitted ⇒ today's behavior (no profile, no gate). For the memory-dream loop ONLY
- *  (loop.dreamMemory), also attaches the dream-budgeted `memory` MCP server to runDeps.mcpServers —
- *  every other loop's runDeps is untouched (dreamMcpServers is never called for them). `loop` must
- *  already be folder-resolved (resolveDreamLoop) so the server + diary target the real folder. */
+ *  cfg omitted ⇒ today's behavior (no profile, no gate). `loop` must already be resolved (resolveLoopCfg). */
 function loopRunExtras(
   loop: LoopDef,
   deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number },
@@ -717,7 +611,6 @@ function loopRunExtras(
     // authorization. It selects only this loop's explicit Docker opt-in.
     const codexDockerSocket = cfg.projects?.[basename(loop.folder)]?.codexDockerSocket;
     const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", codexDockerSocket ? { codexDockerSocket } : {});
-    if (loop.dreamMemory) runDeps.mcpServers = dreamMcpServers(loop.folder, cfg);
     if (asking && ledger && deps.postDecision && chatId !== undefined) {
       runDeps.mcpServers = { ...runDeps.mcpServers, neo: loopAskServer(loop, ledger, deps.postDecision, chatId, deps.trace) };
     }
@@ -791,7 +684,7 @@ function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number
 }
 
 export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps): Promise<LoopOutcome> {
-  const resolved = resolveDreamLoop(loopIn, deps.cfg);
+  const resolved = resolveLoopCfg(loopIn, deps.cfg);
   const fd = fireDepsOf(deps);
   const plan = await preFire(resolved, "manual", fd);
   if (plan.kind === "skip") {
@@ -891,7 +784,7 @@ export function loopProjectTag(loop: LoopDef): string {
  * daemon's loop scheduler so scheduled-loop output reaches Telegram/web, not just daemon stdout.
  */
 export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDeps): Promise<LoopOutcome> {
-  const resolved = resolveDreamLoop(loopIn, deps.cfg);
+  const resolved = resolveLoopCfg(loopIn, deps.cfg);
   const project = loopProjectTag(resolved);
   const fd = fireDepsOf(deps);
   const alertTo = deps.alert ?? ((t: string) => deps.reply(deps.chatId, t));

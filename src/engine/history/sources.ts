@@ -9,7 +9,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } fro
 import { basename, resolve, sep } from "node:path";
 import { explainAttention } from "../attention-explain";
 import type { AttentionRow, DecisionRow, HistoryOrderRow, HistoryOutcomeRow, HistoryRowMap, HistoryTable, Ledger, MessageRow, OrderLineage, PlanRow, ThreadOrigin, TodoRow } from "../ledger";
-import { MEMORY_INJECTION_PATTERNS } from "../memory";
+import { STORED_TEXT_PATTERNS } from "../text-scan";
 import { noteView } from "../project-notes";
 import { findSecret } from "../secret-patterns";
 import { summarizeBrief, todoLabel, todoTitle } from "../todo-title";
@@ -124,6 +124,9 @@ const SHAPES: { [T in HistoryTable]: (r: Record<string, unknown>) => boolean } =
   attention_items: (r) => isInt(r.id) && isStr(r.source) && isStr(r.title) && isStr(r.project) && isInt(r.firstSeen),
   decisions: (r) => isStr(r.id) && isStr(r.question) && isStr(r.status) && isInt(r.createdAt),
   messages: (r) => isInt(r.id) && isInt(r.chatId) && isStr(r.role) && isStr(r.content) && isInt(r.at),
+  incidents: (r) => isInt(r.id) && isStr(r.title) && isStr(r.project) && isInt(r.firstSeen),
+  causes: (r) => isInt(r.id) && isStr(r.orderId) && isStr(r.project) && isInt(r.recordedAt),
+  run_commits: (r) => isStr(r.folder) && isStr(r.sha) && isStr(r.orderId) && isInt(r.committedAt),
 };
 const isTable = (t: string): t is HistoryTable => Object.hasOwn(SHAPES, t);
 
@@ -255,6 +258,11 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
       meta: { ...(m.orderId !== undefined ? { order: m.orderId } : {}), ...(m.threadId !== undefined ? { thread: m.threadId } : {}) },
     });
   },
+
+  // T14 (W7) replaces these three: until then the new tables give no source.
+  incidents: (i) => ({ status: "none", ref: `inc:${i.id}` }),
+  causes: (c) => ({ status: "none", ref: `cause:${c.id}` }),
+  run_commits: (c) => ({ status: "none", ref: `commit:${c.folder}/${c.sha}` }),
 };
 
 /** A firewall verdict that is not `ok`, as an extraction result. */
@@ -384,7 +392,7 @@ export const CHUNK_FLAG_INJECTION = 1;
 /** How far around a chunk boundary a secret cut in two is looked for. */
 const BOUNDARY_WINDOW = 256;
 const PRIVATE_KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const INJECTION = MEMORY_INJECTION_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`));
+const INJECTION = STORED_TEXT_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`));
 /** The closing form of a tag the scan names by its opening form. */
 const CLOSING_TAG = /<\/system-reminder/gi;
 

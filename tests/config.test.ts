@@ -1,3 +1,4 @@
+import { AUTO_MEMORY_DEFAULTS, CORRECTIONS_DEFAULTS } from "../src/engine/learn-cfg";
 import { HISTORY_DEFAULTS } from "../src/engine/history/defaults";
 import { BACKUP_DEFAULTS } from "../src/engine/backup/cfg";
 import { test, expect } from "bun:test";
@@ -300,25 +301,13 @@ test("models: NEO_WORKER_MODEL env beats config.json (env > file > defaults)", (
   expect(loadConfig(d).models.default).toBe("claude-sonnet-5-5"); // env unset → file again
 });
 
-test("memory: QUALITY INVARIANT — scopes defaults to [] (total no-op) plus Hermes-measured fallbacks", () => {
-  expect(loadConfig(dir()).memory).toEqual({
-    scopes: [],
-    snapshotMaxPct: 0.004,
-    userMaxPct: 0.0025,
-    dreamMaxMutations: 3,
-    dreamMaxAdds: 1,
-    dreamMaxNetChars: 250,
-    dreamLookbackDays: 14,
-  });
-});
-
-test("memory: config.json can opt a scope in and override the ratio caps", () => {
+test("memory is retired (ADR-0100): no memory config is read, and the keys config.json sets are listed", () => {
+  expect("memory" in loadConfig(dir())).toBe(false);
   const d = dir();
   writeFileSync(join(d, "config.json"), JSON.stringify({ memory: { scopes: ["company"], snapshotMaxPct: 0.01 } }));
   const cfg = loadConfig(d);
-  expect(cfg.memory.scopes).toEqual(["company"]);
-  expect(cfg.memory.snapshotMaxPct).toBe(0.01);
-  expect(cfg.memory.userMaxPct).toBe(0.0025); // unset field keeps the default
+  expect("memory" in cfg).toBe(false);
+  expect(cfg.retiredMemoryKeys).toEqual(["memory.scopes", "memory.snapshotMaxPct"]);
 });
 
 test("models: alias KEYS from config.json are normalised, so capitalisation cannot silently miss", () => {
@@ -585,4 +574,23 @@ test("F.6 pr config: loadConfig exposes the defaults; config.json values are rea
   writeFileSync(join(d, "config.json"), JSON.stringify({ pr: { links: { enabled: true }, deps: { snoozeDays: 3 } } }));
   const r = loadConfig(d);
   expect([r.pr?.links.enabled, r.pr?.deps.snoozeDays]).toEqual([true, 3]);
+});
+
+// W7 (ADR-0099/0100, spec §15): autoMemory and corrections through their readers; memory.* is retired.
+test("W7: autoMemory and corrections default; config.json sets them through their readers; a bad value keeps the default", () => {
+  const c0 = loadConfig(dir());
+  expect(c0.autoMemory).toEqual(AUTO_MEMORY_DEFAULTS);
+  expect(c0.corrections).toEqual(CORRECTIONS_DEFAULTS);
+  expect(c0.retiredMemoryKeys).toEqual([]);
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ autoMemory: { indexMaxLines: 150, nearRatio: 7 }, corrections: { minRepeats: 4, kinds: ["nope"] } }));
+  const c = loadConfig(d);
+  expect(c.autoMemory).toEqual({ ...AUTO_MEMORY_DEFAULTS, indexMaxLines: 150 });
+  expect(c.corrections).toEqual({ ...CORRECTIONS_DEFAULTS, minRepeats: 4 });
+});
+
+test("W7: a memory.* key in config.json is listed as retired", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ memory: { scopes: ["/a"], dreamMaxOps: 3 } }));
+  expect(loadConfig(d).retiredMemoryKeys).toEqual(["memory.scopes", "memory.dreamMaxOps"]);
 });

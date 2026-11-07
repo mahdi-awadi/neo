@@ -122,3 +122,66 @@ describe("readHistoryCfg", () => {
     });
   });
 });
+
+// W7 (ADR-0099, spec §15): the new keys, key by key; a bad value keeps its default.
+describe("readHistoryCfg W7 keys (F.5)", () => {
+  const D = HISTORY_DEFAULTS;
+  test("defaults hold §15's values", () => {
+    expect(D.sources.kinds).toEqual(expect.arrayContaining(["incident", "cause", "commit", "adr", "term", "memory"]));
+    expect(D.sources.keywordOnlyKinds).toEqual([]);
+    expect(D.sources.prodIncidentText).toBe(false);
+    expect(D.indexer.embedPriority).toEqual(["todo", "result", "plan", "decision", "note", "incident", "cause", "remembered", "memory", "adr", "term", "order", "message", "digest", "attention", "commit"]);
+    expect(D.repos).toEqual({
+      enabled: true, include: [], exclude: [], scanEveryMs: 300_000, itemsPerPass: 400, commitRefs: ["--branches"], merges: false,
+      adrGlobs: ["docs/adr/*.md", "**/docs/adr/*.md"], termFiles: ["CONTEXT.md", "**/CONTEXT.md"], fileRefs: {}, memory: true, gitTimeoutMs: 30_000,
+    });
+    expect(D.provenance).toEqual({ enabled: true, kinds: D.sources.kinds.filter((k) => !["commit", "attention"].includes(k)), checksPerPass: 200, maxPathsPerSource: 0 });
+    expect(D.runCommits).toEqual({ enabled: true, clockSkewMs: 120_000 });
+    expect(D.trailers).toEqual({ mode: "off", projects: {} });
+  });
+  test("undefined and junk give the defaults", () => {
+    for (const raw of [undefined, null, 5, "x"]) expect(readHistoryCfg(raw)).toEqual(D);
+  });
+  test("good values are kept", () => {
+    const c = readHistoryCfg({
+      sources: { keywordOnlyKinds: ["commit"], prodIncidentText: true, kinds: ["todo", "adr"] },
+      indexer: { embedPriority: ["adr", "todo"] },
+      repos: { enabled: false, include: ["neo"], exclude: ["x"], scanEveryMs: 1000, itemsPerPass: 5, commitRefs: ["--branches", "--remotes"], merges: true,
+        adrGlobs: ["adr/*.md"], termFiles: ["CONTEXT.md"], fileRefs: { neo: "dev" }, memory: false, gitTimeoutMs: 5000 },
+      provenance: { enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3 },
+      runCommits: { enabled: false, clockSkewMs: 0 },
+      trailers: { mode: "ask", projects: { neo: "require" } },
+    });
+    expect(c.sources).toMatchObject({ keywordOnlyKinds: ["commit"], prodIncidentText: true, kinds: ["todo", "adr"] });
+    expect(c.indexer.embedPriority).toEqual(["adr", "todo"]);
+    expect(c.repos).toEqual({ enabled: false, include: ["neo"], exclude: ["x"], scanEveryMs: 1000, itemsPerPass: 5, commitRefs: ["--branches", "--remotes"], merges: true,
+      adrGlobs: ["adr/*.md"], termFiles: ["CONTEXT.md"], fileRefs: { neo: "dev" }, memory: false, gitTimeoutMs: 5000 });
+    expect(c.provenance).toEqual({ enabled: false, kinds: ["adr"], checksPerPass: 10, maxPathsPerSource: 3 });
+    expect(c.runCommits).toEqual({ enabled: false, clockSkewMs: 0 });
+    expect(c.trailers).toEqual({ mode: "ask", projects: { neo: "require" } });
+    // The store sees the same lists.
+    expect(c.store.embedPriority).toEqual(["adr", "todo"]);
+    expect(c.store.keywordOnlyKinds).toEqual(["commit"]);
+  });
+  test("each bad value keeps its default: wrong type, negative, a glob with {}, an unknown kind or mode", () => {
+    const c = readHistoryCfg({
+      sources: { keywordOnlyKinds: ["bogus"], prodIncidentText: "yes" },
+      indexer: { embedPriority: "todo" },
+      repos: { enabled: 1, include: [3], exclude: "a", scanEveryMs: 0, itemsPerPass: -1, commitRefs: ["--all"], merges: "no",
+        adrGlobs: ["docs/{a,b}/*.md"], termFiles: [""], fileRefs: { neo: "--upload-pack=x" }, memory: null, gitTimeoutMs: 0 },
+      provenance: { enabled: "on", kinds: ["nope"], checksPerPass: 0, maxPathsPerSource: -1 },
+      runCommits: { enabled: 0, clockSkewMs: -1 },
+      trailers: { mode: "always", projects: { neo: "sometimes" } },
+    });
+    expect(c).toEqual(D);
+    expect(readHistoryCfg({ trailers: { projects: { neo: "sometimes", ok: "ask" } } }).trailers).toEqual({ mode: "off", projects: { ok: "ask" } });
+  });
+  test("embedPriority drops unknown kinds; an all-unknown list is the default", () => {
+    expect(readHistoryCfg({ indexer: { embedPriority: ["adr", "bogus", "todo", "adr"] } }).indexer.embedPriority).toEqual(["adr", "todo"]);
+    expect(readHistoryCfg({ indexer: { embedPriority: ["bogus"] } }).indexer.embedPriority).toEqual(D.indexer.embedPriority);
+  });
+  test("zero is a limit-off value where §15 says so", () => {
+    expect(readHistoryCfg({ provenance: { maxPathsPerSource: 0 } }).provenance.maxPathsPerSource).toBe(0);
+    expect(readHistoryCfg({ runCommits: { clockSkewMs: 0 } }).runCommits.clockSkewMs).toBe(0);
+  });
+});

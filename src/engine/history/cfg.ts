@@ -7,9 +7,11 @@
 import { isValidCron } from "../trigger";
 import {
   HISTORY_DEFAULTS, SOURCE_KINDS,
-  type ChunkCfg, type EmbedderCfg, type HistoryCfg, type IndexerCfg, type NextModelCfg, type RememberCfg, type SearchCfg,
-  type SourcesCfg, type StoreCfg, type VectorsCfg,
+  type ChunkCfg, type EmbedderCfg, type HistoryCfg, type IndexerCfg, type NextModelCfg, type ProvenanceCfg, type RememberCfg,
+  type ReposCfg, type RunCommitsCfg, type SearchCfg, type SourcesCfg, type StoreCfg, type TrailersCfg, type VectorsCfg,
 } from "./defaults";
+import { TRAILER_MODES, type TrailerMode } from "../trailers";
+import { isProjectName } from "./defaults";
 
 type Raw = Record<string, unknown>;
 
@@ -40,14 +42,22 @@ function readChunk(raw: unknown, d: ChunkCfg): ChunkCfg {
   };
 }
 
+/** A non-empty list of known source kinds, duplicates dropped; anything else is the default. */
+function kindList(v: unknown, d: readonly string[]): string[] {
+  const known = new Set<string>(SOURCE_KINDS);
+  return Array.isArray(v) && v.length && v.every((k) => typeof k === "string" && known.has(k)) ? [...new Set(v as string[])] : [...d];
+}
+
 function readSources(raw: unknown, d: SourcesCfg & { kinds: string[] }): SourcesCfg & { kinds: string[] } {
   const r = obj(raw);
   const known = new Set<string>(SOURCE_KINDS);
-  const kinds = Array.isArray(r.kinds) && r.kinds.length && r.kinds.every((k) => typeof k === "string" && known.has(k))
-    ? [...new Set(r.kinds as string[])]
-    : [...d.kinds];
   return {
-    kinds,
+    kinds: kindList(r.kinds, d.kinds),
+    // An empty list is a valid value here (nothing is keyword-only); an unknown kind makes the whole list the default.
+    keywordOnlyKinds: Array.isArray(r.keywordOnlyKinds) && r.keywordOnlyKinds.every((k) => typeof k === "string" && known.has(k))
+      ? [...new Set(r.keywordOnlyKinds as string[])]
+      : [...d.keywordOnlyKinds],
+    prodIncidentText: bool(r.prodIncidentText, d.prodIncidentText),
     planMaxBytes: int(r.planMaxBytes, d.planMaxBytes),
     boilerplateMinRows: int(r.boilerplateMinRows, d.boilerplateMinRows),
     lineageDepth: int(r.lineageDepth, d.lineageDepth),
@@ -126,7 +136,73 @@ function readIndexer(raw: unknown, d: IndexerCfg): IndexerCfg {
     embedBatchesPerPass: int(r.embedBatchesPerPass, d.embedBatchesPerPass),
     embedGrowAfter: int(r.embedGrowAfter, d.embedGrowAfter),
     uploadBatchesPerPass: int(r.uploadBatchesPerPass, d.uploadBatchesPerPass),
+    embedPriority: embedPriority(r.embedPriority, d.embedPriority),
   };
+}
+
+/** Kinds in order, unknown ones dropped and duplicates kept once; a list with no known kind is the default. */
+function embedPriority(v: unknown, d: readonly string[]): string[] {
+  if (!Array.isArray(v)) return [...d];
+  const known = new Set<string>(SOURCE_KINDS);
+  const list = [...new Set(v.filter((k): k is string => typeof k === "string" && known.has(k)))];
+  return list.length ? list : [...d];
+}
+
+/** A non-empty list of non-empty strings that pass `ok`; else the default. */
+function strList(v: unknown, d: readonly string[], ok: (s: string) => boolean): string[] {
+  return Array.isArray(v) && v.length && v.every((x) => typeof x === "string" && x.trim() !== "" && ok(x.trim())) ? [...new Set((v as string[]).map((x) => x.trim()))] : [...d];
+}
+
+/** A pathspec glob for git: no braces (git pathspecs do not expand them), no NUL, no leading dash. */
+const globOk = (g: string): boolean => !/[{}\0]/.test(g) && !g.startsWith("-") && !g.startsWith(":");
+/** A git ref name for reading files: no leading dash, no space or control character, no `..`. */
+const refOk = (r: string): boolean => /^[\w][\w./@-]*$/.test(r) && !r.includes("..");
+const COMMIT_REF_SELECTORS = new Set(["--branches", "--remotes", "--tags"]);
+
+function readRepos(raw: unknown, d: ReposCfg): ReposCfg {
+  const r = obj(raw);
+  // include/exclude may be empty lists; an entry that is not a project name makes the list the default.
+  const names = (v: unknown, dd: string[]): string[] =>
+    Array.isArray(v) && v.every((x) => typeof x === "string" && isProjectName(x)) ? [...new Set(v as string[])] : [...dd];
+  const fr = obj(r.fileRefs);
+  const fileRefs = Object.fromEntries(Object.entries(fr).filter(([k, v]) => isProjectName(k) && typeof v === "string" && refOk(v.trim())).map(([k, v]) => [k, (v as string).trim()]));
+  const bad = Object.keys(fr).length > 0 && Object.keys(fileRefs).length !== Object.keys(fr).length;
+  return {
+    enabled: bool(r.enabled, d.enabled),
+    include: names(r.include, d.include),
+    exclude: names(r.exclude, d.exclude),
+    scanEveryMs: int(r.scanEveryMs, d.scanEveryMs),
+    itemsPerPass: int(r.itemsPerPass, d.itemsPerPass),
+    commitRefs: strList(r.commitRefs, d.commitRefs, (s) => COMMIT_REF_SELECTORS.has(s)),
+    merges: bool(r.merges, d.merges),
+    adrGlobs: strList(r.adrGlobs, d.adrGlobs, globOk),
+    termFiles: strList(r.termFiles, d.termFiles, globOk),
+    fileRefs: bad ? { ...d.fileRefs } : fileRefs,
+    memory: bool(r.memory, d.memory),
+    gitTimeoutMs: int(r.gitTimeoutMs, d.gitTimeoutMs),
+  };
+}
+
+function readProvenance(raw: unknown, d: ProvenanceCfg): ProvenanceCfg {
+  const r = obj(raw);
+  return {
+    enabled: bool(r.enabled, d.enabled),
+    kinds: kindList(r.kinds, d.kinds),
+    checksPerPass: int(r.checksPerPass, d.checksPerPass),
+    maxPathsPerSource: int(r.maxPathsPerSource, d.maxPathsPerSource, 0),
+  };
+}
+
+function readRunCommits(raw: unknown, d: RunCommitsCfg): RunCommitsCfg {
+  const r = obj(raw);
+  return { enabled: bool(r.enabled, d.enabled), clockSkewMs: int(r.clockSkewMs, d.clockSkewMs, 0) };
+}
+
+const isMode = (v: unknown): v is TrailerMode => typeof v === "string" && (TRAILER_MODES as readonly string[]).includes(v);
+function readTrailers(raw: unknown, d: TrailersCfg): TrailersCfg {
+  const r = obj(raw);
+  const projects = Object.fromEntries(Object.entries(obj(r.projects)).filter(([k, v]) => isProjectName(k) && isMode(v)));
+  return { mode: isMode(r.mode) ? r.mode : d.mode, projects: Object.keys(projects).length ? (projects as Record<string, TrailerMode>) : { ...d.projects } };
 }
 
 function readRemember(raw: unknown, d: RememberCfg): RememberCfg {
@@ -136,8 +212,9 @@ function readRemember(raw: unknown, d: RememberCfg): RememberCfg {
   return { minChars, maxChars: maxChars >= minChars ? maxChars : Math.max(d.maxChars, minChars), perSessionHour: int(r.perSessionHour, d.perSessionHour) };
 }
 
-function readStore(raw: unknown, d: StoreCfg): StoreCfg {
-  return { lockStaleMs: int(obj(raw).lockStaleMs, d.lockStaleMs) };
+/** The store reads the embed order and the keyword-only kinds from `indexer` and `sources` (one source of truth). */
+function readStore(raw: unknown, d: StoreCfg, indexer: IndexerCfg, sources: SourcesCfg): StoreCfg {
+  return { lockStaleMs: int(obj(raw).lockStaleMs, d.lockStaleMs), embedPriority: [...indexer.embedPriority], keywordOnlyKinds: [...sources.keywordOnlyKinds] };
 }
 
 /** The next model during a model change (ADR-0067 Decision 4.6), or null. Kept only with a model id and a
@@ -162,22 +239,28 @@ export function readHistoryCfg(raw: unknown): HistoryCfg {
   const embedder = readEmbedder(r.embedder, d.embedder);
   const vectors = readVectors(r.vectors, d.vectors);
   const cron = typeof r.reconcileCron === "string" ? r.reconcileCron.trim() : "";
+  const sources = readSources(r.sources, d.sources);
+  const indexer = readIndexer(r.indexer, d.indexer);
   return {
     enabled: bool(r.enabled, d.enabled),
     dbPath: text(r.dbPath, d.dbPath),
     chunk: readChunk(r.chunk, d.chunk),
-    sources: readSources(r.sources, d.sources),
+    sources,
     embedder,
     next: readNext(r.next, embedder, vectors),
     retireAfterDays: int(r.retireAfterDays, d.retireAfterDays),
     vectors,
     search: readSearch(r.search, d.search),
-    indexer: readIndexer(r.indexer, d.indexer),
+    indexer,
     reconcileCron: cron && isValidCron(cron) ? cron : d.reconcileCron,
     feedKeep: int(r.feedKeep, d.feedKeep),
     degradedAlertMinutes: int(r.degradedAlertMinutes, d.degradedAlertMinutes),
     remember: readRemember(r.remember, d.remember),
     telegram: { findLimit: int(obj(r.telegram).findLimit, d.telegram.findLimit) },
-    store: readStore(r.store, d.store),
+    store: readStore(r.store, d.store, indexer, sources),
+    repos: readRepos(r.repos, d.repos),
+    provenance: readProvenance(r.provenance, d.provenance),
+    runCommits: readRunCommits(r.runCommits, d.runCommits),
+    trailers: readTrailers(r.trailers, d.trailers),
   };
 }

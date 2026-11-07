@@ -27,6 +27,7 @@ import { readToolsCfg, type ToolsCfg } from "./engine/tools-catalogue";
 import { readProjectMessageCfg, type ProjectMessageCfg } from "./engine/project-message-cfg";
 import { readTodoSummaryCfg, type TodoSummaryCfg } from "./engine/todo-summary-cfg";
 import { readHistoryCfg } from "./engine/history/cfg";
+import { readAutoMemoryCfg, readCorrectionsCfg, retiredMemoryKeys, type AutoMemoryCfg, type CorrectionsCfg } from "./engine/learn-cfg";
 import { readBackupCfg, type BackupCfg } from "./engine/backup/cfg";
 import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
@@ -77,32 +78,6 @@ export interface ModelsCfg {
    *  still sends an id. Per-tier entries merge over the built-in pins, so overriding one tier
    *  leaves the others alone. */
   aliases: Record<string, string>;
-}
-
-/** Memory system config (Phase 2: store/inject/recall). See `src/engine/memory.ts`. */
-export interface MemoryCfg {
-  /** OPERATOR CHOICE — which folders get the memory snapshot injected / the memory tools
-   *  attached: the literal keyword `"company"` (matches `companyFolder`) and/or a project's
-   *  absolute folder path. Empty = the feature is entirely off (default; opt-in only). */
-  scopes: string[];
-  /** RATIO of the session model's window (via `windowTokensFor`) — the memory-snapshot char cap.
-   *  Fallback 0.004 (≈800 tokens on a 200k window) — Hermes measured default. */
-  snapshotMaxPct: number;
-  /** RATIO of the session model's window — the USER.md char cap. Fallback 0.0025 (≈500 tokens on
-   *  a 200k window) — Hermes measured default. */
-  userMaxPct: number;
-  /** OPERATOR CHOICE (dream-loop budget) — max memory-file mutations (add/replace/remove) per
-   *  nightly consolidation run. Fallback 3 — Hermes measured default. */
-  dreamMaxMutations: number;
-  /** OPERATOR CHOICE (dream-loop budget) — max NEW entries (`add`) per nightly consolidation run.
-   *  Fallback 1 — Hermes measured default. */
-  dreamMaxAdds: number;
-  /** OPERATOR CHOICE (dream-loop budget) — max net character growth across memory files per
-   *  nightly consolidation run. Fallback 250 — Hermes measured default. */
-  dreamMaxNetChars: number;
-  /** OPERATOR CHOICE — how many days of daily logs the dream loop reviews per run. Fallback 14 —
-   *  Hermes measured default. */
-  dreamLookbackDays: number;
 }
 
 /** `governor` read with a per-key merge: setting one key keeps the defaults of the others; `instructionFiles` is
@@ -289,6 +264,12 @@ export interface NeoConfig {
   /** ADR-0067: the task history (hybrid search over past work). Secrets are named by their env variables
    *  (`embedder.keyEnv`, `vectors.urlEnv`, `vectors.keyEnv`), never written here. Read by readHistoryCfg. */
   history?: HistoryCfg;
+  /** ADR-0100: the project's auto-memory folder (load limit, health, tidy). Read by readAutoMemoryCfg. */
+  autoMemory?: AutoMemoryCfg;
+  /** ADR-0100: operator corrections and the `corrections-review` loop. Read by readCorrectionsCfg. */
+  corrections?: CorrectionsCfg;
+  /** `memory.*` keys config.json still sets: the section is retired (ADR-0100), ignored, and named in a boot alert. */
+  retiredMemoryKeys?: string[];
   /** ADR-0067 Decision 8: the snapshot backup of Neo's SQLite files (`history.db` by default; the ledger
    *  only by the operator's decision). Read by readBackupCfg. */
   backup?: BackupCfg;
@@ -438,9 +419,6 @@ export interface NeoConfig {
    *  Claude Code knobs (e.g. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, MAX_MCP_OUTPUT_TOKENS,
    *  CLAUDE_CODE_SUBAGENT_MODEL) are applied only on the Claude adapter. */
   workerEnv: Record<string, string>;
-  /** Memory system (Phase 2): scopes + ratio caps + dream-loop budgets. Default `scopes: []` — a
-   *  total no-op until the operator opts a folder in. */
-  memory: MemoryCfg;
   /** The toolchain updater (ADR-0009): schedule, per-category auto-apply, breaking-change hold, and
    *  where each managed item comes from. Per-key merge over `DEFAULT_UPDATES`. */
   updates: UpdatesCfg;
@@ -629,18 +607,6 @@ const DEFAULTS = {
     review: {},
   } satisfies Record<WorkerPathName, WorkerProfile>,
   workerEnv: {} as Record<string, string>,
-  // QUALITY INVARIANT: scopes:[] is the pin — the memory system is a total no-op until an
-  // operator opts a folder in via config.json. The other fields are cold-start fallbacks
-  // (Hermes measured defaults), documented on MemoryCfg above.
-  memory: {
-    scopes: [] as string[],
-    snapshotMaxPct: 0.004,
-    userMaxPct: 0.0025,
-    dreamMaxMutations: 3,
-    dreamMaxAdds: 1,
-    dreamMaxNetChars: 250,
-    dreamLookbackDays: 14,
-  } satisfies MemoryCfg,
 };
 
 /** Minimal `.env` loader (KEY=VALUE lines). Values only fill gaps in process.env. */
@@ -690,11 +656,12 @@ function wholeAtLeast(v: unknown, min: number, d: number): number {
 export function loadConfig(dir: string = process.cwd()): NeoConfig {
   dotEnvKeys = loadDotEnv(dir);
 
-  let fileCfg: Partial<NeoConfig> = {};
+  // `memory` is retired (ADR-0100): it is not in NeoConfig, but a config.json may still carry it (named in a boot alert).
+  let fileCfg: Partial<NeoConfig> & { memory?: unknown } = {};
   const cfgPath = join(dir, "config.json");
   if (existsSync(cfgPath)) {
     try {
-      fileCfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Partial<NeoConfig>;
+      fileCfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Partial<NeoConfig> & { memory?: unknown };
     } catch {
       fileCfg = {};
     }
@@ -800,6 +767,9 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     implementer: readImplementerCfg(fileCfg.implementer),
     todoSummary: readTodoSummaryCfg(fileCfg.todoSummary),
     history: readHistoryCfg(fileCfg.history),
+    autoMemory: readAutoMemoryCfg(fileCfg.autoMemory),
+    corrections: readCorrectionsCfg(fileCfg.corrections),
+    retiredMemoryKeys: retiredMemoryKeys(fileCfg.memory),
     backup: readBackupCfg(fileCfg.backup),
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
@@ -835,7 +805,6 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     },
     workers: { ...DEFAULTS.workers, ...(fileCfg.workers ?? {}) },
     workerEnv: fileCfg.workerEnv ?? DEFAULTS.workerEnv,
-    memory: { ...DEFAULTS.memory, ...(fileCfg.memory ?? {}) },
     updates: {
       ...DEFAULT_UPDATES,
       ...(fileCfg.updates ?? {}),

@@ -109,7 +109,8 @@ test("incidentById, incidentByFingerprint, listIncidents filter and order", () =
   expect(led.listIncidents({ limit: 1 })).toHaveLength(1);
 });
 
-test("updateIncident writes NULL for an undefined key and adds no history_feed row", () => {
+// W7 (ledger v22) feeds incident changes of the why (fix, cause, reopen count, ...): one row per watched change.
+test("updateIncident writes NULL for an undefined key; a watched change adds one history_feed row, an unwatched one none", () => {
   const led = mem();
   const r = led.upsertIncidentFromSource(issue({ url: "http://x", traceId: "t1" }), 10).row;
   led.updateIncident(r.id, { fixSha: "abc", causeId: 3 }, 20);
@@ -121,8 +122,9 @@ test("updateIncident writes NULL for an undefined key and adds no history_feed r
   expect(row.reopenedCount).toBe(2);
   expect(row.updatedAt).toBe(30);
   expect(row.url).toBe("http://x");
-  const feedAfter = led.historyFeed(0, 1000).length;
-  expect(feedAfter).toBe(feedBefore);
+  expect(led.historyFeed(0, 1000).length).toBe(feedBefore + 1);
+  led.updateIncident(r.id, { sweepAttempts: 4 }, 40);
+  expect(led.historyFeed(0, 1000).length).toBe(feedBefore + 1);
 });
 
 test("todos carry incidentId; todosForIncident lists them", () => {

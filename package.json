@@ -33,8 +33,7 @@
     "dev": "bun run src/daemon.ts",
     "start": "bun run src/daemon.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
-    "memory:bootstrap": "bun run src/engine/memory-bootstrap.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.316",

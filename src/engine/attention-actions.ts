@@ -47,10 +47,12 @@ const REMOVE_NAMED_MAX = 20;
 
 export type AttentionAction =
   | "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify" | "golive" | "resolve" | "deployed"
-  | "deps_test" | "deps_test_all" | "deps_security" | "deps_handled" | "watch" | "resume";
+  | "deps_test" | "deps_test_all" | "deps_security" | "deps_handled" | "watch" | "resume"
+  // W7 (ADR-0100): apply a proposed rule or memory tidy; run a memory tidy now.
+  | "apply" | "tidy";
 const ACTIONS: AttentionAction[] = [
   "remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed",
-  "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume",
+  "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume", "apply", "tidy",
 ];
 
 export { visibleRow };
@@ -226,6 +228,10 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         faults.report("attention.w3Tap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
+    case "apply":
+    case "tidy":
+      // W7 (T27/T32) wires these. No item kind offers them yet, so the guard above never lets one through.
+      return { ok: false, text: `${action} does not apply to ${row.kind}` };
     case "accept":
     case "reject":
     case "reverify":

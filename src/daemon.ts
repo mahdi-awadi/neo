@@ -55,7 +55,8 @@ import { createTodoSummarizer } from "./engine/todo-summary";
 import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
-import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, prLoopFor, type LoopDef } from "./engine/loops";
+import { retiredMemoryAlert } from "./engine/learn-cfg";
+import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, prLoopFor, type LoopDef } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
@@ -356,6 +357,14 @@ async function main(): Promise<void> {
     // fault of its own, because the fault reporter alerts through here.
     operatorApi.sendMessage(target, text).catch((e) => console.error(`[alert] not delivered: ${e instanceof Error ? e.message : String(e)}`));
   };
+  // A config.json that still sets `memory.*` (ADR-0100): ignored, and named once per boot.
+  {
+    const retired = retiredMemoryAlert(cfg.retiredMemoryKeys ?? []);
+    if (retired) {
+      alertOperator(`⚠️ ${retired}`);
+      ledger.recordEvent("memory_retired_config", { data: { keys: cfg.retiredMemoryKeys } });
+    }
+  }
   // The disk guard's heartbeat step (ADR-0068); off with NEO_DISK_GUARD=0 or config diskGuard.enabled.
   const diskGuardStep = cfg.diskGuard?.enabled ? createDiskGuardStep({ kitDir: cfg.diskGuard.kitDir, ledger, alert: alertOperator }) : undefined;
   // The task history (ADR-0067): off → no store and no worker tool; a history.db that cannot be opened is
@@ -457,7 +466,7 @@ async function main(): Promise<void> {
     setTimeout(() => process.exit(1), shutdownFailsafeMs(cfg.drainWindowMs, (cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS).stopFrontendsMs)).unref();
     console.log(`[reload] ${why}: draining running sessions (≤${cfg.drainWindowMs / 1000}s), saving open sessions…`);
     void stopFrontends(stopHooks, { timeoutMs: (cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS).stopFrontendsMs })
-      .then(() => drainAndPersist({ registry, ledger, lifecycle, drainMs: cfg.drainWindowMs, memory: cfg.memory, companyFolder: cfg.companyFolder }))
+      .then(() => drainAndPersist({ registry, ledger, lifecycle, drainMs: cfg.drainWindowMs }))
       .then((r) => console.log(`[reload] drained ${r.drained.length} · interrupted ${r.interrupted.length} · persisted ${r.persisted} — exiting for restart`))
       .catch((e) => console.log(`[reload] drain error: ${e instanceof Error ? e.message : e}`))
       // Tool-call cards: the next boot cannot act on them, so they leave the chat now (bounded wait).
@@ -578,16 +587,16 @@ async function main(): Promise<void> {
   // self-rescheduling setTimeout, not setInterval) from the loops enabled *right now*, so toggling
   // on a fast interval loop from the web console speeds the tick up with no daemon restart.
   // Resolve a loop's sentinel folder + trigger from cfg BEFORE the scheduler/heartbeat read them —
-  // memory-dream's folder AND the secretary loop's folder + cadence (cfg.secretaryCron) come from
+  // The secretary loop's folder + cadence (cfg.secretaryCron) come from
   // config, not the static def. No ledger here → NO queue interpolation / reminder stamping (that
   // happens once, at fire time, in the secretary branch of `start` below). A no-op for every other loop.
-  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveSecretaryLoop(resolveDreamLoop(l, cfg), cfg), cfg.pr);
+  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveSecretaryLoop(resolveLoopCfg(l, cfg), cfg), cfg.pr);
   const currentHeartbeatLoops = (): HeartbeatLoop[] =>
     effectiveLoops(ledger).map((l) => ({
       enabled: ledger.isEnabled(l.name) ?? l.enabledByDefault ?? false, // same resolution as tickScheduler
       trigger: resolveLoop(l).trigger, // secretaryCron-aware so the derived heartbeat samples the real cadence
     }));
-  // The built-in loop gates (memory-scope, open-decisions, incident-*) read these; set once the todo queue
+  // The built-in loop gates (open-decisions, incident-*) read these; set once the todo queue
   // and the trace exist (W2 §4.3).
   // The bisect guard (W2 §3.7, opt-in): off unless `bisect.guard`; a refusal is recorded as an event.
   if (cfg.bisect?.guard) {
@@ -633,9 +642,8 @@ async function main(): Promise<void> {
   const tickLoops = (): void => {
     tickScheduler({
       // built-in ∪ custom, re-read each tick (no restart for new loops) — folder-resolved
-      // (resolveDreamLoop) BEFORE scheduling so the busy-guard below checks the memory-dream
-      // loop's REAL company folder, not its unresolved "company" sentinel (a no-op for every
-      // other loop). def.name is untouched by resolution, so lastRun/enabled bookkeeping and
+      // (resolveLoop) BEFORE scheduling so the busy-guard below checks a company-folder loop's REAL
+      // folder, not its unresolved "company" sentinel. def.name is untouched by resolution, so lastRun/enabled bookkeeping and
       // the `start` callback both still key off the loop's real identity.
       loops: effectiveLoops(ledger).map(resolveLoop),
       store: ledger, // Ledger implements LoopStateStore
@@ -710,7 +718,7 @@ async function main(): Promise<void> {
     setTimeout(() => {
       runHeartbeatTick(
         [
-          ["idle", () => sweepIdle(registry, ledger, { idleMs: cfg.idleCloseMs, now: Date.now(), memory: cfg.memory, companyFolder: cfg.companyFolder })],
+          ["idle", () => sweepIdle(registry, ledger, { idleMs: cfg.idleCloseMs, now: Date.now() })],
           // Retry dispatch results a busy moment turned away (company reopening/closing) — into a LIVE
           // company only; an idle one gets them with the operator's next message (ADR-0007).
           ["dispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, lifecycle), Date.now())],

@@ -195,7 +195,7 @@ test("dispatch: stall and digest off, a reload drain is still noticed within the
 test("consult: dispatchStallMs 0 has no stall bound", async () => {
   const folder = mkdtempSync(join(tmpdir(), "neo-fl-consult-"));
   const c = config.loadConfig(mkdtempSync(join(tmpdir(), "neo-fl-cfg-")));
-  const cfg = { ...c, dispatchStallMs: 0, providers: { ownWork: "subscription", customerWork: "gemini" } as never, memory: { ...c.memory, scopes: [folder] } };
+  const cfg = { ...c, dispatchStallMs: 0, providers: { ownWork: "subscription", customerWork: "gemini" } as never };
   const run = (_o: Order, _h: RunHandlers): Promise<RunResult> =>
     new Promise((resolve) => setTimeout(() => resolve({ ok: true, sessionId: "s", summary: "late", costUsd: 0 }), 300));
   const out = await createConsultRunner({ runOrder: run, cfg, ledger: openLedger(":memory:") })({ folder, prompt: "P", workClass: "interactive" });
@@ -230,7 +230,7 @@ test("consult: a huge dispatchStallMs is capped by config, not an instant stall"
   const dir = mkdtempSync(join(tmpdir(), "neo-fl-cfg2-"));
   await Bun.write(join(dir, "config.json"), JSON.stringify({ dispatchStallMs: 9e15 }));
   const c = config.loadConfig(dir);
-  const cfg = { ...c, providers: { ownWork: "subscription", customerWork: "gemini" } as never, memory: { ...c.memory, scopes: [folder] } };
+  const cfg = { ...c, providers: { ownWork: "subscription", customerWork: "gemini" } as never };
   const run = (_o: Order, _h: RunHandlers): Promise<RunResult> =>
     new Promise((resolve) => setTimeout(() => resolve({ ok: true, sessionId: "s", summary: "late", costUsd: 0 }), 100));
   const out = await createConsultRunner({ runOrder: run, cfg, ledger: openLedger(":memory:") })({ folder, prompt: "P", workClass: "interactive" });

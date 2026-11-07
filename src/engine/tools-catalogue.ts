@@ -8,7 +8,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { safeFtsQuery } from "./memory-recall";
+import { safeFtsQuery } from "./fts-query";
 import { findSecret } from "./secret-patterns";
 
 export type ToolKind = "mcp" | "cli" | "api" | "recipe";

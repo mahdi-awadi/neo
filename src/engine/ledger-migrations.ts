@@ -671,6 +671,56 @@ function ownThePr(db: Database): void {
   db.run(`CREATE INDEX idx_outcomes_head ON outcomes (head_sha)`);
 }
 
+/** v22 (ADR-0099/0100, spec §12): "index the why". `run_commits` (the commits a run made, kept by the engine),
+ *  `corrections` (what the operator corrected; no text column, the note file holds the words) and the change-feed
+ *  triggers for `incidents`, `causes` and `run_commits`. Every trigger condition is in WHEN, as in v17: an incident
+ *  update that touches only `last_seen`, `events`, `users`, `sweep_attempts` or `updated_at` writes no feed row.
+ *  The run_commits feed key is `folder || char(31) || sha`. Frozen once shipped. */
+function indexTheWhy(db: Database): void {
+  db.run(`CREATE TABLE run_commits (
+    folder TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    todo_id INTEGER, thread_id INTEGER, msg_id INTEGER,
+    committed_at INTEGER NOT NULL,
+    trailers TEXT,
+    trailers_ok INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (folder, sha, order_id)
+  )`);
+  db.run(`CREATE INDEX idx_run_commits_order ON run_commits (order_id)`);
+  db.run(`CREATE INDEX idx_run_commits_key ON run_commits ((folder || char(31) || sha))`);
+  db.run(`CREATE TABLE corrections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    project TEXT NOT NULL, folder TEXT,
+    order_id TEXT, todo_id INTEGER, thread_id INTEGER, msg_id INTEGER,
+    tool TEXT, pattern TEXT,
+    note TEXT, ref TEXT,
+    group_key TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    reviewed_at INTEGER, review_run INTEGER,
+    proposal TEXT,
+    outcome TEXT
+  )`);
+  db.run(`CREATE INDEX idx_corrections_group ON corrections (group_key, at)`);
+  db.run(`CREATE INDEX idx_corrections_project ON corrections (project, at)`);
+
+  const now = `CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER)`;
+  const feed = (name: string, table: string, key: (row: "new") => string, update: string[]): void => {
+    const insert = `INSERT INTO history_feed (tbl, key, op, at) VALUES ('${table}', ${key("new")}, 'u', ${now});`;
+    db.run(`CREATE TRIGGER history_feed_${name}_ai AFTER INSERT ON ${table} BEGIN ${insert} END`);
+    const changed = update.map((c) => `old.${c} IS NOT new.${c}`).join(" OR ");
+    db.run(`CREATE TRIGGER history_feed_${name}_au AFTER UPDATE OF ${update.join(", ")} ON ${table} WHEN ${changed} BEGIN ${insert} END`);
+  };
+  feed("incidents", "incidents", (r) => `${r}.id`, [
+    "title", "excerpt", "state", "env", "cause_id", "fix_sha", "fix_order_id", "test_path", "deployed_sha", "resolved_at",
+    "reopened_count", "what_changed_from", "what_changed_to",
+  ]);
+  feed("causes", "causes", (r) => `${r}.id`, ["status", "supported_at"]);
+  feed("run_commits", "run_commits", (r) => `${r}.folder || char(31) || ${r}.sha`, ["trailers_ok"]);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -693,6 +743,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 19, name: "verification", up: verification },
   { version: 20, name: "find the bug", up: findTheBug },
   { version: 21, name: "own the PR", up: ownThePr },
+  { version: 22, name: "index the why", up: indexTheWhy },
 ];
 
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good

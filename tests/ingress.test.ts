@@ -393,11 +393,10 @@ test("CH.14 /kill reaches the company-hop customer session: its control aborts t
   expect(seen?.abortController?.signal.aborted).toBe(true);
 });
 
-test("CH.15 the customer deps carry no memory, and name the folders a customer may never target", () => {
+test("CH.15 the customer deps name the folders a customer may never target", () => {
   const registry = createRegistry(); const ledger = openLedger(":memory:");
   registerDefaultProject(registry, ledger, undefined, () => 1);
-  const d = ingressToolDeps({ ...ingressDeps(registry, ledger), memory: { enabled: true } as never, companyFolder: "/home/neo/agent", neoFolder: "/home/neo", cfg: { workers: {}, workerEnv: {} } as never });
-  expect(d.memory).toBeUndefined();
+  const d = ingressToolDeps({ ...ingressDeps(registry, ledger), companyFolder: "/home/neo/agent", neoFolder: "/home/neo", cfg: { workers: {}, workerEnv: {} } as never });
   expect(d.companyFolder).toBeUndefined();
   expect(d.protectedFolders).toEqual(expect.arrayContaining(["/home/neo/agent", "/home/neo", resolve(import.meta.dir, "..")]));
 });

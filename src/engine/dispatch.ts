@@ -32,11 +32,10 @@ import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-
 import { z, type ZodRawShape } from "zod";
 import type { FollowUpTiming, Order, Provider, SessionInfo } from "../types";
 import { raise } from "./attention";
-import type { NeoConfig, WorkerPathName, WorkerProfile, MemoryCfg, WorkerShellCfg } from "../config";
+import type { NeoConfig, WorkerPathName, WorkerProfile, WorkerShellCfg } from "../config";
 import type { Priority } from "./priority";
 import { askOperatorTool } from "./ask-operator-tool";
 import { checkDecision, decisionBody, DECISION_LIMITS, MAX_OPTIONS, type StructuredAsk, type DecisionInput } from "./structured-question";
-import { memorySnapshot, memoryEnabledFor } from "./memory";
 import { PAGE_MAX, type Cause, type Ledger, type MessageKind, type NewCause } from "./ledger";
 import type { Trace } from "./trace";
 import type { Registry } from "./registry";
@@ -95,7 +94,6 @@ import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./pro
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
-import { memoryTools } from "./memory-tool";
 import { profileDeps } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
@@ -111,6 +109,7 @@ import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
 import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySearchTool, REMEMBER_DESCRIPTION, rememberTool, TOOL_LIMIT_MAX, type RememberCaller } from "./history/tool-text";
+import { QUERY_KINDS } from "./history/defaults";
 import { repliedContextBrief } from "./reply-routing";
 import { answerEngineDecision } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
@@ -325,15 +324,7 @@ export interface DispatchDeps {
    *  the governor denies subagents the index tools, so the worker can't self-index). Best-effort —
    *  a failure here never blocks the dispatch. Absent → the step is skipped. */
   codebaseMemory?: CodebaseMemoryIndexer;
-  /** Memory system config (Phase 2). Presence alone does NOT mean injection — the target
-   *  folder's frozen ground-truth snapshot is only prepended before `briefWithProjectDocs` when
-   *  BOTH this and `companyFolder` are set AND `memoryScopeEnabled` says the folder is in scope
-   *  (same gate `pipeline.ts` uses). Absent → no injection (e.g. the customer/ingress path, which
-   *  never passes this field — firewall). */
-  memory?: MemoryCfg;
-  /** The always-on company folder (config `companyFolder`) — needed alongside `memory` to
-   *  evaluate the `"company"` scope keyword. Absent ⇒ fail-closed: no injection even if `memory`
-   *  is set (mirrors `memoryScopeEnabled`'s folder-vs-companyFolder comparison). */
+  /** The always-on company folder (config `companyFolder`). */
   companyFolder?: string;
   /** The per-project todo queue (ADR-0008). When set, the company's `dispatch` tool hands every
    *  brief to it (a busy project queues it) and the company gets the `todo` tool. Absent → the
@@ -434,16 +425,6 @@ export const DISPATCH_PROGRESS_MS_DEFAULT = 600_000;
 /** Activity label for the window between "session registered" and "worker attached" (indexing +
  *  context gate). Makes the `starting` state self-explaining wherever it is rendered. */
 export const PREPARING_LABEL = "preparing: indexing + context gate";
-
-/** Shared memory gate: returns `deps.memory` when BOTH it and `deps.companyFolder` are set AND
- *  `memoryScopeEnabled` says `folder` is in scope — undefined otherwise (feature off, folder out
- *  of scope, or the customer/ingress path which never passes these deps). `dispatchToProject`'s
- *  snapshot injection and `neoMcpServers`' memory-tool attachment both call this ONE function so
- *  the two checks can never drift apart. */
-function memoryGate(deps: DispatchDeps, folder: string, replyChat?: number): MemoryCfg | undefined {
-  if (replyChat === CUSTOMER_CHAT) return undefined; // a customer run never reads or writes the operator's memory (ADR-0093)
-  return memoryEnabledFor(deps.memory, folder, deps.companyFolder) ? deps.memory : undefined;
-}
 
 /** The operator's own message behind a turn (ADR-0072 §2.3, WCCA W1 §6.8): the first of `ids` that is a message
  *  the operator wrote (role `user`, on Telegram or the web). Anything else — a schedule's turn, an engine-written
@@ -924,13 +905,11 @@ export async function dispatchToProject(
       }
     : undefined;
 
-  // Build + record the order with its BASE task (project-docs preamble only — no memory snapshot
-  // yet). This happens BEFORE the busy-guard check below (existing && wasRunning can still refuse
-  // this dispatch with an early return), so a refused dispatch still leaves a plain intent record
-  // in the ledger. The memory snapshot, when the folder is in scope, is injected later — INSIDE
-  // the background continuation, once the resume id that will actually be used for this run is
-  // settled (see the comment down there) — never here, so a resumed sub-session never gets a
-  // repeated "authoritative ground truth" block stacked mid-conversation.
+  // Build + record the order with its BASE task (project-docs preamble only). This happens BEFORE the busy-guard
+  // check below (existing && wasRunning can still refuse this dispatch with an early return), so a refused
+  // dispatch still leaves a plain intent record in the ledger. The notes block and the tools hint are injected
+  // later, INSIDE the background continuation, once the resume id that will actually be used for this run is
+  // settled (see the comment down there), so a resumed sub-session never gets a block stacked mid-conversation.
   const laneTask = sideKind ? `${customer ? customerPreamble(sideKind, project, laneWt) : lanePreamble(sideKind, project, laneWt && sideKind === "pr" && opts.lane?.pr ? { ...laneWt, remote: opts.lane.pr.remote } : laneWt)}\n\n${task}` : task;
   const workerTask = teamAgents ? teamLeadPreamble(laneTask) : laneTask;
   /** The brief at its size; the run swaps it for the big one if its guard cannot be made (fail closed). */
@@ -1171,7 +1150,6 @@ export async function dispatchToProject(
             registry: deps.registry,
             ledger: deps.ledger,
             runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)),
-            memoryFlush: !!memoryGate(deps, folder),
             decision,
             boundary: "resume",
             notify,
@@ -1184,20 +1162,11 @@ export async function dispatchToProject(
       }
     }
 
-    // Frozen memory snapshot: injected ONLY on a genuine fresh start — i.e. once the resume id
-    // that will ACTUALLY be used for this run is settled (gatedResume === undefined), which covers
-    // both a plain fresh dispatch (no existing/ledger session to resume) and a resume the
-    // context-policy gate just above cleared or handed off. Never inject onto a resume that's
-    // being KEPT: prepending this "authoritative ground truth" block into an already-live
-    // conversation on every repeat dispatch would stack a fresh copy mid-conversation each time,
-    // breaking the snapshot's frozen semantics. Gated exactly like pipeline.ts's own fresh-start
-    // injection (`!runDeps.resume`) and dispatch's own memory-tool attachment (memoryGate).
+    // Fresh start only: the resume id that will actually be used for this run is settled (gatedResume ===
+    // undefined), which covers a plain fresh dispatch and a resume the context-policy gate just above cleared or
+    // handed off. Never onto a resume that is being KEPT: a block prepended to a live conversation on every repeat
+    // dispatch would stack a fresh copy each time.
     if (gatedResume === undefined) {
-      const memCfgForSnapshot = memoryGate(deps, folder, replyChat);
-      if (memCfgForSnapshot) {
-        order.task = memorySnapshot(folder, memCfgForSnapshot) + order.task;
-        deps.ledger.recordOrder(order); // keep the recorded task in sync with what the worker gets
-      }
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
       // genuine fresh start only — like the snapshot. No deps.notes (ingress) → none.
       const notesBlock = deps.notes && !sideKind ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
@@ -1832,8 +1801,7 @@ export async function dispatchToProject(
         // operator-facing tools a directly-opened project does: `send_file` and — when the frontend
         // wired `postDecision` — `ask_operator` (the ONE way it raises a blocking question). Without
         // this the sub-worker (the most common path — the operator dispatches project work) had no
-        // way to ask the operator anything. `dispatch:false` (no recursive dispatch); memory tools
-        // stay gated by memoryGate (off unless the folder is in scope). The sub-worker inherits THIS
+        // way to ask the operator anything. `dispatch:false` (no recursive dispatch). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
         mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
@@ -2142,7 +2110,7 @@ export async function dispatchToProject(
         const entry = deps.registry.get(session.id);
         const sid = result.sessionId || lastSessionId;
         const handoff = opts.handoff ?? runHandoff;
-        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), memoryFlush: !!memoryGate(deps, folder), notify };
+        const handoffDeps = { registry: deps.registry, ledger: deps.ledger, runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), notify };
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };
@@ -2460,8 +2428,8 @@ function bugHubOf(hub: VerifyHub | undefined): (VerifyHub & BugHub) | undefined 
  *  work class, cause) and which extra servers attach. */
 export interface NeoToolOpts {
   dispatch: boolean;
-  /** `consult` (ADR-0050 §6, ruling R4): a read-only consult run gets ONLY `tools_for` and the memory
-   *  read tool (`memory_search`) — no send_file, ask_operator, project_notes, tool_api, dispatch or
+  /** `consult` (ADR-0050 §6, ruling R4): a read-only consult run gets ONLY `tools_for`
+   *  (and `history_search` when history is on) — no send_file, ask_operator, project_notes, tool_api, dispatch or
    *  todo, and no stitch/playwright/codebase-memory. Absent = the full operator tool set. */
   profile?: "consult";
   /** The registry session the tools act for — the asker a late answer goes back to (ADR-0050). The
@@ -2505,9 +2473,9 @@ export interface NeoToolOpts {
   };
 }
 
-/** The deps a consult tool set reads: the catalogue, the memory gate's inputs and the task history (search
+/** The deps a consult tool set reads: the catalogue and the task history (search
  *  only), nothing else. */
-export type ConsultToolDeps = Pick<DispatchDeps, "tools" | "memory" | "companyFolder" | "contextPolicy" | "history">;
+export type ConsultToolDeps = Pick<DispatchDeps, "tools" | "companyFolder" | "contextPolicy" | "history">;
 
 /** Build the project's in-process MCP tools: `send_file` always; `dispatch` only for the company.
  *  When `opts.stitch` is set AND a `opts.stitchKey` is configured, the operator's Stitch HTTP MCP
@@ -2823,7 +2791,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           project: z.string().optional().describe('only this project, e.g. "eticket-v3"'),
           since: z.string().optional().describe("from this UTC date, YYYY-MM-DD"),
           until: z.string().optional().describe("to this UTC date, YYYY-MM-DD (inclusive)"),
-          kinds: z.array(z.string()).optional().describe("only these kinds: todo, order, result, digest, message, plan, note, attention, decision, remembered, line"),
+          kinds: z.array(z.string()).optional().describe(`only these kinds: ${QUERY_KINDS.join(", ")}`),
           limit: z.number().int().optional().describe(`how many hits, 1–${TOOL_LIMIT_MAX} (default from config)`),
         },
         async (args: unknown) => (customerDriven() ? historyRefusedInCustomerSession("History search") : historySearchTool(history, args, session)),
@@ -3104,23 +3072,6 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         ),
       );
     }
-  }
-  // Memory tools (`memory`, `memory_search`): attached ONLY through the same gate that guards the
-  // frozen snapshot injection in dispatchToProject (memoryGate) — operator paths whose target
-  // folder is in scope. The ingress/customer path passes neither deps.memory nor
-  // deps.companyFolder, so memoryGate always returns undefined there — firewall by construction,
-  // not by an extra flag that could drift out of sync.
-  const memCfg = memoryGate(deps, opts.folder, consult ? undefined : replyChat);
-  if (memCfg) {
-    // model:undefined — neoMcpServers builds the MCP tool set at worker-launch time, before the
-    // SDK has reported which model this session is actually using (that only appears in the
-    // transcript once the worker starts talking), so windowTokensFor has no model to look up and
-    // falls back to its conservative default window (see context-policy.ts's MODEL_WINDOW_TOKENS).
-    // Same reasoning context-policy.ts's other "no model yet" call sites document.
-    const windowTokens = windowTokensFor(undefined, deps.contextPolicy?.windowTokensByModel);
-    // A consult run reads memory; it never writes it.
-    const mem = memoryTools(opts.folder, memCfg, windowTokens);
-    tools.push(...(consult ? mem.filter((t) => t.name === "memory_search") : mem));
   }
   // A customer run's tool list is an allowlist (ADR-0093): `dispatch` only (the company hop; a project's customer
   // session has `dispatch:false` and so none). Whatever else a dep could add never reaches a customer run.

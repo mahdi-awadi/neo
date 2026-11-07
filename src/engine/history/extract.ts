@@ -84,7 +84,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const between = (start: string, end: string) => new RegExp(`${escapeRe(start)}[\\s\\S]*?${escapeRe(end)}`, "g");
 
 const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
-  // memory.ts memorySnapshot: prepended with no separator.
+  // The retired memory snapshot (memory.ts, ADR-0100): old briefs may still hold it; prepended with no separator.
   { builder: "memorySnapshot", re: /\[MEMORY — authoritative ground truth\.[\s\S]*?\[END MEMORY\]/g },
   // context-policy.ts handoffPreamble, with its optional sentence about the project's own HANDOFF.md.
   {

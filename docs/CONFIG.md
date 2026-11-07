@@ -276,7 +276,7 @@ existed). Changing a path's profile in `config.json` is opt-in and the only way 
 only the model/effort/skills (the empty default takes `models.default`). The path itself always
 denies `Write`, `Edit`, `NotebookEdit`, `Bash`, `Task`, `Agent`, `KillShell`, `SlashCommand` and the
 mutating codebase-memory tools (`delete_project`, `index_repository`, `manage_adr`, `ingest_traces`),
-keeps the project fence, and gets a `neo` server with only `tools_for` and `memory_search` — no
+keeps the project fence, and gets a `neo` server with only `tools_for` (and `history_search` when history is on) — no
 codebase-memory server (the governor escalates foreign MCP tools and a consult denies every
 escalation). It resumes a session only to fork it, and only on the Claude SDK; a Codex or unknown-SDK
 target gets a fresh consult. Its cost is noted on the budget meter. Its turn cap is
@@ -477,113 +477,30 @@ Telegram handles updates one at a time. A handler that must wait for a later upd
 send waits for an Allow/Deny press) runs that wait detached, so the press can arrive. An approval
 whose message cannot be posted is denied at once, so a worker never waits for a button nobody sees.
 
-## Memory system (`memory`) — Phase 2: store / inject / recall
+## Memory system (`memory`) — retired
 
-Per-project long-term memory: a frozen ground-truth snapshot injected at worker start, a `memory`
-tool workers use to write durable curated facts (applies NEXT session, never mid-run), a `memory_log`
-tool to append a one-line note to today's running log immediately, and a `memory_search` tool over a
-cited daily-log recall index. **Off by default** — `memory.scopes: []` is a total no-op until you opt
-a folder in. Code: `src/engine/memory.ts`, `memory-recall.ts`, `memory-tool.ts`; `MemoryCfg` in
-`src/config.ts`.
+Neo memory Phase 2 (the frozen snapshot, the `memory` and `memory_log`/`memory_search` tools, the daily log, the
+`memory-dream` loop and the flush sentence) is removed (ADR-0100). Auto-memory is the one project memory; see the
+next section. A `memory` section in `config.json` is ignored and named in one alert at boot.
 
-| Field | Category | Default | Meaning |
-| --- | --- | --- | --- |
-| `scopes` | operator choice | `[]` | Which folders get the snapshot injected / memory tools attached: the literal keyword `"company"` (matches `companyFolder`) and/or a project's absolute folder path. Empty = the feature is entirely off. |
-| `snapshotMaxPct` | ratio of the session model's window | `0.004` (≈800 tokens on a 200k window) | MEMORY.md's char cap: `windowTokens * snapshotMaxPct * 4` (4 chars/token). |
-| `userMaxPct` | ratio of the session model's window | `0.0025` (≈500 tokens on a 200k window) | USER.md's char cap, same formula. |
-| `dreamMaxMutations` | operator choice (dream-loop budget) | `3` | Max memory-file mutations (add/replace/remove) per nightly consolidation run. |
-| `dreamMaxAdds` | operator choice (dream-loop budget) | `1` | Max NEW entries (`add`) per nightly consolidation run — a subset of `dreamMaxMutations`. |
-| `dreamMaxNetChars` | operator choice (dream-loop budget) | `250` | Max net character growth across memory files per nightly consolidation run. |
-| `dreamLookbackDays` | operator choice | `14` | How many days of daily logs the dream loop reviews per run. |
+## Auto-memory (`autoMemory`) and corrections (`corrections`) — ADR-0100
 
-`scopes` semantics: the literal string `"company"` opts the always-on company workspace
-(`cfg.companyFolder`) in; any other entry is compared as an absolute folder path (realpath-resolved,
-symlink/trailing-slash-insensitive) — a project only gets memory when its own folder appears there.
-Default `[]` means neither matches, so the whole system (snapshot injection, the `memory`/
-`memory_log`/`memory_search` tools, the dream loop) stays inert — verified byte-identical to
-pre-memory behavior by a dedicated test.
+`readAutoMemoryCfg` and `readCorrectionsCfg` (`src/engine/learn-cfg.ts`) read the sections, key by key: a value of the
+right type and range is kept, any other value keeps its default. `0` means "no limit" where a default says so.
 
-### Snapshot inject (compose-time scan + caps)
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `autoMemory.indexMaxLines` / `indexMaxBytes` | `200` / `25000` | The CLI's load limit for `MEMORY.md`: a line past either limit is not loaded. Checked against the bundled CLI of SDK 0.3.316 (CLI 2.1.316): it holds `200` lines and `25000` bytes. |
+| `autoMemory.nearRatio` | `0.9` | `near` when lines or bytes reach this share of their limit. |
+| `autoMemory.health` | `true` | The near/over load limit attention items. |
+| `autoMemory.showChars` | `2000` | Display size of a note in `/memory`. |
+| `autoMemory.trashDir` | `data/memory-trash` | Where removed notes go (a relative path, no `..`). |
+| `autoMemory.correctionsHeading` | `Operator corrections` | The index heading `/correct` writes under. |
+| `autoMemory.tidy` | `{ cron: "", keepTypes: ["feedback", "user"], maxNoteChanges: 0, maxTokens: 300000, proposalDir: "data/proposals", keepDays: 90 }` | Memory tidy. `cron` `""` = only `/memory tidy` and the item's tap. `keepTypes` (of `user`, `feedback`, `project`, `reference`) are never removed or rewritten. `maxNoteChanges: 0` = no limit. |
+| `corrections` | `{ record: true, followUpWindowMs: 0, minRepeats: 2, lookbackDays: 30, rejectCooldownDays: 30, maxProposalsPerRun: 0, textMaxChars: 600, ruleMaxChars: 600, kinds: ["rule_line", "check", "policy_rule"], verifyChecks: true, review: { cron: "0 9 * * 1", maxTokens: 200000 } }` | Recording and the `corrections-review` loop (disabled until `/loop corrections-review on`). `followUpWindowMs: 0` = the follow-up window is off. `maxProposalsPerRun: 0` = no limit. |
 
-The injected snapshot isn't a raw copy of MEMORY.md/USER.md. At compose time each file is run through
-the same write-time poisoning scan (`scanMemoryText`) and truncated to its per-file char cap
-(`snapshotMaxPct` / `userMaxPct` of the model window). This catches drift the write-time scan never
-saw — a hand-edit or an externally-written entry — and drops offending or over-cap entries before
-they reach the worker. When anything is withheld or truncated, a short notice (`[N entries withheld
-by scan]` / a truncation marker) is appended so the worker knows it got a filtered view rather than
-silently trusting a partial one (`memorySnapshot` / `scannedAndCapped` in `memory.ts`).
-
-### Flush sentence (pre-handoff / pre-drain memory capture)
-
-When a context-boundary handoff, a dispatch grace-window wrap-up, or a graceful-reload drain fires
-for a memory-scoped folder, `MEMORY_FLUSH_SENTENCE` (`src/engine/context-policy.ts`) is prepended to
-the worker's wrap-up task, asking it to save durable facts via the `memory` tool and append a
-one-line session summary to today's log **before** writing the separate, ephemeral HANDOFF.md note.
-Gated by the same `memoryScopeEnabled` check every other memory injection uses — a folder outside
-`memory.scopes` never sees it, and the sentence is never merged into the base prompt text (kept
-byte-identical when memory is off, pinning the pre-memory fence).
-
-### Idle-close capture (deterministic, no worker)
-
-Distinct from the flush sentence above (which *asks a worker* to save): when a NORMAL project session
-idle-closes (the company is exempt) in a memory-scoped folder, the engine itself appends a
-deterministic one-line summary to today's log — in addition to, never instead of, the ephemeral
-HANDOFF.md note. No worker runs and no AI is involved (`idle.ts` → `appendDailyLog`). It's gated
-BEFORE the write by the same `memoryEnabledFor` check, so an out-of-scope folder never even gets a
-`memory/` dir created.
-
-### Dream loop (nightly memory consolidation)
-
-`memory-dream` (`src/engine/loops.ts`) — disabled by default like every other cron loop; enable via
-`/loop memory-dream on` or the web console's Loops tab. Fires nightly (`0 3 * * *`), reviews the
-last `dreamLookbackDays` days of the company workspace's `memory/log/` plus MEMORY.md/USER.md, and
-proposes consolidations through the same `memory` tool — but running in **dream mode**: an
-engine-enforced budget (`dreamMaxMutations` / `dreamMaxAdds` / `dreamMaxNetChars`), tallied in a
-closure scoped to that one run. An over-budget mutation is rejected without taking effect; if the
-revert write itself fails, the run hard-stops and diaries the mutation as "applied (OVER BUDGET —
-revert failed)" rather than silently misreporting it as rejected. Every attempted mutation (applied
-or rejected) is appended to `<folder>/memory/DREAMS.md`, a plain timestamped diary — engine-written,
-no AI in the engine. A `memory_log` append during a dream run is diaried too but is **not** a capped
-mutation — it never consumes the mutation/add/net-char budget, and a scan-rejected log line is
-recorded in the diary by its rejection reason, never its withheld content. Before the first attempted
-mutation of a run, both memory files are backed up
-to `<folder>/memory/.backups/<file>.<timestamp>.md`. The loop refuses to run at all (0 iterations,
-no worker started) when the company folder isn't in `memory.scopes` — a dream loop never spends a
-run on an opted-out folder. Like every loop, it's governed and never pushes or deploys.
-
-### Daily log & recall (`memory_log` / `memory_search`)
-
-Beside the curated MEMORY.md/USER.md facts, each project keeps a running, dated **daily log** — a
-journal of one-line notes (e.g. a session summary). Workers append to it with `memory_log(line)`:
-unlike the `memory` tool it is *not* a capped-file mutation (it never counts against the dream
-budgets) and it takes effect immediately, but it runs through the same write-time poisoning scan — a
-rejected line is silently not written (not an error, just not saved).
-
-`memory_search(query, limit?)` (`memory-tool.ts`) reads that log back through an FTS5 (bm25) index
-(`memory-recall.ts`; one `<folder>/memory/index.sqlite` per project). Every hit is cited with its
-`file` (relative to `memory/`, e.g. `log/2026-07-01.md`) and `day`. `limit` defaults to 5, max 20.
-This is **keyword** search (FTS5), not semantic — a query needs to share literal word stems with the
-stored line to match.
-
-### Bootstrap (`bun run memory:bootstrap <folder>`)
-
-`memory-bootstrap.ts` seeds a project's memory log once, deterministically (no AI): one dated log
-line per recorded ledger outcome for that folder, plus every non-empty line of an existing
-HANDOFF.md imported verbatim. Guarded by a `<folder>/memory/.bootstrapped` sentinel, so a re-run
-(daemon restart, re-`/open`, or invoking the CLI again) is always a safe no-op. Run it once per
-project you opt into `memory.scopes`, so its first snapshot isn't empty:
-
-```sh
-bun run memory:bootstrap /home/you/some-project
-```
-
-### `.git/info/exclude` hygiene
-
-The first `memory` write to a project folder (`applyMemoryOp` / `appendDailyLog`, via
-`ensureExcluded`) appends `memory/` to that folder's `.git/info/exclude` if it's a real git repo and
-the line isn't already there — **never** the tracked `.gitignore` (machine-local law: memory is
-per-machine/per-checkout state, not something to commit). Fail-open and a no-op outside a git repo;
-runs at most once per process per folder.
+**Retired:** every `memory.*` key (Neo memory Phase 2, ADR-0100). The engine ignores them and sends one alert at boot
+that names them (`Config.retiredMemoryKeys`).
 
 ## Disk guard (`diskGuard`) — ADR-0068
 
@@ -621,19 +538,23 @@ The section is read once at start: a change needs a daemon reload.
 | `enabled` | `true` | `false` → no store opens and no worker gets `history_search` or `remember`. The ledger's change feed is still pruned. |
 | `dbPath` | `data/history.db` | The history store (mode 0600). A corrupt file is moved to `<dbPath>.corrupt-<UTC time>` at start, with one alert; history is then not available until a snapshot is restored and the daemon reloads. |
 | `chunk` | `{ chars: 1200, overlap: 150, minChars: 24, maxPerRef: 300 }` | Chunk size and overlap (the overlap stays below the size), the shortest source indexed, the most chunks for one source. |
-| `sources` | `{ kinds: [all], planMaxBytes: 1048576, boilerplateMinRows: 25, lineageDepth: 8 }` | The source kinds to index (`todo`, `order`, `result`, `digest`, `message`, `plan`, `note`, `attention`, `decision`, `remembered`; an unknown kind keeps all), the plan file read cap, the boilerplate threshold, the firewall's parent-order depth. |
+| `sources` | `{ kinds: [all], planMaxBytes: 1048576, boilerplateMinRows: 25, lineageDepth: 8, keywordOnlyKinds: [], prodIncidentText: false }` | The source kinds to index (`todo`, `order`, `result`, `digest`, `message`, `plan`, `note`, `attention`, `decision`, `remembered`, and the W7 kinds `incident`, `cause`, `commit`, `adr`, `term`, `memory`; an unknown kind keeps all), the plan file read cap, the boilerplate threshold, the firewall's parent-order depth. `keywordOnlyKinds`: kinds never embedded (no vector, no point, not counted in coverage; an unknown kind keeps `[]`). `prodIncidentText`: index a production incident's title and excerpt (also needs `incidents.prodTelemetry: "redacted"`; ADR-0099). |
 | `embedder` | `{ url: "http://127.0.0.1:8088", keyEnv: "HISTORY_EMBEDDER_KEY", model: "BAAI/bge-m3", revision: "5617a9f61b028005a4858fdac845db406aefb181", dims: 1024, batch: 8, timeoutMs: 60000, queryTimeoutMs: 3000, queryCache: 200, backoffMs: 5000, backoffMaxMs: 300000 }` | The local TEI service. The URL must be loopback. `keyEnv` names the env variable (never the key). `model` and `revision` must name the pair that `tools/history/embedder.env` pins (a test checks the defaults match). An empty `revision` → meaning search is off (`not_configured`). |
 | `next` | `null` | A model change: the same shape as `embedder`, plus `collection` when its `dims` differ. Kept only with a `model` and a `revision` that differ from the active model, and, for other dims, an allowed `neo_` collection. Else it is dropped. |
 | `retireAfterDays` | `7` | The old model's points and vectors go this many days after the model tag changed. |
 | `vectors` | `{ urlEnv: "SHARED_QDRANT_URL", keyEnv: "SHARED_QDRANT_API_KEY", collection: "neo_history", allowedCollections: ["neo_history"], uploadBatch: 128, timeoutMs: 10000, queryTimeoutMs: 2000, knn: 50, minScore: 0.35, driftRatio: 0.9 }` | The shared Qdrant. `urlEnv` and `keyEnv` name env variables (never values). Each `allowedCollections` entry must start with `neo_` (others are dropped); a `collection` outside the list keeps the default. `minScore` and `driftRatio` are in 0–1. |
 | `search` | `{ rrfK: 60, weights: { meaning: 1, words: 1, lines: 0.5 }, exactBoost: 1, defaultLimit: 10, maxLimit: 50, listLimit: 50, snippetChars: 240, maxQueryChars: 500, maxTerms: 12, fullCoverage: 0.99, perSessionMinute: 30 }` | The fusion and the limits. `defaultLimit` never exceeds `maxLimit`. Coverage below `fullCoverage` reports meaning search as partial. `meaning: 0` turns the meaning list off (no query embed). `perSessionMinute`: worker `history_search` calls per session per minute. |
-| `indexer` | `{ feedBatch: 500, sliceRows: 200, busyPauseMs: 200, reconcileRows: 500, embedBatchesPerPass: 16, embedGrowAfter: 4, uploadBatchesPerPass: 8 }` | One pass's bounds. An embed request that times out is not sent again: its first half goes next (down to one chunk; a timeout at one chunk ends the pass's embedding as `embedder_slow`). After `embedGrowAfter` successes in a row the batch doubles again, up to `embedder.batch`. The size carries from pass to pass (event `history_embed_batch`). While a pass leaves work that can go on (feed rows or a reconcile; embeds with the embedder up; uploads and deletes with Qdrant up), the next pass starts after `busyPauseMs`, not at the next heartbeat. |
+| `indexer` | `{ feedBatch: 500, sliceRows: 200, busyPauseMs: 200, reconcileRows: 500, embedBatchesPerPass: 16, embedGrowAfter: 4, uploadBatchesPerPass: 8, embedPriority: [todo, result, plan, decision, note, incident, cause, remembered, memory, adr, term, order, message, digest, attention, commit] }` | `embedPriority`: the embed order (the best rank of a waiting text's source kinds first, then chunk id; unknown kinds are dropped, an unlisted kind ranks last). One pass's bounds. An embed request that times out is not sent again: its first half goes next (down to one chunk; a timeout at one chunk ends the pass's embedding as `embedder_slow`). After `embedGrowAfter` successes in a row the batch doubles again, up to `embedder.batch`. The size carries from pass to pass (event `history_embed_batch`). While a pass leaves work that can go on (feed rows or a reconcile; embeds with the embedder up; uploads and deletes with Qdrant up), the next pass starts after `busyPauseMs`, not at the next heartbeat. |
 | `reconcileCron` | `17 4 * * 0` | The weekly reconcile (5-field cron, server-local). An invalid cron keeps the default. |
 | `feedKeep` | `200000` | The ledger change-feed rows kept (pruned at most once an hour). A prune past the history cursor starts a reconcile. |
 | `degradedAlertMinutes` | `60` | A service down this long raises `history_degraded`. |
 | `remember` | `{ minChars: 10, maxChars: 4000, perSessionHour: 20 }` | The `remember` limits. A project name longer than 128 characters, or with a slash or a control character, is refused (`bad_project`). |
 | `telegram` | `{ findLimit: 5 }` | Hits in a `/find` reply. |
-| `store` | `{ lockStaleMs: 180000 }` | A writer lock older than this may be taken over. A pass renews the lock before each write and each outside call, so a long pass keeps it; a pass that finds the lock taken over stops (`locked`, event `history_lock_lost`). |
+| `repos` | `{ enabled: true, include: [], exclude: [], scanEveryMs: 300000, itemsPerPass: 400, commitRefs: ["--branches"], merges: false, adrGlobs: ["docs/adr/*.md", "**/docs/adr/*.md"], termFiles: ["CONTEXT.md", "**/CONTEXT.md"], fileRefs: {}, memory: true, gitTimeoutMs: 30000 }` | ADR-0099: the repo feed (commits, ADRs, terms, auto-memory notes of the tracked repositories). `include`/`exclude` are project names. `commitRefs` may hold `--branches`, `--remotes`, `--tags`. Globs are git pathspecs and may not hold `{}`. `fileRefs`: per project, the ref ADRs and terms are read at (default HEAD). `scanEveryMs` and `itemsPerPass` pace the work; `gitTimeoutMs` keeps the indexer from hanging. |
+| `provenance` | `{ enabled: true, kinds: [all but commit, attention], checksPerPass: 200, maxPathsPerSource: 0 }` | ADR-0099: code references are anchored and re-checked; hits carry stale references. `0` = no limit. |
+| `runCommits` | `{ enabled: true, clockSkewMs: 120000 }` | ADR-0099: each run's commits are recorded in the ledger (`run_commits`). `clockSkewMs`: tolerance for "made during the run". |
+| `trailers` | `{ mode: "off", projects: {} }` | ADR-0099: `off`, `ask` (a section and a trailer finish) or `require` (also W1 evidence `trailers`). `projects` sets a mode per project. |
+| `store` | `{ lockStaleMs: 180000 }` | The store also gets `embedPriority` and `keywordOnlyKinds` from `indexer` and `sources`. A writer lock older than this may be taken over. A pass renews the lock before each write and each outside call, so a long pass keeps it; a pass that finds the lock taken over stops (`locked`, event `history_lock_lost`). |
 
 ## Snapshot backup (`backup`) — ADR-0067 Decision 8
 

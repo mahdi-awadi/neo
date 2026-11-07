@@ -248,12 +248,11 @@ test("CH.7 an operator dispatch carries no sandbox option", async () => {
   expect(runs[0]!.deps.sandbox).toBeUndefined();
 });
 
-test("CH.8 a customer dispatch gets no memory: no snapshot in the brief, no memory tools, even with the memory deps wired", async () => {
+test("CH.8 a customer dispatch gets no operator memory: nothing of the project's memory folder in the brief, no memory tools", async () => {
   const p = project();
   mkdirSync(join(p.folder, "memory"));
   writeFileSync(join(p.folder, "memory", "MEMORY.md"), "§ operator secret fact");
-  const memory = { enabled: true, scopes: [p.folder], maxSnapshotBytes: 4000, memoryDir: "memory" } as never;
-  const { d } = makeDeps({ memory, companyFolder: "/tmp/agent" });
+  const { d } = makeDeps({ companyFolder: "/tmp/agent" });
   const { runs, start } = recordingStart();
   await dispatchToProject("gold", "answer", d, CUSTOMER_CHAT, { start: start as never, root: p.root });
   await settle();

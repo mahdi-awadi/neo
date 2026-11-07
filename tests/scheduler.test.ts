@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { tickScheduler, folderBusy, type SchedulableLoop, type LoopStateStore } from "../src/engine/scheduler";
 import { createRegistry } from "../src/engine/registry";
-import { matchLoop, resolveDreamLoop } from "../src/engine/loops";
+import { matchLoop, resolveLoopCfg, resolveSecretaryLoop } from "../src/engine/loops";
 import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 
@@ -195,10 +195,10 @@ test("tickScheduler: a loop skipped busy for longer than its period reports star
 });
 
 // --- Daemon-level wiring: resolve the loop's folder BEFORE the busy check ------------------------
-// The bug: the scheduler tick used to check `isFolderBusy(def.folder)` against the memory-dream
+// The bug: the scheduler tick used to check `isFolderBusy(def.folder)` against a company-folder
 // loop's UNRESOLVED "company" sentinel (never the real company folder), so it could never observe
-// the company session as busy — risking a concurrent dream run against a live operator session in
-// the same folder. The fix resolves every loop (resolveDreamLoop) before scheduling, so this test
+// the company session as busy — risking a concurrent run against a live operator session in
+// the same folder. The fix resolves every loop (resolveLoopCfg) before scheduling, so this test
 // exercises the exact pairing daemon.ts now wires: resolved loops + folderBusy.
 
 function fakeNeoConfig(companyFolder: string): NeoConfig {
@@ -269,21 +269,20 @@ function fakeNeoConfig(companyFolder: string): NeoConfig {
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: {}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {} },
     workerEnv: {},
-    memory: { scopes: ["company"], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 1, dreamMaxNetChars: 250, dreamLookbackDays: 14 },
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,
   };
 }
 
-test("scheduler wiring: memory-dream fires against an IDLE company session, but is skipped while it's RUNNING", () => {
+test("scheduler wiring: the secretary (a company-folder loop) fires against an IDLE company session, but is skipped while it's RUNNING", () => {
   const companyFolder = "/tmp/neo-fake-company";
   const cfg = fakeNeoConfig(companyFolder);
   const registry = createRegistry();
-  // The built-in's real trigger is a once-nightly cron ("0 3 * * *"), which would make this test's
+  // The built-in's real trigger is a scheduled cron, which would make this test's
   // due-ness depend on wall-clock alignment — irrelevant to what's under test here (folder
-  // resolution + the busy guard), so it's swapped for a plain interval trigger; dreamMemory/folder
+  // resolution + the busy guard), so it's swapped for a plain interval trigger; the folder
   // resolution (the thing this test actually exercises) is untouched.
-  const dreamLoop = { ...resolveDreamLoop(matchLoop("memory-dream")!, cfg), trigger: { kind: "interval" as const, everyMs: 1_000 } };
+  const dreamLoop = { ...resolveSecretaryLoop(resolveLoopCfg(matchLoop("secretary")!, cfg), cfg), trigger: { kind: "interval" as const, everyMs: 1_000 } };
   expect(dreamLoop.folder).toBe(companyFolder); // sentinel resolved to the real folder
 
   // The always-on company session, IDLE (registerDefaultProject's steady state).
@@ -293,13 +292,13 @@ test("scheduler wiring: memory-dream fires against an IDLE company session, but 
   let started: string[] = [];
   tickScheduler({
     loops: [dreamLoop],
-    store: memStore({ "memory-dream": { enabled: true } }),
+    store: memStore({ "secretary": { enabled: true } }),
     isFolderBusy: (folder) => folderBusy(registry, folder),
     throttled: () => false,
     now: 10_000,
     start: (d) => started.push(d.name),
   });
-  expect(started).toEqual(["memory-dream"]); // idle company → not busy → fires
+  expect(started).toEqual(["secretary"]); // idle company → not busy → fires
 
   // Now the company session is mid-turn (a live operator conversation).
   registry.setStatus(session.id, "running");
@@ -307,7 +306,7 @@ test("scheduler wiring: memory-dream fires against an IDLE company session, but 
   started = [];
   tickScheduler({
     loops: [dreamLoop],
-    store: memStore({ "memory-dream": { enabled: true } }), // fresh store — lastRun would otherwise block re-fire
+    store: memStore({ "secretary": { enabled: true } }), // fresh store — lastRun would otherwise block re-fire
     isFolderBusy: (folder) => folderBusy(registry, folder),
     throttled: () => false,
     now: 20_000,

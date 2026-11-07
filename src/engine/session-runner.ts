@@ -1044,7 +1044,7 @@ function codexSandboxMode(deps: RunDeps): CodexSandboxMode {
 function assertCodexLane(deps: RunDeps): void {
   if (deps.lane && deps.lane.kind !== "read-only") throw new Error("Codex only supports read-only side lanes");
   if (deps.lane?.kind === "read-only" && Object.keys(deps.mcpServers ?? {}).length) {
-    // MCP handlers run outside the sandbox. Even memory_search can initialize an on-disk index.
+    // MCP handlers run outside the sandbox. Even a read tool can initialize an on-disk index.
     throw new Error("Codex read-only side lanes cannot attach MCP tools");
   }
 }

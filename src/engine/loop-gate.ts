@@ -8,7 +8,6 @@ import type { Ledger } from "./ledger";
 import type { LoopsCfg } from "./loop-cfg";
 import type { FireHow, GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
-import { memoryScopeEnabled } from "./memory";
 import type { PrCfg } from "./pr-cfg";
 import { prReactionsGate, type PrGateExtras } from "./pr-reactions";
 import { runCommand } from "./run-command";
@@ -42,7 +41,6 @@ export interface BuiltinGateArgs {
 export type BuiltinGate = (loop: LoopDef, ctx: GateCtx, d: BuiltinGateArgs) => Promise<GateResult> | GateResult;
 
 const LAST_STDERR_MAX = 200;
-const MEMORY_OFF_DETAIL = "memory disabled (company not in memory.scopes)";
 const NO_DECISIONS_DETAIL = "no open decisions — nothing to digest";
 
 let configured: BuiltinGateDeps | undefined;
@@ -50,12 +48,6 @@ let configured: BuiltinGateDeps | undefined;
 /** Set once by the daemon at boot; absent → a built-in uses only what the call holds. */
 export function configureLoopBuiltins(d?: BuiltinGateDeps): void {
   configured = d;
-}
-
-/** The dream loop's rule (moved from loops.ts): fire only when the company folder is in `memory.scopes`. */
-export function memoryScopeRule(loop: LoopDef, cfg?: NeoConfig): GateResult {
-  if (cfg && memoryScopeEnabled(cfg.memory, loop.folder, cfg.companyFolder)) return { fire: true };
-  return { fire: false, error: true, detail: MEMORY_OFF_DETAIL };
 }
 
 /** The secretary loop's rule (moved from loops.ts): a quiet queue means a quiet secretary. */
@@ -67,7 +59,6 @@ export function openDecisionsRule(_loop: LoopDef, ledger: Pick<Ledger, "listOpen
 const unavailable = (what: string): GateResult => ({ fire: false, error: true, detail: `built-in gate not available: ${what}` });
 
 const BUILTINS: Record<string, BuiltinGate> = {
-  "memory-scope": (loop, _ctx, d) => memoryScopeRule(loop, d.cfg),
   "open-decisions": (loop, _ctx, d) => (d.ledger ? openDecisionsRule(loop, d.ledger) : unavailable("open-decisions (no ledger)")),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),

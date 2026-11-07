@@ -1,0 +1,145 @@
+// Config `autoMemory` and `corrections` (WCCA W7, ADR-0100, spec §15). Like `readHistoryCfg`: pure, key by key —
+// a value of the right type and range is kept, anything else is its default, so one bad key never turns a guard
+// off. A limit that stops work defaults to 0 ("no limit") unless it protects safety or the subscription.
+// `retiredMemoryKeys` lists what a config.json still sets under the retired `memory` section (Neo memory
+// Phase 2, ADR-0100): the engine ignores them and the boot alert names them.
+import { isValidCron } from "./trigger";
+
+type Raw = Record<string, unknown>;
+
+export interface AutoMemoryTidyCfg {
+  /** A schedule for the `memory-tidy` loop; "" = only `/memory tidy` and the item's tap. */
+  cron: string;
+  /** Note types a tidy may never remove or rewrite. */
+  keepTypes: string[];
+  /** 0 = no limit. */
+  maxNoteChanges: number;
+  /** Subscription guard. */
+  maxTokens: number;
+  proposalDir: string;
+  /** Retention of proposal folders. */
+  keepDays: number;
+}
+
+export interface AutoMemoryCfg {
+  /** The CLI loads this many lines of `MEMORY.md`; a line past it is not loaded. */
+  indexMaxLines: number;
+  /** ... and this many bytes. */
+  indexMaxBytes: number;
+  /** `near` when lines or bytes reach this share of their limit. */
+  nearRatio: number;
+  health: boolean;
+  /** Display only. */
+  showChars: number;
+  trashDir: string;
+  correctionsHeading: string;
+  tidy: AutoMemoryTidyCfg;
+}
+
+export const NOTE_TYPES = ["user", "feedback", "project", "reference"] as const;
+
+export const AUTO_MEMORY_DEFAULTS: Readonly<AutoMemoryCfg> = {
+  indexMaxLines: 200, indexMaxBytes: 25_000, nearRatio: 0.9, health: true, showChars: 2000,
+  trashDir: "data/memory-trash", correctionsHeading: "Operator corrections",
+  tidy: { cron: "", keepTypes: ["feedback", "user"], maxNoteChanges: 0, maxTokens: 300_000, proposalDir: "data/proposals", keepDays: 90 },
+};
+
+export const RULE_PROPOSAL_KINDS = ["rule_line", "check", "policy_rule"] as const;
+export type RuleProposalKind = (typeof RULE_PROPOSAL_KINDS)[number];
+
+export interface CorrectionsCfg {
+  record: boolean;
+  /** 0 = off. */
+  followUpWindowMs: number;
+  minRepeats: number;
+  lookbackDays: number;
+  rejectCooldownDays: number;
+  /** 0 = no limit. */
+  maxProposalsPerRun: number;
+  textMaxChars: number;
+  ruleMaxChars: number;
+  kinds: RuleProposalKind[];
+  verifyChecks: boolean;
+  review: { cron: string; maxTokens: number };
+}
+
+export const CORRECTIONS_DEFAULTS: Readonly<CorrectionsCfg> = {
+  record: true, followUpWindowMs: 0, minRepeats: 2, lookbackDays: 30, rejectCooldownDays: 30, maxProposalsPerRun: 0,
+  textMaxChars: 600, ruleMaxChars: 600, kinds: [...RULE_PROPOSAL_KINDS], verifyChecks: true,
+  review: { cron: "0 9 * * 1", maxTokens: 200_000 },
+};
+
+const obj = (v: unknown): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : {});
+const bool = (v: unknown, d: boolean): boolean => (typeof v === "boolean" ? v : d);
+/** A whole number at least `min`. */
+const int = (v: unknown, d: number, min = 1): number => (typeof v === "number" && Number.isInteger(v) && v >= min ? v : d);
+const ratio = (v: unknown, d: number): number => (typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 1 ? v : d);
+const text = (v: unknown, d: string): string => (typeof v === "string" && v.trim() ? v.trim() : d);
+/** A folder under the engine's own tree: relative, no `..`, no NUL. */
+const relDir = (v: unknown, d: string): string => {
+  if (typeof v !== "string") return d;
+  const t = v.trim();
+  return t && !t.startsWith("/") && !t.split("/").includes("..") && !t.includes("\0") ? t : d;
+};
+const cron = (v: unknown, d: string): string => (typeof v === "string" && (v.trim() === "" ? d === "" : isValidCron(v.trim())) ? v.trim() : d);
+/** A non-empty list whose every entry is in `allowed` (duplicates dropped); else the default. */
+function listOf<T extends string>(v: unknown, allowed: readonly T[], d: readonly T[]): T[] {
+  if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === "string" && (allowed as readonly string[]).includes(x))) return [...d];
+  return [...new Set(v as T[])];
+}
+
+export function readAutoMemoryCfg(raw: unknown): AutoMemoryCfg {
+  const r = obj(raw);
+  const t = obj(r.tidy);
+  const d = AUTO_MEMORY_DEFAULTS;
+  return {
+    indexMaxLines: int(r.indexMaxLines, d.indexMaxLines),
+    indexMaxBytes: int(r.indexMaxBytes, d.indexMaxBytes),
+    nearRatio: ratio(r.nearRatio, d.nearRatio),
+    health: bool(r.health, d.health),
+    showChars: int(r.showChars, d.showChars),
+    trashDir: relDir(r.trashDir, d.trashDir),
+    correctionsHeading: text(r.correctionsHeading, d.correctionsHeading),
+    tidy: {
+      cron: cron(t.cron, d.tidy.cron),
+      keepTypes: listOf(t.keepTypes, NOTE_TYPES, d.tidy.keepTypes as typeof NOTE_TYPES[number][]),
+      maxNoteChanges: int(t.maxNoteChanges, d.tidy.maxNoteChanges, 0),
+      maxTokens: int(t.maxTokens, d.tidy.maxTokens),
+      proposalDir: relDir(t.proposalDir, d.tidy.proposalDir),
+      keepDays: int(t.keepDays, d.tidy.keepDays),
+    },
+  };
+}
+
+export function readCorrectionsCfg(raw: unknown): CorrectionsCfg {
+  const r = obj(raw);
+  const rv = obj(r.review);
+  const d = CORRECTIONS_DEFAULTS;
+  return {
+    record: bool(r.record, d.record),
+    followUpWindowMs: int(r.followUpWindowMs, d.followUpWindowMs, 0),
+    minRepeats: int(r.minRepeats, d.minRepeats),
+    lookbackDays: int(r.lookbackDays, d.lookbackDays),
+    rejectCooldownDays: int(r.rejectCooldownDays, d.rejectCooldownDays),
+    maxProposalsPerRun: int(r.maxProposalsPerRun, d.maxProposalsPerRun, 0),
+    textMaxChars: int(r.textMaxChars, d.textMaxChars),
+    ruleMaxChars: int(r.ruleMaxChars, d.ruleMaxChars),
+    kinds: listOf(r.kinds, RULE_PROPOSAL_KINDS, d.kinds),
+    verifyChecks: bool(r.verifyChecks, d.verifyChecks),
+    review: { cron: cron(rv.cron, d.review.cron), maxTokens: int(rv.maxTokens, d.review.maxTokens) },
+  };
+}
+
+/** The `memory.*` keys a config.json still sets (ADR-0100): `memory.<key>` for each key of the section, or
+ *  `memory` when the section is not an object. None when the section is absent (`undefined` or `null`). */
+export function retiredMemoryKeys(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw !== "object" || Array.isArray(raw)) return ["memory"];
+  return Object.keys(raw as Raw).map((k) => `memory.${k}`);
+}
+
+/** The one boot alert for a config.json that still sets `memory.*` (ADR-0100 §9.1); none when no key is set. */
+export function retiredMemoryAlert(keys: string[]): string | undefined {
+  if (keys.length === 0) return undefined;
+  return `\`memory.*\` is retired (ADR-0100): auto-memory is the project memory; this setting does nothing. Remove it. Keys: ${keys.join(", ")}.`;
+}

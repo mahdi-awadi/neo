@@ -742,14 +742,13 @@ export function describeContextReset(
     : `🔁 context handoff at ${pct(occupancy)}${why ? ` (${why})` : ""} — ${next ?? "your next message starts a fresh session from Neo's note"}`;
 }
 
-/** Prepended to HANDOFF_PROMPT (never merged into it — HANDOFF_PROMPT stays byte-identical for
- *  the Phase-1 fence) when a handoff fires for a memory-scoped folder, so the worker captures
- *  durable facts/decisions into memory BEFORE it writes the (separate, ephemeral) HANDOFF.md note.
- *  Gated by the same memoryScopeEnabled check every other memory injection uses — see runHandoff's
- *  `deps.memoryFlush` and its callers in pipeline.ts/dispatch.ts. */
-export const MEMORY_FLUSH_SENTENCE =
-  "Before writing the handoff note: save any durable facts, decisions, or workarounds from this " +
-  "session with the memory tool, and append a one-line session summary to today's memory log.";
+/** Where durable facts go (ADR-0100 §9.1): the handoff turn and the reload wrap-up both carry this line, in front of
+ *  the handoff note's prompt. Auto-memory notes of the project are the one place for facts; the state of the work
+ *  goes in the note; a rule goes to CLAUDE.md or `.claude/rules/` only through the operator. */
+export const FACTS_LINE =
+  "Before the handoff note: save durable facts you learned as auto-memory notes of this project — never another " +
+  "project's, never a secret. The state of the work goes in the handoff note. A rule goes to CLAUDE.md or " +
+  "`.claude/rules/` only through the operator.";
 
 /** A short, DETERMINISTIC state-of-work note (no worker/AI) for HANDOFF.md, written when a quiet
  *  session is idle-closed — so the next run knows where it left off even when no context-boundary
@@ -807,11 +806,6 @@ export interface HandoffDeps {
   /** Path-profile RunDeps (model/effort/skills/env) for this handoff turn, e.g.
    *  `profileDeps(cfg, "handoff")`. Merged over the fixed resume/effort base below. */
   runDeps?: RunDeps;
-  /** True when the session's folder is in memory scope (caller's `memoryScopeEnabled` check) —
-   *  prepends MEMORY_FLUSH_SENTENCE to the handoff task so the worker saves durable facts to
-   *  memory before writing HANDOFF.md. Absent/false → task is HANDOFF_PROMPT, byte-identical to
-   *  before this field existed. */
-  memoryFlush?: boolean;
   /** The policy decision that called this handoff (its reason + band are recorded and reported). */
   decision?: ContextDecision;
   /** Where the decision was taken (ADR-0021). */
@@ -845,7 +839,7 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
     source: "neo",
     folder: session.order.folder,
     // A guarded turn is denied every instruction/memory write (ADR-0094): it must not be asked to save memory.
-    task: deps.memoryFlush && !deps.runDeps?.instructionFiles ? MEMORY_FLUSH_SENTENCE + "\n\n" + handoffPrompt(session.order.folder) : handoffPrompt(session.order.folder),
+    task: deps.runDeps?.instructionFiles ? handoffPrompt(session.order.folder) : FACTS_LINE + "\n\n" + handoffPrompt(session.order.folder),
     chatId: session.order.chatId,
     createdAt: now(),
   };

@@ -3,7 +3,7 @@
  */
 import type { RunTokens } from "./session-runner";
 
-export const BUILTIN_GATES = ["memory-scope", "open-decisions", "incident-sweep", "incident-actions", "pr-reactions", "dep-updates"] as const;
+export const BUILTIN_GATES = ["open-decisions", "incident-sweep", "incident-actions", "pr-reactions", "dep-updates"] as const;
 export type BuiltinGateName = (typeof BUILTIN_GATES)[number];
 /** The built-ins an operator-authored loop may name; the others belong to code-defined loops. */
 export const CUSTOM_BUILTIN_GATES: readonly BuiltinGateName[] = ["incident-sweep"];

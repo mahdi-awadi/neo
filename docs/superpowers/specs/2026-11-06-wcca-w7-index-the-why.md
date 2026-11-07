@@ -51,12 +51,12 @@ it, and each reply says that meaning search is off (ADR-0067 modes, unchanged).
 | 7.1 "the gate refuses `ready` when HEAD lacks them" | A run makes several commits; verification is off for most projects | All of the run's own commits are checked; `ask` = one trailer finish, `require` = W1 evidence `trailers` (§8.4–8.5) |
 | 7.1 "values come from the order, not the worker" | Nothing links a commit to its run today; W1 records a base only with verification on | The engine records each run's commits itself (`run_commits`, §8.1); trailers are the portable copy it checks |
 | 7.2 sources `incident`, `adr`, `commit`, `context` | `causes` hold the why of each bug fix (W2 keeps them "for W7"); auto-memory replaces Neo memory's recall | Kinds `incident`, `cause`, `commit`, `adr`, `term` (CONTEXT terms), `memory` (§4) |
-| 7.2 "the change feed and the firewall apply unchanged" | The feed reads ledger tables; ADRs, terms, commits and notes live in files and git | Ledger kinds use the feed (v25 triggers); file and git kinds use a second, cursor-based **repo feed** (§5) |
+| 7.2 "the change feed and the firewall apply unchanged" | The feed reads ledger tables; ADRs, terms, commits and notes live in files and git | Ledger kinds use the feed (v22 triggers); file and git kinds use a second, cursor-based **repo feed** (§5) |
 | 7.3 "re-checked against the current checkout" | A search must stay fast (p95 182 ms); git calls under load are slow | Anchored at index time, re-checked when HEAD moves, read from `history.db` at query time (§6.3) |
 | 7.6 "`/memory` over the auto-memory dir and Phase 2 files if kept" | Decision 9: Phase 2 is retired | `/memory` covers auto-memory only (§9.3) |
 | 7.6 "a typed correction is stored as `feedback`" | Auto-memory notes have `type: feedback` | `/correct` writes a feedback note, an index line, a remembered entry and a correction row (§9.5) |
 | 7.7 "the dream loop proposes … as a decision card" | The dream loop is retired; an engine-raised accept/reject with an exact hash is W1's attention pattern (`policy_changed`) | A gated built-in loop `corrections-review`; each proposal is an attention item with Apply/Reject (§10) |
-| 7.7 "`correction` events" | `events` is pruned at 50,000 rows; W2 moved causes to their own table for the same reason | A `corrections` table (ledger v25), plus a small event per row (§10.1) |
+| 7.7 "`correction` events" | `events` is pruned at 50,000 rows; W2 moved causes to their own table for the same reason | A `corrections` table (ledger v22), plus a small event per row (§10.1) |
 | 7.7 "a `.claude/rules/*.md` line" | `.claude/**` becomes protected (ADR-0094) | Applied by an operator-caused todo through ADR-0094's approved route (§10.6, §9.9) |
 
 ## 1. Vocabulary
@@ -392,7 +392,7 @@ a file read or the weekly check. `FORGETTABLE` gains `^(?:inc|cause):\d+$` and
 `^(?:commit|adr|term|memory):[^/\s]{1,128}/\S+$`; `line:` stays not forgettable. Forgetting a `memory:` entry removes
 it from the history only (the note stays in auto-memory and keeps loading); `/memory forget` removes the note (§9.4).
 
-### 5.5 The ledger side (change feed, v25)
+### 5.5 The ledger side (change feed, v22)
 
 The feed gains rows for `incidents`, `causes` and `run_commits` (§12.2). The indexer maps them:
 
@@ -867,9 +867,9 @@ Per project: the share of run commits with `trailers_ok = 1` (when checked), com
 corrections by kind (30 days), proposals raised/applied/rejected, the auto-memory index ratio, history entries by new
 kind.
 
-## 12. Ledger v25 ("index the why"; frozen once shipped)
+## 12. Ledger v22 ("index the why"; frozen once shipped)
 
-The roadmap reserves v25 for W7. If the ledger's newest version at build time is not v24, W7 takes the next free
+The roadmap reserves v22 for W7. If the ledger's newest version at build time is not v24, W7 takes the next free
 version and the migration test pins its real predecessor.
 
 ### 12.1 Tables
@@ -1040,7 +1040,7 @@ Retired: every `memory.*` key (§9.1).
 ## 16. Acceptance criteria (each is one failing test first)
 
 **F — Foundation**
-- F.1 A ledger at the predecessor version with rows migrates to v25 with the same counts and a `.bak-v<pred>`; the
+- F.1 A ledger at the predecessor version with rows migrates to v22 with the same counts and a `.bak-v<pred>`; the
   new tables are empty; reopening runs nothing; the predecessor's migration test pins its list to `version <= pred`.
 - F.2 Triggers: an incident insert writes one `incidents` feed row; an update of `title` or `state` writes one; an
   update of only `last_seen`, `events` or `updated_at` writes none; a cause insert and `markCauseSupported` write one
@@ -1233,7 +1233,7 @@ Retired: every `memory.*` key (§9.1).
 
 ## 18. Rollout (after the operator's reload makes the build live)
 
-1. Check the reload: boot record at the build's commit, ledger v25, `history.db` v3, no new engine faults; `/memory`
+1. Check the reload: boot record at the build's commit, ledger v22, `history.db` v3, no new engine faults; `/memory`
    answers; the first history passes report `repos` and `paths` work and `added` reconcile done.
 2. Read `/memory`. Where an index is over its load limit, run `/memory tidy <project>`, read the diff, Apply or Reject.
 3. Run `bun tools/memory/admin.ts migrate-agent-memory` and `strays` (dry runs), then `--apply` if they list what you
@@ -1333,12 +1333,12 @@ Removed: `src/engine/memory.ts`, `src/engine/memory-tool.ts`, `src/engine/memory
 
 ## 23. Tasks (tick when done)
 
-- [ ] T1 (F) Ledger v25 migration: `run_commits`, `corrections`, feed triggers for `incidents`, `causes`, `run_commits` — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (predecessor test pinned), `tests/ledger-v25.test.ts` (F.1, F.2)
-- [ ] T2 (F) Ledger v25 methods and history table specs — files: `src/engine/ledger.ts`; tests: `tests/ledger-v25.test.ts` (F.3)
-- [ ] T3 (F) `history.db` v3, store methods, embed priority and keyword-only coverage — files: `src/engine/history/migrations.ts`, `src/engine/history/store.ts`; tests: `tests/history-store-v3.test.ts` (F.4, K.2, K.3)
-- [ ] T4 (F) Config and types: `history.*` additions, `autoMemory`, `corrections`, retired `memory.*`, new kinds and actions, `trailers` evidence kind; confirm the CLI load limit — files: `src/engine/history/defaults.ts`, `src/engine/history/cfg.ts`, `src/engine/learn-cfg.ts`, `src/config.ts`, `src/engine/verdict.ts`, `src/engine/attention-actions.ts` (type only), `docs/CONFIG.md`; tests: `tests/history-cfg.test.ts`, `tests/learn-cfg.test.ts`, `tests/config.test.ts` (F.5, F.6)
-- [ ] T5 (F) Move the shared helpers (`fts-query.ts`, `text-scan.ts`) and update their importers — files: `src/engine/fts-query.ts`, `src/engine/text-scan.ts`, `src/engine/ledger.ts`, `src/engine/tools-catalogue.ts`, `src/engine/history/{index,sources,search}.ts`; tests: moved tests (F.7)
-- [ ] T6 (F) Retire Neo memory Phase 2; the facts line in handoff and wrap-up; the boot alert for `memory.*`; the `history_search` kinds hint from `QUERY_KINDS` — files: listed in the plan; tests: `tests/memory-retired.test.ts` and the named edits (M.8)
+- [x] T1 (F) Ledger v22 migration: `run_commits`, `corrections`, feed triggers for `incidents`, `causes`, `run_commits` — files: `src/engine/ledger-migrations.ts`; tests: `tests/ledger-migrations.test.ts` (predecessor test pinned), `tests/ledger-v22.test.ts` (F.1, F.2)
+- [x] T2 (F) Ledger v22 methods and history table specs — files: `src/engine/ledger.ts`; tests: `tests/ledger-v22.test.ts` (F.3)
+- [x] T3 (F) `history.db` v3, store methods, embed priority and keyword-only coverage — files: `src/engine/history/migrations.ts`, `src/engine/history/store.ts`; tests: `tests/history-store-v3.test.ts` (F.4, K.2, K.3)
+- [x] T4 (F) Config and types: `history.*` additions, `autoMemory`, `corrections`, retired `memory.*`, new kinds and actions, `trailers` evidence kind; confirm the CLI load limit — files: `src/engine/history/defaults.ts`, `src/engine/history/cfg.ts`, `src/engine/learn-cfg.ts`, `src/config.ts`, `src/engine/verdict.ts`, `src/engine/attention-actions.ts` (type only), `docs/CONFIG.md`; tests: `tests/history-cfg.test.ts`, `tests/learn-cfg.test.ts`, `tests/config.test.ts` (F.5, F.6)
+- [x] T5 (F) Move the shared helpers (`fts-query.ts`, `text-scan.ts`) and update their importers — files: `src/engine/fts-query.ts`, `src/engine/text-scan.ts`, `src/engine/ledger.ts`, `src/engine/tools-catalogue.ts`, `src/engine/history/{index,sources,search}.ts`; tests: moved tests (F.7)
+- [x] T6 (F) Retire Neo memory Phase 2; the facts line in handoff and wrap-up; the boot alert for `memory.*`; the `history_search` kinds hint from `QUERY_KINDS` — files: listed in the plan; tests: `tests/memory-retired.test.ts` and the named edits (M.8)
 - [ ] T7 (P) `repo-parse.ts`: ADRs, terms, commit records, notes — files: `src/engine/history/repo-parse.ts`; tests: `tests/repo-parse.test.ts` + fixtures (S.9, S.10, S.11 parse half)
 - [ ] T8 (P) `code-refs.ts`: code reference finder and line-window state — files: `src/engine/history/code-refs.ts`; tests: `tests/code-refs.test.ts` (P.3, P.4 pure half)
 - [ ] T9 (P) `trailers.ts`: the set, the lines, the section, the check, the finish brief — files: `src/engine/trailers.ts`; tests: `tests/trailers.test.ts` (T.5 text, T.6)

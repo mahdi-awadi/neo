@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { isHistoryStoreError, openHistoryStore, pointIdOf, type SourceInput } from "../src/engine/history/store";
 import { hashText } from "../src/engine/history/extract";
-import { safeFtsQuery } from "../src/engine/memory-recall";
+import { safeFtsQuery } from "../src/engine/fts-query";
 import { normalize } from "../src/engine/history/normalize";
 import { arabicStems } from "../src/engine/history/arabic-stem";
 
@@ -19,7 +19,7 @@ const src = (over: Partial<SourceInput> = {}): SourceInput => ({
 const words = (q: string) => safeFtsQuery(normalize(q), { mode: "any" });
 const vec = (...xs: number[]) => Float32Array.from(xs);
 
-test("a new file has the spec schema at version 2, FTS5 contentless-delete with porter, and mode 0600", () => {
+test("a new file has the spec schema at version 3, FTS5 contentless-delete with porter, and mode 0600", () => {
   const path = dbPath();
   const s = openHistoryStore(path);
   s.putSource(src(), [{ text: "the bus seats are not released" }], 1);
@@ -27,7 +27,7 @@ test("a new file has the spec schema at version 2, FTS5 contentless-delete with 
   expect(statSync(path).mode & 0o777).toBe(0o600);
   if (existsSync(`${path}-wal`)) expect(statSync(`${path}-wal`).mode & 0o777).toBe(0o600);
   const db = new Database(path, { readonly: true });
-  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(2);
+  expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(3);
   const names = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name);
   for (const t of ["sources", "chunks", "chunks_fts", "vectors", "points", "pending_deletes", "remembered", "tombstones", "boilerplate", "boilerplate_next", "state"]) {
     expect(names).toContain(t);

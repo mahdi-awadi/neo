@@ -9,7 +9,7 @@
 // `history.db` that cannot be read.
 import { SNIPPET_CLOSE, SNIPPET_OPEN } from "../format";
 import type { Ledger, SearchHit } from "../ledger";
-import { safeFtsQuery } from "../memory-recall";
+import { safeFtsQuery } from "../fts-query";
 import { findSecret } from "../secret-patterns";
 import { todoTitle } from "../todo-title";
 import { arabicStems } from "./arabic-stem";

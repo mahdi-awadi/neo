@@ -63,7 +63,44 @@ function boilerplateRecount(db: Database): void {
   db.run(`CREATE TABLE boilerplate_next (hash TEXT PRIMARY KEY, rows INTEGER NOT NULL)`);
 }
 
+/** v3 (W7, ADR-0099, spec §13): the repo feed's cursors (`repo_heads`, `repo_walk`, `repo_files`) and the code
+ *  references of each source (`source_paths`). Only new tables, so every row stays as it was. Frozen once shipped. */
+function whyIndex(db: Database): void {
+  db.run(
+    `CREATE TABLE repo_heads (
+       project TEXT PRIMARY KEY, folder TEXT NOT NULL,
+       tips TEXT NOT NULL DEFAULT '{}',
+       files_head TEXT,
+       scanned_at INTEGER, ok_at INTEGER, fails INTEGER NOT NULL DEFAULT 0
+     )`,
+  );
+  db.run(`CREATE TABLE repo_walk (project TEXT NOT NULL, sha TEXT NOT NULL, PRIMARY KEY (project, sha)) WITHOUT ROWID`);
+  db.run(
+    `CREATE TABLE repo_files (
+       project TEXT NOT NULL, path TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       sig TEXT NOT NULL,
+       refs TEXT NOT NULL,
+       seen_at INTEGER NOT NULL,
+       PRIMARY KEY (project, path)
+     )`,
+  );
+  db.run(
+    `CREATE TABLE source_paths (
+       ref TEXT NOT NULL, project TEXT NOT NULL, path TEXT NOT NULL,
+       line_from INTEGER NOT NULL DEFAULT 0, line_to INTEGER NOT NULL DEFAULT 0,
+       anchor TEXT, anchor_hash TEXT,
+       state TEXT NOT NULL DEFAULT 'pending',
+       now_path TEXT, now_from INTEGER, now_to INTEGER, checked_head TEXT, checked_at INTEGER,
+       PRIMARY KEY (ref, path, line_from, line_to)
+     )`,
+  );
+  db.run(`CREATE INDEX source_paths_project_path ON source_paths (project, path)`);
+  db.run(`CREATE INDEX source_paths_state ON source_paths (state)`);
+}
+
 export const HISTORY_MIGRATIONS: Migration[] = [
   { version: 1, name: "task history", up: base },
   { version: 2, name: "boilerplate recount", up: boilerplateRecount },
+  { version: 3, name: "index the why", up: whyIndex },
 ];

@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { CUSTOMER_CHAT } from "../src/engine/chats";
 import { TODOS_KEEP, type Ledger } from "../src/engine/ledger";
-import { safeFtsQuery } from "../src/engine/memory-recall";
+import { safeFtsQuery } from "../src/engine/fts-query";
 import type { HistoryCfg } from "../src/engine/history/defaults";
 import { modelTag, openEmbedder, type Embedder } from "../src/engine/history/embedder";
 import { createIndexer, type IndexerDeps } from "../src/engine/history/indexer";

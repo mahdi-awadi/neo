@@ -1,6 +1,7 @@
 // The task history's tunables and their defaults (ADR-0067, spec "Config"). The modules take these as
 // parameters; the config reader (`readHistoryCfg`, plan task 11) keeps a value of the right type from
 // `config.json` and falls back to these.
+import type { TrailerMode } from "../trailers";
 
 export interface ChunkCfg {
   /** Target chunk size in characters. */
@@ -16,11 +17,23 @@ export interface ChunkCfg {
 export interface StoreCfg {
   /** A writer lock whose heartbeat is older than this is stale and may be taken over. Three heartbeats. */
   lockStaleMs: number;
+  /** Embed order (W7 §7.2): waiting texts go by the best rank of their sources' kinds here, then by chunk id. A
+   *  kind not in the list ranks last. `history.indexer.embedPriority`. */
+  embedPriority: readonly string[];
+  /** Kinds never embedded: their chunks get no vector and no point and do not count toward coverage.
+   *  `history.sources.keywordOnlyKinds`. */
+  keywordOnlyKinds: readonly string[];
 }
 
 export const CHUNK_DEFAULTS: Readonly<ChunkCfg> = { chars: 1200, overlap: 150, minChars: 24, maxPerRef: 300 };
 
-export const STORE_DEFAULTS: Readonly<StoreCfg> = { lockStaleMs: 180_000 };
+/** §7.2 of the W7 spec. */
+export const EMBED_PRIORITY_DEFAULT: readonly string[] = [
+  "todo", "result", "plan", "decision", "note", "incident", "cause", "remembered", "memory", "adr", "term", "order",
+  "message", "digest", "attention", "commit",
+];
+
+export const STORE_DEFAULTS: Readonly<StoreCfg> = { lockStaleMs: 180_000, embedPriority: EMBED_PRIORITY_DEFAULT, keywordOnlyKinds: [] };
 
 /** A paragraph in at least this many distinct orders or todos is boilerplate (`sources.boilerplateMinRows`). */
 export const BOILERPLATE_MIN_ROWS = 25;
@@ -32,9 +45,13 @@ export interface SourcesCfg {
   boilerplateMinRows: number;
   /** The firewall follows `parent_order_id` at most this many levels up; a deeper chain is excluded. */
   lineageDepth: number;
+  /** Kinds never embedded (W7 §7.3); the store gets the same list. */
+  keywordOnlyKinds: string[];
+  /** A production incident's title and excerpt are indexed (needs `incidents.prodTelemetry: "redacted"` too; W7 §4.1). */
+  prodIncidentText: boolean;
 }
 
-export const SOURCES_DEFAULTS: Readonly<SourcesCfg> = { planMaxBytes: 1_048_576, boilerplateMinRows: BOILERPLATE_MIN_ROWS, lineageDepth: 8 };
+export const SOURCES_DEFAULTS: Readonly<SourcesCfg> = { planMaxBytes: 1_048_576, boilerplateMinRows: BOILERPLATE_MIN_ROWS, lineageDepth: 8, keywordOnlyKinds: [], prodIncidentText: false };
 
 export interface EmbedderCfg {
   /** The TEI service; must be loopback. */
@@ -103,10 +120,13 @@ export interface IndexerCfg {
   embedGrowAfter: number;
   /** Upsert requests (of `vectors.uploadBatch` points) one pass sends for each model tag. */
   uploadBatchesPerPass: number;
+  /** Embed order (W7 §7.2): the best rank of a waiting text's source kinds first; an unlisted kind ranks last. */
+  embedPriority: string[];
 }
 
 export const INDEXER_DEFAULTS: Readonly<IndexerCfg> = {
   feedBatch: 500, sliceRows: 200, busyPauseMs: 200, reconcileRows: 500, embedBatchesPerPass: 16, embedGrowAfter: 4, uploadBatchesPerPass: 8,
+  embedPriority: [...EMBED_PRIORITY_DEFAULT],
 };
 
 export interface SearchCfg {
@@ -159,9 +179,64 @@ export interface NextModelCfg extends EmbedderCfg {
 }
 
 /** Every source kind the indexer knows; `sources.kinds` may turn some off. */
-export const SOURCE_KINDS = ["todo", "order", "result", "digest", "message", "plan", "note", "attention", "decision", "remembered"] as const;
+export const SOURCE_KINDS = [
+  "todo", "order", "result", "digest", "message", "plan", "note", "attention", "decision", "remembered",
+  // W7 (ADR-0099): the why.
+  "incident", "cause", "commit", "adr", "term", "memory",
+] as const;
 /** Every kind a query may name: the stored kinds and the ledger's worker lines. */
 export const QUERY_KINDS = [...SOURCE_KINDS, "line"] as const;
+
+/** The repo feed (W7 §5): commits, ADRs, terms and auto-memory notes of the tracked repositories. */
+export interface ReposCfg {
+  enabled: boolean;
+  /** Project names; empty = every tracked repository. */
+  include: string[];
+  exclude: string[];
+  scanEveryMs: number;
+  itemsPerPass: number;
+  /** git rev-list ref selectors (`--branches`, `--remotes`, `--tags`). */
+  commitRefs: string[];
+  merges: boolean;
+  /** git pathspec globs (no `{}`). */
+  adrGlobs: string[];
+  termFiles: string[];
+  /** Per project: the ref ADRs and terms are read at (default HEAD). */
+  fileRefs: Record<string, string>;
+  memory: boolean;
+  gitTimeoutMs: number;
+}
+export const REPOS_DEFAULTS: Readonly<ReposCfg> = {
+  enabled: true, include: [], exclude: [], scanEveryMs: 300_000, itemsPerPass: 400, commitRefs: ["--branches"], merges: false,
+  adrGlobs: ["docs/adr/*.md", "**/docs/adr/*.md"], termFiles: ["CONTEXT.md", "**/CONTEXT.md"], fileRefs: {}, memory: true, gitTimeoutMs: 30_000,
+};
+
+export interface ProvenanceCfg {
+  enabled: boolean;
+  /** Kinds whose code references are anchored and re-checked. */
+  kinds: string[];
+  checksPerPass: number;
+  /** 0 = no limit. */
+  maxPathsPerSource: number;
+}
+/** Every kind except `commit` and `attention` (`line` is a query kind, not a stored one). */
+export const PROVENANCE_DEFAULTS: Readonly<ProvenanceCfg> = {
+  enabled: true, kinds: SOURCE_KINDS.filter((k) => k !== "commit" && k !== "attention"), checksPerPass: 200, maxPathsPerSource: 0,
+};
+
+export interface RunCommitsCfg {
+  enabled: boolean;
+  /** Tolerance for "made during the run". */
+  clockSkewMs: number;
+}
+export const RUN_COMMITS_DEFAULTS: Readonly<RunCommitsCfg> = { enabled: true, clockSkewMs: 120_000 };
+
+export interface TrailersCfg {
+  mode: TrailerMode;
+  /** Per-project mode; wins over `mode`. */
+  projects: Record<string, TrailerMode>;
+}
+export const TRAILERS_DEFAULTS: Readonly<TrailersCfg> = { mode: "off", projects: {} };
 
 /** The whole `history` config section (spec "Config"); `readHistoryCfg` (plan task 11) fills it from `config.json`. */
 export interface HistoryCfg {
@@ -183,6 +258,10 @@ export interface HistoryCfg {
   remember: RememberCfg;
   telegram: { findLimit: number };
   store: StoreCfg;
+  repos: ReposCfg;
+  provenance: ProvenanceCfg;
+  runCommits: RunCommitsCfg;
+  trailers: TrailersCfg;
 }
 
 export const HISTORY_DEFAULTS: Readonly<HistoryCfg> = {
@@ -190,4 +269,5 @@ export const HISTORY_DEFAULTS: Readonly<HistoryCfg> = {
   embedder: EMBEDDER_DEFAULTS, next: null, retireAfterDays: 7, vectors: VECTORS_DEFAULTS, search: SEARCH_DEFAULTS,
   indexer: INDEXER_DEFAULTS, reconcileCron: "17 4 * * 0", feedKeep: 200_000, degradedAlertMinutes: 60,
   remember: REMEMBER_DEFAULTS, telegram: { findLimit: 5 }, store: STORE_DEFAULTS,
+  repos: REPOS_DEFAULTS, provenance: PROVENANCE_DEFAULTS, runCommits: RUN_COMMITS_DEFAULTS, trailers: TRAILERS_DEFAULTS,
 };

@@ -334,7 +334,8 @@ test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL c
   v20.close();
 
   const db = new Database(path);
-  expect(migrate(db, { path })).toEqual({ from: 20, to: 21, backup: `${path}.bak-v20` });
+  const upTo21 = MIGRATIONS.filter((x) => x.version <= 21);
+  expect(migrate(db, { path, migrations: upTo21 })).toEqual({ from: 20, to: 21, backup: `${path}.bak-v20` });
   expect(existsSync(`${path}.bak-v20`)).toBe(true);
   expect(counts(db)).toEqual(rowsBefore);
   for (const t of ["pr_links", "pr_events"]) {
@@ -366,6 +367,6 @@ test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL c
   db.close();
 
   const again = new Database(path);
-  expect(migrate(again, { path })).toEqual({ from: 21, to: 21, backup: undefined });
+  expect(migrate(again, { path, migrations: upTo21 })).toEqual({ from: 21, to: 21, backup: undefined });
   again.close();
 });

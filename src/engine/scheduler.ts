@@ -58,8 +58,8 @@ export interface FolderLookup {
  *  session as busy starved every loop on /home/neo: on 6 Nov 2026 the security, docs and error
  *  sweeps never ran. A session with no worker attached yet ("starting": indexing, context gate) is
  *  busy — the engine is still preparing it. A session that is not "running" is never busy. This also
- *  covers the always-registered idle company default project (memory-dream), with no special case.
- *  Callers must resolve a loop's folder (loops.ts resolveDreamLoop) BEFORE calling this. */
+ *  covers the always-registered idle company default project, with no special case.
+ *  Callers must resolve a loop's folder (loops.ts resolveLoopCfg) BEFORE calling this. */
 export function folderBusy(registry: FolderLookup, folder: string): boolean {
   const session = registry.findByFolder(folder);
   if (!session || session.status !== "running") return false;

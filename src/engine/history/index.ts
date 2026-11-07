@@ -7,7 +7,7 @@
 // stops the feed and the reconcile from adding a ledger-backed ref again). Nothing here throws to the
 // caller; events carry refs and counts, never text.
 import type { Ledger } from "../ledger";
-import { scanMemoryText } from "../memory";
+import { scanStoredText } from "../text-scan";
 import { findSecret } from "../secret-patterns";
 import { todoTitle } from "../todo-title";
 import { isProjectName, type HistoryCfg } from "./defaults";
@@ -125,7 +125,7 @@ export function openTaskHistory(deps: TaskHistoryDeps): TaskHistory {
     if (text.length > cfg.remember.maxChars) return { ok: false, error: "too_long" };
     const secret = findSecret(text);
     if (secret) return { ok: false, error: `secret: ${secret}` };
-    const scan = scanMemoryText(text);
+    const scan = scanStoredText(text);
     if (scan) return { ok: false, error: scan };
     const project = e.project?.trim() || undefined;
     if (project !== undefined && !isProjectName(project)) return { ok: false, error: "bad_project" };

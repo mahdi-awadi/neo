@@ -31,14 +31,14 @@ const catalogue = { cards: [], errors: [], cfg: DEFAULT_TOOLS_CFG, find: () => [
 
 function cfgFor(folder: string, over: Partial<NeoConfig> = {}): NeoConfig {
   const c = loadConfig(scratch("neo-consult-cfg-"));
-  return { ...c, providers: { ownWork: "subscription", customerWork: "gemini" }, memory: { ...c.memory, scopes: [folder] }, ...over };
+  return { ...c, providers: { ownWork: "subscription", customerWork: "gemini" }, ...over };
 }
 
 type Handler = { name: string };
 const neoToolNames = (servers: Record<string, unknown> | undefined): string[] =>
   Object.keys((servers?.neo as { instance: { _registeredTools: Record<string, Handler> } }).instance._registeredTools).sort();
 
-test("criterion 7: read-only tools, a neo server with only tools_for + memory_search, deny, fork, no session saved (ledger.recordSession), no registry", async () => {
+test("criterion 7: read-only tools, a neo server with only tools_for, deny, fork, no session saved (ledger.recordSession), no registry", async () => {
   const folder = scratch("neo-consult-target-");
   const f = fakeRun();
   const ledger = openLedger(":memory:");
@@ -62,7 +62,7 @@ test("criterion 7: read-only tools, a neo server with only tools_for + memory_se
     "mcp__codebase-memory__delete_project", "mcp__codebase-memory__index_repository", "mcp__codebase-memory__ingest_traces", "mcp__codebase-memory__manage_adr",
   ].sort());
   expect([...CONSULT_DISALLOWED_TOOLS].sort()).toEqual([...(deps.disallowedTools ?? [])].sort());
-  expect(neoToolNames(deps.mcpServers)).toEqual(["memory_search", "tools_for"]);
+  expect(neoToolNames(deps.mcpServers)).toEqual(["tools_for"]);
   expect(await handlers.onEscalation("Write outside project")).toBe("deny");
   expect(await handlers.onEscalation("anything else")).toBe("deny");
   expect(deps.forkSession).toBe(true);

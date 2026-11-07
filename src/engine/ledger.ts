@@ -6,7 +6,7 @@ import { isOrderSize, type OrderSize, type SizeBy, type SizeUp } from "./order-s
 import { Database } from "bun:sqlite";
 import { openSqlite } from "./sqlite";
 import { migrate } from "./ledger-migrations";
-import { safeFtsQuery } from "./memory-recall";
+import { safeFtsQuery } from "./fts-query";
 import { SNIPPET_OPEN, SNIPPET_CLOSE } from "./format";
 import type { Order, OrderSource, Provider, RouteTarget } from "../types";
 import { CACHE_OBS_WINDOW } from "./context-policy";
@@ -21,6 +21,7 @@ import { decisionText, type SettleFacts } from "./decision-settle";
 import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
 import { CUSTOMER_CHAT } from "./chats";
+import type { TrailerValues } from "./trailers";
 
 /** Generous cap on persisted reply-routes — the ledger is the source of truth, so this only bounds
  *  ancient rows the operator will never reply to. One tiny row per sent worker message. */
@@ -399,6 +400,35 @@ export interface HistoryOutcomeRow {
   at: number;
 }
 
+/** One commit a run made, as the engine recorded it (ledger v22, ADR-0099 §8.1). `folder` is the repository's main
+ *  folder. `trailersOk` is absent when trailers were not checked (mode off). */
+export interface NewRunCommit {
+  folder: string; sha: string; orderId: string;
+  todoId?: number; threadId?: number; msgId?: number;
+  committedAt: number;
+  trailers?: TrailerValues;
+  trailersOk?: boolean;
+  at: number;
+}
+export type RunCommitRow = NewRunCommit;
+
+export type CorrectionKind = "deny" | "kill" | "follow_up" | "typed";
+/** What the operator corrected (ADR-0100 §10.1). A row never holds text: `note` and `ref` point at the words. */
+export interface NewCorrection {
+  kind: CorrectionKind; project: string; folder?: string;
+  orderId?: string; todoId?: number; threadId?: number; msgId?: number;
+  tool?: string; pattern?: string;
+  note?: string; ref?: string;
+  groupKey: string; at: number;
+}
+export interface CorrectionRow extends NewCorrection {
+  id: number;
+  reviewedAt?: number; reviewRun?: number;
+  /** `att:<id>` of the proposal that used this row. */
+  proposal?: string;
+  outcome?: "applied" | "rejected";
+}
+
 /** The ledger tables the task history reads, and the row each gives. `threadId` is the raw column (a
  *  `cause` needs both of its parts). Attention items are only the `note`, `github` and `git` ones;
  *  messages are only operator lines and digests — the rows the change feed watches. */
@@ -410,6 +440,9 @@ export interface HistoryRowMap {
   attention_items: AttentionRow;
   decisions: DecisionRow & { threadId?: number };
   messages: MessageRow;
+  incidents: IncidentRow;
+  causes: CauseRow;
+  run_commits: RunCommitRow;
 }
 export type HistoryTable = keyof HistoryRowMap;
 
@@ -622,6 +655,24 @@ export interface Ledger {
   /** FTS5 search over every message, newest first, keyset-paged by id. Operator characters in `q`
    *  are quoted (never a syntax error); any failure is an empty list. */
   searchMessages(q: string, f: { project?: string; before?: number; limit: number }): SearchHit[];
+  // ---- Index the why (WCCA W7, ADR-0099/0100, ledger v22) ----
+  /** INSERT OR IGNORE one row per (folder, sha, order); returns how many rows were new. */
+  recordRunCommits(rows: NewRunCommit[]): number;
+  /** The rows for these shas of one repository folder, by sha then order (every order that made the commit). */
+  runCommitsOf(folder: string, shas: string[]): RunCommitRow[];
+  /** The commits an order made, oldest commit first. */
+  runCommitsForOrder(orderId: string): RunCommitRow[];
+  recordCorrection(c: NewCorrection): number;
+  /** Corrections at or after `since`, oldest first; optionally of one project, at most `limit` (none: all). */
+  correctionsSince(since: number, opts?: { project?: string; limit?: number }): CorrectionRow[];
+  /** Mark rows reviewed by loop run `runId`; returns how many changed. */
+  markCorrectionsReviewed(ids: number[], runId: number, at: number): number;
+  /** Point rows at the proposal (`att:<id>`) that used them. */
+  linkCorrections(ids: number[], proposalRef: string): number;
+  /** Set the outcome of every row linked to the proposal. */
+  settleCorrections(proposalRef: string, outcome: "applied" | "rejected", at: number): number;
+  /** The newest `result` message of the project, if any. */
+  lastResultLineAt(project: string): number | undefined;
   /** TEST-ONLY seam: the EXPLAIN QUERY PLAN text of a named hot query (spec §11.11). */
   _explain(query: "messagesInThread" | "threadsByProject" | "threadsByState" | "threadsRecent" | "historyFeed"): string;
   /** Task history (ADR-0067): the change-feed rows after `afterId`, in id order, at most `limit`
@@ -691,9 +742,6 @@ export interface Ledger {
   saveOpenSessions(rows: OpenSessionRow[]): void;
   /** Read AND clear the snapshot — consumed once at boot so a later boot restores nothing stale. */
   takeOpenSessions(): OpenSessionRow[];
-  /** Every recorded outcome for orders in this folder, oldest-first (memory bootstrap: seed a
-   *  project's memory log from what the ledger already knows, instead of starting from zero). */
-  outcomesForFolder(folder: string): Array<{ orderId: string; status: string; summary: string; at: number }>;
   /** Append one diagnostic event (single cheap INSERT; retention amortised — see EVENTS_KEEP). The
    *  durable trail to diagnose instability from (API retry loops, wedged dispatches, stalls). */
   recordEvent(
@@ -2341,17 +2389,6 @@ export function openLedger(
         .get(chatId, messageId) as { session_id: string; folder: string; project: string } | null;
       return row ? { sessionId: row.session_id, folder: row.folder, project: row.project } : undefined;
     },
-    outcomesForFolder(folder) {
-      const rows = db
-        .query(
-          `SELECT o.order_id as order_id, o.status as status, o.summary as summary, o.at as at
-           FROM outcomes o JOIN orders ord ON ord.id = o.order_id
-           WHERE ord.folder = ?
-           ORDER BY o.at ASC`,
-        )
-        .all(folder) as Array<{ order_id: string; status: string; summary: string; at: number }>;
-      return rows.map((r) => ({ orderId: r.order_id, status: r.status, summary: r.summary, at: r.at }));
-    },
     openDecision(rec, at = Date.now()) {
       const id = crypto.randomUUID();
       db.query(
@@ -2884,6 +2921,71 @@ export function openLedger(
     todosForIncident(id) {
       return (db.query(`SELECT * FROM project_todos WHERE incident_id = ? ORDER BY id`).all(id) as TodoDbRow[]).map(mapTodoRow);
     },
+    // ---- Index the why (ledger v22) ----
+    recordRunCommits(rows) {
+      if (rows.length === 0) return 0;
+      const ins = db.query(
+        `INSERT OR IGNORE INTO run_commits (folder, sha, order_id, todo_id, thread_id, msg_id, committed_at, trailers, trailers_ok, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING 1 AS added`,
+      );
+      return db.transaction(() => {
+        let added = 0;
+        for (const r of rows) {
+          // `changes` would count the feed trigger's row too; RETURNING gives a row only when this insert happened.
+          const row = ins.get(
+            r.folder, r.sha, r.orderId, r.todoId ?? null, r.threadId ?? null, r.msgId ?? null, r.committedAt,
+            r.trailers ? JSON.stringify(r.trailers) : null, r.trailersOk === undefined ? null : r.trailersOk ? 1 : 0, r.at,
+          );
+          if (row) added++;
+        }
+        return added;
+      })();
+    },
+    runCommitsOf(folder, shas) {
+      if (shas.length === 0) return [];
+      return (
+        db.query(`SELECT * FROM run_commits WHERE folder = ? AND sha IN (SELECT value FROM json_each(?)) ORDER BY sha, order_id`)
+          .all(folder, JSON.stringify(shas)) as RunCommitDbRow[]
+      ).map(mapRunCommit);
+    },
+    runCommitsForOrder(orderId) {
+      return (db.query(`SELECT * FROM run_commits WHERE order_id = ? ORDER BY committed_at, sha`).all(orderId) as RunCommitDbRow[]).map(mapRunCommit);
+    },
+    recordCorrection(c) {
+      return Number(
+        db
+          .query(
+            `INSERT INTO corrections (kind, project, folder, order_id, todo_id, thread_id, msg_id, tool, pattern, note, ref, group_key, at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            c.kind, c.project, c.folder ?? null, c.orderId ?? null, c.todoId ?? null, c.threadId ?? null, c.msgId ?? null,
+            c.tool ?? null, c.pattern ?? null, c.note ?? null, c.ref ?? null, c.groupKey, c.at,
+          ).lastInsertRowid,
+      );
+    },
+    correctionsSince(since, opts = {}) {
+      const where = ["at >= ?"];
+      const params: Array<string | number> = [since];
+      if (opts.project !== undefined) (where.push("project = ?"), params.push(opts.project));
+      const limit = opts.limit !== undefined && Number.isFinite(opts.limit) && opts.limit > 0 ? ` LIMIT ${Math.floor(opts.limit)}` : "";
+      return (db.query(`SELECT * FROM corrections WHERE ${where.join(" AND ")} ORDER BY at, id${limit}`).all(...params) as CorrectionDbRow[]).map(mapCorrection);
+    },
+    markCorrectionsReviewed(ids, runId, at) {
+      if (ids.length === 0) return 0;
+      return db.query(`UPDATE corrections SET reviewed_at = ?, review_run = ? WHERE id IN (SELECT value FROM json_each(?))`).run(at, runId, JSON.stringify(ids)).changes;
+    },
+    linkCorrections(ids, proposalRef) {
+      if (ids.length === 0) return 0;
+      return db.query(`UPDATE corrections SET proposal = ? WHERE id IN (SELECT value FROM json_each(?))`).run(proposalRef, JSON.stringify(ids)).changes;
+    },
+    settleCorrections(proposalRef, outcome, _at) {
+      return db.query(`UPDATE corrections SET outcome = ? WHERE proposal = ?`).run(outcome, proposalRef).changes;
+    },
+    lastResultLineAt(project) {
+      const r = db.query(`SELECT max(at) AS at FROM messages WHERE project = ? AND kind = 'result'`).get(project) as { at: number | null };
+      return r.at ?? undefined;
+    },
     incidentFixFacts(id) {
       const r = db
         .query(
@@ -3292,6 +3394,38 @@ const HISTORY_SOURCES: { [T in HistoryTable]: { select: string; key: string; int
       return { key: String(r.id), row: mapMessageRow(r) };
     },
   },
+  incidents: {
+    select: `SELECT * FROM incidents`,
+    key: "id",
+    intKey: true,
+    map(raw) {
+      const r = raw as Record<string, unknown>;
+      return { key: String(r.id), row: mapIncident(r) };
+    },
+  },
+  causes: {
+    select: `SELECT * FROM causes`,
+    key: "id",
+    intKey: true,
+    // A cause whose body is not a JSON object is invisible (fail closed, as in every cause reader). It is left out
+    // here, not dropped after the read, so a scan page keeps its size and the cursor keeps moving.
+    where: `CASE WHEN json_valid(body) THEN json_type(body) = 'object' ELSE 0 END`,
+    map(raw) {
+      const r = raw as CauseDbRow;
+      return { key: String(r.id), row: mapCause(r) as CauseRow };
+    },
+  },
+  // One row per commit (the newest record of it); the key is the feed key `folder U+001F sha`.
+  run_commits: {
+    select: `SELECT r.* FROM run_commits r`,
+    key: "(r.folder || char(31) || r.sha)",
+    intKey: false,
+    where: `r.rowid = (SELECT x.rowid FROM run_commits x WHERE x.folder = r.folder AND x.sha = r.sha ORDER BY x.at DESC, x.order_id LIMIT 1)`,
+    map(raw) {
+      const r = raw as RunCommitDbRow;
+      return { key: `${r.folder}\u001F${r.sha}`, row: mapRunCommit(r) };
+    },
+  },
 };
 interface PlanDbRow {
   id: number; project: string; folder: string; path: string; title: string; sha256: string; status: string;
@@ -3628,6 +3762,43 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     ...(r.incident_id !== null && r.incident_id !== undefined ? { incidentId: r.incident_id } : {}),
     ...(r.pr_link_id !== null && r.pr_link_id !== undefined ? { prLinkId: r.pr_link_id } : {}),
     ...(r.pr_round !== null && r.pr_round !== undefined ? { prRound: r.pr_round } : {}),
+  };
+}
+
+// ---- Index the why row mappers (WCCA W7, ledger v22) ----
+interface RunCommitDbRow {
+  folder: string; sha: string; order_id: string; todo_id: number | null; thread_id: number | null; msg_id: number | null;
+  committed_at: number; trailers: string | null; trailers_ok: number | null; at: number;
+}
+function mapRunCommit(r: RunCommitDbRow): RunCommitRow {
+  const trailers = parseJson<TrailerValues>(r.trailers);
+  return {
+    folder: r.folder, sha: r.sha, orderId: r.order_id,
+    ...(r.todo_id !== null ? { todoId: r.todo_id } : {}), ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+    ...(r.msg_id !== null ? { msgId: r.msg_id } : {}),
+    committedAt: r.committed_at,
+    ...(trailers && typeof trailers === "object" ? { trailers } : {}),
+    ...(r.trailers_ok !== null ? { trailersOk: r.trailers_ok === 1 } : {}),
+    at: r.at,
+  };
+}
+interface CorrectionDbRow {
+  id: number; kind: string; project: string; folder: string | null; order_id: string | null; todo_id: number | null;
+  thread_id: number | null; msg_id: number | null; tool: string | null; pattern: string | null; note: string | null;
+  ref: string | null; group_key: string; at: number; reviewed_at: number | null; review_run: number | null;
+  proposal: string | null; outcome: string | null;
+}
+function mapCorrection(r: CorrectionDbRow): CorrectionRow {
+  return {
+    id: r.id, kind: r.kind as CorrectionKind, project: r.project,
+    ...(r.folder !== null ? { folder: r.folder } : {}), ...(r.order_id !== null ? { orderId: r.order_id } : {}),
+    ...(r.todo_id !== null ? { todoId: r.todo_id } : {}), ...(r.thread_id !== null ? { threadId: r.thread_id } : {}),
+    ...(r.msg_id !== null ? { msgId: r.msg_id } : {}), ...(r.tool !== null ? { tool: r.tool } : {}),
+    ...(r.pattern !== null ? { pattern: r.pattern } : {}), ...(r.note !== null ? { note: r.note } : {}),
+    ...(r.ref !== null ? { ref: r.ref } : {}), groupKey: r.group_key, at: r.at,
+    ...(r.reviewed_at !== null ? { reviewedAt: r.reviewed_at } : {}), ...(r.review_run !== null ? { reviewRun: r.review_run } : {}),
+    ...(r.proposal !== null ? { proposal: r.proposal } : {}),
+    ...(r.outcome === "applied" || r.outcome === "rejected" ? { outcome: r.outcome } : {}),
   };
 }
 

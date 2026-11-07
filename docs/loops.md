@@ -22,19 +22,7 @@ the last section maps it onto Neo.
 > escalation-auto-denied (never pushes/deploys). Operators author their own project loops from the
 > web console (see the CRUD note below); built-ins stay run/toggle-only.
 >
-> **`memory-dream` — nightly memory consolidation (Phase 2, disabled by default).** Reviews the
-> company workspace's recent `memory/log/` entries plus MEMORY.md/USER.md and proposes
-> consolidations (prefer `replace` over `remove` over `add`; unresolvable contradictions get a
-> `CONFLICT:` entry for a human to resolve) through the SAME worker-facing `memory` tool every
-> project gets, but running in engine-enforced **dream-budget** mode
-> (`memory.dreamMaxMutations`/`dreamMaxAdds`/`dreamMaxNetChars`) so an autonomous run can't runaway
-> the memory files. Every attempted mutation (applied or rejected) is diaried to
-> `<folder>/memory/DREAMS.md`; both memory files are backed up before the first attempted mutation.
-> A no-op, verifiable-by-construction gate (`dreamGateOutcome`) refuses to spend a run at all when
-> the company folder isn't in `memory.scopes` — the memory system's own opt-in default (`scopes: []`)
-> extends to the loop, not just snapshot injection. `freshSession: true` (never resumes across
-> fires). See `docs/CONFIG.md`'s "Memory system" section for the budget fields and
-> `docs/superpowers/sdd/` Phase 2 tasks for the store/inject/recall design.
+> **`memory-dream` is retired** (ADR-0100): Neo memory Phase 2 is removed and auto-memory is the project memory.
 >
 > **`secretary` — decisions digest (disabled by default).** A scheduled worker (the latest model, the
 > `workers.secretary` profile) that keeps the operator reminded of everything blocking. At each fire
@@ -232,7 +220,6 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
 
 | Gate | Used by | Fires when |
 |---|---|---|
-| `memory-scope` | `dream` | the company folder is in `memory.scopes` |
 | `open-decisions` | `secretary` | there is an open decision |
 | `incident-sweep` | `error-sweep` | `incidents.enabled`, verify mode not `off` and the bug flow on for the project, the daily todo cap has room, and an open incident is picked (in observe mode it only lists what it would queue) |
 | `incident-actions` | `incident-actions` | never wakes a worker: it reconciles the attention items for live incidents (`incidents.actionGraceDays`) and reports that |

@@ -232,7 +232,6 @@ function loopCfg(over: Partial<NeoConfig> = {}): NeoConfig {
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: {}, project: {}, dispatch: {}, loop: { model: "loop-test-model" }, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {} },
     workerEnv: {},
-    memory: { scopes: [], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 1, dreamMaxNetChars: 250, dreamLookbackDays: 14 },
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,
     ...over,
@@ -409,17 +408,6 @@ test("mywellbeing-checkin is a fire-once daily-morning wellbeing loop", () => {
   expect(p).toContain("text"); // instructs the worker to emit its check-in as its text reply
 });
 
-// PIN: memory-dream exists and is disabled by default — a fresh clone / an operator who never
-// touches config.json gets no behavior change (the scheduler skips every disabled loop).
-test("effectiveLoops contains memory-dream, disabled by default (default scheduler behavior unchanged)", () => {
-  const loop = matchLoop("memory-dream");
-  expect(loop).toBeTruthy();
-  expect(loop!.enabledByDefault).toBe(false);
-  expect(loop!.trigger).toEqual({ kind: "cron", expr: "0 3 * * *" });
-  expect(loop!.bounds.maxIterations).toBe(1);
-  expect(effectiveLoops().some((l) => l.name === "memory-dream")).toBe(true);
-});
-
 // Reads a `tool()`-built SDK tool's handler off an in-process McpServer instance the same way
 // dispatch.test.ts's neoToolNames helper does (createSdkMcpServer exposes its registered tools on
 // `.instance._registeredTools` at runtime — there's no public API to call a tool without going
@@ -436,77 +424,20 @@ function toolHandler(
   return tool?.handler;
 }
 
-test("startLoop wires a dream-budgeted memory MCP server into ONLY the memory-dream loop's runDeps — a normal loop (green) gets none", async () => {
-  const companyFolder = mkdtempSync(join(tmpdir(), "neo-dream-"));
-  try {
-    const cfg = loopCfg({
-      companyFolder,
-      memory: { scopes: ["company"], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 5, dreamMaxNetChars: 10_000, dreamLookbackDays: 7 },
-    });
-
-    let dreamRunDeps: RunDeps | undefined;
-    let n1 = 0;
-    await startLoop(matchLoop("memory-dream")!, 1, {
-      reply: () => {},
-      cfg,
-      run: async (_o, _h, runDeps) => {
-        dreamRunDeps = runDeps;
-        return okRun();
-      },
-      check: async () => ({ met: n1++ > 0, detail: "" }), // not met, then met → exactly one iterate()
-    });
-
-    const memoryHandler = toolHandler(dreamRunDeps?.mcpServers, "memory", "memory");
-    expect(memoryHandler).toBeTruthy();
-    // Dream budgets are LIVE on this server: drive 3 successful adds (dreamMaxMutations: 3), then
-    // watch the 4th get rejected by the SAME budget closure — proving this isn't just tool presence.
-    for (let i = 0; i < 3; i++) {
-      const res = await memoryHandler!({ file: "MEMORY.md", op: "add", text: `dream fact ${i}`, reason: "test" }, {});
-      expect(res.content[0]?.text).toContain("saved");
-    }
-    const over = await memoryHandler!({ file: "MEMORY.md", op: "add", text: "one too many", reason: "test" }, {});
-    expect(over.content[0]?.text).toContain("dream budget exhausted");
-    // The dream diary landed in the company folder, not somewhere else.
-    expect(existsSync(join(companyFolder, "memory", "DREAMS.md"))).toBe(true);
-
-    let greenRunDeps: RunDeps | undefined;
-    let n2 = 0;
-    await startLoop(matchLoop("green")!, 1, {
-      reply: () => {},
-      cfg,
-      run: async (_o, _h, runDeps) => {
-        greenRunDeps = runDeps;
-        return okRun();
-      },
-      check: async () => ({ met: n2++ > 0, detail: "" }),
-    });
-    expect(greenRunDeps?.mcpServers).toBeUndefined();
-  } finally {
-    rmSync(companyFolder, { recursive: true, force: true });
-  }
-});
-
-test("startLoop no-ops the memory-dream loop (no worker started) when the company folder isn't in memory.scopes", async () => {
-  const companyFolder = mkdtempSync(join(tmpdir(), "neo-dream-unscoped-"));
-  try {
-    const cfg = loopCfg({ companyFolder, memory: { ...loopCfg().memory, scopes: [] } }); // NOT scoped
-    let ran = false;
-    const replies: string[] = [];
-    const out = await startLoop(matchLoop("memory-dream")!, 1, {
-      reply: (_c, t) => void replies.push(t),
-      cfg,
-      run: async () => {
-        ran = true;
-        return okRun();
-      },
-      check: async () => ({ met: false, detail: "" }),
-    });
-    expect(ran).toBe(false); // no worker started — the gate trips BEFORE runProjectLoop
-    expect(out.iterations).toBe(0);
-    expect(replies.some((r) => r.includes("memory disabled (company not in memory.scopes)"))).toBe(true);
-  } finally {
-    rmSync(companyFolder, { recursive: true, force: true });
-  }
+test("startLoop gives a normal loop (green) no extra MCP server (the dream loop's memory server is gone, ADR-0100)", async () => {
+  const cfg = loopCfg({});
+  let greenRunDeps: RunDeps | undefined;
+  let n = 0;
+  await startLoop(matchLoop("green")!, 1, {
+    reply: () => {},
+    cfg,
+    run: async (_o, _h, runDeps) => {
+      greenRunDeps = runDeps;
+      return okRun();
+    },
+    check: async () => ({ met: n++ > 0, detail: "" }),
+  });
+  expect(greenRunDeps?.mcpServers).toBeUndefined();
 });
 
 // ADR-0021: a loop iteration that starts fresh instead of resuming is a context reset — recorded with
@@ -546,23 +477,6 @@ import { LOOP_PUSH_RULE, PUSH_RULE, FINISH_RULE, QUALITY_RULE } from "../src/eng
 
 const withLoops = (silentToken = "", over: Partial<NeoConfig> = {}): NeoConfig =>
   loopCfg({ loops: { ...DEFAULT_LOOPS_CFG, silentToken }, ...over });
-
-test("T20: a scheduled dream fire with memory off runs no worker and records a gated row", async () => {
-  const led = openLedger(":memory:");
-  const companyFolder = mkdtempSync(join(tmpdir(), "neo-t20-dream-"));
-  try {
-    let ran = false;
-    const out = await startScheduledLoop(matchLoop("memory-dream")!, {
-      chatId: 1, reply: () => {}, store: led, cfg: loopCfg({ companyFolder, memory: { ...loopCfg().memory, scopes: [] } }),
-      run: async () => { ran = true; return okRun(); },
-    });
-    expect(ran).toBe(false);
-    expect(out.iterations).toBe(0);
-    const row = led.lastLoopRun("memory-dream");
-    expect(row?.how).toBe("scheduled");
-    expect(row?.outcome).toBe("gate-error");
-  } finally { rmSync(companyFolder, { recursive: true, force: true }); }
-});
 
 test("T20: the silence token drops a worker message that equals it, and nothing is sent", async () => {
   const replies: string[] = [];
@@ -620,7 +534,6 @@ test("T20: the built-in error-sweep and incident-actions loops are script-only a
     expect(l.trigger).toEqual({ kind: "cron", expr: cron });
     expect(l.enabledByDefault).toBe(false);
   }
-  expect(LOOPS.find((x) => x.name === "memory-dream")!.gate).toEqual({ kind: "builtin", name: "memory-scope" });
   expect(LOOPS.find((x) => x.name === "secretary")!.gate).toEqual({ kind: "builtin", name: "open-decisions" });
 });
 

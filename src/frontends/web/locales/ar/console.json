@@ -883,6 +883,12 @@
       "attention": "تنبيه",
       "decision": "قرار",
       "remembered": "محفوظ",
+      "incident": "حادثة",
+      "cause": "سبب",
+      "commit": "إيداع",
+      "adr": "قرار معماري",
+      "term": "مصطلح",
+      "memory": "ملاحظة ذاكرة",
       "line": "سطر عامل"
     },
     "via": {

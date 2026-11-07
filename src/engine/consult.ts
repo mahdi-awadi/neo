@@ -1,6 +1,6 @@
 /** Consult runs (ADR-0050 rev. 2, spec §6): the read-only one-shot run that answers another agent's
  *  question in the target project's folder. It wraps `runOrder` with the `consult` worker profile —
- *  no writes, no shell, no helper agents, a `neo` server with only `tools_for`, `memory_search` and (when history is on) `history_search`,
+ *  no writes, no shell, no helper agents, a `neo` server with only `tools_for` and (when history is on) `history_search`,
  *  the project fence, a turn cap — and every escalation is denied. When the notes module asks for a
  *  fork, it resumes the target's idle session with `forkSession` (a side copy; the parent never sees
  *  it). A consult is never a registry session and never saves its SDK session: it answers, then it is
@@ -94,7 +94,7 @@ export function createConsultRunner(deps: ConsultRunnerDeps): ConsultRunner {
       abortController: abort,
       ...(notesCfg.questions.consultMaxTurns > 0 ? { maxTurns: notesCfg.questions.consultMaxTurns } : {}), // 0 = no cap
       mcpServers: neoMcpServers(
-        { tools: deps.catalogue, memory: cfg.memory, companyFolder: cfg.companyFolder, contextPolicy: cfg.contextPolicy, history: deps.history },
+        { tools: deps.catalogue, companyFolder: cfg.companyFolder, contextPolicy: cfg.contextPolicy, history: deps.history },
         CONSULT_CHAT,
         { profile: "consult", dispatch: false, folder: job.folder, workClass: job.workClass },
       ),

@@ -12,7 +12,7 @@ import {
   contextWindows,
   runHandoff,
   handoffPrompt,
-  MEMORY_FLUSH_SENTENCE,
+  FACTS_LINE,
   HANDOFF_SECTIONS,
   checkpointSteer,
   continuationBrief,
@@ -354,7 +354,7 @@ test("runHandoff clears even when the handoff turn times out, AND interrupts the
   expect(interrupted).toBe(true); // the timed-out worker is interrupted, not abandoned
 });
 
-test("runHandoff prepends the memory flush sentence before the handoff prompt when memoryFlush is true", async () => {
+test("runHandoff puts the facts line before the handoff prompt (ADR-0100)", async () => {
   const registry = createRegistry();
   const ledger = openLedger(":memory:");
   const s = registry.add({ id: "h5", source: "neo", folder: "/p/gold", task: "t", chatId: 1, createdAt: 0 }, 0);
@@ -364,23 +364,8 @@ test("runHandoff prepends the memory flush sentence before the handoff prompt wh
     sawTask = o.task;
     return { ok: true, sessionId: "fat-5", summary: "written", costUsd: 0 };
   };
-  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, memoryFlush: true });
-  expect(sawTask?.startsWith(MEMORY_FLUSH_SENTENCE)).toBe(true);
-  expect(sawTask).toContain(handoffPrompt("/p/gold"));
-});
-
-test("runHandoff's task is exactly the handoff prompt when memoryFlush is absent", async () => {
-  const registry = createRegistry();
-  const ledger = openLedger(":memory:");
-  const s = registry.add({ id: "h6", source: "neo", folder: "/p/gold", task: "t", chatId: 1, createdAt: 0 }, 0);
-  registry.setSdkSessionId(s.id, "fat-6");
-  let sawTask: string | undefined;
-  const fakeRun = async (o: Order, _h: RunHandlers, _d?: { resume?: string }) => {
-    sawTask = o.task;
-    return { ok: true, sessionId: "fat-6", summary: "written", costUsd: 0 };
-  };
   await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never });
-  expect(sawTask).toBe(handoffPrompt("/p/gold"));
+  expect(sawTask).toBe(`${FACTS_LINE}\n\n${handoffPrompt("/p/gold")}`);
 });
 
 // ADR-0013 — the live bug: transcripts report `claude-opus-5-5` (the SDK strips `[1m]`), the code
@@ -642,12 +627,12 @@ test("a handoff turn that runs under an instruction guard does not ask to save m
     return { ok: true, sessionId: "fat-17", summary: "written", costUsd: 0 };
   };
   const guard = { mode: "deny" as const, cfg: (await import("../src/engine/instruction-files")).DEFAULT_INSTRUCTION_FILES_CFG };
-  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, memoryFlush: true, runDeps: { instructionFiles: guard } });
+  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, runDeps: { instructionFiles: guard } });
   expect(tasks[0]).toBe(handoffPrompt("/p/gold"));
   // An operator session's handoff has no guard: the memory write is allowed and asked for.
   registry.setSdkSessionId(s.id, "fat-17b");
-  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, memoryFlush: true, runDeps: { instructionFiles: null } });
-  expect(tasks[1]?.startsWith(MEMORY_FLUSH_SENTENCE)).toBe(true);
+  await runHandoff(s, { ...CFG }, { registry, ledger, run: fakeRun as never, runDeps: { instructionFiles: null } });
+  expect(tasks[1]?.startsWith(FACTS_LINE)).toBe(true);
 });
 
 test("a handoff turn records the instruction check's event in the ledger (item 9)", async () => {

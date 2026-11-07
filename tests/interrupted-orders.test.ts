@@ -24,7 +24,7 @@ test("endInterruptedOrders closes only orders silent since the previous boot", (
   expect(led.getOutcome("x")?.status).toBe("interrupted");
   expect(led.getOutcome("w")?.status).toBe("interrupted");
   // Dated at the last known activity, not at the boot.
-  expect(led.outcomesForFolder("/home/eticket-v3").find((o) => o.orderId === "x")?.at).toBe(PREV_BOOT - 4 * DAY);
+  expect(led.historyRows("outcomes", ["x"])[0]?.row.at).toBe(PREV_BOOT - 4 * DAY);
   expect(led.getOutcome("y")).toBeUndefined();
   expect(led.getOutcome("z")?.status).toBe("done");
   // Idempotent: a second boot sweep with the same boundary changes nothing.
