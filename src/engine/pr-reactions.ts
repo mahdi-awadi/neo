@@ -144,7 +144,7 @@ function prLedger(d: BuiltinGateArgs): Ledger | undefined {
   return l && typeof l.prLinks === "function" && typeof l.queueRound === "function" ? (l as Ledger) : undefined;
 }
 
-type Where = { kind: "main" | "pr"; remote: string } | { kind: "blocked"; why: string; detail: string };
+export type Where = { kind: "main" | "pr"; remote: string } | { kind: "blocked"; why: string; detail: string };
 
 function describeEvents(events: PrEvent[], headSha: string): string {
   const by = (k: PrEvent["kind"]) => events.filter((e) => e.kind === k);
@@ -280,7 +280,7 @@ export const prReactionsGate: BuiltinGate = async (loop, ctx, d) => {
 };
 
 /** Spec §5.4, rules 1-4 (and the remote the brief names). */
-function decideWhere(
+export function decideWhere(
   link: PrLink, ownWork: string | undefined,
   checkedOut: (folder: string, branch: string) => { folder: string } | undefined,
   remoteFor: (folder: string, repo: string) => string | undefined,

@@ -31,6 +31,8 @@ export interface ProjectCfg {
   /** Explicit Docker workflow opt-in for Codex workers. It becomes one exact native sandbox
    * socket rule; absent means a Codex worker gets no Docker access (ADR-0074). */
   codexDockerSocket?: string;
+  /** The local branch a combined dependency update is made on; overrides `pr.deps.branch` (ADR-0097). */
+  depsBranch?: string;
 }
 
 export interface GitScanInput {
@@ -193,6 +195,7 @@ export function readProjectsCfg(raw: unknown): Record<string, ProjectCfg> {
       ...(str(r.deployedVersionPath) ? { deployedVersionPath: str(r.deployedVersionPath) } : {}),
       ...(str(r.deployBranch) ? { deployBranch: str(r.deployBranch) } : {}),
       ...(str(r.healthUrl) ? { healthUrl: str(r.healthUrl) } : {}),
+      ...(str(r.depsBranch) ? { depsBranch: str(r.depsBranch) } : {}),
       ...(typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
     };
   }

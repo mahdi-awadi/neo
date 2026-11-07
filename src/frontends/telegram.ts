@@ -34,6 +34,7 @@ import { ledgerIndexStore, sharedCodebaseMemoryIndexer } from "../engine/codebas
 import { createMessageRoutes, type MessageRoutes } from "../engine/message-routes";
 import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
+import { answerEngineDecision } from "../engine/engine-decisions";
 import { handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
 import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
@@ -397,7 +398,7 @@ export function createTelegramBot(
     pendingStructuredSelection.delete(dec.id); // drop any in-progress selection — this decision is done
     const todoQueue = reload?.todo;
     const resumed = answerDecision(
-      { registry, ledger, worker: cfg.providers.ownWork, ...(todoQueue ? { parked: (d, a) => !!todoQueue.decisionAnswered(d.id, d.question, a) } : {}) },
+      { registry, ledger, worker: cfg.providers.ownWork, ...(todoQueue ? { parked: (d, a) => !!todoQueue.decisionAnswered(d.id, d.question, a) } : {}), ...(reload?.pr?.engine ? { engine: (d, a) => answerEngineDecision(reload.pr!.engine!, d, a) } : {}) },
       dec,
       answer,
       chatId,

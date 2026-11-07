@@ -27,7 +27,7 @@ import { runScan } from "./engine/producers/scan";
 import { attentionActions, runDigest, type AttentionAction } from "./engine/attention-actions";
 import { createProjectNotes, DEFAULT_NOTES_CFG, noteNowText, notesWiring } from "./engine/project-notes";
 import { createConsultRunner } from "./engine/consult";
-import { SUB_CHAT } from "./engine/dispatch";
+import { SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
 import { DEFAULT_GITHUB_CFG } from "./engine/producers/github";
 import { createGitRead } from "./engine/git-read";
 import { restartNeededSince } from "./engine/updater";
@@ -55,8 +55,17 @@ import { createTodoSummarizer } from "./engine/todo-summary";
 import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
 import { pinnedModel } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
-import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, type LoopDef } from "./engine/loops";
+import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveDreamLoop, resolveSecretaryLoop, prLoopFor, type LoopDef } from "./engine/loops";
 import { configureLoopBuiltins } from "./engine/loop-gate";
+import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
+import { depsHandler } from "./engine/deps-loop";
+import { firewallAllowed } from "./engine/pr-links";
+import { sendNotice, type NoticeDeps } from "./engine/pr-notice";
+import { bootPrReconcile, causeOfThread, noticePost, submitRoundVia } from "./engine/pr-wiring";
+import type { PrWiring } from "./engine/attention-actions";
+import type { PrLink } from "./engine/pr-types";
+import { DEFAULT_PR_CFG, type PrCfg } from "./engine/pr-cfg";
+import { branchCheckedOut, remoteFor as remoteForRepo } from "./engine/lane-worktree";
 import { createIncidentTick } from "./engine/incident-tick";
 import { tickScheduler, folderBusy } from "./engine/scheduler";
 import { effectiveObserve } from "./engine/loop-fire";
@@ -98,6 +107,8 @@ async function main(): Promise<void> {
   // nothing that starts below can take the process down; until configureFaults it logs to stderr.
   installSafetyNet(process);
   const cfg = loadConfig();
+  /** The `pr` config, read live; absent = the defaults (every PR switch off, ADR-0097). */
+  const prCfg = (): PrCfg => cfg.pr ?? DEFAULT_PR_CFG;
   for (const w of contextPolicyWarnings(cfg.contextPolicy)) console.log(`  WARN: ${w}`);
   mkdirSync("data", { recursive: true });
   const busyTimeoutMs = cfg.sqliteBusyTimeoutMs;
@@ -148,6 +159,7 @@ async function main(): Promise<void> {
       noteCost: (costUsd) => summaryGate.meter?.note({ costUsd }),
     }),
     lanes: () => cfg.lanes ?? DEFAULT_LANES_CFG,
+    pr: prCfg,
     onDone: (t) => void notes.onTodoEnd(t, Date.now()).catch((e) => faults.report("notes.onTodoEnd", e, { todo: t.id })),
   });
   const cutTodos = todo.recover({ now: bootAt });
@@ -306,6 +318,8 @@ async function main(): Promise<void> {
       ledger, registry, read: createGitRead({ timeoutMs: gh.callTimeoutMs }), workRoot: cfg.workRoot, neoFolder,
       attention: cfg.attention ?? DEFAULT_ATTENTION_CFG, projects: cfg.projects ?? {}, now: () => Date.now(),
       probeTimeoutMs: gh.callTimeoutMs,
+      // PR links and the merge notice (ADR-0097): the customer-lineage check is the history firewall.
+      pr: prCfg, notice: prNotice, allowed: (ids) => firewallAllowed(ledger, ids),
     }).finally(() => void (scanning = false));
     faults.contain("attention.scan", scan);
   };
@@ -567,7 +581,7 @@ async function main(): Promise<void> {
   // memory-dream's folder AND the secretary loop's folder + cadence (cfg.secretaryCron) come from
   // config, not the static def. No ledger here → NO queue interpolation / reminder stamping (that
   // happens once, at fire time, in the secretary branch of `start` below). A no-op for every other loop.
-  const resolveLoop = (l: LoopDef): LoopDef => resolveSecretaryLoop(resolveDreamLoop(l, cfg), cfg);
+  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveSecretaryLoop(resolveDreamLoop(l, cfg), cfg), cfg.pr);
   const currentHeartbeatLoops = (): HeartbeatLoop[] =>
     effectiveLoops(ledger).map((l) => ({
       enabled: ledger.isEnabled(l.name) ?? l.enabledByDefault ?? false, // same resolution as tickScheduler
@@ -583,7 +597,36 @@ async function main(): Promise<void> {
       onRefuse: (finding, cwd) => ledger.recordEvent("bisect_refused", { folder: cwd, data: { finding } }),
     });
   }
-  configureLoopBuiltins({ cfg: () => cfg, ledger, now: Date.now, todo, trace });
+  // PR wiring (ADR-0097). One GitHub-read seam; the merge notice goes to the Decisions chat (else the DM), through
+  // the raw Bot API like the other engine lines; engine decisions are raised through the one decision poster.
+  const prRead = createGitRead({ timeoutMs: (cfg.github ?? DEFAULT_GITHUB_CFG).callTimeoutMs });
+  const prNoticeDeps: NoticeDeps = {
+    ledger, cfg: prCfg, now: Date.now,
+    post: noticePost({ decisionsChatId: () => cfg.decisionsChatId, adminId: () => admin.adminId(), ...(operatorApi ? { send: (chat, text) => operatorApi.sendMessage(chat, text) } : {}) }),
+  };
+  const prNotice = (link: PrLink): Promise<boolean> => sendNotice(prNoticeDeps, link);
+  const engineDecisions: EngineDecisionDeps = {
+    ledger,
+    raise: (p) => raiseOperatorDecision({ ledger, registry, trace, ...(postDecision ? { postDecision } : {}) }, p),
+    get chatId() { return cfg.decisionsChatId ?? admin.adminId() ?? -1; },
+    ...(operatorApi ? { say: (chat: number, text: string) => operatorApi.sendMessage(chat, text) } : {}),
+    now: Date.now,
+  };
+  // PR links, rounds and dependency updates (ADR-0097): the gates' seams. Both loops are observed and off by default.
+  configureLoopBuiltins({
+    cfg: () => cfg, ledger, now: Date.now, todo, trace,
+    read: prRead, pr: prCfg,
+    prExtras: {
+      submitRound: submitRoundVia(todo), notice: prNotice, engine: engineDecisions, cause: causeOfThread(ledger),
+      run: runCommand, checkedOut: branchCheckedOut, remoteFor: remoteForRepo,
+    },
+  });
+  registerEngineHandler("deps", depsHandler({ ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch }));
+  const prWiring: PrWiring = {
+    deps: { ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch },
+    links: () => ({ ledger, read: prRead, cfg: prCfg, now: Date.now, notice: prNotice, allowed: (ids) => firewallAllowed(ledger, ids), rootThread: (p) => trace.root({ origin: "loop", ...p }).threadId }),
+    engine: engineDecisions,
+  };
   // The incident tick (W2 §3.15): the tick reads `incidents.enabled` itself, so off = a no-op step.
   const incidentTick = createIncidentTick({ ledger, cfg: () => cfg, run: runCommand, neoFolder, workRoot: cfg.workRoot, now: Date.now, notes });
   const loopBusySince = new Map<string, number>(); // loop → first busy skip of the current streak
@@ -745,7 +788,7 @@ async function main(): Promise<void> {
 
   const gatewaySendUrl = cfg.gatewaySendUrl;
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, verify: verifyHub, consult: consultRunner }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, verify: verifyHub, consult: consultRunner, pr: prWiring }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -756,7 +799,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -775,6 +818,19 @@ async function main(): Promise<void> {
   } else {
     console.log("  telegram  -> NOT configured (set TELEGRAM_TOKEN in .env). Web console disabled (needs the bot for login).");
   }
+
+  // Boot reconcile (ADR-0097 spec 5.7), after the operator channel set the todo launcher: a PR round the last life
+  // queued but never submitted is submitted, and a claimed, unsent merge notice is sent again. Contained; the
+  // gate's next fire and the next link sync finish whatever this leaves (both are idempotent).
+  faults.contain(
+    "pr.bootReconcile",
+    bootPrReconcile({
+      ledger, cfg: prCfg, submitRound: submitRoundVia(todo), cause: causeOfThread(ledger), checkedOut: branchCheckedOut,
+      remoteFor: remoteForRepo, ownWork: () => cfg.providers.ownWork, notice: prNoticeDeps,
+    }).then((r) => {
+      if (r.submitted || r.resent) console.log(`  pr        -> boot: ${r.submitted} round(s) submitted, ${r.resent} notice(s) re-sent`);
+    }),
+  );
 
   // The always-on default project ("the company"): a pinned, idle fallback for free-text orders
   // with no active project. No SDK turn at startup — the first order starts/resumes its session

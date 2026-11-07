@@ -45,6 +45,7 @@ import type { Cause, ThreadChange, ThreadCloseResult } from "./trace";
 import { faults } from "./fault";
 import { applyPlanAction, planActions, planDepsFrom, planState, type PlanAction, type PlanActionResult, type PlanState } from "./plans";
 import { answerDecision, routeThreadMessage } from "./reply-routing";
+import { answerEngineDecision } from "./engine-decisions";
 import { projectDeps, projectSummaries, projectView, type ProjectSummary, type ProjectView } from "./project-view";
 import { PAGE_MAX, type MessageRow, type PlanRow, type SearchHit, type ThreadArtifacts, type ThreadFilter, type ThreadListRow, type ThreadRow } from "./ledger";
 import { waitingWork, type WaitingItem } from "./waiting-work";
@@ -654,7 +655,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       // The same bound a Telegram answer has: Telegram cannot carry a longer message.
       if (!answer || answer.length > TELEGRAM_MAX) return { ok: false, text: `an answer is 1–${TELEGRAM_MAX} characters` };
       const resumed = answerDecision(
-        { registry, ledger, worker: cfg.providers.ownWork, ...(todo ? { parked: (d, a) => !!todo.decisionAnswered(d.id, d.question, a) } : {}) },
+        { registry, ledger, worker: cfg.providers.ownWork, ...(todo ? { parked: (d, a) => !!todo.decisionAnswered(d.id, d.question, a) } : {}), ...(opts.pr?.engine ? { engine: (d, a) => answerEngineDecision(opts.pr!.engine!, d, a) } : {}) },
         dec,
         answer,
         opts.chatId,

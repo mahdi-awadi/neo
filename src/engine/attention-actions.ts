@@ -18,6 +18,7 @@ import type { ExecResult } from "./updater";
 import type { Registry } from "./registry";
 import { attentionClass, visibleRow } from "./needs-you";
 import { applyDepChoice, currentGroups, type DepsHandlerDeps } from "./deps-loop";
+import type { EngineDecisionDeps } from "./engine-decisions";
 import type { DepChoice } from "./pr-types";
 import { adoptPr, type LinkSyncDeps } from "./pr-links";
 import { ADOPT_REFUSED } from "./pr-command";
@@ -35,6 +36,8 @@ import { realPolicyGit, resolvePolicy } from "./verify-policy";
 export interface PrWiring {
   deps?: DepsHandlerDeps;
   links?: () => LinkSyncDeps;
+  /** The engine-decision seam: an answer to an `engine:<kind>:<ref>` card goes to its typed handler (both frontends). */
+  engine?: EngineDecisionDeps;
 }
 
 /** A remove that deletes ignored files needs a second tap within this window. */

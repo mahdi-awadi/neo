@@ -189,3 +189,18 @@ test("with deps on and no dependency PR left, no dep_updates draft (the group re
   const r = await githubDrafts(fakeGh(base), { ...input, pr: depsOn });
   expect(r.drafts.some((d) => d.kind === "dep_updates")).toBe(false);
 });
+
+test("T21: the dep_updates item carries an alerts count — the PRs that fix a security alert — so the Security button shows", async () => {
+  const gh = fakeGh({
+    ...base,
+    "pr list": ok([dependabot(30, "bump lodash from 4.17.20 to 4.17.21"), dependabot(31, "bump left-pad from 1.0.0 to 1.1.0"), dependabot(32, "bump minimist from 1.0.0 to 1.2.6")]),
+    "dependabot/alerts": ok([
+      { number: 5, html_url: "d5", dependency: { package: { name: "lodash" } }, security_advisory: { severity: "high", summary: "pp" } },
+      { number: 7, html_url: "d7", dependency: { package: { name: "minimist" } }, security_advisory: { severity: "high", summary: "pp" } },
+    ]),
+  });
+  const r = await githubDrafts(gh, { ...input, pr: depsOn });
+  expect(r.drafts.find((d) => d.kind === "dep_updates" && d.key === "main")!.facts).toMatchObject({ alerts: 2, count: 3 });
+  const none = await githubDrafts(fakeGh({ ...base, "pr list": ok([dependabot(31, "bump left-pad from 1.0.0 to 1.1.0")]) }), { ...input, pr: depsOn });
+  expect(none.drafts.find((d) => d.kind === "dep_updates")!.facts).toMatchObject({ alerts: 0 });
+});

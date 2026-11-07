@@ -173,7 +173,7 @@ function prDrafts(
   alerts: Array<{ pkg: string; number: number; severity: string }>,
   draft: (d: { kind: GithubKind; key: string; title: string; url?: string; facts: Record<string, string | number> }) => void,
 ): void {
-  const groups = new Map<string, { numbers: number[]; major: number; minor: number; patch: number; unknown: number; failing: number }>();
+  const groups = new Map<string, { numbers: number[]; major: number; minor: number; patch: number; unknown: number; failing: number; alerts: number }>();
   for (const p of prs) {
     const ci = rollupState(p.checks, cfg.reactions.failConclusions);
     const facts: Record<string, string | number> = { pr: p.number, prTitle: p.title, draft: p.isDraft ? 1 : 0 };
@@ -197,10 +197,11 @@ function prDrafts(
       }
       const eco = ecosystemOf(p.headBranch);
       Object.assign(facts, { bot: 1, jump, grouped: 1, ...(eco ? { ecosystem: eco } : {}) });
-      const g = groups.get(p.baseBranch) ?? { numbers: [], major: 0, minor: 0, patch: 0, unknown: 0, failing: 0 };
+      const g = groups.get(p.baseBranch) ?? { numbers: [], major: 0, minor: 0, patch: 0, unknown: 0, failing: 0, alerts: 0 };
       g.numbers.push(p.number);
       g[jump]++;
       if (ci === "failure") g.failing++;
+      if (facts.fixesAlert !== undefined) g.alerts++;
       groups.set(p.baseBranch, g);
     }
     draft({ kind: "pr_open", key: String(p.number), title: `PR #${p.number}${p.isDraft ? " (draft)" : ""}: ${p.title}`, url: p.url, facts });
@@ -209,7 +210,7 @@ function prDrafts(
     draft({
       kind: "dep_updates", key: base,
       title: `${g.numbers.length} dependency updates (${g.major} major, ${g.failing} failing checks)`,
-      facts: { count: g.numbers.length, major: g.major, minor: g.minor, patch: g.patch, unknown: g.unknown, failing: g.failing, base, prs: g.numbers.join(",") },
+      facts: { count: g.numbers.length, major: g.major, minor: g.minor, patch: g.patch, unknown: g.unknown, failing: g.failing, alerts: g.alerts, base, prs: g.numbers.join(",") },
     });
   }
 }

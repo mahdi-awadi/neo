@@ -48,7 +48,7 @@ export interface LinkSyncDeps {
 }
 
 /** The orders of `ids` whose lineage the history firewall accepts. */
-function firewallAllowed(ledger: Ledger, ids: string[]): Set<string> {
+export function firewallAllowed(ledger: Ledger, ids: string[]): Set<string> {
   if (ids.length === 0) return new Set();
   const lin = ledger.historyLineage(ids, { maxDepth: SOURCES_DEFAULTS.lineageDepth });
   return new Set(ids.filter((id) => orderVerdict(lin.get(id)).verdict === "ok"));

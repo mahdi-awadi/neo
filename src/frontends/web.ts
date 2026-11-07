@@ -5,7 +5,7 @@
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
 import { bearerOk } from "../engine/bearer";
 import type { RunningBuild } from "../engine/producers/restart";
-import { isAttentionAction } from "../engine/attention-actions";
+import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
 import type { Ledger } from "../engine/ledger";
 import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
@@ -66,6 +66,8 @@ export interface WebAppDeps {
   bus?: OperatorBus;
   /** Neo's own repo (the project dashboard's Neo card). Absent → the daemon's working folder. */
   neoFolder?: string;
+  /** The PR wiring (ADR-0097): the dependency card's handler, the link sync and the engine-decision seam. */
+  pr?: PrWiring;
 }
 
 export interface WebApp {
@@ -74,7 +76,7 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder });
+  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.

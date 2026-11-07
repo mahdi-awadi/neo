@@ -37,7 +37,7 @@ describe("daemon W2 wiring", () => {
 
   test("configureLoopBuiltins is called once, with the todo queue, ledger and cfg", () => {
     expect(daemon.match(/configureLoopBuiltins\(\{/g)?.length).toBe(1);
-    expect(daemon).toMatch(/configureLoopBuiltins\(\{ cfg: \(\) => cfg, ledger, now: Date\.now, todo, trace \}\)/);
+    expect(daemon).toMatch(/configureLoopBuiltins\(\{\s+cfg: \(\) => cfg, ledger, now: Date\.now, todo, trace,/);
   });
 
   test("Telegram commands get the admin check, so /incidents and /incident refuse a non-admin", () => {
