@@ -33,3 +33,6 @@ Not written: W4 spec/plan/ADRs (planner research done; resume it), W6.
 - Verify in `/tmp/neo-verify` (`/tmp/neo-vscripts/verify.sh`), never in the shared tree. Remove the worktree at the end.
 - Writing a big plan file holds the whole run at the plan gate: build first, write designs last.
 - Full-suite loop-gate/loops failures under load pass when re-run alone.
+
+## In flight at abort (2026-11-07)
+- W7 T1-T6 implementer was running (ledger v22, reuse run-heads.ts); its edits are UNCOMMITTED and unverified. Resume: check `git status`, verify in /tmp/neo-verify, commit green work, tick spec §23.
