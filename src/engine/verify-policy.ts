@@ -3,10 +3,16 @@
 // bounded git reader. This module reports facts; it raises no attention item (the caller reconciles).
 import { createHash } from "node:crypto";
 import { ltrIsolate } from "./bidi";
+import { CATALOG_NAME_RE } from "./catalog";
+import { type ContractSide, placeholderProblem } from "./contracts";
 import { git } from "./git-read";
 import type { VerifyCfg } from "./verify-cfg";
 
-export interface CheckSpec { name: string; run: string[] | string; timeoutMs?: number }
+export interface CheckSpec {
+  name: string; run: string[] | string; timeoutMs?: number;
+  /** W6: a contract check's side and APIs; only in `groups.contract`, written only when declared. */
+  side?: ContractSide; apis?: string[];
+}
 export interface ReproduceSpec {
   /** 2-40 words; exactly one is "{files}" or "{dirs}" (never the first). */
   run: string[];
@@ -29,7 +35,7 @@ export interface ChecksFileV1 {
   envProbe?: string[][];
   reproduce?: ReproduceSpec;
 }
-export interface ResolvedCommand { name: string; argv: string[]; alias?: string; timeoutMs?: number }
+export interface ResolvedCommand { name: string; argv: string[]; alias?: string; timeoutMs?: number; side?: ContractSide; apis?: string[] }
 export interface ResolvedPolicy {
   version: 1;
   setup: ResolvedCommand[];
@@ -66,6 +72,7 @@ const MAX_ENV_PROBE = 5;
 const MAX_RUN_WORDS = 40;
 const MAX_FAIL_EXIT = 10;
 const MAX_PATTERNS = 20;
+const MAX_APIS = 20;
 const MAX_PATTERN_CHARS = 200;
 const MAX_JUNIT_CHARS = 300;
 const PLACEHOLDERS = ["{files}", "{dirs}"];
@@ -97,13 +104,13 @@ function globList(v: unknown, where: string, max = Infinity): string[] | Err {
   return v as string[];
 }
 
-function specList(v: unknown, where: string, min: number, max: number, seen: Set<string>): CheckSpec[] | Err {
+function specList(v: unknown, where: string, min: number, max: number, seen: Set<string>, sidedOk = false): CheckSpec[] | Err {
   if (!Array.isArray(v)) return { error: `${where} must be an array` };
   if (v.length < min || v.length > max) return { error: `${where} needs ${min}-${max} entries (has ${v.length})` };
   const out: CheckSpec[] = [];
   for (const s of v) {
     if (!isObj(s)) return { error: `${where}: each entry must be an object` };
-    const { name, run, timeoutMs } = s;
+    const { name, run, timeoutMs, side, apis } = s;
     if (typeof name !== "string" || !NAME_RE.test(name)) return { error: `${where}: bad name ${JSON.stringify(name)} (use ${NAME_RE.source})` };
     if (seen.has(name)) return { error: `${where}: duplicate name "${name}"` };
     seen.add(name);
@@ -117,7 +124,22 @@ function specList(v: unknown, where: string, min: number, max: number, seen: Set
     if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 0)) {
       return { error: `${where} "${name}": timeoutMs must be a whole number of ms, 0 or more (0 = no limit)` };
     }
-    out.push({ name, run: run as string[] | string, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
+    if (!sidedOk && (side !== undefined || apis !== undefined)) return { error: `${where} "${name}": side and apis are allowed only in groups.contract` };
+    if (side !== undefined && side !== "provider" && side !== "consumer") return { error: `${where} "${name}": side must be "provider" or "consumer"` };
+    if (apis !== undefined) {
+      if (side === undefined) return { error: `${where} "${name}": apis needs a side` };
+      if (!Array.isArray(apis) || apis.length < 1 || apis.length > MAX_APIS || apis.some((a) => typeof a !== "string" || !CATALOG_NAME_RE.test(a)) || new Set(apis).size !== apis.length) {
+        return { error: `${where} "${name}": apis needs 1-${MAX_APIS} different catalogue API names` };
+      }
+    }
+    const problem = placeholderProblem({ run: run as string[] | string, ...(side !== undefined ? { side: side as ContractSide } : {}) });
+    if (problem) return { error: `${where} "${name}": ${problem}` };
+    out.push({
+      name, run: run as string[] | string,
+      ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
+      ...(side !== undefined ? { side: side as ContractSide } : {}),
+      ...(apis !== undefined ? { apis: apis as string[] } : {}),
+    });
   }
   return out;
 }
@@ -178,7 +200,7 @@ export function parseChecksFile(text: string): ChecksFileV1 | Err {
     out.groups = {};
     for (const k of ["migration", "contract"] as const) {
       if (o.groups[k] === undefined) continue;
-      const r = specList(o.groups[k], `groups.${k}`, 0, MAX_GROUP, seen);
+      const r = specList(o.groups[k], `groups.${k}`, 0, MAX_GROUP, seen, k === "contract");
       if ("error" in r) return r;
       out.groups[k] = r;
     }
@@ -271,7 +293,10 @@ export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg:
         argv = [...c.run];
         programs.add(argv[0]!);
       }
-      out.push({ name: c.name, argv, ...(alias ? { alias } : {}), ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}) });
+      out.push({
+        name: c.name, argv, ...(alias ? { alias } : {}), ...(c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs } : {}),
+        ...(c.side !== undefined ? { side: c.side } : {}), ...(c.apis !== undefined ? { apis: c.apis } : {}),
+      });
     }
     return out;
   };
@@ -332,7 +357,7 @@ export function policyDiff(from: ResolvedPolicy, to: ResolvedPolicy): string[] {
     ["setup", from.setup, to.setup], ["check", from.checks, to.checks],
     ["migration", from.groups.migration, to.groups.migration], ["contract", from.groups.contract, to.groups.contract],
   ];
-  const line = (c: ResolvedCommand) => `${c.argv.join(" ")}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}`;
+  const line = (c: ResolvedCommand) => `${c.argv.join(" ")}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}${c.side !== undefined ? ` (${c.side}${c.apis ? ` ${c.apis.join(",")}` : ""})` : ""}`;
   for (const [label, a, b] of sections) {
     const am = new Map(a.map((c) => [c.name, c]));
     const bm = new Map(b.map((c) => [c.name, c]));
@@ -375,7 +400,7 @@ export function describePolicy(p: ResolvedPolicy, maxChars: number = DESCRIBE_MA
   const cut = (t: string): string => (t.length > DESCRIBE_LINE_MAX ? `${t.slice(0, DESCRIBE_LINE_MAX)}…` : t);
   const cmd = (label: string, c: ResolvedCommand): string => {
     const shown = c.alias !== undefined ? `${c.argv.slice(2).join(" ")} (script ${c.alias})` : c.argv.join(" ");
-    return `${label} ${c.name}: ${ltrIsolate(cut(shown))}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}`;
+    return `${label} ${c.name}: ${ltrIsolate(cut(shown))}${c.timeoutMs !== undefined ? ` (timeout ${c.timeoutMs} ms)` : ""}${c.side !== undefined ? ` (${c.side}${c.apis ? ` ${c.apis.join(",")}` : ""})` : ""}`;
   };
   const lines: string[] = [];
   for (const c of p.setup) lines.push(cmd("setup", c));
