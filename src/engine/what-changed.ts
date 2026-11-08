@@ -13,14 +13,19 @@ import type { WhatChangedCfg } from "./diagnose-cfg";
 import { matchesAny } from "./verify-profile";
 import { orderVerdict } from "./history/firewall";
 import { SOURCES_DEFAULTS } from "./history/defaults";
+import type { ProjectGraph } from "./project-graph";
 
-export interface WhatChangedInput { project: string; folder: string; since: string; until?: string }
+/** `dependencies: false` leaves the dependencies section out (default: on). */
+export interface WhatChangedInput { project: string; folder: string; since: string; until?: string; dependencies?: boolean }
 export interface WhatChangedDeps {
   read: GitRead;
   ledger: Pick<Ledger, "getMeta" | "deployHistory" | "eventsInWindow" | "loopRunsInWindow" | "toolActionsInWindow"
     | "ordersInWindow" | "incidentsOpenedInWindow" | "historyLineage" | "acceptedPolicy" | "autoApprovalsInWindow">;
   cfg: WhatChangedCfg;
   now: () => number;
+  /** The project graph and `catalog.whatChangedDepth` (W6 §4.6). Absent or depth 0: no dependencies section. */
+  graph?: ProjectGraph;
+  graphDepth?: number;
 }
 /** `label`: "HEAD", "deployed abc1234", "2026-11-01", "abc1234". */
 export interface WindowEnd { sha?: string; at: number; label: string }
@@ -28,6 +33,16 @@ export interface WindowEnd { sha?: string; at: number; label: string }
 export interface DepChange { file: string; name: string; from?: string; to?: string }
 export interface FileChange { path: string; status: "A" | "M" | "D" | "R"; added?: number; deleted?: number }
 export interface EventLine { at: number; kind: string; text: string }
+/** One dependency's changes in the same window (W6 §4.6). */
+export interface DependencySection {
+  project: string;
+  commits: CommitLine[];
+  moreCommits: number;
+  deploys: EventLine[];
+  moreDeploys: number;
+  incidents: number;
+  notes: string[];
+}
 export interface WhatChanged {
   window: { from: WindowEnd; to: WindowEnd };
   repo: boolean;
@@ -42,6 +57,10 @@ export interface WhatChanged {
   /** How many entries each capped list left out. */
   more: { dependencies: number; lockfiles: number; config: number; migrations: number; events: number };
   notes: string[];
+  /** Set only when the project has a graph entry with dependencies, the depth is above 0 and `dependencies` is not false. */
+  depSections?: DependencySection[];
+  /** Dependencies left out by the cap. */
+  moreDepProjects?: number;
 }
 
 export const WHAT_CHANGED_TOOL = "what_changed";
@@ -54,6 +73,10 @@ export const WHAT_CHANGED_ARGS: ZodRawShape = {
   project: z.string().optional().describe("Project name (default: this session's project)."),
   since: z.string().describe("A commit sha (7-40 hex), an ISO date, `last-deploy`, `last-deploy:<env>` (dev, staging or prod) or `previous-deploy`."),
   until: z.string().optional().describe("A commit sha, an ISO date or `deployed` (default: HEAD)."),
+};
+/** The W6 `dependencies` argument, kept apart so the W2 arg set is unchanged; the dispatch wiring spreads it in when the graph is on. */
+export const WHAT_CHANGED_DEPENDENCIES_ARG: ZodRawShape = {
+  dependencies: z.boolean().optional().describe("Also show what the project's dependencies changed in the same time (default true; only for a project in the catalogue graph)."),
 };
 
 /** Git's well-known empty tree: the "before" of a window that starts ahead of the first commit. */
@@ -338,7 +361,75 @@ export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Prom
   } catch (e) {
     notes.push(`ledger events: read failed (${e instanceof Error ? e.message : String(e)})`);
   }
+  try {
+    await dependencySections(i, d, w);
+  } catch (e) {
+    notes.push(`dependencies: read failed (${e instanceof Error ? e.message : String(e)})`);
+  }
   return w;
+}
+
+// ---- dependencies section (W6 §4.6) ----
+
+/** The dependency's base branch: `main`, else `master`, else HEAD. */
+async function baseBranch(read: GitRead, folder: string): Promise<string> {
+  for (const b of ["main", "master"]) {
+    const r = await safe(read, folder, ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]);
+    if (r.ok) return b;
+  }
+  return "HEAD";
+}
+
+async function dependencySections(i: WhatChangedInput, d: WhatChangedDeps, w: WhatChanged): Promise<void> {
+  const { graph, cfg } = d;
+  const depth = d.graphDepth ?? 0;
+  if (!graph || depth <= 0 || i.dependencies === false || !graph.entry(i.project)) return;
+  const names = graph.dependencies(i.project, depth).filter((n) => graph.entry(n) !== undefined);
+  if (names.length === 0) return;
+  const since = w.window.from.at;
+  const until = w.window.to.at + 1;
+  const secs = (ms: number): number => Math.floor(ms / 1000);
+  const sections: DependencySection[] = [];
+  for (const name of names.slice(0, cfg.maxEvents)) {
+    const folder = graph.entry(name)!.folder;
+    const s: DependencySection = { project: name, commits: [], moreCommits: 0, deploys: [], moreDeploys: 0, incidents: 0, notes: [] };
+    const probe = await safe(d.read, folder, ["rev-parse", "--is-inside-work-tree"]);
+    if (probe.ok && probe.out.trim() === "true") {
+      const branch = await baseBranch(d.read, folder);
+      const range = [`--since=${secs(since)}`, `--until=${secs(until - 1)}`, branch];
+      const log = await safe(d.read, folder, ["log", `--max-count=${cfg.maxCommits + 1}`, `--format=%h${SEP}%s${SEP}%ct`, ...range, "--"]);
+      if (!log.ok) s.notes.push(failNote("commits", log));
+      else {
+        const rows = log.out.split("\n").filter(Boolean).map((l): CommitLine => {
+          const [sha, subject, ct] = l.split(SEP);
+          const at = Number(ct) * 1000;
+          return { sha: sha!, subject: subject ?? "", ...(Number.isFinite(at) && at > 0 ? { at } : {}) };
+        });
+        s.commits = rows.slice(0, cfg.maxCommits);
+        if (rows.length > cfg.maxCommits) {
+          const total = await safe(d.read, folder, ["rev-list", "--count", ...range, "--"]);
+          const n = total.ok ? Number(total.out.trim()) : NaN;
+          s.moreCommits = Number.isFinite(n) && n > cfg.maxCommits ? n - cfg.maxCommits : 1;
+        }
+      }
+    } else s.notes.push(/not a git repository/i.test(probe.err ?? "") || probe.ok ? "not a git repository" : failNote("repository check", probe));
+    try {
+      const ev = d.ledger.eventsInWindow({ kinds: [DEPLOY_SEEN], project: name, since, until, limit: cfg.maxLabels + 1 });
+      s.moreDeploys = Math.max(0, ev.length - cfg.maxLabels);
+      for (const e of ev.slice(0, cfg.maxLabels)) {
+        const dd = e.data ?? {};
+        const f = typeof dd.from === "string" ? short(dd.from) : "none";
+        const t = typeof dd.to === "string" ? short(dd.to) : "?";
+        s.deploys.push({ at: e.at, kind: DEPLOY_SEEN, text: `deploy${typeof dd.env === "string" ? ` ${dd.env}` : ""} ${f} → ${t}` });
+      }
+      s.incidents = d.ledger.incidentsOpenedInWindow(name, since, until);
+    } catch (e) {
+      s.notes.push(`ledger events: read failed (${e instanceof Error ? e.message : String(e)})`);
+    }
+    sections.push(s);
+  }
+  w.depSections = sections;
+  if (names.length > sections.length) w.moreDepProjects = names.length - sections.length;
 }
 
 // ---- git sections ----
@@ -528,6 +619,23 @@ const fileLine = (f: FileChange): string =>
 const depLine = (c: DepChange): string =>
   c.from === undefined ? `  + ${c.file}: ${c.name} ${c.to}` : c.to === undefined ? `  - ${c.file}: ${c.name} ${c.from}` : `  ~ ${c.file}: ${c.name} ${c.from} → ${c.to}`;
 
+function depLines(w: WhatChanged): string[] {
+  const out = ["Dependencies (in the same time)"];
+  for (const s of w.depSections ?? []) {
+    out.push(`  ${s.project}`);
+    for (const c of s.commits) out.push(`    ${c.sha}${c.at ? ` ${dayOf(c.at)}` : ""} ${c.subject}`);
+    if (s.moreCommits > 0) out.push(`    [… and ${s.moreCommits} more commits]`);
+    for (const e of s.deploys) out.push(`    ${new Date(e.at).toISOString().slice(0, 16)}Z ${e.text}`);
+    if (s.moreDeploys > 0) out.push(`    [… and ${s.moreDeploys} more deploys]`);
+    if (s.incidents > 0) out.push(`    ${s.incidents} incident${s.incidents === 1 ? "" : "s"} opened`);
+    for (const n of s.notes) out.push(`    note: ${n}`);
+    if (s.commits.length + s.deploys.length + s.incidents + s.notes.length === 0) out.push("    (no changes)");
+  }
+  if (w.moreDepProjects) out.push(`  [… ${w.moreDepProjects} more dependencies]`);
+  out.push("");
+  return out;
+}
+
 /** Plain text, one section per heading; capped at `maxChars` and says so. */
 export function renderWhatChanged(w: WhatChanged, maxChars: number): string {
   const sec = (title: string, lines: string[]): string[] => [`${title}`, ...(lines.length > 0 ? lines : ["  (none)"]), ""];
@@ -550,6 +658,7 @@ export function renderWhatChanged(w: WhatChanged, maxChars: number): string {
     ]),
     ...sec("Migrations", [...w.migrations.map(fileLine), ...more(w.more.migrations)]),
     ...sec("Engine events", [...w.events.map((e) => `  ${new Date(e.at).toISOString().slice(0, 16)}Z ${e.text}`), ...more(w.more.events)]),
+    ...(w.depSections ? depLines(w) : []),
     ...(w.notes.length ? sec("Notes", w.notes.map((n) => `  ${n}`)) : []),
   ];
   const text = lines.join("\n").trimEnd();

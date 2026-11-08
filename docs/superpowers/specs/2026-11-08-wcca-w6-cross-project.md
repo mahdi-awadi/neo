@@ -1694,7 +1694,7 @@ rollout (§16) is the operator's and has no boxes.
 - [ ] T13 (G) Verification: the contract producer with contexts and exit-code rules, cells with setup and freeze at a commit, the leg profile — §7.3–§7.7; AC 6.4.3, 6.4.4, 6.4.6, 6.4.8 verification half, I.1 verification half
 - [ ] T14 (G) The change-set runner: create, approval card, tick, leg queueing, leg gate, decisions and handlers, cancel, retry, regression watch, run-time split — §5, §8; AC 6.2.3–6.2.13, 6.3.3, 6.4.7, 6.5.3, SEC.3
 - [ ] T15 (G) W5 integration: the compatibility step and card line on proposals, the skip list, the engine caller, proposals from ready legs — §7.8, §5.9; AC 6.4.9, 6.2.14
-- [ ] T16 (G, after T8) The dependencies section of what_changed — §4.6; AC 6.1.7
+- [x] T16 (G, after T8) The dependencies section of what_changed — §4.6; AC 6.1.7
 
 **Checkpoint G:** tsc + tests green, commit
 
