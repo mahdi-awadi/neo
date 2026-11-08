@@ -4,6 +4,7 @@ import { test, expect } from "bun:test";
 import { GrammyError } from "grammy";
 import { removeToolCard, sweepToolCards, handleToolCardTap, postToolNotices, clearToolCards, type CardApi } from "../src/frontends/telegram-tool-cards";
 import { createToolNotices, type ToolControlResult } from "../src/engine/tool-control";
+import type { ActionResult } from "../src/engine/card-actions";
 import { createRegistry } from "../src/engine/registry";
 
 const tgErr = (method: string, error_code: number, description: string, retry_after?: number) =>
@@ -87,6 +88,13 @@ test("sweepToolCards removes the cards of calls that ended, retries a 429 later,
   expect(flaky.calls.length).toBe(1); // the second failure reached cardRemoveAttempts: dropped
 });
 
+/** The card path's answer for a tool-control result (what `card-actions` returns for a `tool` action). */
+function asAction(r: ToolControlResult): ActionResult {
+  const params: Record<string, string | number> = { ...(r.log ? { log: r.log } : {}), ...(r.extras?.length ? { extras: r.extras.length } : {}) };
+  if (r.ok) return { ok: true, outcome: "applied", code: "done", detail: r.text, drop: true, ...(Object.keys(params).length ? { params } : {}) };
+  return r.outcome === "refused" ? { ok: false, outcome: "refused", code: "refused", detail: r.text } : { ok: false, outcome: "gone", code: "gone", detail: r.text, drop: true };
+}
+
 /** A tap rig: one notice with a card, a fake control seam, and what the operator sees. */
 function tapRig(result?: ToolControlResult, apiScript?: Parameters<typeof fakeApi>[0]) {
   const registry = createRegistry();
@@ -104,7 +112,7 @@ function tapRig(result?: ToolControlResult, apiScript?: Parameters<typeof fakeAp
     card,
     cfg: { cardRemoveAttempts: 5, cardSweepMs: 1_000 },
     now: () => 0,
-    control: async (t: { sessionId: string; toolUseId: string }, action: string) => (controlled.push(`${action} ${t.toolUseId}`), result!),
+    control: async (t: { sessionId: string; toolUseId: string }, action: string) => (controlled.push(`${action} ${t.toolUseId}`), asAction(result!)),
     ack: async (text?: string) => void seen.push(`toast ${text ?? "-"}`),
     reply: async (text: string) => void seen.push(`reply ${text}`),
     confirmStop: async () => void seen.push("confirm buttons"),

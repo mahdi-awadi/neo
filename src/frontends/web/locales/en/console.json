@@ -1407,10 +1407,10 @@
       "step": {
         "provider": "Step {{seq}}: {{projects}} adds the new form.",
         "expand": "Step {{seq}}: {{projects}} serves the old and the new form side by side.",
-        "consumer": "Step {{seq}}, when step 1 is live in {{envs}}: {{projects}} switch to the new form.",
-        "contract": "Step {{seq}}, when every step 2 is live: {{projects}} removes the old form."
+        "consumer": "Step {{seq}}, when step {{prev}} is live in {{envs}}: {{projects}} switch to the new form.",
+        "contract": "Step {{seq}}, when every step {{prev}} is live: {{projects}} removes the old form."
       },
-      "affected": "Also affected, not changed here ({{count}}): {{items}}. Each is checked before the old form goes.",
+      "affected": "Also affected, not changed here ({{count}}): {{items}}. A project that uses this API is checked against its contract before the old form goes. A project that only depends on one of these is not checked.",
       "affectedItem": "{{project}} (it depends on {{via}})",
       "checks": {
         "provider": "Checks found: {{project}} compares contracts ({{count}} checks).",
@@ -1433,7 +1433,7 @@
         "confirmAll": "Confirm all listed"
       },
       "explain": {
-        "approve": "Step 1 starts now. Each later step starts when the one before it is live.",
+        "approve": "The first step starts now. Each later step starts when the one before it is live.",
         "reject": "Nothing starts and no project changes. You can propose the change again later.",
         "retry": "The step runs again from where it stopped. Later steps keep waiting.",
         "skip": "This consumer keeps the old behaviour and the change ends without it.",

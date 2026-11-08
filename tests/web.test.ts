@@ -311,8 +311,8 @@ test("POST /api/plan applies a plan action; a bad body is a 400", async () => {
   expect(a.ledger.planById(plan.id)!.status).toBe("abandoned");
   expect((await post({ id: plan.id, action: "explode" })).status).toBe(400);
   expect((await post({ action: "drop" })).status).toBe(400);
-  // "Changes" needs the operator's text, which the console does not carry yet: refused, not guessed.
-  expect(await (await post({ id: plan.id, action: "changes" })).json()).toEqual({ ok: false, text: "reply to the plan card on Telegram with your changes" });
+  // "Changes" needs the operator's text (ADR-0102): without it, refused, not guessed.
+  expect(await (await post({ id: plan.id, action: "changes" })).json()).toEqual({ ok: false, text: "Changes needs your text" });
 });
 
 // ADR-0018: an attention item's one-tap actions on the web console use the same engine rules as a tap.
@@ -660,11 +660,11 @@ test("POST /api/decision/answer answers an open decision through the shared path
   expect(a.ledger.decisionById(dec)).toMatchObject({ status: "answered", answer: "yes, write it" });
   expect(await (await post({ id: dec, answer: "again" })).json()).toMatchObject({ ok: false, text: expect.stringContaining("Already answered: yes, write it") });
   expect(await (await post({ id: "nope", answer: "x" })).json()).toMatchObject({ ok: false });
-  // A plan card is approved or dropped through the plan action, never answered in free text.
+  // A plan card follows its plan (ADR-0102): a typed text is the plan's change request.
   const card = a.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/p.md — P", folder: "/home/p", project: "p" }, 2);
   a.ledger.upsertPlan({ project: "p", folder: "/home/p", path: "docs/p.md", title: "P", sha256: "x", stepsTotal: 1, stepsDone: 0, status: "sent", gate: "approval", decisionId: card } as never);
-  expect(await (await post({ id: card, answer: "ok" })).json()).toMatchObject({ ok: false });
-  expect(a.ledger.decisionById(card)!.status).toBe("open");
+  expect(await (await post({ id: card, answer: "ok" })).json()).toMatchObject({ ok: true });
+  expect(a.ledger.decisionById(card)).toMatchObject({ status: "answered", answer: "ok", answeredVia: "web" });
   // An alert is acknowledged: dismissed, no worker resumed; it is never answered with text.
   const alert = a.ledger.openDecision({ kind: "alert", question: "Disk 95% full", orderId: "o2" }, 3);
   expect(await (await post({ id: alert, answer: "ok" })).json()).toMatchObject({ ok: false });

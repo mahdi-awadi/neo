@@ -38,11 +38,11 @@ test("PLAN_LABELS equal the console's English catalogue (one label per action, e
 test("createPlanEditor: edits the card's caption and buttons in place; 'not modified' is fine, other failures are false", async () => {
   const calls: unknown[][] = [];
   const api = { editMessageCaption: async (...a: unknown[]) => (calls.push(a), true) } as unknown as Api;
-  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done", "drop"] })).toBe(true);
+  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done", "drop"], state: "building" })).toBe(true);
   expect(calls[0]!.slice(0, 2)).toEqual([-100, 7]);
-  expect(callbacks((calls[0]![2] as { reply_markup: ReturnType<typeof planKeyboard> }).reply_markup)).toEqual([["Done", "plan:5:2:done"], ["Drop", "plan:5:2:drop"]]);
+  expect(callbacks((calls[0]![2] as { reply_markup: ReturnType<typeof planKeyboard> }).reply_markup)).toEqual([["Done", "plan:5:2:done:building"], ["Drop", "plan:5:2:drop:building"]]);
   const failing = { editMessageCaption: async () => Promise.reject(new Error("boom")) } as unknown as Api;
-  expect(await createPlanEditor(failing)({ chatId: 1, messageId: 1 }, { planId: 5, version: 1, caption: "c", actions: [] })).toBe(false);
+  expect(await createPlanEditor(failing)({ chatId: 1, messageId: 1 }, { planId: 5, version: 1, caption: "c", actions: [], state: "done" })).toBe(false);
 });
 
 test("createPlanEditor: a transient Telegram gateway response retries the idempotent caption edit", async () => {
@@ -56,7 +56,7 @@ test("createPlanEditor: a transient Telegram gateway response retries the idempo
       return new Response(JSON.stringify(response), { headers: { "content-type": "application/json" } });
     }) as unknown as typeof globalThis.fetch,
   }));
-  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done"] })).toBe(true);
+  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done"], state: "building" })).toBe(true);
   expect(calls).toBe(2);
 });
 
@@ -71,7 +71,7 @@ test("createPlanEditor: an ambiguous transient edit is successful when Telegram 
       return new Response(JSON.stringify(response), { headers: { "content-type": "application/json" } });
     }) as unknown as typeof globalThis.fetch,
   }));
-  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done"] })).toBe(true);
+  expect(await createPlanEditor(api)({ chatId: -100, messageId: 7 }, { planId: 5, version: 2, caption: "c", actions: ["done"], state: "building" })).toBe(true);
   expect(calls).toBe(2);
 });
 
@@ -85,10 +85,10 @@ test("createPlanPoster: the file as a document in the target chat, with its capt
   } as unknown as Api;
   let target: number | undefined = -100;
   const post = createPlanPoster(api, () => target);
-  const rec = { planId: 5, project: "gold", folder: "/home/gold", status: "sent" as const, version: 1, actions: planActions({ status: "sent" }) };
+  const rec = { planId: 5, project: "gold", folder: "/home/gold", status: "sent" as const, version: 1, actions: planActions({ status: "sent" }), state: "awaiting" as const };
   expect(await post(rec, "/home/gold/plans/a.md", "📄 plan · gold · A")).toEqual({ chatId: -100, messageId: 77 });
   expect(sent[0]).toMatchObject({ chat: -100, caption: "📄 plan · gold · A" });
-  expect(callbacks(sent[0]!.markup as ReturnType<typeof planKeyboard>)[0]).toEqual(["Approve & build", "plan:5:1:approve"]);
+  expect(callbacks(sent[0]!.markup as ReturnType<typeof planKeyboard>)[0]).toEqual(["Approve & build", "plan:5:1:approve:awaiting"]);
   target = undefined;
   expect(await post(rec, "/x", "c")).toBeUndefined();
   const failing = createPlanPoster({ sendDocument: async () => Promise.reject(new Error("400")) } as unknown as Api, () => 1);
@@ -128,13 +128,17 @@ function rig(o: { held?: boolean } = {}) {
     await bot.handleUpdate({ update_id: updateId++, callback_query: { id: String(updateId), from, chat_instance: "c", data, message: { message_id: 1, date: 0, chat, text: "x" } } } as never);
     await Bun.sleep(10);
   };
+  const text = async (t: string) => {
+    await bot.handleUpdate({ update_id: updateId++, message: { message_id: updateId, date: 0, chat, from, text: t } } as never);
+    await Bun.sleep(10);
+  };
   /** A sent plan with its open review decision. */
   const plan = () => {
     const p = ledger.upsertPlan({ project: "gold", folder: "/home/gold", path: "plans/a.md", title: "A", sha256: "s", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1, gate: "approval", cardChatId: -100, cardMessageId: 9, ...(o.held ? { heldAt: 1 } : {}) });
     const decisionId = ledger.openDecision({ kind: "decision", project: "gold", folder: "/home/gold", chatId: ADMIN, question: "Plan waiting for your approval: plans/a.md — A", options: ["Approve & build", "Changes", "Drop"] });
     return ledger.upsertPlan({ ...p, decisionId });
   };
-  return { ledger, calls, press, plan, edits };
+  return { ledger, calls, press, plan, edits, text };
 }
 
 test("Approve & build on a held plan answers its decision, resumes the worker, and the card shows building", async () => {
@@ -179,4 +183,30 @@ test("a tap on an older version's card is refused in the tap's answer", async ()
   await r.press(`plan:${p.id}:1:approve`);
   expect(r.ledger.planById(p.id)!.status).toBe("sent");
   expect(r.calls.find((c) => c.method === "answerCallbackQuery")?.payload.text).toBe("this card is v1 — the newest is v2; use that card");
+});
+
+test("a press on a card drawn for an older state is already, naming what was done (ADR-0102)", async () => {
+  const r = rig({ held: true });
+  const p = r.plan();
+  await r.press(`plan:${p.id}:1:approve:awaiting`);
+  expect(r.ledger.planById(p.id)!.status).toBe("executing");
+  await r.press(`plan:${p.id}:1:drop:awaiting`); // the old card still says awaiting
+  const toast = r.calls.filter((c) => c.method === "answerCallbackQuery").at(-1)?.payload.text as string;
+  expect(toast).toContain("Already answered");
+  expect(toast).toContain("Approve & build");
+  expect(r.ledger.planById(p.id)!.status).toBe("executing");
+});
+
+test("Changes: the next message is the change request, one apply, answered by Telegram", async () => {
+  const r = rig({ held: true });
+  const p = r.plan();
+  await r.press(`plan:${p.id}:1:changes:awaiting`);
+  expect(r.calls.some((c) => c.method === "sendMessage" && String(c.payload.text).includes("Send your changes"))).toBe(true);
+  await r.text("split step 2 in two");
+  expect(r.ledger.decisionById(p.decisionId!)).toMatchObject({ status: "answered", answer: "split step 2 in two", answeredVia: "telegram" });
+  // Approve & build on the old card is now already, with the change request.
+  await r.press(`plan:${p.id}:1:approve:awaiting`);
+  const toast = r.calls.filter((c) => c.method === "answerCallbackQuery").at(-1)?.payload.text as string;
+  expect(toast).toContain("split step 2 in two");
+  expect(r.ledger.planById(p.id)!.status).toBe("sent");
 });

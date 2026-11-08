@@ -57,7 +57,7 @@ test("/attention sends the list with one row of buttons per item", async () => {
   reconcile(r.ledger, "engine", "gold", [item], 100);
   await r.say("/attention");
   const sent = r.calls.find((c) => c.method === "sendMessage" && String(c.payload.text).includes("attention: 1 open"))!;
-  expect(sent.payload.reply_markup.inline_keyboard[0].map((b: { callback_data: string }) => b.callback_data)).toEqual(["att:1:todo", "att:1:snooze", "att:1:dismiss"]);
+  expect(sent.payload.reply_markup.inline_keyboard[0].map((b: { callback_data: string }) => b.callback_data)).toEqual(["att:1:todo:o.0", "att:1:snooze:o.0", "att:1:dismiss:o.0"]); // each button carries the item's stamp (ADR-0102)
 });
 
 test("tapping dismiss closes the item, answers the tap and drops the item's row", async () => {

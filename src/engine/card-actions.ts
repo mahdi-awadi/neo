@@ -1,23 +1,31 @@
 // The one action path (ADR-0102, spec §3): every card button, from Telegram or the console, becomes a `CardAction`
 // and goes through `apply`. The rules live HERE; a surface turns its input into an action, calls `apply` and draws
 // the `ActionResult`. This file holds the core (field checks, single-flight, the journal, contained faults) and
-// the escalation and decision kinds; the plan, attention, tool and inbox kinds register their handlers through
-// `deps.handlers` (Task 4) and answer `unavailable` until then.
+// the escalation and decision kinds and the plan, attention, tool and inbox kinds. A kind whose deps are not wired
+// (a test, a bot started without them) answers `unavailable`; `deps.handlers` overrides a kind's handler.
+//
+// The inbox sits behind a seam (`CardInboxDeps`, built in card-inbox.ts): the history code reaches this module's
+// import graph, and the customer inbox must never be on it (ADR-0067).
 //
 // `apply` never throws (ADR-0010): a fault is the result `unavailable`. Every call writes one journal row, with
 // no free text: never a command, a reason, a draft or an answer.
 import type { Provider } from "../types";
-import type { AnswerBy, AnswerVia, Cause, DecisionRow, Ledger } from "./ledger";
+import type { AnswerVia, CardActionRow, Cause, DecisionRow, Ledger, PlanRow } from "./ledger";
 import type { Registry } from "./registry";
 import type { EscalationDesk } from "./escalation";
 import type { OperatorBus } from "./operator-bus";
 import type { Trace } from "./trace";
+import type { Priority } from "./priority";
 import type { TodoQueue } from "./todo-queue";
+import { applyPlanAction, isPlanAction, PLAN_LABELS, planState, type PlanAction, type PlanDeps } from "./plans";
+import { applyAttentionAction, isAttentionAction, type AttentionAction, type AttentionActionDeps } from "./attention-actions";
+import { controlTool, type ToolControlDeps } from "./tool-control";
 import { answerEngineDecision, type EngineDecisionDeps } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
 import { answerText, isComplete, type StructuredAsk } from "./structured-question";
 import { routeAnswer } from "./reply-routing";
 import { WEB_CHAT } from "./chats";
+import { patientApproval, type ApprovalPatience } from "./escalation";
 import { TELEGRAM_MAX } from "./format";
 import { faults } from "./fault";
 import type { ResultCode } from "./card-text";
@@ -32,12 +40,11 @@ export interface CardActor { surface: Surface; operatorId: number; chatId?: numb
 
 export type DecisionAnswer = { text: string } | { option: number } | { picks: number[][] } | { acknowledge: true };
 
-/** The kinds Task 4 adds (plan, attention, tool, inbox) are declared now so a frontend can already name them. */
 export type CardAction =
   | { kind: "escalation"; id: string; verdict: "allow" | "deny" }
   | { kind: "decision"; id: string; answer: DecisionAnswer }
-  | { kind: "plan"; id: number; version: number; action: string; stamp?: string; text?: string }
-  | { kind: "attention"; id: number; action: string; stamp?: string }
+  | { kind: "plan"; id: number; version: number; action: PlanAction; stamp?: string; text?: string }
+  | { kind: "attention"; id: number; action: AttentionAction; stamp?: string }
   | { kind: "tool"; sessionId: string; toolUseId: string; action: "stop" | "background" }
   | { kind: "inbox"; id: string; action: "draft" | "edit" | "send" | "delete"; stamp?: string; text?: string };
 
@@ -71,14 +78,43 @@ export interface CardActions {
 export type HandlerResult = Omit<ActionResult, "ok">;
 export type KindHandler<K extends CardAction["kind"]> = (action: Extract<CardAction, { kind: K }>, actor: CardActor) => Promise<HandlerResult> | HandlerResult;
 
+/** An inbox item as the card path reads it (a structural copy of the fields it needs; see the file header). */
+export interface CardInboxItem { id: string; status: "new" | "with-agent" | "drafted" | "replied"; from: string; draft: string; draftVersion: number }
+
+export type CardInboxSendOutcome = "sent" | "failed" | "stale" | "busy";
+
+/** The inbox seam (built by card-inbox.ts over the real store and the company brief). */
+export interface CardInboxDeps {
+  get(id: string): CardInboxItem | undefined;
+  /** Stages a draft: the version goes up and the status becomes `drafted`. */
+  setDraft(id: string, text: string): void;
+  remove(id: string): void;
+  /** Runs the company draft (tainted, zero tools). Marks the item `with-agent` before its first await and never
+   *  rejects: the result says how it ended. */
+  draft(id: string, actor: CardActor, instructions?: string): Promise<{ ok: true } | { ok: false; text: string }>;
+  /** Why a draft cannot start at all (customer text needs a zero-tool worker): said before any state changes. */
+  draftBlocked?(actor: CardActor): string | undefined;
+  /** Absent: no gateway is configured, so Send is `unavailable` before any card is asked. */
+  send?(id: string, text: string, draftVersion: number): Promise<CardInboxSendOutcome>;
+  patience: ApprovalPatience;
+  /** A line to the operator on both surfaces. */
+  say(text: string, priority?: Priority): void;
+  operatorChat(): number | undefined;
+}
+
 export interface CardActionsDeps {
   ledger: Ledger;
   registry: Registry;
   desk: EscalationDesk;
   bus?: Pick<OperatorBus, "mirror">;
+  /** The deps each kind reads at press time (a getter: configuration may change between presses). */
+  plans?: () => PlanDeps;
+  attention?: () => AttentionActionDeps;
+  tools?: () => ToolControlDeps;
+  inbox?: CardInboxDeps;
   /** Answers: the worker SDK new sessions run on, the todo queue (a parked continuation) and the engine-decision deps. */
   answers: { worker: Provider; todo?: TodoQueue; engine?: EngineDecisionDeps };
-  /** Handlers for the plan, attention, tool and inbox kinds (Task 4). A kind with none answers `unavailable`. */
+  /** Overrides a kind's handler (a test). Default: the handlers below. */
   handlers?: { [K in "plan" | "attention" | "tool" | "inbox"]?: KindHandler<K> };
   trace?: Trace;
   now?: () => number;
@@ -94,6 +130,28 @@ export function subjectOf(a: CardAction): string {
     case "tool": return `tool:${a.toolUseId}`;
     case "inbox": return `inbox:${a.id}`;
   }
+}
+
+/** Plan card stamp: where the plan is (`awaiting`, `building`, ...). */
+export function planStamp(p: Pick<PlanRow, "status" | "gate">): string {
+  return planState(p);
+}
+
+/** Attention stamp: `<o|s|r>[t<todo id>].<last applied journal id>` (open, snoozed or resolved; its todo; the last card action). */
+export function attentionStamp(r: { resolvedAt?: number; snoozedUntil?: number; todoId?: number }, lastAppliedId: number, now: number): string {
+  const state = r.resolvedAt !== undefined ? "r" : r.snoozedUntil !== undefined && r.snoozedUntil > now ? "s" : "o";
+  return `${state}${r.todoId !== undefined ? `t${r.todoId}` : ""}.${lastAppliedId}`;
+}
+
+/** The stamp an attention card should carry now (undefined: the item is gone). */
+export function currentAttentionStamp(ledger: Pick<Ledger, "attentionById" | "lastAppliedCardAction">, id: number, now: number): string | undefined {
+  const row = ledger.attentionById(id);
+  return row ? attentionStamp(row, ledger.lastAppliedCardAction(`att:${id}`)?.id ?? 0, now) : undefined;
+}
+
+/** Inbox stamp: the draft version the card showed. */
+export function inboxStamp(i: { draftVersion: number }): string {
+  return String(i.draftVersion);
 }
 
 /** The journal's name for what was pressed: never the text. */
@@ -131,10 +189,18 @@ function fieldProblem(a: CardAction): string | undefined {
       if ("picks" in x) return Array.isArray(x.picks) && x.picks.every((q) => Array.isArray(q) && q.every((o) => Number.isInteger(o))) ? undefined : "picks";
       return x.acknowledge === true ? undefined : "acknowledge";
     }
-    case "plan": return !Number.isInteger(a.id) || !Number.isInteger(a.version) || typeof a.action !== "string" ? "plan" : undefined;
-    case "attention": return !Number.isInteger(a.id) || typeof a.action !== "string" ? "attention" : undefined;
+    case "plan": {
+      if (!Number.isInteger(a.id) || !Number.isInteger(a.version) || typeof a.action !== "string" || !isPlanAction(a.action)) return "plan";
+      if (a.text !== undefined && (typeof a.text !== "string" || a.text.trim().length > TELEGRAM_MAX)) return `text is at most ${TELEGRAM_MAX} characters`;
+      return a.stamp !== undefined && typeof a.stamp !== "string" ? "stamp" : undefined;
+    }
+    case "attention": return !Number.isInteger(a.id) || typeof a.action !== "string" || !isAttentionAction(a.action) || (a.stamp !== undefined && typeof a.stamp !== "string") ? "attention" : undefined;
     case "tool": return !isId(a.sessionId) || !isId(a.toolUseId) || (a.action !== "stop" && a.action !== "background") ? "tool" : undefined;
-    case "inbox": return !isId(a.id) || typeof a.action !== "string" ? "inbox" : undefined;
+    case "inbox": {
+      if (!isId(a.id) || !["draft", "edit", "send", "delete"].includes(a.action) || (a.stamp !== undefined && typeof a.stamp !== "string")) return "inbox";
+      if (a.text !== undefined && (typeof a.text !== "string" || a.text.trim().length > TELEGRAM_MAX)) return `text is at most ${TELEGRAM_MAX} characters`;
+      return a.action === "edit" && !a.text?.trim() ? "an edit needs text" : undefined;
+    }
     default: return "kind";
   }
 }
@@ -219,21 +285,33 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
 
     const answer = answerOf(row, a.answer);
     if (!("text" in answer)) return answer;
-    const claim = ledger.claimDecision(row.id, answer.text, { via: actor.surface, operatorId: actor.operatorId }, { from: ["open", "expired"] });
+    const by = { via: actor.surface, operatorId: actor.operatorId };
+    // A plan card follows its plan: a typed text is the plan's change request.
+    if (refusal === "plan") {
+      const plan = ledger.planByCard(row.id);
+      if (!plan) return fail("refused", "usePlanButtons");
+      return planHandler({ kind: "plan", id: plan.id, version: plan.version, action: "changes", text: answer.text }, actor);
+    }
+    const claim = ledger.claimDecision(row.id, answer.text, by, { from: ["open", "expired"] });
     if (!claim.won) return claim.row ? alreadyFrom(claim.row) : fail("gone", "gone");
+    return commit(row, answer.text, actionName(a), actor);
+  };
 
+  /** After a claim was won: route the answer (an engine handler, a loop, a parked todo, or a seeded resume of the
+   *  folder) and run a resume brief on the home chat's surface, detached (spec §3.4 decision rules 7-8). */
+  const commit = (row: DecisionRow, text: string, action: string, actor: CardActor): HandlerResult => {
     const { worker, todo, engine } = deps.answers;
     const fallbackChat = actor.chatId ?? (actor.surface === "web" ? WEB_CHAT : row.chatId ?? 0);
     const routed = routeAnswer(
       { registry: deps.registry, ledger, now, worker, ...(todo ? { parked: (d, ans) => !!todo.decisionAnswered(d.id, d.question, ans) } : {}), ...(engine ? { engine: (d, ans) => answerEngineDecision(engine, d, ans) } : {}) },
       row,
-      answer.text,
+      text,
       fallbackChat,
     );
     // The answer is an operator line in the decision's thread, bound to the message it was typed in.
     const cause = deps.trace
       ? faults.guard("cards.inbound", () =>
-          deps.trace!.inbound({ chatId: fallbackChat, text: answer.text, surface: actor.surface, ...(actor.channelMsgId !== undefined ? { channelMsgId: actor.channelMsgId } : {}), ...(row.cause?.threadId !== undefined ? { threadId: row.cause.threadId } : {}) }),
+          deps.trace!.inbound({ chatId: fallbackChat, text, surface: actor.surface, ...(actor.channelMsgId !== undefined ? { channelMsgId: actor.channelMsgId } : {}), ...(row.cause?.threadId !== undefined ? { threadId: row.cause.threadId } : {}) }),
         )
       : undefined;
     if (routed) {
@@ -242,22 +320,190 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       else faults.report("cards.resume", new Error("no surface registered to resume the project"), { project: row.project });
     }
     if (actor.surface === "web") deps.bus?.mirror("web", { kind: "notice", text: `✅ answered (web console) — ${row.project ?? "Neo"}: ${row.question.slice(0, 120)}` });
-    const fact: AnswerFact = { subject: `dec:${row.id}`, action: actionName(a), text: answer.text.slice(0, ANSWER_FACT_CHARS), via: actor.surface, at: now() };
+    const fact: AnswerFact = { subject: `dec:${row.id}`, action, text: text.slice(0, ANSWER_FACT_CHARS), via: actor.surface, at: now() };
     return routed
       ? { outcome: "applied", code: "resuming", params: { project: row.project ?? "the project" }, drop: true, answer: fact }
       : { outcome: "applied", code: "answered", drop: true, answer: fact };
   };
 
+  /** "Already": the journal's last applied action on a non-decision subject, with its surface and age. */
+  const alreadyFromJournal = (subject: string, last: CardActionRow, label?: string): HandlerResult => ({
+    outcome: "already", code: "already", drop: true,
+    answer: { subject, action: last.action, via: last.via, at: last.at },
+    params: { answer: label ?? last.action, surface: last.via, ageMs: Math.max(0, now() - last.at) },
+  });
+
   const unavailable: HandlerResult = fail("unavailable", "unavailable");
+
+  // ── Plan ──────────────────────────────────────────────────────────────────────────────────────────────────
+  const planHandler: KindHandler<"plan"> = async (a, actor) => {
+    if (!deps.plans) return unavailable;
+    const plans = deps.plans();
+    const p = ledger.planById(a.id);
+    if (!p) return fail("gone", "gone");
+    if (a.version !== p.version) return fail("changed", "changed", `this card is v${a.version} — the newest is v${p.version}; use that card`);
+    const state = planState(p);
+    if (a.stamp !== undefined && a.stamp !== state) {
+      const last = ledger.lastAppliedCardAction(`plan:${p.id}`);
+      return last ? alreadyFromJournal(`plan:${p.id}`, last, PLAN_LABELS[last.action as PlanAction]) : fail("changed", "changed", `this plan is ${state} now`);
+    }
+    const by = { via: actor.surface, operatorId: actor.operatorId };
+    const dec = p.decisionId ? ledger.decisionById(p.decisionId) : undefined;
+    if (a.action === "changes") {
+      const text = a.text?.trim();
+      if (!text) return fail("invalid", "invalid", "Changes needs your text");
+      if (state !== "awaiting") return fail("refused", "refused", `a plan that is ${state} cannot be changed here`);
+      if (!dec || dec.status !== "open") return fail("refused", "refused", "This plan's review is closed.");
+      const claim = ledger.claimDecision(dec.id, text, by, { from: ["open"] });
+      if (!claim.won) return claim.row ? alreadyFrom(claim.row) : fail("gone", "gone");
+      const r = commit(dec, text, "changes", actor);
+      return { ...r, stamp: planStamp(p) };
+    }
+    const builds = a.action === "approve" || a.action === "execute" || a.action === "anyway" || a.action === "after";
+    // A plan under revision is never built from the old text: its review was answered with changes.
+    if (builds && state === "awaiting" && dec?.status === "answered" && dec.answer !== undefined && !Object.values(PLAN_LABELS).includes(dec.answer) && !dec.answer.startsWith("Approved by the operator.")) {
+      return alreadyFrom({ ...dec });
+    }
+    const r = await applyPlanAction(plans, a.id, a.action, a.version, { canResume: true, by });
+    if (!r.ok) return { outcome: "refused", code: "refused", detail: r.text, ...(r.offer ? { offer: r.offer } : {}) };
+    if (r.resume) {
+      const held = ledger.decisionById(r.resume.decisionId);
+      if (held) {
+        const claim = ledger.claimDecision(held.id, r.resume.answer, by, { from: ["open", "expired"] });
+        if (claim.won) commit(held, r.resume.answer, a.action, actor);
+      }
+    }
+    const after = ledger.planById(a.id);
+    return { outcome: "applied", code: "done", detail: r.text, ...(r.offer ? { offer: r.offer } : {}), ...(after && !["draft", "awaiting", "approved", "building", "info"].includes(planState(after)) ? { drop: true } : {}) };
+  };
+
+  // ── Attention ─────────────────────────────────────────────────────────────────────────────────────────────
+  const lastId = (subject: string): number => ledger.lastAppliedCardAction(subject)?.id ?? 0;
+  const attentionHandler: KindHandler<"attention"> = async (a, actor) => {
+    if (!deps.attention) return unavailable;
+    const subject = `att:${a.id}`;
+    const row = ledger.attentionById(a.id);
+    if (!row) return fail("gone", "gone");
+    if (a.stamp !== undefined && a.stamp !== attentionStamp(row, lastId(subject), now())) {
+      const last = ledger.lastAppliedCardAction(subject);
+      return last ? alreadyFromJournal(subject, last) : fail("changed", "changed", "this item changed since the card was drawn");
+    }
+    const by = `operator (${actor.surface === "web" ? "console" : "telegram"})`;
+    const r = await applyAttentionAction(deps.attention(), a.id, a.action, now(), by);
+    if (r.ok) return { outcome: "applied", code: "done", detail: r.text, ...(r.drop ? { drop: true } : {}) };
+    if (r.drop) {
+      const last = ledger.lastAppliedCardAction(subject);
+      return last ? alreadyFromJournal(subject, last) : { outcome: "gone", code: "gone", detail: r.text, drop: true };
+    }
+    return { outcome: "refused", code: "refused", detail: r.text };
+  };
+
+  // ── Tool call ─────────────────────────────────────────────────────────────────────────────────────────────
+  const toolHandler: KindHandler<"tool"> = async (a, actor) => {
+    if (!deps.tools) return unavailable;
+    const r = await controlTool(deps.tools(), { sessionId: a.sessionId, toolUseId: a.toolUseId, action: a.action, by: { kind: "operator", surface: actor.surface } });
+    // `params` flags what a surface may want to say in a line of its own: a backgrounded call's log, and extras
+    // (container processes, survivors) the text already names.
+    const params: Record<string, string | number> = { ...(r.log ? { log: r.log } : {}), ...(r.extras?.length ? { extras: r.extras.length } : {}) };
+    if (r.outcome === "stopped" || r.outcome === "backgrounded") return { outcome: "applied", code: "done", detail: r.text, drop: true, ...(Object.keys(params).length ? { params } : {}) };
+    if (r.outcome === "not_running") return { outcome: "gone", code: "gone", detail: r.text, drop: true };
+    return { outcome: "refused", code: "refused", detail: r.text };
+  };
+
+  // ── Inbox ─────────────────────────────────────────────────────────────────────────────────────────────────
+  /** Items whose Send waits for Allow/Deny (or runs): one per item, whichever surface pressed it. */
+  const sending = new Map<string, Surface>();
+  const SEND_RESULT: Record<CardInboxSendOutcome, (to: string) => string> = {
+    sent: (to) => `✅ replied to ${to}.`,
+    failed: () => "⚠️ send failed — the reply was not delivered.",
+    stale: () => "Not sent — the draft changed or was already sent while it waited.",
+    busy: () => "Not sent — a send for this message is already in progress.",
+  };
+
+  const inboxHandler: KindHandler<"inbox"> = async (a, actor) => {
+    const inbox = deps.inbox;
+    if (!inbox) return unavailable;
+    if (a.action === "send" && !inbox.send) return fail("unavailable", "unavailable", "the gateway is not configured");
+    const subject = `inbox:${a.id}`;
+    const item = inbox.get(a.id);
+    if (!item) return fail("gone", "gone");
+    if (a.action === "delete") {
+      inbox.remove(a.id);
+      return { outcome: "applied", code: "done", detail: "removed", drop: true };
+    }
+    if (a.action === "send" && item.status === "replied") {
+      const last = ledger.lastAppliedCardAction(subject);
+      return last ? alreadyFromJournal(subject, last) : { outcome: "already", code: "already", drop: true, params: { answer: "replied", surface: "engine", ageMs: 0 } };
+    }
+    if (a.stamp !== undefined && a.stamp !== inboxStamp(item)) return fail("changed", "changed", "the draft changed since this card was drawn");
+    switch (a.action) {
+      case "draft": {
+        if (item.status !== "new" && item.status !== "drafted") return fail("refused", "refused", item.status === "with-agent" ? "A draft is already running." : "That message was already replied to.");
+        const blocked = inbox.draftBlocked?.(actor);
+        if (blocked) return fail("refused", "refused", blocked);
+        const run = inbox.draft(a.id, actor, a.text?.trim() || undefined); // marks with-agent before its first await
+        faults.contain("cards.inboxDraft", async () => {
+          const out = await run;
+          inbox.say(out.ok ? `✍️ A reply to ${item.from} is drafted — open it in /inbox.` : out.text);
+        }, { item: a.id });
+        return { outcome: "applied", code: "drafting" };
+      }
+      case "edit": {
+        if (item.status === "with-agent" || item.status === "replied") return fail("refused", "refused", item.status === "replied" ? "That message was already replied to." : "A draft is running — wait for it.");
+        inbox.setDraft(a.id, a.text!.trim());
+        return { outcome: "applied", code: "done", detail: "reply staged", stamp: inboxStamp(inbox.get(a.id) ?? item) };
+      }
+      case "send": {
+        const held = sending.get(a.id);
+        if (held) return { outcome: "busy", code: "busy", params: { surface: held } };
+        if (a.text !== undefined && a.text.trim() !== item.draft) {
+          if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
+          inbox.setDraft(a.id, a.text.trim());
+        }
+        const fresh = inbox.get(a.id) ?? item;
+        if (!fresh.draft.trim()) return fail("refused", "refused", "Nothing to send yet — draft a reply first.");
+        const approved = { draft: fresh.draft, version: fresh.draftVersion, to: fresh.from };
+        sending.set(a.id, actor.surface);
+        // The approval is answered by a LATER press: it runs detached, so this call never holds the update queue
+        // that press arrives through. Nothing is sent before Allow; the send names the approved draft version.
+        faults.contain("cards.inboxSend", async () => {
+          try {
+            const question = `Send this reply to ${approved.to}?\n\n${approved.draft}`;
+            const verdict = await patientApproval((signal) => desk.ask({ chatId: inbox.operatorChat() ?? actor.chatId ?? 0, reason: question }, signal), question, {
+              patience: inbox.patience,
+              say: (text, priority) => inbox.say(text, priority),
+              record: (kind, data) => ledger.recordEvent(kind, { data: { inboxItem: a.id, ...data } }),
+            });
+            if (verdict !== "allow") return inbox.say("Send cancelled.");
+            const outcome = await inbox.send!(a.id, approved.draft, approved.version);
+            inbox.say(SEND_RESULT[outcome](approved.to));
+          } finally {
+            sending.delete(a.id);
+          }
+        }, { item: a.id });
+        return { outcome: "applied", code: "sendAsked" };
+      }
+    }
+  };
+
+  /** The stamp of a subject after an action: computed after the journal row is written (attention stamps hold its id). */
+  const stampOf = (a: CardAction): string | undefined => {
+    switch (a.kind) {
+      case "plan": { const p = ledger.planById(a.id); return p ? planStamp(p) : undefined; }
+      case "attention": { const r = ledger.attentionById(a.id); return r ? attentionStamp(r, lastId(`att:${a.id}`), now()) : undefined; }
+      case "inbox": { const i = deps.inbox?.get(a.id); return i ? inboxStamp(i) : undefined; }
+      default: return undefined;
+    }
+  };
 
   const dispatch = async (a: CardAction, actor: CardActor): Promise<HandlerResult> => {
     switch (a.kind) {
       case "escalation": return escalation(a, actor);
       case "decision": return decision(a, actor);
-      case "plan": return deps.handlers?.plan ? deps.handlers.plan(a, actor) : unavailable;
-      case "attention": return deps.handlers?.attention ? deps.handlers.attention(a, actor) : unavailable;
-      case "tool": return deps.handlers?.tool ? deps.handlers.tool(a, actor) : unavailable;
-      case "inbox": return deps.handlers?.inbox ? deps.handlers.inbox(a, actor) : unavailable;
+      case "plan": return (deps.handlers?.plan ?? planHandler)(a, actor);
+      case "attention": return (deps.handlers?.attention ?? attentionHandler)(a, actor);
+      case "tool": return (deps.handlers?.tool ?? toolHandler)(a, actor);
+      case "inbox": return (deps.handlers?.inbox ?? inboxHandler)(a, actor);
     }
   };
 
@@ -303,6 +549,11 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
         if (slot) inFlight.delete(slot);
       }
       journal(subject, name, r, actor);
+      // The stamp the subject carries now (after the journal row, which the attention stamp counts).
+      if (r.outcome === "applied" && !r.stamp) {
+        const st = faults.guard("cards.stamp", () => stampOf(action));
+        if (st) r = { ...r, stamp: st };
+      }
       return { ok: r.outcome === "applied", ...r };
     },
   };

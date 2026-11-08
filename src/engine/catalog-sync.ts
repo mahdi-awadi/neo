@@ -93,15 +93,20 @@ export function createCatalogSync(d: CatalogSyncDeps): CatalogSync {
       const fresh = ledger.saveCatalogVersion({
         project: i.project, hash: parsed.hash, folder: i.folder, entry: parsed.entry, warnings: parsed.warnings, branch: base!, sourceSha: tip, seenAt: now,
       });
-      if (fresh) {
+      // A file back at a version seen before (a revert) is the newest again and waits for an answer like a new one.
+      let revisit: "waiting" | "current" | false = false;
+      if (!fresh && ledger.catalogVersions(i.project)[0]?.hash !== parsed.hash) revisit = ledger.revisitCatalogVersion(i.project, parsed.hash, now);
+      if (fresh || revisit === "waiting") {
         ledger.recordEvent("catalog_read", { folder: i.folder, data: { project: i.project, hash: parsed.hash, sha: tip, valid: true } });
         const lines = catalogDiff(accepted?.entry as CatalogEntry | undefined, parsed.entry);
+        // One card per version (keyed by the hash): a tap on an older card is refused, never read as the newer version.
+        resolveKind(i.project, "catalog_changed", now);
         raise(ledger, {
-          project: i.project, folder: i.folder, source: "catalog", kind: "catalog_changed", key: i.project, severity: "normal",
+          project: i.project, folder: i.folder, source: "catalog", kind: "catalog_changed", key: parsed.hash, severity: "normal",
           title: `${i.project}: ${cfg.file} has a new version`, detail: lines.join("\n"),
           facts: { project: i.project, hash: parsed.hash, lines: lines.length },
         }, now, { reopenOnChange: true });
-      }
+      } else if (revisit === "current") resolveKind(i.project, "catalog_changed", now);
       resolveKind(i.project, "catalog_invalid", now);
       if (parsed.warnings.length) {
         raise(ledger, {
@@ -126,8 +131,9 @@ export function createCatalogSync(d: CatalogSyncDeps): CatalogSync {
         const hash = removalHash(i.project, tip);
         if (ledger.saveCatalogVersion({ project: i.project, hash, folder: i.folder, entry: null, branch: base, sourceSha: tip, seenAt: now })) {
           ledger.recordEvent("catalog_read", { folder: i.folder, data: { project: i.project, hash, sha: tip, valid: true, removed: true } });
+          resolveKind(i.project, "catalog_changed", now);
           raise(ledger, {
-            project: i.project, folder: i.folder, source: "catalog", kind: "catalog_changed", key: i.project, severity: "normal",
+            project: i.project, folder: i.folder, source: "catalog", kind: "catalog_changed", key: hash, severity: "normal",
             title: `${i.project}: ${d.cfg().file} was removed`, detail: "- the file is gone from the base branch",
             facts: { project: i.project, hash, lines: 1, removed: 1 },
           }, now, { reopenOnChange: true });

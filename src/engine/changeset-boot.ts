@@ -210,6 +210,7 @@ export function compatChecker(d: CompatCheckDeps): NonNullable<CommandDeps["comp
       const pfolder = prov ? graph.entry(prov.project)?.folder : undefined;
       if (!prov || !pfolder) return { text: `No accepted provider for the API ${api}.` };
       const cfg = d.contracts();
+      if (!cfg.matrix.enabled) return { text: "The compatibility matrix is off (verify.contracts.matrix.enabled is false); no cell was run." };
       const max = cfg.matrix.maxCellsPerRun;
       const envs: readonly Environment[] = env ? [env] : ENVIRONMENTS;
       const tally: Record<string, number> = {};

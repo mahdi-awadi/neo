@@ -5,6 +5,8 @@
 // never reorders inside Arabic text (operator rule: numbers are always left-to-right).
 import type { DashDepGroup, DashDepPr, DashPrLink, TodoDetail } from "../../engine/dashboard";
 import { depCardLines } from "../../engine/deps-card-lines";
+import type { CsLine } from "../../engine/changeset-text";
+import { lineHtml as csLineHtml } from "./changeset-render";
 import type { Fmt } from "./history";
 
 type Cat = Record<string, unknown>;
@@ -70,6 +72,20 @@ function cardVars(i: NonNullable<CardSpec["i18n"]>, cat: Cat, f: Fmt): Record<st
   if (i.contextKey === "deps.card.context") {
     const shown: Record<string, string | number> = { ...vars, lineCount: Number(i.facts.lineCount ?? 0) };
     vars.lines = depCardLines(cat, shown);
+  } else if (i.contextKey === "cs.card.context") {
+    // The approval card stores its step lines as keys and params (`linesJson`); this catalogue words them.
+    let lines: CsLine[] = [];
+    try {
+      const parsed: unknown = JSON.parse(String(i.facts.linesJson ?? "[]"));
+      if (Array.isArray(parsed)) lines = parsed as CsLine[];
+    } catch { /* no lines: the card then fails closed to the stored text */ }
+    if (!lines.length) throw new Error("no card lines");
+    vars.lines = lines.map((l) => csLineHtml(l, f)).join("\n");
+  } else if (i.contextKey === "cs.leg.context") {
+    const part = (key: string, name: string, v: unknown): string => (v ? fill(cat, key, { [name]: f.iso(String(v)) }) : "");
+    vars.lines = [
+      part("cs.leg.change", "title", i.facts.title), part("cs.leg.detail", "detail", i.facts.detail), part("cs.leg.waitingOn", "projects", i.facts.waiting),
+    ].filter(Boolean).join("<br>");
   }
   return vars;
 }

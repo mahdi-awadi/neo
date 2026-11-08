@@ -100,6 +100,13 @@ describe("/changeset", () => {
     }
     expect(calls.length).toBe(1);
   });
+  test("review 18: retry and confirm accept a leg key with a colon", async () => {
+    expect(await run("/changeset retry 12 consumer:shop-web")).toBe("retried");
+    expect(await run("/changeset confirm 12 consumer:shop-web prod")).toBe("confirmed");
+    expect(calls).toEqual(["retry 12 consumer:shop-web chat:1", "confirm 12 consumer:shop-web prod chat:1"]);
+    expect(await run("/changeset retry 12 :bad")).toContain("Usage");
+  });
+
   test("confirm is refused for a non-admin and calls nothing", async () => {
     expect(await run("/changeset confirm 12 app prod", 999)).toContain("Admin only");
     expect(calls).toEqual([]);

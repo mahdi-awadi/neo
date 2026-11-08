@@ -28,7 +28,7 @@ import { createTargetList } from "./engine/memory-targets";
 import { repoTargets, runScan } from "./engine/producers/scan";
 import type { RepoTarget } from "./engine/history/repo-feed";
 import { DEFAULT_OBSERVABILITY_CFG } from "./engine/diagnose-cfg";
-import { attentionActions, runDigest, type AttentionAction } from "./engine/attention-actions";
+import { attentionActions, attentionDepsFrom, runDigest, type AttentionAction } from "./engine/attention-actions";
 import { createProjectNotes, DEFAULT_NOTES_CFG, noteNowText, notesWiring } from "./engine/project-notes";
 import { createConsultRunner } from "./engine/consult";
 import { SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
@@ -93,7 +93,8 @@ import { startWeb, type WebAppDeps } from "./frontends/web";
 import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
 import { createEscalationDesk } from "./engine/escalation";
-import { createCardActions } from "./engine/card-actions";
+import { createCardActions, currentAttentionStamp } from "./engine/card-actions";
+import { createCardInbox } from "./engine/card-inbox";
 import { makeLoopReply } from "./engine/loop-mirror";
 import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
@@ -292,7 +293,7 @@ async function main(): Promise<void> {
     const target = priority === "result" ? (cfg.decisionsChatId ?? admin.adminId()) : admin.adminId();
     if (!operatorApi || target === undefined) return;
     const hours = (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours;
-    const m = await operatorApi.sendMessage(target, text, buttons.length ? { reply_markup: attentionKeyboard(buttons, hours) } : {});
+    const m = await operatorApi.sendMessage(target, text, buttons.length ? { reply_markup: attentionKeyboard(buttons.map((b) => ({ ...b, stamp: currentAttentionStamp(ledger, b.id, Date.now()) })), hours) } : {});
     return { chatId: target, messageId: m.message_id };
   };
   // The tools catalogue (ADR-0044): its cards and the API relay behind `tool_api`. A load error is
@@ -992,6 +993,29 @@ async function main(): Promise<void> {
   const cards = createCardActions({
     ledger, registry, desk, bus, trace,
     answers: { worker: cfg.providers.ownWork, todo, ...(prWiring.engine ? { engine: prWiring.engine } : {}) },
+    plans: () => planDepsFrom({ ledger, postPlan, editPlan, trace, todo, registry }, cfg.plans),
+    attention: () => attentionDepsFrom({ ledger, registry, todo, trace, cfg, pr: prWiring, ...(deployFront.attention ? { deploy: deployFront.attention } : {}) }),
+    tools: () => ({ registry, ledger, cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG }),
+    // Customer inbox drafting and Send: behind the seam of card-inbox.ts (the history firewall keeps the inbox off card-actions' imports).
+    inbox: createCardInbox({
+      inbox,
+      briefDeps: (actor) => ({
+        cfg, ledger, registry, meter, usage, trust, trace,
+        reply: (_cid, text, project) =>
+          actor.surface === "telegram" && operatorApi && actor.chatId !== undefined
+            ? faults.contain("inbox.draftReply", () => sendOperatorLine(operatorApi, actor.chatId!, text, project, { toolSteps: cfg.telegramToolSteps }), { project })
+            : bus.mirror("web", { kind: "notice", text: project ? `#${project} ${text}` : text }),
+        askApproval: async () => "deny",
+        todo, lifecycle, cooldown,
+      }),
+      ...(gatewaySendUrl && cfg.agentIngressSecret ? { gateway: { url: gatewaySendUrl, secret: cfg.agentIngressSecret } } : {}),
+      patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG,
+      say: (text) => {
+        alertOperator(text);
+        bus.mirror("engine", { kind: "notice", text });
+      },
+      operatorChat: () => cfg.decisionsChatId ?? admin.adminId(),
+    }),
   });
   if (cfg.telegramToken) {
     const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, cards, lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);

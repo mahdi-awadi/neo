@@ -393,7 +393,7 @@ export function attentionKeyboard(items: Array<{ id: number; actions?: Attention
 // inbox item buttons: inbox-draft|edit|send:<id>:<draftVersion>
 ```
 
-- [ ] **Step 1: Write the failing tests**, by name and assertion:
+- [x] **Step 1: Write the failing tests**, by name and assertion:
   - plan: "Approve & build in the console resumes the held worker once; a Telegram Drop with stamp 'awaiting' is
     already, naming Approve & build and the console" (AC3.3).
   - plan: "Changes with a text answers the review decision and resumes the writer; Approve & build on that card is then
@@ -417,16 +417,16 @@ export function attentionKeyboard(items: Array<{ id: number; actions?: Attention
   - fence: "a customer-sourced escalation never reaches the desk: no row, no card, no announcement" (AC6.1).
   - fence: "the escalation action takes only allow or deny for one id" (AC6.3).
   - Telegram: "callback data stays within 64 bytes for the longest plan, attention and inbox buttons".
-- [ ] **Step 2: Run the new tests.** Expected: FAIL.
-- [ ] **Step 3: Write the four handlers and the stamp helpers** (spec §3.2, §3.4).
-- [ ] **Step 4: Thread `by` through `plans.ts`;** add `PlanCard.state`; write `attentionDepsFrom`.
-- [ ] **Step 5: Switch the company's `decision` and `plan` tools** to the claim and `by`.
-- [ ] **Step 6: Switch Telegram's plan, attention, tool and inbox taps to `apply`;** stamps in the keyboards; delete
+- [x] **Step 2: Run the new tests.** Expected: FAIL.
+- [x] **Step 3: Write the four handlers and the stamp helpers** (spec §3.2, §3.4).
+- [x] **Step 4: Thread `by` through `plans.ts`;** add `PlanCard.state`; write `attentionDepsFrom`.
+- [x] **Step 5: Switch the company's `decision` and `plan` tools** to the claim and `by`.
+- [x] **Step 6: Switch Telegram's plan, attention, tool and inbox taps to `apply`;** stamps in the keyboards; delete
   `sendingInbox`, the attention deps builder and the inline plan resume.
-- [ ] **Step 7: Make the web channel's plan, attention and tool methods and the three inbox routes thin calls to
+- [x] **Step 7: Make the web channel's plan, attention and tool methods and the three inbox routes thin calls to
   `apply`.**
-- [ ] **Step 8: Run the full `bun test` and `bunx tsc --noEmit`.** Expected: PASS.
-- [ ] **Step 9: Commit:** `feat(cards): plans, attention items, tool calls and inbox items on the one path (ADR-0102)`.
+- [x] **Step 8: Run the full `bun test` and `bunx tsc --noEmit`.** Expected: PASS.
+- [x] **Step 9: Commit:** `feat(cards): plans, attention items, tool calls and inbox items on the one path (ADR-0102)`.
 
 ---
 

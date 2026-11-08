@@ -56,7 +56,7 @@ const stateChip = (state: string, f: Fmt, leg = false): string =>
 const list = (xs: readonly string[], wrap: (s: string) => string): string => xs.map(wrap).join(", ");
 
 /** One card line in words. The keys are the engine's (`changeset-text.ts csCardView`). */
-function lineHtml(l: CsLine, f: Fmt): string {
+export function lineHtml(l: CsLine, f: Fmt): string {
   const p = l.params;
   const name = l.key.slice("cs.card.".length);
   const arr = (v: unknown): string[] => (Array.isArray(v) ? v : []);
@@ -64,7 +64,7 @@ function lineHtml(l: CsLine, f: Fmt): string {
     return f.tx(l.key, { id: f.ltr(`#${p.id}`), title: f.iso(p.title), kind: word("cs.kind", KINDS, String(p.kind), f), provider: f.iso(p.provider) });
   }
   if (name.startsWith("step.")) {
-    return f.tx(l.key, { seq: f.ltr(p.seq as number), projects: list(arr(p.projects), f.iso), envs: list(arr(p.envs), f.ltr) });
+    return f.tx(l.key, { seq: f.ltr(p.seq as number), prev: f.ltr(Number(p.prev ?? (p.seq as number) - 1)), projects: list(arr(p.projects), f.iso), envs: list(arr(p.envs), f.ltr) });
   }
   if (name === "affected") {
     const items = arr(p.items).map((x) => {

@@ -274,9 +274,9 @@ describe("the planner's reads", () => {
 });
 
 describe("/compat <api> check", () => {
-  function setup(maxCells = 40) {
+  function setup(maxCells = 40, enabled = true) {
     const w = world();
-    const contracts: ContractsCfg = { ...DEFAULT_CONTRACTS_CFG, matrix: { ...DEFAULT_CONTRACTS_CFG.matrix, maxCellsPerRun: maxCells } };
+    const contracts: ContractsCfg = { ...DEFAULT_CONTRACTS_CFG, matrix: { ...DEFAULT_CONTRACTS_CFG.matrix, maxCellsPerRun: maxCells, enabled } };
     const calls: Array<{ consumer: string; env: string; sha: string; hash: string }> = [];
     const cached = new Set<string>();
     const hub = { verifyCell: async (c: { consumer: string; env: string; sha: string; contract: { hash: string } }) => {
@@ -286,6 +286,14 @@ describe("/compat <api> check", () => {
     const check = compatChecker({ ledger: w.ledger, registry: w.registry as never, git: realGit, hub, contracts: () => contracts });
     return { w, calls, cached, check };
   }
+  test("review: matrix.enabled false runs no cell and says so", async () => {
+    const { w, calls, check } = setup(40, false);
+    const p = git(w.shop, "rev-parse", "HEAD");
+    w.setLive("shop", "prod", p); w.setLive("shop-web", "prod", git(w.web, "rev-parse", "HEAD"));
+    const r = await check.check("shop-api", undefined, "chat:1");
+    expect(calls).toEqual([]);
+    expect(r.text).toContain("matrix.enabled");
+  });
   test("runs the provider's live contract against each consumer's live commit, per environment that has both", async () => {
     const { w, calls, check } = setup();
     const p = git(w.shop, "rev-parse", "HEAD");

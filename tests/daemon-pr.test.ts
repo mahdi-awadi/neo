@@ -146,10 +146,12 @@ describe("daemon wiring (source)", () => {
   });
   test("both frontends get pr wiring and answer an engine decision through answerEngineDecision", () => {
     expect(daemon).toMatch(/pr: prWiring/);
-    expect(daemon.match(/pr: prWiring/g)?.length).toBe(2); // telegram reload + web deps
+    expect(daemon.match(/pr: prWiring/g)?.length).toBe(3); // telegram reload + web deps + the card path's attention deps (ADR-0102)
     expect(web).toMatch(/pr: deps\.pr/);
-    expect(telegram).toContain("answerEngineDecision(");
-    expect(webChannel).toContain("answerEngineDecision(");
+    // Both frontends answer through the one action path, which owns the engine-decision call (ADR-0102).
+    expect(readFileSync(new URL("../src/engine/card-actions.ts", import.meta.url), "utf8")).toContain("answerEngineDecision(");
+    expect(telegram).toContain("cards.apply(");
+    expect(webChannel).toContain("cards.apply(");
   });
   test("boot: resendClaimed and the pending-round submit run through bootPrReconcile, contained", () => {
     expect(daemon.match(/bootPrReconcile\(/g)?.length).toBe(1);

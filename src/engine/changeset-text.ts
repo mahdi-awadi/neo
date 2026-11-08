@@ -5,7 +5,7 @@
  * no English). Every id, step number, sha, count, environment and date is an LTR isolate (`ltrIsolate`).
  * Modelled on deploy-card.ts.
  */
-import { ltrIsolate as ltr, stripControl } from "./bidi";
+import { ltrIsolate as ltr, numbersLtrText, stripControl } from "./bidi";
 import { TELEGRAM_MAX } from "./format";
 import { DECISION_LIMITS, type DecisionInput } from "./structured-question";
 import type { ChangesetKind, ChangesetState, LegDecisionWhy, LegRole, LegState } from "./changeset-types";
@@ -111,7 +111,7 @@ function stepLines(f: CsFacts): string[] {
 function affectedLine(f: CsFacts): string | undefined {
   if (!f.affected?.length) return undefined;
   const parts = f.affected.slice(0, MAX_ITEMS).map((a) => `${cap(a.project, 60)} (it depends on ${cap(a.via, 60)})`);
-  return `Also affected, not changed here: ${parts.join(", ")}. ${f.affected.length === 1 ? "It is" : "They are"} checked before the old form goes.`;
+  return `Also affected, not changed here: ${parts.join(", ")}. A project that uses this API is checked against its contract before the old form goes. A project that only depends on one of these is not checked.`;
 }
 function checksLine(f: CsFacts): string | undefined {
   if (!f.checks?.length) return undefined;
@@ -199,14 +199,15 @@ export function csLegButtons(d: CsLegDecisionFacts & { hash: string }): Array<Ar
 
 export type CsMove = "ready" | "live" | "failed" | "skipped" | "paused";
 export function csThreadLine(f: Pick<CsFacts, "id" | "title" | "envs">, l: CsLegFacts, move: CsMove): string {
-  const head = `Change-set ${ltr(f.id)}, ${stepOf(l).toLowerCase()} (${cap(l.project, 60)})`;
+  const head = `Change-set ${ltr(f.id)}, ${stepOf(l).toLowerCase()} (${ltr(cap(l.project, 60))})`;
+  const why = (r: string): string => numbersLtrText(cap(r, 160));
   const sha = l.sha ? ` at ${ltr(short(l.sha))}` : "";
   switch (move) {
     case "ready": return `${head}: done${sha}. Make it live in ${envs(f.envs)}.`;
     case "live": return `${head}: live${sha}.`;
-    case "failed": return `${head}: failed${l.reason ? ` (${cap(l.reason, 160)})` : ""}. Waiting for your decision.`;
-    case "skipped": return `${head}: skipped${l.reason ? ` (${cap(l.reason, 160)})` : ""}.`;
-    case "paused": return `${head}: paused${l.waitsOn?.length ? `, it waits on ${names(l.waitsOn)}` : ""}.`;
+    case "failed": return `${head}: failed${l.reason ? ` (${why(l.reason)})` : ""}. Waiting for your decision.`;
+    case "skipped": return `${head}: skipped${l.reason ? ` (${why(l.reason)})` : ""}.`;
+    case "paused": return `${head}: paused${l.waitsOn?.length ? `, it waits on ${and(l.waitsOn, ltr)}` : ""}.`;
   }
 }
 /** The `result` line when the change-set ends. */
@@ -269,7 +270,7 @@ export function csCardView(f: CsFacts): CsCardView {
     if (done.has(grp)) continue;
     done.add(grp);
     const projects = l.role === "consumer" ? legsOf(f, l.seq).filter((x) => x.role === "consumer").map((x) => x.project) : [l.project];
-    add(`step.${l.role}`, { seq: l.seq, projects, envs: f.envs });
+    add(`step.${l.role}`, { seq: l.seq, prev: l.seq - 1, projects, envs: f.envs });
   }
   if (f.affected?.length) add("affected", { items: f.affected.slice(0, MAX_ITEMS).map((a) => `${a.project}|${a.via}`), count: f.affected.length });
   if (f.checks?.length) for (const c of f.checks.slice(0, MAX_ITEMS)) add(`checks.${c.side}`, { project: c.project, count: c.count });

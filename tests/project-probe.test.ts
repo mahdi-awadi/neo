@@ -384,3 +384,29 @@ test("deploy_seen: a project with no deployedVersionUrl records nothing", async 
   await runScan(d);
   expect(d.ledger.deployHistory("gold", 10)).toEqual([]);
 });
+
+test("review 13: a deployed sha missing from the repo triggers one throttled fetch, then the probe reads it", async () => {
+  const { dir, shas } = repo();
+  const missing = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+  const url = serve({ "/v": { body: JSON.stringify({ version: missing }) } });
+  const calls: string[][] = [];
+  const real = createGitRead({ timeoutMs: 10_000 });
+  let fetched = false;
+  const read: GitRead = {
+    git: async (f, a) => {
+      calls.push(a);
+      if (a[0] === "fetch") { fetched = true; return { ok: true, out: "", err: "" }; }
+      if (a[0] === "rev-parse" && a.some((x) => x.startsWith(missing))) return fetched ? real.git(f, ["rev-parse", shas[2]!]) : { ok: false, out: "", err: "" };
+      return real.git(f, a);
+    },
+    gh: async () => ({ ok: false, out: "", err: "none" }),
+  };
+  const o = { read, folder: dir, cfg: { deployedVersionUrl: `${url}/v` }, branch: "main", timeoutMs: 5_000, now: NOW };
+  const first = await probeDeploy(o);
+  expect(calls.filter((a) => a[0] === "fetch").length).toBe(1);
+  expect(first.error).toBeUndefined();
+  fetched = false;
+  const second = await probeDeploy({ ...o, now: NOW + 1000 });
+  expect(calls.filter((a) => a[0] === "fetch").length).toBe(1); // throttled
+  expect(second.error).toMatch(/not in this repo/);
+});

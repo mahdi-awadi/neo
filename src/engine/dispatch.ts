@@ -3233,7 +3233,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             if (!live || line?.role !== "user" || (line.surface !== "telegram" && line.surface !== "web")) {
               return { content: [{ type: "text" as const, text: "Not done — `plan` acts only on the operator's own message (the one you are answering now). Ask the operator to tap the plan card." }] };
             }
-            const r = await applyPlanAction(planDepsFrom(deps, deps.plans), args.id, args.action, undefined, { canResume: false });
+            const r = await applyPlanAction(planDepsFrom(deps, deps.plans), args.id, args.action, undefined, { canResume: false, by: { via: "company" } });
             if (r.ok) deps.ledger.recordEvent("plan_chat_action", { cause: live, data: { planId: args.id, action: args.action, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });
             return { content: [{ type: "text" as const, text: r.text }] };
           },
@@ -3264,7 +3264,12 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
               return text("Not done — `decision` acts only on the operator's own message (the one you are answering now). Ask the operator to answer on the card.");
             }
             const dec = deps.ledger.decisionByPrefix(args.id);
-            if (!dec || !answerable(dec)) return text(`Not done — no open decision #${args.id.slice(0, 8)}.`);
+            if (!dec) return text(`Not done — no open decision #${args.id.slice(0, 8)}.`);
+            if (!answerable(dec)) {
+              // A card answered first (ADR-0102): say where, so the operator's chat answer is not taken for the one that stands.
+              const where = dec.answeredVia === "telegram" ? "Telegram" : dec.answeredVia === "web" ? "the console" : undefined;
+              return text(where ? `Not done — #${dec.id.slice(0, 8)} was already answered on ${where}${dec.answer ? `: ${dec.answer.slice(0, 200)}` : ""}. Nothing was resumed.` : `Not done — no open decision #${args.id.slice(0, 8)}.`);
+            }
             // One shared rule (textAnswerRefusal, also the console's): an approval or an alert is answered by its
             // card's Allow/Deny or OK, which releases the waiting tool call; a plan card follows its plan.
             const refusal = textAnswerRefusal(dec, deps.ledger);
@@ -3276,7 +3281,12 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             // The answer is the operator's; a continuation parked on it resumes through the queue. No
             // one-shot focus is set here (that is the frontends' answer path, which sends the next line):
             // the dispatcher dispatches the resume brief itself (ADR-0054 review).
-            deps.ledger.resolveDecision(dec.id, args.answer);
+            // The conditional claim decides against a card answered first (ADR-0102): the loser says where.
+            const claim = deps.ledger.claimDecision(dec.id, args.answer, { via: "company" }, { from: ["open", "expired"] });
+            if (!claim.won) {
+              const first = claim.row;
+              return text(`Not done — #${dec.id.slice(0, 8)} was already answered${first?.answeredVia ? ` on ${first.answeredVia === "web" ? "the console" : first.answeredVia}` : ""}${first?.answer ? `: ${first.answer.slice(0, 200)}` : ""}. Nothing was resumed.`);
+            }
             const parked = !!todoQueue.decisionAnswered(dec.id, dec.question, args.answer);
             const resumed = !parked && dec.folder ? { brief: repliedContextBrief(dec.question, args.answer) } : undefined;
             deps.ledger.recordEvent("decision_chat_answer", { cause: live, data: { id: dec.id, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });

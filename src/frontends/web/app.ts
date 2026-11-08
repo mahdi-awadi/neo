@@ -1768,11 +1768,11 @@ function renderProjectPane(v: Any): void {
 /** The kinds the verification step raises (ADR-0085): they carry their own taps, not a worker brief. */
 const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailable", "verdict_stale", "host_drift", "host_unknown_op", "catalog_changed", "catalog_conflict", "catalog_invalid", "catalog_ignored", "catalog_dangling", "catalog_cycle"]);
 /** Text facts read left to right: a version string (W5). */
-const LTR_TEXT_FACTS = new Set(["version", "minVersion", "ref", "name", "others"]);
+const LTR_TEXT_FACTS = new Set(["sha", "version", "minVersion", "ref", "name", "others"]);
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why", "lines", "bytes", "notLoaded", "host", "env", "fails", "version", "minVersion", "freeMb", "minMb", "services", "ref", "name", "others"];
+const ATT_FACTS = ["sha", "age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why", "lines", "bytes", "notLoaded", "host", "env", "fails", "version", "minVersion", "freeMb", "minMb", "services", "ref", "name", "others"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay

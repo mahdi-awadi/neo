@@ -70,6 +70,16 @@ test("a failing cell raises compat_broken on the consumer with the reported fact
   expect(open(ledger, "shop-admin")).toEqual([]);
 });
 
+test("review: matrix.enabled false runs nothing and raises nothing", async () => {
+  const ledger = openLedger(":memory:");
+  const { s, runs } = seam({ "shop-web:prod": "fail" });
+  const r = await compatMatrixGate(loop(), ctx(), { ledger, now: () => NOW, compat: { ...s, enabled: () => false } });
+  expect(r).toMatchObject({ fire: false });
+  expect(r).not.toHaveProperty("error");
+  expect(runs).toEqual([]);
+  expect(open(ledger, "shop-web")).toEqual([]);
+});
+
 test("a later pass resolves the broken item", async () => {
   const ledger = openLedger(":memory:");
   await compatMatrixGate(loop(), ctx(), { ledger, now: () => NOW, compat: seam({ "shop-web:prod": "fail" }).s });

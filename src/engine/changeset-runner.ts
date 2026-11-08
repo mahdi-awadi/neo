@@ -418,16 +418,18 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   // ---- cards ----
   function approvalCard(cs: ChangesetRow, legs: readonly LegRow[]): EngineCard {
     const f = csFacts(cs, legs, true);
+    const cardLines = csCardView(f).lines.filter((l) => l.key !== "cs.card.title" && l.key !== "cs.card.state");
     return {
       kind: "changeset", ref: approvalRef(cs), titleKey: "cs.card.title", contextKey: "cs.card.context",
-      facts: { id: cs.id, title: cap(cs.title, 100), kind: cs.kind, provider: cs.provider },
+      // `linesJson`: the step lines as catalogue keys and params, so the console words them in its own language.
+      facts: { id: cs.id, title: cap(cs.title, 100), kind: cs.kind, provider: cs.provider, linesJson: JSON.stringify(cardLines) },
       options: [
         { id: "approve", labelKey: "cs.card.button.approve", explanationKey: "cs.card.explain.approve" },
         { id: "reject", labelKey: "cs.card.button.reject", explanationKey: "cs.card.explain.reject" },
       ],
       recommended: { id: "approve", reasonKey: "cs.card.reason.approve" },
       expand: (cat) => ({
-        lines: csCardView(f).lines.filter((l) => l.key !== "cs.card.title" && l.key !== "cs.card.state").map((l) => lineText(cat, l)).join("\n"),
+        lines: cardLines.map((l) => lineText(cat, l)).join("\n"),
       }),
     };
   }
@@ -633,7 +635,20 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     event("changeset_state", { id: cs.id, from: cs.state, to, reason: cap(reason, 200) }, cs);
     if (!FINAL_CHANGESET_STATES.includes(to)) return;
     const cur = ledger.changesetById(cs.id) ?? cs;
+    if (to === "expired") cancelLegs(cur);
     finish(cur, to === "done" ? "changeset_done" : to === "expired" ? "changeset_expired" : "changeset_cancelled");
+  }
+  /** The change-set ended without finishing: its held, paused, queued and failed legs end `cancelled` (the machine's cancel
+   *  rule, spec §5.5), a queued leg's todo is cancelled through the queue. A running leg is never killed. */
+  function cancelLegs(cs: ChangesetRow): void {
+    const legs = ledger.legsOf(cs.id);
+    for (const a of cancelActions(legs)) {
+      if (a.do !== "leg") continue;
+      const leg = legs.find((l) => l.key === a.leg);
+      if (!leg) continue;
+      if (leg.state === "queued" && leg.todoId !== undefined) { try { d.queue.cancel(leg.todoId); } catch { /* the todo may be gone */ } }
+      moveLeg(cs, leg, "cancelled", "the change-set was cancelled");
+    }
   }
   /** The end of a change-set: handoffs gone, notices resolved, open cards closed, one result line. */
   function finish(cs: ChangesetRow, eventKind: string): void {
@@ -852,6 +867,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     let budget = contracts.matrix.maxCellsPerRun;
     const cells: GateRecord["cells"] = [];
     const prev = leg.gate?.confirmed ?? [];
+    if (!contracts.matrix.enabled) return { cells, confirmed: [...prev] }; // `verify.contracts.matrix.enabled: false`: no cell runs
     for (const api of cs.apis) {
       const prov = graph.providerOf(api);
       const text = prov && leg.headSha ? await contractAt(d.git, leg.folder, leg.headSha, prov.api.contract, contracts.maxFileBytes) : undefined;
@@ -1015,7 +1031,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       if ("existing" in ins) return { ok: true, id: ins.existing, text: `already proposed as cs-${ins.existing}` };
       for (const old of ins.supersededIds) {
         const row = ledger.changesetById(old);
-        if (row) { closeCards(row, ledger.legsOf(old), `replaced by change-set ${ins.id}`); event("changeset_superseded", { id: old, by: ins.id }, row); }
+        if (row) { cancelLegs(row); closeCards(row, ledger.legsOf(old), `replaced by change-set ${ins.id}`); event("changeset_superseded", { id: old, by: ins.id }, row); }
       }
       const cs = ledger.changesetById(ins.id)!;
       event("changeset_proposed", { id: cs.id, kind: cs.kind, provider: cs.provider, apis: cs.apis, legs: r.plan.legs.length }, cs);
@@ -1054,6 +1070,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     const now = d.now();
     if (answer.optionId === "reject") {
       if (!ledger.transitionChangeset(cs.id, ["proposed"], "rejected", { outcome: "rejected by the operator" }, now)) return `Change-set ${cs.id} is already ${ledger.changesetById(cs.id)?.state}.`;
+      cancelLegs(cs);
       event("changeset_rejected", { id: cs.id }, cs);
       return csResultLine({ id: cs.id, title: cs.title, state: "rejected" });
     }
@@ -1069,6 +1086,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     }
     if (why !== undefined) {
       if (ledger.transitionChangeset(cs.id, ["proposed"], "superseded", { outcome: cap(why, 300) }, now)) {
+        cancelLegs(cs);
         event("changeset_superseded", { id: cs.id, reason: cap(why, 200) }, cs);
         say(`Change-set ${cs.id} was not started: ${cap(why, 300)}.`, cs);
       }
@@ -1192,14 +1210,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       if (!ledger.transitionChangeset(id, ["proposed", "running", "needs_operator"], "cancelled", { outcome: `cancelled by ${by}` }, now)) {
         return { ok: false, text: `Change-set ${id} already changed.` };
       }
-      const legs = ledger.legsOf(id);
-      for (const a of cancelActions(legs)) {
-        if (a.do !== "leg") continue;
-        const leg = legs.find((l) => l.key === a.leg);
-        if (!leg) continue;
-        if (leg.state === "queued" && leg.todoId !== undefined) { try { d.queue.cancel(leg.todoId); } catch { /* the todo may be gone */ } }
-        moveLeg(cs, leg, "cancelled", "the change-set was cancelled");
-      }
+      cancelLegs(cs);
       const cur = ledger.changesetById(id) ?? cs;
       finish(cur, "changeset_cancelled");
       event("changeset_cancelled", { id, by }, cs);

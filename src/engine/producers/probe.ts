@@ -144,7 +144,12 @@ export async function fetchDeployedSha(o: { url: string; path?: string; timeoutM
 
 /** The deployed-version probe for one repo. `branch` is the deploy branch (config `deployBranch`, else
  *  the git producer's base branch); undefined = none known, an error. */
-export async function probeDeploy(o: { read: GitRead; folder: string; cfg: ProjectCfg; branch: string | undefined; timeoutMs: number; now: number; fetch?: Fetcher }): Promise<DeployMeta> {
+/** When the probe last fetched a folder (a deployed merge commit lives on the remote until it is fetched). */
+const lastFetchAt = new Map<string, number>();
+/** At most one fetch per folder per this long, however often the probe runs. */
+export const PROBE_FETCH_EVERY_MS = 10 * 60_000;
+
+export async function probeDeploy(o: { read: GitRead; folder: string; cfg: ProjectCfg; branch: string | undefined; timeoutMs: number; now: number; fetch?: Fetcher; fetchEveryMs?: number }): Promise<DeployMeta> {
   const url = o.cfg.deployedVersionUrl;
   const path = o.cfg.deployedVersionPath ?? DEFAULT_DEPLOYED_VERSION_PATH;
   const fail = (error: string, extra: Partial<DeployMeta> = {}): DeployMeta => ({ at: o.now, ...(o.branch ? { branch: o.branch } : {}), ...extra, error: redactUrls(error) });
@@ -164,7 +169,16 @@ export async function probeDeploy(o: { read: GitRead; folder: string; cfg: Proje
     if (!o.branch) return fail("no deploy branch known (set deployBranch)");
     const sha = value.toLowerCase();
     // The sha is plain hex (checked above), so neither argument can read as an option.
-    const full = await o.read.git(o.folder, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+    let full = await o.read.git(o.folder, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+    if (!full.ok || !full.out.trim()) {
+      // A deployed GitHub merge commit is not here until the remote is fetched: fetch (throttled), ask once more.
+      const last = lastFetchAt.get(o.folder);
+      if (last === undefined || o.now - last >= (o.fetchEveryMs ?? PROBE_FETCH_EVERY_MS)) {
+        lastFetchAt.set(o.folder, o.now);
+        const f = await o.read.git(o.folder, ["fetch", "--no-tags", "origin"]);
+        if (f.ok) full = await o.read.git(o.folder, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+      }
+    }
     if (!full.ok || !full.out.trim()) return fail(`deployed sha ${sha} is not in this repo (fetch it?)`);
     const fullSha = full.out.trim();
     const c = await o.read.git(o.folder, ["rev-list", "--count", `${fullSha}..${o.branch}`]);

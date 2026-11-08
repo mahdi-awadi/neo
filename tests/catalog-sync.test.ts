@@ -329,3 +329,47 @@ test("every catalogue kind is classed (spec 10.4) with AR and EN badge and reaso
   }
   for (const k of ["catalog_changed", "catalog_conflict"]) for (const cat of [en, ar] as any[]) expect(typeof cat.att.next[k]).toBe("string");
 });
+
+test("review 12: a tap on version 1's card is refused after version 2 arrives; v2 has its own card", async () => {
+  const { dir } = repo("shop", yaml("shop"));
+  const r = rig();
+  await r.sync.step({ folder: dir, project: "shop", base: "main" });
+  const [card] = open(r.ledger, "shop", "catalog_changed");
+  writeFileSync(join(dir, "neo.yaml"), yaml("shop", "  owner: team-b\n"));
+  commit(dir, "v2");
+  r.tick();
+  await r.sync.step({ folder: dir, project: "shop", base: "main" });
+  const res = await applyAttentionAction({ ledger: r.ledger, snoozeMs: 1 }, card!.id, "accept", r.now());
+  expect(res.ok).toBe(false);
+  expect(r.ledger.acceptedCatalogs()).toEqual([]);
+  const cards = open(r.ledger, "shop", "catalog_changed");
+  expect(cards.length).toBe(1);
+  expect(cards[0]!.id).not.toBe(card!.id);
+  const res2 = await applyAttentionAction({ ledger: r.ledger, snoozeMs: 1 }, cards[0]!.id, "accept", r.now());
+  expect(res2.ok).toBe(true);
+  expect((r.ledger.acceptedCatalogs()[0]!.entry as { owner?: string }).owner).toBe("team-b");
+});
+
+test("review LOW: a revert to an already seen hash is a new waiting version with its own card", async () => {
+  const { dir } = repo("shop", yaml("shop"));
+  const r = rig();
+  await r.sync.step({ folder: dir, project: "shop", base: "main" });
+  const A = r.ledger.catalogVersions("shop")[0]!.hash;
+  answerCatalog(r.ledger, { project: "shop", hash: A, how: "accept", by: "op", now: r.now() });
+  writeFileSync(join(dir, "neo.yaml"), yaml("shop", "  owner: b\n"));
+  commit(dir, "b");
+  r.tick();
+  await r.sync.step({ folder: dir, project: "shop", base: "main" });
+  const B = r.ledger.catalogVersions("shop")[0]!.hash;
+  answerCatalog(r.ledger, { project: "shop", hash: B, how: "accept", by: "op", now: r.now() });
+  writeFileSync(join(dir, "neo.yaml"), yaml("shop"));
+  commit(dir, "revert to a");
+  r.tick();
+  await r.sync.step({ folder: dir, project: "shop", base: "main" });
+  expect(r.ledger.catalogVersions("shop")[0]!.hash).toBe(A);
+  const cards = open(r.ledger, "shop", "catalog_changed");
+  expect(cards.length).toBe(1);
+  expect((cards[0]!.facts as { hash: string }).hash).toBe(A);
+  expect(answerCatalog(r.ledger, { project: "shop", hash: A, how: "accept", by: "op", now: r.now() }).ok).toBe(true);
+  expect(r.ledger.acceptedCatalogs()[0]!.hash).toBe(A);
+});

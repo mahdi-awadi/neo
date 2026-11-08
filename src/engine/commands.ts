@@ -1711,6 +1711,8 @@ const COMPAT_USAGE = "Usage: /compat <api> [env] [check]";
 const CS_ID = /^(?:cs-)?#?(\d{1,15})$/;
 const CS_HANDOFF_MAX = 3500;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+/** A leg key: role and project, e.g. `consumer:shop-web`. */
+const LEG_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const HASH_RE = /^[0-9a-f]{8,64}$/;
 
 const csId = (v: string | undefined): number | undefined => {
@@ -1736,13 +1738,13 @@ function changesetCommand(args: string, chatId: number, deps: CommandDeps): Comm
   }
   if (a === "retry") {
     const id = csId(b);
-    if (id === undefined || !c || extra.length || !NAME_RE.test(c)) return { text: CS_USAGE };
+    if (id === undefined || !c || extra.length || !LEG_RE.test(c)) return { text: CS_USAGE };
     return later(runner.retryLeg(id, c, by), "retry");
   }
   if (a === "confirm") {
     const id = csId(b);
     const [leg, env, ...more] = [c, ...extra];
-    if (id === undefined || !leg || !env || more.length || !NAME_RE.test(leg) || !isEnv(env)) return { text: CS_USAGE };
+    if (id === undefined || !leg || !env || more.length || !LEG_RE.test(leg) || !isEnv(env)) return { text: CS_USAGE };
     return { text: runner.confirmLeg(id, leg, env, by).text };
   }
   const id = csId(a);

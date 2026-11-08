@@ -1206,6 +1206,10 @@ export interface Ledger {
   saveCatalogVersion(v: NewCatalogVersion): boolean;
   /** The project's versions, newest seen first. */
   catalogVersions(project: string): CatalogVersionRow[];
+  /** The file is back at a version seen before (a revert): make it the newest seen again. A version that is not the
+   *  newest accepted one loses its old answer and waits for a new one. Returns `waiting` or `current` (the accepted
+   *  version itself), or false when the version is unknown. */
+  revisitCatalogVersion(project: string, hash: string, at: number): "waiting" | "current" | false;
   /** The newest accepted version per project. A project whose newest accepted version is a removal (`entry` null) is dropped. */
   acceptedCatalogs(): CatalogVersionRow[];
   /** The newest version of each project when nobody has answered it yet (accept or reject), including a first version. */
@@ -4145,6 +4149,19 @@ export function openLedger(
     },
     catalogVersions(project) {
       return (db.query(`SELECT * FROM catalog_versions WHERE project = ? ORDER BY seen_at DESC, rowid DESC`).all(project) as Array<Record<string, unknown>>).map(mapCatalogVersion);
+    },
+    revisitCatalogVersion(project, hash, at) {
+      return db.transaction(() => {
+        const row = db.query(`SELECT rowid AS rid, accepted_at FROM catalog_versions WHERE project = ? AND hash = ?`).get(project, hash) as { rid: number; accepted_at: number | null } | null;
+        if (!row) return false as const;
+        const latest = db.query(`SELECT rowid AS rid FROM catalog_versions WHERE project = ? AND accepted_at IS NOT NULL ORDER BY accepted_at DESC, rowid DESC LIMIT 1`).get(project) as { rid: number } | null;
+        if (latest?.rid === row.rid) {
+          db.query(`UPDATE catalog_versions SET seen_at = ? WHERE rowid = ?`).run(at, row.rid);
+          return "current" as const;
+        }
+        db.query(`UPDATE catalog_versions SET seen_at = ?, accepted_at = NULL, accepted_by = NULL, rejected_at = NULL, rejected_by = NULL WHERE rowid = ?`).run(at, row.rid);
+        return "waiting" as const;
+      })();
     },
     acceptedCatalogs() {
       const rows = db

@@ -2,7 +2,7 @@
 // it translates Telegram updates into handleOrder() calls and renders escalations as
 // Allow/Deny inline buttons. All the logic lives in engine/pipeline.ts (tested); this
 // file is I/O wiring, verified at the daemon e2e step.
-import { controlTool, DEFAULT_TOOL_CONTROL_CFG, parseToolCallback, type ToolNotices } from "../engine/tool-control";
+import { DEFAULT_TOOL_CONTROL_CFG, parseToolCallback, type ToolNotices } from "../engine/tool-control";
 import type { ProjectNotes } from "../engine/project-notes";
 import type { Catalogue } from "../engine/tools-catalogue";
 import type { TaskHistory } from "../engine/history/index";
@@ -10,7 +10,8 @@ import type { VerifyHub } from "../engine/verify-hub";
 import type { ConsultRunner } from "../engine/project-notes";
 import { forgetReply } from "../engine/history/operator";
 import { randomBytes } from "node:crypto";
-import { applyAttentionAction, isAttentionAction, attentionLabel, type AttentionAction, type PrWiring } from "../engine/attention-actions";
+import { currentAttentionStamp } from "../engine/card-actions";
+import { attentionDepsFrom, isAttentionAction, attentionLabel, type AttentionAction, type PrWiring } from "../engine/attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "../engine/producers/engine";
 import { Api, Bot, GrammyError, InlineKeyboard, InputFile, type Context } from "grammy";
 import type { ApiClientOptions } from "grammy";
@@ -35,7 +36,7 @@ import { createMessageRoutes, type MessageRoutes } from "../engine/message-route
 import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply } from "../engine/reply-routing";
 import { createCardActions, type ActionResult, type CardActions, type DecisionAnswer } from "../engine/card-actions";
-import { resultText, translator } from "../engine/card-text";
+import { resultLine, resultText, translator } from "../engine/card-text";
 import { WEB_CHAT } from "../engine/chats";
 import EN from "./web/locales/en/console.json";
 import { handleDeployTap, type TelegramDeployCards } from "../engine/deploy-taps";
@@ -44,8 +45,9 @@ import type { DeployRunner } from "../engine/deploy-runner";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop, operatorLoopShouldStop } from "../engine/loops";
-import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
-import { customerLauncher, TaintedIsolationUnavailable, type IngressDeps } from "../engine/ingress";
+import { renderInboxItem, type InboxListEntry } from "../engine/inbox-actions";
+import { createCardInbox } from "../engine/card-inbox";
+import { customerLauncher, type IngressDeps } from "../engine/ingress";
 import { deliverChunked, projectHashtag } from "../engine/format";
 import { createFloodGate, isToolStepLine, type FloodGate } from "./telegram-flood";
 import { handleToolCardTap } from "./telegram-tool-cards";
@@ -53,11 +55,11 @@ import { knownIds, type LineIds, type OperatorBus, type OperatorSink } from "../
 import { refSuffix, type Cause, type Trace } from "../engine/trace";
 import type { ReplyMeta } from "../engine/pipeline";
 import { surfaceFor, routeChat, priorityBadge, accentPrefix, type Priority } from "../engine/priority";
-import { createEscalationDesk, patientApproval, type EscalationDesk, type EscalationDeskDeps } from "../engine/escalation";
+import { createEscalationDesk, type EscalationDesk, type EscalationDeskDeps } from "../engine/escalation";
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { ApiCooldown } from "../engine/api-retry";
 import { faults } from "../engine/fault";
-import { applyPlanAction, isPlanAction, planDepsFrom, PLAN_LABELS, type EditPlanCard, type PlanAction, type PostPlan } from "../engine/plans";
+import { isPlanAction, planDepsFrom, PLAN_LABELS, type EditPlanCard, type PlanAction, type PlanState, type PostPlan } from "../engine/plans";
 import type { PlanStatus } from "../engine/ledger";
 import { answerable } from "../engine/decision-settle";
 import type { ApiWaits } from "../engine/api-wait";
@@ -343,6 +345,24 @@ export function createTelegramBot(
     createCardActions({
       ledger, registry, desk, ...(bus ? { bus } : {}), ...(reload?.trace ? { trace: reload.trace } : {}),
       answers: { worker: cfg.providers.ownWork, ...(reload?.todo ? { todo: reload.todo } : {}), ...(reload?.pr?.engine ? { engine: reload.pr.engine } : {}) },
+      plans: () => planDeps(),
+      attention: () => attentionDepsFrom({ ledger, registry, todo: reload?.todo, trace, cfg, ...(reload?.pr ? { pr: reload.pr } : {}), ...(reload?.deployFront?.attention ? { deploy: reload.deployFront.attention } : {}) }),
+      tools: () => ({ registry, ledger, cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG }),
+      ...(inbox
+        ? {
+            inbox: createCardInbox({
+              inbox,
+              briefDeps: (actor) => briefDeps(actor.chatId ?? 0),
+              ...(gatewaySendUrl && cfg.agentIngressSecret ? { gateway: { url: gatewaySendUrl, secret: cfg.agentIngressSecret } } : {}),
+              patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG,
+              say: (text) => {
+                const to = cfg.decisionsChatId ?? admin.adminId();
+                if (to !== undefined) say(to, text);
+              },
+              operatorChat: () => cfg.decisionsChatId ?? admin.adminId(),
+            }),
+          }
+        : {}),
     });
   cards.registerResumer({
     surface: "telegram",
@@ -359,7 +379,6 @@ export function createTelegramBot(
   // The plan registry (ADR-0019): plan taps, and the loops this bot starts (only where a card can be posted).
   const planDeps = () => planDepsFrom({ ledger, postPlan: reload?.postPlan, editPlan: reload?.editPlan, trace, todo: reload?.todo, registry }, cfg.plans);
   const loopPlans = reload?.postPlan ? planDeps() : undefined;
-  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(reload?.deployFront?.attention ? { deploy: reload.deployFront.attention } : {}), ...(reload?.pr?.deps ? { deps: reload.pr.deps } : {}), ...(reload?.pr?.links ? { links: reload.pr.links() } : {}), ...(reload?.pr?.proposals ? { proposals: reload.pr.proposals } : {}), ...(reload?.pr?.memoryTidy ? { memoryTidy: reload.pr.memoryTidy } : {}) });
   /** Trace an operator line (spec §4.1). Contained (ADR-0010): a trace fault costs the thread, never
    *  the message — without a cause the pipeline records the line itself, as before. */
   const inbound = (chatId: number, text: string, msg?: TracedMessage, threadId?: number): Cause | undefined => {
@@ -434,8 +453,8 @@ export function createTelegramBot(
   const pendingForget = new Map<string, { chatId: number; ref: string; reason: string }>();
   // A `/memory forget` card's Remove button (spec §9.4): same rules — its chat only, once.
   const pendingMemoryForget = new Map<string, { chatId: number; card: MemoryForgetCard }>();
-  // Inbox items whose send is waiting on its Allow/Deny press — one send per item at a time.
-  const sendingInbox = new Set<string>();
+  // A plan's "Changes" tap takes the next message as the change request: chat id -> the card it was pressed on.
+  const pendingPlanChanges = new Map<number, { planId: number; version: number; stamp?: string }>();
   // Decisions awaiting a typed "Other / type an answer", keyed by chat id -> decision id: the
   // operator tapped ✏️ on a raised decision, so their next message is the free-text answer.
   const pendingDecisionAnswer = new Map<number, string>();
@@ -687,7 +706,7 @@ export function createTelegramBot(
     } else if (command.inbox?.length) {
       say(chatId, command.text, { reply_markup: inboxKeyboard(command.inbox) });
     } else if (command.attention?.length) {
-      say(chatId, command.text, { reply_markup: attentionKeyboard(command.attention, (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours) });
+      say(chatId, command.text, { reply_markup: attentionKeyboard(command.attention.map((it) => ({ ...it, stamp: currentAttentionStamp(ledger, it.id, Date.now()) })), (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours) });
     } else if (command.forget) {
       const token = randomBytes(8).toString("hex");
       pendingForget.set(token, { chatId, ...command.forget });
@@ -715,14 +734,19 @@ export function createTelegramBot(
     const editId = pendingInboxEdit.get(chatId);
     if (editId !== undefined && inbox) {
       pendingInboxEdit.delete(chatId);
-      const item = inbox.get(editId);
-      if (!item) {
-        say(chatId, "That message is no longer in the inbox.");
-        return;
-      }
-      inbox.setDraft(editId, ctx.message.text); // stages the edited reply (status stays 'drafted')
-      const view = renderInboxItem(inbox, editId)!;
-      say(chatId, fitInboxView(view.text), { reply_markup: inboxItemKeyboard(editId, view.item.status)! });
+      const r = await cards.apply({ kind: "inbox", id: editId, action: "edit", text: ctx.message.text }, { surface: "telegram", operatorId: userId ?? 0, chatId, channelMsgId: ctx.message.message_id });
+      const view = r.ok ? renderInboxItem(inbox, editId) : undefined;
+      if (view) say(chatId, fitInboxView(view.text), { reply_markup: inboxItemKeyboard(editId, view.item.status, view.item.draftVersion)! });
+      else say(chatId, resultLine(r, tEn));
+      return;
+    }
+
+    // A pending plan "Changes" takes this message as the change request (one `apply`; the worker that wrote the plan resumes).
+    const planChange = pendingPlanChanges.get(chatId);
+    if (planChange !== undefined) {
+      pendingPlanChanges.delete(chatId);
+      const r = await cards.apply({ kind: "plan", id: planChange.planId, version: planChange.version, action: "changes", text: ctx.message.text, ...(planChange.stamp ? { stamp: planChange.stamp } : {}) }, { surface: "telegram", operatorId: userId ?? 0, chatId, channelMsgId: ctx.message.message_id });
+      say(chatId, resultLine(r, tEn));
       return;
     }
 
@@ -850,7 +874,7 @@ export function createTelegramBot(
         card: { chatId: tcMessage.chat.id, messageId: tcMessage.message_id },
         cfg: tc,
         now: Date.now,
-        control: (target, action) => controlTool({ registry, ledger, cfg: tc }, { ...target, action, by: { kind: "operator", surface: "telegram" } }),
+        control: (target, action) => cards.apply({ kind: "tool", ...target, action }, { surface: "telegram", operatorId: ctx.from.id, chatId: tcMessage.chat.id, channelMsgId: tcMessage.message_id }),
         ack: (text) => ackCallback(ctx, text),
         reply: (text) => ctx.reply(text),
         confirmStop: async () => {
@@ -887,136 +911,37 @@ export function createTelegramBot(
         await ctx.reply("That message is no longer in the inbox.");
         return;
       }
-      const kb = inboxItemKeyboard(view.item.id, view.item.status);
+      const kb = inboxItemKeyboard(view.item.id, view.item.status, view.item.draftVersion);
       await ctx.reply(fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
       return;
     }
 
-    // Send an inbox item to the company to draft a reply (same logic as POST /api/inbox/draft).
-    if (cb.startsWith("inbox-draft:")) {
-      const id = cb.slice("inbox-draft:".length);
+    // The inbox taps (draft, edit, send) are `inbox-<action>:<id>[:<draft version>]`. Draft and Send are one `apply`
+    // each (the engine owns the rules, the Allow/Deny card and the detached drafting); Edit takes the next message.
+    const inboxTap = /^inbox-(draft|edit|send):([^:]+)(?::(\d+))?$/.exec(cb);
+    if (inboxTap) {
+      const action = inboxTap[1] as "draft" | "edit" | "send";
+      const id = inboxTap[2]!;
+      const stamp = inboxTap[3];
       const chatId = ctx.chat?.id ?? 0;
-      await ackCallback(ctx, "drafting…");
-      if (!inbox) return;
-      await ctx.editMessageReplyMarkup(); // drop the button while the company drafts
-      say(chatId, "⏳ the company is drafting a reply…");
-      // Drafting is a whole company run (minutes). Updates are handled one at a time, so it runs
-      // detached as its own unit — the bot keeps answering while the company drafts.
-      faults.contain(
-        "telegram.inboxDraft",
-        async () => {
-          let draft: string | undefined;
-          try {
-            draft = await draftInboxReply(inbox, id, "", briefDeps(chatId));
-          } catch (error) {
-            if (!(error instanceof TaintedIsolationUnavailable)) throw error;
-            await bot.api.sendMessage(chatId, error.message);
-            const view = renderInboxItem(inbox, id);
-            if (view) {
-              const kb = inboxItemKeyboard(view.item.id, view.item.status);
-              await bot.api.sendMessage(chatId, fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
-            }
-            return;
-          }
-          if (draft === undefined) {
-            await bot.api.sendMessage(chatId, "That message is no longer in the inbox.");
-            return;
-          }
-          const view = renderInboxItem(inbox, id);
-          if (view) {
-            const kb = inboxItemKeyboard(view.item.id, view.item.status);
-            await bot.api.sendMessage(chatId, fitInboxView(view.text), kb ? { reply_markup: kb } : undefined);
-          }
-        },
-        { item: id },
-      );
-      return;
-    }
-
-    // Edit the draft: capture the operator's next text message as the revised reply.
-    if (cb.startsWith("inbox-edit:")) {
-      const id = cb.slice("inbox-edit:".length);
-      const chatId = ctx.chat?.id ?? 0;
-      await ackCallback(ctx);
-      if (!inbox || !inbox.get(id)) {
-        await ctx.reply("That message is no longer in the inbox.");
+      const actor = { surface: "telegram" as const, operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) };
+      if (action === "edit") {
+        await ackCallback(ctx);
+        if (!inbox || !inbox.get(id)) {
+          await ctx.reply("That message is no longer in the inbox.");
+          return;
+        }
+        pendingInboxEdit.set(chatId, id);
+        await bot.api.sendMessage(chatId, "✏️ Send the revised reply as your next message — I'll stage it for sending.");
         return;
       }
-      pendingInboxEdit.set(chatId, id);
-      await bot.api.sendMessage(chatId, "✏️ Send the revised reply as your next message — I'll stage it for sending.");
-      return;
-    }
-
-    // Send the approved reply to the customer (same path as POST /api/inbox/send). Sending to a
-    // real person is an external action, so it goes through the engine's Allow/Deny approval gate.
-    if (cb.startsWith("inbox-send:")) {
-      const id = cb.slice("inbox-send:".length);
-      const chatId = ctx.chat?.id ?? 0;
-      await ackCallback(ctx);
-      const view = inbox ? renderInboxItem(inbox, id) : undefined;
-      const url = gatewaySendUrl;
-      const secret = cfg.agentIngressSecret;
-      if (!inbox || !view || !url || !secret) {
-        await bot.api.sendMessage(chatId, "Can't send — the gateway isn't configured or the item is gone.");
-        return;
-      }
-      if (view.item.status === "replied") {
-        await bot.api.sendMessage(chatId, `Already replied to ${view.item.from}.`);
-        return;
-      }
-      if (sendingInbox.has(id)) {
-        await bot.api.sendMessage(chatId, "A send for this message is already waiting for approval.");
-        return;
-      }
-      if (!view.item.draft.trim()) {
-        await bot.api.sendMessage(chatId, "Nothing to send yet — draft a reply first.");
-        return;
-      }
-      try {
-        await ctx.editMessageReplyMarkup(); // drop the buttons while the send waits for approval
-      } catch {
-        // "message is not modified" — ignore
-      }
-      // The approval is answered by a LATER update (the Allow/Deny press). Updates are handled one at a
-      // time, so awaiting it here would hold the very update queue that press must arrive through —
-      // a deadlock. The wait runs detached; this handler returns at once. One approval per item at a
-      // time; the send names the draft version the operator approved, so an edit made meanwhile (or a
-      // send that already went out) is refused, never sent unseen.
-      const approved = { draft: view.item.draft, version: view.item.draftVersion };
-      sendingInbox.add(id);
-      faults.contain(
-        "telegram.inboxSend",
-        async () => {
-          try {
-            const deps = pipelineDeps();
-            const question = `Send this reply to ${view.item.from}?\n\n${approved.draft}`;
-            // Same patience as every approval (ADR-0012): reminders, then a deny, so an untapped
-            // Send never holds this item "busy" until a restart.
-            const decision = await patientApproval((signal) => deps.askApproval(chatId, question, signal), question, {
-              patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG,
-              say: (text, priority) => void deps.reply(chatId, text, undefined, priority),
-              record: (kind, data) => ledger.recordEvent(kind, { data: { inboxItem: id, ...data } }),
-            });
-            // The Send tap removed the item's buttons, so an outcome that did not send re-shows the item
-            // (current draft + buttons) for the operator's next move.
-            const reshow = async () => {
-              const fresh = renderInboxItem(inbox, id);
-              if (fresh) await bot.api.sendMessage(chatId, fitInboxView(fresh.text), { reply_markup: inboxItemKeyboard(id, fresh.item.status) });
-            };
-            if (decision !== "allow") {
-              await bot.api.sendMessage(chatId, "Send cancelled.");
-              await reshow();
-              return;
-            }
-            const outcome = await sendInboxReply(inbox, id, approved.draft, { url, secret }, fetch, { draftVersion: approved.version });
-            await bot.api.sendMessage(chatId, INBOX_SEND_RESULT[outcome](view.item.from));
-            if (outcome !== "sent") await reshow();
-          } finally {
-            sendingInbox.delete(id);
-          }
-        },
-        { item: id },
-      );
+      const r = await cards.apply({ kind: "inbox", id, action, ...(stamp ? { stamp } : {}) }, actor);
+      const line = resultText(r, tEn);
+      await ackCallback(ctx, line.slice(0, TAP_TOAST_MAX));
+      if (line.length > TAP_TOAST_MAX) say(chatId, line);
+      // A started draft changes the item (the buttons would mislead), and a card answered elsewhere has nothing left.
+      // A Send keeps its buttons: a second press is busy, and a cancelled send leaves the item as it was.
+      if ((r.ok && action === "draft") || r.drop) await ctx.editMessageReplyMarkup().catch(() => {});
       return;
     }
 
@@ -1107,18 +1032,20 @@ export function createTelegramBot(
 
     // Tap on an attention item (ADR-0018): → todo, snooze, dismiss — the engine owns the rules. A
     // snoozed or dismissed item's row leaves the message; → todo keeps it (a second tap shows the todo).
-    const attTap = /^att:(\d+):([a-z_]+)$/.exec(cb);
+    const attTap = /^att:(\d+):([a-z_]+)(?::([a-z0-9.]+))?$/.exec(cb);
     if (attTap && isAttentionAction(attTap[2]!)) {
       const id = Number(attTap[1]);
       const action = attTap[2];
-      const r = await applyAttentionAction(attentionDeps(), id, action, Date.now());
+      const chatId = ctx.chat?.id ?? 0;
+      const r = await cards.apply({ kind: "attention", id, action, ...(attTap[3] ? { stamp: attTap[3] } : {}) }, { surface: "telegram", operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) });
+      const text = resultLine(r, tEn);
       // The toast holds TAP_TOAST_MAX characters: a longer answer (the ignored files a remove deletes)
       // is also posted in full, so the operator never consents to a list they could not read.
-      const long = r.text.length > TAP_TOAST_MAX;
-      await ackCallback(ctx, long ? `${r.text.slice(0, TAP_TOAST_MAX - 1)}…` : r.text);
+      const long = text.length > TAP_TOAST_MAX;
+      await ackCallback(ctx, long ? `${text.slice(0, TAP_TOAST_MAX - 1)}…` : text);
       if (long) {
         try {
-          await ctx.reply(r.text);
+          await ctx.reply(text);
         } catch (e) {
           faults.report("telegram.attentionAnswer", e, { id }); // contained: the tap's outcome still applies below
         }
@@ -1135,20 +1062,23 @@ export function createTelegramBot(
           // "not modified" — ignore
         }
       }
-      bus?.mirror("telegram", { kind: "notice", text: `attention #${id}: ${r.text}` });
+      bus?.mirror("telegram", { kind: "notice", text: `attention #${id}: ${text}` });
       return;
     }
 
     // Tap on a plan card (ADR-0019). The engine owns every rule; this answers the tap and redraws the
     // card's buttons for the plan's new status. "Changes" takes the next message as the review answer
     // (the same path as a decision's "✏️ Other"), which resumes the worker that wrote the plan.
-    const planTap = /^plan:(\d+):(\d+):([a-z]+)$/.exec(cb);
+    const planTap = /^plan:(\d+):(\d+):([a-z]+)(?::([a-z]+))?$/.exec(cb);
     if (planTap && isPlanAction(planTap[3]!)) {
       const planId = Number(planTap[1]);
       const version = Number(planTap[2]);
       const action = planTap[3];
+      const stamp = planTap[4];
       const chatId = ctx.chat?.id ?? 0;
+      const actor = { surface: "telegram" as const, operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) };
       if (action === "changes") {
+        // The next message is the change request (an input mode, so it stays here); the rules run in `apply`.
         const plan = ledger.planById(planId);
         if (plan && plan.version !== version) {
           await ackCallback(ctx, `this card is v${version} — the newest is v${plan.version}; use that card`);
@@ -1159,26 +1089,22 @@ export function createTelegramBot(
           await ackCallback(ctx, "This plan's review is closed.");
           return;
         }
-        pendingDecisionAnswer.set(chatId, dec.id);
+        pendingPlanChanges.set(chatId, { planId, version, ...(stamp ? { stamp } : {}) });
         await ackCallback(ctx);
         await bot.api.sendMessage(chatId, "✏️ Send your changes as your next message — I'll deliver them to the worker that wrote the plan.");
         return;
       }
       // The engine redraws the card itself (ADR-0036): caption and buttons follow the plan's state.
-      const r = await applyPlanAction(planDeps(), planId, action, version, { canResume: true });
-      await ackCallback(ctx, r.text.slice(0, 200));
-      // Approve & build on a plan a worker is held on: answer its decision — the same path as any
-      // decision answer — so that worker resumes and builds.
-      const dec = r.resume ? ledger.decisionById(r.resume.decisionId) : undefined;
-      if (r.resume && dec) {
-        await answerCard(undefined, dec.id, { text: r.resume.answer }, chatId);
-      } else if (action === "approve" || action === "execute" || action === "anyway" || action === "after") {
+      const r = await cards.apply({ kind: "plan", id: planId, version, action, ...(stamp ? { stamp } : {}) }, actor);
+      const text = resultLine(r, tEn);
+      await ackCallback(ctx, text.slice(0, TAP_TOAST_MAX));
+      if (r.ok && (action === "approve" || action === "execute" || action === "anyway" || action === "after") || r.offer) {
         // A build's verdict (ADR-0034) is a message, not only a toast: the operator sees why nothing
         // new started, or where it runs. A done plan offers Run anyway.
-        const kb = r.offer ? new InlineKeyboard().text(PLAN_LABELS[r.offer], `plan:${planId}:${version}:${r.offer}`) : undefined;
-        await bot.api.sendMessage(chatId, fitCardText("", r.text), kb ? { reply_markup: kb } : {}).catch((e) => faults.report("telegram.planReply", e, { planId }));
+        const kb = r.offer ? new InlineKeyboard().text(PLAN_LABELS[r.offer], `plan:${planId}:${version}:${r.offer}${stamp ? `:${stamp}` : ""}`) : undefined;
+        await bot.api.sendMessage(chatId, fitCardText("", text), kb ? { reply_markup: kb } : {}).catch((e) => faults.report("telegram.planReply", e, { planId }));
       }
-      bus?.mirror("telegram", { kind: "notice", text: `plan #${planId}: ${r.text}` });
+      bus?.mirror("telegram", { kind: "notice", text: `plan #${planId}: ${text}` });
       return;
     }
 
@@ -1206,14 +1132,6 @@ export function createTelegramBot(
 
   return bot;
 }
-
-/** What the operator is told after a Send, per outcome (inbox-actions `InboxSendOutcome`). */
-const INBOX_SEND_RESULT: Record<InboxSendOutcome, (to: string) => string> = {
-  sent: (to) => `✅ replied to ${to}.`,
-  failed: () => "⚠️ send failed — the reply was not delivered.",
-  stale: () => "Not sent — the draft changed or was already sent while it waited.",
-  busy: () => "Not sent — a send for this message is already in progress.",
-};
 
 export function startTelegram(...args: Parameters<typeof createTelegramBot>): Bot {
   const bot = createTelegramBot(...args);
@@ -1295,14 +1213,16 @@ function inboxKeyboard(items: InboxListEntry[]): InlineKeyboard {
 
 /** Per-item action buttons, gated by status — mirrors the web review loop's per-row actions.
  *  Returns undefined when a status offers no actions (e.g. while drafting or once replied). */
-function inboxItemKeyboard(id: string, status: string): InlineKeyboard | undefined {
-  if (status === "new") return new InlineKeyboard().text("🤖 Send to agent", `inbox-draft:${id}`);
+export function inboxItemKeyboard(id: string, status: string, draftVersion: number): InlineKeyboard | undefined {
+  // The draft version rides each button (`inbox-<action>:<id>:<version>`, at most 53 bytes): a press on a card
+  // drawn for an older draft is judged against the draft now.
+  if (status === "new") return new InlineKeyboard().text("🤖 Send to agent", `inbox-draft:${id}:${draftVersion}`);
   if (status === "drafted")
     return new InlineKeyboard()
-      .text("✏️ Edit", `inbox-edit:${id}`)
-      .text("📤 Send", `inbox-send:${id}`)
+      .text("✏️ Edit", `inbox-edit:${id}:${draftVersion}`)
+      .text("📤 Send", `inbox-send:${id}:${draftVersion}`)
       .row()
-      .text("↩ Re-draft", `inbox-draft:${id}`);
+      .text("↩ Re-draft", `inbox-draft:${id}:${draftVersion}`);
   return undefined;
 }
 
@@ -1311,11 +1231,11 @@ const ID_LABELLED: ReadonlySet<AttentionAction> = new Set<AttentionAction>(["tod
 /** One row per attention item — its actions (`remove` for a clean leftover worktree, `#7 → todo`,
  *  `snooze 24h`, `dismiss`) as `att:<id>:<action>` callbacks. The actions that decide something (→ todo,
  *  accept, reject, re-verify) carry the item id, so rows of a many-item keyboard stay distinguishable. */
-export function attentionKeyboard(items: Array<{ id: number; actions?: AttentionAction[] }>, snoozeHours: number): InlineKeyboard {
+export function attentionKeyboard(items: Array<{ id: number; actions?: AttentionAction[]; stamp?: string }>, snoozeHours: number): InlineKeyboard {
   const kb = new InlineKeyboard();
   items.forEach((it, i) => {
     if (i > 0) kb.row();
-    for (const a of it.actions ?? ["todo", "snooze", "dismiss"]) kb.text(ID_LABELLED.has(a) ? `#${it.id} ${attentionLabel(a, snoozeHours)}` : attentionLabel(a, snoozeHours), `att:${it.id}:${a}`);
+    for (const a of it.actions ?? ["todo", "snooze", "dismiss"]) kb.text(ID_LABELLED.has(a) ? `#${it.id} ${attentionLabel(a, snoozeHours)}` : attentionLabel(a, snoozeHours), `att:${it.id}:${a}${it.stamp ? `:${it.stamp}` : ""}`);
   });
   return kb;
 }
@@ -1336,9 +1256,11 @@ export function projectDashKeyboard(p: { name: string; attention: number; consol
 /** A plan card's buttons (ADR-0019, ADR-0036): the actions the engine names for the plan's state
  *  (`planActions`), each a `plan:<id>:<version>:<action>` tap — the version keeps an older card from
  *  acting on newer content. */
-export function planKeyboard(planId: number, version: number, actions: PlanAction[]): InlineKeyboard {
+export function planKeyboard(planId: number, version: number, actions: PlanAction[], state?: PlanState): InlineKeyboard {
   const kb = new InlineKeyboard();
-  for (const a of actions) kb.text(PLAN_LABELS[a], `plan:${planId}:${version}:${a}`);
+  // The state rides each button (`plan:<id>:<version>:<action>:<state>`): a press on a card drawn for an older state
+  // is judged against the plan's state now (ADR-0102).
+  for (const a of actions) kb.text(PLAN_LABELS[a], `plan:${planId}:${version}:${a}${state ? `:${state}` : ""}`);
   return kb;
 }
 
@@ -1347,7 +1269,7 @@ export function planKeyboard(planId: number, version: number, actions: PlanActio
 export function createPlanEditor(api: Api): EditPlanCard {
   return async (at, card) => {
     try {
-      await api.editMessageCaption(at.chatId, at.messageId, { caption: card.caption.slice(0, 1024), reply_markup: planKeyboard(card.planId, card.version, card.actions) });
+      await api.editMessageCaption(at.chatId, at.messageId, { caption: card.caption.slice(0, 1024), reply_markup: planKeyboard(card.planId, card.version, card.actions, card.state) });
       return true;
     } catch (e) {
       if (e instanceof GrammyError && /message is not modified/.test(e.description)) return true;
@@ -1432,7 +1354,7 @@ export function createPlanPoster(api: Api, target: () => number | undefined): Po
     if (chatId === undefined) return undefined;
     try {
       // Telegram caps a document caption at 1024 characters.
-      const m = await api.sendDocument(chatId, new InputFile(path), { caption: caption.slice(0, 1024), reply_markup: planKeyboard(rec.planId, rec.version, rec.actions) });
+      const m = await api.sendDocument(chatId, new InputFile(path), { caption: caption.slice(0, 1024), reply_markup: planKeyboard(rec.planId, rec.version, rec.actions, rec.state) });
       return { chatId, messageId: m.message_id };
     } catch (e) {
       faults.report("telegram.plan", e, { project: rec.project, chatId });

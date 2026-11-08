@@ -5,7 +5,8 @@
 // again by the sweep. A tap on a card whose call has ended removes it quietly, with no error toast.
 import { GrammyError, type Api } from "grammy";
 import type { Registry } from "../engine/registry";
-import type { ToolCard, ToolControlCfg, ToolControlResult, ToolNotices } from "../engine/tool-control";
+import type { ToolCard, ToolControlCfg, ToolNotices } from "../engine/tool-control";
+import type { ActionResult } from "../engine/card-actions";
 
 export type CardApi = Pick<Api, "deleteMessage" | "editMessageReplyMarkup">;
 
@@ -83,7 +84,7 @@ export interface ToolCardTapDeps extends CardDeps {
   notices: Pick<ToolNotices, "resolve" | "retire" | "requeue">;
   /** The tapped card (the message the buttons are on). */
   card: ToolCard;
-  control: (target: { sessionId: string; toolUseId: string }, action: "stop" | "background") => Promise<ToolControlResult>;
+  control: (target: { sessionId: string; toolUseId: string }, action: "stop" | "background") => Promise<ActionResult>;
   /** Answer the tap (a toast; no text = a silent answer). */
   ack: (text?: string) => Promise<void>;
   /** A line in the chat, only when it tells the operator something the toast cannot. */
@@ -111,14 +112,16 @@ export async function handleToolCardTap(tap: { step: "stop" | "confirmStop" | "b
     // Not confirmed: the card stays while the call still shows as running (the sweep removes it once it
     // does not); say why.
     await bestEffort("answer", () => d.ack("not done"), d);
-    await bestEffort("reply", () => d.reply(r.text), d);
+    await bestEffort("reply", () => d.reply(r.detail ?? "Refused."), d);
     return;
   }
   d.notices.retire(tap.key);
   // The toast first (Telegram wants the tap answered at once), then the card, then any line.
-  await bestEffort("answer", () => (r.ok ? d.ack(r.outcome === "stopped" ? "stopped" : "moved to the background") : d.ack()), d);
+  await bestEffort("answer", () => (r.ok ? d.ack(tap.step === "background" ? "moved to the background" : "stopped") : d.ack()), d);
   await settleCard(d.card, d);
-  if (r.ok && ((r.outcome === "backgrounded" && r.log) || r.extras?.length)) await bestEffort("reply", () => d.reply(r.text), d);
+  // The detail is the result's line; `params.log` (a backgrounded call's log) or `params.extras` (survivors,
+  // container processes) mark a line worth sending.
+  if (r.ok && r.detail && (r.params?.log !== undefined || r.params?.extras !== undefined)) await bestEffort("reply", () => d.reply(r.detail!), d);
 }
 
 /** Post one card per call that has run past `noticeAfterMs`, remember each, then remove the cards of

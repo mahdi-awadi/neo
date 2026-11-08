@@ -564,6 +564,7 @@ test("C5: the dispatcher records the operator's chat approval of a plan through 
   expect(out).toContain("as todo #");
   expect(s.ledger.planById(plan.id)?.status).toBe("executing");
   expect(s.ledger.decisionById(decision)?.status).not.toBe("open");
+  expect(s.ledger.decisionById(decision)?.answeredVia).toBe("company"); // ADR-0102: the card says who closed it
   // Execute builds it as its own todo: the parked continuation is released with the reason, never left waiting.
   expect(s.ledger.todoById(parked.id)).toMatchObject({ status: "cancelled", result: expect.stringContaining("plan executing as #") });
   expect(s.ledger.listEvents({ kind: "plan_chat_action" })[0]?.data).toMatchObject({ planId: plan.id, action: "approve", via: s.trace.ref(c.msgId) });
@@ -595,6 +596,27 @@ test("ADR-0054 B1: the dispatcher records the operator's chat answer through `de
   expect(await tool(servers, "decision")({ id: id8, action: "answer", answer: "no" })).toContain("no open decision");
   // Review #1: recording an answer never steers the operator's NEXT message into the project.
   expect(s.registry.getFocus(7)).toBeUndefined();
+});
+
+test("ADR-0102: `decision` loses to a card answered first - it names where, records nothing and resumes nothing", async () => {
+  const s = setup();
+  const folder = join(s.root, "eticket-v3");
+  const c = s.inbound("yes");
+  const d = s.ledger.openDecision({ kind: "decision", question: "Start the defects?", folder, orderId: "o-asker", cause: c });
+  const parked = s.ledger.addTodo({ project: "eticket-v3", folder, brief: "continue", workClass: "interactive", createdBy: "operator", cause: c }, 1);
+  s.ledger.updateTodo(parked.id, { status: "waiting", waitingOn: d });
+  // The console answered first.
+  expect(s.ledger.claimDecision(d, "no, wait", { via: "web", operatorId: 7 }).won).toBe(true);
+  const servers = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"), orderId: "co-1", cause: () => c, workCause: () => c });
+  const out = await tool(servers, "decision")({ id: d.slice(0, 8), action: "answer", answer: "yes" });
+  expect(out).toContain("already answered on the console");
+  expect(out).toContain("no, wait");
+  expect(s.ledger.decisionById(d)).toMatchObject({ answer: "no, wait", answeredVia: "web" });
+  expect(s.ledger.listEvents({ kind: "decision_chat_answer" })).toEqual([]);
+  // An answer that does stand is the company's, and the ledger says so.
+  const d2 = s.ledger.openDecision({ kind: "decision", question: "Second?", folder, orderId: "o-asker", cause: c });
+  await tool(servers, "decision")({ id: d2.slice(0, 8), action: "answer", answer: "ok" });
+  expect(s.ledger.decisionById(d2)).toMatchObject({ status: "answered", answeredVia: "company" });
 });
 
 // Security: the tool runs for a worker too, so an engine card (changeset, deps, ...) must never be answered through it.

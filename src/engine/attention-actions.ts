@@ -9,7 +9,8 @@ import { ENGINE_CHAT_ID, type Trace } from "./trace";
 import { isDue } from "./trigger";
 import { dismiss, listOpen, snooze } from "./attention";
 import { attentionBrief, ATTENTION_BRIEFS } from "./attention-briefs";
-import { requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
+import { DEFAULT_ATTENTION_CFG, requestMemoryTidy, type MemoryTidyFire } from "./producers/engine";
+import type { NeoConfig } from "../config";
 import { applyProposal, isProposalKind, rejectProposal, type ProposalDeps, type RuleDeps } from "./proposals";
 import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
@@ -226,6 +227,34 @@ export interface AttentionActionDeps {
   proposals?: ProposalDeps;
   /** The deploy runner's `adopt` and the host heartbeat's `acknowledge` (W5): the Adopt and Acknowledge taps. Absent = unavailable. */
   deploy?: DeployTapDeps;
+}
+
+/** The ONE builder of an item's action deps (ADR-0102): the card-action path calls it for both surfaces, so a tap
+ *  answers the same from Telegram and the console (the worktree timeout included). */
+export function attentionDepsFrom(e: {
+  ledger: Ledger;
+  registry?: Registry;
+  todo?: TodoQueue;
+  trace?: Trace;
+  cfg: Pick<NeoConfig, "attention" | "verify" | "engineTimeouts">;
+  pr?: PrWiring;
+  deploy?: DeployTapDeps;
+}): AttentionActionDeps {
+  const { cfg, pr } = e;
+  return {
+    ledger: e.ledger,
+    ...(e.registry ? { registry: e.registry } : {}),
+    ...(e.todo ? { todo: e.todo } : {}),
+    ...(e.trace ? { trace: e.trace } : {}),
+    snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000,
+    ...(cfg.verify ? { verifyCfg: cfg.verify } : {}),
+    ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}),
+    ...(e.deploy ? { deploy: e.deploy } : {}),
+    ...(pr?.deps ? { deps: pr.deps } : {}),
+    ...(pr?.links ? { links: pr.links() } : {}),
+    ...(pr?.proposals ? { proposals: pr.proposals } : {}),
+    ...(pr?.memoryTidy ? { memoryTidy: pr.memoryTidy } : {}),
+  };
 }
 
 /** What the host-item taps call: the same runner and heartbeat the `/deploy` and `/hosts` commands use. */

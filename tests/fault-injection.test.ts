@@ -387,7 +387,7 @@ test("telegram 429: a long ban holds later sends to that chat (never re-sent int
 const approvalButtons = (t: ReturnType<typeof telegramRig>) =>
   t.calls.filter((c) => c.method === "sendMessage" && String(c.payload.text).includes("Approve this action?"));
 
-test("telegram inbox: a double tap on Send posts ONE approval; the second tap is told a send is already waiting", async () => {
+test("telegram inbox: a double tap on Send posts ONE approval; the second tap is told another action is running, naming the surface", async () => {
   const t = telegramRig();
   const item = t.inbox.record({ from: "customer@example.com", text: "hi" });
   t.inbox.setDraft(item.id, "Thanks for writing.");
@@ -395,7 +395,9 @@ test("telegram inbox: a double tap on Send posts ONE approval; the second tap is
   await within(t.press(`inbox-send:${item.id}`), 500, "second tap");
   await tick();
   expect(approvalButtons(t)).toHaveLength(1);
-  expect(t.sent()).toContain("A send for this message is already waiting for approval.");
+  const toasts = t.calls.filter((c) => c.method === "answerCallbackQuery").map((c) => String(c.payload.text));
+  expect(toasts).toContain("Waiting for Allow or Deny to send");
+  expect(toasts).toContain("Another action on this card is running — on Telegram");
 });
 
 test("telegram inbox: a draft edited while the approval waited is not sent on Allow (stale draft version)", async () => {
@@ -410,9 +412,11 @@ test("telegram inbox: a draft edited while the approval waited is not sent on Al
   await tick(30);
   expect(t.sent().some((x) => x.startsWith("Not sent — the draft changed"))).toBe(true);
   expect(t.inbox.get(item.id)?.status).toBe("drafted");
-  // The Send button is gone from the old message, so the item comes back with its buttons.
-  const reshown = t.calls.filter((c) => c.method === "sendMessage" && String(c.payload.text).includes("Version two."));
-  expect(reshown.at(-1)?.payload.reply_markup).toBeDefined();
+  // A Send keeps its buttons (ADR-0102): a press on the old card names the draft version it was drawn for and is
+  // told the draft changed, never sent unseen.
+  await within(t.press(`inbox-send:${item.id}:1`), 500, "the old Send button");
+  const toasts = t.calls.filter((c) => c.method === "answerCallbackQuery").map((c) => String(c.payload.text));
+  expect(toasts.at(-1)).toContain("the draft changed since this card was drawn");
 });
 
 test("telegram: an untapped approval times out to deny, closes its row, and a late tap is told it expired (ADR-0012)", async () => {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createConsoleI18n } from "../src/frontends/web/i18n";
 import { RESOURCES } from "../src/frontends/web/i18n";
 import type { Fmt } from "../src/frontends/web/history";
+import { lineHtml as csLineHtml } from "../src/frontends/web/changeset-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "../src/frontends/web/pr-render";
 import { depCard } from "../src/engine/deps";
 import { raiseEngineDecision } from "../src/engine/engine-decisions";
@@ -150,5 +151,32 @@ describe("the console wires them in", () => {
     expect(APP).toContain("todoPrHtml(");
     expect(APP).toContain('"pj.sect.prs"');
     expect(APP).toContain('"pj.sect.deps"');
+  });
+});
+
+describe("review 20: the change-set cards render in the operator's language", () => {
+  test("a leg card: the change, the detail and the waiting projects come from the facts", () => {
+    const spec = {
+      questions: [{ question: "q", options: ["a", "b"], recommended: 0 }],
+      i18n: {
+        titleKey: "cs.leg.title.failed", contextKey: "cs.leg.context", optionKeys: ["cs.card.button.retry", "cs.card.button.cancel"],
+        explanationKeys: ["cs.card.explain.retry", "cs.card.explain.cancel"], reasonKey: "cs.card.reason.failed",
+        facts: { id: 7, seq: 2, project: "shop-web", role: "consumer", title: "Rename price", detail: "tests failed", waiting: "shop-api" },
+      },
+    };
+    const h = engineCardHtml(spec as never, RESOURCES.ar.console, fmt("ar"));
+    expect(h).not.toBe("");
+    expect(h).toContain("Rename price");
+    expect(h).toContain("shop-api");
+    expect(h).not.toContain("{{");
+  });
+  test("AR step lines carry no bare digit: the earlier step is an LTR run", () => {
+    const f = fmt("ar");
+    const h = csLineHtml({ key: "cs.card.step.consumer", params: { seq: 2, prev: 1, projects: ["shop-web"], envs: ["staging"] } }, f);
+    expect(h).toContain(L(1));
+    expect(h.replace(/<bdi[^>]*>[^<]*<\/bdi>/g, "")).not.toMatch(/\d/);
+    const c = csLineHtml({ key: "cs.card.step.contract", params: { seq: 3, prev: 2, projects: ["shop"], envs: ["staging"] } }, f);
+    expect(c.replace(/<bdi[^>]*>[^<]*<\/bdi>/g, "")).not.toMatch(/\d/);
+    expect(f.tx("cs.card.explain.approve")).not.toMatch(/\d/);
   });
 });

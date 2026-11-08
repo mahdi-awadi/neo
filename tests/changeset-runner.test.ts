@@ -11,6 +11,8 @@ import {
   createChangesetRunner, createDeployCompat, evaluateGate, legDecisionRef, parseLegRef, approvalRef, liveShaOf,
   type ChangesetRunnerWithIdle, type LegSubmit,
 } from "../src/engine/changeset-runner";
+import { RESOURCES, createConsoleI18n } from "../src/frontends/web/i18n";
+import { engineCardHtml } from "../src/frontends/web/pr-render";
 import { answerEngineDecision, openEngineDecision, type EngineDecisionDeps } from "../src/engine/engine-decisions";
 import { raiseOperatorDecision } from "../src/engine/dispatch";
 import { createGitRead, type GitRead } from "../src/engine/git-read";
@@ -207,6 +209,21 @@ beforeEach(() => { w = build(); });
 afterEach(() => { rmSync(w.root, { recursive: true, force: true }); });
 
 describe("6.2.3 create", () => {
+  test("review 20: the approval card renders in the Arabic catalogue with its step lines", async () => {
+    await w.runner.create(breaking(), COMPANY);
+    const card = openEngineDecision(w.ledger, "changeset", approvalRef(cs()))!;
+    const i = createConsoleI18n("ar");
+    const esc = (x: unknown): string => String(x ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+    const fmt = {
+      esc, ltr: (x: string | number) => `<bdi dir="ltr">${esc(x)}</bdi>`, iso: (x: string | number) => `<bdi>${esc(x)}</bdi>`,
+      t: (k: string, v?: Record<string, unknown>) => i.t(k, v ?? {}), tx: (k: string, v?: Record<string, unknown>) => i.t(k, { ...v, interpolation: { escapeValue: false } }),
+      date: (a: number) => String(a),
+    };
+    const h = engineCardHtml(card.spec as never, RESOURCES.ar.console, fmt as never);
+    expect(h).not.toBe("");
+    expect(h).toContain("<bdi>shop-web</bdi>");
+    expect(h).not.toContain("{{");
+  });
   test("a valid create inserts proposed + held legs, raises one card, queues nothing", async () => {
     const r = await w.runner.create(breaking(), COMPANY);
     expect(r.ok).toBe(true);
@@ -300,6 +317,28 @@ describe("6.2.4 approval", () => {
     expect(cs().state).toBe("superseded");
     expect(cs().outcome).toBeTruthy();
     expect(w.said.length).toBe(1);
+  });
+  test("review: the legs of a rejected, expired or superseded change-set are cancelled, not left held", async () => {
+    const allCancelled = (id: number) => legs(id).every((l) => l.state === "cancelled");
+    await w.runner.create(breaking(), COMPANY);
+    await w.runner.create(breaking({ title: "rename price to cost" }), COMPANY); // supersedes 1 at create
+    expect(cs(1).state).toBe("superseded");
+    expect(allCancelled(1)).toBe(true);
+    await answer("changeset", approvalRef(cs(2)), "reject");
+    expect(cs(2).state).toBe("rejected");
+    expect(allCancelled(2)).toBe(true);
+    w.cfg = { ...w.cfg, proposalTtlMs: 1000 };
+    await w.runner.create(breaking({ title: "third try" }), COMPANY);
+    w.clock.t += 5000;
+    await ticks();
+    expect(cs(3).state).toBe("expired");
+    expect(allCancelled(3)).toBe(true);
+    w.cfg = { ...w.cfg, proposalTtlMs: 0 };
+    await w.runner.create(breaking({ title: "fourth try" }), COMPANY);
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-app");
+    await answer("changeset", approvalRef(cs(4)), "approve");
+    expect(cs(4).state).toBe("superseded");
+    expect(allCancelled(4)).toBe(true);
   });
   test("a re-check that changes the plan supersedes it", async () => {
     await w.runner.create(breaking(), COMPANY);
@@ -733,6 +772,17 @@ describe("6.4.7 the contract leg's gate", () => {
     expect(w.cells.length).toBe(1);
     expect(cellsOf.filter((c) => c.reason === "matrix limit reached").length).toBe(1);
     expect(state("expand")).toBe("ready"); // unchecked and unavailable never block a provider leg
+  });
+  test("review: matrix.enabled false runs no cell in the gate", async () => {
+    w.contracts = { ...w.contracts, matrix: { ...w.contracts.matrix, enabled: false } };
+    setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));
+    await createAndApprove();
+    await ticks(2);
+    endLeg("expand");
+    await ticks(6);
+    expect(w.cells.length).toBe(0);
+    expect(L("expand").gate!.cells).toEqual([]);
+    expect(state("expand")).toBe("ready");
   });
   test("a provider leg whose consumer fails its cell fails", async () => {
     setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));

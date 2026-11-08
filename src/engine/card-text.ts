@@ -43,6 +43,12 @@ export function resultText(r: ResultText, t: Translate): string {
   return r.detail && !SELF_CONTAINED.has(r.code) ? `${base} — ${r.detail}` : base;
 }
 
+/** One result as the line a person reads: the module's own words when it has them (a refusal's reason, what a plan
+ *  action did), else the catalogue's. A lost race (`already`, `busy`) always names who won, so it never shows a detail. */
+export function resultLine(r: ResultText, t: Translate): string {
+  return r.detail && !SELF_CONTAINED.has(r.code) ? r.detail : resultText(r, t);
+}
+
 /** A translate function over a nested catalogue (`{ card: { result: { done: "Done {{n}}" } } }`): dotted keys,
  *  `{{name}}` slots. A missing key answers the key itself. */
 export function translator(catalogue: unknown): Translate {

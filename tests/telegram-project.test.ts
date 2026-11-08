@@ -95,7 +95,7 @@ test("tapping [attention (N)] sends what /attention gold sends, with its one-tap
   const r = rig();
   await r.press("pj:a:gold");
   const m = r.sent().find((c) => String(c.payload.text).includes("attention: 1 open in gold"))!;
-  expect(m.payload.reply_markup.inline_keyboard[0].map((b: { callback_data: string }) => b.callback_data)).toEqual(["att:1:todo", "att:1:snooze", "att:1:dismiss"]);
+  expect(m.payload.reply_markup.inline_keyboard[0].map((b: { callback_data: string }) => b.callback_data)).toEqual(["att:1:todo:o.0", "att:1:snooze:o.0", "att:1:dismiss:o.0"]);
   expect(r.calls.some((c) => c.method === "answerCallbackQuery")).toBe(true);
 });
 

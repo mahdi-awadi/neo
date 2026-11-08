@@ -25,8 +25,9 @@ import { isNoteName, listMemoryNotes, nodeNoteFs } from "../engine/memory-dir";
 import { memoryPanelView } from "../engine/project-view";
 import { autoMemoryCfgOf } from "../engine/learn-cfg";
 import { requestMemoryTidy } from "../engine/producers/engine";
-import { customerLauncher, runCompanyBrief, TaintedIsolationUnavailable } from "../engine/ingress";
-import { draftInboxReply, sendInboxReply } from "../engine/inbox-actions";
+import { customerLauncher, runCompanyBrief } from "../engine/ingress";
+import { createCardInbox } from "../engine/card-inbox";
+import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { Inbox } from "../engine/inbox";
 import type { OperatorBus } from "../engine/operator-bus";
 import { faults } from "../engine/fault";
@@ -104,7 +105,23 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+  // The inbox half of the card path (ADR-0102): the daemon's cards already hold it; a bare app builds its own over the same store.
+  const cardInbox = !deps.cards && deps.inbox
+    ? createCardInbox({
+        inbox: deps.inbox,
+        briefDeps: () => ({
+          cfg: deps.engine.cfg, ledger: deps.engine.ledger, registry: deps.engine.registry,
+          meter: deps.engine.meter, trust: deps.engine.trust, usage: deps.usage, trace: deps.engine.trace,
+          reply: (_c, text, project) => channel.notify(text, project),
+          askApproval: async () => "deny",
+        }),
+        ...(deps.gatewaySendUrl && deps.ingressSecret ? { gateway: { url: deps.gatewaySendUrl, secret: deps.ingressSecret } } : {}),
+        patience: deps.engine.cfg.governor ?? DEFAULT_GOVERNOR_CFG,
+        say: (text) => channel.notify(text),
+        operatorChat: () => deps.engine.cfg.decisionsChatId ?? deps.admin.adminId(),
+      })
+    : undefined;
+  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
@@ -323,49 +340,36 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json({ items: deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? [] }, { headers: { "cache-control": "no-store" } });
     }
 
-    // Operator sends an inbox item to the agent → the COMPANY drafts a reply (stored as a draft,
-    // never sent). `instructions` (optional) steers it; on a re-draft it carries the revision notes.
+    // The inbox actions are thin steps to the one action path (ADR-0102): the engine owns the rules, the Allow/Deny
+    // card a Send waits for, and the detached drafting. Task 8 replaces these routes with the one card route.
+    const inboxActor = (req: Request) => ({ surface: "web" as const, operatorId: sessionUser(req) ?? 0, chatId: WEB_CHAT });
+    const inboxStatus = (r: { outcome: string }): number => (r.outcome === "gone" ? 404 : r.outcome === "invalid" ? 400 : r.outcome === "applied" ? 200 : 409);
+
+    // Operator sends an inbox item to the agent → the COMPANY drafts a reply (stored as a draft, never sent).
+    // `instructions` (optional) steers it; on a re-draft it carries the revision notes.
     if (req.method === "POST" && path === "/api/inbox/draft") {
       const b = (await req.json().catch(() => ({}))) as { id?: unknown; instructions?: unknown };
-      const item = typeof b.id === "string" ? deps.inbox?.get(b.id) : undefined;
-      if (!item || !deps.inbox) return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
+      if (typeof b.id !== "string") return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
       const instr = typeof b.instructions === "string" ? b.instructions.trim() : "";
-      // Shared with the Telegram /inbox loop — single source of truth for the brief (inbox-actions).
-      try {
-        const draft = await draftInboxReply(deps.inbox, item.id, instr, {
-          cfg: deps.engine.cfg, ledger: deps.engine.ledger, registry: deps.engine.registry,
-          meter: deps.engine.meter, trust: deps.engine.trust, usage: deps.usage, trace: deps.engine.trace,
-          reply: (_c, text, project) => channel.notify(text, project),
-          askApproval: async () => "deny",
-        });
-        return Response.json({ ok: true, draft }, { headers: { "cache-control": "no-store" } });
-      } catch (error) {
-        if (error instanceof TaintedIsolationUnavailable) return Response.json({ ok: false, error: error.message }, { status: 409, headers: { "cache-control": "no-store" } });
-        throw error;
-      }
+      const r = await channel.cards.apply({ kind: "inbox", id: b.id, action: "draft", ...(instr ? { text: instr } : {}) }, inboxActor(req));
+      return Response.json({ ok: r.ok, ...(r.ok ? {} : { error: r.detail ?? r.code }) }, { status: inboxStatus(r), headers: { "cache-control": "no-store" } });
     }
 
-    // Operator approves & sends the (possibly edited) reply to the customer, via the gateway.
+    // Operator approves & sends the (possibly edited) reply to the customer: Allow/Deny first, then the gateway.
     if (req.method === "POST" && path === "/api/inbox/send") {
       const b = (await req.json().catch(() => ({}))) as { id?: unknown; reply?: unknown };
-      const item = typeof b.id === "string" ? deps.inbox?.get(b.id) : undefined;
       const reply = typeof b.reply === "string" ? b.reply.trim() : "";
-      if (!item || !reply || !deps.inbox || !deps.gatewaySendUrl || !deps.ingressSecret) {
-        return Response.json({ ok: false }, { status: 400, headers: { "cache-control": "no-store" } });
-      }
-      // Shared with the Telegram /inbox loop — single source of truth for the gateway send path.
-      const outcome = await sendInboxReply(deps.inbox, item.id, reply, { url: deps.gatewaySendUrl, secret: deps.ingressSecret });
-      if (outcome === "busy") return Response.json({ ok: false, error: "send in progress" }, { status: 409, headers: { "cache-control": "no-store" } });
-      if (outcome !== "sent") return Response.json({ ok: false, error: "send failed" }, { status: 502, headers: { "cache-control": "no-store" } });
-      return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+      if (typeof b.id !== "string" || !reply) return Response.json({ ok: false }, { status: 400, headers: { "cache-control": "no-store" } });
+      const r = await channel.cards.apply({ kind: "inbox", id: b.id, action: "send", text: reply }, inboxActor(req));
+      return Response.json({ ok: r.ok, ...(r.ok ? { asked: true } : { error: r.detail ?? r.code }) }, { status: r.outcome === "applied" ? 200 : r.outcome === "unavailable" || r.outcome === "invalid" ? 400 : inboxStatus(r), headers: { "cache-control": "no-store" } });
     }
 
     // Operator deletes (dismisses) a customer inbox item. Local-only data change — no external send.
     if (req.method === "DELETE" && path.startsWith("/api/inbox/")) {
       const id = decodeURIComponent(path.slice("/api/inbox/".length));
-      if (!id || !deps.inbox) return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
-      deps.inbox.delete(id);
-      return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+      if (!id) return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
+      const r = await channel.cards.apply({ kind: "inbox", id, action: "delete" }, inboxActor(req));
+      return Response.json({ ok: r.ok }, { status: r.outcome === "gone" || r.outcome === "unavailable" ? 404 : 200, headers: { "cache-control": "no-store" } });
     }
 
     // Console history (ADR-0017): paged JSON from the ledger, never a replay of the live feed.
@@ -641,12 +645,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     if (req.method === "POST" && path === "/api/plan") {
       // A plan card action (ADR-0019): { id, action } → the shared engine rules.
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; version?: unknown };
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; version?: unknown; text?: unknown };
       if (typeof body.id !== "number" || typeof body.action !== "string" || !isPlanAction(body.action)) {
         return Response.json({ ok: false, error: "id + action (approve|changes|execute|anyway|after|done|drop) required" }, { status: 400 });
       }
       const version = typeof body.version === "number" ? body.version : undefined;
-      return Response.json(await channel.planAction(body.id, body.action, version), { headers: { "cache-control": "no-store" } });
+      return Response.json(await channel.planAction(body.id, body.action, version, typeof body.text === "string" ? body.text : undefined), { headers: { "cache-control": "no-store" } });
     }
 
     if (req.method === "POST" && path === "/api/thread/close") {
@@ -662,11 +666,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     if (req.method === "POST" && path === "/api/attention") {
       // An attention item's one-tap action (ADR-0018): { id, action } → the shared engine rules.
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown };
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; stamp?: unknown };
       if (typeof body.id !== "number" || typeof body.action !== "string" || !isAttentionAction(body.action)) {
         return Response.json({ ok: false, error: "id + action (remove|todo|snooze|dismiss) required" }, { status: 400 });
       }
-      return Response.json(await channel.attentionAction(body.id, body.action), { headers: { "cache-control": "no-store" } });
+      return Response.json(await channel.attentionAction(body.id, body.action, typeof body.stamp === "string" ? body.stamp : undefined), { headers: { "cache-control": "no-store" } });
     }
 
     if (req.method === "POST" && path === "/api/loop/enable") {

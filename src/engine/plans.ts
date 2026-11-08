@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
+import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
 import { faults } from "./fault";
@@ -298,13 +298,16 @@ export interface PlanCard {
   version: number;
   caption: string;
   actions: PlanAction[];
+  /** The plan's state when the card was drawn: the buttons carry it, so a press on a card drawn for an older
+   *  state is judged against the plan's state now (ADR-0102). */
+  state: PlanState;
 }
 
 /** The frontend half of a send: post the file (`path` is absolute) as one card for content version
  *  `rec.version` (its taps carry it, so an older card cannot act on newer content). Returns where it
  *  landed; undefined = not posted. */
 export type PostPlan = (
-  rec: { planId: number; project: string; folder: string; status: PlanStatus; version: number; actions: PlanAction[] },
+  rec: { planId: number; project: string; folder: string; status: PlanStatus; version: number; actions: PlanAction[]; state: PlanState },
   path: string,
   caption: string,
 ) => Promise<{ chatId: number; messageId: number } | undefined>;
@@ -518,7 +521,7 @@ export async function refreshCard(deps: PlanDeps, plan: PlanRow): Promise<void> 
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
   if (!deps.editPlan || plan.cardChatId === undefined || plan.cardMessageId === undefined) return;
   try {
-    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan), actions: planActions(plan) });
+    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan), actions: planActions(plan), state: planState(plan) });
   } catch (e) {
     faults.report("plans.refreshCard", e, { project: plan.project, planId: plan.id });
   }
@@ -549,14 +552,14 @@ async function postVersion(deps: PlanDeps, plan: PlanRow, run: PlanRun, postPlan
   const shown = { ...plan, status, threadId: plan.threadId ?? cause?.threadId };
   const caption = cardCaption(deps, shown, version, more);
   const actions = planActions(shown);
-  const posted = await postPlan({ planId: plan.id, project: plan.project, folder: plan.folder, status, version, actions }, join(plan.folder, plan.path), caption);
+  const posted = await postPlan({ planId: plan.id, project: plan.project, folder: plan.folder, status, version, actions, state: planState(shown) }, join(plan.folder, plan.path), caption);
   if (!posted) return "failed";
   // The older card no longer acts: it says what replaced it (ADR-0036).
   const before = ledger.planById(plan.id) ?? plan;
   if (deps.editPlan && before.cardChatId !== undefined && before.cardMessageId !== undefined) {
     const old = { chatId: before.cardChatId, messageId: before.cardMessageId };
     const superseded = `${planCaption(before, before.version)}\n↪ superseded by v${version}`;
-    await deps.editPlan(old, { planId: before.id, version: before.version, caption: superseded, actions: [] }).catch((e) => faults.report("plans.supersede", e, { planId: before.id }));
+    await deps.editPlan(old, { planId: before.id, version: before.version, caption: superseded, actions: [], state: planState(before) }).catch((e) => faults.report("plans.supersede", e, { planId: before.id }));
   }
   // Re-read after every await: only the send's own fields change. A tap or a run end may have moved
   // the plan meanwhile (dropped it, or turned an `info` plan into one that waits), so the review
@@ -753,7 +756,7 @@ export async function offerPlanFile(deps: PlanDeps, p: PlanRun & { path: string 
 /** Close the plan's open decision with the action taken, and re-derive its thread. A todo parked on the
  *  card (ADR-0029) is released first: the plan is now built as its own todo, done or dropped, so that
  *  wait is over — it is cancelled with the reason, never left waiting on a closed card (ADR-0053). */
-function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction): void {
+function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction, by?: AnswerBy): void {
   const dec = plan.decisionId ? deps.ledger.decisionById(plan.decisionId) : undefined;
   if (dec?.status === "open") {
     const row = deps.ledger.planById(plan.id) ?? plan;
@@ -761,7 +764,7 @@ function answerCard(deps: PlanDeps, plan: PlanRow, action: PlanAction): void {
     for (const t of deps.ledger.listTodos({ statuses: ["waiting"], limit: PAGE_MAX })) {
       if (t.waitingOn === dec.id) deps.ledger.updateTodo(t.id, { status: "cancelled", endedAt: Date.now(), result: reason, waitingOn: null });
     }
-    deps.ledger.resolveDecision(dec.id, PLAN_LABELS[action]);
+    deps.ledger.resolveDecision(dec.id, PLAN_LABELS[action], undefined, by);
   }
   const trace = deps.trace;
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
@@ -794,7 +797,7 @@ function heldOnPlan(deps: PlanDeps, plan: PlanRow): boolean {
 /** An operator tap (Telegram, web, a command). The plan moves only here and on the checkbox count.
  *  `version`: the card's version — a tap on an older card than the newest sent is refused.
  *  `canResume`: the caller can answer a decision and resume its worker (Telegram, the console). */
-export async function applyPlanAction(deps: PlanDeps, planId: number, action: PlanAction, version?: number, opts: { canResume?: boolean } = {}): Promise<PlanActionResult> {
+export async function applyPlanAction(deps: PlanDeps, planId: number, action: PlanAction, version?: number, opts: { canResume?: boolean; by?: AnswerBy } = {}): Promise<PlanActionResult> {
   const { ledger } = deps;
   const plan = ledger.planById(planId);
   if (!plan) return { ok: false, text: `no plan #${planId}` };
@@ -821,14 +824,14 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       const p = content === undefined ? undefined : planProgress(plan.folder, content, deps.cfg);
       const open = p ? p.total - p.done - p.gated : 0;
       if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or Drop the plan.` };
-      return settle(deps, plan, "done", action, "Marked done");
+      return settle(deps, plan, "done", action, "Marked done", opts.by);
     }
     case "drop":
-      return settle(deps, plan, "abandoned", action, "Dropped");
+      return settle(deps, plan, "abandoned", action, "Dropped", opts.by);
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
       if (live?.status === "running") void deps.registry!.getControl(live.id)?.interrupt();
-      return settle(deps, plan, "abandoned", action, live?.status === "running" ? `Stopped — ${live.name} interrupted` : "Stopped");
+      return settle(deps, plan, "abandoned", action, live?.status === "running" ? `Stopped — ${live.name} interrupted` : "Stopped", opts.by);
     }
     case "approve": {
       // A worker held on this plan resumes and builds it: the frontend answers its decision.
@@ -839,19 +842,19 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
         await refreshCard(deps, building);
         return { ok: true, text: "Approved — the worker that wrote it builds it now", resume: { decisionId: dec.id, answer: approvalAnswer(deps.cfg, plan.path) } };
       }
-      return executePlan(deps, plan, false);
+      return executePlan(deps, plan, false, false, opts.by);
     }
     case "execute":
     case "anyway":
     case "after":
-      return executePlan(deps, plan, action === "anyway", action === "after");
+      return executePlan(deps, plan, action === "anyway", action === "after", opts.by);
   }
 }
 
 /** A tap that ends the plan's review: the new status, the decision closed, the card redrawn. */
-async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action: PlanAction, text: string): Promise<PlanActionResult> {
+async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action: PlanAction, text: string, by?: AnswerBy): Promise<PlanActionResult> {
   const row = deps.ledger.upsertPlan({ ...plan, status });
-  answerCard(deps, plan, action);
+  answerCard(deps, plan, action, by);
   await refreshCard(deps, row);
   return { ok: true, text };
 }
@@ -859,7 +862,7 @@ async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action:
 /** Execute (ADR-0034): judge it first. Only a `run` verdict queues a todo, for the plan row of the
  *  folder that runs it (registered if that folder never sent the plan). Every other verdict is a reply
  *  that says why nothing new started. */
-async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false): Promise<PlanActionResult> {
+async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after = false, by?: AnswerBy): Promise<PlanActionResult> {
   const { ledger } = deps;
   const launcher = deps.todo?.launcher();
   if (!deps.todo || !launcher) return { ok: false, text: "the todo queue is unavailable — Execute needs it" };
@@ -908,7 +911,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   if (planner && planner.id !== todo.id && planner.changesetLegId !== undefined) ledger.moveLegLink(planner.id, todo.id);
   // The build is its own todo now: no writer waits on the plan any more.
   setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
-  answerCard(deps, plan, "execute");
+  answerCard(deps, plan, "execute", by);
   for (const { id } of before) {
     const row = ledger.planById(id);
     if (row) await refreshCard(deps, row);

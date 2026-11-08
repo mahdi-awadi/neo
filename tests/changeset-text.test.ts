@@ -40,7 +40,7 @@ describe("approval card", () => {
     expect(t).toContain(`Step ${L(1)}: shop-api serves the old and the new form side by side.`);
     expect(t).toContain(`Step ${L(2)}, when step ${L(1)} is live in ${L("staging")} and ${L("prod")}: shop-web and shop-app switch to the new form.`);
     expect(t).toContain(`Step ${L(3)}, when every step ${L(2)} is live: shop-api removes the old form.`);
-    expect(t).toContain("Also affected, not changed here: reports (it depends on shop-api). It is checked before the old form goes.");
+    expect(t).toContain("Also affected, not changed here: reports (it depends on shop-api). A project that uses this API is checked against its contract before the old form goes. A project that only depends on one of these is not checked.");
     expect(t).toContain(`shop-api compares contracts (${L(2)} checks); shop-web checks its code against a contract (${L(1)} check)`);
     expect(t).toContain("Neo pushes, merges and deploys nothing");
   });
@@ -99,11 +99,13 @@ describe("thread lines", () => {
   const f = { id: 12, title: "rename", envs: ["staging", "prod"] };
   const leg = { key: "expand", seq: 1, project: "shop-api", role: "expand" as const, state: "ready" as const, sha: "9f8e7d6aaaa" };
   test("each move", () => {
-    expect(csThreadLine(f, leg, "ready")).toBe(`Change-set ${L(12)}, step ${L(1)} (shop-api): done at ${L("9f8e7d6")}. Make it live in ${L("staging")} and ${L("prod")}.`);
+    expect(csThreadLine(f, leg, "ready")).toBe(`Change-set ${L(12)}, step ${L(1)} (${L("shop-api")}): done at ${L("9f8e7d6")}. Make it live in ${L("staging")} and ${L("prod")}.`);
     expect(csThreadLine(f, leg, "live")).toContain(`live at ${L("9f8e7d6")}.`);
     expect(csThreadLine(f, { ...leg, reason: "checks failed" }, "failed")).toContain("failed (checks failed). Waiting for your decision.");
     expect(csThreadLine(f, leg, "skipped")).toContain("skipped.");
-    expect(csThreadLine(f, { ...leg, waitsOn: ["a", "b"] }, "paused")).toContain("it waits on a and b");
+    expect(csThreadLine(f, { ...leg, reason: "3 tests failed" }, "failed")).toContain(`(${L(3)} tests failed)`);
+    expect(csThreadLine(f, { ...leg, waitsOn: ["shop-web"] }, "paused")).toContain(`it waits on ${L("shop-web")}`);
+    expect(csThreadLine(f, { ...leg, waitsOn: ["a", "b"] }, "paused")).toContain(`it waits on ${L("a")} and ${L("b")}`);
   });
   test("result line", () => {
     expect(csResultLine({ id: 12, title: "rename", state: "done" })).toBe(`Change-set ${L(12)} (rename) is done: every step is live.`);

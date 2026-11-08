@@ -28,6 +28,8 @@ export const COMPAT_RUN_EVENT = "compat_matrix_run";
 export interface CompatLoopSeam {
   graph(): ProjectGraph;
   maxCellsPerRun(): number;
+  /** `verify.contracts.matrix.enabled`; absent means on. Off: the gate runs nothing. */
+  enabled?(): boolean;
   liveSha(project: string, folder: string, env: Environment): Promise<{ sha: string } | "na" | "unknown">;
   /** The provider's contract file at its live commit; undefined when it cannot be read (the cell is then not run). */
   contract(api: string, provider: { project: string; folder: string; api: ApiEntry }, sha: string): Promise<ContractText | undefined>;
@@ -44,6 +46,7 @@ export function compatLoopSeam(d: CompatLoopSeamDeps): CompatLoopSeam {
   return {
     graph: () => d.registry.graph(),
     maxCellsPerRun: () => d.contracts().matrix.maxCellsPerRun,
+    enabled: () => d.contracts().matrix.enabled,
     liveSha: (project, folder, env) => liveShaOf(d, project, folder, env),
     async contract(api, provider, sha) {
       const text = await contractAt(d.git, provider.folder, sha, provider.api.contract, d.contracts().maxFileBytes);
@@ -139,6 +142,7 @@ export async function compatMatrixGate(_loop: LoopDef, ctx: GateCtx, d: BuiltinG
   if (!seam) return { fire: false, error: true, detail: "built-in gate not available: compat-matrix (no compat seam)" };
   const ledger = attentionLedger(d.ledger);
   if (!ctx.observe && !ledger) return { fire: false, error: true, detail: "built-in gate not available: compat-matrix (no ledger)" };
+  if (seam.enabled && !seam.enabled()) return { fire: false, detail: "compat-matrix: the matrix is off (verify.contracts.matrix.enabled is false)" };
   try {
     const s = await sweep(seam);
     const drafts = s.outcomes.map(draftOf).filter((x): x is AttentionDraft => x !== undefined);
