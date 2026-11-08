@@ -7,7 +7,10 @@ import { bearerOk } from "../engine/bearer";
 import type { RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
-import type { Ledger } from "../engine/ledger";
+import type { DeployRow, Ledger } from "../engine/ledger";
+import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
+import { cardView } from "../engine/deploy-card";
+import { ENVIRONMENTS, type Environment } from "../engine/deploy-types";
 import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
 import type { UsageMeter } from "../engine/usage";
@@ -79,6 +82,8 @@ export interface WebAppDeps {
   /** The auto-memory views (W7 §11.3): the project page's Memory panel and its Tidy / Remove endpoints. Absent →
    *  no panel, and both endpoints answer 503. The same seam `/memory` reads. */
   memory?: MemoryViewDeps;
+  /** The deploy cards (W5 §10.1): the runner's `answer` and `status`, and the host acknowledge. Absent → the routes answer 503. */
+  deploy?: { runner: Pick<DeployRunner, "answer" | "status">; hosts?: { acknowledge(name: string, by: string): string } };
 }
 
 export interface WebApp {
@@ -104,6 +109,68 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     const token = sessionToken(req);
     return token === undefined ? undefined : deps.sessions.verify(token, now());
   }
+
+  /** The admin behind the session, else a refusal. A session is only issued to the claimed admin; checked again here. */
+  function adminOf(req: Request): number | undefined {
+    const uid = sessionUser(req);
+    return uid !== undefined && deps.admin.isAdmin(uid) ? uid : undefined;
+  }
+
+  async function deployRoute(req: Request, url: URL): Promise<Response> {
+    const path = url.pathname;
+    const bad = (status: number, error: string): Response => Response.json({ ok: false, error }, { status, ...NO_STORE });
+    const uid = adminOf(req);
+    if (uid === undefined) return new Response("forbidden", { status: 403 });
+    const dep = deps.deploy;
+    if (!dep) return bad(503, "deploys are not enabled");
+    const ledger = deps.engine.ledger;
+    if (req.method === "GET" && path === "/api/deploys") {
+      const project = url.searchParams.get("project") ?? "";
+      const env = url.searchParams.get("env") ?? undefined;
+      if (!/^[A-Za-z0-9._-]{1,100}$/.test(project)) return bad(400, "project required");
+      if (env !== undefined && !(ENVIRONMENTS as readonly string[]).includes(env)) return bad(400, "bad env");
+      const status = dep.runner.status(project, env as Environment | undefined);
+      const cards = status.targets.flatMap((t) => [t.open, t.active].flatMap((x) => (x ? [ledger.deployById(x.id)] : [])))
+        .flatMap((r) => (r ? [deployView(r)] : []));
+      return Response.json({ ok: true, ...status, cards }, NO_STORE);
+    }
+    if (req.method === "GET" && path.startsWith("/api/deploys/")) {
+      const raw = path.slice("/api/deploys/".length);
+      const id = /^[1-9]\d{0,14}$/.test(raw) ? Number(raw) : undefined;
+      const row = id === undefined ? undefined : ledger.deployById(id);
+      return row ? Response.json({ ok: true, ...deployView(row) }, NO_STORE) : bad(404, "no such deploy");
+    }
+    if (req.method === "POST" && path === "/api/deploy/answer") {
+      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; hash?: unknown };
+      if (typeof body.id !== "number" || !Number.isSafeInteger(body.id) || typeof body.action !== "string" || typeof body.hash !== "string") return bad(400, "id, action and hash required");
+      if (!WEB_DEPLOY_ACTIONS.includes(body.action as DeployCardAction)) return bad(400, "unknown action");
+      const row = ledger.deployById(body.id);
+      if (!row) return bad(404, "no such deploy");
+      // The console holds the whole hash; a short or wrong one is a card that is out of date.
+      if (body.hash !== row.manifestHash) return bad(409, "This card is out of date. Reload the deploy.");
+      const out = await dep.runner.answer(row.id, { action: body.action as DeployCardAction, hash: body.hash, by: String(uid), surface: "web", ref: `web:${uid}` });
+      return Response.json(out, { status: out.ok ? 200 : 409, ...NO_STORE });
+    }
+    if (req.method === "GET" && path === "/api/hosts") {
+      return Response.json({
+        ok: true,
+        hosts: ledger.hostRows().map((h) => ({
+          name: h.name, env: h.env, reachable: h.reachable ?? null, frozen: h.frozen, ...(h.frozenReason ? { frozenReason: h.frozenReason } : {}),
+          ...(h.shimVersion ? { shimVersion: h.shimVersion } : {}), ...(h.diskFreeMb !== undefined ? { diskFreeMb: h.diskFreeMb } : {}),
+          ...(h.lastOkAt !== undefined ? { lastOkAt: h.lastOkAt } : {}),
+        })),
+      }, NO_STORE);
+    }
+    if (req.method === "POST" && path === "/api/hosts/acknowledge") {
+      const body = (await req.json().catch(() => ({}))) as { name?: unknown };
+      if (typeof body.name !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(body.name) || !ledger.hostRow(body.name)) return bad(400, "a known host name is required");
+      if (!dep.hosts) return bad(503, "host acknowledge is not enabled");
+      return Response.json({ ok: true, text: dep.hosts.acknowledge(body.name, `web:${uid}`) }, NO_STORE);
+    }
+    return bad(404, "not found");
+  }
+
+  const deployView = (r: DeployRow) => ({ id: r.id, project: r.project, env: r.env, state: r.state, hash: r.manifestHash, card: cardView(r, Date.now()) });
 
   // The web request is a unit of work (ADR-0010): a throw in any route is reported and answered with
   // a 500 — it never reaches Bun.serve's error page or the process.
@@ -355,6 +422,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         await channel.answerDecision(body.id, { ...(typeof body.answer === "string" ? { answer: body.answer } : {}), ...(body.acknowledge === true ? { acknowledge: true } : {}), ...(picks ? { picks } : {}) }),
         NO_STORE,
       );
+    }
+    // --- Deploys (W5 §10.1): the admin session + CSRF fence above; the same DeployRunner.answer the Telegram tap calls. ---
+    if (path === "/api/deploys" || path.startsWith("/api/deploys/") || path === "/api/deploy/answer" || path === "/api/hosts" || path === "/api/hosts/acknowledge") {
+      return deployRoute(req, url);
     }
     if (req.method === "GET" && path.startsWith("/api/todo/")) {
       const raw = path.slice("/api/todo/".length);
@@ -699,6 +770,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
  * only Traefik (TLS front door) can reach it — never exposed publicly bypassing HTTPS. */
 /** Console list pages default to this many rows; the ledger clamps every page to PAGE_MAX. */
 const PAGE_DEFAULT = 50;
+/** The card actions of the runner the console may send. */
+const WEB_DEPLOY_ACTIONS: readonly DeployCardAction[] = ["approve", "confirm", "reject", "cancel", "rollback_app", "rollback_confirm", "keep_live", "handled", "retry_rollback"];
 const NO_STORE = { headers: { "cache-control": "no-store" } };
 /** A forget ref or reason longer than this is refused (a ref is short; a reason is one line). */
 const FORGET_FIELD_MAX = 500;

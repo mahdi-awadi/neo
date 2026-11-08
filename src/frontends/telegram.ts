@@ -35,6 +35,8 @@ import { createMessageRoutes, type MessageRoutes } from "../engine/message-route
 import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
 import { answerEngineDecision } from "../engine/engine-decisions";
+import { handleDeployTap, type TelegramDeployCards } from "../engine/deploy-taps";
+import type { DeployRunner } from "../engine/deploy-runner";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
 import { handleLoop, listLoops, matchLoop, launchLoop, operatorLoopShouldStop } from "../engine/loops";
@@ -286,7 +288,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> } },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -844,6 +846,15 @@ export function createTelegramBot(
     }
 
     const cb = ctx.callbackQuery.data;
+    // Deploy cards (W5 T26): a thin step to DeployRunner.answer, which owns the admin, state and hash checks.
+    if (cb.startsWith("dep:")) {
+      const tapped = ctx.callbackQuery.message;
+      if (!reload?.deploy || !tapped) return ackCallback(ctx, "This card is out of date.");
+      const out = await handleDeployTap(cb, { id: ctx.from.id, chatId: tapped.chat.id, messageId: tapped.message_id }, { ...reload.deploy, ledger });
+      await ackCallback(ctx, out.text.slice(0, TAP_TOAST_MAX));
+      if (!out.ok) await ctx.reply(out.text);
+      return;
+    }
     // ADR-0058: Stop (a second tap confirms) or Background ONE long-running tool call from its notice.
     const tcb = parseToolCallback(cb);
     const tcMessage = ctx.callbackQuery.message;
