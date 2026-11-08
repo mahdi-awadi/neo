@@ -729,7 +729,7 @@ Covers AC9.1 and AC7.3; confirms the whole spec.
     a direct card action then returns already" — screenshot `approval-answered-on-telegram-en.png`.
   - "the plan sheet's Changes with a text answers the plan's review decision".
 - [x] **Step 3: Run** `NEO_SHOTS_DIR=/home/neo/agent/outbox/console-card-actions bun test tests/console-card-actions.e2e.test.ts`. Expected: PASS. Open the four screenshots and check the buttons, the directions and that nothing overlaps.
-- [ ] **Step 4: Run `bunx tsc --noEmit` and the full `bun test`.** Expected: PASS.
+- [x] **Step 4: Run `bunx tsc --noEmit` and the full `bun test`.** Expected: PASS.
 - [ ] **Step 5: Run `/security-scan` on the branch** (this change touches auth and input handling) and fix every new
   high or critical finding.
 - [x] **Step 6: Send the four screenshots to Neo with `send_file`**, with one line per screenshot.
