@@ -87,6 +87,8 @@ describe("commands", () => {
     for (const bad of ["a".repeat(7), "a".repeat(81), "has space", "a/b/c/d/e/f", "", "é".repeat(8)]) {
       refused(decodeCommand(cmd("version", b64({ opId: bad })), MAX_REQUEST_BYTES));
     }
+    expect(OP_ID_RE.test("d1.backup.1.req")).toBe(false);
+    expect(OP_ID_RE.test("d1.req.backup1")).toBe(true);
     expect(OP_ID_RE.test("a".repeat(8))).toBe(true);
     expect(OP_ID_RE.test("a".repeat(80))).toBe(true);
   });

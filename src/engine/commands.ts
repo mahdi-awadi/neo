@@ -66,6 +66,10 @@ import { compareBatches, entryFromRow, renderReport, REPLAY_LABELS, type ReplayE
 import { createHash } from "node:crypto";
 import { noteCorrection } from "./escalation";
 import { autoMemoryCfgOf } from "./learn-cfg";
+import type { ChangesetRunner } from "./changeset-runner";
+import { csListText, csSheetText } from "./changeset-text";
+import { answerCatalog } from "./catalog-sync";
+import type { ProjectGraph } from "./project-graph";
 
 export interface CommandDeps {
   registry: Registry;
@@ -139,6 +143,12 @@ export interface CommandDeps {
   replay?: ReplayCommandDeps;
   /** The deploy runner and the hosts heartbeat (`/deploy`, `/hosts`, spec §10.2). Absent → they say so. */
   deploy?: { runner: DeployRunner; heartbeat?: HostHeartbeat };
+  /** The change-set runner's operator seams (`/changeset`, W6 §10.2). Absent → it says it is unavailable. */
+  changesets?: Pick<ChangesetRunner, "status" | "cancel" | "retryLeg">;
+  /** The accepted project graph (`/catalog`, `/blast`, `/compat`). Absent → they say they are unavailable. */
+  graph?: () => ProjectGraph;
+  /** Runs the missing live x live compatibility cells in the background (`/compat <api> check`). Absent → `check` says so. */
+  compat?: { check(api: string, env: Environment | undefined, by: string): Promise<{ text: string }> };
   /** Called after every `/rules` change so the daemon recompiles the policy at once (`setPolicy`). It may say what it did, so the
    *  reply is true: the mode in force and whether the rows compiled cleanly. */
   rulesChanged?: () => void | { mode: "off" | "observe" | "enforce"; ok: boolean };
@@ -444,6 +454,30 @@ const COMMANDS: Command[] = [
     usage: "/hosts · /hosts check <name> · /hosts ack <name>",
     summary: "deploy hosts: state, check one now, acknowledge an unknown host operation (admin)",
     run: ({ deps, args, chatId, now }) => hostsCommand(args.trim(), chatId, deps, now),
+  },
+  {
+    name: "changeset",
+    usage: "/changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg>",
+    summary: "cross-project change-sets: open list, one sheet, a leg handoff, cancel, retry a leg (admin)",
+    run: ({ deps, args, chatId }) => changesetCommand(args.trim(), chatId, deps),
+  },
+  {
+    name: "catalog",
+    usage: "/catalog · /catalog <project> · /catalog accept|reject <project> <hash12>",
+    summary: "the project catalogue: entries, one project, accept or reject a waiting version (admin)",
+    run: ({ deps, args, chatId, now }) => catalogCommand(args.trim(), chatId, deps, now),
+  },
+  {
+    name: "blast",
+    usage: "/blast <project>",
+    summary: "the blast radius of a project: direct, transitive, by API (admin)",
+    run: ({ deps, args, chatId }) => blastCommand(args.trim(), chatId, deps),
+  },
+  {
+    name: "compat",
+    usage: "/compat <api> [env] [check]",
+    summary: "the compatibility matrix of an API from cached cells; check runs the missing cells (admin)",
+    run: ({ deps, args, chatId }) => compatCommand(args.trim(), chatId, deps),
   },
   {
     name: "rules",
@@ -1664,4 +1698,145 @@ export function policyRuleAdder(d: { ledger: Ledger; workRoot: string; now: () =
     try { d.changed?.(); } catch { /* stored; the next boot compiles it */ }
     return Number(key.slice("op-".length));
   };
+}
+
+// ------------------------------------------------------------------------------ W6: /changeset, /catalog, /blast, /compat
+
+const CS_ADMIN_ONLY = "Admin only — this command shows cross-project change-sets and the catalogue.";
+const CS_UNAVAILABLE = "Change-sets are unavailable here (no change-set runner is wired).";
+const GRAPH_UNAVAILABLE = "The project catalogue is unavailable here (no project graph is wired).";
+const CS_USAGE = "Usage: /changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg>";
+const CATALOG_USAGE = "Usage: /catalog · /catalog <project> · /catalog accept|reject <project> <hash12>";
+const COMPAT_USAGE = "Usage: /compat <api> [env] [check]";
+const CS_ID = /^(?:cs-)?#?(\d{1,15})$/;
+const CS_HANDOFF_MAX = 3500;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const HASH_RE = /^[0-9a-f]{8,64}$/;
+
+const csId = (v: string | undefined): number | undefined => {
+  const m = v === undefined ? null : CS_ID.exec(v);
+  return m ? Number(m[1]) : undefined;
+};
+const later = (p: Promise<{ text: string }>, what: string): CommandResult => ({
+  text: "",
+  later: p.then((r) => ({ text: r.text }), (e) => ({ text: `The ${what} failed: ${e instanceof Error ? e.message : String(e)}` })),
+});
+
+function changesetCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: CS_ADMIN_ONLY };
+  const runner = deps.changesets;
+  if (!runner) return { text: CS_UNAVAILABLE };
+  const [a, b, c, ...extra] = args.split(/\s+/).filter(Boolean);
+  if (!a) return { text: csListText(runner.status().list) };
+  const by = byOf(chatId);
+  if (a === "cancel") {
+    const id = csId(b);
+    if (id === undefined || c !== undefined) return { text: CS_USAGE };
+    return { text: runner.cancel(id, by).text };
+  }
+  if (a === "retry") {
+    const id = csId(b);
+    if (id === undefined || !c || extra.length || !NAME_RE.test(c)) return { text: CS_USAGE };
+    return later(runner.retryLeg(id, c, by), "retry");
+  }
+  const id = csId(a);
+  if (id === undefined || c !== undefined) return { text: CS_USAGE };
+  const view = runner.status(id);
+  if (!view.sheet) return { text: `There is no change-set ${num(id)}.` };
+  if (b === undefined) return { text: csSheetText(view.sheet) };
+  const leg = view.legs?.find((l) => l.key === b);
+  if (!leg) return { text: `Change-set ${num(id)} has no leg "${b.slice(0, 60)}".` };
+  if (!leg.handoff) return { text: `Leg ${leg.key} of change-set ${num(id)} has no handoff text.` };
+  return { text: leg.handoff.length > CS_HANDOFF_MAX ? `${leg.handoff.slice(0, CS_HANDOFF_MAX - 1)}…` : leg.handoff };
+}
+
+function catalogCommand(args: string, chatId: number, deps: CommandDeps, now: number): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: CS_ADMIN_ONLY };
+  const graphOf = deps.graph;
+  if (!graphOf) return { text: GRAPH_UNAVAILABLE };
+  const [a, b, c, ...extra] = args.split(/\s+/).filter(Boolean);
+  if (a === "accept" || a === "reject") {
+    if (!b || !c || extra.length || !NAME_RE.test(b) || !HASH_RE.test(c)) return { text: CATALOG_USAGE };
+    return { text: answerCatalog(deps.ledger, { project: b, hash: c, how: a, by: byOf(chatId), now }).text };
+  }
+  const graph = graphOf();
+  if (a !== undefined) {
+    if (b !== undefined || !NAME_RE.test(a)) return { text: CATALOG_USAGE };
+    return { text: catalogProjectText(a, deps, graph) };
+  }
+  const accepted = deps.ledger.acceptedCatalogs();
+  const lines = accepted.map((v) => {
+    const waiting = deps.ledger.catalogVersions(v.project).find((x) => x.acceptedAt === undefined && x.rejectedAt === undefined);
+    return `${v.project} · accepted ${num(v.hash.slice(0, 12))}${waiting ? ` · waiting ${num(waiting.hash.slice(0, 12))}` : ""}`;
+  });
+  const problems = graph.problems();
+  if (!lines.length) return { text: "No project has an accepted catalogue entry." };
+  return { text: [...lines, ...(problems.length ? [`problems ${num(problems.length)}: ${problems.slice(0, 5).map(problemText).join("; ")}`] : [])].join("\n") };
+}
+
+function problemText(p: ReturnType<ProjectGraph["problems"]>[number]): string {
+  if (p.kind === "dangling") return `${p.project} refers to ${p.ref}, which does not exist`;
+  if (p.kind === "cycle") return `cycle ${p.path.join(" → ")}`;
+  return `${p.what} ${p.name} is claimed by ${p.projects.join(", ")}`;
+}
+
+function catalogProjectText(project: string, deps: CommandDeps, graph: ProjectGraph): string {
+  const e = graph.entry(project);
+  const waiting = deps.ledger.catalogVersions(project).find((x) => x.acceptedAt === undefined && x.rejectedAt === undefined);
+  if (!e) return waiting ? `${project} has no accepted entry. Waiting version ${num(waiting.hash.slice(0, 12))}: /catalog accept ${project} ${waiting.hash.slice(0, 12)}` : `No catalogue entry for ${project}.`;
+  const c = e.entry;
+  const br = graph.blastRadius(project);
+  const L = [
+    `${project} · ${c.type} · ${c.lifecycle}${c.owner ? ` · owner ${c.owner}` : ""} · accepted ${num(e.hash.slice(0, 12))}`,
+    `provides: ${c.provides.length ? c.provides.map((x) => `${x.name} (${num(x.contract)})`).join(", ") : "none"}`,
+    `consumes: ${c.consumes.length ? c.consumes.join(", ") : "none"}`,
+    `depends on: ${c.dependsOn.length ? c.dependsOn.map((d) => `${d.kind} ${d.name}`).join(", ") : "none"}`,
+    `blast radius: direct ${num(br.direct.length)}${br.direct.length ? ` (${br.direct.join(", ")})` : ""} · transitive ${num(br.transitive.length)}`,
+  ];
+  if (waiting) L.push(`waiting version ${num(waiting.hash.slice(0, 12))} — /catalog accept ${project} ${waiting.hash.slice(0, 12)}`);
+  return L.join("\n");
+}
+
+function blastCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: CS_ADMIN_ONLY };
+  if (!deps.graph) return { text: GRAPH_UNAVAILABLE };
+  if (!NAME_RE.test(args)) return { text: "Usage: /blast <project>" };
+  const graph = deps.graph();
+  if (!graph.entry(args)) return { text: `No accepted catalogue entry for ${args}.` };
+  const br = graph.blastRadius(args);
+  const list = (xs: string[]): string => (xs.length ? xs.join(", ") : "none");
+  const via = Object.entries(br.viaApi).sort(([x], [y]) => (x < y ? -1 : 1)).map(([api, ps]) => `  ${api}: ${list(ps)}`);
+  return { text: [`blast radius of ${args}`, `direct (${num(br.direct.length)}): ${list(br.direct)}`, `transitive (${num(br.transitive.length)}): ${list(br.transitive)}`, ...(via.length ? ["by API:", ...via] : [])].join("\n") };
+}
+
+const CELL_WORD: Record<string, string> = { pass: "pass", fail: "fail", unavailable: "unavailable" };
+
+function compatCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: CS_ADMIN_ONLY };
+  if (!deps.graph) return { text: GRAPH_UNAVAILABLE };
+  const words = args.split(/\s+/).filter(Boolean);
+  const check = words.at(-1) === "check";
+  if (check) words.pop();
+  const [api, envWord, ...extra] = words;
+  if (!api || extra.length || !NAME_RE.test(api) || (envWord !== undefined && !isEnv(envWord))) return { text: COMPAT_USAGE };
+  const env = envWord as Environment | undefined;
+  const graph = deps.graph();
+  const prov = graph.providerOf(api);
+  if (!prov) return { text: `No accepted provider for the API ${api}.` };
+  if (check) {
+    if (!deps.compat) return { text: "Compatibility checks are unavailable here (no verifier is wired)." };
+    return later(deps.compat.check(api, env, byOf(chatId)), "compatibility check");
+  }
+  const consumers = graph.consumersOf(api);
+  if (!consumers.length) return { text: `${api} (${prov.project}) has no consumers.` };
+  const envs: readonly Environment[] = env ? [env] : ENVIRONMENTS;
+  const cells = deps.ledger.cellsForApi(api, env);
+  const lines = consumers.map((consumer) => {
+    const row = envs.map((e) => {
+      const latest = cells.filter((x) => x.consumer === consumer && x.env === e).sort((x, y) => y.at - x.at)[0];
+      return `${num(e)} ${latest ? `${CELL_WORD[latest.result] ?? latest.result} ${num(latest.consumerSha.slice(0, 7))}` : "not checked"}`;
+    });
+    return `${consumer}: ${row.join(" · ")}`;
+  });
+  return { text: [`${api} (${prov.project}) — ${num(consumers.length)} consumers`, ...lines].join("\n") };
 }

@@ -557,6 +557,7 @@ export function createTelegramBot(
     history: reload?.history, // history_search + remember (ADR-0067): operator surfaces only
     verify: reload?.verify, // W1 verification hub (ADR-0085): operator dispatches only, never ingress
     ...(reload?.deployTools ? { deploy: reload.deployTools } : {}), // W5 T25: the worker deploy tools, operator paths only
+    ...(reload?.deployFront?.changeset?.pipeline ?? {}), // W6 T22: the change_set tool and the what_changed dependencies, operator paths only
     consult: reload?.consult, // W1 no-progress diagnosis (ADR-0085 §6.7)
     ...(reload?.efficiency?.archive ? { archive: reload.efficiency.archive } : {}), // W4 §6.4: the PreCompact archive
     ...(reload?.efficiency?.spendBook ? { spendBook: reload.efficiency.spendBook } : {}), // W4 §6.2: the journal's session facts
@@ -696,6 +697,7 @@ export function createTelegramBot(
     ...(reload?.deployFront?.rulesChanged ? { rulesChanged: reload.deployFront.rulesChanged } : {}), // /rules recompiles the policy
     ...(reload?.deployFront?.audit ? { audit: reload.deployFront.audit } : {}), // /audit
     ...(reload?.deployFront?.targets ? { deployTargets: reload.deployFront.targets } : {}), // /project environments
+    ...(reload?.deployFront?.changeset?.commands ?? {}), // /changeset, /catalog, /blast, /compat (W6 §10.2)
     ...(replyTo ? { replyTo } : {}),
   });
   // One command answer with the buttons its result carries. An async command (/project) is sent when

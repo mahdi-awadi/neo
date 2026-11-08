@@ -12,7 +12,7 @@ import type { HostConfig, HostProjectCfg } from "./host-config";
 import type { ShimDeps } from "./jobs";
 import { readRecord, runningJobs } from "./jobs";
 import { heldLocks } from "./lock";
-import { readOps } from "./ops-log";
+import { opsRange, readOpsWindow } from "./ops-log";
 import { SHIM_BUILD, SHIM_VERSION, type Outcome } from "./request";
 import { PROTOCOL } from "../../../src/engine/deploy-protocol";
 
@@ -28,7 +28,8 @@ interface Loose { project?: string; services?: string[]; service?: string; image
 export function validateRequest(verb: Verb, req: unknown, cfg: HostConfig): Validated {
   const r = req as Loose;
   if (r.project === undefined) return { ok: true };
-  const p = cfg.projects[r.project];
+  // Own property only: a request project named "constructor" or "__proto__" must not resolve to Object's members.
+  const p = Object.hasOwn(cfg.projects, r.project) ? cfg.projects[r.project] : undefined;
   if (!p) return no("unknown_project", `unknown project ${r.project}`);
   const known = (s: string): boolean => Object.hasOwn(p.services, s);
   for (const s of [...(r.services ?? []), ...(r.service ? [r.service] : []), ...Object.keys(r.images ?? {})]) {
@@ -37,10 +38,10 @@ export function validateRequest(verb: Verb, req: unknown, cfg: HostConfig): Vali
   for (const [s, image] of Object.entries(r.images ?? {})) {
     if (image.slice(0, image.indexOf("@")) !== p.services[s]?.repo) return no("repo_mismatch", `image of ${s} is not its repository`);
   }
-  if (verb === "up" && (r.services ?? []).some((s) => !r.images || !(s in r.images))) return no("bad_request", "a started service has no image");
+  if (verb === "up" && (r.services ?? []).some((s) => !r.images || !Object.hasOwn(r.images, s))) return no("bad_request", "a started service has no image");
   if (verb === "migrate") {
     if (!p.migrate) return no("forbidden", `${r.project} has no migrate`);
-    if (!r.images || !(p.migrate.service in r.images)) return no("bad_request", "the migrate service has no image");
+    if (!r.images || !Object.hasOwn(r.images, p.migrate.service)) return no("bad_request", "the migrate service has no image");
   }
   if (verb === "backup" && !p.backup) return no("forbidden", `${r.project} has no backup`);
   if (verb === "logs" && !p.logs?.allowed) return no("forbidden", `logs are not allowed for ${r.project}`);
@@ -83,7 +84,7 @@ readHandlers.status = (async (req: RequestOf<"status">, { cfg, d }) => {
   const names = req.project ? [req.project] : Object.keys(cfg.projects);
   const projects: Record<string, unknown> = {};
   for (const n of names) {
-    const p = cfg.projects[n];
+    const p = Object.hasOwn(cfg.projects, n) ? cfg.projects[n] : undefined;
     if (!p) continue;
     const found = await d.drivers[p.driver].running(p).catch(() => undefined);
     // Every configured service is listed: no container is "missing", an unreadable driver is "unknown".
@@ -95,13 +96,20 @@ readHandlers.status = (async (req: RequestOf<"status">, { cfg, d }) => {
       metrics: p.metrics !== undefined, logs: { allowed: p.logs?.allowed === true },
     };
   }
+  const win = readOpsWindow(d.stateDir, cfg.limits.opsLogKeep, STATUS_OPS_LIMIT, OPS_VERBS);
+  const range = opsRange(d.stateDir, cfg.limits.opsLogKeep);
   return {
     ok: true,
     data: {
       host: cfg.host, env: cfg.env, platform: platform(), docker: await dockerVersion(d.exec),
       diskFreeMb: diskFreeMb(d.stateDir), projects,
-      ops: readOps(d.stateDir, cfg.limits.opsLogKeep, STATUS_OPS_LIMIT, OPS_VERBS)
-        .map((e) => ({ opId: e.opId, verb: e.verb, project: e.project, at: e.at, ok: e.ok })),
+      // `ops`: the newest job and logs lines, each with its seq. `opsHead` is the newest seq given out for any call, `opsFloor`
+      // the oldest seq still on disk, `opsCut` is true when older job/logs lines than these exist. The engine uses all three
+      // to know whether this window reaches the last line it judged.
+      ops: win.entries.map((e) => ({
+        seq: e.seq, opId: e.opId, verb: e.verb, project: e.project, at: e.at, ok: e.ok, ...(e.replay ? { replay: true } : {}),
+      })),
+      opsHead: range.head, opsFloor: range.floor, opsCut: win.cut,
       locks: heldLocks(d.stateDir, d.now()), jobs: runningJobs(d.stateDir),
     },
   };
@@ -119,7 +127,7 @@ readHandlers.logs = (async (req: RequestOf<"logs">, { d, cfg, p }) => {
 
 jobRunners.pull = (req, p, c) => pullImages(req as RequestOf<"pull">, p, c.ctx);
 jobRunners.backup = (req, p, c) => runBackup(req, p, c.ctx);
-jobRunners.migrate = (req, p, c) => runMigrate(req as RequestOf<"migrate">, p, c.ctx);
+jobRunners.migrate = (req, p, c) => runMigrate(req as RequestOf<"migrate">, p, c.ctx, c.cfg.limits.jobTailChars);
 jobRunners.up = (req, p, c) => {
   const r = req as RequestOf<"up">;
   return c.driver.apply(p, r.images, r.services, c.ctx);

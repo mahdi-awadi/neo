@@ -190,6 +190,32 @@ export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
     task: "Neo has changes that are built but not running: {title}. Check the change is ready (tests and types green on the branch), then list what a restart activates. Do NOT restart or reload Neo.",
     doneWhen: "the list of what a restart activates is ready for the operator",
   },
+  // Catalogue (W6 §10.4): the project's own neo.yaml, or its graph, needs a fix in the repository. Nothing is pushed.
+  catalog_invalid: {
+    size: "quick",
+    task: "The neo.yaml of {project} cannot be used: {reason}. Fix the file against the Backstage subset in docs/changesets.md and commit it on the base branch. Do not push.",
+    doneWhen: "neo.yaml parses without an error and the fix is committed",
+  },
+  catalog_ignored: {
+    size: "quick",
+    task: "The neo.yaml of {project} names {count} fields that Neo never reads (environments, hosts, deploy rules, migrations). Remove them: those come from the engine config only. Commit the change; do not push.",
+    doneWhen: "neo.yaml names no ignored field and the change is committed",
+  },
+  catalog_dangling: {
+    size: "quick",
+    task: "{project} refers to {ref} in its neo.yaml, which is not a project folder and not an API that an accepted project provides. Correct the reference, or add the missing entry to the project that should provide it. Commit; do not push.",
+    doneWhen: "the reference resolves, or it is removed, and the change is committed",
+  },
+  catalog_cycle: {
+    size: "standard",
+    task: "{project} is on a dependency cycle in the project graph: {path}. Find which dependency in neo.yaml is not real and remove it. Commit; do not push.",
+    doneWhen: "the cycle is gone from the graph and the change is committed",
+  },
+  compat_unchecked: {
+    size: "standard",
+    task: "{project} consumes an API but has no consumer-side contract check for it, so Neo cannot tell whether a provider change breaks it. Add a check with side \"consumer\" to .neo/checks.json that tests this project against {name}'s contract (see docs/changesets.md). Commit; do not push.",
+    doneWhen: "a consumer-side contract check covers {name} and the change is committed",
+  },
   // docs-audit findings (W4 §11.4): `→ todo` makes a docs todo. {title} is the finding in plain words, {path} the file.
   docs_claude_md_long: docsBrief("quick", "Shorten {path}: move detail into docs it links to and keep the rules a session needs"),
   docs_rule_unscoped: docsBrief("quick", "Add a `paths:` list to the front matter of {path} so the rule loads only where it applies"),

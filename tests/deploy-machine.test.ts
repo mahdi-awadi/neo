@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { OP_ID_RE } from "../src/engine/deploy-protocol";
 import { DEPLOY_STATES, type DeployManifest, type DeployState, type HealthSample, type WindowVerdict } from "../src/engine/deploy-types";
 import {
   canTransition, FAIL_CLOSED_DEPS, FINAL_STATES, nextAction, opIdFor, revisionMatches, TRANSITIONS, type MachineAction, type MachineCfg, type MachineDeps,
@@ -374,4 +375,13 @@ describe("no path reaches approved or live from a missing fact", () => {
       expect(a).toMatchObject({ to: "failed" });
     }
   });
+});
+
+test("every op id the machine makes is one the protocol accepts, from the first deploy on", () => {
+  for (const id of [1, 9, 10, 12345]) {
+    for (const step of ["up", "pull", "backup", "migrate", "rb_up"] as const) {
+      for (const attempt of [1, 2, 9, 10]) expect(OP_ID_RE.test(opIdFor(id, step as never, attempt))).toBe(true);
+    }
+  }
+  expect(opIdFor(42, "pull" as never, 1)).toBe("d42.pull.1"); // the spec's shape stays when it is long enough
 });

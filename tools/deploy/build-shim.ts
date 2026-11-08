@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { SHIM_RELEASE } from "../../src/engine/deploy-protocol";
 
 export const TARGETS = ["bun-linux-x64-baseline", "bun-linux-arm64"] as const;
 export type Target = (typeof TARGETS)[number];
@@ -41,7 +42,7 @@ export async function main(args: string[]): Promise<number> {
   const parsed = parseArgs(args);
   if ("error" in parsed) { console.error(parsed.error); return 64; }
   const root = resolve(import.meta.dir, "../..");
-  const version = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version;
+  const version = SHIM_RELEASE;
   const git = Bun.spawnSync(["git", "-C", root, "rev-parse", "--short=12", "HEAD"]);
   const sha = git.exitCode === 0 ? git.stdout.toString().trim() : "unknown";
   const plan = planBuild({ root, version, sha, target: parsed.target });

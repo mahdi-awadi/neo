@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import type { ExecFn } from "../exec";
-import type { HostConfig, HostProjectCfg } from "../host-config";
+import { DEFAULT_LIMITS, type HostConfig, type HostProjectCfg } from "../host-config";
 import type { JobCtx, JobOutcome, RunningService } from "./driver";
 
 export const REVISION_LABEL = "org.opencontainers.image.revision";
@@ -113,13 +113,14 @@ export async function runBackup(_req: unknown, p: HostProjectCfg, ctx: Pick<JobC
 
 /** `migrate`: the new image of `migrate.service` runs the command once, on the configured network. */
 export async function runMigrate(
-  req: { images: Record<string, string> }, p: HostProjectCfg, ctx: Pick<JobCtx, "exec">,
+  req: { images: Record<string, string> }, p: HostProjectCfg, ctx: Pick<JobCtx, "exec">, tailChars: number = DEFAULT_LIMITS.jobTailChars,
 ): Promise<JobOutcome> {
   const m = p.migrate;
   const image = m ? req.images[m.service] : undefined;
   if (!m || !image) return { ok: false, exit: 78, tail: "no migrate image" };
   const r = await ctx.exec(["docker", "run", "--rm", "--network", m.network, "--env-file", m.envFile, image, ...m.command]);
-  const tail = combined(r);
+  // The record is capped as a whole by the host: the copy inside `result` must be as short as the outer tail.
+  const tail = combined(r).slice(-tailChars);
   return { ok: r.exit === 0, exit: r.exit, result: { exit: r.exit, tail }, tail };
 }
 

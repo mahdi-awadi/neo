@@ -9,7 +9,12 @@ import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock } from "./standing-rules";
 import { WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
-import { assembleBrief, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
+import { assembleBrief, legSection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
+import { changesetTools, type ChangesetToolDeps } from "./changeset-tool";
+import { handoffRel } from "./handoff";
+import { DEFAULT_CHANGESETS_CFG } from "./changeset-cfg";
+import type { ProjectGraph } from "./project-graph";
+import { anchoredVerdict } from "./history/firewall";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
 import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
@@ -32,7 +37,7 @@ import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { deployTools, type DeployToolDeps } from "./deploy-tools";
-import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
+import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DEPENDENCIES_ARG, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
 import type { CauseGateCtx, CauseRow } from "./cause";
 import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
@@ -248,6 +253,12 @@ export interface DispatchDeps {
   /** The worker deploy tools (W5 T25, ADR-0095). Its PRESENCE (and `cfg().enabled`) gates `deploy_status`, `deploy_health`,
    *  `deploy_logs` and `deploy_propose`: the daemon wires it on operator surfaces only, and ingress and a replay strip it. */
   deploy?: DeployToolDeps;
+  /** The company's `change_set` tool (W6 T17, ADR-0103). Its PRESENCE (and `cfg().enabled`) gates the tool: the daemon wires it on
+   *  operator surfaces only, and ingress and a replay strip it. Leg orders read the ledger, not this field. */
+  changesets?: ChangesetToolDeps;
+  /** The project graph and `catalog.whatChangedDepth` for the `dependencies` section of `what_changed` (W6 T16). Absent → no
+   *  dependencies section and no `dependencies` argument. Ingress strips it. */
+  whatChangedGraph?: { graph: () => ProjectGraph; depth: () => number };
   /** Config `verbatimOrder` (WCCA W1, spec §6.8): the operator's own words ride along in the brief. Absent → off. */
   verbatimOrder?: VerbatimOrderCfg;
   /** Config `noProgress` (WCCA W1, spec §6.7): a failure repeated `repeat` times gets a fresh read-only diagnosis and a note.
@@ -914,7 +925,13 @@ export async function dispatchToProject(
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   const verifyHub = deps.verify;
   const verifyProject = basename(folder);
-  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : verifyHub.modeFor(verifyProject)) : "off";
+  // A change-set leg (W6 §9.3): the todo carries a leg, and its verification is always `enforce`, whatever the project's mode.
+  const legRow = verifyHub && replyChat !== CUSTOMER_CHAT && !replay && todoId !== undefined
+    ? faults.guard("dispatch.leg", () => (deps.ledger.todoById(todoId)?.changesetLegId !== undefined ? deps.ledger.legByTodo(todoId) : undefined), { folder })
+    : undefined;
+  const legCs = legRow ? faults.guard("dispatch.leg", () => deps.ledger.changesetById(legRow.changesetId), { folder }) : undefined;
+  const legOrder = legRow && legCs ? { row: legRow, cs: legCs } : undefined;
+  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : legOrder ? "enforce" : verifyHub.modeFor(verifyProject)) : "off";
   const verifyOn = verifyMode !== "off";
   if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
@@ -1318,6 +1335,7 @@ export async function dispatchToProject(
         if (p.migration.length > 0) required.add("migration");
         if (p.contract.length > 0) required.add("contract");
       }
+      if (legOrder) required.add("contract"); // a leg proves its contract on top of its work kind's evidence (§7.3)
       const section = faults.guard("dispatch.verifySection", () =>
         verificationSection({
           mode: verifyMode as "observe" | "enforce", workKind, frozen,
@@ -1330,6 +1348,25 @@ export async function dispatchToProject(
             whatChanged: !!deps.whatChanged?.enabled,
           } } : {}),
         }), { folder });
+      if (section) sections.push(section);
+    }
+    // The change-set leg section (W6 §9.2), after the verification section and before the trailers. Only a leg order has one.
+    if (legOrder && verifying) {
+      const lcfg = deps.changesets?.cfg() ?? DEFAULT_CHANGESETS_CFG;
+      const section = faults.guard("dispatch.legSection", () => {
+        const legs = deps.ledger.legsOf(legOrder.cs.id);
+        return legSection({
+          id: legOrder.cs.id, title: legOrder.cs.title, kind: legOrder.cs.kind, provider: legOrder.cs.provider,
+          seq: legOrder.row.seq, steps: new Set(legs.map((l) => l.seq)).size, role: legOrder.row.role, envs: legOrder.cs.envs,
+          before: legs.filter((l) => l.seq < legOrder.row.seq).map((l) => ({
+            project: l.project, role: l.role,
+            live: (l.live ?? []).filter((f) => f.state === "live").map((f) => ({ env: f.env, ...(f.sha ? { sha: f.sha } : {}) })),
+          })),
+          ...(legOrder.row.handoffPath || legOrder.row.after.length > 0
+            ? { handoffPath: legOrder.row.handoffPath ?? handoffRel(legOrder.cs.id, legOrder.row.key, lcfg.handoff) } : {}),
+          maxChars: lcfg.legSectionMaxChars,
+        });
+      }, { folder });
       if (section) sections.push(section);
     }
     // Neo's commit trailers (W7 spec §8.3): per order, after the brief and the verification section. Customer lanes never.
@@ -1499,9 +1536,13 @@ export async function dispatchToProject(
           verify: async (input: HubVerifyInput) => {
             // W7 §8.5, trailer mode `require`: the W1 evidence `trailers` is fed by the same check as the trailer finish.
             const trailerCheckNow = trailerMode === "require" && trailerSet ? await trailerCheck() : undefined;
-            const i: HubVerifyInput = trailerMode === "require" && trailerSet
+            const withTrailers: HubVerifyInput = trailerMode === "require" && trailerSet
               ? { ...input, trailers: trailerSet, ...(trailerCheckNow ? { trailerCheck: trailerCheckNow } : {}) }
               : input;
+            // W6 §7.3: a leg's verification carries the leg, its role and the change-set's target environments.
+            const i: HubVerifyInput = legOrder
+              ? { ...withTrailers, leg: true, legInfo: { changesetId: legOrder.cs.id, role: legOrder.row.role }, envs: legOrder.cs.envs }
+              : withTrailers;
             const out = await (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i));
             // A failed verification feeds the same counter as a worker's own failing check (spec §6.7).
             const sig = noProgress ? failureSignature(out) : undefined;
@@ -2819,12 +2860,13 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // `what_changed` (WCCA W2, spec §6.1): read-only diagnosis of a project's recent changes. Operator paths only:
   // `deps.whatChanged` is wired there and stripped by ingress; never on a consult or a customer chat.
   const wcCfg = deps.whatChanged;
+  const wcGraph = deps.whatChangedGraph;
   if (!consult && wcCfg?.enabled && replyChat !== CUSTOMER_CHAT) {
     tools.push(
       tool(
         WHAT_CHANGED_TOOL,
         WHAT_CHANGED_DESCRIPTION,
-        WHAT_CHANGED_ARGS,
+        wcGraph ? { ...WHAT_CHANGED_ARGS, ...WHAT_CHANGED_DEPENDENCIES_ARG } : WHAT_CHANGED_ARGS,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         async (args: any) => {
           const text = (t: string, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: t }] });
@@ -2833,8 +2875,14 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           const folder = asked ? resolveProject(asked, deps.workRoot) : opts.folder;
           if (!folder) return text(`unknown project "${asked}": nothing was read. Give a project name under the work root.`, true);
           const out = await whatChanged(
-            { project, folder, since: String(args.since ?? ""), ...(typeof args.until === "string" && args.until ? { until: args.until } : {}) },
-            { read: createGitRead({ timeoutMs: wcCfg.gitTimeoutMs }), ledger: deps.ledger, cfg: wcCfg, now: () => Date.now() },
+            {
+              project, folder, since: String(args.since ?? ""), ...(typeof args.until === "string" && args.until ? { until: args.until } : {}),
+              ...(wcGraph && typeof args.dependencies === "boolean" ? { dependencies: args.dependencies } : {}),
+            },
+            {
+              read: createGitRead({ timeoutMs: wcCfg.gitTimeoutMs }), ledger: deps.ledger, cfg: wcCfg, now: () => Date.now(),
+              ...(wcGraph ? { graph: wcGraph.graph(), graphDepth: wcGraph.depth() } : {}),
+            },
           );
           deps.ledger.recordEvent("what_changed", {
             ...(opts.orderId ? { orderId: opts.orderId } : {}), folder: opts.folder,
@@ -2844,6 +2892,19 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         },
       ),
     );
+  }
+  // `change_set` (W6 T17, spec §9.1): the company on an operator path only. `deps.changesets` is wired there and stripped by
+  // ingress and a replay; never on a consult run, a customer chat, a replay chat or a project session. Off unless `changesets.enabled`.
+  const csDeps = deps.changesets;
+  if (!consult && csDeps && opts.dispatch && replyChat !== CUSTOMER_CHAT && replyChat !== REPLAY_CHAT && csDeps.cfg().enabled) {
+    tools.push(...changesetTools(csDeps, {
+      ...(opts.sessionId ? { sessionId: opts.sessionId } : {}), ...(opts.orderId ? { orderId: opts.orderId } : {}),
+      customerDriven: () => opts.sessionId !== undefined && deps.registry?.get(opts.sessionId)?.customerDriven === true,
+      causeFor: (thread, title) => workCauseFor(thread, title),
+      customerLineage: (cause) =>
+        anchoredVerdict({ threadId: cause.threadId }, { lineage: () => undefined, threadOrigin: (id) => deps.ledger.threadById(id)?.origin }, "ok").verdict !== "ok",
+      threadArg: THREAD_ARG,
+    }));
   }
   // The deploy tools (W5 T25, spec §9.2): operator paths only. `deps.deploy` is wired there and stripped by ingress and a
   // replay; never on a consult run, a customer chat or a replay chat. Off unless `deploy.enabled`; a project session needs a

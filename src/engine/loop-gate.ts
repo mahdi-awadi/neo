@@ -21,6 +21,7 @@ import { auditDocsReport, fsDocsReader, type DocsAuditReport, type DocsFinding, 
 import { DOCS_AUDIT_DEFAULTS, type DocsAuditCfg } from "./efficiency-cfg";
 import { git, type GitRunner } from "./git-read";
 import { raise, reconcile } from "./attention";
+import { compatMatrixGate, type CompatLoopSeam } from "./compat-loop";
 import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
@@ -39,6 +40,8 @@ export interface BuiltinGateDeps {
   memory?: MemoryGateSeam;
   /** The docs gates' seams (tests): the file reader and the git reader. Absent: the real ones. */
   docs?: DocsGateSeam;
+  /** The `compat-matrix` gate's seam (W6 T20): the graph, the live commits, the contracts and the cell runner. Absent: the gate says it is unavailable. */
+  compat?: CompatLoopSeam;
 }
 /** What the docs gates read: tests give a fake reader and a fake git; the daemon gives nothing. */
 export interface DocsGateSeam { reader?: (folder: string, cfg: DocsAuditCfg) => DocsReader; git?: GitRunner }
@@ -58,6 +61,7 @@ export interface BuiltinGateArgs {
   prExtras?: PrGateExtras;
   memory?: MemoryGateSeam;
   docs?: DocsGateSeam;
+  compat?: CompatLoopSeam;
   /** The loops config of the call (the output cap the docs gates use). */
   loops?: LoopsCfg;
 }
@@ -290,6 +294,7 @@ const BUILTINS: Record<string, BuiltinGate> = {
   corrections: (loop, ctx, d) => correctionsGate(loop, ctx, d),
   "docs-audit": (loop, ctx, d) => docsAuditGate(loop, ctx, d),
   "docs-changed": (loop, ctx, d) => docsChangedGate(loop, ctx, d),
+  "compat-matrix": (loop, ctx, d) => compatMatrixGate(loop, ctx, d),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -320,6 +325,7 @@ export async function runGate(
         if (configured.prExtras) args.prExtras = configured.prExtras;
         if (configured.memory) args.memory = configured.memory;
         if (configured.docs) args.docs = configured.docs;
+        if (configured.compat) args.compat = configured.compat;
         try { const pr = configured.pr?.(); if (pr) args.pr = pr; } catch { /* the call's cfg may still serve */ }
         try { args.cfg = configured.cfg(); } catch { /* the call's cfg may still serve */ }
       }

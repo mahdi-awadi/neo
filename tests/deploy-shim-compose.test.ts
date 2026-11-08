@@ -212,6 +212,16 @@ describe("migrate", () => {
     expect(calls[0]).toEqual(["docker", "run", "--rm", "--network", "shop_net", "--env-file", "/etc/shop/migrate.env", API, "bin/migrate", "up"]);
     expect(rec.result).toEqual({ exit: 0, tail: "migrated\n" });
   });
+  test("a huge migrate output is capped in result.tail and the job answer stays under the response cap", async () => {
+    const big = "x".repeat(2_000_000);
+    handler = () => ok(big);
+    const rec = await job("migrate", "d1.migrate.1", { project: "shop", images: { api: API } });
+    expect(rec.state).toBe("done");
+    const result = rec.result as { exit: number; tail: string };
+    expect(result.exit).toBe(0);
+    expect(result.tail.length).toBeLessThanOrEqual(8000);
+    expect(JSON.stringify(rec).length).toBeLessThan(20_000);
+  });
   test("a failing migration fails the job with its exit code", async () => {
     handler = () => ({ exit: 2, stdout: "", stderr: "syntax error" });
     const rec = await job("migrate", "d1.migrate.1", { project: "shop", images: { api: API } });

@@ -10,7 +10,7 @@ import { composeDriver } from "./drivers/compose";
 import { coolifyConfigProblems, coolifyDriver } from "./drivers/coolify";
 import { realExec, realSpawnDetached } from "./exec";
 import { DEFAULT_LIMITS, checkConfig, realStat } from "./host-config";
-import { runJob, startJob, type ShimDeps } from "./jobs";
+import { readRecord, runJob, startJob, type ShimDeps } from "./jobs";
 import { appendOps } from "./ops-log";
 import { NO_OP_ID, buildResponse, exitFor, salvage, type Outcome } from "./request";
 import { jobView, readHandlers, jobRunners, validateRequest } from "./verbs";
@@ -33,13 +33,13 @@ export async function runRequest(env: { SSH_ORIGINAL_COMMAND?: string }, d: Shim
   // Running as root would let a forced command write root-owned state: refuse before touching anything.
   if (d.uid === 0) return line("version", NO_OP_ID, { ok: false, code: "config", message: "refusing to run as root" }, DEFAULT_LIMITS.maxResponseBytes);
   const lim = { ...DEFAULT_LIMITS };
-  const log = (verb: string, opId: string, o: Outcome, project?: string): void => {
+  const log = (verb: string, opId: string, o: Outcome, project?: string, replay = false): void => {
     appendOps(d.stateDir, {
-      at: d.now(), opId, verb, ...(project ? { project } : {}), ok: o.ok, ...(o.ok ? {} : { error: o.code }),
+      at: d.now(), opId, verb, ...(project ? { project } : {}), ok: o.ok, ...(o.ok ? {} : { error: o.code }), ...(replay ? { replay: true as const } : {}),
     }, lim);
   };
-  const answer = (verb: Verb, opId: string, o: Outcome, project?: string) => {
-    log(verb, opId, o, project);
+  const answer = (verb: Verb, opId: string, o: Outcome, project?: string, replay = false) => {
+    log(verb, opId, o, project, replay);
     return line(verb, opId, o, lim.maxResponseBytes);
   };
 
@@ -58,16 +58,21 @@ export async function runRequest(env: { SSH_ORIGINAL_COMMAND?: string }, d: Shim
   const cfg = cfgRes.cfg;
   Object.assign(lim, cfg.limits);
 
-  const v = validateRequest(verb, req, cfg);
-  if (!v.ok) return answer(verb, req.opId, v, req.project);
-
   try {
+    const v = validateRequest(verb, req, cfg);
+    if (!v.ok) return answer(verb, req.opId, v, req.project);
+
     if ((JOB_VERBS as readonly Verb[]).includes(verb)) {
       const jv = verb as (typeof JOB_VERBS)[number];
       if (!jobRunners[jv] || !v.p) return answer(verb, req.opId, { ok: false, code: "internal", message: "verb not available" }, req.project);
+      // A rollout the driver's own system is running is not a failure: answer busy (the engine waits) before any job starts.
+      // An unreadable driver is not "busy": the job runs and reports the real error. The same op id again still returns its stored record, so only a new `up` asks the driver.
+      if (jv === "up" && !readRecord(d.stateDir, req.opId) && await d.drivers[v.p.driver].busy(v.p).catch(() => false)) {
+        return answer(verb, req.opId, { ok: false, code: "busy", message: `${v.name} has a rollout running` }, req.project);
+      }
       const started = startJob(jv, req, v.name as string, d);
       if (started.kind === "busy") return answer(verb, req.opId, { ok: false, code: "busy", message: `${v.name} has a job running` }, req.project);
-      return answer(verb, req.opId, { ok: true, data: jobView(started.rec, cfg.limits.jobTailChars) }, req.project);
+      return answer(verb, req.opId, { ok: true, data: jobView(started.rec, cfg.limits.jobTailChars) }, req.project, !started.fresh);
     }
     const handler = readHandlers[verb];
     if (!handler) return answer(verb, req.opId, { ok: false, code: "internal", message: "verb not available" }, req.project);

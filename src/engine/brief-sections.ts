@@ -4,6 +4,7 @@
 // the verbatim section carries the operator's own words when `verbatimOrder` is on.
 import type { AcceptanceItem } from "./acceptance";
 import type { BriefCarrier } from "./efficiency-cfg";
+import type { LegRole } from "./changeset-types";
 import type { OrderSize } from "./order-size";
 import {
   BIG_HEAD, BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
@@ -187,4 +188,66 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
   const block = standingRulesBlock();
   if (provider === "claude") return { prompt: body, systemAppend: block };
   return { prompt: p.resumedCodexThread ? body : `${block}\n\n${body}` };
+}
+
+// ---- The change-set leg section (WCCA W6 spec §9.2, ADR-0103) -----------------------------------------------------------
+
+export const LEG_START = "## Change-set leg (Neo)";
+export const LEG_END = "(end of the change-set leg)";
+
+export interface LegSectionInput {
+  id: number;
+  title: string;
+  kind: "additive" | "breaking";
+  provider: string;
+  seq: number;
+  steps: number;
+  role: LegRole;
+  /** The target environments of the change-set, in order (named in the verification sentence). */
+  envs: string[];
+  /** The legs of earlier steps with what is live for them. Only their project, role and live short commits are named. */
+  before: Array<{ project: string; role: LegRole; live: Array<{ env: string; sha?: string }> }>;
+  /** The handoff file, relative to the leg's folder. Absent for a leg with no earlier step. */
+  handoffPath?: string;
+  maxChars: number;
+}
+
+const BEFORE_NAMED = 4;
+const LEG_TITLE_MAX = 120;
+const oneLine = (s: string, n: number): string => {
+  const t = s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+const SERVES: Record<LegRole, string> = {
+  provider: "serves the new form",
+  expand: "serves the old and the new form",
+  consumer: "uses the new form",
+  contract: "has removed the old form",
+};
+
+/** The leg section appended after the verification section. Plain engine text: the title is flattened to one line and every
+ *  other value is a number, a name or a pattern-checked path. Cut at `maxChars`, the end marker always kept. */
+export function legSection(i: LegSectionInput): string {
+  const envs = i.envs.length > 0 ? i.envs.join(" and ") : "its target environments";
+  const lines = [
+    LEG_START,
+    `This order is step ${i.seq} of ${i.steps} of change-set cs-${i.id} "${oneLine(i.title, LEG_TITLE_MAX)}" (${i.kind} change to ${oneLine(i.provider, 80)}).`,
+    `Your part: ${i.role}.`,
+  ];
+  const before = i.before.slice(0, BEFORE_NAMED).map((b) => {
+    const live = b.live.map((l) => `${l.env}${l.sha ? ` (${l.sha.slice(0, 7)})` : ""}`);
+    return `${oneLine(b.project, 80)} ${SERVES[b.role]}${live.length > 0 ? `; it is live in ${live.join(" and ")}` : "; it is not live yet"}`;
+  });
+  if (before.length > 0) lines.push(`Before you: ${before.join(". ")}.`);
+  if (i.handoffPath) lines.push(`Read the handoff first: ${oneLine(i.handoffPath, 200)} (the contract change, and what you must prove).`);
+  lines.push("Work as usual in this folder and commit locally. Do not push, merge or open a PR: each step is made live by the operator.");
+  if (i.role === "consumer") lines.push(`Your verification runs your contract checks against the contract live in ${envs}.`);
+  else if (i.role === "contract") lines.push("You remove the old form. Every consumer's live version is checked against your contract.");
+  else lines.push(`Your verification compares your contract with the one live in ${envs}: it must not break it.`);
+  if (i.role === "consumer") lines.push(`Questions about the change: project_notes ask to ${oneLine(i.provider, 80)}.`);
+  lines.push("End with report.");
+  const full = [...lines, LEG_END].join("\n");
+  if (full.length <= i.maxChars) return full;
+  const room = Math.max(0, i.maxChars - LEG_END.length - 3);
+  return `${full.slice(0, room)}…\n${LEG_END}`;
 }

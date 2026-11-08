@@ -146,6 +146,10 @@ export interface PipelineDeps {
   history?: DispatchDeps["history"];
   /** The worker deploy tools (W5 T25): operator surfaces only; absent or `deploy.enabled` off = no tool. */
   deploy?: DispatchDeps["deploy"];
+  /** The company's `change_set` tool (W6 T17): operator surfaces only; absent or `changesets.enabled` off = no tool. */
+  changesets?: DispatchDeps["changesets"];
+  /** The project graph for `what_changed` dependencies (W6 T16): absent = no dependencies section. */
+  whatChangedGraph?: DispatchDeps["whatChangedGraph"];
   /** The verification hub (WCCA W1, ADR-0085): gates the `report` tool and every verification step. Operator surfaces only. */
   verify?: DispatchDeps["verify"];
   /** The read-only consult runner (ADR-0050), shared with project notes; the no-progress detector's
@@ -714,6 +718,8 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
   return {
     ...deps,
     verify: deps.verify, // WCCA W1: the hub reaches dispatch (and the todo queue's launcher) here
+    changesets: deps.changesets, // W6 T17 (ADR-0103): the company's `change_set` tool; absent/off = no tool
+    whatChangedGraph: deps.whatChangedGraph, // W6 T16: the dependencies section of `what_changed`
     whatChanged: deps.cfg.whatChanged, // W2 (ADR-0086): the `what_changed` tool on operator paths; absent/off = no tool
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,

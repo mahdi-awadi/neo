@@ -1,0 +1,21 @@
+# The opt-in deploy harness (W5 T31). Both ports are published on 127.0.0.1 ONLY. Images are pinned by digest.
+# Run by tests/deploy-harness.e2e.test.ts with NEO_DEPLOY_HARNESS=1; never started by the normal suite.
+services:
+  registry:
+    image: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+    ports:
+      - "127.0.0.1:${HARNESS_REGISTRY_PORT:?set by the test}:5000"
+  host:
+    build:
+      context: .
+    image: ${HARNESS_HOST_IMAGE:-neo-deploy-harness-host:local}
+    user: root # sshd and install-host.sh need root; this container is local to the test and bound to 127.0.0.1
+    ports:
+      - "127.0.0.1:${HARNESS_SSH_PORT:?set by the test}:22"
+# An explicit small subnet: the default address pools of a busy Docker host can be used up.
+# Change HARNESS_SUBNET if it clashes with a network on your host.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${HARNESS_SUBNET:-10.241.77.0/28}

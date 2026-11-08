@@ -9,7 +9,7 @@ import type { GitRead } from "./git-read";
 import type { CatalogCfg } from "./changeset-cfg";
 import { catalogDiff, parseCatalog, type CatalogEntry } from "./catalog";
 import { buildGraph } from "./project-graph";
-import { acceptedCatalogsOf } from "./deploy-boot";
+import { acceptedCatalogsOf } from "./project-registry";
 import { raise, reconcileScan } from "./attention";
 import { faults } from "./fault";
 

@@ -23,6 +23,7 @@ import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
 import { spendCardsHtml } from "./usage-render";
 import { environmentsHtml, hostsHtml } from "./deploy-render";
+import { catalogBlockHtml, changesetSheetHtml, changesetsPanelHtml, matrixHtml } from "./changeset-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
 import { THREAD_ORIGINS } from "../../engine/thread-origins";
 import { CODED_FACTS } from "../../engine/attention-facts";
@@ -1448,6 +1449,7 @@ function projectCard(s: Any): string {
 }
 function loadProjects(): void {
   loadHosts();
+  loadChangesets();
   const seq = ++PJ.seq; // a slower older answer never overwrites a newer list
   void fetch("/api/projects", { cache: "no-store" })
     .then((r) => r.json())
@@ -1480,6 +1482,76 @@ function loadHosts(): void {
       $("hostspanel").innerHTML = d?.ok ? hostsHtml(d.hosts ?? [], FMT) : "";
     })
     .catch(() => undefined);
+}
+/** The change-sets panel (W6 §10.3): `GET /api/changesets?state=open`. Any refusal or empty list leaves it hidden. */
+function loadChangesets(): void {
+  void fetch("/api/changesets?state=open", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      $("cspanel").innerHTML = d?.ok ? changesetsPanelHtml(d.items ?? [], FMT) : "";
+    })
+    .catch(() => undefined);
+}
+/** One change-set's sheet (plan, handoffs, matrices) in the project pane. */
+function openChangeset(id: number): void {
+  enterDetail("vprojects");
+  PJ.open = "";
+  $("pjbody").innerHTML = `<div class="fe">${t("pj.loading")}</div>`;
+  void fetch(`/api/changesets/${id}`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      $("pjbody").innerHTML = d?.ok ? changesetSheetHtml(d, FMT) : `<div class="fe">${t("pj.loadFailed")}</div>`;
+    })
+    .catch(() => ($("pjbody").innerHTML = `<div class="fe">${t("pj.loadFailed")}</div>`));
+}
+/** Approve / Reject on the card: the plan-hash prefix goes with it; the engine refuses a stale card. */
+function csAnswer(el: HTMLElement): void {
+  void act(el, `/api/changesets/${Number(el.dataset.id)}/answer`, { action: el.dataset.action ?? "", hash: el.dataset.hash ?? "" }).then(() => loadChangesets());
+}
+/** Armed Cancel buttons by change-set id → when armed (two-tap confirm, ./confirm.ts). */
+const csArms = new Map<number, number>();
+function csCancel(el: HTMLElement): void {
+  const id = Number(el.dataset.id);
+  const now = Date.now();
+  if (confirmTap(armedFor(csArms, id, now), now) === "arm") {
+    csArms.set(id, now);
+    el.textContent = tx("cs.button.cancelConfirm");
+    setTimeout(() => {
+      if (el.isConnected && armedFor(csArms, id, Date.now()) === undefined) el.textContent = tx("cs.button.cancel");
+    }, CONFIRM_WINDOW_MS + 50);
+    return;
+  }
+  csArms.delete(id);
+  void act(el, `/api/changesets/${id}/cancel`, {}).then(() => loadChangesets());
+}
+/** The project's catalogue block (W6 §10.3): hidden for a project with no catalogue entry or an engine without one. */
+function loadCatalog(project: string): void {
+  void fetch(`/api/catalog/${encodeURIComponent(project)}`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const el = document.getElementById("pjcat");
+      if (!el || PJ.open !== project) return;
+      el.innerHTML = d?.ok ? catalogBlockHtml(d, FMT) : "";
+    })
+    .catch(() => undefined);
+}
+/** Accept or Reject the waiting catalogue version: the full hash goes with it; the engine refuses a stale one. */
+function catalogAnswer(el: HTMLElement): void {
+  const project = el.dataset.project ?? "";
+  void act(el, `/api/catalog/${el.dataset.action === "accept" ? "accept" : "reject"}`, { project, hash: el.dataset.hash ?? "" }).then(() => loadCatalog(project));
+}
+/** Run the missing compatibility cells of an API in the background, then show the matrix as it is. */
+function compatCheck(el: HTMLElement): void {
+  const api = el.dataset.api ?? "";
+  const box = el.closest<HTMLElement>(".cmxbox");
+  void act(el, "/api/compat/check", { api }, tx("compat.started")).then(() => {
+    void fetch(`/api/compat?api=${encodeURIComponent(api)}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ok && box?.isConnected) box.outerHTML = matrixHtml(d, FMT);
+      })
+      .catch(() => undefined);
+  });
 }
 /** An open deploy card's button: the full hash goes with it; the engine refuses a stale card. */
 function deployAnswer(el: HTMLElement): void {
@@ -1623,7 +1695,7 @@ function renderProjectPane(v: Any): void {
   if (v.prs) h += pjSect("pj.sect.prs", prBlockHtml(v.prs as Any[], FMT), { n: (v.prs as Any[]).length });
   if (v.depGroups) h += pjSect("pj.sect.deps", (v.depGroups as Any[]).map((g) => depSheetHtml(g, FMT)), { n: (v.depGroups as Any[]).reduce((n: number, g: Any) => n + g.count, 0) });
   // ENVIRONMENTS — the deploy targets and the open deploy cards (W5 §10.3); filled in below, hidden when the project has none.
-  h += `<div id="pjenv"></div>`;
+  h += `<div id="pjenv"></div><div id="pjcat"></div>`;
   // ATTENTION — each item with the shared one-tap buttons (filled in below).
   // ADR-0065: what needs the operator first; housekeeping collapsed under its count.
   // Grouped by the needs-you list itself, so the section always matches the badge: a hidden needs-you
@@ -1656,6 +1728,7 @@ function renderProjectPane(v: Any): void {
   if (v.memory) h += memoryPanelHtml(v.memory, v.name);
   $("pjbody").innerHTML = h;
   loadEnvironments(v.name);
+  loadCatalog(v.name);
   const box = $("pjatt");
   const reload = (): void => (loadPins(), showProject(v.name));
   for (const it of others) $("pjneeds").appendChild(pinRow(it, reload));
@@ -2231,6 +2304,16 @@ document.addEventListener("click", (ev) => {
       return deployAnswer(el);
     case "host-ack":
       return hostAck(el);
+    case "cs-open":
+      return openChangeset(Number(id));
+    case "cs-answer":
+      return csAnswer(el);
+    case "cs-cancel":
+      return csCancel(el);
+    case "catalog-answer":
+      return catalogAnswer(el);
+    case "compat-check":
+      return compatCheck(el);
     case "memory-tidy":
       return memoryTidy(el);
     case "memory-forget":

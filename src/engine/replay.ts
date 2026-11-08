@@ -226,7 +226,7 @@ export function replayAskStub(sink: Pick<ReplaySink, "intervention">): string {
 export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" | "replaced"> = {
   ledger: "replaced", registry: "kept", meter: "kept", usage: "kept", trust: "replaced", reply: "replaced", askApproval: "replaced",
   sendFile: "stripped", postPlan: "stripped", editPlan: "stripped", plans: "kept", commitFinish: "kept", notes: "stripped",
-  tools: "kept", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept", deploy: "stripped",
+  tools: "kept", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept", deploy: "stripped", changesets: "stripped", whatChangedGraph: "kept",
   verbatimOrder: "kept", noProgress: "kept", consult: "kept", postDecision: "stripped", replayHooks: "replaced", planner: "kept", implementer: "kept", handoffNotesDir: "kept", dispatchStallMs: "kept", workerShell: "kept",
   procFs: "kept", dispatchProgressMs: "kept", dispatchSpinDigests: "kept", dispatchSpinPolicy: "kept", toolLoopLimit: "kept",
   toolLoopExempt: "kept", dispatcher: "replaced", liveness: "kept", dispatchGraceMs: "kept", apiRetryLadderMs: "kept",
@@ -278,7 +278,7 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDe
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
     corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, projectMessage: undefined,
-    sendFile: undefined, postPlan: undefined, editPlan: undefined, deploy: undefined,
+    sendFile: undefined, postPlan: undefined, editPlan: undefined, deploy: undefined, changesets: undefined,
   };
 }
 

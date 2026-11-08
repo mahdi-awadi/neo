@@ -181,7 +181,7 @@ export function cardView(row: DeployRow, _now: number, ctx?: CardContext): Deplo
   if (f.images.length) add("images", { images: f.images.map(([s, d]) => `${s} ${d}`), sha: short(f.toSha), verified: f.verified ? 1 : 0 });
   if (m.compatibility && m.compatibility.length > 0) {
     const names = (r: CompatEntry["result"][]) => list(m.compatibility!.filter((e) => r.includes(e.result)).map((e) => cap(e.project, 60)));
-    add("compat", { env: m.compatibility[0]!.env, ok: names(["pass"]), failed: names(["fail"]), unchecked: names(["unchecked"]), unavailable: names(["unavailable"]) });
+    add("compatLine", { env: m.compatibility[0]!.env, ok: names(["pass"]), failed: names(["fail"]), unchecked: names(["unchecked"]), unavailable: names(["unavailable"]) });
   }
   add("database", { migrations: f.migrations, compat: f.compat, backup: f.backup ? 1 : 0, autoRollback: f.autoRollback ? 1 : 0 });
   add("prodConfig", { files: f.prodConfig });

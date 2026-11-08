@@ -558,6 +558,7 @@
       "title": "Deploy {{project}} to {{env}} ({{host}}) · {{id}}",
       "titleRollback": "Roll back {{project}} on {{env}} ({{host}}) · {{id}}",
       "breakGlassDetail": "Reason: {{reason}}. Skipped checks: {{skips}}",
+      "compatLine": "Compatibility in {{env}}: checked {{ok}}; failed {{failed}}; not checked (no contract checks) {{unchecked}}; not checked (could not run) {{unavailable}}",
       "firstDeploy": "First deploy by Neo: the running images become the previous version.",
       "fromTo": "From {{from}}{{since}} to {{to}}{{onBranch}}",
       "unknownFrom": "unknown",
@@ -570,6 +571,7 @@
       "builtFrom": " — built from {{sha}} ✓",
       "database": "Database: {{migrations}} migrations, {{compat}}.{{backup}} {{rollback}}",
       "databaseNone": "Database: no migrations.",
+      "databaseUnknown": "Database: compatibility unknown, no earlier version to compare, treated as forward-only.",
       "compat": {
         "none": "no schema change",
         "backward": "backward-compatible",
@@ -685,7 +687,10 @@
       "catalog_ignored": "neo.yaml fields ignored",
       "catalog_dangling": "Unknown reference",
       "catalog_cycle": "Dependency cycle",
-      "catalog_conflict": "Name or API claimed twice"
+      "catalog_conflict": "Name or API claimed twice",
+      "changeset_not_live": "Change step not live",
+      "compat_broken": "Live versions do not fit",
+      "compat_unchecked": "No contract checks"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -763,7 +768,10 @@
       "catalog_ignored": "The neo.yaml of {{project}} names {{count}} fields that Neo never reads (environments, hosts, deploy rules, migrations). Neo ignores them. Those come from the engine config only.",
       "catalog_dangling": "{{project}} refers to {{ref}}, which is not a project folder and not an API that any accepted project provides. The item clears when the reference resolves or goes.",
       "catalog_cycle": "{{project}} is on a dependency cycle: {{path}}. The item clears when the cycle is gone.",
-      "catalog_conflict": "{{name}} is claimed by {{project}} and also by {{others}}. Neither counts until only one claims it, so no change-set can rest on it."
+      "catalog_conflict": "{{name}} is claimed by {{project}} and also by {{others}}. Neither counts until only one claims it, so no change-set can rest on it.",
+      "changeset_not_live": "{{ref}} ({{project}}) is ready but not live in {{env}} after {{hours}} hours. Its commit is on {{branch}}; {{env}} runs from {{base}}. Make it live there, or cancel the change-set.",
+      "compat_broken": "{{project}} at {{from}} does not work with {{name}} as {{others}} serves it at {{to}} in {{env}}. Both are live now. The item clears when a later check passes.",
+      "compat_unchecked": "{{project}} consumes {{name}} but has no consumer-side contract check for it in {{env}}, so Neo cannot tell if a provider change breaks it. The item clears when a check covers it."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -841,7 +849,10 @@
       "catalog_invalid": "Fix and commit neo.yaml on the base branch. Snooze or dismiss hides this item.",
       "catalog_ignored": "Remove those fields from neo.yaml to clear this item. Snooze or dismiss hides it.",
       "catalog_dangling": "Correct the reference in neo.yaml or add the missing project. Snooze or dismiss hides this item.",
-      "catalog_cycle": "Remove one dependency in the cycle. Snooze or dismiss hides this item."
+      "catalog_cycle": "Remove one dependency in the cycle. Snooze or dismiss hides this item.",
+      "changeset_not_live": "Push or merge the branch yourself with your approval so the pipeline puts it live. Snooze or dismiss hides this item.",
+      "compat_broken": "Fix the consumer or roll the provider back. The check runs again by itself. Snooze or dismiss hides this item.",
+      "compat_unchecked": "A worker adds a consumer-side contract check to the project. Snooze or dismiss hides this item."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",
@@ -1276,6 +1287,159 @@
       "checks": { "success": "checks pass", "failure": "checks fail", "pending": "checks running", "none": "no checks" },
       "todoLink": "{{ref}} ({{state}}){{round}}",
       "round": " · round {{n}}"
+    }
+  },
+  "catalog": {
+    "title": "Catalogue",
+    "none": "none",
+    "owner": "owner {{owner}}",
+    "accepted": "accepted version {{hash}}",
+    "provides": "Provides",
+    "consumes": "Consumes",
+    "dependsOn": "Depends on",
+    "blast": "Blast radius",
+    "blastCounts": "direct {{direct}} · indirect {{transitive}}",
+    "waiting": "A new version waits for you",
+    "waitingRemoved": "The file was removed: a new version waits for you",
+    "accept": "Accept",
+    "reject": "Reject"
+  },
+  "compat": {
+    "title": "Compatibility",
+    "consumer": "Consumer",
+    "provider": "provider {{provider}}",
+    "check": "Check now",
+    "started": "The check started. Reload the matrix when it ends.",
+    "noConsumers": "{{api}} has no consumers.",
+    "cell": {
+      "pass": "pass",
+      "fail": "fail",
+      "unavailable": "could not run",
+      "not_checked": "not checked"
+    }
+  },
+  "cs": {
+    "panel": {
+      "title": "Change-sets in progress"
+    },
+    "progress": "{{live}} of {{total}} steps live",
+    "kind": {
+      "additive": "additive",
+      "breaking": "breaking"
+    },
+    "state": {
+      "proposed": "waiting for you",
+      "running": "running",
+      "needs_operator": "needs you",
+      "done": "done",
+      "cancelled": "cancelled",
+      "rejected": "rejected",
+      "expired": "expired",
+      "superseded": "replaced"
+    },
+    "legState": {
+      "held": "waiting",
+      "queued": "queued",
+      "running": "running",
+      "checking": "checking",
+      "ready": "ready",
+      "live": "live",
+      "failed": "failed",
+      "paused": "paused",
+      "skipped": "skipped",
+      "cancelled": "cancelled"
+    },
+    "role": {
+      "provider": "provider",
+      "expand": "expand",
+      "consumer": "consumer",
+      "contract": "contract"
+    },
+    "live": {
+      "live": "Live in this environment",
+      "not_live": "Not live in this environment",
+      "unknown": "Not known",
+      "not_applicable": "No such environment"
+    },
+    "button": {
+      "cancel": "Cancel the change",
+      "cancelConfirm": "Tap again to cancel"
+    },
+    "sheet": {
+      "title": "Change-set {{id}}",
+      "legs": "Steps",
+      "step": "Step {{seq}}",
+      "after": "after {{keys}}",
+      "handoff": "Handoff for the next project"
+    },
+    "card": {
+      "title": "Change-set {{id}}: {{title}} ({{kind}} change to {{provider}})",
+      "context": "{{lines}}",
+      "step": {
+        "provider": "Step {{seq}}: {{projects}} adds the new form.",
+        "expand": "Step {{seq}}: {{projects}} serves the old and the new form side by side.",
+        "consumer": "Step {{seq}}, when step 1 is live in {{envs}}: {{projects}} switch to the new form.",
+        "contract": "Step {{seq}}, when every step 2 is live: {{projects}} removes the old form."
+      },
+      "affected": "Also affected, not changed here ({{count}}): {{items}}. Each is checked before the old form goes.",
+      "affectedItem": "{{project}} (it depends on {{via}})",
+      "checks": {
+        "provider": "Checks found: {{project}} compares contracts ({{count}} checks).",
+        "consumer": "Checks found: {{project}} checks its code against a contract ({{count}} checks)."
+      },
+      "nothing": "Neo pushes, merges and deploys nothing: you make each step live.",
+      "state": "State: {{state}}",
+      "button": {
+        "approve": "Approve and start",
+        "reject": "Reject",
+        "retry": "Retry",
+        "skip": "Finish without it",
+        "confirm": "I confirm it",
+        "cancel": "Cancel the change",
+        "handled": "Handled by me",
+        "keep": "Keep waiting",
+        "keepBoth": "Keep both forms",
+        "continue": "Keep going",
+        "live": "It is live",
+        "confirmAll": "Confirm all listed"
+      },
+      "explain": {
+        "approve": "Step 1 starts now. Each later step starts when the one before it is live.",
+        "reject": "Nothing starts and no project changes. You can propose the change again later.",
+        "retry": "The step runs again from where it stopped. Later steps keep waiting.",
+        "skip": "This consumer keeps the old behaviour and the change ends without it.",
+        "confirm": "You tell Neo the step is live or safe. Neo records your name and goes on.",
+        "cancel": "The whole change stops. Steps already live stay as they are; nothing after this one starts.",
+        "handled": "You fixed it yourself. Neo checks again and goes on.",
+        "keep": "Neo keeps waiting and asks again later.",
+        "keepBoth": "The old form stays next to the new one. The change ends with nothing removed.",
+        "continue": "Neo starts the paused steps. Both steps changed the same file, so check the result.",
+        "live": "You checked that this step runs there. Neo records your name and goes on.",
+        "confirmAll": "You accept every gap in the list. Neo records your name for each and goes on."
+      },
+      "reason": {
+        "approve": "Each running version keeps working at every step.",
+        "failed": "A second try often works; the old form still runs meanwhile.",
+        "keepBoth": "Nothing is removed, so every running version keeps working.",
+        "confirm": "Neo cannot see this itself, so only you can say it is true.",
+        "coverage": "Wait until the missing checks exist, unless you know they are fine.",
+        "regressed": "Fix the cause first, then Neo goes on by itself.",
+        "split": "Both steps are checked, so going on is safe.",
+        "splitCancel": "Cancel and propose the change again in an order that works."
+      }
+    },
+    "leg": {
+      "title": {
+        "failed": "Change-set {{id}}: step {{seq}} ({{project}}) failed",
+        "confirm": "Change-set {{id}}: step {{seq}} ({{project}}) needs your confirmation",
+        "coverage": "Change-set {{id}}: step {{seq}} ({{project}}) has a gap in its checks",
+        "regressed": "Change-set {{id}}: step {{seq}} ({{project}}) stopped being live",
+        "split": "Change-set {{id}}: step {{seq}} ({{project}}) cannot be split safely"
+      },
+      "context": "{{lines}}",
+      "change": "Change: {{title}}.",
+      "detail": "{{detail}}",
+      "waitingOn": "Waiting on it: {{projects}}."
     }
   },
   "mem": {

@@ -103,9 +103,13 @@ export const FAIL_CLOSED_DEPS: MachineDeps = {
   afterWindow: () => "breach",
 };
 
-/** "d42.pull.1" (spec §3.9). */
+/** The protocol's shortest op id (`OP_ID_RE`, deploy-protocol.ts). */
+const MIN_OP_ID = 8;
+
+/** "d42.pull.1" (spec §3.9). A leading zero keeps the shortest ids ("d1.up.1") at the protocol's minimum length. */
 export function opIdFor(id: number, step: DeployStep, attempt: number): string {
-  return `d${id}.${step}.${attempt}`;
+  const op = `d${id}.${step}.${attempt}`;
+  return op.length >= MIN_OP_ID ? op : `d0${id}.${step}.${attempt}`;
 }
 
 const wait = (why: string, at?: number): MachineAction => (at === undefined ? { do: "wait", why } : { do: "wait", why, at });

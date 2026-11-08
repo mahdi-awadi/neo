@@ -210,8 +210,9 @@ describe("host heartbeat", () => {
     expect(open(r, "host_unknown_op").length).toBe(1);
   });
 
-  test("acknowledge unfreezes, records who, resolves; the same old op does not refreeze", async () => {
-    const r = rig(good(status({ ops: [{ opId: "d9.pull.1", verb: "pull", project: "shop", at: NOW - 5, ok: true }] })));
+  test("acknowledge unfreezes, records who, resolves; the same old op does not refreeze (host clock far ahead, still answered)", async () => {
+    const op = { seq: 1, opId: "d9.pull.1", verb: "pull", project: "shop", at: NOW + 86_400_000, ok: true };
+    const r = rig(good(status({ ops: [op], opsHead: 1, opsFloor: 1, opsCut: false })));
     await r.hb.tick();
     const msg = r.hb.acknowledge("prod-1", "neo");
     expect(msg).toContain("prod-1");
@@ -221,6 +222,84 @@ describe("host heartbeat", () => {
     await r.hb.tick();
     expect(r.ledger.hostRow("prod-1")?.frozen).toBe(false);
     expect(open(r, "host_unknown_op").length).toBe(0);
+    // A line after the acknowledgement is new, whatever the host clock says.
+    r.set(good(status({ ops: [{ ...op, seq: 2, opId: "d9.pull.2", at: 1 }, op], opsHead: 2, opsFloor: 1, opsCut: false })));
+    await r.hb.tick();
+    expect(open(r, "host_unknown_op").length).toBe(1);
+  });
+
+  describe("ops cursor per host (fail closed on a window that does not reach it)", () => {
+    const known = (r: Rig, n: number) => {
+      const ins = r.ledger.insertProposal({
+        project: "shop", folder: "/work/shop", env: "prod", host: "prod-1", kind: "deploy", manifest: {} as never, manifestHash: `h${n}`,
+        proposalKey: `k${n}`, sha: "a".repeat(40), digests: {}, migrationCompat: "none", breakGlass: false, proposedBy: "t",
+      }, NOW - 100);
+      const id = "row" in ins ? ins.row.id : ins.existing.id;
+      r.ledger.patchDeploy(id, "checking", { ops: [`d${id}.pull.1`] }, NOW);
+      return { seq: n, opId: `d${id}.pull.1`, verb: "pull", project: "shop", at: NOW, ok: true };
+    };
+    const win = (ops: unknown[], head: number, floor: number, cut = false) => good(status({ ops, opsHead: head, opsFloor: floor, opsCut: cut }));
+
+    test("a clean tick stores the head; a window that still reaches it stays quiet", async () => {
+      const r = rig(good());
+      const a = known(r, 1);
+      r.set(win([a], 1, 1));
+      await r.hb.tick();
+      expect(r.ledger.getMeta("host_ops:prod-1")?.value).toMatchObject({ cursor: 1, head: 1 });
+      const b = known(r, 2);
+      r.set(win([b, a], 2, 1));
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(0);
+      expect(r.ledger.getMeta("host_ops:prod-1")?.value).toMatchObject({ cursor: 2 });
+    });
+
+    test("lines rotated away after the cursor are an unknown op", async () => {
+      const r = rig(good());
+      r.set(win([known(r, 1)], 1, 1));
+      await r.hb.tick();
+      r.set(win([], 9, 6)); // seq 2..5 are gone from the disk
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(1);
+      expect(r.ledger.hostRow("prod-1")?.frozen).toBe(true);
+      expect(r.ledger.getMeta("host_ops:prod-1")?.value).toMatchObject({ cursor: 1, head: 9 }); // the cursor does not skip the gap
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(1); // stays open until acknowledged
+    });
+
+    test("a cut window whose oldest line is past the cursor is an unknown op; one that reaches it is not", async () => {
+      const r = rig(good());
+      r.set(win([known(r, 1)], 1, 1));
+      await r.hb.tick();
+      const later = [known(r, 5), known(r, 6)];
+      r.set(win(later, 6, 1, true)); // lines 2..4 exist on the host but are not in the window
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(1);
+      r.hb.acknowledge("prod-1", "neo");
+      expect(open(r, "host_unknown_op").length).toBe(0);
+      const more = [known(r, 7), ...later];
+      r.set(win(more, 7, 1, true)); // cursor is 6 now and the window reaches seq 5 <= 7
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(0);
+    });
+
+    test("a head below the cursor (log reset) is an unknown op", async () => {
+      const r = rig(good());
+      r.set(win([known(r, 1), known(r, 2)].reverse(), 2, 1));
+      await r.hb.tick();
+      r.set(win([], 0, 1));
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(1);
+    });
+
+    test("the cursor is per host and an answer without opsHead makes no gap decision", async () => {
+      const r = rig(good());
+      r.set(win([known(r, 1)], 1, 1));
+      await r.hb.tick();
+      expect(r.ledger.getMeta("host_ops:other")).toBeUndefined();
+      r.set(good(status({ ops: [] }))); // an older shim
+      await r.hb.tick();
+      expect(open(r, "host_unknown_op").length).toBe(0);
+    });
   });
 
   test("acknowledge on an unknown host changes nothing", () => {

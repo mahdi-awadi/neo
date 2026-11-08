@@ -108,6 +108,8 @@ step install -o root -g root -m 0755 "$SHIM" "$SHIM_PATH"
 step install -d -o root -g "$SVC_USER" -m 0750 "$CONF_DIR" "$CONF_DIR/secrets"
 step install -o root -g "$SVC_USER" -m 0640 "$CONFIG" "$CONF_DIR/config.json"
 step install -d -o "$SVC_USER" -g "$SVC_USER" -m 0700 "$STATE_DIR"
+# The shim checks the config as ITS user: ownership or mode problems for neo-deploy must stop the install, not pass as root.
+step runuser -u "$SVC_USER" -- "$SHIM_PATH" --check-config "${CONF_DIR}/config.json"
 
 if [ "$PRINT" = 1 ]; then SVC_HOME="/home/${SVC_USER}"; else SVC_HOME="$(getent passwd "$SVC_USER" | cut -d: -f6)"; fi
 step install -d -o root -g root -m 0755 "${SVC_HOME}/.ssh"
@@ -117,6 +119,22 @@ put_file "$DROPIN" root:root 0644 "$DROPIN_TEXT"
 if command -v restorecon >/dev/null 2>&1; then step restorecon -R "$SHIM_DIR" "$CONF_DIR" "${SVC_HOME}/.ssh"; fi
 step sshd -t
 step systemctl reload sshd
+# The drop-in must be what sshd really uses for this user (an earlier Match block or a missing Include can win).
+verify_sshd() {
+  if [ "$PRINT" = 1 ]; then
+    printf '+ sshd -T -C user=%s,host=localhost,addr=127.0.0.1   (must show forcecommand %s and every forwarding, tty and tunnel option off)\n' "$SVC_USER" "$SHIM_PATH"
+    return 0
+  fi
+  local eff
+  eff="$(sshd -T -C "user=${SVC_USER},host=localhost,addr=127.0.0.1")" || die "sshd -T failed"
+  grep -qx "forcecommand ${SHIM_PATH}" <<< "$eff" || die "sshd does not apply the ForceCommand to ${SVC_USER}: check the Include of sshd_config.d"
+  local key
+  for key in allowtcpforwarding allowagentforwarding allowstreamlocalforwarding x11forwarding permittty permituserrc; do
+    grep -qx "${key} no" <<< "$eff" || die "sshd does not apply '${key} no' to ${SVC_USER}"
+  done
+  grep -Eqx 'permittunnel (no|false)' <<< "$eff" || die "sshd does not apply 'PermitTunnel no' to ${SVC_USER}"
+}
+verify_sshd
 
 if [ "$PRINT" = 1 ]; then
   printf '# then print the host key line for the Neo config (ssh.hostKey):\n+ cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub\n'

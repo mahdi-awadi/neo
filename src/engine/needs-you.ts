@@ -45,6 +45,12 @@ export const CATALOG_NEEDS_YOU_KINDS = ["catalog_changed", "catalog_conflict"] a
 export const CATALOG_HOUSEKEEPING_KINDS = ["catalog_invalid", "catalog_ignored", "catalog_dangling", "catalog_cycle"] as const;
 export const CATALOG_KINDS = [...CATALOG_NEEDS_YOU_KINDS, ...CATALOG_HOUSEKEEPING_KINDS] as const;
 
+/** The kinds the change-set runner and the compat-matrix loop raise (source `changeset`, W6 spec 10.4). A live consumer that
+ *  fails against a live contract is a production fact the operator must see; the rest clear by themselves. */
+export const CHANGESET_NEEDS_YOU_KINDS = ["compat_broken"] as const;
+export const CHANGESET_HOUSEKEEPING_KINDS = ["changeset_not_live", "compat_unchecked"] as const;
+export const CHANGESET_KINDS = [...CHANGESET_NEEDS_YOU_KINDS, ...CHANGESET_HOUSEKEEPING_KINDS] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -77,6 +83,7 @@ const CLASS: Record<string, AttentionClass> = {
   incident_source_refused: "needs_you",
   ...Object.fromEntries(DEPLOY_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // deploy and host items (W5 §10.4)
   ...Object.fromEntries(CATALOG_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // catalogue items (W6 §10.4)
+  ...Object.fromEntries(CHANGESET_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // a live consumer fails a live contract (W6 §10.4)
   // An agent or the engine handles these; they never raise the badge.
   pr_comment_withheld: "housekeeping", // text from a non-allowed author was not passed to the worker
   pr_open: "housekeeping",
@@ -103,6 +110,7 @@ const CLASS: Record<string, AttentionClass> = {
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
   ...Object.fromEntries(CATALOG_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // the file or the graph fixes them (W6 §10.4)
+  ...Object.fromEntries(CHANGESET_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // a live fact or a check clears them (W6 §10.4)
   ...Object.fromEntries(DEPLOY_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // a newer deploy or the probe clears them (W5 §10.4)
 };
 

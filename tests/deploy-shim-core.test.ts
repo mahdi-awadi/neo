@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { encodeCommand, type ErrorCode, type ShimResponse, type Verb } from "../src/engine/deploy-protocol";
 import type { Driver, JobOutcome } from "../tools/deploy/shim/drivers/driver";
 import type { ExecFn, SpawnFn } from "../tools/deploy/shim/exec";
-import { realExec, realSpawnDetached } from "../tools/deploy/shim/exec";
+import { realExec, realSpawnDetached, scopedArgv } from "../tools/deploy/shim/exec";
 import { checkConfig, type StatFn } from "../tools/deploy/shim/host-config";
 import { runJob, type ShimDeps } from "../tools/deploy/shim/jobs";
-import { appendOps, readOps } from "../tools/deploy/shim/ops-log";
+import { appendOps, opsRange, readOps } from "../tools/deploy/shim/ops-log";
+import { acquireLock } from "../tools/deploy/shim/lock";
 import { runRequest } from "../tools/deploy/shim/main";
 import { jobRunners } from "../tools/deploy/shim/verbs";
 
@@ -207,6 +208,11 @@ describe("host jobs (AC 5.2.8)", () => {
     await new Promise((r) => setTimeout(r, 900));
     expect(readFileSync(out, "utf8")).toBe("done\n");
   });
+  test("a job runs in a user-manager scope when there is one (survives KillUserProcesses), else unchanged", () => {
+    expect(scopedArgv(["/bin/shim", "--job", "d1.up.1"], { systemdRun: "/usr/bin/systemd-run" }))
+      .toEqual(["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "/bin/shim", "--job", "d1.up.1"]);
+    expect(scopedArgv(["/bin/shim", "--job", "d1.up.1"], {})).toEqual(["/bin/shim", "--job", "d1.up.1"]);
+  });
   test("realExec runs an argv with no shell", async () => {
     const r = await realExec(["/bin/echo", "$(id)", ";", "x"]);
     expect(r).toEqual({ exit: 0, stdout: "$(id) ; x\n", stderr: "" });
@@ -269,5 +275,105 @@ describe("ops log (AC 5.2.10)", () => {
     chmodSync(join(tmp, "file"), 0o600);
     const r = await runRequest(cmd("version", { opId: "r00000001" }), { ...deps, stateDir: join(tmp, "file", "sub") });
     expect(r.exit).toBe(0);
+  });
+});
+
+describe("review fixes (finding 17)", () => {
+  test.each(["constructor"])("a project named %s is unknown, not a crash", async (name) => {
+    const r = await runRequest(cmd("backup", { opId: "d1.backup.1", project: name }), deps);
+    expect(r.exit).not.toBe(0);
+    expect(ans(r).error?.code).toBe("unknown_project");
+    expect(spawned.length).toBe(0);
+    const s = await runRequest(cmd("status", { opId: "r00000001", project: name }), deps);
+    expect(ans(s).error?.code).toBe("unknown_project");
+  });
+
+  test("the job record exists before the process starts", async () => {
+    let seenAtSpawn: unknown;
+    deps.spawnDetached = (_argv, o) => {
+      seenAtSpawn = JSON.parse(readFileSync(join(o.logFile, "..", "d1.backup.1.json"), "utf8"));
+      return { pid: process.pid };
+    };
+    await runRequest(cmd("backup", { opId: "d1.backup.1", project: "shop" }), deps);
+    expect(seenAtSpawn).toMatchObject({ opId: "d1.backup.1", state: "running" });
+    const after = JSON.parse(readFileSync(join(deps.stateDir, "jobs", "d1.backup.1.json"), "utf8"));
+    expect(after.pid).toBe(process.pid);
+  });
+
+  test("a spawn that throws leaves a failed record, frees the lock and answers an error", async () => {
+    deps.spawnDetached = () => { throw new Error("no fork"); };
+    const r = await runRequest(cmd("backup", { opId: "d1.backup.1", project: "shop" }), deps);
+    expect(ans(r).ok).toBe(false);
+    const rec = JSON.parse(readFileSync(join(deps.stateDir, "jobs", "d1.backup.1.json"), "utf8"));
+    expect(rec.state).toBe("failed");
+    expect(readdirSync(join(deps.stateDir, "locks"))).toEqual([]);
+  });
+
+  test("an op id that ends in .req is refused (it would name another job's request file)", async () => {
+    await runRequest(cmd("backup", { opId: "d1.backup.1", project: "shop" }), deps);
+    const reqFile = join(deps.stateDir, "jobs", "d1.backup.1.req.json");
+    const before = readFileSync(reqFile, "utf8");
+    const raw = (verb: string, body: object) => ({ SSH_ORIGINAL_COMMAND: `neo-deploy/1 ${verb} ${Buffer.from(JSON.stringify(body)).toString("base64url")}` });
+    const res = [
+      await runRequest(raw("job", { opId: "r00000002", job: "d1.backup.1.req" }), deps),
+      await runRequest(raw("backup", { opId: "d1.backup.1.req", project: "shop" }), deps),
+    ];
+    for (const r of res) expect(ans(r).error?.code).toBe("bad_request");
+    expect(readFileSync(reqFile, "utf8")).toBe(before);
+  });
+
+  test("a stale lock is broken by rename-claim; a live lock put in its place meanwhile is kept", () => {
+    const locks = join(deps.stateDir, "locks");
+    mkdirSync(locks, { recursive: true });
+    const lock = join(locks, "shop.lock");
+    writeFileSync(lock, JSON.stringify({ opId: "old", pid: 2_147_483_000 }));
+    // Between judging the dead holder stale and claiming it, another caller replaces it with a live lock.
+    const taken = acquireLock(deps.stateDir, "shop", "d1.backup.1", 1, () => {
+      writeFileSync(lock, JSON.stringify({ opId: "other-live", pid: process.pid }));
+    });
+    expect(taken).toBe(false);
+    expect(JSON.parse(readFileSync(lock, "utf8"))).toEqual({ opId: "other-live", pid: process.pid });
+    expect(readdirSync(locks)).toEqual(["shop.lock"]);
+    // An undisturbed stale lock is replaced and leaves no claim file behind.
+    writeFileSync(lock, JSON.stringify({ opId: "old", pid: 2_147_483_000 }));
+    expect(acquireLock(deps.stateDir, "shop", "d1.backup.2", 1)).toBe(true);
+    expect(readdirSync(locks)).toEqual(["shop.lock"]);
+    expect(JSON.parse(readFileSync(lock, "utf8")).opId).toBe("d1.backup.2");
+  });
+});
+
+describe("ops log sequence (finding 8)", () => {
+  const lim = { opsLogMaxBytes: 300, opsLogKeep: 3 };
+  test("seq rises by one per line across rotation and a status answer carries it", async () => {
+    for (let i = 0; i < 30; i++) appendOps(tmp, { at: i, opId: `d${i}.backup.1`, verb: "backup", ok: true }, lim);
+    expect(readOps(tmp, 3, 5, ["backup"]).map((e) => e.seq)).toEqual([30, 29, 28, 27, 26]);
+    const r = opsRange(tmp, 3);
+    expect(r.head).toBe(30);
+    expect(r.floor).toBeGreaterThan(1); // old lines were rotated away
+    expect(r.floor).toBeLessThanOrEqual(30);
+  });
+  test("two writers never share a seq", async () => {
+    const seqs = new Set<number>();
+    await Promise.all(Array.from({ length: 4 }, async (_, w) => {
+      for (let i = 0; i < 10; i++) appendOps(tmp, { at: i, opId: `w${w}.backup.${i}`, verb: "backup", ok: true }, { opsLogMaxBytes: 1e6, opsLogKeep: 3 });
+    }));
+    for (const e of readOps(tmp, 3, 100, ["backup"])) seqs.add(e.seq);
+    expect(seqs.size).toBe(40);
+  });
+  test("status gives seq, head, floor and cut; a replayed job op id logs a distinct line", async () => {
+    await runRequest(cmd("backup", { opId: "d1.backup.1", project: "shop" }), deps);
+    await runRequest(cmd("backup", { opId: "d1.backup.1", project: "shop" }), deps);
+    const st = ans(await runRequest(cmd("status", { opId: "r00000001" }), deps)).data as any;
+    expect(st.ops.map((o: any) => [o.seq, o.replay === true])).toEqual([[2, true], [1, false]]);
+    expect(st.opsHead).toBe(2);
+    expect(st.opsFloor).toBe(1);
+    expect(st.opsCut).toBe(false);
+  });
+  test("opsCut is true when more job lines exist than the window holds", async () => {
+    for (let i = 0; i < 52; i++) appendOps(deps.stateDir, { at: i, opId: `d${i}.backup.1`, verb: "backup", ok: true }, { opsLogMaxBytes: 1e6, opsLogKeep: 3 });
+    const st = ans(await runRequest(cmd("status", { opId: "r00000001" }), deps)).data as any;
+    expect(st.ops.length).toBe(50);
+    expect(st.opsCut).toBe(true);
+    expect(st.opsHead).toBe(52);
   });
 });

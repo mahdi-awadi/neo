@@ -109,7 +109,7 @@ describe("compatibility step on proposals (AC 6.4.9)", () => {
     expect(h.runs).toEqual([]);
     expect(h.posts.length).toBe(1);
     expect(cardText(row, NOW)).toContain("Compatibility in production: shop-web ✓ · shop-app not checked (no contract checks)");
-    const v = cardView(row, NOW).lines.find((l) => l.key === "deploy.card.compat")!;
+    const v = cardView(row, NOW).lines.find((l) => l.key === "deploy.card.compatLine")!;
     expect(v.params).toMatchObject({ env: "prod", ok: ["shop-web"], unchecked: ["shop-app"], failed: [], unavailable: [] });
   });
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeCommand, type ShimResponse, type Verb } from "../src/engine/deploy-protocol";
@@ -157,7 +157,8 @@ describe("coolify driver (AC 5.2.12)", () => {
     expect(envs).toEqual({ NEO_IMAGE_SHOP_API: API, NEO_IMAGE_WORKER: WORKER });
     const order = seen.map((s) => `${s.method} ${s.path.split("?")[0]}`);
     expect(order).toEqual([
-      `GET /api/v1/deployments/applications/${APP}`,
+      `GET /api/v1/deployments/applications/${APP}`, // the request's busy check
+      `GET /api/v1/deployments/applications/${APP}`, // the job's own check
       `PATCH /api/v1/applications/${APP}/envs`, `POST /api/v1/applications/${APP}/envs`,
       `PATCH /api/v1/applications/${APP}/envs`, `POST /api/v1/applications/${APP}/envs`,
       `POST /api/v1/applications/${APP}/start`,
@@ -193,18 +194,44 @@ describe("coolify driver (AC 5.2.12)", () => {
     expect(rec.tail).toContain("did not end in time");
   });
 
-  test("a rollout already running answers busy and changes nothing", async () => {
+  test("a rollout already running answers busy before any job starts, and changes nothing", async () => {
     appDeployments = [{ status: "finished" }, { status: "in_progress" }];
-    const rec = await job("d001.up.1");
-    expect(rec.state).toBe("failed");
-    expect(rec.exit).toBe(75);
-    expect(rec.result).toEqual({ code: "busy" });
+    const r = ans(await runRequest(cmd("up", { opId: "d001.up.1", project: "shop", images: { "shop-api": API, worker: WORKER }, services: ["shop-api", "worker"] }), deps));
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe("busy");
+    expect(existsSync(join(deps.stateDir, "jobs", "d001.up.1.json"))).toBe(false);
     expect(envs).toEqual({});
     expect(seen.some((s) => s.method !== "GET")).toBe(false);
     const p = HOST_CONFIG_SCHEMA.parse(JSON.parse(readFileSync(deps.cfgPath, "utf8"))).projects.shop as never;
     expect(await deps.drivers.coolify.busy(p)).toBe(true);
+    // The driver still refuses a rollout that started between the check and the job (a race).
+    const out = await deps.drivers.coolify.apply(p, { "shop-api": API }, ["shop-api"], { opId: "d001.up.2", stateDir: deps.stateDir, exec: deps.exec, now: deps.now });
+    expect(out).toMatchObject({ ok: false, exit: 75, result: { code: "busy" } });
     appDeployments = [{ status: "finished" }];
     expect(await deps.drivers.coolify.busy(p)).toBe(false);
+  });
+
+  test("the same op id after a rollout started elsewhere returns its stored record, not busy", async () => {
+    const first = ans(await runRequest(cmd("up", { opId: "d001.up.3", project: "shop", images: { "shop-api": API, worker: WORKER }, services: ["shop-api", "worker"] }), deps));
+    expect(first.ok).toBe(true);
+    appDeployments = [{ status: "in_progress" }];
+    const again = ans(await runRequest(cmd("up", { opId: "d001.up.3", project: "shop", images: { "shop-api": API, worker: WORKER }, services: ["shop-api", "worker"] }), deps));
+    expect(again.ok).toBe(true);
+  });
+
+  test("the request timeout comes from the host config", async () => {
+    const cfg = JSON.parse(readFileSync(deps.cfgPath, "utf8"));
+    cfg.projects.shop.coolify.requestTimeoutMs = 25;
+    expect(HOST_CONFIG_SCHEMA.parse(cfg).projects.shop?.coolify?.requestTimeoutMs).toBe(25);
+    expect(HOST_CONFIG_SCHEMA.parse(JSON.parse(readFileSync(deps.cfgPath, "utf8"))).projects.shop?.coolify?.requestTimeoutMs).toBe(10_000);
+    // A server that never answers is cut at the configured value.
+    const slow = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
+    cfg.projects.shop.coolify.apiUrl = `http://127.0.0.1:${slow.port}`;
+    const p2 = HOST_CONFIG_SCHEMA.parse(cfg).projects.shop as never;
+    const t0 = Date.now();
+    await expect(coolifyDriver(deps).busy(p2)).rejects.toThrow();
+    slow.stop(true);
+    expect(Date.now() - t0).toBeLessThan(3000);
   });
 
   test("a deployment list shaped as { deployments } is read too", async () => {

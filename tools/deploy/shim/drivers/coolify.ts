@@ -12,7 +12,6 @@ import { readContainers } from "./docker";
 
 export const API_PREFIX = "/api/v1";
 export const BUSY_EXIT = 75;
-const REQUEST_TIMEOUT_MS = 10_000;
 const ACTIVE = new Set(["queued", "in_progress"]);
 const FAILED = new Set(["failed", "cancelled-by-user", "cancelled-by-system"]);
 
@@ -69,7 +68,7 @@ export function coolifyDriver(env: DriverEnv, opts: CoolifyOpts = {}): Driver {
         method: op.method.toUpperCase(),
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(init.body === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(c.requestTimeoutMs),
       });
     } catch {
       throw new ApiError(`coolify API unreachable (${op.id})`);

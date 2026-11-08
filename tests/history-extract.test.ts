@@ -184,3 +184,15 @@ test("engine blocks: the trailers section strips to the brief (T.5), tested agai
     expect(stripEngineBlocks(`${briefWithProjectDocs(TASK)}\n\n${trailersSection(set, mode)}`)).toBe(TASK);
   }
 });
+
+test("engine blocks: the change-set leg section strips to the brief (W6 T22), also when cut at maxChars", async () => {
+  const { legSection } = await import("../src/engine/brief-sections");
+  const input = {
+    id: 7, title: "Rename order.total", kind: "breaking" as const, provider: "shop-api", seq: 2, steps: 3, role: "consumer" as const,
+    envs: ["dev", "prod"], before: [{ project: "shop-api", role: "expand" as const, live: [{ env: "dev", sha: "0123456789abcdef" }] }],
+    handoffPath: ".neo/handoff/cs-7.md",
+  };
+  for (const maxChars of [4000, 120]) {
+    expect(stripEngineBlocks(`${briefWithProjectDocs(TASK)}\n\n${legSection({ ...input, maxChars })}`)).toBe(TASK);
+  }
+});

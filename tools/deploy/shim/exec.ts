@@ -2,7 +2,7 @@
  * Process seams of the deploy shim (ADR-0095). Nothing here goes through a shell: every call takes an argv array.
  * The core only sees `ExecFn` and `SpawnFn`, so tests run with fakes and never start a real process.
  */
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 
 export interface ExecResult { exit: number; stdout: string; stderr: string }
 export interface ExecOpts { cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number }
@@ -35,10 +35,30 @@ export const realExec: ExecFn = async (argv, o = {}) => {
   }
 };
 
+/**
+ * A job must survive the end of the SSH session. `setsid` alone does not do that: the process stays in the session's
+ * cgroup scope, and logind with KillUserProcesses=yes kills that scope at logout (a half-done migration). The standard
+ * fix is a transient scope of the user manager (`systemd-run --user --scope`, which needs lingering, set by
+ * install-host.sh): the program runs in a scope that no session owns. Without a user manager the argv is unchanged.
+ */
+export function scopedArgv(argv: readonly string[], scope: { systemdRun?: string }): string[] {
+  return scope.systemdRun ? [scope.systemdRun, "--user", "--scope", "--quiet", "--collect", "--", ...argv] : [...argv];
+}
+
+/** The `systemd-run` path and the runtime dir of the user manager, or undefined when there is no user manager to ask. */
+export function userScope(uid: number | undefined = process.getuid?.()): { systemdRun: string; runtimeDir: string } | undefined {
+  if (uid === undefined) return undefined;
+  const runtimeDir = `/run/user/${uid}`;
+  const systemdRun = Bun.which("systemd-run", { PATH: CHILD_PATH });
+  return systemdRun && existsSync(`${runtimeDir}/bus`) ? { systemdRun, runtimeDir } : undefined;
+}
+
 export const realSpawnDetached: SpawnFn = (argv, o) => {
   const fd = openSync(o.logFile, "a", 0o600);
   try {
-    const proc = Bun.spawn([...argv], { env: childEnv(), stdin: "ignore", stdout: fd, stderr: fd, detached: true });
+    const scope = userScope();
+    const env = scope ? { ...childEnv(), XDG_RUNTIME_DIR: scope.runtimeDir } : childEnv();
+    const proc = Bun.spawn(scopedArgv(argv, scope ?? {}), { env, stdin: "ignore", stdout: fd, stderr: fd, detached: true });
     proc.unref();
     return { pid: proc.pid };
   } finally {

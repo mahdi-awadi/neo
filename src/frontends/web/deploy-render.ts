@@ -75,10 +75,14 @@ function lineHtml(key: string, p: Record<string, string | number | string[]>, f:
       return f.tx(key, { images, built });
     }
     case "database": {
-      if (p.migrations === 0) return f.esc(f.tx("deploy.card.databaseNone"));
-      const compat = f.esc(f.tx(`deploy.card.compat.${String(p.compat)}`));
       const backup = p.backup === 1 ? f.esc(f.tx("deploy.card.backupFirst")) : "";
       const rb = f.esc(f.tx(p.autoRollback === 1 ? "deploy.card.rollsBack" : "deploy.card.noRollback"));
+      if (p.migrations === 0) {
+        // No migration file: "unknown" is a first deploy the engine could not compare, and it says so.
+        const head = f.esc(f.tx(p.compat === "unknown" ? "deploy.card.databaseUnknown" : "deploy.card.databaseNone"));
+        return `${head}${backup} ${rb}`;
+      }
+      const compat = f.esc(f.tx(`deploy.card.compat.${String(p.compat)}`));
       return f.tx(key, { migrations: v.migrations!, compat, backup, rollback: rb });
     }
     case "prodConfig":

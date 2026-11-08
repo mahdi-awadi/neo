@@ -1692,18 +1692,18 @@ rollout (§16) is the operator's and has no boxes.
 
 - [x] T12 (G) The catalogue sync in the repo scan: versions, items, Accept and Reject — §4.3, §4.4; AC 6.1.4, 6.1.5, S.4 catalogue half
 - [x] T13 (G) Verification: the contract producer with contexts and exit-code rules, cells with setup and freeze at a commit, the leg profile — §7.3–§7.7; AC 6.4.3, 6.4.4, 6.4.6, 6.4.8 verification half, I.1 verification half
-- [ ] T14 (G) The change-set runner: create, approval card, tick, leg queueing, leg gate, decisions and handlers, cancel, retry, regression watch, run-time split — §5, §8; AC 6.2.3–6.2.13, 6.3.3, 6.4.7, 6.5.3, SEC.3
+- [x] T14 (G) The change-set runner: create, approval card, tick, leg queueing, leg gate, decisions and handlers, cancel, retry, regression watch, run-time split — §5, §8; AC 6.2.3–6.2.13, 6.3.3, 6.4.7, 6.5.3, SEC.3
 - [x] T15 (G) W5 integration: the compatibility step and card line on proposals, the skip list, the engine caller, proposals from ready legs — §7.8, §5.9; AC 6.4.9, 6.2.14
 - [x] T16 (G, after T8) The dependencies section of what_changed — §4.6; AC 6.1.7
 
 **Checkpoint G:** tsc + tests green, commit
 
-- [ ] T17 (W-α) Dispatch: the leg section, enforce semantics for legs, the change_set tool on the company path, the ingress strip, the todo leg link — §9; AC I.1, I.4, SEC.1
-- [ ] T18 (W-β) Commands — §10.2; AC S.2
-- [ ] T19 (W-γ) Console panels, the matrix view, AR and EN catalogues, the RTL test — §10.3; AC S.3, S.4
-- [ ] T20 (W-δ) The compat-matrix built-in loop, off and observed first — §7.9; AC 6.4.10
+- [x] T17 (W-α) Dispatch: the leg section, enforce semantics for legs, the change_set tool on the company path, the ingress strip, the todo leg link — §9; AC I.1, I.4, SEC.1
+- [x] T18 (W-β) Commands — §10.2; AC S.2
+- [x] T19 (W-γ) Console panels, the matrix view, AR and EN catalogues, the RTL test — §10.3; AC S.3, S.4
+- [x] T20 (W-δ) The compat-matrix built-in loop, off and observed first — §7.9; AC 6.4.10
 - [x] T21 (W-ε) Metrics — §10.5; AC S.5
-- [ ] T22 (W-ζ) Daemon wiring: the sync, the runner step, the two handlers, the catalogue reader in the registry — §3; AC 6.2.13 wiring
+- [x] T22 (W-ζ) Daemon wiring: the sync, the runner step, the two handlers, the catalogue reader in the registry — §3; AC 6.2.13 wiring
 
 **Checkpoint W:** tsc + tests green, commit
 

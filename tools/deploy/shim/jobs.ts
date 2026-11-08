@@ -28,10 +28,20 @@ const recordSchema = z.object({
 export type JobRecord = z.infer<typeof recordSchema>;
 
 const paths = (stateDir: string, opId: string) => {
-  if (!OP_ID_RE.test(opId)) throw new Error("bad op id");
+  // OP_ID_RE already refuses a trailing ".req"; the check stays here because this is where op ids become file names.
+  if (!OP_ID_RE.test(opId) || opId.endsWith(".req")) throw new Error("bad op id");
   const j = join(stateDir, "jobs");
   return { dir: j, req: join(j, `${opId}.req.json`), rec: join(j, `${opId}.json`), log: join(j, `${opId}.log`) };
 };
+
+function readRecordRaw(stateDir: string, opId: string): JobRecord | undefined {
+  try {
+    const r = recordSchema.safeParse(JSON.parse(readFileSync(paths(stateDir, opId).rec, "utf8")));
+    return r.success ? r.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function readRecord(stateDir: string, opId: string): JobRecord | undefined {
   try {
@@ -67,24 +77,35 @@ export function runningJobs(stateDir: string): Array<{ opId: string; state: "run
   return out;
 }
 
-export type StartResult = { kind: "record"; rec: JobRecord } | { kind: "busy" };
+/** `fresh` = this call started the job; false = the op id was known and its stored record is returned (a replay). */
+export type StartResult = { kind: "record"; rec: JobRecord; fresh: boolean } | { kind: "busy" };
 
 export function startJob(verb: Verb, req: { opId: string }, project: string, d: ShimDeps): StartResult {
   const existing = readRecord(d.stateDir, req.opId);
-  if (existing) return { kind: "record", rec: existing };
+  if (existing) return { kind: "record", rec: existing, fresh: false };
   if (!acquireLock(d.stateDir, project, req.opId, d.now())) return { kind: "busy" };
   try {
     const again = readRecord(d.stateDir, req.opId); // lost a race for the same op id
-    if (again) { releaseLock(d.stateDir, project, req.opId); return { kind: "record", rec: again }; }
+    if (again) { releaseLock(d.stateDir, project, req.opId); return { kind: "record", rec: again, fresh: false }; }
     const p = paths(d.stateDir, req.opId);
     mkdirSync(p.dir, { recursive: true, mode: 0o700 });
     writeFileSync(p.req, JSON.stringify({ verb, req }), { mode: 0o600 });
-    const base = d.selfArgv ?? [process.execPath, process.argv[1] ?? ""];
-    const { pid } = d.spawnDetached([...base, "--config", d.cfgPath, "--state", d.stateDir, "--job", req.opId], { logFile: p.log });
-    setLockPid(d.stateDir, project, req.opId, pid);
-    const rec: JobRecord = { opId: req.opId, verb, project, state: "running", pid, startedAt: d.now() };
+    // The record exists BEFORE the process: a job that starts at once finds it, and a crash after the spawn leaves a trace.
+    const rec: JobRecord = { opId: req.opId, verb, project, state: "running", startedAt: d.now() };
     writeRecord(d.stateDir, rec);
-    return { kind: "record", rec };
+    const base = d.selfArgv ?? [process.execPath, process.argv[1] ?? ""];
+    let pid: number;
+    try {
+      ({ pid } = d.spawnDetached([...base, "--config", d.cfgPath, "--state", d.stateDir, "--job", req.opId], { logFile: p.log }));
+    } catch (e) {
+      writeRecord(d.stateDir, { ...rec, state: "failed", exit: 70, endedAt: d.now(), tail: "the job process could not start" });
+      throw e;
+    }
+    setLockPid(d.stateDir, project, req.opId, pid);
+    // Add the pid only if the job is still the record we wrote: a fast job may already have written its end.
+    const now = readRecordRaw(d.stateDir, req.opId);
+    if (now?.state === "running" && now.pid === undefined) writeRecord(d.stateDir, { ...now, pid });
+    return { kind: "record", rec: { ...rec, pid }, fresh: true };
   } catch (e) {
     releaseLock(d.stateDir, project, req.opId);
     throw e;

@@ -3,6 +3,8 @@
 // folder, so nothing a project says can change where prod is, who owns a target or which names are production.
 // Each rule of spec 4.2 drops exactly one bad entry and adds one line to problems(). There is no setter: every value handed
 // out is a frozen entry or a fresh copy, so a caller cannot change what the registry says (AC 6.1.2).
+import type { Ledger } from "./ledger";
+import type { CatalogEntry } from "./catalog";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { RawEnvironment, RawHost, RegistryCfg } from "./deploy-cfg";
@@ -245,4 +247,10 @@ export function createProjectRegistry(
     endpoints: endpointsCopy,
     problems: () => frozenProblems,
   });
+}
+
+/** The ledger's accepted catalogue versions in the graph's shape (a removal has no entry and is dropped). */
+export function acceptedCatalogsOf(ledger: Pick<Ledger, "acceptedCatalogs">): AcceptedCatalog[] {
+  return ledger.acceptedCatalogs().flatMap((r) => (r.entry && r.acceptedAt !== undefined
+    ? [{ project: r.project, folder: r.folder, hash: r.hash, entry: r.entry as CatalogEntry, acceptedAt: r.acceptedAt }] : []));
 }

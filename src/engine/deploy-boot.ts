@@ -11,9 +11,10 @@ import { raise as raiseAttention } from "./attention";
 import type { AuditCheck } from "./audit";
 import { runAudit } from "./audit";
 import type { DeployTapDeps } from "./attention-actions";
+import type { ChangesetFrontendDeps } from "./changeset-boot";
 import type { CommandDeps } from "./commands";
 import { DEFAULT_DEPLOY_CFG, DEFAULT_POLICY_CFG, registryCfgOf, type DeployCfg } from "./deploy-cfg";
-import { createDeployRunner, FREEZE_META, readLive, type DeployCards, type DeployRunnerWithIdle } from "./deploy-runner";
+import { createDeployRunner, FREEZE_META, readLive, type DeployCards, type DeployCompat, type DeployRunnerWithIdle } from "./deploy-runner";
 import type { CardContext } from "./deploy-card";
 import { createDeployCards, type CardApi, type TelegramDeployCards } from "./deploy-taps";
 import type { DeployToolDeps } from "./deploy-tools";
@@ -30,7 +31,7 @@ import { BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, compilePolicy, emergencyPolicy, 
 import { fetchDeployedSha, probeHealth } from "./producers/probe";
 import type { CatalogEntry } from "./catalog";
 import type { AcceptedCatalog } from "./project-graph";
-import { createProjectRegistry, type ProjectRegistry } from "./project-registry";
+import { acceptedCatalogsOf, createProjectRegistry, type ProjectRegistry } from "./project-registry";
 import { runCommand } from "./run-command";
 import { migrationGlobsOf } from "./what-changed";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
@@ -57,15 +58,11 @@ export interface DeployFrontendDeps {
   attention?: DeployTapDeps;
   /** The registry's targets per project (the project page's Environments). */
   targets?: (project: string) => readonly DeployTarget[];
+  /** W6 (T22): `/changeset`, `/catalog`, `/blast`, `/compat` and the pipeline hooks, in the same bag. Absent = unavailable. */
+  changeset?: ChangesetFrontendDeps;
 }
 
 // ---- the registry and its problems -----------------------------------------------------------------------------------
-
-/** The ledger's accepted catalogue versions in the graph's shape (a removal has no entry and is dropped). */
-export function acceptedCatalogsOf(ledger: Pick<Ledger, "acceptedCatalogs">): AcceptedCatalog[] {
-  return ledger.acceptedCatalogs().flatMap((r) => (r.entry && r.acceptedAt !== undefined
-    ? [{ project: r.project, folder: r.folder, hash: r.hash, entry: r.entry as CatalogEntry, acceptedAt: r.acceptedAt }] : []));
-}
 
 /** Builds the project registry from the loaded config. Always built (an empty config gives an empty registry). */
 export function bootRegistry(d: { cfg: DeployBootConfig; ledger: Ledger; now: () => number; log?: (line: string) => void }): ProjectRegistry {
@@ -297,6 +294,8 @@ export interface DeployBootDeps {
   ledger: Ledger;
   registry: ProjectRegistry;
   hub: Pick<VerifyHub, "verifyRevision" | "freeze">;
+  /** W6 T15/T22: the compatibility step of a proposal (`createDeployCompat`). Absent = proposals behave as before. */
+  compat?: DeployCompat;
   now: () => number;
   /** Where `known-hosts` files are written (under the engine-only deploy folder). */
   knownHostsDir: string;
@@ -361,7 +360,10 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
   const remote = d.registry.hosts().filter((h) => h.ssh);
   if (remote.length === 0) return undefined;
   try {
-    writeKnownHosts(d.knownHostsDir, d.registry.hosts());
+    // W5 leftover (T22): a host whose known-hosts file could not be written is skipped and named once at boot; the rest still start.
+    for (const s of writeKnownHosts(d.knownHostsDir, d.registry.hosts())) {
+      (d.log ?? console.warn)(`  deploy    -> host ${s.host} skipped: its known-hosts file was not written (${s.why})`);
+    }
     const rawTransport: HostTransport = d.transport ?? sshTransport({
       run: d.run ?? runCommand,
       cfg: cfg().ssh, knownHostsDir: d.knownHostsDir, engineUid: d.engineUid ?? process.getuid?.() ?? -1,
@@ -402,6 +404,7 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
     const noCards: DeployCards = { post: async () => undefined, edit: async () => {} };
     const runner = createDeployRunner({
       ledger: d.ledger, registry: d.registry, transport, resolveImage, hub: d.hub, git: gitFor, cards: cards ?? noCards, cfg,
+      ...(d.compat ? { compat: d.compat } : {}),
       policyHash: (folder) => {
         const head = gitFor.revParse(folder, "HEAD");
         if (!head || !d.cfg.verify) return undefined;
@@ -453,8 +456,9 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
 }
 
 /** What the surfaces get: commands, the `/rules` hook, `/audit`, the attention taps and the registry's targets. */
-export function frontendDepsOf(d: { deploy?: DeployBoot; rulesChanged: () => void; audit: () => AuditCheck[]; registry: ProjectRegistry }): DeployFrontendDeps {
+export function frontendDepsOf(d: { deploy?: DeployBoot; rulesChanged: () => void; audit: () => AuditCheck[]; registry: ProjectRegistry; changeset?: ChangesetFrontendDeps }): DeployFrontendDeps {
   return {
+    ...(d.changeset ? { changeset: d.changeset } : {}),
     ...(d.deploy ? { commands: { runner: d.deploy.runner, heartbeat: d.deploy.heartbeat }, attention: { adopt: (p, e, by) => d.deploy!.runner.adopt(p, e as never, by), acknowledge: (h, by) => d.deploy!.heartbeat.acknowledge(h, by) } } : {}),
     rulesChanged: d.rulesChanged,
     audit: d.audit,

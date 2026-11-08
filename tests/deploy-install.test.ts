@@ -50,6 +50,12 @@ describe("install-host.sh --print (AC 5.2.13)", () => {
     expect(r.out.indexOf("+ sshd -t")).toBeGreaterThan(0);
     expect(r.out.indexOf("+ sshd -t")).toBeLessThan(r.out.indexOf("+ systemctl reload sshd"));
   });
+  test("checks the installed config as the service user, and verifies the drop-in with sshd -T", () => {
+    const r = run();
+    expect(r.out).toContain('+ runuser -u neo-deploy -- /usr/local/libexec/neo-deploy/shim --check-config /etc/neo-deploy/config.json');
+    expect(r.out.indexOf("+ runuser -u neo-deploy")).toBeGreaterThan(r.out.indexOf("+ install -o root -g neo-deploy -m 0640"));
+    expect(r.out.indexOf("+ sshd -T -C user=neo-deploy")).toBeGreaterThan(r.out.indexOf("+ systemctl reload sshd"));
+  });
   test("writes nothing: the temp folder is unchanged", () => {
     const before = readdirSync(tmp).sort();
     run();
@@ -138,8 +144,19 @@ describe("host-config.example.json and build-shim", () => {
     const r = Bun.spawnSync(["bun", join(ROOT, "tools/deploy/build-shim.ts"), "--dry-run", "--target", "bun-linux-arm64"]);
     expect(r.exitCode).toBe(0);
     expect(r.stdout.toString()).toContain("bun build --compile --target=bun-linux-arm64");
-    expect(r.stdout.toString()).toContain("dist/neo-deploy-shim-0.1.0-bun-linux-arm64");
+    expect(r.stdout.toString()).toContain("dist/neo-deploy-shim-1.0.0-bun-linux-arm64");
   });
+  test("a built binary answers with the defined version and build (not the source fallback)", () => {
+    const out = join(tmp, "shim-bin");
+    const plan = planBuild({ root: ROOT, version: "7.8.9", sha: "cafe1234", target: DEFAULT_TARGET });
+    const argv = plan.argv.map((a) => (a.startsWith("--outfile=") ? `--outfile=${out}` : a));
+    const b = Bun.spawnSync(argv, { cwd: ROOT });
+    expect(b.exitCode).toBe(0);
+    // As root the shim refuses before reading anything; its envelope still names the build that answered.
+    const r = Bun.spawnSync([out], { env: { PATH: process.env.PATH ?? "", SSH_ORIGINAL_COMMAND: "neo-deploy version e30" } });
+    const j = JSON.parse(r.stdout.toString()) as { shim: { version: string; build: string } };
+    expect(j.shim).toEqual({ version: "7.8.9", build: "cafe1234" });
+  }, 60_000);
   test("rejects an unknown target", () => {
     expect(parseArgs(["--target", "bun-windows-x64"])).toHaveProperty("error");
   });

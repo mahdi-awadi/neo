@@ -55,7 +55,12 @@ const statusSchema = z.object({
   host: z.string(), env: z.string(), platform: z.string().optional(), docker: z.string().optional(),
   diskFreeMb: z.number().finite().nonnegative(),
   projects: z.record(z.string(), z.object({ services: z.array(serviceSchema).optional() }).passthrough()).default({}),
-  ops: z.array(z.object({ opId: z.string(), verb: z.string(), at: z.union([z.number(), z.string()]).optional() }).passthrough()).default([]),
+  ops: z.array(z.object({ seq: z.number().int().nonnegative().optional(), opId: z.string(), verb: z.string() }).passthrough()).default([]),
+  // The shim's ops-log position (tools/deploy/shim/ops-log.ts): newest seq given out, oldest seq still on disk, and
+  // whether the window holds fewer job/logs lines than exist. Absent on a shim without them: no gap check is made then.
+  opsHead: z.number().int().nonnegative().optional(),
+  opsFloor: z.number().int().nonnegative().optional(),
+  opsCut: z.boolean().optional(),
 }).passthrough();
 type StatusData = z.infer<typeof statusSchema>;
 
@@ -84,14 +89,9 @@ export function versionBelow(have: string, min: string): boolean {
 /** The sha256 part of an image reference ("repo@sha256:…") or of a bare digest. */
 const digestOf = (s: string): string => (s.includes("@") ? s.slice(s.lastIndexOf("@") + 1) : s);
 
-function atMs(at: number | string | undefined): number | undefined {
-  if (typeof at === "number") return at;
-  if (typeof at === "string") {
-    const t = Date.parse(at);
-    return Number.isNaN(t) ? undefined : t;
-  }
-  return undefined;
-}
+/** Per host, in the ledger meta: `cursor` = newest seq judged with nothing unknown, `head` = newest seq seen, `ack` = what the operator acknowledged. */
+interface OpsState { cursor?: number; head?: number; ack?: number }
+const opsStateKey = (host: string): string => `host_ops:${host}`;
 
 const errorText = (e: TransportError): string => (e.kind === "host_key" ? "host key mismatch: the host presented a key that is not the pinned one" : e.detail);
 
@@ -205,15 +205,34 @@ export function createHostHeartbeat(d: HostHeartbeatDeps): HostHeartbeat {
     return out;
   }
 
+  const readOpsState = (host: string): OpsState => {
+    const v = d.ledger.getMeta(opsStateKey(host))?.value as OpsState | undefined;
+    const num = (x: unknown): number | undefined => (typeof x === "number" && Number.isInteger(x) && x >= 0 ? x : undefined);
+    return v && typeof v === "object" ? { cursor: num(v.cursor), head: num(v.head), ack: num(v.ack) } : {};
+  };
+  const writeOpsState = (host: string, st: OpsState, at: number): void => {
+    d.ledger.setMeta(opsStateKey(host), Object.fromEntries(Object.entries(st).filter(([, x]) => x !== undefined)), at);
+  };
+
+  // Sequence numbers, not host clocks, decide what was seen: an op is answered by an acknowledgement when its seq is not
+  // above the head the engine had seen at that moment. The engine's clock is never compared with the host's.
   function unknownOpDrafts(h: HostEntry, st: StatusData, now: number): AttentionDraft[] {
     const row = d.ledger.hostRow(h.name);
-    const ackedAt = row?.ackedAt;
-    const times = st.ops.map((o) => atMs(o.at)).filter((x): x is number => x !== undefined);
-    const logOps = d.issuedLogOps(h.name, times.length ? Math.min(...times) : 0);
+    const state = readOpsState(h.name);
+    const logOps = d.issuedLogOps(h.name, 0);
     const unknown: string[] = [];
+    const head = st.opsHead;
+    if (head !== undefined && state.cursor !== undefined) {
+      const cursor = state.cursor;
+      const oldest = st.ops.reduce<number | undefined>((m, o) => (o.seq === undefined ? m : m === undefined ? o.seq : Math.min(m, o.seq)), undefined);
+      // The window must reach back to the line after the last one judged. Anything else may hide an op: fail closed.
+      const reaches = head === cursor
+        || (head > cursor && st.opsFloor !== undefined && st.opsFloor <= cursor + 1
+          && (!st.opsCut || (oldest !== undefined && oldest <= cursor + 1)));
+      if (!reaches) unknown.push(`ops after seq ${cursor} are not in the status window (head ${head})`);
+    }
     for (const o of st.ops) {
-      const when = atMs(o.at);
-      if (ackedAt !== undefined && when !== undefined && when <= ackedAt) continue; // answered by the operator's acknowledgement
+      if (state.ack !== undefined && o.seq !== undefined && o.seq <= state.ack) continue; // answered by the operator's acknowledgement
       if (o.verb === "logs") {
         if (!logOps.has(o.opId)) unknown.push(`${o.verb} ${o.opId}`);
       } else if ((JOB_VERBS as readonly string[]).includes(o.verb)) {
@@ -222,6 +241,7 @@ export function createHostHeartbeat(d: HostHeartbeatDeps): HostHeartbeat {
         if (!issued) unknown.push(`${o.verb} ${o.opId}`);
       }
     }
+    if (head !== undefined) writeOpsState(h.name, { ...state, head, ...(unknown.length === 0 ? { cursor: head } : {}) }, now);
     if (unknown.length === 0) return [];
     if (!row?.frozen) {
       d.ledger.freezeHost(h.name, `unknown host op: ${unknown[0]}`, now);
@@ -270,6 +290,9 @@ export function createHostHeartbeat(d: HostHeartbeatDeps): HostHeartbeat {
       if (!row) return `unknown host: ${name}`;
       const at = d.now();
       d.ledger.ackHost(name, by, at);
+      // Everything the engine has seen so far is acknowledged; a line with a higher seq is new and is judged again.
+      const seen = readOpsState(name).head;
+      if (seen !== undefined) writeOpsState(name, { cursor: seen, head: seen, ack: seen }, at);
       d.ledger.recordEvent("host_acked", { data: { host: name, by }, at });
       if (row.frozen) d.ledger.recordEvent("deploy_unfrozen", { data: { host: name, by }, at });
       d.reconcile({ kinds: ["host_unknown_op"], host: name }, []);

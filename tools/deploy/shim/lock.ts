@@ -3,7 +3,7 @@
  * holder's op id and pid; a holder whose pid is gone is stale and is replaced. A file that cannot be read is
  * treated as held until it is older than STALE_UNREADABLE_MS (fail closed: never two jobs for one project).
  */
-import { mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, openSync, closeSync, linkSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NAME_RE } from "../../../src/engine/deploy-protocol";
 
@@ -28,7 +28,7 @@ function readHolder(p: string, now: number): Holder | "held" | "stale" {
 }
 
 /** Takes the lock for `opId` (held by the calling process until `setLockPid`). */
-export function acquireLock(stateDir: string, project: string, opId: string, now: number): boolean {
+export function acquireLock(stateDir: string, project: string, opId: string, now: number, beforeClaim?: () => void): boolean {
   const p = lockPath(stateDir, project);
   mkdirSync(join(stateDir, "locks"), { recursive: true, mode: 0o700 });
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -41,8 +41,28 @@ export function acquireLock(stateDir: string, project: string, opId: string, now
     }
     const h = readHolder(p, now);
     if (h === "held" || (typeof h === "object" && pidAlive(h.pid))) return false;
-    try { unlinkSync(p); } catch { /* another caller removed it first */ }
+    beforeClaim?.(); // test seam: the window between judging the lock stale and taking it
+    if (!claimStale(p, h, now)) return false;
   }
+  return false;
+}
+
+/**
+ * Removes a lock judged stale, atomically: the file is renamed to a name only this call knows, then looked at. If it
+ * is not the stale holder we judged (another caller replaced it in between), the live lock is put back and this call
+ * gives up. A plain unlink would delete the other caller's fresh lock and let two jobs run for one project.
+ * Returns true when the stale lock is gone and the caller may try to create its own.
+ */
+function claimStale(p: string, judged: Holder | "held" | "stale", now: number): boolean {
+  const claim = `${p}.claim.${process.pid}.${crypto.randomUUID()}`;
+  try { renameSync(p, claim); } catch { return true; } // already gone: nobody holds it, try to create
+  const got = readHolder(claim, now);
+  const same = typeof judged === "object"
+    ? typeof got === "object" && got.opId === judged.opId && got.pid === judged.pid
+    : got === "stale";
+  if (same) { try { unlinkSync(claim); } catch { /* removed */ } return true; }
+  try { linkSync(claim, p); } catch { /* the slot was taken again: that holder keeps it */ }
+  try { unlinkSync(claim); } catch { /* removed */ }
   return false;
 }
 

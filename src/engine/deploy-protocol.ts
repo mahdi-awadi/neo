@@ -11,7 +11,11 @@ export type Verb = (typeof VERBS)[number];
 export const JOB_VERBS: readonly Verb[] = ["pull", "backup", "migrate", "up"];
 
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/; // project and service names
-export const OP_ID_RE = /^[A-Za-z0-9._-]{8,80}$/;
+/** Not ending in ".req": the shim stores the request of op X as X.req.json, which would be the record file of op "X.req". */
+/** The shim's release version: stamped by tools/deploy/build-shim.ts; `deploy.minShimVersion` starts at this version. */
+export const SHIM_RELEASE = "1.0.0";
+
+export const OP_ID_RE = /^(?!.*\.req$)[A-Za-z0-9._-]{8,80}$/;
 export const IMAGE_RE = /^[a-z0-9.-]+(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[0-9a-f]{64}$/;
 
 /** A request's decoded JSON is at most this many bytes (a protocol constant, not a tunable). */

@@ -417,6 +417,26 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 .dcard .tart{padding:3px 0;font-size:12.5px;overflow-wrap:anywhere}
 .dcard .acts{margin-top:8px}
 :lang(ar) .denv .tchip,:lang(ar) .dhost .tchip{letter-spacing:normal}
+.dcs,.dcat{min-width:0}
+.dcs{margin:0 0 14px;padding:0 0 10px;border-bottom:1px solid var(--border)}
+.cscard{overflow-wrap:anywhere}
+.cstime{align-items:stretch;gap:6px}
+.cschip{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 9px;border:1px solid var(--border);border-radius:10px;background:var(--panel);font-size:12px;min-width:0}
+.cschip b{font-weight:600}
+.csarr{align-self:center;color:var(--faint)}
+:dir(rtl) .csarr{transform:scaleX(-1)}
+.csdot{display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.csdot i{font-style:normal;font-size:12px}
+.csd-live{color:var(--accent)}.csd-not_live{color:var(--warn)}.csd-unknown{color:var(--faint)}.csd-not_applicable{color:var(--faint);opacity:.6}
+.csleg{align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.csho{flex-basis:100%}.csho pre{margin:6px 0 0;white-space:pre-wrap;font-size:11.5px;max-height:240px;overflow:auto}
+.cmxbox{margin:8px 0}
+.cmxscroll{overflow-x:auto;max-width:100%}
+.cmx{border-collapse:collapse;font-size:12px;min-width:100%}
+.cmx th,.cmx td{padding:5px 9px;border:1px solid var(--border);text-align:start;white-space:nowrap}
+.cmx thead th{font-family:var(--mono);font-size:10px;color:var(--faint);font-weight:500}
+.catwait{border-color:color-mix(in srgb,var(--warn) 50%,var(--border))}
+:lang(ar) .csdot{letter-spacing:normal}
 @media (max-width:768px){
 .hfbtn{display:inline-flex}
 .hfil{display:none;grid-template-columns:minmax(0,1fr)}
@@ -497,7 +517,7 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
    </div>
   </div>
   <div class="view" id="vprojects">
-   <div class="tlist"><div id="hostspanel"></div><div id="pjrows"></div></div>
+   <div class="tlist"><div id="hostspanel"></div><div id="cspanel"></div><div id="pjrows"></div></div>
    <div class="tpane"><button class="back" type="button" data-act="back"><span class="arr" aria-hidden="true">‹</span><span data-i18n="nav.back"></span></button><div id="pjbody"><div class="fe" data-i18n="pj.pick"></div></div></div>
   </div>
   <div class="view" id="vhistory">

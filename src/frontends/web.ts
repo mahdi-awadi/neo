@@ -10,6 +10,7 @@ import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
 import { cardView } from "../engine/deploy-card";
+import { changesetRoute, type ChangesetsWeb } from "./web-changesets";
 import { RUNNER_ACTION } from "../engine/deploy-taps";
 import type { DeployFrontendDeps } from "../engine/deploy-boot";
 import { ENVIRONMENTS, type Environment } from "../engine/deploy-types";
@@ -88,6 +89,9 @@ export interface WebAppDeps {
   deploy?: { runner: Pick<DeployRunner, "answer" | "status">; hosts?: { acknowledge(name: string, by: string): string } };
   /** The W5 command, rules, audit, attention and target seams, shared with Telegram (the daemon builds one bag). */
   deployFront?: DeployFrontendDeps;
+  /** The W6 change-set views (spec §10.3): the runner's `status` and `cancel`, the accepted graph and the compat checker.
+   *  Absent → the change-set routes answer 503. */
+  changesets?: ChangesetsWeb;
 }
 
 export interface WebApp {
@@ -432,6 +436,13 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     // --- Deploys (W5 §10.1): the admin session + CSRF fence above; the same DeployRunner.answer the Telegram tap calls. ---
     if (path === "/api/deploys" || path.startsWith("/api/deploys/") || path === "/api/deploy/answer" || path === "/api/hosts" || path === "/api/hosts/acknowledge") {
       return deployRoute(req, url);
+    }
+    // --- Change-sets, the catalogue and the compatibility matrix (W6 §10.3): admin session; POSTs passed the CSRF fence above. ---
+    if (path === "/api/changesets" || path.startsWith("/api/changesets/") || path === "/api/catalog" || path.startsWith("/api/catalog/") || path === "/api/compat" || path === "/api/compat/check") {
+      const uid = adminOf(req);
+      if (uid === undefined) return new Response("forbidden", { status: 403 });
+      if (!deps.changesets) return Response.json({ ok: false, error: "change-sets are not enabled" }, { status: 503, ...NO_STORE });
+      return changesetRoute(req, url, uid, { cs: deps.changesets, ledger: deps.engine.ledger, answerDecision: (id, input) => channel.answerDecision(id, input), now: () => Date.now() });
     }
     if (req.method === "GET" && path.startsWith("/api/todo/")) {
       const raw = path.slice("/api/todo/".length);

@@ -5,7 +5,7 @@
 // builder breaks that test, not the index.
 import { createHash } from "node:crypto";
 import { CONTINUATION_MARK } from "../todo-title";
-import { VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
+import { LEG_END, LEG_START, VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
 import { TRAILERS_END, TRAILERS_START } from "../trailers";
 import { normalize } from "./normalize";
 
@@ -124,6 +124,8 @@ const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
   { builder: "verificationSection", re: between(VERIFICATION_START, VERIFICATION_END) },
   // trailers.ts trailersSection (WCCA W7, spec §8.3): the per-order commit trailer lines, after the brief.
   { builder: "trailersSection", re: between(TRAILERS_START, TRAILERS_END) },
+  // brief-sections.ts legSection (WCCA W6 T22, spec §9.2): the change-set leg block, after the verification section.
+  { builder: "legSection", re: between(LEG_START, LEG_END) },
 ];
 
 /** `text` without the engine blocks, trimmed. */

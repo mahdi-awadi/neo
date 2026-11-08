@@ -1,8 +1,11 @@
 /** Request-mode helpers: the answer envelope, exit codes, and a safe op id for an answer to a refused command. */
-import { OP_ID_RE, VERBS, type ErrorCode, type ShimResponse, type Verb } from "../../../src/engine/deploy-protocol";
+import { OP_ID_RE, SHIM_RELEASE, VERBS, type ErrorCode, type ShimResponse, type Verb } from "../../../src/engine/deploy-protocol";
 
-export const SHIM_VERSION = "0.1.0";
-export const SHIM_BUILD = "dev";
+/** Set by `bun build --define` in tools/deploy/build-shim.ts; an unbuilt run (tests, `bun run`) reports the fallbacks. */
+declare const NEO_SHIM_VERSION: string | undefined;
+declare const NEO_SHIM_BUILD: string | undefined;
+export const SHIM_VERSION: string = typeof NEO_SHIM_VERSION === "string" ? NEO_SHIM_VERSION : SHIM_RELEASE;
+export const SHIM_BUILD: string = typeof NEO_SHIM_BUILD === "string" ? NEO_SHIM_BUILD : "dev";
 /** Used when a refused command carried no usable op id: it still matches OP_ID_RE, and never matches a real one. */
 export const NO_OP_ID = "unknown-op";
 

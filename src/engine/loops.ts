@@ -285,6 +285,21 @@ export const DOCS_AUDIT: LoopDef = {
   enabledByDefault: false,
 };
 
+// The compatibility matrix (W6 §7.9, ADR-0103): script-only and zero-token. It runs the live x live cells of every API through the
+// verify hub and raises compat_broken (needs you) or compat_unchecked (housekeeping) items. Off; `/loop compat-matrix on` starts observed.
+export const COMPAT_MATRIX: LoopDef = {
+  name: "compat-matrix",
+  usage: "/loop compat-matrix",
+  summary: "daily: check every API's live provider against each live consumer; raise broken or unchecked items (zero tokens, never edits)",
+  folder: SELF_REPO,
+  prompt: "",
+  goal: { kind: "command", command: ["true"] }, // script-only: the goal is never run
+  trigger: { kind: "cron", expr: "0 5 * * *" },
+  bounds: { maxIterations: 1 },
+  gate: { kind: "builtin", name: "compat-matrix" },
+  enabledByDefault: false,
+};
+
 // An operator-specific built-in (unlike the deployment-neutral self-repo loops above): a daily
 // morning wellbeing check-in for the operator's personal `/home/mywell-being` project (Type-2
 // diabetes / sleep). It's DISABLED by default, so it's inert on any host that lacks that folder —
@@ -412,7 +427,7 @@ export const CORRECTIONS_REVIEW: LoopDef = {
   enabledByDefault: false,
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);

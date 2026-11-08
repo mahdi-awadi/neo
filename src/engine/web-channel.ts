@@ -364,6 +364,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         ...(opts.deployFront?.rulesChanged ? { rulesChanged: opts.deployFront.rulesChanged } : {}),
         ...(opts.deployFront?.audit ? { audit: opts.deployFront.audit } : {}),
         ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}),
+        ...(opts.deployFront?.changeset?.commands ?? {}), // /changeset, /catalog, /blast, /compat (W6 §10.2)
         ...(opts.memory ? { memory: opts.memory } : {}), // /memory views and /correct in the chat box, as on Telegram (W7 §11)
         // The task history (ADR-0067): /find, /remember and /forget, as on Telegram.
         ...(opts.engine.history ? { history: opts.engine.history } : {}),

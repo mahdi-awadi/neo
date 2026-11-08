@@ -35,6 +35,10 @@ import { SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
 import { dispatchDepsFrom } from "./engine/pipeline";
 import { DEFAULT_GITHUB_CFG } from "./engine/producers/github";
 import { createGitRead } from "./engine/git-read";
+import { bootChangesets, hubContractsOf, scanCatalogDeps } from "./engine/changeset-boot";
+import { DEFAULT_CATALOG_CFG } from "./engine/changeset-cfg";
+import { createDeployCompat } from "./engine/changeset-runner";
+import { DEFAULT_CONTRACTS_CFG } from "./engine/verify-cfg";
 import { restartNeededSince } from "./engine/updater";
 import type { BootRow } from "./engine/ledger";
 import { openLedger, LEDGER_PATH } from "./engine/ledger";
@@ -348,6 +352,8 @@ async function main(): Promise<void> {
       // W5 T22: per-environment probes from the registry; the undeployed notice only with deploys on (today's scan otherwise).
       deployTargets: (p) => projectRegistry.targets(p),
       undeployedNoticeHours: () => ((cfg.deploy ?? DEFAULT_DEPLOY_CFG).enabled ? (cfg.deploy ?? DEFAULT_DEPLOY_CFG).undeployedNoticeHours : 0),
+      // W6 T12/T22: the catalogue sync inside the scan; a no-op while `catalog.enabled` is false.
+      catalog: scanCatalogDeps(cfg),
     }).finally(() => void (scanning = false));
     faults.contain("attention.scan", scan);
   };
@@ -443,7 +449,13 @@ async function main(): Promise<void> {
   const history = historyRuntime.history;
   // Verified done (WCCA W1, ADR-0085): one hub for the operator surfaces (the ingress path never gets it). The
   // held-out suite is fenced from every worker, and verification worktrees a crash left behind go at boot.
-  const verifyHub = createVerifyHub({ ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now });
+  // W6 (ADR-0103): the contract gates read the accepted graph, `git show` and the live commits; without `contracts` a sided check is "unavailable".
+  const csGit = createGitRead({ timeoutMs: (cfg.github ?? DEFAULT_GITHUB_CFG).callTimeoutMs });
+  const contractsCfg = () => cfg.verify?.contracts ?? DEFAULT_CONTRACTS_CFG;
+  const verifyHub = createVerifyHub({
+    ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now,
+    contracts: hubContractsOf({ ledger, registry: projectRegistry, git: csGit, contracts: contractsCfg }),
+  });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
   faults.guard("verify.bootSweep", () => sweepVerifyRoots([verifyHub.cfg().worktreeRoot, verifyHub.heldOutRoots()[1]!], gitWrite));
   // The prod rule set (W5, ADR-0095): off unless `policy.prodRules` or `neoEnv`; recompiled by each `/rules` change.
@@ -452,6 +464,8 @@ async function main(): Promise<void> {
   // Hosts, deploy cards and the runner (W5): built only with `deploy.enabled` and a remote host; otherwise nothing runs.
   const deployBoot = bootDeploy({
     cfg, ledger, registry: projectRegistry, hub: verifyHub, now: Date.now,
+    // W6 T15: the compatibility step of a proposal; inert unless `catalog.enabled` and `verify.contracts.matrix.onProposal`.
+    compat: createDeployCompat({ ledger, registry: projectRegistry, git: csGit, hub: verifyHub, catalogEnabled: () => (cfg.catalog ?? DEFAULT_CATALOG_CFG).enabled, contracts: contractsCfg }),
     knownHostsDir: join(process.cwd(), "data", "deploy", "known-hosts"),
     ...(operatorApi ? { cardApi: operatorApi } : {}),
     chatId: () => cfg.decisionsChatId ?? admin.adminId(),
@@ -693,6 +707,18 @@ async function main(): Promise<void> {
     ...(operatorApi ? { say: (chat: number, text: string) => operatorApi.sendMessage(chat, text) } : {}),
     now: Date.now,
   };
+  // Change-sets (W6, ADR-0103): off unless `catalog.enabled` / `changesets.enabled`; the runner registers its own two decision handlers.
+  const changesetBoot = bootChangesets({
+    cfg, ledger, registry: projectRegistry, hub: verifyHub, todo, ...(deployBoot ? { deploy: deployBoot.runner } : {}),
+    decisions: engineDecisions, now: Date.now, git: csGit, contracts: contractsCfg,
+    say: (text, cause, priority) => {
+      const chat = admin.adminId();
+      if (chat !== undefined) faults.guard("changeset.say", () => trace.outbound({ chatId: chat, text, ...(cause ? { cause } : {}), priority: priority === "result" ? "result" : "progress" }));
+      loopReply(chat ?? 0, text);
+    },
+  });
+  deployFront.changeset = changesetBoot.front;
+  if (changesetBoot.runner) console.log("  changesets-> on: the change-set runner ticks on the heartbeat");
   // PR links, rounds and dependency updates (ADR-0097): the gates' seams. Both loops are observed and off by default.
   configureLoopBuiltins({
     cfg: () => cfg, ledger, now: Date.now, todo, trace,
@@ -899,6 +925,8 @@ async function main(): Promise<void> {
           ["efficiency.prune", () => void dailyPrune()],
           // W5: the host heartbeat and the deploy runner, only when built (before the scheduler, after the rest).
           ...(deployBoot?.steps ?? []),
+          // W6: the change-set runner, after the W5 steps (a leg's proposal reads the deploy runner's state).
+          ...changesetBoot.steps,
           ["scheduler", () => cfg.loopSchedulerEnabled && tickLoops()],
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
@@ -958,7 +986,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

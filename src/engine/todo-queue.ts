@@ -34,6 +34,7 @@ import type { SizeEnd } from "./size-guard";
 import { CUSTOMER_CHAT } from "./chats";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG, customerHostFacts, placeCustomerBrief, type CustomerPlacement } from "./customer-session";
 import { branchOf, git } from "./git-read";
+import type { LegQueue } from "./changeset-runner";
 import { remoteFor } from "./lane-worktree";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { customerMergeBrief } from "./customer-session";
@@ -132,6 +133,9 @@ export interface TodoQueue {
        *  it runs in a PR-lane worktree. A round already queued for the pair makes no second todo. */
       prLinkId?: number;
       prRound?: number;
+      /** The change-set leg this todo carries (W6, ledger v25); engine callers only. One open todo per leg: a second submit
+       *  answers with the open one and makes none. */
+      changesetLegId?: number;
     },
     deps: DispatchDeps,
     replyChat: number,
@@ -1146,6 +1150,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const have = ledger.todoForRound(p.prLinkId, p.prRound);
         if (have) return `round ${p.prRound} of PR link #${p.prLinkId} is already queued (todo #${have.id}, ${have.status}) — no second one was made.`;
       }
+      // One open todo per change-set leg (the unique index also holds it): a second submit names the open one.
+      if (p.changesetLegId !== undefined) {
+        if (replyChat === CUSTOMER_CHAT) return "A change-set leg is operator work: nothing was queued.";
+        const open = ledger.openTodoForLeg(p.changesetLegId);
+        if (open) return `change-set leg ${p.changesetLegId} already has an open todo (#${open.id}, ${open.status}) — no second one was made.`;
+      }
       // A PR round never runs under Codex, in a lane or in the folder: no governor hook holds its one push (ADR-0097).
       if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
       const folder = resolveProject(p.project, deps.workRoot ?? q.dispatchOpts?.root, q.dispatchOpts?.desks ?? DESKS_DIR);
@@ -1171,6 +1181,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}),
         ...(p.incidentId !== undefined ? { incidentId: p.incidentId } : {}),
         ...(p.prLinkId !== undefined && p.prRound !== undefined ? { prLinkId: p.prLinkId, prRound: p.prRound } : {}),
+        ...(p.changesetLegId !== undefined ? { changesetLegId: p.changesetLegId } : {}),
       };
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, forced }, cause: p.cause });
@@ -1627,4 +1638,26 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     _pendingParents: () => parents.size,
   };
   return api;
+}
+
+/** The change-set runner's queue (W6 T17, ADR-0103): `TodoQueue.submit` with the dispatch deps and the operator chat the runner
+ *  does not have. `launch` is read at each call (the daemon's operator launcher). A leg is operator work, so the chat is never the
+ *  customer chat; the todo carries `changesetLegId`, and the runner reads the open todo back from the ledger. */
+export function createLegQueue(queue: Pick<TodoQueue, "submit" | "retry" | "cancel">, launch: () => { deps: DispatchDeps; replyChat: number }): LegQueue {
+  return {
+    submit: (p) => {
+      const l = launch();
+      if (l.replyChat === CUSTOMER_CHAT) return Promise.resolve("A change-set leg is operator work: nothing was queued.");
+      return queue.submit(
+        {
+          project: p.project, brief: p.brief, workClass: p.workClass, ...(p.cause ? { cause: p.cause } : {}), engineSize: p.engineSize,
+          workKind: p.workKind, acceptance: p.acceptance, changesetLegId: p.changesetLegId,
+        },
+        l.deps,
+        l.replyChat,
+      );
+    },
+    retry: (id) => queue.retry(id),
+    cancel: (id) => queue.cancel(id),
+  };
 }
