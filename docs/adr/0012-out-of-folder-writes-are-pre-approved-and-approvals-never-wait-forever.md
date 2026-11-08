@@ -1,6 +1,7 @@
 # Out-of-folder writes are pre-approved; an approval never waits forever
 
 **Status:** accepted (2026-10-06)
+**Amended by ADR-0102:** an approval whose waiting call is gone after a restart is closed with a reason, on both surfaces.
 
 The path fence (ADR-0011) escalated every Write/Edit/NotebookEdit outside the session's project
 folder. In practice these were a worker's own auto-memory (`/root/.claude/projects/-home-<p>/memory/`)

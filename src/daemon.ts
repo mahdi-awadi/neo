@@ -72,7 +72,7 @@ import { requireWithoutVerify } from "./engine/trailers";
 import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { singleFlight } from "./engine/single-flight";
 import { configureLoopBuiltins } from "./engine/loop-gate";
-import { answerEngineDecision, registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
+import { registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
 import { firewallAllowed } from "./engine/pr-links";
 import { sendNotice, type NoticeDeps } from "./engine/pr-notice";

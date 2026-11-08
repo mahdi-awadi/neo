@@ -1269,7 +1269,7 @@ function threadRowHtml(r: Any): string {
   const waiting = W.length ? `<div class="tw">${waitingLine(W[0])}${W.length > 1 ? `<span>${t("waiting.more", { n: W.length - 1 })}</span>` : ""}</div>` : "";
   return (
     `<div class="tt"><span class="tchip st-${esc(r.state)}">${t(`threads.state.${r.state}`)}</span>${r.ref ? ltr(r.ref) : ""}<span class="ttl" dir="auto">${r.title ? esc(r.title) : t("threads.untitled")}</span></div>` +
-    `<div class="tm">${r.project ? iso(r.project) + " · " : ""}${iso(age(Date.now() - r.updatedAt))}${counts}</div>` +
+    `<div class="tm">${r.project ? iso(r.project) + " · " : ""}${ltr(age(Date.now() - r.updatedAt))}${counts}</div>` +
     waiting
   );
 }
@@ -1859,7 +1859,7 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
   }
   // "and N more" after the shown paths: from the catalogue, the number a left-to-right run; nothing when there are no more.
   vars.more = typeof facts.more === "number" && facts.more > 0 ? ` ${tx("att.andMore", { n: ltr(facts.more) })}` : "";
-  if (typeof facts.since === "number") vars.age = iso(age(Date.now() - facts.since));
+  if (typeof facts.since === "number") vars.age = ltr(age(Date.now() - facts.since));
   // A coded fact (a history reason code) reads in the operator's language from its own catalogue section.
   for (const [k, section] of Object.entries(CODED_FACTS[it.badge] ?? {})) {
     const v = facts[k];
@@ -2026,7 +2026,7 @@ function pinRow(it: Any, after: () => void): HTMLElement {
   const row = document.createElement("div");
   row.className = "pinr";
   row.innerHTML =
-    `<div class="pw"><div class="pt"><span class="tchip">${esc(tx(`pins.kind.${it.kind}`))}</span>${iso(it.project ?? tx("pins.noProject"))}<span>${iso(age(Date.now() - it.since))}</span></div>` +
+    `<div class="pw"><div class="pt"><span class="tchip">${esc(tx(`pins.kind.${it.kind}`))}</span>${iso(it.project ?? tx("pins.noProject"))}<span>${ltr(age(Date.now() - it.since))}</span></div>` +
     `<div class="py" dir="auto" title="${esc(it.why)}">${esc(it.why)}</div></div>`;
   const a = document.createElement("button");
   a.type = "button";
@@ -2074,6 +2074,8 @@ function openItem(ref: string, btn: Element | null, quiet = false): void {
   void fetch(`/api/item?ref=${encodeURIComponent(ref)}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
+      // A refresh by an event ends here when the operator closed the sheet or moved on meanwhile: it never reopens it.
+      if (quiet && (!sheet().open || SHEET.ref !== ref)) return;
       if (!d) {
         loadPins();
         if (!quiet) return toast(tx("item.notFound"), false);
@@ -2129,7 +2131,7 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   const box = document.createElement("div");
   box.className = "itemb";
   box.dataset.subject = `dec:${dec.id}`;
-  const meta = [dec.project ? iso(dec.project) : "", iso(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
+  const meta = [dec.project ? iso(dec.project) : "", ltr(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
   box.innerHTML = `<h2 dir="auto">${esc(dec.question)}</h2><div class="rfo">${meta}</div>${decisionCardHtml(dec.spec)}`;
   if (!dec.answerable) {
     const fact = answerFactOf(dec, false);
@@ -2229,7 +2231,7 @@ function escalationBlock(dec: Any, done: () => void): HTMLElement {
   const box = document.createElement("div");
   box.className = "itemb";
   box.dataset.subject = `dec:${dec.id}`;
-  const meta = [dec.project ? iso(dec.project) : "", iso(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
+  const meta = [dec.project ? iso(dec.project) : "", ltr(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
   box.innerHTML = `<h2 dir="auto">${esc(tx("card.approval"))}</h2><div class="rfo">${meta}</div><div class="escr" dir="auto">${dec.html}</div>`;
   enhanceCode(box);
   const state = escalationState(dec);
@@ -2357,7 +2359,7 @@ function verificationHtml(v: Any): string {
 }
 function renderTodoSheet(d: Any): void {
   const now = Date.now();
-  const when = (at?: number): string => (at ? `${ltr(clock(at))} · ${tx("todoDetail.ago", { age: iso(age(now - at)) })}` : "");
+  const when = (at?: number): string => (at ? `${ltr(clock(at))} · ${tx("todoDetail.ago", { age: ltr(age(now - at)) })}` : "");
   $("tdhead").innerHTML = `${ltr("#" + d.id)} <span class="tchip">${esc(tx(`todoDetail.status.${d.status}`))}</span>`;
   const rows: Array<[string, string]> = [
     ["todoDetail.project", iso(d.project)],

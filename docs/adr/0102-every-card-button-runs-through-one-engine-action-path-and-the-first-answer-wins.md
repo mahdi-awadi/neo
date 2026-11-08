@@ -1,6 +1,6 @@
 # Every card button runs through one engine action path, and the first answer wins
 
-**Status:** proposed (2026-11-07). It becomes accepted when the operator approves the plan with Approve & build.
+**Status:** accepted (2026-11-07), built on dev, not live (ADR-0054). It is live when the operator restarts Neo.
 Operator order of 2026-11-07, with the screenshot `agent/inbox/pasted-1794041028093.png`: "the web console must have
 the same action buttons the Telegram cards have, with the same effect".
 Spec: `docs/superpowers/specs/2026-11-07-console-card-actions.md` · Plan:
@@ -48,7 +48,7 @@ Allow or Deny on its Telegram card". The console cannot release the command that
    an action; the console turns a POST body into one. Both draw the result. No frontend holds a waiting-approval
    map, an answer-and-resume routine, a send guard or any other rule. Input modes that belong to one surface stay
    there: Telegram's "type your answer as the next message", its multi-select ticks, the console's text boxes.
-2. **One escalation desk.** `src/engine/escalations.ts` gets `createEscalationDesk`. It holds every open escalation:
+2. **One escalation desk.** `src/engine/escalation.ts` gets `createEscalationDesk`. It holds every open escalation:
    its decision row (with project, folder, session and thread) and the resolver of the call that waits. Both
    frontends' `askApproval` call `desk.ask`. Every escalation shows on both surfaces: a Telegram card
    (`esc:a|d:<decision id>`) and the console's sheet and feed card. Customer paths keep their deny-all

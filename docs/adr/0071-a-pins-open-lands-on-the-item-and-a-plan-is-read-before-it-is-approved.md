@@ -4,6 +4,7 @@
 `docs/superpowers/specs/2026-10-30-pin-open-lands-where-it-can-be-acted-on.md`. Amends ADR-0065 (the
 strip's actions) and ADR-0046 (its rejected preview pane is now built). Related: ADR-0025 (safe Markdown),
 ADR-0049 (decision cards), ADR-0054 (who may close a decision).
+**Superseded in part by ADR-0102:** a governor approval now has Allow and Deny in the console (Decision 1 no longer shows a hint), and "Concurrent answers" is solved by the first-answer rule. CSRF gains a session token (Decision 6).
 
 ## Context
 

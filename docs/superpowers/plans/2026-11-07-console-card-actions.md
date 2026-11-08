@@ -700,11 +700,11 @@ the view fields).
   ADR-0012 files — one line each: superseded in part or amended by ADR-0102
 - Modify: `docs/HISTORY.md` — one entry
 
-- [ ] **Step 1: Write the `cards` block** in `docs/CONFIG.md`.
-- [ ] **Step 2: Add the terms** to `CONTEXT.md`, in the glossary format (definition, then `_Avoid_`).
-- [ ] **Step 3: Update the four ADRs** and add the `docs/HISTORY.md` entry.
-- [ ] **Step 4: Run `bun test tests/console-i18n.test.ts`** (it reads the catalogues the docs name). Expected: PASS.
-- [ ] **Step 5: Commit:** `docs(cards): config, terms and ADR notes for the one action path (ADR-0102)`.
+- [x] **Step 1: Write the `cards` block** in `docs/CONFIG.md`.
+- [x] **Step 2: Add the terms** to `CONTEXT.md`, in the glossary format (definition, then `_Avoid_`).
+- [x] **Step 3: Update the four ADRs** and add the `docs/HISTORY.md` entry.
+- [x] **Step 4: Run `bun test tests/console-i18n.test.ts`** (it reads the catalogues the docs name). Expected: PASS.
+- [x] **Step 5: Commit:** `docs(cards): config, terms and ADR notes for the one action path (ADR-0102)`.
 
 ---
 
@@ -718,8 +718,8 @@ Covers AC9.1 and AC7.3; confirms the whole spec.
 - Create: `tests/console-card-actions.e2e.test.ts` (the pattern of `tests/console-pins-mobile.e2e.test.ts`: local
   Chromium, 127.0.0.1 only, skipped when the browser is missing)
 
-- [ ] **Step 1: Extend the demo** with the desk, the card actions and the fake Telegram surface.
-- [ ] **Step 2: Write the e2e tests** at desktop (1420×700) and phone (390×844) sizes:
+- [x] **Step 1: Extend the demo** with the desk, the card actions and the fake Telegram surface.
+- [x] **Step 2: Write the e2e tests** at desktop (1420×700) and phone (390×844) sizes:
   - "EN: the approval sheet shows the sentence, the command as a code block, Allow and Deny; Allow releases the
     waiting call and the fake Telegram card says 'on the console'" — screenshot `approval-sheet-en.png` before the
     click.
@@ -728,7 +728,7 @@ Covers AC9.1 and AC7.3; confirms the whole spec.
   - "an answer on Telegram while the sheet is open turns it into the who line with no page load; its buttons are gone;
     a direct card action then returns already" — screenshot `approval-answered-on-telegram-en.png`.
   - "the plan sheet's Changes with a text answers the plan's review decision".
-- [ ] **Step 3: Run** `NEO_SHOTS_DIR=/home/neo/agent/outbox/console-card-actions bun test tests/console-card-actions.e2e.test.ts`. Expected: PASS. Open the four screenshots and check the buttons, the directions and that nothing overlaps.
+- [x] **Step 3: Run** `NEO_SHOTS_DIR=/home/neo/agent/outbox/console-card-actions bun test tests/console-card-actions.e2e.test.ts`. Expected: PASS. Open the four screenshots and check the buttons, the directions and that nothing overlaps.
 - [ ] **Step 4: Run `bunx tsc --noEmit` and the full `bun test`.** Expected: PASS.
 - [ ] **Step 5: Run `/security-scan` on the branch** (this change touches auth and input handling) and fix every new
   high or critical finding.

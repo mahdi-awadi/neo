@@ -724,3 +724,16 @@ in the spec are documentation values only.
 | `changesets.proposeDeploys` | `true` | Safety: a ready leg of an `owner: neo` target gets its W5 proposal (only a card, never a deploy). |
 | `changesets.handoff` | `{ dir: ".neo/handoffs", maxChars: 12000, contractDiffLines: 300 }` | Handoff files between legs. `dir` is relative to the project (no `..`, not absolute); the others are guards (1 or more). |
 | `verify.contracts` | `{ unavailableExits: [125, 126, 127], maxFileBytes: 2097152, matrix: { enabled: true, onProposal: true, maxCellsPerRun: 40, unavailableRetryMs: 1800000 } }` | W6 contract gates (`verify-cfg.ts`). `unavailableExits` is 1 to 10 whole numbers from 1 to 255: exit codes that mean the tool is missing (result `unavailable`, never a pass). `matrix.enabled` and `onProposal` default on but are inert without accepted catalogue entries and graph edges. A bad value keeps its default and logs one warning. Restart-gated. |
+
+## Cards (`cards`) — ADR-0102
+
+Read by `readCardsCfg` in `src/config.ts`. A value that is a whole number of 1 or more is kept. Any other value keeps
+its default. All keys are restart-gated. The approval wait is not here: it stays in `governor.approvalRemindMs` and
+`governor.approvalTimeoutMs`. The security checks of the console card route (admin session, CSRF token, same-origin
+check) have no switch.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `cards.journalKeepDays` | `90` | Housekeeping: the action journal keeps each row this many days. The engine prunes it once a day. |
+| `cards.postsKeepDays` | `7` | Housekeeping: the record of a posted Telegram card is kept this many days after the card closes. |
+| `cards.postsPerSubject` | `5` | Display: when a card changes, the engine redraws only this many of its newest Telegram messages. |

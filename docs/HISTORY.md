@@ -1660,3 +1660,14 @@ loop (off by default) runs the live cells each day. New: `/changeset`, `/catalog
 and matrix (AR+EN), change-set metrics, attention kinds `compat_broken` and `compat_unchecked`. Everything is off by
 default (`catalog.enabled`, `changesets.enabled`). Guide: `docs/changesets.md`. Config: `docs/CONFIG.md`. Built on dev,
 not live; going live is the operator's reload.
+
+## 2026-11-08 — Every card button works the same on Telegram and the console (ADR-0102, ledger v26)
+
+The console now has the same action buttons as the Telegram cards, with the same effect. Every press goes through one
+engine path (`card-actions.ts`) and one escalation desk (`escalation.ts`). The first answer wins: a later answer from
+either surface gets "already answered" with who answered and when. An answer on one surface edits the card on the
+other, live. A governor approval has Allow and Deny in the console, with the command in a code block. The console
+route `POST /api/card-action` needs the admin session and a session-bound CSRF token; a stale tab is told "Your console
+session changed". Every action is written to the action journal. Config: `cards` in `docs/CONFIG.md`. Real-browser
+check in EN and AR at 390 px: `tests/console-card-actions.e2e.test.ts`. Built on dev, not live; going live is the
+operator's reload, and open console tabs need one fresh page load.

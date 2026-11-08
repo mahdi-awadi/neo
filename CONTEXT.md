@@ -373,7 +373,9 @@ every worker by the dispatch preamble.
 _Avoid_: guidelines, best practices, coding standards
 
 **Escalation**:
-The governor stopping a worker to ask the operator for permission to do something risky.
+The engine stopping work to ask the operator to Allow or Deny one action: a worker's risky tool call
+(the governor) or an external send the engine is about to make (an inbox reply). It is one open
+decision row and one waiting call. The first answer wins (ADR-0102).
 _Avoid_: approval request, prompt, confirmation
 
 **Governor hook**:
@@ -1037,6 +1039,41 @@ own, a failed todo, or an attention item whose kind is classed needs-you (a fail
 a site down; an unknown kind counts as needs-you). Only needs-you items drive a project's ATTENTION
 badge and its count. Classed by kind in code, never by the producer's severity (ADR-0065).
 _Avoid_: urgent, high, important, action required
+
+**Action card**:
+One thing the operator answers with buttons, the same on Telegram and the console: an escalation, a
+decision card, a plan card, an attention item, a long tool call, an inbox item (ADR-0102).
+_Avoid_: card (alone: a tool card is a catalogue entry), prompt, notification
+
+**Card action**:
+One press of an action card's button, on any surface, applied by the engine's one action path
+(`apply` in `src/engine/card-actions.ts`).
+_Avoid_: tap (Telegram's gesture), click, callback
+
+**First answer**:
+The rule that only the first card action that answers a card is applied. A later one, from either
+surface, gets "already answered" with the first answer, its surface and its time.
+_Avoid_: claim (that is a worker's report, ADR-0085), lock, race
+
+**Answer surface**:
+Where an answer came from: Telegram, the console, the chief of staff (its `decision` tool), or Neo
+itself (a timeout, a restart, a closed thread). Every answered card shows it.
+_Avoid_: channel, source (that is an order's source)
+
+**Card stamp**:
+The state of a card's subject when its buttons were drawn. A card action names it, and the engine
+refuses an action whose subject has moved on since.
+_Avoid_: version (that is a plan card's content version), token, ETag
+
+**Action journal**:
+The ledger's record of every card action: subject, action, outcome, answer surface, operator id and
+time. It answers "who answered" and is the audit trail of console actions.
+_Avoid_: log, history (that is the task history, ADR-0067)
+
+**Escalation desk**:
+The engine part that holds every open escalation: its decision row, the call that waits for it, and
+its cards on both surfaces (`createEscalationDesk` in `src/engine/escalation.ts`).
+_Avoid_: approval map, pending approvals, broker
 
 **Housekeeping**:
 An attention item an agent or the engine can handle without the operator: stale or unpushed branches,

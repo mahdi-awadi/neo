@@ -15,6 +15,15 @@ import { createSessionStore } from "../../src/engine/web-session";
 import { openTrustStore } from "../../src/engine/trust";
 import { createTrace } from "../../src/engine/trace";
 import type { RunResult, SessionRun } from "../../src/engine/session-runner";
+import { createOperatorBus } from "../../src/engine/operator-bus";
+import { createEscalationDesk, type EscalationDesk } from "../../src/engine/escalation";
+import { createCardActions, type ActionResult, type CardAction, type CardActions } from "../../src/engine/card-actions";
+import { answerLine, translator } from "../../src/engine/card-text";
+import { planDepsFrom } from "../../src/engine/plans";
+import { attentionDepsFrom } from "../../src/engine/attention-actions";
+import { DEFAULT_TOOL_CONTROL_CFG } from "../../src/engine/tool-control";
+import { WEB_CHAT } from "../../src/engine/chats";
+import EN from "../../src/frontends/web/locales/en/console.json";
 
 export interface ConsoleDemo {
   /** The one-time login URL (it sets the session cookie, then redirects to the console). */
@@ -23,6 +32,15 @@ export interface ConsoleDemo {
   ledger: ReturnType<typeof openLedger>;
   /** The seeded items: the hidden decision behind the stale reminder, the options decision, the plan card. */
   ids: { hidden: string; options: string; card: string; planId: number; todos: { running: number; moved: number; quick: number } };
+  /** The engine's escalation desk and the one action path, the same objects both surfaces use. */
+  desk: EscalationDesk;
+  cards: CardActions;
+  /** The fake Telegram surface: the escalation cards it posted and the closing line it would put on each (the edits). */
+  telegram: { posted: Array<{ id: string; reason: string; project?: string }>; edits: Array<{ subject: string; line: string }> };
+  /** A waiting approval, as a governor escalation raises it: `id` is its decision, `verdict` settles when it is answered. */
+  escalate(reason: string, project?: string): Promise<{ id: string; verdict: Promise<"allow" | "deny"> }>;
+  /** A press on the Telegram card: the same `apply` the bot calls, with the Telegram surface as the actor. */
+  answerOnTelegram(action: CardAction): Promise<ActionResult>;
   stop(): void;
 }
 
@@ -99,8 +117,41 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
   const never = new Promise<RunResult>(() => {});
   const start = (): SessionRun => ({ followUp: () => {}, interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done: never });
   const admin = openAdminStore(":memory:");
+  const engine = { cfg, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), start, trace };
+
+  // The desk, the action path and a fake Telegram surface on the operator bus (ADR-0102). Telegram here posts nothing:
+  // it records the cards it was asked to post and the closing line (answerLine, Telegram style) of every answer.
+  const bus = createOperatorBus();
+  const telegram: ConsoleDemo["telegram"] = { posted: [], edits: [] };
+  const tEn = translator(EN);
+  let messageId = 100;
+  const desk = createEscalationDesk({
+    ledger,
+    post: async (c) => {
+      telegram.posted.push(c);
+      return { chatId: -1001, messageId: ++messageId };
+    },
+    consoleLive: () => true,
+    announce: (change) => bus.mirror("engine", { kind: "card", change }),
+  });
+  bus.register({
+    id: "telegram",
+    deliver: (line) => {
+      if (line.kind === "card" && line.change.answer) telegram.edits.push({ subject: line.change.subject, line: answerLine(line.change.answer, tEn, { now: Date.now(), style: "telegram" }) });
+    },
+  });
+  const cards = createCardActions({
+    ledger, registry, desk, bus, trace,
+    answers: { worker: cfg.providers.ownWork },
+    plans: () => planDepsFrom({ ledger, registry, trace }, cfg.plans),
+    attention: () => attentionDepsFrom({ ledger, registry, trace, cfg }),
+    tools: () => ({ registry, ledger, cfg: cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG }),
+  });
   const app = createWebApp({
-    engine: { cfg, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), start, trace },
+    engine,
+    desk,
+    cards,
+    bus,
     botToken: token,
     botUsername: "neo_demo_bot",
     sessions: createSessionStore({ secret: randomBytes(32).toString("hex"), ttlSec: 3600 }),
@@ -116,6 +167,16 @@ export function startConsoleDemo(port = 0): ConsoleDemo {
     loginUrl: `http://127.0.0.1:${server.port}/auth/telegram?${new URLSearchParams(data)}`,
     port: server.port!,
     ledger,
+    desk,
+    cards,
+    telegram,
+    escalate: async (reason, project = "neo") => {
+      const verdict = desk.ask({ chatId: WEB_CHAT, reason, project, folder: project ? join(work, project) : undefined });
+      const id = desk.pending().find((p) => p.reason === reason)!.id;
+      await Promise.resolve(); // the desk posts its Telegram card in the next tick
+      return { id, verdict };
+    },
+    answerOnTelegram: (action) => cards.apply(action, { surface: "telegram", operatorId: 555, chatId: -1001 }),
     ids: { hidden, options, card, planId: plan.id, todos: { running: running.id, moved: moved.id, quick: quick.id } },
     stop: () => server.stop(true),
   };

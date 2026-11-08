@@ -3,6 +3,7 @@
 **Status:** accepted (2026-10-13) · extends ADR-0019 (plan registry), ADR-0034 (Execute judge) and
 ADR-0035 (first seen done). Changes one line of ADR-0035: a sent plan whose steps are all ticked now
 becomes done, and its card says so.
+**Amended by ADR-0102:** the plan card names the surface that acted ("Dropped on the console"), and the console can answer every plan action.
 
 On 2026-10-13 the operator got a card for gold's "Multi-bar requests of the wallet's Karat" plan
 with Approve · Changes · Execute · Drop. The worker had already built and committed it (#229,

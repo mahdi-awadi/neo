@@ -50,7 +50,7 @@ test.skipIf(!run)(
     await shot(page, "pins-strip-390");
     await row(page, "Should I write a plan").locator(".pinact").click();
     const sheet = page.locator("#tdsheet");
-    await expect(sheet.isVisible()).resolves.toBe(true);
+    await sheet.waitFor({ state: "visible" });
     // The full question, never cut, and the decision it is about.
     await expect(sheet.locator("h2", { hasText: "Should I write a plan to cut the memory each Neo worker uses for browser tools?" }).count()).resolves.toBe(1);
     const box = sheet.locator("textarea#itans");
