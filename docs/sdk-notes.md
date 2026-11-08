@@ -426,3 +426,10 @@ warning (bare `allowedTools` auto-approve the tool before `canUseTool`); this is
   `model`, `memoryFiles`, `mcpTools`, `mcpInstructions`, `agents`, `slashCommands`, `skills`,
   `autoCompactThreshold`, `isAutoCompactEnabled`, `messageBreakdown`, `apiUsage`. Note `totalTokens` includes
   only the non-deferred categories (28,304 = 106 + 25,948 + 537 + 1,712 + 1).
+
+## W5 T24 probe: not run live (WCCA W5 T33)
+
+The probe `tests/sdk-live/neo-env.probe.test.ts` asks one question: does an `export` in one Bash call reach the next Bash
+call of the same session? It was written but **not run live**, so the answer is not recorded here. Run it once with
+`NEO_SDK_LIVE=1 bun test tests/sdk-live/neo-env.probe.test.ts`, then write the result in this section. Until then, do not
+assume that a shell variable persists between Bash calls.

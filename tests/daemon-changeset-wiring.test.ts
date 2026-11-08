@@ -419,6 +419,7 @@ describe("what daemon.ts wires", () => {
     expect(daemon).toContain("contracts: hubContractsOf(");
     expect(daemon).toContain("compat: createDeployCompat(");
     expect(daemon).toContain("bootChangesets({");
+    expect(daemon).toContain("compat: compatLoopSeam({ ledger, registry: projectRegistry, git: csGit, hub: verifyHub, contracts: contractsCfg })");
     expect(daemon).toContain("deployFront.changeset = changesetBoot.front");
     expect(daemon).toContain("...changesetBoot.front.pipeline");
     expect(daemon).toContain("changesets: changesetBoot.web");

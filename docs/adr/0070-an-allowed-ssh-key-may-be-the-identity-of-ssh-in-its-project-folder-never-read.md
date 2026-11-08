@@ -1,6 +1,7 @@
 # An allowed SSH key may be the identity of ssh in its project folder; it is never read
 
-**Status:** accepted (2026-10-30, built on dev). Amends ADR-0030 (the guard reads files, not text) and
+**Status:** accepted (2026-10-30, built on dev). Superseded by ADR-0095 for deploys: the engine
+deploys to a server only through its deploy tools, not through a project's own ssh key. Amends ADR-0030 (the guard reads files, not text) and
 reach plan P0.3 (every private key in a `.ssh` folder is a secret). Related: ADR-0039 (`host.json`).
 Asked by prod-ops (project note #570); the operator decided "Allow prod-ops to use the key" (#74622e42).
 

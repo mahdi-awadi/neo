@@ -182,6 +182,18 @@ start-up error.
   those variables to the image digests and starts the rollout. This is a one-time change in the project's deploy
   repository, and its push needs your fresh approval.
 
+The Coolify driver reads these keys from the host config (the shim's file, not Neo's `config.json`):
+`requestTimeoutMs` (default `10000`) is how long one call to the Coolify API may take, in milliseconds. `rolloutTimeoutMs`
+(default `1800000`) is how long the shim waits for a rollout. `pollMs` (default `2000`) is the gap between status checks.
+If Coolify is slow to answer, raise `requestTimeoutMs`.
+
+## Shim release
+
+`SHIM_RELEASE` is a constant in `src/engine/deploy-protocol.ts` (now `1.0.0`). `tools/deploy/build-shim.ts` stamps it into
+the shim it builds, and the shim reports it. `deploy.minShimVersion` (see `docs/CONFIG.md`) starts at the same value, and
+the engine refuses a host whose shim is older. When you change the shim, raise `SHIM_RELEASE`, build it again and install
+it on each host.
+
 ## 11. Rollout order (spec 16)
 
 Each step that touches a server needs your OK.

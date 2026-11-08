@@ -1646,3 +1646,17 @@ Environments and Hosts panels, 13 attention kinds, deploy metrics, `NEO_ENV` in 
 harness (`tools/deploy/harness`). Everything is off by default. Operator guide: `docs/deploy.md`. Config:
 `docs/CONFIG.md`. Built on dev (commits bd4576b to ca05ae7), not live; going live is the operator's reload, and every
 server step of spec 16 needs its own approval.
+
+## 2026-11-08 — Cross-project changes: one change across projects through an API (W6, ADR-0103, ledger v25)
+
+Each project may describe itself in a `neo.yaml` (Backstage format): its type, the APIs it provides with their contract
+files, the APIs it consumes, and what it depends on. Neo reads it from the base branch, and a version counts only after
+you accept it (`/catalog accept`). The accepted entries give a project graph and a blast radius. A change that crosses
+projects is now a change-set: the chief of staff plans it with the `change_set` tool, you approve one card, and the
+engine orders the legs, starts each only when the legs before it are live, and verifies them. A breaking change has an
+expand leg, consumer legs and a contract leg. Contract checks in `.neo/checks.json` are judged by exit code only; a
+missing tool is "unavailable", never a pass. Compatibility cells are cached by their inputs, and the `compat-matrix`
+loop (off by default) runs the live cells each day. New: `/changeset`, `/catalog`, `/blast`, `/compat`, console panels
+and matrix (AR+EN), change-set metrics, attention kinds `compat_broken` and `compat_unchecked`. Everything is off by
+default (`catalog.enabled`, `changesets.enabled`). Guide: `docs/changesets.md`. Config: `docs/CONFIG.md`. Built on dev,
+not live; going live is the operator's reload.

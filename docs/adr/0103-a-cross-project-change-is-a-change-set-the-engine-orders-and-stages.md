@@ -1,7 +1,7 @@
 # A cross-project change is a change-set the engine orders and stages
 
 **Status:** accepted (2026-11-08; operator order: "W6: design with recommendations (record ADR/spec), then build").
-Not built. A build on `dev` is live only after the operator's reload (ADR-0054).
+Built on dev (2026-11-08), not live. A build on `dev` is live only after the operator's reload (ADR-0054).
 World-class plan W6 "Cross-project" (`docs/superpowers/plans/2026-11-02-world-class-coding-agent.md`, tasks 6.1–6.5,
 review focus 8), as the roadmap of 2026-11-06 placed it (`docs/superpowers/plans/2026-11-06-neo-status-and-roadmap.md`
 §3.1 "Keep, later; join 6.1 to 5.1 — one registry for projects and their environments, not two", and step 23). The

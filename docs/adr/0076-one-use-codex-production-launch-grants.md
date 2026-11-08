@@ -1,5 +1,7 @@
 # ADR-0076: One-use Codex production-launch grants
 
+**Status:** superseded by ADR-0095 (2026-11-08). Release tools are engine-owned deploy tools; this design was cut and folded into W5.
+
 Authority note, 2026-11-03 (ADR-0081): all earlier standing launch/publication permissions in this
 conversation are superseded. This design is not permission to create/use a grant or deploy; obtain
 fresh explicit operator approval for the specific action. This task changes no live grant records.

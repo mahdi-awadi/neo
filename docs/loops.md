@@ -276,6 +276,24 @@ propose. `/loop memory-tidy live` ends observe for the scheduled fires. A **requ
 `memory-tidy` fire runs at a time: a second request answers "already running" and its request stays written. The token guards are `autoMemory.tidy.maxTokens` and
 `corrections.review.maxTokens`.
 
+### `compat-matrix` (W6, ADR-0103)
+
+Built on `dev`, not live. Restart-gated. A built-in, script-only loop. It is **off by default** and starts in **observe**
+mode. It uses zero tokens and never edits a file. Trigger: `0 5 * * *`.
+
+For each API with an accepted provider, it finds each environment where the provider and a consumer are both live. It runs
+the consumer's contract checks at the consumer's live commit against the provider's live contract, through the verify hub.
+It runs at most `verify.contracts.matrix.maxCellsPerRun` new cells for each run. A cell it has run before is free.
+
+| Cell result | Item |
+| --- | --- |
+| fail | `compat_broken` for the consumer, per API and environment (needs you) |
+| unchecked | `compat_unchecked` (housekeeping) |
+| pass | Both items of that cell resolve |
+
+If a result is "unavailable", a live version is unknown, or a cell is over the cap, nothing changes and the item stays open.
+Turn it on with `/loop compat-matrix on`. See `docs/changesets.md`.
+
 ### Error sweep and incident actions
 
 `error-sweep` is script-only now: nightly (03:30) the `incident-sweep` gate (it needs `incidents.enabled` and `verify.bug` on) picks the top `incidents.sweep.topN`

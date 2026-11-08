@@ -108,6 +108,17 @@ describe("/catalog", () => {
     seed();
     expect(await run("/catalog")).toContain(`shop · accepted ${"a".repeat(12)} · waiting ${"b".repeat(12)}`);
   });
+  test("a project with only a waiting first version is listed", async () => {
+    ledger.saveCatalogVersion({ project: "newp", hash: HASH_B, folder: "/w/newp", entry: shop, branch: "main", sourceSha: "s1", seenAt: 1 });
+    const t = await run("/catalog");
+    expect(t).toContain(`newp · not accepted · waiting ${"b".repeat(12)}`);
+    expect(t).not.toContain("No project has");
+  });
+  test("accept and reject work without a graph", async () => {
+    ledger.saveCatalogVersion({ project: "newp", hash: HASH_B, folder: "/w/newp", entry: shop, branch: "main", sourceSha: "s1", seenAt: 1 });
+    expect(await run(`/catalog accept newp ${"b".repeat(12)}`, ADMIN, deps({ graph: undefined }))).toContain("accepted the catalogue version of newp");
+    expect(await run("/catalog", ADMIN, deps({ graph: undefined }))).toContain("unavailable");
+  });
   test("an empty catalogue says so", async () => {
     expect(await run("/catalog")).toContain("No project has an accepted");
   });

@@ -36,6 +36,7 @@ import { dispatchDepsFrom } from "./engine/pipeline";
 import { DEFAULT_GITHUB_CFG } from "./engine/producers/github";
 import { createGitRead } from "./engine/git-read";
 import { bootChangesets, hubContractsOf, scanCatalogDeps } from "./engine/changeset-boot";
+import { compatLoopSeam } from "./engine/compat-loop";
 import { DEFAULT_CATALOG_CFG } from "./engine/changeset-cfg";
 import { createDeployCompat } from "./engine/changeset-runner";
 import { DEFAULT_CONTRACTS_CFG } from "./engine/verify-cfg";
@@ -723,6 +724,8 @@ async function main(): Promise<void> {
   configureLoopBuiltins({
     cfg: () => cfg, ledger, now: Date.now, todo, trace,
     read: prRead, pr: prCfg,
+    // The `compat-matrix` gate (W6 T20): the same pieces as `/compat <api> check`. Inert unless the loop is loaded.
+    compat: compatLoopSeam({ ledger, registry: projectRegistry, git: csGit, hub: verifyHub, contracts: contractsCfg }),
     // The `memory-tidy` gate reads the newest repo-feed targets (W7 §9.7).
     memory: { targets: targetList.get },
     prExtras: {

@@ -4,6 +4,8 @@ approval: required
 
 # Plan: one-use Codex production-launch grants
 
+> Superseded by ADR-0095 (2026-11-08): cut and folded into W5.
+
 Spec: `docs/superpowers/specs/2026-11-02-codex-production-launch-grants.md`
 ADR: `docs/adr/0076-one-use-codex-production-launch-grants.md`
 

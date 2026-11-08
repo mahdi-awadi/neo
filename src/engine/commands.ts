@@ -1753,22 +1753,28 @@ function changesetCommand(args: string, chatId: number, deps: CommandDeps): Comm
 function catalogCommand(args: string, chatId: number, deps: CommandDeps, now: number): CommandResult {
   if (!adminOk(deps, chatId)) return { text: CS_ADMIN_ONLY };
   const graphOf = deps.graph;
-  if (!graphOf) return { text: GRAPH_UNAVAILABLE };
   const [a, b, c, ...extra] = args.split(/\s+/).filter(Boolean);
+  // Accept and reject only touch the ledger, so they work before any version is accepted (and without a graph).
   if (a === "accept" || a === "reject") {
     if (!b || !c || extra.length || !NAME_RE.test(b) || !HASH_RE.test(c)) return { text: CATALOG_USAGE };
     return { text: answerCatalog(deps.ledger, { project: b, hash: c, how: a, by: byOf(chatId), now }).text };
   }
+  if (!graphOf) return { text: GRAPH_UNAVAILABLE };
   const graph = graphOf();
   if (a !== undefined) {
     if (b !== undefined || !NAME_RE.test(a)) return { text: CATALOG_USAGE };
     return { text: catalogProjectText(a, deps, graph) };
   }
   const accepted = deps.ledger.acceptedCatalogs();
-  const lines = accepted.map((v) => {
-    const waiting = deps.ledger.catalogVersions(v.project).find((x) => x.acceptedAt === undefined && x.rejectedAt === undefined);
-    return `${v.project} · accepted ${num(v.hash.slice(0, 12))}${waiting ? ` · waiting ${num(waiting.hash.slice(0, 12))}` : ""}`;
-  });
+  const acceptedNames = new Set(accepted.map((v) => v.project));
+  const lines = [
+    ...accepted.map((v) => {
+      const waiting = deps.ledger.catalogVersions(v.project).find((x) => x.acceptedAt === undefined && x.rejectedAt === undefined);
+      return `${v.project} · accepted ${num(v.hash.slice(0, 12))}${waiting ? ` · waiting ${num(waiting.hash.slice(0, 12))}` : ""}`;
+    }),
+    // A project with only a waiting first version has nothing accepted yet; it must still be listed.
+    ...deps.ledger.waitingCatalogs().filter((v) => !acceptedNames.has(v.project)).map((v) => `${v.project} · not accepted · waiting ${num(v.hash.slice(0, 12))}`),
+  ];
   const problems = graph.problems();
   if (!lines.length) return { text: "No project has an accepted catalogue entry." };
   return { text: [...lines, ...(problems.length ? [`problems ${num(problems.length)}: ${problems.slice(0, 5).map(problemText).join("; ")}`] : [])].join("\n") };

@@ -1,3 +1,5 @@
+> Superseded by ADR-0095 (2026-11-08): cut and folded into W5.
+
 # Codex production-launch grants — specification
 
 ## Domain terms
