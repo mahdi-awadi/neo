@@ -759,6 +759,65 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
   expect(result).toMatchObject({ ok: true, sessionId: "codex-thread-1", summary: "working through codex", costUsd: 0 });
 });
 
+test("writable Codex project network policy reaches profile preparation without a legacy override", async () => {
+  const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+  let prepared: unknown[] = [];
+  let config: Record<string, unknown> = {};
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", codexNetworkDomains: ["github.com"],
+    codexFactory: async (options) => { config = options.config as Record<string, unknown>; return f.factory(); },
+    codexWorkspaceFactory: async (...args) => {
+      prepared = args;
+      return { config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true, "permissions.neo-project.network.domains.\"github.com\"": "allow" }, env: {} };
+    },
+  });
+  expect(prepared).toEqual(["/tmp", undefined, ["github.com"]]);
+  expect(config["permissions.neo-project.network.enabled"]).toBe(true);
+  expect(config['permissions.neo-project.network.domains."github.com"']).toBe("allow");
+  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+  expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
+});
+
+test("read-only and customer Codex turns do not consume project network grants", async () => {
+  for (const customer of [false, true]) {
+    const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+    let prepared: unknown[] | undefined;
+    await runOrder({ ...order(), ...(customer ? { source: "customer" as const } : {}) }, { onMessage: () => {}, onEscalation: async () => "deny" }, {
+      provider: "codex", codexNetworkDomains: ["github.com"], codexFactory: f.factory,
+      ...(customer ? {} : { disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"] }),
+      codexWorkspaceFactory: async (...args) => { prepared = args; return { env: {} }; },
+    });
+    if (customer) expect(prepared?.[2]).toBeUndefined();
+    else expect(prepared).toBeUndefined();
+  }
+});
+
+test("wrapper-owned network domain table does not get split by SDK overrides", async () => {
+  const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+  let config: Record<string, unknown> = {};
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", codexPathOverride: "/daemon-private/codex-wrapper", codexNetworkDomains: ["github.com"],
+    codexFactory: async (options) => { config = options.config as Record<string, unknown>; return f.factory(); },
+    codexWorkspaceFactory: async () => ({
+      config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true,
+        "permissions.neo-project.network.mode": "full", 'permissions.neo-project.network.domains."github.com"': "allow" },
+      env: {},
+    }),
+  });
+  expect(config["permissions.neo-project.network.enabled"]).toBe(true);
+  expect(config["permissions.neo-project.network.mode"]).toBe("full");
+  expect(Object.keys(config).some((key) => key.startsWith("permissions.neo-project.network.domains."))).toBe(false);
+});
+
+test("conflicting network and Docker policy fails before any Codex client starts", async () => {
+  let clients = 0;
+  await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", codexDockerSocket: "/run/no-such-docker.sock", codexNetworkDomains: ["github.com"],
+    codexFactory: async () => { clients++; throw new Error("must not start"); },
+  })).rejects.toThrow("cannot be combined");
+  expect(clients).toBe(0);
+});
+
 test("a writable Codex turn receives its prepared native permission profile", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let clientOptions: Record<string, unknown> | undefined;
@@ -888,6 +947,7 @@ test("a Codex read-only side lane cannot override its sandbox, approvals or netw
     provider: "codex", codexFactory: async (opts) => { clientConfig = opts.config as Record<string, unknown>; return f.factory(); },
     lane: { kind: "read-only", projectFolder: "/tmp" },
     codexSandboxMode: "danger-full-access", codexApprovalPolicy: "on-request", codexNetworkAccessEnabled: true,
+    codexNetworkDomains: ["github.com"], codexDockerSocket: "/run/docker.sock",
     codexWorkspaceProfile: true, codexWorkspaceConfig: { default_permissions: "unrestricted" },
   });
   expect(f.starts[0]).toMatchObject({ sandboxMode: "read-only", approvalPolicy: "never", networkAccessEnabled: false, webSearchMode: "disabled" });

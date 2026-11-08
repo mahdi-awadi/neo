@@ -113,6 +113,54 @@ test("an opted-in Docker workflow enables direct network and specifies its canon
   });
 });
 
+test("network-only policy allows Git RPC POST methods through managed exact-host access without Docker", async () => {
+  const workspace = await prepareCodexWorkspace(scratch(), undefined, ["GitHub.COM", "github.com"]);
+  expect(workspace.env).toEqual({});
+  expect(workspace.config).toEqual({
+    default_permissions: "neo-project", features: { network_proxy: true },
+    "permissions.neo-project.extends": ":workspace",
+    "permissions.neo-project.network.enabled": true,
+    "permissions.neo-project.network.mode": "full",
+    "permissions.neo-project.network.allow_local_binding": false,
+    'permissions.neo-project.network.domains."github.com"': "allow",
+  });
+});
+
+test("empty network configuration preserves no-network defaults", async () => {
+  expect(await prepareCodexWorkspace(scratch(), undefined, [])).toEqual({ env: {} });
+  expect(codexPermissionProfile(["/repo/.git"], undefined, [])).not.toHaveProperty("permissions.neo-project.network.enabled");
+});
+
+test("native policy rejects malformed domains and incompatible Docker grants before launch", async () => {
+  for (const domains of [["github.com", "*.example.com"], ["127.0.0.1"], ["https://github.com"]]) {
+    expect(() => codexPermissionProfile([], undefined, domains)).toThrow("codexNetworkDomains");
+    await expect(prepareCodexWorkspace(scratch(), undefined, domains)).rejects.toThrow("codexNetworkDomains");
+  }
+  expect(() => codexPermissionProfile([], "/run/docker.sock", ["github.com"])).toThrow("codexDockerSocket");
+  await expect(prepareCodexWorkspace(scratch(), "/run/no-such-docker.sock", ["github.com"])).rejects.toThrow("cannot be combined");
+});
+
+test("launcher sends exact domain names as one inline TOML table", async () => {
+  const parent = scratch("neo-codex-network-launcher-");
+  const binary = join(parent, "fake-codex");
+  const observed = join(parent, "arguments");
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' "${"$"}@" > '${observed}'\n`);
+  chmodSync(binary, 0o700);
+  const previous = process.env.NEO_CODEX_LAUNCHER_DIR;
+  process.env.NEO_CODEX_LAUNCHER_DIR = parent;
+  try {
+    const wrapper = createCodexIgnoreUserConfigWrapper(binary, codexPermissionProfile([], undefined, ["GitHub.COM", "api.github.com"]));
+    try {
+      expect(spawnSync(wrapper.path, ["exec"], { encoding: "utf8" }).status).toBe(0);
+      const args = readFileSync(observed, "utf8").trim().split("\n");
+      expect(args).toContain('permissions.neo-project.network.domains={"github.com"="allow","api.github.com"="allow"}');
+    } finally { await wrapper.close(); }
+  } finally {
+    if (previous === undefined) delete process.env.NEO_CODEX_LAUNCHER_DIR;
+    else process.env.NEO_CODEX_LAUNCHER_DIR = previous;
+  }
+});
+
 test("the private launcher injects --ignore-user-config and is removed after its one turn", async () => {
   const parent = scratch("neo-codex-launchers-");
   const binary = join(parent, "fake-codex");

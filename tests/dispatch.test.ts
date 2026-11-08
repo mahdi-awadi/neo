@@ -264,6 +264,43 @@ test("a dispatch grants only the named project's configured Codex Docker socket"
   expect(socket).toBe("/run/neo/eticket.sock");
 });
 
+test("a dispatch carries only its named project's network policy without Docker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-network-"));
+  mkdirSync(join(root, "gold"));
+  const { d } = makeDeps();
+  d.providers = { ownWork: "codex", customerWork: "gemini" };
+  d.projects = { gold: { codexNetworkDomains: ["github.com"] }, other: { codexNetworkDomains: ["other.example"] } };
+  let seen: import("../src/engine/session-runner").RunDeps | undefined;
+  const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+    seen = runDeps;
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+  };
+  await dispatchToProject("gold", "check remote", d, 1, { start: start as never, now: () => 0, root });
+  expect(seen?.codexNetworkDomains).toEqual(["github.com"]);
+  expect(seen?.codexDockerSocket).toBeUndefined();
+});
+
+test("read-only and customer dispatches never receive a project network grant", async () => {
+  for (const customer of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), "neo-disp-network-boundary-"));
+    mkdirSync(join(root, "gold"));
+    const { d } = makeDeps();
+    d.customerSandboxCheck = () => undefined;
+    d.providers = { ownWork: "codex", customerWork: "gemini" };
+    d.projects = { gold: { codexNetworkDomains: ["github.com"] } };
+    let seen: import("../src/engine/session-runner").RunDeps | undefined;
+    const start = (_o: unknown, _h: unknown, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+      seen = runDeps;
+      return { followUp() {}, queued: () => 0, interrupt: async () => {}, close() {}, done: Promise.resolve({ ok: true, sessionId: "s", summary: "", costUsd: 0 }) };
+    };
+    await dispatchToProject("gold", "inspect remote", d, customer ? CUSTOMER_CHAT : 1, {
+      start: start as never, now: () => 0, root, ...(customer ? {} : { lane: { kind: "read-only" as const } }),
+    });
+    expect(seen).toBeDefined();
+    expect(seen?.codexNetworkDomains).toBeUndefined();
+  }
+});
+
 test("dispatch records dispatch_start then dispatch_end in the event log", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
   mkdirSync(join(root, "eticket-v3"));

@@ -315,6 +315,42 @@ test("a named project loop receives only that project's explicit Codex Docker so
   expect(socket).toBe("/run/neo/eticket-docker.sock");
 });
 
+test("named project loop receives its network-only grant", async () => {
+  let seen: RunDeps | undefined;
+  await startScheduledLoop(remLoop("/home/eticket-v3"), {
+    chatId: 1, reply: () => {},
+    cfg: loopCfg({ projects: { "eticket-v3": { codexNetworkDomains: ["github.com"] }, other: { codexNetworkDomains: ["other.example"] } } }),
+    run: async (_o, _h, runDeps) => { seen = runDeps; return okRun(); },
+    check: async () => ({ met: false, detail: "run once" }),
+  });
+  expect(seen?.codexNetworkDomains).toEqual(["github.com"]);
+  expect(seen?.codexDockerSocket).toBeUndefined();
+});
+
+test("an observing project loop never receives its configured network grant", async () => {
+  let seen: RunDeps | undefined;
+  await startScheduledLoop({ ...remLoop("/home/eticket-v3"), observe: true }, {
+    chatId: 1, reply: () => {},
+    cfg: loopCfg({ projects: { "eticket-v3": { codexNetworkDomains: ["github.com"] } } }),
+    run: async (_o, _h, runDeps) => { seen = runDeps; return okRun(); },
+    check: async () => ({ met: false, detail: "run once" }),
+  });
+  expect(seen).toBeDefined();
+  expect(seen?.codexNetworkDomains).toBeUndefined();
+});
+
+test("company loop cannot inherit a same-named project network grant", async () => {
+  let seen: RunDeps | undefined;
+  await startScheduledLoop(remLoop("/tmp/company-network/../agent"), {
+    chatId: 1, reply: () => {},
+    cfg: loopCfg({ companyFolder: "/tmp/agent", projects: { agent: { codexNetworkDomains: ["github.com"] } } }),
+    run: async (_o, _h, runDeps) => { seen = runDeps; return okRun(); },
+    check: async () => ({ met: false, detail: "run once" }),
+  });
+  expect(seen).toBeDefined();
+  expect(seen?.codexNetworkDomains).toBeUndefined();
+});
+
 test("/loop <name> on enables a scheduled loop via the store", () => {
   const replies: string[] = [];
   const enabled = new Map<string, boolean>();

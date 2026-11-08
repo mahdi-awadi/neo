@@ -2013,6 +2013,7 @@ export async function dispatchToProject(
         instructionFiles: runInstructionGuard,
         ...(causeGate ? { causeGate } : {}),
         codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
+        codexNetworkDomains: customer || sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexNetworkDomains,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
         // operator-facing tools a directly-opened project does: `send_file` and — when the frontend
         // wired `postDecision` — `ask_operator` (the ONE way it raises a blocking question). Without

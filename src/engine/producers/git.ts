@@ -7,6 +7,7 @@ import type { AttentionDraft } from "../ledger";
 import { existsSync } from "node:fs";
 import { readEnvironmentsCfg, type RawEnvironment } from "../deploy-cfg";
 import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead } from "../git-read";
+import { normalizeCodexNetworkDomains } from "../codex-workspace";
 
 export const GIT_KINDS = ["unpushed", "no_upstream", "dirty", "stale_branch", "drift", "worktree"] as const;
 export type GitKind = (typeof GIT_KINDS)[number];
@@ -32,6 +33,9 @@ export interface ProjectCfg {
   /** Explicit Docker workflow opt-in for Codex workers. It becomes one exact native sandbox
    * socket rule; absent means a Codex worker gets no Docker access (ADR-0074). */
   codexDockerSocket?: string;
+  /** Exact hosts permitted through Codex's managed network proxy for this project's writable
+   * own-work turns. Absent/empty grants no network access; incompatible with direct Docker access. */
+  codexNetworkDomains?: string[];
   /** The local branch a combined dependency update is made on; overrides `pr.deps.branch` (ADR-0097). */
   depsBranch?: string;
   /** ADR-0095: named environments (prod, staging, dev), each on a host. When set, the top-level probe fields
@@ -192,6 +196,11 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
     const r = v as Record<string, unknown>;
     const pairs = Array.isArray(r.driftPairs) && r.driftPairs.every((p) => Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === "string")) ? (r.driftPairs as Array<[string, string]>) : undefined;
     const str = (x: unknown) => (typeof x === "string" && x ? x : undefined);
+    const networkDomains = r.codexNetworkDomains === undefined ? undefined : normalizeCodexNetworkDomains(r.codexNetworkDomains);
+    const invalidNetworkDomains = r.codexNetworkDomains !== undefined && networkDomains === undefined;
+    if (invalidNetworkDomains) {
+      warn(`config: projects.${name}.codexNetworkDomains ignored: expected an array of exact DNS hostnames${r.codexDockerSocket !== undefined ? "; codexDockerSocket disabled to prevent unrestricted-network fallback" : ""}`);
+    }
     out[name] = {
       ...(strings(r.trackedBranches) ? { trackedBranches: strings(r.trackedBranches) } : {}),
       ...(pairs ? { driftPairs: pairs } : {}),
@@ -203,7 +212,8 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
       ...(str(r.healthUrl) ? { healthUrl: str(r.healthUrl) } : {}),
       ...(str(r.depsBranch) ? { depsBranch: str(r.depsBranch) } : {}),
       ...(r.environments !== undefined ? { environments: readEnvironmentsCfg(r.environments, warn, name) } : {}),
-      ...(typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
+      ...(!invalidNetworkDomains && typeof r.codexDockerSocket === "string" && r.codexDockerSocket.startsWith("/") ? { codexDockerSocket: r.codexDockerSocket } : {}),
+      ...(networkDomains !== undefined ? { codexNetworkDomains: networkDomains } : {}),
     };
     if (out[name].environments !== undefined) {
       // ADR-0095 / spec 4.2 rule 9: with environments, the top-level probe fields are ignored, with one warning.

@@ -4,7 +4,7 @@
 // one now; /loop <name> on|off toggles its schedule. Work runs through runProjectLoop, so it's
 // governed and escalation-auto-denied (never pushes/deploys). See docs/loops.md.
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { askOperatorTool, loopDecisionMarker } from "./ask-operator-tool";
@@ -821,9 +821,11 @@ function loopRunExtras(
     alwaysReadOnly ? { ...base, disallowedTools: [...new Set([...(base.disallowedTools ?? []), ...READONLY_DENY])] } : base;
   const baseRunDeps = cfg ? () => {
     // The project name is the configured identity (as everywhere else in Neo), never a path-prefix
-    // authorization. It selects only this loop's explicit Docker opt-in.
+    // authorization. It selects only this loop's explicit capabilities.
     const codexDockerSocket = cfg.projects?.[basename(loop.folder)]?.codexDockerSocket;
-    const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", codexDockerSocket ? { codexDockerSocket } : {});
+    const codexNetworkDomains = alwaysReadOnly || resolve(loop.folder) === resolve(cfg.companyFolder)
+      ? undefined : cfg.projects?.[basename(loop.folder)]?.codexNetworkDomains;
+    const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(codexDockerSocket ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
     if (asking && ledger && deps.postDecision && chatId !== undefined) {
       runDeps.mcpServers = { ...runDeps.mcpServers, neo: loopAskServer(loop, ledger, deps.postDecision, chatId, deps.trace) };
     }

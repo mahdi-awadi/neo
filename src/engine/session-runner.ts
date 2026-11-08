@@ -308,6 +308,8 @@ export interface RunDeps {
   codexApprovalPolicy?: CodexApprovalMode;
   codexSkipGitRepoCheck?: boolean;
   codexNetworkAccessEnabled?: boolean;
+  /** Named project opt-in to exact hosts through Codex managed networking; independent of Docker. */
+  codexNetworkDomains?: string[];
   codexWebSearchMode?: CodexWebSearchMode;
   /** Native Codex planner role for this project worker; absent on company and restricted paths. */
   codexPlanner?: { model: string; effort: CodexReasoningEffort; instructions: string };
@@ -317,7 +319,7 @@ export interface RunDeps {
    * identity, never from a folder-prefix inference (ADR-0074). */
   codexDockerSocket?: string;
   /** Test seam around the turn-scoped Git/Docker capability (ADR-0074). */
-  codexWorkspaceFactory?: (folder: string, dockerSocket?: string) => Promise<CodexWorkspace>;
+  codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[]) => Promise<CodexWorkspace>;
   /** Internal native Codex permission-profile overlay for one CLI process. */
   codexWorkspaceConfig?: NonNullable<CodexOptions["config"]>;
   /** Suppresses `--sandbox workspace-write`: the native profile extends workspace permissions. */
@@ -1280,13 +1282,13 @@ function assertCodexLane(deps: RunDeps): void {
 /** Prepare the capabilities one Codex CLI process needs. Each live-session follow-up starts a new
  * process, so this capability is intentionally not shared across turns. */
 async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: RunDeps; close(): Promise<void> }> {
-  if (deps.lane?.kind === "read-only") return {
-    deps: { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false, codexPathOverride: undefined, codexPlannerConfig: undefined },
+  if (codexSandboxMode(deps) === "read-only") return {
+    deps: { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false, codexPathOverride: undefined, codexPlannerConfig: undefined, codexNetworkDomains: undefined, codexDockerSocket: undefined },
     close: async () => {},
   };
   if (codexSandboxMode(deps) !== "workspace-write") return { deps, close: async () => {} };
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const workspace = await prepare(order.folder, deps.codexDockerSocket);
+  const workspace = await prepare(order.folder, deps.codexDockerSocket, order.source === "customer" ? undefined : deps.codexNetworkDomains);
   const role = deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
   try {
     const withWorkspaceEnv: RunDeps = {
@@ -1361,7 +1363,8 @@ async function makeCodexClient(deps: RunDeps, cwd: string, handlers: RunHandlers
   }
   const workspaceConfig = deps.codexPathOverride
     ? Object.fromEntries(Object.entries(deps.codexWorkspaceConfig ?? {}).filter(([key]) =>
-        !key.startsWith("permissions.neo-project.filesystem.") && !key.startsWith("permissions.neo-project.network.unix_sockets.")))
+        !key.startsWith("permissions.neo-project.filesystem.") && !key.startsWith("permissions.neo-project.network.unix_sockets.") &&
+        !key.startsWith("permissions.neo-project.network.domains.")))
     : deps.codexWorkspaceConfig ?? {};
   const sideRestrictions: NonNullable<CodexOptions["config"]> = deps.lane?.kind === "read-only"
     ? { "features.hooks": false, "features.plugins": false, "features.multi_agent": false }

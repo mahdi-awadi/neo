@@ -18,6 +18,35 @@ export interface CodexLaunchWrapper {
   close(): Promise<void>;
 }
 
+/** Exact DNS hostnames only: a project cannot turn a domain opt-in into a wildcard,
+ * URL, IP literal or proxy configuration. Undefined means the entire input was malformed. */
+export function normalizeCodexNetworkDomains(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const hosts: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== "string" || value.length > 253) return undefined;
+    const host = value.toLowerCase();
+    const labels = host.split(".");
+    const suffix = labels.at(-1)!;
+    if (labels.length < 2 || suffix === "localhost" || suffix === "local" || !/[a-z]/.test(suffix) || labels.some((label) =>
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return undefined;
+    // URL parsing detects noncanonical IPv4 forms such as 0x7f.0x1. Do not resolve DNS here;
+    // the managed proxy separately enforces its local/private destination restrictions.
+    try {
+      if (new URL(`http://${host}`).hostname !== host) return undefined;
+    } catch { return undefined; }
+    hosts.push(host);
+  }
+  return [...new Set(hosts)];
+}
+
+function checkedNetworkDomains(raw: unknown, dockerSocket?: string): string[] {
+  const domains = normalizeCodexNetworkDomains(raw ?? []);
+  if (!domains) throw new Error("codexNetworkDomains must contain only exact DNS hostnames");
+  if (domains.length && dockerSocket) throw new Error("codexNetworkDomains cannot be combined with codexDockerSocket: direct Docker networking cannot enforce domain restrictions");
+  return domains;
+}
+
 /** Resolve Git's mutable metadata directories. Codex makes `.git` read-only even within the
  * workspace, so ordinary checkouts need an explicit exact-path permission too. */
 export function gitMetadataDirectories(folder: string): string[] {
@@ -54,7 +83,8 @@ function gitDiscoveryEnv(): Record<string, string | undefined> {
 /** Construct Codex's native permission profile. Git grants are exact. An explicit Docker opt-in
  * enables direct network access on Linux, including other reachable sockets; Docker itself already
  * grants daemon-level authority. `default_permissions` selects the profile for this process. */
-export async function prepareCodexWorkspace(folder: string, dockerSocket?: string): Promise<CodexWorkspace> {
+export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, networkDomains?: readonly string[]): Promise<CodexWorkspace> {
+  const domains = checkedNetworkDomains(networkDomains, dockerSocket);
   const gitDirs = gitMetadataDirectories(folder);
   let socket: string | undefined;
   if (dockerSocket) {
@@ -68,13 +98,14 @@ export async function prepareCodexWorkspace(folder: string, dockerSocket?: strin
       throw new Error(`Configured Codex Docker socket is inaccessible or not a Unix socket (${dockerSocket})`);
     }
   }
-  if (!gitDirs.length && !socket) return { env: {} };
+  if (!gitDirs.length && !socket && !domains.length) return { env: {} };
 
-  return { config: codexPermissionProfile(gitDirs, socket), env: socket ? { DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "" } : {} };
+  return { config: codexPermissionProfile(gitDirs, socket, domains), env: socket ? { DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "" } : {} };
 }
 
 /** Pure policy encoder: keeps all path serialization testable without a host Docker daemon. */
-export function codexPermissionProfile(gitDirs: readonly string[], socket?: string): NonNullable<CodexOptions["config"]> {
+export function codexPermissionProfile(gitDirs: readonly string[], socket?: string, networkDomains?: readonly string[]): NonNullable<CodexOptions["config"]> {
+  const domains = checkedNetworkDomains(networkDomains, socket);
   const profile = "neo-project";
   const config: NonNullable<CodexOptions["config"]> = {
     default_permissions: profile,
@@ -88,6 +119,14 @@ export function codexPermissionProfile(gitDirs: readonly string[], socket?: stri
   if (socket) {
     config[`permissions.${profile}.network.enabled`] = true;
     config[`permissions.${profile}.network.unix_sockets.${JSON.stringify(socket)}`] = "allow";
+  }
+  if (domains.length) {
+    config[`permissions.${profile}.network.enabled`] = true;
+    // Git's smart HTTP fetch/push uses POST; limited mode permits only read-style methods.
+    // Full here selects proxy HTTP methods, retaining the exact destination rules and sandbox.
+    config[`permissions.${profile}.network.mode`] = "full";
+    config[`permissions.${profile}.network.allow_local_binding`] = false;
+    for (const domain of domains) config[`permissions.${profile}.network.domains.${JSON.stringify(domain)}`] = "allow";
   }
   return config;
 }
@@ -108,7 +147,7 @@ export function createCodexIgnoreUserConfigWrapper(binary: string, config?: NonN
   const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
   // The SDK flattens config keys at every dot, including dots inside quoted file names. Pass each
   // path map as a single TOML inline table so the CLI parses .git and .sock as literal keys.
-  const tables = ["permissions.neo-project.filesystem", "permissions.neo-project.network.unix_sockets"];
+  const tables = ["permissions.neo-project.filesystem", "permissions.neo-project.network.unix_sockets", "permissions.neo-project.network.domains"];
   const overrides = tables.flatMap((table) => {
     const entries = Object.entries(config ?? {}).filter(([key]) => key.startsWith(`${table}.`));
     if (!entries.length) return [];

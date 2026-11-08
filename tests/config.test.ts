@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig, recordConfigRefusals } from "../src/config";
 import { DEFAULT_DECISION_SETTLE } from "../src/engine/decision-settle";
+import { readProjectsCfg } from "../src/engine/producers/git";
 
 const dir = () => mkdtempSync(join(tmpdir(), "neo-cfg-"));
 
@@ -423,6 +424,55 @@ test("github scan defaults and per-project settings from config.json (bad fields
   const c = loadConfig(d);
   expect(c.github).toEqual({ scanEveryMs: 600_000, callTimeoutMs: 20_000 });
   expect(c.projects).toEqual({ gold: { trackedBranches: ["main", "dev"], driftPairs: [["dev", "main"]], ignoreKinds: ["dirty"], codexDockerSocket: "/run/docker.sock", depsBranch: "deps/gold" }, bad: {} });
+});
+
+test("project Codex network domains are exact normalized hosts and stay project-scoped", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ projects: {
+    neo: { codexNetworkDomains: ["GitHub.COM", "github.com", "API.GitHub.com"] },
+    other: {}, empty: { codexNetworkDomains: [] },
+  } }));
+  expect(loadConfig(d).projects).toEqual({
+    neo: { codexNetworkDomains: ["github.com", "api.github.com"] },
+    other: {}, empty: { codexNetworkDomains: [] },
+  });
+});
+
+test("a malformed Codex network domain list is rejected in full with a warning", () => {
+  const invalid: unknown[] = ["github.com", null, {}, ["github.com", 3], ["github.com", "*.example.com"],
+    ["https://github.com"], ["github.com:443"], ["github.com/path"], ["127.0.0.1"], ["::1"], ["localhost"],
+    ["github.com."], ["0x7f.0x1"], ["127.1"], ["api.localhost"], ["API.local"], ["-bad.example"], ["bad-.example"], ["bad..example"], ["bad_host.example"],
+    ["x".repeat(64) + ".example"], [" github.com"], ["github.com\n"], ["a.123"]];
+  for (const codexNetworkDomains of invalid) {
+    const warnings: string[] = [];
+    expect(readProjectsCfg({ neo: { codexNetworkDomains } }, (message) => warnings.push(message))).toEqual({ neo: {} });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("projects.neo.codexNetworkDomains");
+  }
+});
+
+test("Codex domain label and total length limits are enforced at their exact boundaries", () => {
+  const label = "a".repeat(63);
+  const maxHost = [label, label, label, "b".repeat(61)].join(".");
+  expect(maxHost).toHaveLength(253);
+  expect(readProjectsCfg({ neo: { codexNetworkDomains: [maxHost] } })).toEqual({ neo: { codexNetworkDomains: [maxHost] } });
+  for (const host of [maxHost + "b", "a".repeat(64) + ".example"]) {
+    expect(readProjectsCfg({ neo: { codexNetworkDomains: ["github.com", host] } })).toEqual({ neo: {} });
+  }
+});
+
+test("an invalid domain restriction cannot fall back to configured direct Docker networking", () => {
+  const warnings: string[] = [];
+  expect(readProjectsCfg({ neo: { trackedBranches: ["dev"], codexDockerSocket: "/run/docker.sock", codexNetworkDomains: ["github.com", "*"] } },
+    (message) => warnings.push(message))).toEqual({ neo: { trackedBranches: ["dev"] } });
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("codexDockerSocket");
+  expect(readProjectsCfg({ neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: [] } })).toEqual({
+    neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: [] },
+  });
+  expect(readProjectsCfg({ neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: ["github.com"] } })).toEqual({
+    neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: ["github.com"] },
+  });
 });
 
 test("AC6: commitFinish defaults on with the handoff notes ignored; config.json can turn it off; bad values fail closed", () => {

@@ -100,14 +100,16 @@ function fakeStart(opts: { onStart?: (h: RunHandlers) => void; steersMidTurn?: b
   const followUps: string[] = [];
   const timings: string[] = [];
   let codexDockerSocket: string | undefined;
-  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string }): SessionRun => {
+  let codexNetworkDomains: string[] | undefined;
+  const start = (_o: Order, h: RunHandlers, d?: { resume?: string; provider?: unknown; codexDockerSocket?: string; codexNetworkDomains?: string[] }): SessionRun => {
     resumeSeen = d?.resume;
     providerSeen = d?.provider;
     codexDockerSocket = d?.codexDockerSocket;
+    codexNetworkDomains = d?.codexNetworkDomains;
     opts.onStart?.(h);
     return { followUp: (t, timing) => void (followUps.push(t), timings.push(timing)), interrupt: async () => {}, queued: () => 0, active: () => false, close: () => {}, closed: () => false, done, steersMidTurn: opts.steersMidTurn };
   };
-  return { start, finish: (r: RunResult) => resolveDone(r), resumeSeen: () => resumeSeen, providerSeen: () => providerSeen, codexDockerSocket: () => codexDockerSocket, followUps: () => followUps, timings: () => timings };
+  return { start, finish: (r: RunResult) => resolveDone(r), resumeSeen: () => resumeSeen, providerSeen: () => providerSeen, codexDockerSocket: () => codexDockerSocket, codexNetworkDomains: () => codexNetworkDomains, followUps: () => followUps, timings: () => timings };
 }
 
 function harness(over: { meter?: Meter; start?: ReturnType<typeof fakeStart>["start"] } = {}) {
@@ -186,6 +188,38 @@ test("a direct Codex project run receives only its exact named Docker opt-in", a
   expect(f.codexDockerSocket()).toBe("/run/neo/project.sock");
   f.finish({ ok: true, sessionId: "codex-thread-1", summary: "done", costUsd: 0 });
   await run!.done;
+});
+
+test("named project network policy reaches open and refreshed idle resume only", async () => {
+  const dir = scratch();
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  h.base.cfg.providers.ownWork = "codex";
+  h.base.cfg.projects = { [basename(dir)]: { codexNetworkDomains: ["github.com"] }, other: { codexNetworkDomains: ["other.example"] } };
+  const run = await handleMessage(`/open ${dir} check remote`, 4, h.base);
+  expect(f.codexNetworkDomains()).toEqual(["github.com"]);
+  expect(f.codexDockerSocket()).toBeUndefined();
+  f.finish({ ok: true, sessionId: "sdk-network", summary: "done", costUsd: 0 });
+  await run!.done;
+  await new Promise((r) => setTimeout(r, 0));
+  h.base.cfg.projects[basename(dir)].codexNetworkDomains = ["api.github.com"];
+  h.registry.setFocus(4, h.registry.list()[0].id, "once");
+  await handleMessage("check again", 4, h.base);
+  expect(f.resumeSeen()).toBe("sdk-network");
+  expect(f.codexNetworkDomains()).toEqual(["api.github.com"]);
+});
+
+test("company resume does not inherit a same-named project network grant", async () => {
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  h.base.cfg.projects = { agent: { codexNetworkDomains: ["github.com"] } };
+  const def = h.registry.add({ id: "company-network", source: "neo", folder: "/home/neo/agent", task: "init", chatId: -1, createdAt: 1 }, 1);
+  h.registry.setDefault(def.id);
+  h.registry.setStatus(def.id, "idle");
+  h.registry.setSdkSessionId(def.id, "sdk-company");
+  await handleMessage("check project state", 9, h.base);
+  expect(f.resumeSeen()).toBe("sdk-company");
+  expect(f.codexNetworkDomains()).toBeUndefined();
 });
 
 test("logs the full conversation: inbound user text and every outbound reply", async () => {
