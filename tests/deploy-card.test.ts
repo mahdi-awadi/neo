@@ -83,6 +83,8 @@ describe("cardButtons and callbacks", () => {
     expect(acts(row({ breakGlass: true }))).toEqual(["✅ Approve", "✖ Reject"]);
     expect(acts(row({ state: "needs_operator" }))).toEqual(["↩ Roll back app", "Keep", "Handled by me"]);
     expect(acts(row({ state: "rollback_failed" }))).toEqual(["🔁 Retry rollback", "Handled by me"]);
+    // "Roll back app" arms; the Confirm button follows (spec 8.6) and is not offered before it.
+    expect(acts(row({ state: "needs_operator" }), { armed: true })).toEqual(["↩ Roll back app", "⚠️ Confirm rollback", "Keep", "Handled by me"]);
     for (const s of ["live", "rolled_back", "failed", "rejected", "superseded", "expired", "cancelled", "checking", "approved", "deploying", "verifying", "rolling_back"] as DeployState[]) {
       expect(cardButtons(row({ state: s }))).toEqual([]);
     }

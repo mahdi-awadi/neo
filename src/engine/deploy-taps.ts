@@ -11,8 +11,8 @@ import type { DeployRow, Ledger } from "./ledger";
 import type { DeployState } from "./deploy-types";
 
 /** The card's action names to the runner's. */
-const RUNNER_ACTION: Record<TapAction, CardAction> = {
-  approve: "approve", reject: "reject", confirm: "confirm", rollback: "rollback_app", keep: "keep_live",
+export const RUNNER_ACTION: Record<TapAction, CardAction> = {
+  approve: "approve", reject: "reject", confirm: "confirm", rollback: "rollback_app", rollbackConfirm: "rollback_confirm", keep: "keep_live",
   handled: "handled", retry: "retry_rollback",
 };
 

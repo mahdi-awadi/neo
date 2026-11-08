@@ -426,6 +426,8 @@ export interface NeoConfig {
   policy?: PolicyCfg;
   /** ADR-0095: the NEO_ENV switch (default off). Read by readNeoEnvCfg. */
   neoEnv?: NeoEnvCfg;
+  /** Set by the daemon at boot from the project registry (`localEnv()`), never read from a file: the value of `NEO_ENV` for workers. */
+  localEnv?: string;
   /** The web console's language when the operator has not picked one (its EN | ع switch sets a
    *  cookie): "en" or "ar". Optional like `trace`; `loadConfig` always fills it. */
   consoleLang?: Lang;

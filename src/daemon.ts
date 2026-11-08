@@ -103,6 +103,9 @@ import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
 import { readReplayCfg } from "./engine/efficiency-cfg";
 import { createReplayRunner } from "./engine/replay-runner";
 import { heldByReserve } from "./engine/budget";
+import { auditOf, bootDeploy, bootPolicy, bootRegistry, frontendDepsOf } from "./engine/deploy-boot";
+import { DEFAULT_DEPLOY_CFG } from "./engine/deploy-cfg";
+import { policyRuleAdder } from "./engine/commands";
 
 // Resolve the bot's @username (needed by the web Login Widget). An explicit BOT_USERNAME (cfg)
 // wins so login never depends on a network call; otherwise ask getMe (read-only, no polling).
@@ -148,6 +151,10 @@ async function main(): Promise<void> {
   console.log(`  dispatch  -> ${interrupted} interrupted dispatch(es) queued for the company; no wall-clock limit, digest every ${cfg.dispatchProgressMs / 60_000}m`);
   const admin = openAdminStore("data/admin.db", { busyTimeoutMs });
   const registry = createRegistry();
+  // The project registry (W5, ADR-0095): hosts and environments from the config alone. Every dropped entry is one
+  // `registry_problem` item. With `neoEnv` on, workers get the engine host's own environment (read from `cfg.localEnv`).
+  const projectRegistry = bootRegistry({ cfg, ledger, now: Date.now });
+  if (cfg.neoEnv?.enabled === true) cfg.localEnv = projectRegistry.localEnv();
   // The cause seam (ADR-0015): ONE trace per daemon, shared by Telegram, the web console, the todo
   // queue (through the frontends' dispatch deps), scheduled loops and ingress — so every surface
   // files its lines in the same threads.
@@ -338,6 +345,9 @@ async function main(): Promise<void> {
       probeTimeoutMs: gh.callTimeoutMs,
       // PR links and the merge notice (ADR-0097): the customer-lineage check is the history firewall.
       pr: prCfg, notice: prNotice, allowed: (ids) => firewallAllowed(ledger, ids),
+      // W5 T22: per-environment probes from the registry; the undeployed notice only with deploys on (today's scan otherwise).
+      deployTargets: (p) => projectRegistry.targets(p),
+      undeployedNoticeHours: () => ((cfg.deploy ?? DEFAULT_DEPLOY_CFG).enabled ? (cfg.deploy ?? DEFAULT_DEPLOY_CFG).undeployedNoticeHours : 0),
     }).finally(() => void (scanning = false));
     faults.contain("attention.scan", scan);
   };
@@ -436,6 +446,23 @@ async function main(): Promise<void> {
   const verifyHub = createVerifyHub({ ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
   faults.guard("verify.bootSweep", () => sweepVerifyRoots([verifyHub.cfg().worktreeRoot, verifyHub.heldOutRoots()[1]!], gitWrite));
+  // The prod rule set (W5, ADR-0095): off unless `policy.prodRules` or `neoEnv`; recompiled by each `/rules` change.
+  const policyBoot = bootPolicy({ cfg, ledger, registry: projectRegistry, dataDir: join(process.cwd(), "data"), now: Date.now });
+  policyBoot.recompile();
+  // Hosts, deploy cards and the runner (W5): built only with `deploy.enabled` and a remote host; otherwise nothing runs.
+  const deployBoot = bootDeploy({
+    cfg, ledger, registry: projectRegistry, hub: verifyHub, now: Date.now,
+    knownHostsDir: join(process.cwd(), "data", "deploy", "known-hosts"),
+    ...(operatorApi ? { cardApi: operatorApi } : {}),
+    chatId: () => cfg.decisionsChatId ?? admin.adminId(),
+    isAdminId: (id) => admin.isAdmin(id),
+    run: runCommand,
+    prodTelemetry: () => (cfg.observability ?? DEFAULT_OBSERVABILITY_CFG).prodTelemetry,
+  });
+  const deployFront = frontendDepsOf({ deploy: deployBoot, rulesChanged: policyBoot.recompile, audit: auditOf({ cfg, ledger, registry: projectRegistry, neoFolder }), registry: projectRegistry });
+  // A start-by that passed while the engine was down expires; it never starts (review focus 2).
+  if (deployBoot) faults.contain("deploy.bootReconcile", deployBoot.reconcileAtBoot());
+  console.log(`  deploy    -> ${deployBoot ? `on: ${projectRegistry.hosts().filter((h) => h.ssh).length} remote host(s), heartbeat every ${(cfg.deploy ?? DEFAULT_DEPLOY_CFG).heartbeat.everyMs / 1000}s` : "OFF"}; prod rules: ${cfg.policy?.prodRules ?? "off"}`);
   console.log(`  history   -> ${!historyCfg.enabled ? "OFF" : historyRuntime.available ? `${historyCfg.dbPath} (search + worker tools)` : "NOT available (history.db could not be opened; see the alert)"}`);
   // Snapshot backups (ADR-0067 Decision 8): each listed SQLite file on its own cron, in a child process (the
   // event loop never waits on the copy), plus the weekly restore drill. One alert per failure streak; the
@@ -692,9 +719,10 @@ async function main(): Promise<void> {
           const post = createTidyCardPoster(operatorApi, () => cfg.decisionsChatId ?? admin.adminId(), (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours);
           void post({ ...c, actions: attentionActions(row) });
         } } : {}),
-        // `addPolicyRule` stays unwired until W5 builds the policy rule store (`policy_rule` is refused until then).
+        // `policy_rule` proposals write one operator rule into the W5 rule store; a refusal keeps the item open.
         ...(cfg.corrections ? { rules: {
-          cfg: cfg.corrections, policyRules: false,
+          cfg: cfg.corrections, policyRules: true,
+          addPolicyRule: policyRuleAdder({ ledger, workRoot: cfg.workRoot, now: Date.now, changed: policyBoot.recompile }),
           ...(history ? { remember: (text: string, project: string) => history.remember({ text, project, by: "operator", session: "proposal" }) } : {}),
         } } : {}),
       }
@@ -869,6 +897,8 @@ async function main(): Promise<void> {
           ["incidents", () => incidentTick()],
           // W4: once per local day, the transcript archives and the spend rows past their keepDays go.
           ["efficiency.prune", () => void dailyPrune()],
+          // W5: the host heartbeat and the deploy runner, only when built (before the scheduler, after the rest).
+          ...(deployBoot?.steps ?? []),
           ["scheduler", () => cfg.loopSchedulerEnabled && tickLoops()],
         ],
         scheduleHeartbeat, // re-derive next tick's interval from the loops enabled right now — always re-armed
@@ -917,7 +947,7 @@ async function main(): Promise<void> {
   };
   const gatewaySendUrl = cfg.gatewaySendUrl;
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, pr: prWiring, efficiency }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -928,7 +958,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, pr: prWiring, memory: memoryView, efficiency };
+    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

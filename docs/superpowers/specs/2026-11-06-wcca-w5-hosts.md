@@ -1652,7 +1652,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 - [x] T26 (W-β) Card taps on Telegram and the console API (§10.1) — plan T26; AC 5.5.4 surface half, S.2
 - [x] T27 (W-β, after T26) Console panels, attention kinds, AR+EN catalogues (§10.3, §10.4) — plan T27; AC S.3, S.4
 - [x] T28 (W-γ) Commands (§10.2), the rules commands (§7.4) and the audit (§12.5) — plan T28; AC S.5, 5.7.1, 5.7.2, 5.4.13 command half
-- [ ] T29 (W-δ) Daemon wiring: engine steps, the policy at boot, boot reconcile (§3.17) — plan T29; AC 5.5.12 wiring, 5.4.1 boot half
+- [x] T29 (W-δ) Daemon wiring: engine steps, the policy at boot, boot reconcile (§3.17) — plan T29; AC 5.5.12 wiring, 5.4.1 boot half
 - [x] T30 (W-ε) Metrics (§10.5) — plan T30; AC S.6
 
 **Checkpoint W:** tsc + tests green, commit

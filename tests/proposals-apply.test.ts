@@ -106,6 +106,16 @@ test("C.6 policy_rule: one rule row with created_by proposal:att:<id>; no store 
   expect(rawRow(r2, p2.id!).resolvedAt).toBeUndefined();
 });
 
+test("C.6 policy_rule: a rule store that throws keeps the item open with the reason (fail closed, never a crash)", async () => {
+  const r = rig({ policyRules: true, addPolicyRule: () => { throw new Error("/x is not a project folder under the work root"); } });
+  const p = await raiseRuleProposal(r.deps, { project: "gold", kind: "policy_rule", policy: { tool: "Bash", pattern: "git push", effect: "ask" }, why: "w", evidence: r.ids });
+  const res = await applyProposal(r.deps, rowOf(r, p.id!), T0 + 1);
+  expect(res.ok).toBe(false);
+  expect(res.text).toContain("not a project folder");
+  expect(rawRow(r, p.id!).resolvedAt).toBeUndefined();
+  expect(outcomes(r)).not.toContain("applied");
+});
+
 test("C.6 a stale hash refuses and writes nothing; a resolved item refuses", async () => {
   const r = rig();
   const p = await ruleLine(r);

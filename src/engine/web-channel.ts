@@ -12,6 +12,7 @@ import { basename } from "node:path";
 import { saveInbound, withAttachments, type AttachedFile } from "./files";
 import { handleMessage, type PipelineDeps } from "./pipeline";
 import type { EfficiencyWiring } from "./efficiency-boot";
+import type { DeployFrontendDeps } from "./deploy-boot";
 import { parseOrder } from "./orders";
 import { ledgerIndexStore, sharedCodebaseMemoryIndexer } from "./codebase-memory";
 import {
@@ -191,7 +192,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring }): WebChannel {
+export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -359,6 +360,10 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
         ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook } : {}), // /usage spend block (W4 §11.1)
         ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
         ...(opts.efficiency?.replay ? { replay: opts.efficiency.replay } : {}), // /replay run|stop (W4 §11.3)
+        ...(opts.deployFront?.commands ? { deploy: opts.deployFront.commands } : {}), // /deploy, /hosts (W5 §10.2)
+        ...(opts.deployFront?.rulesChanged ? { rulesChanged: opts.deployFront.rulesChanged } : {}),
+        ...(opts.deployFront?.audit ? { audit: opts.deployFront.audit } : {}),
+        ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}),
         ...(opts.memory ? { memory: opts.memory } : {}), // /memory views and /correct in the chat box, as on Telegram (W7 §11)
         // The task history (ADR-0067): /find, /remember and /forget, as on Telegram.
         ...(opts.engine.history ? { history: opts.engine.history } : {}),
@@ -614,7 +619,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     async attentionAction(id, action) {
       const { ledger, registry, todo, trace, cfg } = opts.engine;
-      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}), ...(opts.pr?.deps ? { deps: opts.pr.deps } : {}), ...(opts.pr?.links ? { links: opts.pr.links() } : {}), ...(opts.pr?.proposals ? { proposals: opts.pr.proposals } : {}), ...(opts.pr?.memoryTidy ? { memoryTidy: opts.pr.memoryTidy } : {}) }, id, action, Date.now());
+      const r = await applyAttentionAction({ ledger, registry, todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(opts.deployFront?.attention ? { deploy: opts.deployFront.attention } : {}), ...(cfg.engineTimeouts ? { worktreeRemoveMs: cfg.engineTimeouts.worktreeRemoveMs } : {}), ...(opts.pr?.deps ? { deps: opts.pr.deps } : {}), ...(opts.pr?.links ? { links: opts.pr.links() } : {}), ...(opts.pr?.proposals ? { proposals: opts.pr.proposals } : {}), ...(opts.pr?.memoryTidy ? { memoryTidy: opts.pr.memoryTidy } : {}) }, id, action, Date.now());
       opts.bus?.mirror("web", { kind: "notice", text: `attention #${id}: ${r.text} (web console)` });
       return r;
     },
@@ -674,11 +679,11 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     },
     projects() {
       const { ledger, registry, cfg } = opts.engine;
-      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder }), Date.now(), PAGE_MAX);
+      return projectSummaries(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), Date.now(), PAGE_MAX);
     },
     async project(name) {
       const { ledger, registry, cfg } = opts.engine;
-      const v = await projectView(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder }), name, Date.now());
+      const v = await projectView(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), name, Date.now());
       return v ? { ...v, snoozeHours: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
     },
     toolControl(sessionId, toolUseId, action) {

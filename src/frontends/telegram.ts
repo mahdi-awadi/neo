@@ -36,6 +36,7 @@ import type { DispatchDeps } from "../engine/dispatch";
 import { routeReply, answerDecision } from "../engine/reply-routing";
 import { answerEngineDecision } from "../engine/engine-decisions";
 import { handleDeployTap, type TelegramDeployCards } from "../engine/deploy-taps";
+import type { DeployFrontendDeps } from "../engine/deploy-boot";
 import type { DeployRunner } from "../engine/deploy-runner";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
@@ -288,7 +289,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> } },
+  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -333,7 +334,7 @@ export function createTelegramBot(
   // The plan registry (ADR-0019): plan taps, and the loops this bot starts (only where a card can be posted).
   const planDeps = () => planDepsFrom({ ledger, postPlan: reload?.postPlan, editPlan: reload?.editPlan, trace, todo: reload?.todo, registry }, cfg.plans);
   const loopPlans = reload?.postPlan ? planDeps() : undefined;
-  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(reload?.pr?.deps ? { deps: reload.pr.deps } : {}), ...(reload?.pr?.links ? { links: reload.pr.links() } : {}), ...(reload?.pr?.proposals ? { proposals: reload.pr.proposals } : {}), ...(reload?.pr?.memoryTidy ? { memoryTidy: reload.pr.memoryTidy } : {}) });
+  const attentionDeps = () => ({ ledger, registry, todo: reload?.todo, trace, snoozeMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours * 3_600_000, verifyCfg: cfg.verify, ...(reload?.deployFront?.attention ? { deploy: reload.deployFront.attention } : {}), ...(reload?.pr?.deps ? { deps: reload.pr.deps } : {}), ...(reload?.pr?.links ? { links: reload.pr.links() } : {}), ...(reload?.pr?.proposals ? { proposals: reload.pr.proposals } : {}), ...(reload?.pr?.memoryTidy ? { memoryTidy: reload.pr.memoryTidy } : {}) });
   /** Trace an operator line (spec §4.1). Contained (ADR-0010): a trace fault costs the thread, never
    *  the message — without a cause the pipeline records the line itself, as before. */
   const inbound = (chatId: number, text: string, msg?: TracedMessage, threadId?: number): Cause | undefined => {
@@ -555,6 +556,7 @@ export function createTelegramBot(
     tools: reload?.tools, // the tool_api relay (ADR-0044): operator surfaces only
     history: reload?.history, // history_search + remember (ADR-0067): operator surfaces only
     verify: reload?.verify, // W1 verification hub (ADR-0085): operator dispatches only, never ingress
+    ...(reload?.deployTools ? { deploy: reload.deployTools } : {}), // W5 T25: the worker deploy tools, operator paths only
     consult: reload?.consult, // W1 no-progress diagnosis (ADR-0085 §6.7)
     ...(reload?.efficiency?.archive ? { archive: reload.efficiency.archive } : {}), // W4 §6.4: the PreCompact archive
     ...(reload?.efficiency?.spendBook ? { spendBook: reload.efficiency.spendBook } : {}), // W4 §6.2: the journal's session facts
@@ -690,6 +692,10 @@ export function createTelegramBot(
     ...(reload?.efficiency?.spendSince !== undefined ? { spendSince: reload.efficiency.spendSince } : {}),
     ...(reload?.efficiency?.replay ? { replay: reload.efficiency.replay } : {}), // /replay run|stop (W4 §11.3)
     isAdmin: (id) => admin.isAdmin(id), // /incidents and /incident are admin-only (W2 §8.1)
+    ...(reload?.deployFront?.commands ? { deploy: reload.deployFront.commands } : {}), // /deploy, /hosts (W5 §10.2)
+    ...(reload?.deployFront?.rulesChanged ? { rulesChanged: reload.deployFront.rulesChanged } : {}), // /rules recompiles the policy
+    ...(reload?.deployFront?.audit ? { audit: reload.deployFront.audit } : {}), // /audit
+    ...(reload?.deployFront?.targets ? { deployTargets: reload.deployFront.targets } : {}), // /project environments
     ...(replyTo ? { replyTo } : {}),
   });
   // One command answer with the buttons its result carries. An async command (/project) is sent when

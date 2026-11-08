@@ -301,10 +301,10 @@ function transition(d: DeployRunnerDeps, row: DeployRow, to: DeployState, patch:
   return true;
 }
 
-async function editCard(d: DeployRunnerDeps, id: number): Promise<void> {
+async function editCard(d: DeployRunnerDeps, id: number, ctx?: { armed?: boolean }): Promise<void> {
   try {
     const r = d.ledger.deployById(id);
-    if (r) await d.cards.edit(r);
+    if (r) await d.cards.edit(r, ctx);
   } catch { /* a failed edit leaves old buttons; the state refuses a stale tap */ }
 }
 
@@ -517,6 +517,7 @@ export async function operatorAnswer(
       if (row.state !== "needs_operator") return no(`Deploy #${row.id} is ${row.state}; nothing to roll back.`);
       if (!row.prevDigests || Object.keys(row.prevDigests).length === 0) return no("There are no previous images to roll back to.");
       armed.set(row.id, { at: now, by });
+      await editCard(d, row.id, { armed: true });
       return { ok: true, text: `Rollback armed for deploy #${row.id}. The app returns to its previous images over the migrated database. Tap Confirm within ${Math.round(d.cfg().breakGlassConfirmMs / 60_000)} min.` };
     }
     case "rollback_confirm": {

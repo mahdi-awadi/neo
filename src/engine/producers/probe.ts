@@ -129,6 +129,19 @@ export async function probeHealth(o: { url: string; timeoutMs: number; now: numb
   return r.ok ? { at: o.now, ok: true } : { at: o.now, ok: false, error: r.error };
 }
 
+/** The sha an environment's version URL shows now (the deploy runner's confirmation read, W5): the same bounded GET and
+ *  dot-path read as the probe, with no git. A failed read, a redirect or a value that is not a plain hex sha is undefined. */
+export async function fetchDeployedSha(o: { url: string; path?: string; timeoutMs: number; fetch?: Fetcher }): Promise<string | undefined> {
+  const r = await get(o.fetch ?? fetch, o.url, o.timeoutMs, true);
+  if (!r.ok) return undefined;
+  try {
+    const value = shaAt(JSON.parse(r.body), o.path ?? DEFAULT_DEPLOYED_VERSION_PATH);
+    return typeof value === "string" && SHA_RE.test(value) ? value.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The deployed-version probe for one repo. `branch` is the deploy branch (config `deployBranch`, else
  *  the git producer's base branch); undefined = none known, an error. */
 export async function probeDeploy(o: { read: GitRead; folder: string; cfg: ProjectCfg; branch: string | undefined; timeoutMs: number; now: number; fetch?: Fetcher }): Promise<DeployMeta> {

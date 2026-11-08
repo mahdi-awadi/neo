@@ -302,6 +302,18 @@ test("console: an unknown action or deploy is refused; a runner refusal is a 409
   expect((await r.json() as any).text).toContain("superseded");
 });
 
+test("console: the card's own action names reach the runner under the runner's names (rollback, rollbackConfirm, keep, retry)", async () => {
+  const w = webRig();
+  const row = proposed(w.ledger);
+  for (const [sent, got] of [["rollback", "rollback_app"], ["rollbackConfirm", "rollback_confirm"], ["keep", "keep_live"], ["retry", "retry_rollback"], ["handled", "handled"]] as const) {
+    w.answers.length = 0;
+    const r = await w.post("/api/deploy/answer", { id: row.id, action: sent, hash: row.manifestHash });
+    expect(r.status).toBe(200);
+    expect(w.answers[0]!.a.action).toBe(got);
+  }
+  expect((await w.post("/api/deploy/answer", { id: row.id, action: "toString", hash: row.manifestHash })).status).toBe(400);
+});
+
 test("console: GET /api/deploys/:id returns the card view with the full hash; bad ids are refused", async () => {
   const w = webRig();
   const row = proposed(w.ledger);

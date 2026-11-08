@@ -440,7 +440,13 @@ async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Pr
     const { tool, pattern, effect } = b;
     if (typeof tool !== "string" || typeof pattern !== "string" || (effect !== "ask" && effect !== "deny")) return no("proposal refused: its text is not valid");
     if (!rules.addPolicyRule) return no("governor rules are not available");
-    const id = rules.addPolicyRule({ folder, tool, pattern, effect, createdBy: `proposal:${ref}` });
+    let id: number;
+    try {
+      id = rules.addPolicyRule({ folder, tool, pattern, effect, createdBy: `proposal:${ref}` });
+    } catch (e) {
+      // The rule store refused (not a project folder, an invalid matcher, a failed write): the item stays open with the reason.
+      return no(`the governor rule was not added: ${errMsg(e)}`);
+    }
     done = `governor rule #${id} added (${tool} ${pattern} → ${effect})`;
     where = `the governor rules: ${tool} ${pattern} → ${effect}`;
     text = `${tool} ${pattern} → ${effect}`;

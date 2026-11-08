@@ -50,6 +50,7 @@ import { freezeAndReconcile } from "./verify-hub";
 import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
 import { renderAudit, type AuditCheck } from "./audit";
+import type { DeployTarget } from "./deploy-types";
 import type { DeployRunner } from "./deploy-runner";
 import type { HostHeartbeat } from "./host-heartbeat";
 import { ENVIRONMENTS, type Environment } from "./deploy-types";
@@ -142,6 +143,8 @@ export interface CommandDeps {
   rulesChanged?: () => void;
   /** `/audit`: the daemon builds `runAudit` with its paths and config. Absent → unavailable. */
   audit?: () => AuditCheck[];
+  /** The registry's deploy targets per project (the `/project` page's environments). Absent = none. */
+  deployTargets?: (project: string) => readonly DeployTarget[];
 }
 
 /** What `/replay` needs from the daemon. `run` starts a batch in the background and answers at once. */
@@ -583,7 +586,7 @@ async function projectCommand(args: string, deps: CommandDeps, now: number): Pro
   try {
     const maxLines = (deps.cfg?.attention ?? DEFAULT_ATTENTION_CFG).listLines;
     const consoleUrl = deps.cfg?.publicUrl || undefined;
-    const d = projectDeps({ ledger: deps.ledger, registry: deps.registry, cfg: deps.cfg ?? {}, neoFolder: deps.neoFolder, read: deps.gitRead });
+    const d = projectDeps({ ledger: deps.ledger, registry: deps.registry, cfg: deps.cfg ?? {}, neoFolder: deps.neoFolder, read: deps.gitRead, ...(deps.deployTargets ? { deployTargets: deps.deployTargets } : {}) });
     const [name, sub] = args.split(/\s+/).filter(Boolean);
     if (!name) {
       const r = projectSummaries(d, now, Math.max(1, maxLines - 1));

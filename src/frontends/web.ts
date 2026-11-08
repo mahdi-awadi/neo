@@ -10,6 +10,8 @@ import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
 import { cardView } from "../engine/deploy-card";
+import { RUNNER_ACTION } from "../engine/deploy-taps";
+import type { DeployFrontendDeps } from "../engine/deploy-boot";
 import { ENVIRONMENTS, type Environment } from "../engine/deploy-types";
 import type { AdminStore } from "../engine/admin";
 import type { SessionStore } from "../engine/web-session";
@@ -84,6 +86,8 @@ export interface WebAppDeps {
   memory?: MemoryViewDeps;
   /** The deploy cards (W5 §10.1): the runner's `answer` and `status`, and the host acknowledge. Absent → the routes answer 503. */
   deploy?: { runner: Pick<DeployRunner, "answer" | "status">; hosts?: { acknowledge(name: string, by: string): string } };
+  /** The W5 command, rules, audit, attention and target seams, shared with Telegram (the daemon builds one bag). */
+  deployFront?: DeployFrontendDeps;
 }
 
 export interface WebApp {
@@ -92,7 +96,7 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}) });
+  const channel: WebChannel = createWebChannel({ engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
@@ -143,12 +147,14 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (req.method === "POST" && path === "/api/deploy/answer") {
       const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; hash?: unknown };
       if (typeof body.id !== "number" || !Number.isSafeInteger(body.id) || typeof body.action !== "string" || typeof body.hash !== "string") return bad(400, "id, action and hash required");
-      if (!WEB_DEPLOY_ACTIONS.includes(body.action as DeployCardAction)) return bad(400, "unknown action");
+      // The console's buttons carry the card's action names (rollback, keep, retry); the runner's names pass too.
+      const action = (Object.hasOwn(RUNNER_ACTION, body.action) ? RUNNER_ACTION[body.action as keyof typeof RUNNER_ACTION] : body.action) as DeployCardAction;
+      if (!WEB_DEPLOY_ACTIONS.includes(action)) return bad(400, "unknown action");
       const row = ledger.deployById(body.id);
       if (!row) return bad(404, "no such deploy");
       // The console holds the whole hash; a short or wrong one is a card that is out of date.
       if (body.hash !== row.manifestHash) return bad(409, "This card is out of date. Reload the deploy.");
-      const out = await dep.runner.answer(row.id, { action: body.action as DeployCardAction, hash: body.hash, by: String(uid), surface: "web", ref: `web:${uid}` });
+      const out = await dep.runner.answer(row.id, { action, hash: body.hash, by: String(uid), surface: "web", ref: `web:${uid}` });
       return Response.json(out, { status: out.ok ? 200 : 409, ...NO_STORE });
     }
     if (req.method === "GET" && path === "/api/hosts") {
@@ -170,7 +176,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     return bad(404, "not found");
   }
 
-  const deployView = (r: DeployRow) => ({ id: r.id, project: r.project, env: r.env, state: r.state, hash: r.manifestHash, card: cardView(r, Date.now()) });
+  const deployView = (r: DeployRow) => ({ id: r.id, project: r.project, env: r.env, state: r.state, hash: r.manifestHash, card: cardView(r, Date.now(), r.state === "needs_operator" ? { armed: true } : undefined) });
 
   // The web request is a unit of work (ADR-0010): a throw in any route is reported and answered with
   // a 500 — it never reaches Bun.serve's error page or the process.

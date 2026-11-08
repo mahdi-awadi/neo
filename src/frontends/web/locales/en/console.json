@@ -593,6 +593,7 @@
         "reject": "Reject",
         "confirm": "Confirm break-glass",
         "rollback": "Roll back app",
+        "rollbackConfirm": "Confirm rollback",
         "keep": "Keep",
         "handled": "Handled by me",
         "retry": "Retry rollback"

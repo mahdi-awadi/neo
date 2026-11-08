@@ -8,17 +8,17 @@ import type { DeployRow } from "./ledger";
 import type { DeployState } from "./deploy-types";
 import { TELEGRAM_MAX } from "./format";
 
-export type CardAction = "approve" | "reject" | "confirm" | "rollback" | "keep" | "handled" | "retry";
+export type CardAction = "approve" | "reject" | "confirm" | "rollback" | "rollbackConfirm" | "keep" | "handled" | "retry";
 
 /** One letter per action; the callback data is `dep:<letter>:<id>:<hash12>`. */
 export const CARD_LETTERS: Record<CardAction, string> = {
-  approve: "a", reject: "r", confirm: "c", rollback: "b", keep: "k", handled: "h", retry: "t",
+  approve: "a", reject: "r", confirm: "c", rollback: "b", rollbackConfirm: "f", keep: "k", handled: "h", retry: "t",
 };
 const ACTION_BY_LETTER = new Map<string, CardAction>(
   (Object.entries(CARD_LETTERS) as Array<[CardAction, string]>).map(([a, l]) => [l, a]),
 );
 const BUTTON_LABEL: Record<CardAction, string> = {
-  approve: "✅ Approve", reject: "✖ Reject", confirm: "⚠️ Confirm break-glass", rollback: "↩ Roll back app",
+  approve: "✅ Approve", reject: "✖ Reject", confirm: "⚠️ Confirm break-glass", rollback: "↩ Roll back app", rollbackConfirm: "⚠️ Confirm rollback",
   keep: "Keep", handled: "Handled by me", retry: "🔁 Retry rollback",
 };
 const HASH_LEN = 12;
@@ -63,6 +63,8 @@ const BUTTONS_BY_STATE: Partial<Record<DeployState, CardAction[]>> = {
 };
 function actionsFor(row: DeployRow, ctx?: CardContext): CardAction[] {
   if (row.state === "proposed" && row.breakGlass && ctx?.armed) return ["confirm", "reject"];
+  // "Roll back app" arms the rollback; "Confirm rollback" (spec 8.6) must follow within breakGlassConfirmMs.
+  if (row.state === "needs_operator" && ctx?.armed) return ["rollback", "rollbackConfirm", "keep", "handled"];
   return BUTTONS_BY_STATE[row.state] ?? [];
 }
 
