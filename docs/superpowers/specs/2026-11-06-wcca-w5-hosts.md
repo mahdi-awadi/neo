@@ -1665,7 +1665,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 **Checkpoint W:** tsc + tests green, commit
 
 - [x] T31 (D) The local end-to-end harness, opt-in (§14 H) — plan T31; AC H.1
-- [ ] T32 (D) Docs: runbook, CONFIG, HISTORY, ADR status lines, superseded notes, CONTEXT terms (§19, §20) — plan T32
+- [x] T32 (D) Docs: runbook, CONFIG, HISTORY, ADR status lines, superseded notes, CONTEXT terms (§19, §20) — plan T32
 - [x] T33 (D) Final planner review, security scan and review, fixes test-first — plan T33
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054). The reload, any push or

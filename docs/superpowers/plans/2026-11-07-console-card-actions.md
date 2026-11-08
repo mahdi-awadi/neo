@@ -732,8 +732,8 @@ Covers AC9.1 and AC7.3; confirms the whole spec.
 - [ ] **Step 4: Run `bunx tsc --noEmit` and the full `bun test`.** Expected: PASS.
 - [ ] **Step 5: Run `/security-scan` on the branch** (this change touches auth and input handling) and fix every new
   high or critical finding.
-- [ ] **Step 6: Send the four screenshots to Neo with `send_file`**, with one line per screenshot.
-- [ ] **Step 7: Commit:** `test(console): real-browser check of the card actions in EN and AR (ADR-0102)`.
+- [x] **Step 6: Send the four screenshots to Neo with `send_file`**, with one line per screenshot.
+- [x] **Step 7: Commit:** `test(console): real-browser check of the card actions in EN and AR (ADR-0102)`.
 
 After Task 11 the work is built on `dev`, not live (ADR-0054). It goes live when the operator restarts Neo. Then the
 migration runs with its backup, boot closes approvals left open, and open console tabs need one fresh page load.
