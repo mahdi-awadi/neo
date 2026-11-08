@@ -1,5 +1,5 @@
 // Per-order brief sections (WCCA W1, spec §6.4 and §6.8, ADR-0085). Pure: text in, text out.
-// Both sections are engine blocks: `history/extract.ts` strips them from the task history using the markers
+// These sections are engine blocks: `history/extract.ts` strips them from task history using the markers
 // exported here. The verification section is appended after the brief when the project's mode is not `off`;
 // the verbatim section carries the operator's own words when `verbatimOrder` is on.
 import type { AcceptanceItem } from "./acceptance";
@@ -10,13 +10,30 @@ import {
   BIG_HEAD, BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
   QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, STANDARD_HEAD, standingRulesBlock,
 } from "./standing-rules";
-import type { RequiredKind, WorkKind } from "./verdict";
+import type { OrderVerdict, RequiredKind, WorkKind } from "./verdict";
 import type { Frozen } from "./verify-policy";
 
 export const VERIFICATION_START = "## Verification (Neo)";
 export const VERIFICATION_END = "(end of Neo's verification rules)";
 export const VERBATIM_START = "## Operator's order (verbatim)";
 export const VERBATIM_END = "(end of the operator's order)";
+export const RECOVERY_START = "## Resumed after an abnormal end";
+export const RECOVERY_END = "(end of Neo's recovery notice)";
+
+/** Only typed state selects fixed wording: prior output/reasons never become instructions. */
+export function recoverySection(facts?: { ok?: boolean; timedOut?: boolean; verdict?: OrderVerdict }): string | undefined {
+  const reason = facts?.timedOut === true ? "The previous run of this project was stopped by the stall limit."
+    : facts?.ok === false ? "The previous run of this project ended unsuccessfully."
+    : facts?.verdict === "unreported" ? "The previous run of this project ended without a report."
+    : facts?.verdict === "stale" ? "The previous run's verification no longer matches its HEAD."
+    : undefined;
+  if (!reason) return undefined;
+  return [
+    RECOVERY_START,
+    `${reason} Before repeating any outside action (push, PR, deploy, message), check the working tree, \`git log\` and the relevant GitHub state for what already happened; continue from confirmed state under the current order's permissions.`,
+    RECOVERY_END,
+  ].join("\n");
+}
 
 /** The nudge a worker gets when it ended without calling `report` (one report finish turn). */
 export const REPORT_FINISH =
@@ -144,6 +161,8 @@ export interface BriefParts {
   codebaseLine?: string;
   /** The operator's own words section. */
   verbatim?: string;
+  /** Fixed recovery context from the project's previous abnormal end. */
+  recovery?: string;
   /** The context-handoff note. */
   handoff?: string;
   /** The notes block, or the held live notes on a kept resume. Carries its own trailing blank line. */
@@ -166,7 +185,7 @@ export interface AssembledBrief {
 
 /** The one brief assembly.
  *  - `brief`: today's dispatch bytes. Prefixes stack in the order they were added: the codebase-memory line, the handoff,
- *    the tools hint, the notes, the memory, then the sized brief, then the verbatim and verification sections.
+ *    the tools hint, the notes, the memory, then the sized brief, then verbatim, recovery and verification sections.
  *    `tools` and `notes` carry their own trailing blank line, as their builders always returned them.
  *  - `system`: the body (spec §5.2 order, each part once, a blank line between, a missing part leaves no gap). Claude gets
  *    the rules block as `systemAppend`; Codex gets it in front of the body on a new thread. */
@@ -178,10 +197,10 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
     if (p.tools) out = p.tools + out;
     if (p.handoff) out = `${p.handoff}\n\n${out}`;
     if (p.codebaseLine) out = `${p.codebaseLine}\n\n${out}`;
-    const after = [p.verbatim, p.verification].filter((x): x is string => !!x);
+    const after = [p.verbatim, p.recovery, p.verification].filter((x): x is string => !!x);
     return { prompt: after.length > 0 ? `${out}\n\n${after.join("\n\n")}` : out };
   }
-  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.handoff, p.notes, p.tools, p.memory, p.verification]
+  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.verification]
     .filter((x): x is string => !!x)
     .map((x) => x.trimEnd())
     .join("\n\n");

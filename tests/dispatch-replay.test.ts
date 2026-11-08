@@ -105,6 +105,22 @@ function replayOpts(p: ReturnType<typeof project>, over: Record<string, unknown>
   return { batch: "b1", todoId: 7, baseSha: p.base, policyHash: "pol1", verifyMode: "enforce" as VerifyMode, worktreeRoot: p.wtRoot, runId: 3, ...over };
 }
 
+test("recovery notice: replay never receives its canonical project's abnormal-end context", async () => {
+  const p = project();
+  const { d, ledger } = makeDeps();
+  ledger.recordEvent("dispatch_end", { folder: p.dir, at: Date.now() - 10, data: { ok: false, verdict: "unreported" } });
+  const drive = drivenStart();
+  try {
+    await dispatchToProject("proj", "replay task", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+    await wait();
+    expect(drive.ctl.order!.task).toContain("replay task");
+    expect(drive.ctl.order!.task).not.toContain("## Resumed after an abnormal end");
+  } finally {
+    drive.ctl.resolve?.(good);
+    await wait(80);
+  }
+});
+
 test("a replay runs in a worktree at the recorded base on replay/<batch>-<todo>, the operator's folder untouched", async () => {
   const p = project();
   const { d, ledger } = makeDeps();

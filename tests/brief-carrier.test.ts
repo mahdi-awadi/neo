@@ -1,6 +1,6 @@
 // WCCA W4 T12 (ADR-0091): the rules block, the order bodies and the one brief assembly (AC P.1, P.2, P.3).
 import { expect, test } from "bun:test";
-import { assembleBrief, orderBody, type BriefParts } from "../src/engine/brief-sections";
+import { assembleBrief, orderBody, recoverySection, RECOVERY_START, type BriefParts } from "../src/engine/brief-sections";
 import { briefForSize, codebaseMemoryLine } from "../src/engine/dispatch";
 import { ORDER_SIZES } from "../src/engine/order-size";
 import {
@@ -8,6 +8,25 @@ import {
 } from "../src/engine/standing-rules";
 
 const TASK = "Fix the login redirect.";
+
+test("recovery notice stays once in per-order context for both carriers and providers", () => {
+  const recovery = recoverySection({ ok: false })!;
+  for (const carrier of ["brief", "system"] as const) {
+    for (const provider of ["claude", "codex"] as const) {
+      for (const resumedCodexThread of [false, true]) {
+        const parts: BriefParts = { size: "big", task: TASK, verbatim: "VERBATIM", recovery, handoff: "HANDOFF", verification: "VERIFY", resumedCodexThread };
+        const out = assembleBrief(parts, carrier, provider);
+        const without = assembleBrief({ ...parts, recovery: undefined }, carrier, provider);
+        expect(out.systemAppend).toBe(without.systemAppend);
+        expect(out.systemAppend ?? "").not.toContain(RECOVERY_START);
+        expect(out.prompt.split(RECOVERY_START)).toHaveLength(2);
+        expect(out.prompt.indexOf("VERBATIM")).toBeLessThan(out.prompt.indexOf(RECOVERY_START));
+        expect(out.prompt.indexOf(RECOVERY_START)).toBeLessThan(out.prompt.indexOf(carrier === "brief" ? "VERIFY" : "HANDOFF"));
+        expect(assembleBrief(parts, carrier, provider)).toEqual(out);
+      }
+    }
+  }
+});
 
 /** Today's big brief, cut from the baseline paragraph to the end of the stay-alive paragraph. */
 function sliceOfBig(): string {

@@ -5,7 +5,7 @@
 // builder breaks that test, not the index.
 import { createHash } from "node:crypto";
 import { CONTINUATION_MARK } from "../todo-title";
-import { LEG_END, LEG_START, VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
+import { LEG_END, LEG_START, RECOVERY_END, RECOVERY_START, VERBATIM_END, VERBATIM_START, VERIFICATION_END, VERIFICATION_START } from "../brief-sections";
 import { TRAILERS_END, TRAILERS_START } from "../trailers";
 import { normalize } from "./normalize";
 
@@ -121,6 +121,7 @@ const ENGINE_BLOCKS: Array<{ builder: string; re: RegExp }> = [
   { builder: "lanePreamble", re: /^SIDE LANE \([a-z-]+\) — [^\n]*\(lane "queue"\)\./gm },
   // brief-sections.ts, appended after the brief (WCCA W1, spec §6.4): built from the exported markers.
   { builder: "verbatimSection", re: between(VERBATIM_START, VERBATIM_END) },
+  { builder: "recoverySection", re: between(RECOVERY_START, RECOVERY_END) },
   { builder: "verificationSection", re: between(VERIFICATION_START, VERIFICATION_END) },
   // trailers.ts trailersSection (WCCA W7, spec §8.3): the per-order commit trailer lines, after the brief.
   { builder: "trailersSection", re: between(TRAILERS_START, TRAILERS_END) },

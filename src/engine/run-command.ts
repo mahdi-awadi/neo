@@ -74,27 +74,49 @@ export interface RunCommandOpts {
   signal?: AbortSignal;
 }
 
-/** Read a stream to its end, keeping at most `max` chars (the head) and draining the rest. */
-async function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): Promise<{ text: string; truncated: boolean }> {
-  if (!stream) return { text: "", truncated: false };
+/** Drain ordinary output; a stopped child's inherited pipes cannot hold the result open. */
+function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void } {
   const dec = new TextDecoder();
   let text = "";
   let truncated = false;
-  try {
-    for await (const chunk of stream) {
-      if (truncated) continue;
-      text += dec.decode(chunk, { stream: true });
-      if (text.length > max) {
-        text = text.slice(0, max);
-        truncated = true;
-      }
-    }
+  let finished = false;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let resolve!: (result: { text: string; truncated: boolean }) => void;
+  const result = new Promise<{ text: string; truncated: boolean }>(done => { resolve = done; });
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
     if (!truncated) text += dec.decode();
-  } catch {
-    // a broken pipe ends the read; keep what we have
-  }
-  if (truncated) text += `\n[output truncated at ${max} chars]`;
-  return { text, truncated };
+    resolve({ text: truncated ? `${text}\n[output truncated at ${max} chars]` : text, truncated });
+  };
+  const pump = async (): Promise<void> => {
+    try {
+      if (!stream) return;
+      reader = stream.getReader();
+      while (!finished) {
+        const { value, done } = await reader.read();
+        if (done || finished) return;
+        if (truncated) continue;
+        text += dec.decode(value, { stream: true });
+        if (text.length > max) {
+          text = text.slice(0, max);
+          truncated = true;
+        }
+      }
+    } catch {
+      // A broken pipe ends the read; keep what we have.
+    } finally {
+      try { reader?.releaseLock(); } catch { /* a failed stream must not replace the result */ }
+      finish();
+    }
+  };
+  void pump();
+  return { result, cancel() {
+    if (finished) return;
+    try { void reader?.cancel().catch(() => {}); } catch { /* keep already captured output */ }
+    // Cancellation can reject or never settle; neither can extend a stopped run's deadline.
+    finish();
+  } };
 }
 
 export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<RunCommandResult> {
@@ -128,19 +150,35 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
 
   let timedOut = false;
   let stopped = false;
+  let parentExited = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const stdout = capture(proc.stdout, max);
+  const stderr = capture(proc.stderr, max);
+  const finishStoppedOutput = (): void => {
+    if (!stopped || !parentExited) return;
+    // Preserve final group cleanup even when pipe cancellation lets us clear the grace timer early.
+    signalGroup("SIGKILL");
+    stdout.cancel();
+    stderr.cancel();
+  };
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     signalGroup("SIGTERM");
     killTimer = setTimeout(() => signalGroup("SIGKILL"), cfgDefault.killGraceMs);
+    finishStoppedOutput();
   };
+  const exit = proc.exited.then(code => {
+    parentExited = true;
+    finishStoppedOutput();
+    return code;
+  });
   const timer = startLimitTimer(timeoutMs, () => { timedOut = true; stop(); }); // 0 = no limit, no timer
   const onAbort = (): void => stop();
   if (opts.signal?.aborted) stop();
   else opts.signal?.addEventListener("abort", onAbort, { once: true });
 
-  const [exited, out, err] = await Promise.all([proc.exited, capture(proc.stdout, max), capture(proc.stderr, max)]);
+  const [exited, out, err] = await Promise.all([exit, stdout.result, stderr.result]);
   if (timer) clearTimeout(timer);
   if (killTimer) clearTimeout(killTimer);
   opts.signal?.removeEventListener("abort", onAbort);

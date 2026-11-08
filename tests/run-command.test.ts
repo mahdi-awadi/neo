@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { afterEach, expect, test, spyOn } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -100,3 +100,81 @@ test("readRunCommandCfg keeps defaults for bad values", () => {
   expect(readRunCommandCfg({ timeoutMs: Infinity })).toEqual(DEFAULT_RUN_COMMAND_CFG);
   expect(readRunCommandCfg({ timeoutMs: 1000, maxOutputChars: 50, killGraceMs: 10 })).toEqual({ timeoutMs: 1000, maxOutputChars: 50, killGraceMs: 10 });
 });
+
+/** Own the escaped process explicitly: a command group cannot kill another session. */
+async function escapedPipes(parentExits: boolean, abort: boolean) {
+  const dir = mkdtempSync(join(tmpdir(), "rc-escaped-"));
+  const pidFile = join(dir, "pid");
+  const readyFile = join(dir, "ready");
+  const ac = new AbortController();
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (abort) abortTimer = setTimeout(() => ac.abort(), 300);
+    const r = await runCommand(["sh", "-c", `
+      setsid sh -c 'echo $$ > "$PID_FILE"; printf escaped-out; printf escaped-err >&2; touch "$READY_FILE"; sleep 3' &
+      while [ ! -f "$READY_FILE" ]; do sleep 0.01; done
+      ${parentExits ? "exit 0" : "wait"}
+    `], { cwd, timeoutMs: abort ? 0 : 300, signal: ac.signal, env: { PID_FILE: pidFile, READY_FILE: readyFile } });
+    expect(existsSync(readyFile)).toBe(true);
+    expect(r.exit).toBeNull();
+    expect(r.timedOut).toBe(!abort);
+    expect(r.stdout).toContain("escaped-out");
+    expect(r.stderr).toContain("escaped-err");
+    expect(r.durationMs).toBeLessThan(1500); // never wait for the escaped child's three-second pipe closure
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer);
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      if (pid > 1) { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const parentExits of [false, true]) {
+  for (const abort of [false, true]) {
+    test(`${abort ? "abort" : "timeout"} completes with escaped output pipes when parent ${parentExits ? "already exited" : "exits after stop"}`, () => escapedPipes(parentExits, abort));
+  }
+}
+
+test("an already aborted command stops without reporting a timeout", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const r = await runCommand(["sleep", "3"], { cwd, signal: ac.signal, timeoutMs: 0 });
+  expect(r.exit).toBeNull();
+  expect(r.timedOut).toBe(false);
+  expect(r.durationMs).toBeLessThan(1500);
+});
+
+test("explicit zero timeout preserves normal output drain despite configured timeout", async () => {
+  setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, timeoutMs: 1 });
+  const r = await runCommand(["sh", "-c", "printf before; sleep 0.05; printf after; printf stderr >&2"], { cwd, timeoutMs: 0 });
+  expect(r).toMatchObject({ exit: 0, timedOut: false, stdout: "beforeafter", stderr: "stderr", truncated: false });
+});
+
+for (const cancellation of ["reject", "pending"] as const) {
+  test(`stopped capture returns with preserved capped output when cancellation is ${cancellation}`, async () => {
+    let resolveExit!: (code: number) => void;
+    const exited = new Promise<number>(resolve => { resolveExit = resolve; });
+    const streams = ["abcdefgh", "stderr"].map(text => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(text)); },
+      cancel() { return cancellation === "reject" ? Promise.reject(new Error("cancel failed")) : new Promise<void>(() => {}); },
+    }));
+    const signals: string[] = [];
+    const fake = { pid: 987654, stdout: streams[0], stderr: streams[1], exited, kill: () => {} };
+    const spawn = spyOn(Bun, "spawn").mockImplementation((() => fake) as unknown as typeof Bun.spawn);
+    const kill = spyOn(process, "kill").mockImplementation(((_pid: number, signal: string) => { signals.push(signal); if (signal === "SIGTERM") resolveExit(0); return true; }) as typeof process.kill);
+    try {
+      const r = await runCommand(["controlled-child"], { cwd, timeoutMs: 10, maxOutputChars: 4 });
+      expect(r).toMatchObject({ exit: null, timedOut: true, truncated: true });
+      expect(r.stdout).toBe("abcd\n[output truncated at 4 chars]");
+      expect(r.stderr).toBe("stde\n[output truncated at 4 chars]");
+      expect(signals).toContain("SIGKILL");
+      await Bun.sleep(0); // cancellation settles pending reads even if its own promise never settles
+      for (const stream of streams) expect(stream.locked).toBe(false);
+    } finally {
+      spawn.mockRestore();
+      kill.mockRestore();
+    }
+  });
+}

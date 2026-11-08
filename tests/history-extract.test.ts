@@ -13,6 +13,7 @@ import { lanePreamble } from "../src/engine/lanes";
 import { teamLeadPreamble } from "../src/engine/agent-teams";
 import { continuationBrief, handoffPreamble } from "../src/engine/context-policy";
 import { normalize } from "../src/engine/history/normalize";
+import { recoverySection, verbatimSection, verificationSection } from "../src/engine/brief-sections";
 
 /** What the retired memory snapshot builder put in front of a brief (ADR-0100). Old briefs in the ledger may still
  *  hold it, so the history keeps stripping it; the builder is gone, so this is a fixed sample of its output. */
@@ -22,6 +23,14 @@ const memorySnapshot = (fact: string, user?: string): string =>
   `§ ${fact}` + (user ? `\n[USER]\n§ ${user}` : "") + "\n[END MEMORY]";
 
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
+
+test("engine blocks: the real recovery builder is stripped beside verbatim and verification", () => {
+  const recovery = recoverySection({ timedOut: true })!;
+  expect(stripEngineBlocks(`${TASK}\n\n${recovery}`)).toBe(TASK);
+  const verification = verificationSection({ mode: "observe", workKind: "investigate", frozen: { kind: "none", why: "no_checks", detail: "none" }, required: [], run: "abcd1234", acceptance: [], locales: [] });
+  expect(stripEngineBlocks(`${TASK}\n\n${verbatimSection("operator words", 100)}\n\n${recovery}\n\n${verification}`)).toBe(TASK);
+  expect(stripEngineBlocks(TASK)).toBe(TASK);
+});
 
 test("shas: a short and a full sha are found", () => {
   expect(findShas("built on dev 479236d, merged as 0123456789abcdef0123456789abcdef01234567.")).toEqual([

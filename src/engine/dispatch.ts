@@ -8,8 +8,8 @@ import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
 import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock } from "./standing-rules";
-import { WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
-import { assembleBrief, legSection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
+import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { assembleBrief, legSection, recoverySection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
 import { changesetTools, type ChangesetToolDeps } from "./changeset-tool";
 import { handoffRel } from "./handoff";
 import { DEFAULT_CHANGESETS_CFG } from "./changeset-cfg";
@@ -501,6 +501,21 @@ export function operatorMessageAmong(ledger: Pick<Ledger, "messageById">, ids: R
   return undefined;
 }
 
+/** The latest end for this project, including a verdict completed after its dispatch_end event.
+ *  Read once per fresh brief; no previous text or identifiers are copied into the prompt. */
+function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">, folder: string, at: number): string | undefined {
+  const previous = ledger.eventsInWindow({ kinds: ["dispatch_end"], folder, since: 0, until: at + 1, limit: 1, newestFirst: true })[0];
+  if (!previous) return undefined;
+  const data = previous.data ?? {};
+  const rawVerdict = (previous.orderId ? ledger.orderFacts(previous.orderId).verdict : undefined) ?? data.verdict;
+  const verdict = typeof rawVerdict === "string" && (ORDER_VERDICTS as readonly string[]).includes(rawVerdict) ? rawVerdict as OrderVerdict : undefined;
+  return recoverySection({
+    ...(typeof data.ok === "boolean" ? { ok: data.ok } : {}),
+    ...(typeof data.timedOut === "boolean" ? { timedOut: data.timedOut } : {}),
+    ...(verdict ? { verdict } : {}),
+  });
+}
+
 /** Only CLAUDE.md auto-loads into a worker (verified 2026-07-08) — AGENTS.md, DESIGN.md and the
  *  rest of a project's rule/docs .md files never reach it unless the brief says so. Every
  *  dispatched brief gets this preamble so the worker (1) reads its own rules, (2) uses the
@@ -911,6 +926,10 @@ export async function dispatchToProject(
   const briefProvider = ownWork === "codex" ? "codex" : "claude";
   /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
   const parts: BriefParts = { size, task: workerTask };
+  if (!customer && !replay && !wasRunning) {
+    const recovery = faults.guard("dispatch.recovery", () => previousRecovery(deps.ledger, folder, now()), { folder });
+    if (recovery) parts.recovery = recovery;
+  }
   let systemAppend: string | undefined;
   const order: Order = {
     id: orderId,
