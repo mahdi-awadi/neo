@@ -465,7 +465,7 @@ export function createTelegramBot(
     }),
   );
   // Inbox items awaiting an operator-typed edit, keyed by chat id -> inbox item id (Slice 3).
-  const pendingInboxEdit = new Map<number, string>();
+  const pendingInboxEdit = new Map<number, { id: string; stamp?: string }>();
   // A /forget card's button (ADR-0067): token → the chat it was sent to, the ref and the reason. The tap acts
   // only in that chat, and only once.
   const pendingForget = new Map<string, { chatId: number; ref: string; reason: string }>();
@@ -500,7 +500,13 @@ export function createTelegramBot(
   async function handleDecisionTap(ctx: Context, tap: DecisionTap): Promise<void> {
     const chatId = ctx.chat?.id ?? 0;
     const dec = ledger.decisionById(tap.id);
-    if (!dec || !answerable(dec)) {
+    if (dec && !answerable(dec)) {
+      // The row is closed: the one action path says who answered it, where and when (AC3.4); the press changes nothing.
+      await answerCard(ctx, tap.id, { option: tap.kind === "option" ? tap.optIdx : 0 }, chatId);
+      await ctx.editMessageReplyMarkup().catch(() => {});
+      return;
+    }
+    if (!dec) {
       await ackCallback(ctx, "already answered");
       try {
         await ctx.editMessageReplyMarkup();
@@ -760,10 +766,11 @@ export function createTelegramBot(
     const chatId = ctx.chat.id;
 
     // A pending inbox edit takes the next message as the revised reply (not an order/command).
-    const editId = pendingInboxEdit.get(chatId);
+    const pendingEdit = pendingInboxEdit.get(chatId);
+    const editId = pendingEdit?.id;
     if (editId !== undefined && inbox) {
       pendingInboxEdit.delete(chatId);
-      const r = await cards.apply({ kind: "inbox", id: editId, action: "edit", text: ctx.message.text }, { surface: "telegram", operatorId: userId ?? 0, chatId, channelMsgId: ctx.message.message_id });
+      const r = await cards.apply({ kind: "inbox", id: editId, action: "edit", text: ctx.message.text, ...(pendingEdit?.stamp ? { stamp: pendingEdit.stamp } : {}) }, { surface: "telegram", operatorId: userId ?? 0, chatId, channelMsgId: ctx.message.message_id });
       const view = r.ok ? renderInboxItem(inbox, editId) : undefined;
       if (view) {
         const kb = inboxItemKeyboard(editId, view.item.status, view.item.draftVersion)!;
@@ -963,7 +970,7 @@ export function createTelegramBot(
           await ctx.reply("That message is no longer in the inbox.");
           return;
         }
-        pendingInboxEdit.set(chatId, id);
+        pendingInboxEdit.set(chatId, { id, ...(stamp ? { stamp } : {}) });
         await bot.api.sendMessage(chatId, "✏️ Send the revised reply as your next message — I'll stage it for sending.");
         return;
       }
@@ -1406,7 +1413,8 @@ export function createRowRedrawer(d: {
           continue;
         }
         const kb = inboxItemKeyboard(view.item.id, view.item.status, view.item.draftVersion);
-        if (!kb) d.ledger.settleCardPost(chatId, messageId, change.subject, now);
+        // Only a replied item has nothing left to offer: a running draft returns Edit and Send when it ends.
+        if (!kb && view.item.status === "replied") d.ledger.settleCardPost(chatId, messageId, change.subject, now);
         await edit(() => d.api.editMessageText(chatId, messageId, fitInboxView(view.text), { reply_markup: kb ?? new InlineKeyboard() }), change.subject, chatId);
       }
     }

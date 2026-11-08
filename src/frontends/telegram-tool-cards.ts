@@ -108,11 +108,11 @@ export async function handleToolCardTap(tap: { step: "stop" | "confirmStop" | "b
     return;
   }
   const r = await d.control(target, tap.step === "background" ? "background" : "stop");
-  if (!r.ok && r.outcome === "refused") {
-    // Not confirmed: the card stays while the call still shows as running (the sweep removes it once it
-    // does not); say why.
+  if (!r.ok && r.outcome !== "gone") {
+    // Not done (refused, busy, unavailable): the call may still run, so the card stays (the sweep removes it once
+    // the call does not show as running); say why.
     await bestEffort("answer", () => d.ack("not done"), d);
-    await bestEffort("reply", () => d.reply(r.detail ?? "Refused."), d);
+    await bestEffort("reply", () => d.reply(r.detail ?? "Not done."), d);
     return;
   }
   d.notices.retire(tap.key);

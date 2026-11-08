@@ -837,7 +837,7 @@ function dim(id: string, o: string): void {
 function inboxDraft(id: string, field: "instr" | "notes", btn: Element | null): void {
   const el = document.getElementById(`${field}-${id}`) as HTMLTextAreaElement | null;
   dim(id, "0.55");
-  void cardAct(btn, { kind: "inbox", id, action: "draft", ...(el?.value.trim() ? { text: el.value.trim() } : {}) }).then(loadInbox);
+  void cardAct(btn, { kind: "inbox", id, action: "draft", ...(el?.value.trim() ? { text: el.value.trim() } : {}), ...inboxStampOf(id) }).then(loadInbox);
   setTimeout(loadInbox, 800);
 }
 function sendReply(id: string, btn: Element | null): void {

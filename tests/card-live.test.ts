@@ -148,7 +148,8 @@ function rig(o: { failEdit?: string } = {}) {
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }) as unknown as typeof globalThis.fetch;
   const config = { ...loadConfig(mkdtempSync(join(tmpdir(), "neo-live-"))), telegramToken: ["123456", "TESTTOKEN"].join(":"), telegramAllowFrom: [], decisionsChatId: undefined, workRoot: tmpdir() };
-  const bot = createTelegramBot(config, ledger, admin, createRegistry(), createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), openTrustStore(":memory:"), undefined, openInbox(":memory:"), undefined, undefined, bus, { botInfo, client: { fetch } });
+  const inbox = openInbox(":memory:");
+  const bot = createTelegramBot(config, ledger, admin, createRegistry(), createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), openTrustStore(":memory:"), undefined, inbox, undefined, undefined, bus, { botInfo, client: { fetch } });
   let u = 1;
   const from = { id: ADMIN, is_bot: false, first_name: "Neo" };
   const chat = { id: ADMIN, type: "private" as const, first_name: "Neo" };
@@ -161,7 +162,7 @@ function rig(o: { failEdit?: string } = {}) {
     return decisionId;
   };
   const edits = () => calls.filter((c) => c.method === "editMessageText");
-  return { calls, ledger, bus, webLines, press, type, card, edits };
+  return { calls, ledger, bus, webLines, press, type, card, edits, inbox };
 }
 
 describe("the Telegram card follows the answer", () => {
@@ -253,8 +254,51 @@ describe("the Telegram card follows the answer", () => {
     await t.press(`decd:${id}`);
     await tick();
     const toast = t.calls.slice(before).find((c) => c.method === "answerCallbackQuery");
-    expect(toast?.payload.text).toBe("already answered");
+    expect(toast?.payload.text).toContain("Already answered: b");
     expect(t.ledger.decisionById(id)!.answer).toBe("b");
+  });
+
+  test("a tap on a decision answered in the console says where and what (AC3.4)", async () => {
+    const t = rig();
+    const id = t.card("Which?", { options: ["a", "b"] });
+    t.ledger.claimDecision(id, "b", { via: "web" }, { at: AT });
+    await tick();
+    const before = t.calls.length;
+    await t.press(`dec:${id}:0`);
+    await tick();
+    const toast = t.calls.slice(before).find((c) => c.method === "answerCallbackQuery");
+    expect(String(toast?.payload.text).toLowerCase()).toContain("console");
+  });
+
+  test("a stale Edit card's text does not overwrite a newer draft", async () => {
+    const t = rig();
+    const item = t.inbox.record({ from: "ann@x", text: "hi" });
+    t.inbox.setDraft(item.id, "v1");
+    await t.press(`inbox-edit:${item.id}:1`);
+    t.inbox.setDraft(item.id, "v2"); // a newer draft lands meanwhile
+    const before = t.calls.length;
+    await t.type("stale words");
+    await tick();
+    expect(t.inbox.get(item.id)!.draft).toBe("v2");
+    const said = t.calls.slice(before).filter((c) => c.method === "sendMessage").map((c) => String(c.payload.text));
+    expect(said.join(" ").toLowerCase()).toContain("changed");
+  });
+
+  test("an inbox view stays live while an agent drafts and settles only once replied", async () => {
+    const t = rig();
+    const item = t.inbox.record({ from: "ann@x", text: "hi" });
+    await t.press(`inbox:${item.id}`);
+    const subject = `inbox:${item.id}`;
+    const settled = () => t.ledger.cardPostsFor(subject, 5).every((p) => p.settledAt !== undefined);
+    t.inbox.setStatus(item.id, "with-agent");
+    t.bus.mirror("engine", { kind: "card", change: { subject, event: "changed" } });
+    await tick();
+    expect(settled()).toBe(false);
+    t.inbox.setDraft(item.id, "answer");
+    t.inbox.setStatus(item.id, "replied");
+    t.bus.mirror("engine", { kind: "card", change: { subject, event: "changed" } });
+    await tick();
+    expect(settled()).toBe(true);
   });
 
   test("after a console answer, a pending 'type your answer' message is not sent anywhere and the reply says so", async () => {

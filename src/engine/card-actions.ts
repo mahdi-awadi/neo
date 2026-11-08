@@ -28,12 +28,16 @@ import { WEB_CHAT } from "./chats";
 import { patientApproval, type ApprovalPatience } from "./escalation";
 import { TELEGRAM_MAX } from "./format";
 import { faults } from "./fault";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
 import type { ResultCode } from "./card-text";
 
 export type { ResultCode } from "./card-text";
 
 export type Surface = "telegram" | "web";
 export type { AnswerVia } from "./ledger";
+
+const tEn = translator(EN);
 
 /** Who pressed. `operatorId`: the admin's Telegram id (the console session's user, or ctx.from.id). */
 export interface CardActor { surface: Surface; operatorId: number; chatId?: number; channelMsgId?: number }
@@ -403,7 +407,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       if (resumer) faults.contain("cards.resume", () => resumer.run(routed.brief, routed.homeChat, cause), { project: row.project });
       else faults.report("cards.resume", new Error("no surface registered to resume the project"), { project: row.project });
     }
-    if (actor.surface === "web") deps.bus?.mirror("web", { kind: "notice", text: `✅ answered (web console) — ${row.project ?? "Neo"}: ${row.question.slice(0, 120)}` });
+    if (actor.surface === "web") deps.bus?.mirror("web", { kind: "notice", text: tEn("card.notice.answered", { project: row.project ?? "Neo", question: row.question.slice(0, 120) }) });
     const fact: AnswerFact = { subject: `dec:${row.id}`, action, text: text.slice(0, ANSWER_FACT_CHARS), via: actor.surface, at: now() };
     return routed
       ? { outcome: "applied", code: "resuming", params: { project: row.project ?? "the project" }, drop: true, answer: fact }
@@ -506,6 +510,12 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     busy: () => "Not sent — a send for this message is already in progress.",
   };
 
+  /** A draft or a send ended: every surface redraws the item (spec §3.4), with the status it has now. */
+  const announceInbox = (id: string): void => {
+    const i = deps.inbox?.get(id);
+    announce({ subject: `inbox:${id}`, event: "changed", ...(i ? { stamp: inboxStamp(i) } : {}), answer: { subject: `inbox:${id}`, action: "update", via: "engine", at: now() } });
+  };
+
   const inboxHandler: KindHandler<"inbox"> = async (a, actor) => {
     const inbox = deps.inbox;
     if (!inbox) return unavailable;
@@ -530,6 +540,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
         const run = inbox.draft(a.id, actor, a.text?.trim() || undefined); // marks with-agent before its first await
         faults.contain("cards.inboxDraft", async () => {
           const out = await run;
+          announceInbox(a.id);
           inbox.say(out.ok ? `✍️ A reply to ${item.from} is drafted — open it in /inbox.` : out.text);
         }, { item: a.id });
         return { outcome: "applied", code: "drafting" };
@@ -542,7 +553,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       case "send": {
         const held = sending.get(a.id);
         if (held) return { outcome: "busy", code: "busy", params: { surface: held } };
-        if (a.text !== undefined && a.text.trim() !== item.draft) {
+        if (a.text?.trim() && a.text.trim() !== item.draft) {
           if (item.status === "with-agent") return fail("refused", "refused", "A draft is running — wait for it.");
           inbox.setDraft(a.id, a.text.trim());
         }
@@ -565,6 +576,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
             inbox.say(SEND_RESULT[outcome](approved.to));
           } finally {
             sending.delete(a.id);
+            announceInbox(a.id);
           }
         }, { item: a.id });
         return { outcome: "applied", code: "sendAsked" };
@@ -643,6 +655,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       // A decision's close is announced by the ledger hook; every other applied action is announced here.
       if (r.outcome === "applied" && (action as { kind?: string })?.kind !== "decision" && (action as { kind?: string })?.kind !== "escalation" && subject !== "unknown") {
         announce({ subject, event: r.drop ? "closed" : "changed", ...(r.stamp ? { stamp: r.stamp } : {}), answer: r.answer ?? { subject, action: name, via: actor.surface, at: now() } });
+      }
+      // The console's plan and attention actions tell Telegram too (the old web-channel notice).
+      if (r.outcome === "applied" && actor.surface === "web" && (action.kind === "plan" || action.kind === "attention") && subject !== "unknown") {
+        faults.guard("cards.notice", () => deps.bus?.mirror("web", { kind: "notice", text: tEn("card.notice.action", { action: name, subject }) }));
       }
       return { ok: r.outcome === "applied", ...r };
     },

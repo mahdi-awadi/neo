@@ -883,6 +883,7 @@
     "failed": "That did not work. Try again."
   },
   "card": {
+    "notice": { "answered": "✅ answered (web console) — {{project}}: {{question}}", "action": "✅ {{action}} (web console) — {{subject}}" },
     "allow": "Allow",
     "deny": "Deny",
     "allowHint": "Allow runs this one command once. Nothing else is approved.",

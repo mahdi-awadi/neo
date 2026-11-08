@@ -169,3 +169,109 @@ describe("17 an escalation action on an ordinary decision", () => {
     expect(ledger.decisionById(q)?.status).toBe("open");
   });
 });
+
+// ── Round 2: inbox end-of-run announcements, whitespace Send, web notices ─────────────────────────────────────
+import { createOperatorBus } from "../src/engine/operator-bus";
+import type { CardInboxDeps, CardInboxItem } from "../src/engine/card-actions";
+
+function inboxFixture(over: Partial<CardInboxDeps> = {}) {
+  const item: { id: string; status: CardInboxItem["status"]; from: string; draft: string; draftVersion: number } = { id: "i1", status: "new", from: "ann@x", draft: "", draftVersion: 1 };
+  const setCalls: string[] = [];
+  const lines: any[] = [];
+  const bus = createOperatorBus();
+  bus.register({ id: "obs", deliver: (l) => void lines.push(l) });
+  const ledger = openLedger(":memory:");
+  const desk = createEscalationDesk({ ledger, consoleLive: () => true, announce: () => {} });
+  const inbox: CardInboxDeps = {
+    get: () => item,
+    setDraft: (_id, t) => { setCalls.push(t); item.draft = t; item.draftVersion++; item.status = "drafted"; },
+    remove: () => {},
+    draft: async () => { item.status = "with-agent"; await tick(); item.status = "drafted"; return { ok: true }; },
+    send: async () => { item.status = "replied"; return "sent"; },
+    patience: { approvalRemindMs: 60_000, approvalTimeoutMs: 120_000 } as any,
+    say: () => {},
+    operatorChat: () => 7,
+    ...over,
+  };
+  const cards = createCardActions({ ledger, registry: createRegistry(), desk, bus, inbox, answers: { worker: "subscription" } });
+  return { item, setCalls, lines, cards, desk, ledger };
+}
+const cardLines = (lines: any[], subject: string) => lines.filter((l) => l.kind === "card" && l.change.subject === subject);
+
+describe("5 inbox draft and send ends change the card", () => {
+  test("an observer sees a card line after the draft ends", async () => {
+    const f = inboxFixture();
+    await f.cards.apply({ kind: "inbox", id: "i1", action: "draft" }, { surface: "telegram", operatorId: 1, chatId: 7 });
+    const before = cardLines(f.lines, "inbox:i1").length;
+    await tick(40);
+    expect(cardLines(f.lines, "inbox:i1").length).toBeGreaterThan(before);
+  });
+  test("an observer sees a card line after the send ends", async () => {
+    const f = inboxFixture();
+    f.item.status = "drafted"; f.item.draft = "hello";
+    await f.cards.apply({ kind: "inbox", id: "i1", action: "send" }, { surface: "web", operatorId: 1 });
+    const before = cardLines(f.lines, "inbox:i1").length;
+    const id = f.desk.pending()[0]!.id;
+    f.desk.answer(id, "allow", { via: "web", operatorId: 1 });
+    await tick(40);
+    expect(f.item.status as string).toBe("replied");
+    expect(cardLines(f.lines, "inbox:i1").length).toBeGreaterThan(before);
+  });
+});
+
+describe("E whitespace-only text is no text", () => {
+  test("Send with blank text keeps the stored draft and sends it", async () => {
+    const f = inboxFixture();
+    f.item.status = "drafted"; f.item.draft = "hello";
+    const r = await f.cards.apply({ kind: "inbox", id: "i1", action: "send", text: "   " }, { surface: "web", operatorId: 1 });
+    expect(f.setCalls).toEqual([]);
+    expect(f.item.draft).toBe("hello");
+    expect(r.code).toBe("sendAsked");
+  });
+});
+
+describe("15 a web action on a plan or attention item reaches Telegram", () => {
+  test("a web snooze is a notice to the other sink", async () => {
+    const ledger = openLedger(":memory:");
+    const desk = createEscalationDesk({ ledger, consoleLive: () => true, announce: () => {} });
+    const bus = createOperatorBus();
+    const lines: any[] = [];
+    bus.register({ id: "telegram", deliver: (l) => void lines.push(l) });
+    bus.register({ id: "web", deliver: () => {} });
+    const cards = createCardActions({ ledger, registry: createRegistry(), desk, bus, answers: { worker: "subscription" }, handlers: { attention: async () => ({ outcome: "applied", code: "done" }) } });
+    await cards.apply({ kind: "attention", id: 5, action: "snooze" }, { surface: "web", operatorId: 1 });
+    expect(lines.filter((l) => l.kind === "notice").length).toBe(1);
+    lines.length = 0;
+    await cards.apply({ kind: "attention", id: 5, action: "snooze" }, { surface: "telegram", operatorId: 1 });
+    expect(lines.filter((l) => l.kind === "notice").length).toBe(0);
+  });
+});
+
+import { draftReplyLine, inboxSayLine } from "../src/engine/card-inbox";
+
+describe("7 and 18 inbox lines reach each surface once", () => {
+  test("a web actor's draft line reaches the web sink", () => {
+    const bus = createOperatorBus();
+    const got: Record<string, any[]> = { web: [], telegram: [] };
+    for (const id of ["web", "telegram"]) bus.register({ id, deliver: (l) => void got[id]!.push(l) });
+    draftReplyLine({ bus }, { surface: "web", operatorId: 1 }, "drafting", "co");
+    expect(got.web).toHaveLength(1);
+  });
+  test("a telegram actor's line goes to its chat only", () => {
+    const bus = createOperatorBus();
+    const web: any[] = [];
+    bus.register({ id: "web", deliver: (l) => void web.push(l) });
+    const sent: string[] = [];
+    draftReplyLine({ bus, sendToChat: (_c, t) => void sent.push(t) }, { surface: "telegram", operatorId: 1, chatId: 7 }, "x");
+    expect(sent).toEqual(["x"]);
+  });
+  test("an inbox line reaches Telegram once and the console once", () => {
+    const bus = createOperatorBus();
+    const got: Record<string, any[]> = { web: [], telegram: [] };
+    for (const id of ["web", "telegram"]) bus.register({ id, deliver: (l) => void got[id]!.push(l) });
+    let alerts = 0;
+    inboxSayLine({ bus, alert: () => void alerts++ }, "hello");
+    expect(alerts + got.telegram.length).toBe(1);
+    expect(got.web).toHaveLength(1);
+  });
+});

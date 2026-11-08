@@ -95,7 +95,7 @@ import { createOperatorBus } from "./engine/operator-bus";
 import { createEscalationDesk } from "./engine/escalation";
 import { createCardActions, currentAttentionStamp } from "./engine/card-actions";
 import { digestPostRows, pruneCards } from "./engine/card-rows";
-import { createCardInbox } from "./engine/card-inbox";
+import { createCardInbox, draftReplyLine, inboxSayLine } from "./engine/card-inbox";
 import { makeLoopReply } from "./engine/loop-mirror";
 import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
@@ -1007,18 +1007,13 @@ async function main(): Promise<void> {
       briefDeps: (actor) => ({
         cfg, ledger, registry, meter, usage, trust, trace,
         reply: (_cid, text, project) =>
-          actor.surface === "telegram" && operatorApi && actor.chatId !== undefined
-            ? faults.contain("inbox.draftReply", () => sendOperatorLine(operatorApi, actor.chatId!, text, project, { toolSteps: cfg.telegramToolSteps }), { project })
-            : bus.mirror("web", { kind: "notice", text: project ? `#${project} ${text}` : text }),
+          draftReplyLine({ bus, ...(operatorApi ? { sendToChat: (chatId, line, proj) => faults.contain("inbox.draftReply", () => sendOperatorLine(operatorApi, chatId, line, proj, { toolSteps: cfg.telegramToolSteps }), { project: proj }) } : {}) }, actor, text, project),
         askApproval: async () => "deny",
         todo, lifecycle, cooldown,
       }),
       ...(gatewaySendUrl && cfg.agentIngressSecret ? { gateway: { url: gatewaySendUrl, secret: cfg.agentIngressSecret } } : {}),
       patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG,
-      say: (text) => {
-        alertOperator(text);
-        bus.mirror("engine", { kind: "notice", text });
-      },
+      say: (text) => inboxSayLine({ bus, alert: alertOperator }, text),
       operatorChat: () => cfg.decisionsChatId ?? admin.adminId(),
     }),
   });

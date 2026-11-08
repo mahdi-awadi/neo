@@ -8,6 +8,7 @@ import { TaintedIsolationUnavailable, type IngressDeps } from "./ingress";
 import type { CardActor, CardInboxDeps } from "./card-actions";
 import type { ApprovalPatience } from "./escalation";
 import type { Priority } from "./priority";
+import type { OperatorBus } from "./operator-bus";
 
 export interface CardInboxOpts {
   inbox: Inbox;
@@ -45,4 +46,22 @@ export function createCardInbox(o: CardInboxOpts): CardInboxDeps {
     say: o.say,
     operatorChat: o.operatorChat,
   };
+}
+
+/** The drafting brief's reply line (ADR-0102). A Telegram press answers in its own chat; a console press shows the line
+ *  on the console. `mirror("engine")` skips no sink, so the web sink gets it (it was skipped when the origin was "web"). */
+export function draftReplyLine(
+  d: { bus: Pick<OperatorBus, "mirror">; sendToChat?: (chatId: number, text: string, project?: string) => unknown },
+  actor: CardActor,
+  text: string,
+  project?: string,
+): void {
+  if (actor.surface === "telegram" && d.sendToChat && actor.chatId !== undefined) void d.sendToChat(actor.chatId, text, project);
+  else d.bus.mirror("engine", { kind: "notice", text: project ? `#${project} ${text}` : text });
+}
+
+/** A line to the operator on both surfaces, once each: the alert reaches Telegram, so the bus line skips the Telegram sink. */
+export function inboxSayLine(d: { bus: Pick<OperatorBus, "mirror">; alert: (text: string) => void }, text: string): void {
+  d.alert(text);
+  d.bus.mirror("telegram", { kind: "notice", text });
 }

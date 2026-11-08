@@ -258,3 +258,13 @@ test("a tap whose delete is rate-limited hands the card to the sweep instead of 
   expect(r.notices.takeEnded(2_999)).toEqual([]);
   expect(r.notices.takeEnded(3_000)).toEqual([{ chatId: 42, messageId: 7, attempts: 1, notBefore: 3_000 }]);
 });
+
+test("a busy or unavailable tap keeps the card: the call may still run", async () => {
+  for (const outcome of ["busy", "unavailable"] as const) {
+    const r = tapRig();
+    r.deps.control = async () => ({ ok: false, outcome, code: outcome }) as never;
+    await handleToolCardTap({ step: "confirmStop", key: r.key }, r.deps);
+    expect(r.calls).toEqual([]);
+    expect(r.notices.resolve(r.key)).toBeDefined();
+  }
+});
