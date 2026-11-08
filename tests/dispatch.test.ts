@@ -1770,23 +1770,110 @@ test("the same tool call toolLoopLimit times in one turn → the same alert once
   const { ctl, start } = drivenStart();
   await dispatchToProject("eticket-v3", "t", { ...d, dispatchProgressMs: 0, dispatchStallMs: 60_000, toolLoopLimit: 3 }, 1, { start: start as never, root });
   while (!ctl.h) await settle(2); // the run starts in the background
-  for (let i = 0; i < 4; i++) ctl.h!.onToolUse!(`t${i}`, "Bash", { command: "bun test" });
+  for (let i = 0; i < 4; i++) (ctl.h!.onToolUse!(`t${i}`, "Bash", { command: "bun test" }), ctl.h!.onToolResult!(`t${i}`, false, "same output"));
   const s = () => d.registry.list().find((x) => x.order.folder === join(root, "eticket-v3"))!;
   expect(s().spinning).toBeDefined();
   ctl.h!.onTurnComplete!({ ok: true, sessionId: "s", summary: "", costUsd: 0 });
   expect(s().spinning).toBeUndefined(); // a tool-loop mark ends with its turn
-  for (let i = 0; i < 2; i++) ctl.h!.onToolUse!(`u${i}`, "Bash", { command: "bun test" });
+  for (let i = 0; i < 2; i++) (ctl.h!.onToolUse!(`u${i}`, "Bash", { command: "bun test" }), ctl.h!.onToolResult!(`u${i}`, false, "same output"));
   const alerts = () => replies.filter((r) => r.text.includes("same Bash call"));
   expect(alerts()).toHaveLength(1);
   expect(alerts()[0]!.priority).toBe("alert");
   expect(alerts()[0]!.text).toContain("3 times");
   ctl.h!.onToolUse!("u2", "Bash", { command: "bun test" }); // the limit again in the new turn: a new alert
+  ctl.h!.onToolResult!("u2", false, "same output");
   expect(alerts()).toHaveLength(2);
   // Polling a background job with the same input is waiting, not looping.
   for (let i = 0; i < 5; i++) ctl.h!.onToolUse!(`p${i}`, "BashOutput", { bash_id: "b1" });
   expect(replies.some((r) => r.text.includes("same BashOutput call"))).toBe(false);
   expect(d.ledger.listEvents({ kind: "dispatch_spinning" })[0]?.data).toMatchObject({ reason: "tool_loop", tool: "Bash" });
   ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+});
+
+const WAIT_CMD = 'for i in $(seq 1 17); do grep -q "^EXIT" /tmp/push-dev.log && break; sleep 5; done; tail -3 /tmp/push-dev.log';
+
+async function loopRun(limit: number) {
+  const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
+  mkdirSync(join(root, "eticket-v3"));
+  const { d, replies } = makeDeps();
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("eticket-v3", "t", { ...d, dispatchProgressMs: 0, dispatchStallMs: 60_000, toolLoopLimit: limit }, 1, { start: start as never, root });
+  while (!ctl.h) await settle(2);
+  let n = 0;
+  const call = (command: string, out: string) => {
+    const id = `c${n++}`;
+    ctl.h!.onToolUse!(id, "Bash", { command });
+    ctl.h!.onToolResult!(id, false, out);
+  };
+  const alerts = () => replies.filter((r) => r.text.includes("same Bash call"));
+  return { d, ctl, call, alerts };
+}
+
+test("a stuck run: the same Bash call with the same output toolLoopLimit times → one alert that says so", async () => {
+  const { d, ctl, call, alerts } = await loopRun(3);
+  for (let i = 0; i < 5; i++) call("bun test", "1 fail");
+  expect(alerts()).toHaveLength(1);
+  expect(alerts()[0]!.priority).toBe("alert");
+  expect(alerts()[0]!.text).toContain("3 times");
+  expect(alerts()[0]!.text).toContain("same output");
+  expect(d.ledger.listEvents({ kind: "dispatch_spinning" })[0]?.data).toMatchObject({ reason: "tool_loop", tool: "Bash" });
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+});
+
+test("progress: the same call with a different output each time is polling, not a loop", async () => {
+  const { d, ctl, call, alerts } = await loopRun(3);
+  for (let i = 0; i < 8; i++) call("gh run view 1", `status ${i}`);
+  expect(alerts()).toHaveLength(0);
+  expect(d.ledger.listEvents({ kind: "dispatch_spinning" })).toHaveLength(0);
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+});
+
+test("a bounded Bash wait loop with identical output is not counted", async () => {
+  const { d, ctl, call, alerts } = await loopRun(3);
+  for (let i = 0; i < 8; i++) call(WAIT_CMD, "");
+  expect(alerts()).toHaveLength(0);
+  expect(d.ledger.listEvents({ kind: "dispatch_spinning" })).toHaveLength(0);
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+});
+
+test("a stuck run broken by one different output restarts the count", async () => {
+  const { ctl, call, alerts } = await loopRun(3);
+  call("bun test", "a");
+  call("bun test", "a");
+  call("bun test", "b");
+  call("bun test", "a");
+  call("bun test", "a");
+  expect(alerts()).toHaveLength(0);
+  call("bun test", "a");
+  expect(alerts()).toHaveLength(1);
+  ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+});
+
+test("digest backstop: a wait loop whose output never changes still gets the digest alert; a changing output does not", async () => {
+  for (const changing of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
+    mkdirSync(join(root, "eticket-v3"));
+    const { d, replies } = makeDeps();
+    const { ctl, start } = drivenStart();
+    await dispatchToProject("eticket-v3", "t", { ...d, dispatchProgressMs: 20, dispatchStallMs: 60_000, dispatchSpinDigests: 3 }, 1, {
+      start: start as never,
+      root,
+      lastCommit: () => "8694a46 feat: task 5",
+    });
+    while (!ctl.h) await settle(2);
+    let n = 0;
+    const beat = setInterval(() => {
+      const id = `w${n}`;
+      ctl.h!.onToolUse!(id, "Bash", { command: WAIT_CMD });
+      ctl.h!.onToolResult!(id, false, changing ? `out ${n}` : "same");
+      n++;
+      ctl.h!.onActivity!("Bash: wait");
+    }, 4);
+    await settle(200);
+    clearInterval(beat);
+    expect(replies.filter((r) => r.text.includes("no new commit or note"))).toHaveLength(changing ? 0 : 1);
+    ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
+  }
 });
 
 test("no digest is sent when the worker has shown no activity since the last one", async () => {

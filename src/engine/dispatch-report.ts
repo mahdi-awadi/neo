@@ -9,6 +9,7 @@
 //     waking an idle company — so a reload, a crash or a closed company session cannot lose one.
 //     Whatever is still pending rides along with the next delivery, or is prepended to the
 //     operator's next message to the company (pipeline.ts).
+import { splitCommands } from "./bash-walk";
 import { git, uncommittedFrom } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
@@ -202,26 +203,47 @@ export function recoverInterruptedDispatches(
 
 /** Digests in a row with the same fingerprint before a dispatch counts as spinning (spec §8.1). */
 export const DISPATCH_SPIN_DIGESTS_DEFAULT = 3;
-/** The same tool call this many times in a row in one turn counts as a loop (spec §8.1). */
+/** The same tool call (tool, exact input AND same output) this many times in a row in one turn
+ *  counts as a loop (spec §8.1). */
 export const TOOL_LOOP_LIMIT_DEFAULT = 8;
 /** Tools whose repeats are waiting, not looping: polling a background shell or task. */
 export const TOOL_LOOP_EXEMPT_DEFAULT = ["BashOutput", "TaskOutput"];
 
 /** A digest's fingerprint (spec §8.1): the activity label with absolute paths, hex runs and numbers
  *  replaced by `#`, the latest note and the HEAD line. Two equal fingerprints: the worker was
- *  active, but nothing it reports has changed. */
-export function digestFingerprint(label: string | undefined, note: string | undefined, head: string | undefined): string {
+ *  active, but nothing it reports has changed. `waitOutput` (optional) is the hash of the last
+ *  bounded Bash wait's output: a wait whose output changes is progress; one that never changes
+ *  keeps the fingerprint equal, so the digest alert stays the backstop for it. */
+export function digestFingerprint(label: string | undefined, note: string | undefined, head: string | undefined, waitOutput?: string): string {
   const norm = (label ?? "")
     .replace(/(?:\/[^\s/]+)+\/?/g, "#") // absolute paths
     .replace(/\b[0-9a-f]{7,}\b/gi, "#") // hex runs (shas, ids)
     .replace(/\d+/g, "#")
     .trim();
-  return [norm, note ?? "", head ?? ""].join("\u0000");
+  const parts = [norm, note ?? "", head ?? ""];
+  if (waitOutput !== undefined) parts.push(waitOutput);
+  return parts.join("\u0000");
+}
+
+/** A Bash command that is a bounded wait: a `for`/`while`/`until` loop (closed by `done`) with a
+ *  `sleep <n>` or `read -t <n>` in it. Quote-aware (a quoted loop is text, not a loop). Polling like
+ *  this is waiting, not spinning; the digest alert still catches a wait whose output never changes. */
+export function isBoundedWait(command: string): boolean {
+  if (typeof command !== "string" || command.trim() === "") return false;
+  const segs = splitCommands(command).map((x) => x.trim());
+  const opensLoop = segs.some((x) => /^(?:for|while|until)\s/.test(x));
+  const closes = segs.some((x) => x === "done" || x.startsWith("done "));
+  if (!opensLoop || !closes) return false;
+  return segs.some((x) => {
+    const c = x.replace(/^(?:do|then|else|\{)\s+/, "");
+    return /^sleep\s+\d+(?:\.\d+)?[smhd]?(?:\s|$)/.test(c) || /^read\s(?:.*\s)?-t\s*\d+(?:\.\d+)?(?:\s|$)/.test(c);
+  });
 }
 
 /** Counts repeats, no AI (spec §8.1). `digest`: spinning once when the same fingerprint came
  *  `digests` times in a row (`changed`: it differs from the previous one). `tool`: true once when
- *  the same (tool, input hash) came `toolLoopLimit` times in a row; `turnEnd` resets that count. */
+ *  the same (tool, hash) came `toolLoopLimit` times in a row (the hash is opaque: the caller hashes the
+ *  input AND the output); `turnEnd` resets that count. */
 export function createSpinWatch(o: { digests: number; toolLoopLimit: number }) {
   let fp: string | undefined;
   let fpCount = 0;

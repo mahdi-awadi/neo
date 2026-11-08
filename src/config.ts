@@ -226,8 +226,9 @@ export interface NeoConfig {
   dispatchSpinDigests?: number;
   /** On a spin: "alert" (default) only alerts; "wrapup" also sends the stall limit's wrap-up. */
   dispatchSpinPolicy?: "alert" | "wrapup";
-  /** The same tool call (tool + input) this many times in a row inside one turn → the spin alert.
-   *  Default 8. */
+  /** The same tool call (tool + exact input + same output) this many times in a row inside one turn →
+   *  the spin alert. A Bash wait loop (sleep / read -t) is not counted; the digest alert is its
+   *  backstop. Default 8. */
   toolLoopLimit?: number;
   /** Tools never counted by the tool-loop guard (polling a background job is waiting). Default
    *  ["BashOutput", "TaskOutput"]. */

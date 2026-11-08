@@ -73,6 +73,7 @@ import {
   flushDispatcherInbox,
   progressDigest,
   digestFingerprint,
+  isBoundedWait,
   createSpinWatch,
   createCheckFailureWatch,
   noProgressNote,
@@ -1668,6 +1669,13 @@ export async function dispatchToProject(
     // call or a message) — heartbeats of one long tool call, or a wait on the operator or an API
     // retry, refresh the activity clock but are not the worker repeating itself.
     let workSinceDigest = false;
+    // A tool call is counted when its RESULT arrives, hashed over input and output: the same call
+    // with changing output is polling. A bounded Bash wait loop (sleep / read -t) is not counted at
+    // all. Safe because the digest alert stays the backstop: a wait with unchanged output keeps the
+    // same fingerprint (lastWaitOutput) and still alerts; only changing output counts as progress.
+    const pendingCalls = new Map<string, { toolName: string; inputHash: string }>();
+    const waitCalls = new Set<string>();
+    let lastWaitOutput: string | undefined;
     let spinMark: "digest" | "tool_loop" | undefined;
     const clearSpin = (): void => {
       spinMark = undefined;
@@ -1830,10 +1838,23 @@ export async function dispatchToProject(
         },
         onToolUse: (id, toolName, input, shellFolder) => {
           workSinceDigest = true;
-          // Polling a background job with the same input is waiting, not looping.
-          if (!loopExempt.has(toolName) && spin.tool(toolName, createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex"))) {
-            spinning(`${name} ran the same ${toolName} call ${loopLimit} times in a row in one turn`, toolName, { reason: "tool_loop", tool: toolName });
+          const inputHash = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
+          const command = toolName === "Bash" ? (input as { command?: unknown } | undefined)?.command : undefined;
+          let isWait = false;
+          if (loopExempt.has(toolName)) {
+            // Polling a background job with the same input is waiting, not looping.
+          } else if (typeof command === "string" && isBoundedWait(command)) {
+            isWait = true;
+            if (id !== undefined) waitCalls.add(id);
+          } else if (id === undefined) {
+            // Nothing to pair a result with: count the input alone.
+            if (spin.tool(toolName, inputHash)) {
+              spinning(`${name} ran the same ${toolName} call ${loopLimit} times in a row in one turn`, toolName, { reason: "tool_loop", tool: toolName });
+            }
+          } else {
+            pendingCalls.set(id, { toolName, inputHash });
           }
+          if (!isWait) lastWaitOutput = undefined;
           noProgress?.onToolUse(id, toolName, input);
           watch?.onToolUse(id, toolName, input);
           planWatch?.onToolUse(id, toolName, input, shellFolder);
@@ -1841,6 +1862,18 @@ export async function dispatchToProject(
           probe?.onToolUse(id, toolName, input);
         },
         onToolResult: (id, isError, text) => {
+          if (id !== undefined && waitCalls.has(id)) lastWaitOutput = createHash("sha256").update(text ?? "").digest("hex");
+          const call = id === undefined ? undefined : pendingCalls.get(id);
+          if (call && id !== undefined) {
+            pendingCalls.delete(id);
+            const seen = createHash("sha256").update(`${call.inputHash}\u0000${text ?? ""}`).digest("hex");
+            if (spin.tool(call.toolName, seen)) {
+              spinning(`${name} ran the same ${call.toolName} call ${loopLimit} times in a row in one turn, with the same output each time`, call.toolName, {
+                reason: "tool_loop",
+                tool: call.toolName,
+              });
+            }
+          }
           const hit = noProgress?.onToolResult(id, isError, text);
           if (hit) onNoProgress(hit);
           watch?.onToolResult(id, isError);
@@ -1858,6 +1891,8 @@ export async function dispatchToProject(
         onTurnComplete: (result) => {
           lastActivityAt = now();
           spin.turnEnd();
+          pendingCalls.clear();
+          waitCalls.clear();
           if (spinMark === "tool_loop") clearSpin(); // a tool loop is one turn's
           if (result.sessionId) lastSessionId = result.sessionId;
           lastTurn = result;
@@ -2028,7 +2063,7 @@ export async function dispatchToProject(
             const lastCommit = readCommit(folder);
             const counts = workSinceDigest && !deps.registry.get(session.id)?.blockedOn && t >= retryingUntil && !finish?.busy();
             workSinceDigest = false;
-            const fp = counts ? spin.digest(digestFingerprint(lastActivity, lastNote, lastCommit)) : { changed: false, spinning: false };
+            const fp = counts ? spin.digest(digestFingerprint(lastActivity, lastNote, lastCommit, lastWaitOutput)) : { changed: false, spinning: false };
             if (fp.changed && spinMark === "digest") clearSpin();
             if (fp.spinning) {
               const mins = Math.max(1, Math.round((spinDigests * progressMs) / 60_000));
