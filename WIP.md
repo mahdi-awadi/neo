@@ -35,18 +35,21 @@ Not written: W4 spec/plan/ADRs (planner research done; resume it), W6.
 - Full-suite loop-gate/loops failures under load pass when re-run alone.
 
 ## Operator order 2026-11-07: finish W7 → W4 → W5 → W6 → console card actions, non-stop, no questions
-- W7: spec §23 ticks are the progress record. T1-T33 committed by d040d0a (ledger v22). Left: wiring/dedupe
-  follow-ups (in flight), T34 (docs, CONTEXT terms, w7-check, final review).
-- W4 (spec §22 ticks are its record; ledger v23): T1-T16 committed by 43feba6. Checkpoint K clean (K.5 Codex
-  unanswered: its MCP config failed; default kept). `Meter.note` is optional until T25 removes it. In flight: T17, T20,
-  T21. Then T18, T19, T22-T26.
-- W7: T34 docs committed 96a50c3; `/memory tidy` fixed f60eb09. Final planner review found 4 High + Medium/Low
-  (customer-lane commits in history feed; repo-controlled autoMemoryDirectory; propose_rule check runs before a tap;
-  propose tools denied by the governor (not on the `neo` server); observe-only proposer fires; replay corrections;
-  concurrent tidy fires; dup memory path rules). Fix batches A (firewall/memory) and C (misc) in flight; batch B
-  (#3 #4 #5 #8 #9: proposals.ts, corrections.ts, loops.ts, dispatch neoMcpServers, replay.ts, escalation.ts) after
-  W4 T19 frees dispatch.ts. Then tick T34.
-- Sync + verify helper: `/tmp/neo-vscripts/sync.sh` mirrors HEAD + working tree into /tmp/neo-verify.
+Spec task lists are the progress record (ticks). Helpers: `/tmp/neo-vscripts/gate.sh "<files>" "<tests>"` (GATE OK before
+each commit; the verify worktree is shared, so one gate at a time). Bun's `--timeout` never stops a sync loop: watch
+for test runs with high CPU or long elapsed time.
+- W7 DONE 1b333c2 (ledger v22; review fixes ab2833c, 1b333c2). Leftovers: scheduler tick of memory-tidy not
+  single-flight; RTL checks are unit-level.
+- W4 DONE 0cd3b47 (ledger v23; review fixes f8f7bef, 0cd3b47; K.5 Codex probe unanswered, default kept). With
+  bgWaitCeilingMs 0 (operator default) a never-ending background task can hold a dispatch open.
+- W5 (ledger v24): T1-T30, T32 done; policy fail-closed ca05ae7; review fixes A1/A2 088c5a6 (full suite 6936/0). In
+  flight: T31 harness + shim review fixes (#2, #8, #9, #10, #15, #17, #22, #24) in one helper. Open after it: web
+  deploy-render card text (`deploy.card.databaseUnknown` + backup/rollback strings); boot report of writeKnownHosts'
+  skipped list; sdk-notes NEO_ENV probe note; ADR-0070/0076 superseded notes; agent/CLAUDE.md deploy tools line; then
+  tick T31, T33.
+- W6 (ledger v25): design approved by the operator 2026-11-08. T1-T4, T6, T7, T9-T11 committed by 5e88f9b. In flight:
+  T5, T8. Next G (T12-T16), W (T17-T22), D (T23-T25). Ownership: spec §17.
+- Then: console card actions (ADR-0102 plan), any remaining unticked roadmap code step, final report.
 
 ## Customer email gateway plan (2026-06-20) — operator: KEEP IT WAITING (decision #d26e6934, 2026-11-07)
 - All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Parked until the operator reopens it (Phase 3b later; reload and sandbox tools first). Do not act on it.
