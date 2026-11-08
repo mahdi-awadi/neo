@@ -304,8 +304,8 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 }
 /* Reduced motion (AC9): no entry slide/fade, no pulse, no drawer slide, instant scrolling. */
 /* "Running now" (ADR-0058): each running tool call with Stop / Background — only that command. */
-.runstrip{display:flex;flex-direction:column;gap:6px;padding:8px 14px;border-block-end:1px solid var(--border);background:var(--panel)}
-.runstrip h4{margin:0;font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--faint)}
+.runstrip{padding:6px 14px 8px;border-block-end:1px solid var(--border);background:var(--panel);flex-shrink:0}
+.runstrip .pinh .n{color:var(--muted)}
 .runrow{display:flex;align-items:center;gap:8px;min-width:0}
 .runrow .rc{flex:1;min-width:0;font-family:var(--code);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:isolate;text-align:start}
 .runrow .rp{font-size:11px;color:var(--muted);white-space:nowrap}
@@ -339,9 +339,12 @@ aside{position:fixed;inset-block:0;inset-inline-start:0;z-index:30;width:min(86v
 .pins{border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--warn) 5%,var(--panel));padding:6px 14px 8px}
 .pins[hidden]{display:none}
 .pinh{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;background:none;border:0;color:var(--fg);font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;padding:0}
-.pinh .n{color:var(--warn)}.pinh .car{margin-inline-start:auto;transition:transform .15s}.pins.shut .pinh .car{transform:rotate(-90deg)}:root[dir=rtl] .pins.shut .pinh .car{transform:rotate(90deg)}
-.pins.shut .pinl{display:none}
-.pinl{display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow-y:auto}
+.pinh .n{color:var(--warn)}.pinh .car{margin-inline-start:auto;font-size:18px;line-height:1;padding-inline:8px;transition:transform .15s}.shut>.pinh .car{transform:rotate(-90deg)}:root[dir=rtl] .shut>.pinh .car{transform:rotate(90deg)}
+.shut>.pinl{display:none}.pins.shut,.runstrip.shut{padding-block:0}
+/* A share of the visible height, which shrinks with the on-screen keyboard: two open panels never push the message box off screen. */
+.pinl{display:flex;flex-direction:column;gap:6px;max-height:calc(var(--app-h,100dvh)*.25);overflow-y:auto;overscroll-behavior:contain}
+@media (max-width:768px){.pinl{max-height:calc(var(--app-h,100dvh)*.16)}}
+@media (max-height:560px){.pinl{max-height:calc(var(--app-h,100dvh)*.12)}}
 .pinr{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:11px;background:var(--panel);min-width:0}
 .pinr .pw{flex:1;min-width:0}.pinr .pt{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
 .pinr .py{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -497,7 +500,7 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
   <section class="pins" id="pins" hidden aria-labelledby="pinh"></section>
   <div class="hint" id="ioshint" hidden role="status"><span data-i18n="pwa.iosHint"></span><button class="chip" type="button" id="ioshint-x" data-i18n="pwa.dismiss"></button></div>
   <div class="view on" id="vactivity">
-   <div id="runstrip" class="runstrip" hidden></div>
+   <section id="runstrip" class="runstrip" hidden aria-labelledby="runh"></section>
    <div id="fbar"></div>
    <div class="scrollbox"><div id="feed"><div class="fe" id="ph" data-i18n="feed.placeholder"></div></div><button class="jump" type="button" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="jbadge" dir="ltr" hidden></span></button></div>
    <form class="compose" id="ff"><p class="anote" id="ffnote" role="alert" hidden></p><div class="atts" id="ffatts" data-i18n-aria="feed.attList" role="list" hidden></div><textarea id="msg" rows="1" dir="auto" data-compose="send" autocomplete="off" data-i18n-placeholder="feed.compose" data-i18n-title="feed.composeHint"></textarea><input type="file" id="file" hidden multiple><button class="chip" type="button" id="attach" data-i18n-title="feed.attach">📎</button><button type="submit" data-i18n="feed.send"></button></form>

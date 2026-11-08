@@ -389,6 +389,28 @@ function renderProjects(): void {
   });
   $("who").textContent = active ? tx("projects.active", { name: active.name }) : tx("projects.openNoneActive", { count: S.projects.length });
 }
+/** A panel above the chat that collapses to one thin row (Pinned, Running now): a header with its title, count and arrow,
+ *  then its list. The open or shut state lives in local storage under `key` (default open). A rebuild, by a tap or an
+ *  auto-update, keeps the header's focus and the list's scroll position. */
+function panelFrame(box: HTMLElement, p: { key: string; head: string; list: string; title: string; toggle: string; count: number }, render: () => void, fill: (list: HTMLElement) => void): void {
+  const shut = localStorage.getItem(p.key) === "1";
+  const focused = document.activeElement?.id === p.head;
+  const top = document.getElementById(p.list)?.scrollTop ?? 0;
+  box.classList.toggle("shut", shut);
+  box.innerHTML =
+    `<button class="pinh" type="button" id="${p.head}" aria-expanded="${shut ? "false" : "true"}" aria-controls="${p.list}" title="${esc(p.toggle)}">` +
+    `<span>${esc(p.title)}</span><span class="n">${ltr(p.count)}</span><span class="car" aria-hidden="true">▾</span></button><div class="pinl" id="${p.list}"></div>`;
+  const head = $(p.head);
+  head.onclick = () => {
+    localStorage.setItem(p.key, shut ? "0" : "1");
+    head.focus();
+    render();
+  };
+  if (focused) head.focus();
+  const list = $(p.list);
+  fill(list);
+  list.scrollTop = top;
+}
 /** "Running now" (ADR-0058): every running tool call, newest first, with Stop (confirmed) and
  *  Background. The command stays LTR in both languages. */
 function renderRunning(): void {
@@ -397,35 +419,36 @@ function renderRunning(): void {
   el.hidden = !R.length;
   if (!R.length) return void (el.innerHTML = "");
   const now = Date.now();
-  el.innerHTML = `<h4>${t("tools.running")}</h4>`;
-  for (const c of R) {
-    const row = document.createElement("div");
-    row.className = "runrow";
-    row.innerHTML = `<span class="rp">${iso(c.name)} · ${esc(c.tool)} · ${ltr(age(now - c.since))}</span><span class="rc" title="${esc(c.summary)}">${esc(c.summary)}</span>`;
-    const control = (action: "stop" | "background", btn: Element) => {
-      void cardAct(btn, { kind: "tool", sessionId: c.session, toolUseId: c.toolUseId, action }).then((r) => {
-        if (r.text) feedMsg("⋯ " + esc(r.text), "me", null);
-        void loadState();
-      });
-    };
-    if (c.provider === "claude") {
-      const bg = document.createElement("button");
-      bg.className = "chip";
-      bg.textContent = tx("tools.background");
-      bg.title = tx("tools.backgroundTitle");
-      bg.onclick = () => control("background", bg);
-      row.appendChild(bg);
+  panelFrame(el, { key: "neo.running.shut", head: "runh", list: "runl", title: tx("tools.running"), toggle: tx("tools.toggle"), count: R.length }, renderRunning, (list) => {
+    for (const c of R) {
+      const row = document.createElement("div");
+      row.className = "runrow";
+      row.innerHTML = `<span class="rp">${iso(c.name)} · ${esc(c.tool)} · ${ltr(age(now - c.since))}</span><span class="rc" title="${esc(c.summary)}">${esc(c.summary)}</span>`;
+      const control = (action: "stop" | "background", btn: Element) => {
+        void cardAct(btn, { kind: "tool", sessionId: c.session, toolUseId: c.toolUseId, action }).then((r) => {
+          if (r.text) feedMsg("⋯ " + esc(r.text), "me", null);
+          void loadState();
+        });
+      };
+      if (c.provider === "claude") {
+        const bg = document.createElement("button");
+        bg.className = "chip";
+        bg.textContent = tx("tools.background");
+        bg.title = tx("tools.backgroundTitle");
+        bg.onclick = () => control("background", bg);
+        row.appendChild(bg);
+      }
+      const stop = document.createElement("button");
+      stop.className = "chip no";
+      stop.textContent = tx("tools.stop");
+      stop.title = tx("tools.stopTitle");
+      stop.onclick = () => {
+        if (confirm(tx("tools.confirmStop", { cmd: c.summary, project: c.project }))) control("stop", stop);
+      };
+      row.appendChild(stop);
+      list.appendChild(row);
     }
-    const stop = document.createElement("button");
-    stop.className = "chip no";
-    stop.textContent = tx("tools.stop");
-    stop.title = tx("tools.stopTitle");
-    stop.onclick = () => {
-      if (confirm(tx("tools.confirmStop", { cmd: c.summary, project: c.project }))) control("stop", stop);
-    };
-    row.appendChild(stop);
-    el.appendChild(row);
-  }
+  });
 }
 /** The build label under the logo (ADR-0056): the running build from the boot record, LTR in both
  *  languages (the element carries dir="ltr"). Hidden when the boot recorded no commit. */
@@ -1982,7 +2005,7 @@ function planAction(id: number, action: string, version: number, btn: Element | 
 const PIN_SHOWN = 5;
 /** Unchanged items still re-render this often, so their ages stay true. */
 const PIN_AGE_MS = 60_000;
-const PIN = { items: [] as Any[], json: "", at: 0, all: false, shut: localStorage.getItem("neo.pins.shut") === "1", seq: 0 };
+const PIN = { items: [] as Any[], json: "", at: 0, all: false, seq: 0 };
 /** Read the strip. It re-renders only when its items changed (or their ages are a minute old), and never
  *  under a busy or focused control — a rebuild would drop the busy state and let a second tap through. */
 function loadPins(): void {
@@ -2008,25 +2031,17 @@ function renderPins(): void {
   PIN.at = Date.now();
   box.hidden = !items.length;
   if (!items.length) return void (box.innerHTML = "");
-  box.classList.toggle("shut", PIN.shut);
-  box.innerHTML =
-    `<button class="pinh" type="button" id="pinh" aria-expanded="${PIN.shut ? "false" : "true"}" aria-controls="pinl" title="${esc(tx("pins.toggle"))}">` +
-    `<span>${esc(tx("pins.title"))}</span><span class="n">${ltr(items.length)}</span><span class="car" aria-hidden="true">▾</span></button><div class="pinl" id="pinl"></div>`;
-  $("pinh").onclick = () => {
-    PIN.shut = !PIN.shut;
-    localStorage.setItem("neo.pins.shut", PIN.shut ? "1" : "0");
-    renderPins();
-  };
-  const list = $("pinl");
-  for (const it of PIN.all ? items : items.slice(0, PIN_SHOWN)) list.appendChild(pinRow(it, loadPins));
-  if (items.length > PIN_SHOWN) {
-    const m = document.createElement("button");
-    m.type = "button";
-    m.className = "chip pinmore";
-    m.innerHTML = PIN.all ? esc(tx("pins.less")) : tx("pins.more", { n: ltr(items.length) });
-    m.onclick = () => ((PIN.all = !PIN.all), renderPins());
-    list.appendChild(m);
-  }
+  panelFrame(box, { key: "neo.pins.shut", head: "pinh", list: "pinl", title: tx("pins.title"), toggle: tx("pins.toggle"), count: items.length }, renderPins, (list) => {
+    for (const it of PIN.all ? items : items.slice(0, PIN_SHOWN)) list.appendChild(pinRow(it, loadPins));
+    if (items.length > PIN_SHOWN) {
+      const m = document.createElement("button");
+      m.type = "button";
+      m.className = "chip pinmore";
+      m.innerHTML = PIN.all ? esc(tx("pins.less")) : tx("pins.more", { n: ltr(items.length) });
+      m.onclick = () => ((PIN.all = !PIN.all), renderPins());
+      list.appendChild(m);
+    }
+  });
 }
 /** One needs-you row (the strip and a project's "Needs you" section): kind, project, age, the one-line why,
  *  its action, and × to take it off the list. `after` runs once a hide is answered. */

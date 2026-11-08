@@ -601,6 +601,7 @@
   },
   "tools": {
     "running": "Running now",
+    "toggle": "Show or hide the running commands",
     "stop": "Stop",
     "background": "Background",
     "confirmStop": "Stop “{{cmd}}” in {{project}}? Only this command stops; the session goes on.",
