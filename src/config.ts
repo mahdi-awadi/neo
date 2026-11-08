@@ -359,6 +359,8 @@ export interface NeoConfig {
   /** Attention items (ADR-0018): how long a paused queue, a waiting thread or an open decision may
    *  last before it needs the operator. Optional like `plans`; `loadConfig` always fills it. */
   attention?: AttentionCfg;
+  /** Card housekeeping and list rows (ADR-0102). Optional like `plans`; `loadConfig` always fills it. */
+  cards?: CardsCfg;
   /** Project notes (ADR-0043): sizes, caps and the notes block's bounds. Optional like `plans`;
    *  `loadConfig` always fills it. */
   notes?: NotesCfg;
@@ -471,6 +473,22 @@ export interface NeoConfig {
 
 export interface TraceCfg {
   showRefs: "auto" | "off";
+}
+
+/** Card housekeeping and list rows (ADR-0102, spec §12): how long the action journal and the posted-card records are
+ *  kept, and how many of the newest posted messages of one subject are redrawn when it changes. */
+export interface CardsCfg { journalKeepDays: number; postsKeepDays: number; postsPerSubject: number }
+export const DEFAULT_CARDS_CFG: CardsCfg = { journalKeepDays: 90, postsKeepDays: 7, postsPerSubject: 5 };
+
+/** Config `cards` from config.json: each positive whole number is kept, anything else is the default. */
+export function readCardsCfg(raw: unknown): CardsCfg {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_CARDS_CFG;
+  return {
+    journalKeepDays: wholeAtLeast(r.journalKeepDays, 1, d.journalKeepDays),
+    postsKeepDays: wholeAtLeast(r.postsKeepDays, 1, d.postsKeepDays),
+    postsPerSubject: wholeAtLeast(r.postsPerSubject, 1, d.postsPerSubject),
+  };
 }
 
 /** Shipped ref display (spec §4.3): refs on. */
@@ -817,6 +835,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     commitFinish: readCommitFinishCfg(fileCfg.commitFinish),
     decisionSettle: readDecisionSettleCfg(fileCfg.decisionSettle),
     attention: readAttentionCfg(fileCfg.attention),
+    cards: readCardsCfg(fileCfg.cards),
     notes: readNotesCfg(fileCfg.notes),
     lanes: readLanesCfg(fileCfg.lanes),
     pr: readPrCfg(fileCfg.pr, (m) => console.warn(m)),

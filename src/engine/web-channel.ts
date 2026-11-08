@@ -74,6 +74,8 @@ export type WebEvent =
   // Display-only chrome mirrored from the other surface (e.g. "approval pending on Telegram").
   | { type: "notice"; text: string }
   | { type: "escalation"; id: string; reason: string; html: string }
+  // One change of a card (ADR-0102): the console redraws the card, sheet or strip it belongs to. Live only, never replayed.
+  | { type: "card"; change: CardChange }
   | { type: "projects"; text: string; items: SelectableProject[] }
   | { type: "loops"; items: LoopInfo[] }
   | { type: "sdk"; sdk: WorkerSdkState }
@@ -224,6 +226,9 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
   // keyed by the decision id and replayed to a console that connects later; an answered or closed one stops
   // being replayed (nothing left to click), and an answer from the other surface is shown as a notice.
   function onCard(change: CardChange): void {
+    // Every change goes out as one live `card` event (not kept in the replay window: a console that connects later reads fresh).
+    const live = ++lastId;
+    for (const l of listeners) l({ type: "card", change }, live);
     if (!change.subject.startsWith("dec:")) return;
     const id = change.subject.slice(4);
     if (change.event === "opened" && change.reason !== undefined) {

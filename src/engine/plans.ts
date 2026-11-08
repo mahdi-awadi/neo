@@ -14,6 +14,8 @@ import type { Registry } from "./registry";
 import { finishedUnit, isSpec, judgeExecute, planProgress, planSteps, specRefs, verdictText, type Progress } from "./plan-execute";
 import { classifyPlan } from "./plan-gate";
 import { reviewQuestion } from "./plan-review";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
 
 /** Spec default for config `plans.paths`. */
 export const DEFAULT_PLAN_PATHS: string[] = ["docs/**/plans/**/*.md", "docs/**/specs/**/*.md", "specs/**/*.md", "plans/**/*.md"];
@@ -484,8 +486,17 @@ async function sendPlan(deps: PlanDeps, plan: PlanRow, run: PlanRun, more = 0): 
   }
 }
 
-/** The state line under a card's caption (Telegram is English; the console reads `planState`). */
-function stateLine(deps: PlanDeps, plan: PlanRow): string {
+const tEn = translator(EN);
+
+/** "on the console" / "on Telegram": where the last action was taken. Empty when no surface acted (a state the engine reached). */
+function onSurface(by?: AnswerBy): string {
+  return by && (by.via === "web" || by.via === "telegram") ? tEn("card.tg.on", { surface: tEn(`card.surface.${by.via}`) }) : "";
+}
+
+/** The state line under a card's caption (Telegram is English; the console reads `planState`). `by`: the surface that
+ *  took the action that led here, named in the line (ADR-0102). */
+function stateLine(deps: PlanDeps, plan: PlanRow, by?: AnswerBy): string {
+  const on = onSurface(by);
   switch (planState(plan)) {
     case "awaiting": {
       const content = readPlan(plan.folder, plan.path, deps.cfg.maxBytes);
@@ -495,33 +506,37 @@ function stateLine(deps: PlanDeps, plan: PlanRow): string {
     case "info":
       return "ℹ️ small change — the worker is building it";
     case "approved":
-      return "✅ approved — Approve & build starts it";
-    case "building":
-      return `🔨 building${plan.todoId !== undefined ? ` as todo #${plan.todoId}` : ""}`;
-    case "done":
-      return `✅ done${plan.doneSha ? ` · ${plan.doneSha}` : ""} · ${plan.stepsDone}/${plan.stepsTotal} steps`;
+      return on ? tEn("card.tg.planApproved", { on }) : "✅ approved — Approve & build starts it";
+    case "building": {
+      const todo = plan.todoId !== undefined ? ` as todo #${plan.todoId}` : "";
+      return on ? tEn("card.tg.planBuilding", { todo, on }) : `🔨 building${todo}`;
+    }
+    case "done": {
+      const sha = plan.doneSha ? ` · ${plan.doneSha}` : "";
+      return on ? tEn("card.tg.planDone", { sha, done: plan.stepsDone, total: plan.stepsTotal, on }) : `✅ done${sha} · ${plan.stepsDone}/${plan.stepsTotal} steps`;
+    }
     case "dropped":
-      return "✖ dropped";
+      return on ? tEn("card.tg.planDropped", { on }) : "✖ dropped";
     case "draft":
       return "";
   }
 }
 
 /** A card's caption: the plan line (`planCaption`) and its state line. */
-export function cardCaption(deps: PlanDeps, plan: PlanRow, version = plan.version, more = 0): string {
+export function cardCaption(deps: PlanDeps, plan: PlanRow, version = plan.version, more = 0, by?: AnswerBy): string {
   const ref = deps.trace && plan.threadId !== undefined ? deps.trace.ref(plan.threadId) : undefined;
-  const line = stateLine(deps, plan);
+  const line = stateLine(deps, plan, by);
   return `${planCaption(plan, version, ref, more)}${line ? `\n${line}` : ""}`;
 }
 
 /** Redraw the plan's newest card in place (ADR-0036): its caption and buttons follow the plan. The
  *  console reads the ledger, so its thread is refreshed. Best-effort: a failed edit is reported. */
-export async function refreshCard(deps: PlanDeps, plan: PlanRow): Promise<void> {
+export async function refreshCard(deps: PlanDeps, plan: PlanRow, by?: AnswerBy): Promise<void> {
   const trace = deps.trace;
   if (trace && plan.threadId !== undefined) faults.guard("plans.refreshThread", () => trace.refreshThread(plan.threadId!));
   if (!deps.editPlan || plan.cardChatId === undefined || plan.cardMessageId === undefined) return;
   try {
-    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan), actions: planActions(plan), state: planState(plan) });
+    await deps.editPlan({ chatId: plan.cardChatId, messageId: plan.cardMessageId }, { planId: plan.id, version: plan.version, caption: cardCaption(deps, plan, plan.version, 0, by), actions: planActions(plan), state: planState(plan) });
   } catch (e) {
     faults.report("plans.refreshCard", e, { project: plan.project, planId: plan.id });
   }
@@ -839,7 +854,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       if (opts.canResume && plan.heldAt !== undefined && dec?.status === "open" && heldOnPlan(deps, plan)) {
         const building = ledger.upsertPlan({ ...plan, status: "executing", heldAt: undefined });
         ledger.recordEvent("plan_approved", { folder: plan.folder, data: { planId: plan.id, path: plan.path, resumed: true } });
-        await refreshCard(deps, building);
+        await refreshCard(deps, building, opts.by);
         return { ok: true, text: "Approved — the worker that wrote it builds it now", resume: { decisionId: dec.id, answer: approvalAnswer(deps.cfg, plan.path) } };
       }
       return executePlan(deps, plan, false, false, opts.by);
@@ -855,7 +870,7 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
 async function settle(deps: PlanDeps, plan: PlanRow, status: PlanStatus, action: PlanAction, text: string, by?: AnswerBy): Promise<PlanActionResult> {
   const row = deps.ledger.upsertPlan({ ...plan, status });
   answerCard(deps, plan, action, by);
-  await refreshCard(deps, row);
+  await refreshCard(deps, row, by);
   return { ok: true, text };
 }
 
@@ -914,7 +929,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   answerCard(deps, plan, "execute", by);
   for (const { id } of before) {
     const row = ledger.planById(id);
-    if (row) await refreshCard(deps, row);
+    if (row) await refreshCard(deps, row, by);
   }
   const where = verdict.notes.length ? ` — ${verdict.notes.join("; ")}` : "";
   return { ok: true, text: `Executing ${target.path} as todo #${todo.id}${where}` };

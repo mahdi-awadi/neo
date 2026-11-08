@@ -889,6 +889,25 @@
   "card": {
     "surface": { "telegram": "Telegram", "web": "the console", "company": "the company", "engine": "the engine" },
     "age": { "seconds": "{{n}} s", "minutes": "{{n}} min", "hours": "{{n}} h", "days": "{{n}} d" },
+    "tg": {
+      "on": "on {{surface}}",
+      "by": "by {{surface}}",
+      "time": "{{hm}} UTC",
+      "ago": "{{age}} ago",
+      "allowed": "✅ Allowed — {{how}} · {{when}}",
+      "denied": "❌ Denied — {{how}} · {{when}}",
+      "answered": "✅ Answered — {{how}} · {{when}}",
+      "answeredText": "✅ Answered — {{how}} · {{when}}: {{text}}",
+      "acknowledged": "✅ Acknowledged — {{how}} · {{when}}",
+      "engineDenied": "⌛ Denied — {{text}}",
+      "closed": "⏹ Closed — {{text}}",
+      "closedBare": "⏹ Closed",
+      "notSent": "Your text was not sent anywhere.",
+      "planDropped": "✖ Dropped {{on}}",
+      "planApproved": "✅ approved {{on}} — Approve & build starts it",
+      "planBuilding": "🔨 building{{todo}} · started {{on}}",
+      "planDone": "✅ done{{sha}} · {{done}}/{{total}} steps · {{on}}"
+    },
     "result": {
       "allowed": "Allowed",
       "denied": "Denied",

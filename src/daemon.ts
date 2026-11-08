@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { fsSkillSource } from "./engine/tool-skills";
-import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE, recordConfigRefusals } from "./config";
+import { loadConfig, loadedDotEnvKeys, DEFAULT_CARDS_CFG, DEFAULT_TRACE, recordConfigRefusals } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
 import { alwaysStripped, reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
@@ -94,6 +94,7 @@ import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
 import { createEscalationDesk } from "./engine/escalation";
 import { createCardActions, currentAttentionStamp } from "./engine/card-actions";
+import { digestPostRows, pruneCards } from "./engine/card-rows";
 import { createCardInbox } from "./engine/card-inbox";
 import { makeLoopReply } from "./engine/loop-mirror";
 import { createTodoQueue } from "./engine/todo-queue";
@@ -294,6 +295,8 @@ async function main(): Promise<void> {
     if (!operatorApi || target === undefined) return;
     const hours = (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours;
     const m = await operatorApi.sendMessage(target, text, buttons.length ? { reply_markup: attentionKeyboard(buttons.map((b) => ({ ...b, stamp: currentAttentionStamp(ledger, b.id, Date.now()) })), hours) } : {});
+    // The digest's rows follow the answer like a /attention reply's do (ADR-0102 §6.2).
+    if (buttons.length) faults.guard("digest.cardPosts", () => ledger.recordCardPosts({ chatId: target, messageId: m.message_id, kind: "digest", rows: digestPostRows(buttons), at: Date.now() }), { target });
     return { chatId: target, messageId: m.message_id };
   };
   // The tools catalogue (ADR-0044): its cards and the API relay behind `tool_api`. A load error is
@@ -877,6 +880,8 @@ async function main(): Promise<void> {
           // Release todo queues a hold, a resume or the restart left waiting (ADR-0008). Completions
           // release their own project at once; this tick is the backstop.
           ["todo", () => todo.pump()],
+          // The action journal and the posted-card records are kept for their configured days; the prune runs once a day.
+          ["cardsPrune", () => void pruneCards(ledger, cfg.cards ?? DEFAULT_CARDS_CFG, Date.now())],
           // A tool call running past toolControl.noticeAfterMs gets ONE Telegram notice with Stop /
           // Background buttons (ADR-0058) — the operator never has to /kill a session for one command.
           ["toolNotices", postNotices],

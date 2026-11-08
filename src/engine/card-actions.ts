@@ -13,7 +13,7 @@ import type { Provider } from "../types";
 import type { AnswerVia, CardActionRow, Cause, DecisionRow, Ledger, PlanRow } from "./ledger";
 import type { Registry } from "./registry";
 import type { EscalationDesk } from "./escalation";
-import type { OperatorBus } from "./operator-bus";
+import type { CardChange, OperatorBus } from "./operator-bus";
 import type { Trace } from "./trace";
 import type { Priority } from "./priority";
 import type { TodoQueue } from "./todo-queue";
@@ -21,7 +21,7 @@ import { applyPlanAction, isPlanAction, PLAN_LABELS, planState, type PlanAction,
 import { applyAttentionAction, isAttentionAction, type AttentionAction, type AttentionActionDeps } from "./attention-actions";
 import { controlTool, type ToolControlDeps } from "./tool-control";
 import { answerEngineDecision, type EngineDecisionDeps } from "./engine-decisions";
-import { answerable, textAnswerRefusal } from "./decision-settle";
+import { answerable, isEscalationRow, textAnswerRefusal } from "./decision-settle";
 import { answerText, isComplete, type StructuredAsk } from "./structured-question";
 import { routeAnswer } from "./reply-routing";
 import { WEB_CHAT } from "./chats";
@@ -211,6 +211,29 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
   const resumers: Resumer[] = [];
   /** Plan, attention, tool and inbox subjects only: a decision or escalation subject is guarded by its conditional write. */
   const inFlight = new Map<string, { surface: Surface; action: string; since: number }>();
+
+  /** One card change to every sink (ADR-0102 §6.1). Contained: a sink that fails never fails the action. */
+  const announce = (change: CardChange): void => {
+    if (!deps.bus) return;
+    try {
+      deps.bus.mirror("engine", { kind: "card", change });
+    } catch (e) {
+      faults.report("cards.announce", e, { subject: change.subject });
+    }
+  };
+
+  // A decision that leaves `open` by ANY path (a tap, the sweep, a supersede, a boot cleanup) tells every surface, with
+  // the row's answer, surface and time. A governor escalation is announced by the desk, which also knows its waiting call.
+  ledger.onDecisionClosed((e) => {
+    try {
+      const row = ledger.decisionById(e.id);
+      if (!row || isEscalationRow(row, ledger)) return;
+      const action = row.status === "answered" ? "answered" : row.status === "dismissed" ? "acknowledge" : "closed";
+      announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, action), ...(row.project ? { project: row.project } : {}) });
+    } catch (err) {
+      faults.report("cards.announce", err, { decision: e.id });
+    }
+  });
 
   const factOf = (row: DecisionRow, action: string): AnswerFact => ({
     subject: `dec:${row.id}`,
@@ -553,6 +576,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       if (r.outcome === "applied" && !r.stamp) {
         const st = faults.guard("cards.stamp", () => stampOf(action));
         if (st) r = { ...r, stamp: st };
+      }
+      // A decision's close is announced by the ledger hook; every other applied action is announced here.
+      if (r.outcome === "applied" && (action as { kind?: string })?.kind !== "decision" && (action as { kind?: string })?.kind !== "escalation" && subject !== "unknown") {
+        announce({ subject, event: r.drop ? "closed" : "changed", ...(r.stamp ? { stamp: r.stamp } : {}), answer: r.answer ?? { subject, action: name, via: actor.surface, at: now() } });
       }
       return { ok: r.outcome === "applied", ...r };
     },

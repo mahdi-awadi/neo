@@ -889,6 +889,25 @@
   "card": {
     "surface": { "telegram": "تيليجرام", "web": "لوحة التحكم", "company": "الشركة", "engine": "المحرّك" },
     "age": { "seconds": "{{n}} ث", "minutes": "{{n}} د", "hours": "{{n}} س", "days": "{{n}} ي" },
+    "tg": {
+      "on": "من {{surface}}",
+      "by": "بواسطة {{surface}}",
+      "time": "{{hm}} UTC",
+      "ago": "منذ {{age}}",
+      "allowed": "✅ تم السماح — {{how}} · {{when}}",
+      "denied": "❌ تم الرفض — {{how}} · {{when}}",
+      "answered": "✅ تمت الإجابة — {{how}} · {{when}}",
+      "answeredText": "✅ تمت الإجابة — {{how}} · {{when}}: {{text}}",
+      "acknowledged": "✅ تم الاطلاع — {{how}} · {{when}}",
+      "engineDenied": "⌛ تم الرفض — {{text}}",
+      "closed": "⏹ أُغلقت — {{text}}",
+      "closedBare": "⏹ أُغلقت",
+      "notSent": "لم يُرسَل نصك إلى أي مكان.",
+      "planDropped": "✖ أُسقطت {{on}}",
+      "planApproved": "✅ تمت الموافقة {{on}} — يبدأ زر الموافقة والبناء العمل",
+      "planBuilding": "🔨 قيد البناء{{todo}} · بدأ {{on}}",
+      "planDone": "✅ تم{{sha}} · {{done}}/{{total}} خطوات · {{on}}"
+    },
     "result": {
       "allowed": "تم السماح",
       "denied": "تم الرفض",

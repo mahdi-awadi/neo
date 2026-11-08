@@ -453,6 +453,31 @@ test("an escalation from a console session is answered by a Telegram tap, and th
   expect(events.some((e) => e.type === "notice" && e.text.includes("allow on Telegram"))).toBe(true);
 });
 
+test("the web channel emits one card event per change, and an answered escalation is not replayed after a reconnect with Last-Event-ID (ADR-0102)", async () => {
+  const dir = scratch();
+  const bus = createOperatorBus();
+  let captured!: RunHandlers;
+  const f = fakeStart((h) => void (captured = h));
+  const eng = engine(f.start);
+  const desk = createEscalationDesk({ ledger: eng.ledger, consoleLive: () => true, announce: (change) => bus.mirror("engine", { kind: "card", change }) });
+  const ch = createWebChannel({ engine: eng, chatId: 0, bus, desk });
+  const events: WebEvent[] = [];
+  ch.subscribe((e) => events.push(e));
+
+  await ch.send(`/open ${dir} go`);
+  const verdict = captured.onEscalation("risky shell: rm -rf build");
+  const esc = events.find((e) => e.type === "escalation") as { id: string } | undefined;
+  expect(desk.answer(esc!.id, "allow", { via: "telegram", operatorId: 1 }).outcome).toBe("applied");
+  await verdict;
+  const changes = events.filter((e) => e.type === "card").map((e) => (e as { change: { subject: string; event: string } }).change);
+  expect(changes.map((c) => c.event)).toEqual(["opened", "answered"]);
+  expect(changes.every((c) => c.subject === `dec:${esc!.id}`)).toBe(true);
+
+  const late: WebEvent[] = [];
+  ch.subscribe((e) => late.push(e), { after: 0 });
+  expect(late.filter((e) => e.type === "card" || e.type === "escalation")).toEqual([]);
+});
+
 test("sendFile emits a file event and registers a token getFile can resolve", () => {
   const f = fakeStart();
   const ch = createWebChannel({ engine: engine(f.start), chatId: 0 });

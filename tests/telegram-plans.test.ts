@@ -158,7 +158,7 @@ test("Drop redraws the card: dropped, no buttons", async () => {
   const p = r.plan();
   await r.press(`plan:${p.id}:1:drop`);
   expect(r.ledger.planById(p.id)!.status).toBe("abandoned");
-  expect(r.edits).toEqual([{ messageId: 9, actions: [], caption: expect.stringContaining("✖ dropped") }]);
+  expect(r.edits).toEqual([{ messageId: 9, actions: [], caption: expect.stringContaining("✖ Dropped on Telegram") }]);
 });
 
 test("tapping Execute without a todo queue is refused in the tap's answer, the plan unchanged", async () => {

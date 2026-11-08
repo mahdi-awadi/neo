@@ -458,7 +458,7 @@ export function fitCardText(head: string, body: string, opts?: { max?: number; t
 // web-channel.ts: WebEvent gains | { type: "card"; change: CardChange }
 ```
 
-- [ ] **Step 1: Write the failing tests in `tests/card-live.test.ts`**, by name and assertion:
+- [x] **Step 1: Write the failing tests in `tests/card-live.test.ts`**, by name and assertion:
   - "a card change reaches every sink, and no sink draws it as a plain line".
   - "an escalation answered in the console edits its Telegram card once: no buttons, 'Allowed — on the console ·
     HH:MM UTC'" (AC4.1) — a fake Api records one `editMessageText` with an empty keyboard.
@@ -473,16 +473,16 @@ export function fitCardText(head: string, body: string, opts?: { max?: number; t
   - "the web channel emits one card event per change, and an answered escalation is not replayed after a reconnect
     with Last-Event-ID".
   - "answerLine: the Telegram style gives HH:MM UTC; the console style gives the age; isolate wraps the values".
-- [ ] **Step 2: Run `bun test tests/card-live.test.ts`.** Expected: FAIL.
-- [ ] **Step 3: Write the announcements** in `card-actions.ts` and `answerLine` in `card-text.ts`.
-- [ ] **Step 4: Write the Telegram sink's `card` handler**, `fitCardText`'s `tail` and `decisionCard`'s `tail`; edits
+- [x] **Step 2: Run `bun test tests/card-live.test.ts`.** Expected: FAIL.
+- [x] **Step 3: Write the announcements** in `card-actions.ts` and `answerLine` in `card-text.ts`.
+- [x] **Step 4: Write the Telegram sink's `card` handler**, `fitCardText`'s `tail` and `decisionCard`'s `tail`; edits
   go through the flood gate; "message is not modified" counts as done; any other failure is one
   `faults.report("telegram.cardEdit", …)`.
-- [ ] **Step 5: Name the surface in the plan card caption** (`refreshCard`'s `by`, text from `card.tg.*`).
-- [ ] **Step 6: Emit the SSE `card` event** in the web channel and keep the replay rule.
-- [ ] **Step 7: Add the `card.tg.*` and `card.surface.*` keys** in EN and AR.
-- [ ] **Step 8: Run** `bun test tests/card-live.test.ts tests/telegram-card-length.test.ts tests/web-channel.test.ts tests/telegram-sink.test.ts tests/telegram-plans.test.ts tests/console-i18n.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 9: Commit:** `feat(cards): the other surface's card shows the answer and who gave it (ADR-0102)`.
+- [x] **Step 5: Name the surface in the plan card caption** (`refreshCard`'s `by`, text from `card.tg.*`).
+- [x] **Step 6: Emit the SSE `card` event** in the web channel and keep the replay rule.
+- [x] **Step 7: Add the `card.tg.*` and `card.surface.*` keys** in EN and AR.
+- [x] **Step 8: Run** `bun test tests/card-live.test.ts tests/telegram-card-length.test.ts tests/web-channel.test.ts tests/telegram-sink.test.ts tests/telegram-plans.test.ts tests/console-i18n.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 9: Commit:** `feat(cards): the other surface's card shows the answer and who gave it (ADR-0102)`.
 
 ---
 
@@ -506,7 +506,7 @@ export const DEFAULT_CARDS_CFG: CardsCfg = { journalKeepDays: 90, postsKeepDays:
 export function readCardsCfg(raw: unknown): CardsCfg;
 ```
 
-- [ ] **Step 1: Write the failing tests**, by name and assertion:
+- [x] **Step 1: Write the failing tests**, by name and assertion:
   - "/attention records one card_posts row per item row, in order".
   - "an item snoozed in the console drops its row from each recorded message; the other rows keep their buttons".
   - "→ todo in the console redraws that row with its new stamp".
@@ -515,14 +515,14 @@ export function readCardsCfg(raw: unknown): CardsCfg;
   - "an inbox view follows an edit made in the console: new text and buttons".
   - "readCardsCfg: the defaults; a bad field keeps its default".
   - "the journal and the posts are pruned once a day by their keep days".
-- [ ] **Step 2: Run the new tests.** Expected: FAIL.
-- [ ] **Step 3: Write `readCardsCfg`** and add `cards` to the config load.
-- [ ] **Step 4: Record the posts** in `sendCommand`, the inbox views and `sendDigest`.
-- [ ] **Step 5: Redraw the rows** in the sink (a message's keyboard is rebuilt from its unsettled rows, each with
+- [x] **Step 2: Run the new tests.** Expected: FAIL.
+- [x] **Step 3: Write `readCardsCfg`** and add `cards` to the config load.
+- [x] **Step 4: Record the posts** in `sendCommand`, the inbox views and `sendDigest`.
+- [x] **Step 5: Redraw the rows** in the sink (a message's keyboard is rebuilt from its unsettled rows, each with
   `attentionActions(current row)` filtered by the posted actions and its current stamp).
-- [ ] **Step 6: Prune once a day** on the heartbeat.
-- [ ] **Step 7: Run** the two new test files, `tests/telegram-attention.test.ts`, `tests/attention-digest.test.ts`, `tests/config.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 8: Commit:** `feat(cards): Telegram list rows follow the answer (ADR-0102)`.
+- [x] **Step 6: Prune once a day** on the heartbeat.
+- [x] **Step 7: Run** the two new test files, `tests/telegram-attention.test.ts`, `tests/attention-digest.test.ts`, `tests/config.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 8: Commit:** `feat(cards): Telegram list rows follow the answer (ADR-0102)`.
 
 ---
 

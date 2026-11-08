@@ -49,6 +49,37 @@ export function resultLine(r: ResultText, t: Translate): string {
   return r.detail && !SELF_CONTAINED.has(r.code) ? r.detail : resultText(r, t);
 }
 
+/** The answer that stands on a card, as `answerLine` reads it (the `AnswerFact` of the bus, structurally). */
+export interface AnswerLineFact { action: string; text?: string; via: string; at: number }
+
+const ANSWER_LINE_TEXT_CHARS = 200;
+
+/** `HH:MM` in UTC. */
+const utcHm = (ms: number): string => new Date(ms).toISOString().slice(11, 16);
+
+/** The words of one answer, for the line a closed card ends with (spec §6.2). Telegram says the time
+ *  ("✅ Allowed — on the console · 14:02 UTC"), the console says the age ("… · 3 min ago"). `isolate` wraps the values
+ *  that must stay left to right (the time, the age) and the answer's own words, for a right-to-left page. */
+export function answerLine(
+  fact: AnswerLineFact,
+  t: Translate,
+  o: { now: number; style: "telegram" | "console"; isolate?: (s: string, ltr: boolean) => string },
+): string {
+  const iso = o.isolate ?? ((s: string) => s);
+  const surface = SURFACES.has(fact.via) ? t(`card.surface.${fact.via}`) : fact.via;
+  const how = fact.via === "engine" || fact.via === "company" ? t("card.tg.by", { surface }) : t("card.tg.on", { surface });
+  const when = iso(o.style === "telegram" ? t("card.tg.time", { hm: utcHm(fact.at) }) : t("card.tg.ago", { age: ageText(o.now - fact.at, t) }), true);
+  const chars = fact.text ? [...fact.text] : [];
+  const text = fact.text ? iso(chars.length > ANSWER_LINE_TEXT_CHARS ? `${chars.slice(0, ANSWER_LINE_TEXT_CHARS).join("")}…` : fact.text, false) : undefined;
+  switch (fact.action) {
+    case "allow": return t("card.tg.allowed", { how, when });
+    case "deny": return fact.via === "engine" ? t("card.tg.engineDenied", { text: text ?? how }) : t("card.tg.denied", { how, when });
+    case "closed": return text ? t("card.tg.closed", { text }) : t("card.tg.closedBare");
+    case "acknowledge": return t("card.tg.acknowledged", { how, when });
+    default: return text ? t("card.tg.answeredText", { how, when, text }) : t("card.tg.answered", { how, when });
+  }
+}
+
 /** A translate function over a nested catalogue (`{ card: { result: { done: "Done {{n}}" } } }`): dotted keys,
  *  `{{name}}` slots. A missing key answers the key itself. */
 export function translator(catalogue: unknown): Translate {

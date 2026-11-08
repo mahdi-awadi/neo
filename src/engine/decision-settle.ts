@@ -86,6 +86,11 @@ export function textAnswerRefusal(dec: Pick<DecisionRow, "id" | "orderId" | "kin
  *  the deploy runner owns it. */
 const DEPLOY_CARD_QUESTION = /^Deploy #\d+: /;
 
+/** True for a decision whose card another editor owns: a plan review (a document caption, ADR-0036) or a deploy card. */
+export function hasOwnCardEditor(question: string): boolean {
+  return reviewedPath(question) !== undefined || DEPLOY_CARD_QUESTION.test(question);
+}
+
 /** The shape of a governor escalation (ADR-0102): a decision with no order that is not a plan review and not a
  *  deploy card. An alert (kind `alert`) is not one. */
 export function escalationShape(d: Pick<DecisionRow, "kind" | "orderId" | "question">): boolean {
