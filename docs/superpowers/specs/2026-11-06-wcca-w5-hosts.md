@@ -1639,7 +1639,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 **Checkpoint P/H:** tsc + tests green, commit
 
 - [x] T18 (G) The revision check in the verification hub and the evidence lookup (§3.10) — plan T18; AC I.1, 5.5.2 evidence half
-- [ ] T19 (G) Host heartbeat: status, host drift, unknown host ops, shim version, disk (§5.8) — plan T19; AC 5.1.3–5.1.7
+- [x] T19 (G) Host heartbeat: status, host drift, unknown host ops, shim version, disk (§5.8) — plan T19; AC 5.1.3–5.1.7
 - [ ] T20 (G) Proposals: the validation chain, identity, evidence, the card, supersede (§8.2, §8.3) — plan T20; AC 5.5.1–5.5.5, 5.6.1, 5.6.4
 - [ ] T21 (G, after T20) The stepper: steps, health windows, rollback, crash reconcile, freeze (§8.4–8.10) — plan T21; AC 5.5.6–5.5.17, 5.6.2, 5.6.3
 - [ ] T22 (G) Per-environment probes and environment-aware W2 facts (§8.11) — plan T22; AC 5.1.1, 5.1.2, 5.1.8, I.2, I.3
