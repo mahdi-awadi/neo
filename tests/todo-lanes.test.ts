@@ -102,7 +102,8 @@ test("Codex queues main work and runs a read-only side check beside it with rest
   expect(out).toContain("side lane (read-only)");
   expect(s.runs).toHaveLength(2);
   const run = s.runs[1]!.deps;
-  expect(run).toMatchObject({ provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never", codexNetworkAccessEnabled: false });
+  expect(run).toMatchObject({ provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never" });
+  expect(run).not.toHaveProperty("codexNetworkAccessEnabled");
   expect(run.mcpServers).toEqual({});
   expect(s.ledger.listTodos({ lane: "main", statuses: ["running"] })).toHaveLength(1);
 });

@@ -11,6 +11,29 @@ import { readProjectsCfg } from "../src/engine/producers/git";
 
 const dir = () => mkdtempSync(join(tmpdir(), "neo-cfg-"));
 
+test("own-work networking defaults to public and can be disabled in config", () => {
+  expect(loadConfig(dir()).workerNetwork).toEqual({ ownWork: "public" });
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workerNetwork: { ownWork: "disabled" } }));
+  expect(loadConfig(d).workerNetwork).toEqual({ ownWork: "disabled" });
+});
+
+test("a supplied malformed worker network setting fails closed and warns without echoing its value", () => {
+  const saved = console.warn;
+  const warnings: string[] = [];
+  console.warn = (message) => warnings.push(String(message));
+  try {
+    for (const workerNetwork of [null, {}, "public", { ownWork: "accidental-public-secret" }, { ownWork: true }]) {
+      const d = dir();
+      writeFileSync(join(d, "config.json"), JSON.stringify({ workerNetwork }));
+      expect(loadConfig(d).workerNetwork).toEqual({ ownWork: "disabled" });
+    }
+    expect(warnings).toHaveLength(5);
+    expect(warnings.every((message) => message.includes("workerNetwork"))).toBe(true);
+    expect(warnings.join(" ")).not.toContain("accidental-public-secret");
+  } finally { console.warn = saved; }
+});
+
 test("idleCloseMs defaults to 24h", () => {
   expect(loadConfig(dir()).idleCloseMs).toBe(24 * 60 * 60 * 1000);
 });
@@ -473,6 +496,18 @@ test("an invalid domain restriction cannot fall back to configured direct Docker
   expect(readProjectsCfg({ neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: ["github.com"] } })).toEqual({
     neo: { codexDockerSocket: "/run/docker.sock", codexNetworkDomains: ["github.com"] },
   });
+});
+
+test("valid legacy Codex domains warn that global worker networking supersedes them without echoing input", () => {
+  const warnings: string[] = [];
+  expect(readProjectsCfg({ privateProject: { codexNetworkDomains: ["private-domain.example"] } },
+    (message) => warnings.push(message))).toEqual({ privateProject: { codexNetworkDomains: ["private-domain.example"] } });
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("codexNetworkDomains");
+  expect(warnings[0]).toContain("deprecated");
+  expect(warnings[0]).toContain("workerNetwork");
+  expect(warnings[0]).not.toContain("private-domain.example");
+  expect(warnings[0]).not.toContain("privateProject");
 });
 
 test("AC6: commitFinish defaults on with the handoff notes ignored; config.json can turn it off; bad values fail closed", () => {

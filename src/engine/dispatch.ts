@@ -623,7 +623,7 @@ export type DispatchOpts = NonNullable<Parameters<typeof dispatchToProject>[4]>;
 /** The handoff turn of an operator's dispatch has no instruction guard (the operator ordered it: ADR-0094, same as the
  *  work itself); every other dispatch's handoff keeps the helper-run deny guard. */
 function handoffGuardBase(workClass: WorkClass, customer: boolean, cfg: { governor?: { instructionFiles?: InstructionFilesCfg } }): RunDeps {
-  return instructionGuardFor({ path: "dispatch", workClass, customer }, cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG) === null ? { instructionFiles: null } : {};
+  return { restrictedWorkerNetwork: customer, ...(instructionGuardFor({ path: "dispatch", workClass, customer }, cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG) === null ? { instructionFiles: null } : {}) };
 }
 
 export async function dispatchToProject(
@@ -2014,6 +2014,7 @@ export async function dispatchToProject(
         ...(causeGate ? { causeGate } : {}),
         codexDockerSocket: worker === "codex" && sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexDockerSocket,
         codexNetworkDomains: customer || sideKind === "read-only" ? undefined : deps.projects?.[name]?.codexNetworkDomains,
+        restrictedWorkerNetwork: customer,
         // Attach the in-process "neo" MCP server so a dispatched sub-project worker gets the same
         // operator-facing tools a directly-opened project does: `send_file` and — when the frontend
         // wired `postDecision` — `ask_operator` (the ONE way it raises a blocking question). Without
@@ -2022,7 +2023,7 @@ export async function dispatchToProject(
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
         mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
-        ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
+        ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),

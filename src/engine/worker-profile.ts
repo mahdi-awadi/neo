@@ -85,6 +85,7 @@ export function profileDeps(
   if (supportsRunConfigField(d.provider, "maxTurns") && p.maxTurns && d.maxTurns === undefined) d.maxTurns = p.maxTurns;
   // The path names the profile this run came from, so the budget-stop line can name the `workers.<path>` knob.
   if (d.workerPath === undefined) d.workerPath = path;
+  if (path === "ingress") d.restrictedWorkerNetwork = true;
   // W4: helper-agent controls are Claude SDK only; a Codex run drops them. Unset stays unset.
   if (sdkProvider(d.provider) === "subscription") {
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;

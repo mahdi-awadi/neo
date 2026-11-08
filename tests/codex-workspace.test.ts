@@ -66,7 +66,13 @@ test("an ordinary checkout explicitly permits its .git metadata", async () => {
 
 test("Docker is disabled by default and an invalid configured socket fails closed", async () => {
   const workspace = await prepareCodexWorkspace(scratch());
-  expect(workspace.config).toBeUndefined();
+  expect(workspace.config).toMatchObject({
+    features: { network_proxy: true },
+    "permissions.neo-project.network.enabled": true,
+    "permissions.neo-project.network.mode": "full",
+    'permissions.neo-project.network.domains."*"': "allow",
+    "permissions.neo-project.network.allow_local_binding": false,
+  });
   expect(workspace.env).toEqual({});
   await expect(prepareCodexWorkspace(scratch(), join(tmpdir(), "neo-no-such-docker.sock"))).rejects.toThrow("inaccessible or not a Unix socket");
 });
@@ -113,7 +119,7 @@ test("an opted-in Docker workflow enables direct network and specifies its canon
   });
 });
 
-test("network-only policy allows Git RPC POST methods through managed exact-host access without Docker", async () => {
+test("own-work public networking supersedes legacy narrow domains without Docker", async () => {
   const workspace = await prepareCodexWorkspace(scratch(), undefined, ["GitHub.COM", "github.com"]);
   expect(workspace.env).toEqual({});
   expect(workspace.config).toEqual({
@@ -122,25 +128,46 @@ test("network-only policy allows Git RPC POST methods through managed exact-host
     "permissions.neo-project.network.enabled": true,
     "permissions.neo-project.network.mode": "full",
     "permissions.neo-project.network.allow_local_binding": false,
-    'permissions.neo-project.network.domains."github.com"': "allow",
+    'permissions.neo-project.network.domains."*"': "allow",
   });
 });
 
-test("empty network configuration preserves no-network defaults", async () => {
-  expect(await prepareCodexWorkspace(scratch(), undefined, [])).toEqual({ env: {} });
-  expect(codexPermissionProfile(["/repo/.git"], undefined, [])).not.toHaveProperty("permissions.neo-project.network.enabled");
+test("disabled own-work policy creates an explicit no-network native profile even without Git", async () => {
+  const workspace = await prepareCodexWorkspace(scratch(), undefined, [], { sandboxMode: "workspace-write", network: "disabled" });
+  expect(workspace.env).toEqual({});
+  expect(workspace.config).toMatchObject({ "permissions.neo-project.network.enabled": false });
+  expect(JSON.stringify(workspace.config)).not.toContain('domains');
 });
 
-test("native policy rejects malformed domains and incompatible Docker grants before launch", async () => {
-  for (const domains of [["github.com", "*.example.com"], ["127.0.0.1"], ["https://github.com"]]) {
-    expect(() => codexPermissionProfile([], undefined, domains)).toThrow("codexNetworkDomains");
-    await expect(prepareCodexWorkspace(scratch(), undefined, domains)).rejects.toThrow("codexNetworkDomains");
-  }
-  expect(() => codexPermissionProfile([], "/run/docker.sock", ["github.com"])).toThrow("codexDockerSocket");
-  await expect(prepareCodexWorkspace(scratch(), "/run/no-such-docker.sock", ["github.com"])).rejects.toThrow("cannot be combined");
+test("disabled policy rejects a writable Docker grant instead of opening direct networking", async () => {
+  expect(() => codexPermissionProfile([], "/run/docker.sock", undefined, { sandboxMode: "workspace-write", network: "disabled" })).toThrow("codexDockerSocket");
+  await expect(prepareCodexWorkspace(scratch(), "/run/no-such-docker.sock", undefined, { sandboxMode: "workspace-write", network: "disabled" })).rejects.toThrow("codexDockerSocket");
+  expect(codexPermissionProfile([], "/run/docker.sock", ["github.com"])).toMatchObject({
+    features: { network_proxy: false }, "permissions.neo-project.network.enabled": true,
+  });
 });
 
-test("launcher sends exact domain names as one inline TOML table", async () => {
+test("read-only profiles preserve filesystem restrictions while own work gets public networking", async () => {
+  const { repo } = linkedWorktree();
+  const workspace = await prepareCodexWorkspace(repo, "/run/nonexistent-docker.sock", undefined, { sandboxMode: "read-only", network: "public" });
+  expect(workspace.env).toEqual({});
+  expect(workspace.config).toMatchObject({
+    "permissions.neo-project.extends": ":read-only", "permissions.neo-project.network.enabled": true,
+    'permissions.neo-project.network.domains."*"': "allow", features: { network_proxy: true },
+  });
+  expect(Object.keys(workspace.config!)).not.toContain(`permissions.neo-project.filesystem.${JSON.stringify(realpathSync(join(repo, ".git")))}`);
+  expect(JSON.stringify(workspace.config)).not.toContain("unix_sockets");
+});
+
+test("restricted workers receive no network or Docker grant regardless of legacy project settings", async () => {
+  const workspace = await prepareCodexWorkspace(scratch(), "/run/nonexistent-docker.sock", ["github.com"], { sandboxMode: "workspace-write", network: "restricted" });
+  expect(workspace.env).toEqual({});
+  expect(workspace.config).toMatchObject({ "permissions.neo-project.network.enabled": false });
+  expect(JSON.stringify(workspace.config)).not.toContain("unix_sockets");
+  expect(JSON.stringify(workspace.config)).not.toContain("domains");
+});
+
+test("launcher sends the public wildcard as one inline TOML table", async () => {
   const parent = scratch("neo-codex-network-launcher-");
   const binary = join(parent, "fake-codex");
   const observed = join(parent, "arguments");
@@ -153,7 +180,7 @@ test("launcher sends exact domain names as one inline TOML table", async () => {
     try {
       expect(spawnSync(wrapper.path, ["exec"], { encoding: "utf8" }).status).toBe(0);
       const args = readFileSync(observed, "utf8").trim().split("\n");
-      expect(args).toContain('permissions.neo-project.network.domains={"github.com"="allow","api.github.com"="allow"}');
+      expect(args).toContain('permissions.neo-project.network.domains={"*"="allow"}');
     } finally { await wrapper.close(); }
   } finally {
     if (previous === undefined) delete process.env.NEO_CODEX_LAUNCHER_DIR;

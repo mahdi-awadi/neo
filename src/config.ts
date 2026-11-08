@@ -48,6 +48,7 @@ import {
 } from "./engine/efficiency-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
+import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
 import { DISPATCH_SPIN_DIGESTS_DEFAULT, TOOL_LOOP_EXEMPT_DEFAULT, TOOL_LOOP_LIMIT_DEFAULT } from "./engine/dispatch-report";
@@ -393,6 +394,8 @@ export interface NeoConfig {
   restart?: RestartCfg;
   /** The bounded command runner every engine-run command uses (timeout, output cap, kill grace). */
   runCommand?: RunCommandCfg;
+  /** Public networking for own-work workers; customer and restricted workers remain isolated. */
+  workerNetwork?: WorkerNetworkCfg;
   /** Engine-internal guards + the worktree git bound (ms). See `readEngineTimeoutsCfg`. */
   engineTimeouts?: EngineTimeoutsCfg;
   /** W4 efficiency (ADR-0090, spec §14). All optional; `loadConfig` always fills them. */
@@ -562,6 +565,7 @@ export const DEFAULT_WEB_FEED_WINDOW = 500;
 
 const DEFAULTS = {
   runCommand: DEFAULT_RUN_COMMAND_CFG,
+  workerNetwork: DEFAULT_WORKER_NETWORK_CFG,
   engineTimeouts: DEFAULT_ENGINE_TIMEOUTS,
   providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider },
   subscriptionInteractiveReservePct: 0.2,
@@ -858,6 +862,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
+    workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
     spend: readSpendCfg(fileCfg.spend),
     briefs: readBriefsCfg(fileCfg.briefs),

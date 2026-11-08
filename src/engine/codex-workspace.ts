@@ -1,10 +1,11 @@
-// Exact Codex sandbox permissions for one writable worker turn. The profile is supplied as SDK
+// Exact Codex sandbox permissions for one writable or read-only worker turn. Supplied as SDK
 // config overrides, never written into the operator's Codex config (ADR-0074).
 import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import type { CodexOptions } from "@openai/codex-sdk";
+import type { WorkerNetworkMode } from "./worker-network";
 
 export interface CodexWorkspace {
   /** Per-process Codex permission profile overrides. Undefined means ordinary workspace-write. */
@@ -16,6 +17,23 @@ export interface CodexWorkspace {
 export interface CodexLaunchWrapper {
   path: string;
   close(): Promise<void>;
+}
+
+export interface CodexWorkspaceOptions {
+  sandboxMode: "read-only" | "workspace-write";
+  network: WorkerNetworkMode;
+}
+
+const DEFAULT_WORKSPACE_OPTIONS: CodexWorkspaceOptions = { sandboxMode: "workspace-write", network: "public" };
+
+function checkedWorkspaceOptions(options: CodexWorkspaceOptions, dockerSocket?: string): CodexWorkspaceOptions {
+  if (!["read-only", "workspace-write"].includes(options.sandboxMode) || !["public", "disabled", "restricted"].includes(options.network)) {
+    throw new Error("Invalid Codex workspace network or filesystem policy");
+  }
+  if (options.sandboxMode === "workspace-write" && options.network === "disabled" && dockerSocket) {
+    throw new Error("codexDockerSocket cannot be enabled while own-work networking is disabled");
+  }
+  return options;
 }
 
 /** Exact DNS hostnames only: a project cannot turn a domain opt-in into a wildcard,
@@ -38,13 +56,6 @@ export function normalizeCodexNetworkDomains(raw: unknown): string[] | undefined
     hosts.push(host);
   }
   return [...new Set(hosts)];
-}
-
-function checkedNetworkDomains(raw: unknown, dockerSocket?: string): string[] {
-  const domains = normalizeCodexNetworkDomains(raw ?? []);
-  if (!domains) throw new Error("codexNetworkDomains must contain only exact DNS hostnames");
-  if (domains.length && dockerSocket) throw new Error("codexNetworkDomains cannot be combined with codexDockerSocket: direct Docker networking cannot enforce domain restrictions");
-  return domains;
 }
 
 /** Resolve Git's mutable metadata directories. Codex makes `.git` read-only even within the
@@ -83,11 +94,11 @@ function gitDiscoveryEnv(): Record<string, string | undefined> {
 /** Construct Codex's native permission profile. Git grants are exact. An explicit Docker opt-in
  * enables direct network access on Linux, including other reachable sockets; Docker itself already
  * grants daemon-level authority. `default_permissions` selects the profile for this process. */
-export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, networkDomains?: readonly string[]): Promise<CodexWorkspace> {
-  const domains = checkedNetworkDomains(networkDomains, dockerSocket);
-  const gitDirs = gitMetadataDirectories(folder);
+export async function prepareCodexWorkspace(folder: string, dockerSocket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): Promise<CodexWorkspace> {
+  const policy = checkedWorkspaceOptions(options, dockerSocket);
+  const gitDirs = policy.sandboxMode === "read-only" ? [] : gitMetadataDirectories(folder);
   let socket: string | undefined;
-  if (dockerSocket) {
+  if (dockerSocket && policy.sandboxMode === "workspace-write" && policy.network === "public") {
     try {
       socket = realpathSync(dockerSocket);
       if (!statSync(socket).isSocket()) throw new Error("not a Unix socket");
@@ -98,35 +109,34 @@ export async function prepareCodexWorkspace(folder: string, dockerSocket?: strin
       throw new Error(`Configured Codex Docker socket is inaccessible or not a Unix socket (${dockerSocket})`);
     }
   }
-  if (!gitDirs.length && !socket && !domains.length) return { env: {} };
-
-  return { config: codexPermissionProfile(gitDirs, socket, domains), env: socket ? { DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "" } : {} };
+  return { config: codexPermissionProfile(gitDirs, socket, undefined, policy), env: socket ? { DOCKER_HOST: `unix://${socket}`, DOCKER_CONTEXT: "" } : {} };
 }
 
 /** Pure policy encoder: keeps all path serialization testable without a host Docker daemon. */
-export function codexPermissionProfile(gitDirs: readonly string[], socket?: string, networkDomains?: readonly string[]): NonNullable<CodexOptions["config"]> {
-  const domains = checkedNetworkDomains(networkDomains, socket);
+export function codexPermissionProfile(gitDirs: readonly string[], socket?: string, _networkDomains?: readonly string[], options: CodexWorkspaceOptions = DEFAULT_WORKSPACE_OPTIONS): NonNullable<CodexOptions["config"]> {
+  const policy = checkedWorkspaceOptions(options, socket);
+  const privilegedSocket = policy.sandboxMode === "workspace-write" && policy.network === "public" ? socket : undefined;
   const profile = "neo-project";
   const config: NonNullable<CodexOptions["config"]> = {
     default_permissions: profile,
     // Linux's managed network proxy blocks direct Unix-socket connections, even for its socket
     // allowlist. An explicit Docker opt-in therefore uses direct networking. This also gives that
     // privileged worker access to other host-reachable sockets and network endpoints.
-    features: { network_proxy: !socket },
-    [`permissions.${profile}.extends`]: ":workspace",
+    features: { network_proxy: !privilegedSocket },
+    [`permissions.${profile}.extends`]: policy.sandboxMode === "read-only" ? ":read-only" : ":workspace",
+    [`permissions.${profile}.network.enabled`]: policy.network === "public",
   };
-  for (const dir of gitDirs) config[`permissions.${profile}.filesystem.${JSON.stringify(dir)}`] = "write";
-  if (socket) {
-    config[`permissions.${profile}.network.enabled`] = true;
-    config[`permissions.${profile}.network.unix_sockets.${JSON.stringify(socket)}`] = "allow";
+  if (policy.sandboxMode !== "read-only") {
+    for (const dir of gitDirs) config[`permissions.${profile}.filesystem.${JSON.stringify(dir)}`] = "write";
   }
-  if (domains.length) {
-    config[`permissions.${profile}.network.enabled`] = true;
+  if (privilegedSocket) {
+    config[`permissions.${profile}.network.unix_sockets.${JSON.stringify(privilegedSocket)}`] = "allow";
+  } else if (policy.network === "public") {
     // Git's smart HTTP fetch/push uses POST; limited mode permits only read-style methods.
     // Full here selects proxy HTTP methods, retaining the exact destination rules and sandbox.
     config[`permissions.${profile}.network.mode`] = "full";
     config[`permissions.${profile}.network.allow_local_binding`] = false;
-    for (const domain of domains) config[`permissions.${profile}.network.domains.${JSON.stringify(domain)}`] = "allow";
+    config[`permissions.${profile}.network.domains.${JSON.stringify("*")}`] = "allow";
   }
   return config;
 }

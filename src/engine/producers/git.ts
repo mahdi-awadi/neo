@@ -33,8 +33,8 @@ export interface ProjectCfg {
   /** Explicit Docker workflow opt-in for Codex workers. It becomes one exact native sandbox
    * socket rule; absent means a Codex worker gets no Docker access (ADR-0074). */
   codexDockerSocket?: string;
-  /** Exact hosts permitted through Codex's managed network proxy for this project's writable
-   * own-work turns. Absent/empty grants no network access; incompatible with direct Docker access. */
+  /** Deprecated legacy host list, retained for conservative config validation. A warning names
+   * its replacement; workerNetwork now selects networking and ignores this list (ADR-0106). */
   codexNetworkDomains?: string[];
   /** The local branch a combined dependency update is made on; overrides `pr.deps.branch` (ADR-0097). */
   depsBranch?: string;
@@ -200,6 +200,8 @@ export function readProjectsCfg(raw: unknown, warn: (m: string) => void = () => 
     const invalidNetworkDomains = r.codexNetworkDomains !== undefined && networkDomains === undefined;
     if (invalidNetworkDomains) {
       warn(`config: projects.${name}.codexNetworkDomains ignored: expected an array of exact DNS hostnames${r.codexDockerSocket !== undefined ? "; codexDockerSocket disabled to prevent unrestricted-network fallback" : ""}`);
+    } else if (networkDomains !== undefined) {
+      warn("config: projects.*.codexNetworkDomains is deprecated and ignored by workerNetwork; remove the legacy field");
     }
     out[name] = {
       ...(strings(r.trackedBranches) ? { trackedBranches: strings(r.trackedBranches) } : {}),

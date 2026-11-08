@@ -25,7 +25,8 @@ import { codexReading, createStreamTally, modelUsageReading, partialDelta, spend
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
-import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
+import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
+import { effectiveWorkerNetwork } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
 import { isCodexWriterConflict } from "./codex-session-conflict";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
@@ -310,6 +311,8 @@ export interface RunDeps {
   codexNetworkAccessEnabled?: boolean;
   /** Named project opt-in to exact hosts through Codex managed networking; independent of Docker. */
   codexNetworkDomains?: string[];
+  /** Sticky customer/tainted provenance, including a handoff whose new order source is Neo. */
+  restrictedWorkerNetwork?: boolean;
   codexWebSearchMode?: CodexWebSearchMode;
   /** Native Codex planner role for this project worker; absent on company and restricted paths. */
   codexPlanner?: { model: string; effort: CodexReasoningEffort; instructions: string };
@@ -319,7 +322,7 @@ export interface RunDeps {
    * identity, never from a folder-prefix inference (ADR-0074). */
   codexDockerSocket?: string;
   /** Test seam around the turn-scoped Git/Docker capability (ADR-0074). */
-  codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[]) => Promise<CodexWorkspace>;
+  codexWorkspaceFactory?: (folder: string, dockerSocket?: string, networkDomains?: readonly string[], options?: CodexWorkspaceOptions) => Promise<CodexWorkspace>;
   /** Internal native Codex permission-profile overlay for one CLI process. */
   codexWorkspaceConfig?: NonNullable<CodexOptions["config"]>;
   /** Suppresses `--sandbox workspace-write`: the native profile extends workspace permissions. */
@@ -800,6 +803,20 @@ function buildStopHook(onStop: NonNullable<RunHandlers["onStop"]>) {
   };
 }
 
+/** Network policy is orthogonal to the supplied filesystem sandbox and tool governor. */
+function claudeWorkerSandbox(order: Order, deps: RunDeps): Record<string, unknown> | undefined {
+  const policy = effectiveWorkerNetwork(order, deps);
+  const sandbox = deps.sandbox;
+  if (policy === "restricted") return sandbox;
+  const network = sandbox?.network && typeof sandbox.network === "object" && !Array.isArray(sandbox.network)
+    ? sandbox.network as Record<string, unknown> : {};
+  if (policy === "public") return { ...sandbox, network: { ...network, allowedDomains: ["*"] } };
+  if (sandbox?.enabled !== true) throw new Error("Disabled worker networking requires an enabled Claude sandbox; refusing to start unsandboxed");
+  const denied = Array.isArray(network.deniedDomains) ? network.deniedDomains : [];
+  return { ...sandbox, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    network: { ...network, allowedDomains: [], strictAllowlist: true, deniedDomains: [...new Set([...denied, "*"])] } };
+}
+
 function sdkOptions(
   order: Order,
   handlers: RunHandlers,
@@ -1239,13 +1256,13 @@ function codexEffort(effort: EffortLevel | undefined): CodexReasoningEffort | un
 
 function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   const model = resolveModelSelection("codex", deps);
-  const sideReadOnly = deps.lane?.kind === "read-only";
+  const sideReadOnly = codexSandboxMode(deps) === "read-only";
   const c: CodexThreadOptions = {
     workingDirectory: order.folder,
     approvalPolicy: sideReadOnly ? "never" : deps.codexApprovalPolicy ?? "on-request",
     skipGitRepoCheck: deps.codexSkipGitRepoCheck ?? true,
   };
-  if (sideReadOnly || !deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
+  if (!deps.codexWorkspaceProfile) c.sandboxMode = codexSandboxMode(deps);
   const configuredModel = deps.env?.NEO_CODEX_MODEL ?? process.env.NEO_CODEX_MODEL;
   const selectedModel = model.model || configuredModel?.trim();
   if (selectedModel) c.model = selectedModel;
@@ -1257,7 +1274,7 @@ function codexThreadOptions(order: Order, deps: RunDeps): CodexThreadOptions {
   // A native permission profile owns network policy. The SDK's legacy workspace-write network
   // setting serializes a competing sandbox policy and may replace the exact socket allowlist.
   if (sideReadOnly) {
-    c.networkAccessEnabled = false;
+    if (!deps.codexWorkspaceProfile) c.networkAccessEnabled = false;
     c.webSearchMode = "disabled";
   } else {
     if (!deps.codexWorkspaceProfile && deps.codexNetworkAccessEnabled !== undefined) c.networkAccessEnabled = deps.codexNetworkAccessEnabled;
@@ -1282,14 +1299,15 @@ function assertCodexLane(deps: RunDeps): void {
 /** Prepare the capabilities one Codex CLI process needs. Each live-session follow-up starts a new
  * process, so this capability is intentionally not shared across turns. */
 async function prepareCodexTurn(order: Order, deps: RunDeps): Promise<{ deps: RunDeps; close(): Promise<void> }> {
-  if (codexSandboxMode(deps) === "read-only") return {
-    deps: { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false, codexPathOverride: undefined, codexPlannerConfig: undefined, codexNetworkDomains: undefined, codexDockerSocket: undefined },
-    close: async () => {},
-  };
-  if (codexSandboxMode(deps) !== "workspace-write") return { deps, close: async () => {} };
+  const sandboxMode = codexSandboxMode(deps);
+  if (sandboxMode !== "workspace-write" && sandboxMode !== "read-only") throw new Error("Codex worker requires a restricted filesystem sandbox");
+  const network = effectiveWorkerNetwork(order, deps);
+  const readOnly = sandboxMode === "read-only";
+  if (readOnly) deps = { ...deps, codexWorkspaceConfig: undefined, codexWorkspaceProfile: false,
+    codexPathOverride: undefined, codexPlannerConfig: undefined, codexDockerSocket: undefined };
   const prepare = deps.codexWorkspaceFactory ?? prepareCodexWorkspace;
-  const workspace = await prepare(order.folder, deps.codexDockerSocket, order.source === "customer" ? undefined : deps.codexNetworkDomains);
-  const role = deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
+  const workspace = await prepare(order.folder, network === "restricted" ? undefined : deps.codexDockerSocket, deps.codexNetworkDomains, { sandboxMode, network });
+  const role = !readOnly && network !== "restricted" && deps.codexPlanner ? createCodexPlannerRole(deps.codexPlanner) : undefined;
   try {
     const withWorkspaceEnv: RunDeps = {
       ...deps,
@@ -1737,7 +1755,7 @@ async function runClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: d.sandbox, ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
+    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), h, d);
   };
@@ -1899,7 +1917,7 @@ function startClaudeOrder(
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: withState.sandbox, ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
     return consumeStream(queryObj, tracked, d);
   };
 

@@ -45,6 +45,15 @@ Owner: implementer; `tests/verify.test.ts` only.
 
 ## Task 3: Complete executor verification and publication
 
+### Later verification repair: already-aborted command launch
+
+Owner: command-runner implementer; `src/engine/run-command.ts` and `tests/run-command.test.ts` only. The full-suite log `/tmp/neo-all-network-final-tests.log` records `EBADF: epoll_ctl` while accessing `proc.exited` in the already-aborted test. Source order shows that access precedes `stop()`, so a kill-before-subscribe explanation is unproven. The concrete defect is that a cancelled-before-start operation still starts a child and installs pipe/exit watchers.
+
+- [ ] Add a deterministic failing test proving an already-aborted valid request never invokes `Bun.spawn` (scoped spy restored in `finally`, or a guaranteed missing executable with an asserted absence of `spawnError`). Preserve empty-command validation precedence.
+- [ ] After empty-command validation and before environment construction/spawn, return the existing cancelled-result shape: null exit, empty output, no timeout/truncation/spawn error, measured duration. Retain the post-spawn abort check for races and existing live process-group cleanup.
+- [ ] Run the command-runner suite after other full-suite execution finishes; preserve live-abort, timeout-zero, output-drain, escaped-pipe, environment and capture-cap assertions. Review and commit the targeted repair.
+- [ ] Verify the intended final tree with frozen checks. Record any remaining native subprocess failure separately; this repair does not prove a general Bun epoll race fixed or explain the historical zero-timeout hang.
+
 Owner: lead; coordination, evidence and publication only.
 
 - [ ] Resolve request #944 to obtain a supported executor; provide the final SHA, exact frozen commands and required Docker/browser/IPC capabilities. Do not invent a host-shell bypass.

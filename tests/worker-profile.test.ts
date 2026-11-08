@@ -259,3 +259,10 @@ test("profileDeps names the worker path in workerPath; a caller's value wins", (
   expect(profileDeps(cfg, "loop").workerPath).toBe("loop");
   expect(profileDeps(cfg, "loop", { workerPath: "x" }).workerPath).toBe("x");
 });
+
+
+test("ingress network provenance is sticky when another worker profile is applied", () => {
+  const ingress = profileDeps(cfg, "ingress", { restrictedWorkerNetwork: false });
+  expect(ingress.restrictedWorkerNetwork).toBe(true);
+  expect(profileDeps(cfg, "handoff", ingress).restrictedWorkerNetwork).toBe(true);
+});

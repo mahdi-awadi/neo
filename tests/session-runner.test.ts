@@ -1,5 +1,7 @@
 import { stopHookTimeoutS } from "../src/engine/limits";
-import { test, expect } from "bun:test";
+import { test, expect, afterEach } from "bun:test";
+import { configureWorkerNetwork } from "../src/engine/worker-network";
+afterEach(() => configureWorkerNetwork(undefined));
 import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
@@ -93,6 +95,7 @@ function fakeCodexFactory(opts: {
 }) {
   const prompts: string[] = [];
   const starts: unknown[] = [];
+  const clients: unknown[] = [];
   const resumes: Array<{ id: string; options: unknown }> = [];
   const makeThread = (initialId: string | null) => ({
     id: initialId,
@@ -115,7 +118,7 @@ function fakeCodexFactory(opts: {
       return makeThread(id);
     },
   };
-  return { prompts, starts, resumes, factory: async () => client as never };
+  return { prompts, starts, resumes, clients, factory: async (options?: unknown) => { clients.push(options); return client as never; } };
 }
 
 const WRITER_CONFLICT = "thread/resume failed: thread writer-thread already has an active writer (code -32600)";
@@ -746,7 +749,6 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
 
   expect(f.starts[0]).toMatchObject({
     workingDirectory: "/tmp",
-    sandboxMode: "workspace-write",
     approvalPolicy: "on-request",
     skipGitRepoCheck: true,
     model: "gpt-5.4",
@@ -757,6 +759,101 @@ test("runOrder can execute through the Codex SDK adapter", async () => {
   expect(activity).toContain("Bash: bun test");
   expect(events[0]).toEqual({ kind: "session_start", data: { folder: "/tmp", resume: false, provider: "codex" } });
   expect(result).toMatchObject({ ok: true, sessionId: "codex-thread-1", summary: "working through codex", costUsd: 0 });
+});
+
+test("all own-work Codex paths prepare public networking independently of filesystem mode", async () => {
+  for (const workerPath of [undefined, "company", "project", "dispatch", "consult", "judge", "review", "loop", "handoff", "secretary"]) {
+    for (const readOnly of [false, true]) {
+      const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+      let prepared: unknown[] | undefined;
+      await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+        provider: "codex", workerPath, codexFactory: f.factory,
+        codexNetworkAccessEnabled: false, codexNetworkDomains: ["github.com"],
+        ...(readOnly ? { codexSandboxMode: "read-only" as const } : {}),
+        codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
+      });
+      expect(prepared?.[3]).toEqual({ sandboxMode: readOnly ? "read-only" : "workspace-write", network: "public" });
+      expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+      expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
+    }
+  }
+});
+
+test("customer provenance stays restricted even under an own-work handoff source", async () => {
+  for (const restricted of [{ restrictedWorkerNetwork: true }, { workerPath: "ingress" }, { lane: { kind: "read-only" as const, projectFolder: "/tmp", customer: true as const } }]) {
+    const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+    let prepared: unknown[] | undefined;
+    await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+      provider: "codex", codexFactory: f.factory, ...restricted,
+      codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
+    });
+    expect((prepared?.[3] as { network?: string })?.network).toBe("restricted");
+  }
+});
+
+test("Claude public policy supplies network intent without inventing a filesystem sandbox", async () => {
+  for (const live of [false, true]) {
+    let seen: Record<string, unknown> = {};
+    const query = ((args: { options: Record<string, unknown> }) => {
+      seen = args.options;
+      return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })();
+    }) as never;
+    const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const };
+    if (live) await startOrder(order(), handlers, { query, resume: "prior" }).done;
+    else await runOrder(order(), handlers, { query });
+    expect(seen.sandbox).toEqual({ network: { allowedDomains: ["*"] } });
+    expect(seen.permissionMode).toBe("default");
+    if (live) expect(seen.resume).toBe("prior");
+  }
+});
+
+test("Claude own-work public policy changes only supplied sandbox networking", async () => {
+  let seen: Record<string, unknown> = {};
+  const sandbox = { enabled: true, filesystem: { denyWrite: ["/protected"] }, network: { allowedDomains: ["github.com"], deniedDomains: ["blocked.example"], allowLocalBinding: false } };
+  const query = ((args: { options: Record<string, unknown> }) => { seen = args.options; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query, sandbox });
+  expect(seen.sandbox).toEqual({ ...sandbox, network: { ...sandbox.network, allowedDomains: ["*"] } });
+  expect(sandbox.network.allowedDomains).toEqual(["github.com"]);
+  expect(seen.permissionMode).toBe("default");
+  await runOrder({ ...order(), source: "customer" }, { onMessage: () => {}, onEscalation: async () => "deny" }, { query, sandbox });
+  expect(seen.sandbox).toEqual(sandbox);
+});
+
+test("Claude live resumed sessions use public networking and retain their filesystem sandbox", async () => {
+  let seen: Record<string, unknown> = {};
+  const sandbox = { enabled: true, filesystem: { denyRead: ["/protected"] }, network: { allowedDomains: ["github.com"], deniedDomains: ["blocked.example"] } };
+  const query = ((args: { options: Record<string, unknown> }) => { seen = args.options; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
+  const run = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query, sandbox, resume: "prior" });
+  await run.done;
+  expect(seen.resume).toBe("prior");
+  expect(seen.sandbox).toEqual({ ...sandbox, network: { ...sandbox.network, allowedDomains: ["*"] } });
+});
+
+test("disabled own-work networking config reaches Codex and cannot silently run Claude unsandboxed", async () => {
+  configureWorkerNetwork({ ownWork: "disabled" });
+  const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+  let prepared: unknown[] | undefined;
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", codexFactory: f.factory,
+    codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project" }, env: {} }; },
+  });
+  expect(prepared?.[3]).toEqual({ sandboxMode: "workspace-write", network: "disabled" });
+  let queries = 0;
+  const query = (() => { queries++; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
+  await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query })).rejects.toThrow("requires an enabled Claude sandbox");
+  const live = startOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query });
+  await expect(live.done).rejects.toThrow("requires an enabled Claude sandbox");
+  expect(queries).toBe(0);
+});
+
+test("Claude disabled policy preserves filesystem and denies network without unsandboxed fallback", async () => {
+  configureWorkerNetwork({ ownWork: "disabled" });
+  let options: Record<string, unknown> = {};
+  const query = ((args: { options: Record<string, unknown> }) => { options = args.options; return (async function* () { yield { type: "result", subtype: "success", result: "done", total_cost_usd: 0, session_id: "s" }; })(); }) as never;
+  const sandbox = { enabled: true, allowUnsandboxedCommands: true, filesystem: { denyWrite: ["/protected"] }, network: { allowedDomains: ["github.com"], deniedDomains: ["blocked.example"] } };
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, { query, sandbox });
+  expect(options.sandbox).toEqual({ ...sandbox, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    network: { allowedDomains: [], deniedDomains: ["blocked.example", "*"], strictAllowlist: true } });
 });
 
 test("writable Codex project network policy reaches profile preparation without a legacy override", async () => {
@@ -771,14 +868,14 @@ test("writable Codex project network policy reaches profile preparation without 
       return { config: { default_permissions: "neo-project", "permissions.neo-project.network.enabled": true, "permissions.neo-project.network.domains.\"github.com\"": "allow" }, env: {} };
     },
   });
-  expect(prepared).toEqual(["/tmp", undefined, ["github.com"]]);
+  expect(prepared).toEqual(["/tmp", undefined, ["github.com"], { sandboxMode: "workspace-write", network: "public" }]);
   expect(config["permissions.neo-project.network.enabled"]).toBe(true);
   expect(config['permissions.neo-project.network.domains."github.com"']).toBe("allow");
   expect(f.starts[0]).not.toHaveProperty("sandboxMode");
   expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
 });
 
-test("read-only and customer Codex turns do not consume project network grants", async () => {
+test("read-only public and customer restricted Codex turns have independent network policy", async () => {
   for (const customer of [false, true]) {
     const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
     let prepared: unknown[] | undefined;
@@ -787,8 +884,7 @@ test("read-only and customer Codex turns do not consume project network grants",
       ...(customer ? {} : { disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"] }),
       codexWorkspaceFactory: async (...args) => { prepared = args; return { env: {} }; },
     });
-    if (customer) expect(prepared?.[2]).toBeUndefined();
-    else expect(prepared).toBeUndefined();
+    expect(prepared?.[3]).toEqual({ sandboxMode: customer ? "workspace-write" : "read-only", network: customer ? "restricted" : "public" });
   }
 });
 
@@ -809,12 +905,12 @@ test("wrapper-owned network domain table does not get split by SDK overrides", a
   expect(Object.keys(config).some((key) => key.startsWith("permissions.neo-project.network.domains."))).toBe(false);
 });
 
-test("conflicting network and Docker policy fails before any Codex client starts", async () => {
+test("an inaccessible explicitly configured Docker socket still fails before any Codex client starts", async () => {
   let clients = 0;
   await expect(runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
     provider: "codex", codexDockerSocket: "/run/no-such-docker.sock", codexNetworkDomains: ["github.com"],
     codexFactory: async () => { clients++; throw new Error("must not start"); },
-  })).rejects.toThrow("cannot be combined");
+  })).rejects.toThrow("inaccessible or not a Unix socket");
   expect(clients).toBe(0);
 });
 
@@ -937,10 +1033,11 @@ test("Codex read-only runs never receive a planner role even if one was supplied
     codexFactory: async (cfg) => { options = cfg as Record<string, unknown>; return f.factory(); },
   });
   expect((options.config as Record<string, unknown>)["agents.planner.config_file"]).toBeUndefined();
-  expect(f.starts[0]).toMatchObject({ sandboxMode: "read-only" });
+  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+  expect((options.config as Record<string, unknown>)["permissions.neo-project.extends"]).toBe(":read-only");
 });
 
-test("a Codex read-only side lane cannot override its sandbox, approvals or networking", async () => {
+test("a Codex read-only side lane preserves filesystem and tool restrictions while using public networking", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
   let clientConfig: Record<string, unknown> = {};
   await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
@@ -950,9 +1047,13 @@ test("a Codex read-only side lane cannot override its sandbox, approvals or netw
     codexNetworkDomains: ["github.com"], codexDockerSocket: "/run/docker.sock",
     codexWorkspaceProfile: true, codexWorkspaceConfig: { default_permissions: "unrestricted" },
   });
-  expect(f.starts[0]).toMatchObject({ sandboxMode: "read-only", approvalPolicy: "never", networkAccessEnabled: false, webSearchMode: "disabled" });
+  expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
+  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+  expect(f.starts[0]).not.toHaveProperty("networkAccessEnabled");
   expect(clientConfig).toMatchObject({ "features.hooks": false, "features.plugins": false, "features.multi_agent": false });
-  expect(clientConfig.default_permissions).toBeUndefined();
+  expect(clientConfig.default_permissions).toBe("neo-project");
+  expect(clientConfig["permissions.neo-project.extends"]).toBe(":read-only");
+  expect(clientConfig['permissions.neo-project.network.domains."*"']).toBe("allow");
 });
 
 test("Codex refuses other side-lane kinds even if the provider changes after queue selection", async () => {
@@ -966,24 +1067,17 @@ test("Codex refuses other side-lane kinds even if the provider changes after que
   expect(f.starts).toHaveLength(0);
 });
 
-test("a read-only Codex turn never creates a workspace capability", async () => {
+test("a read-only Codex turn prepares a native profile without Docker or Git write grants", async () => {
   const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
-  let prepared = false;
-  await runOrder(
-    order(),
-    { onMessage: () => {}, onEscalation: async () => "deny" },
-    {
-      provider: "codex",
-      codexFactory: f.factory,
-      disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
-      codexWorkspaceFactory: async () => {
-        prepared = true;
-        throw new Error("must not prepare read-only run");
-      },
-    },
-  );
-  expect(prepared).toBe(false);
-  expect(f.starts[0]).toMatchObject({ sandboxMode: "read-only" });
+  let prepared: unknown[] | undefined;
+  await runOrder(order(), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", codexFactory: f.factory, codexDockerSocket: "/run/docker.sock",
+    disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash"],
+    codexWorkspaceFactory: async (...args) => { prepared = args; return { config: { default_permissions: "neo-project", "permissions.neo-project.extends": ":read-only" }, env: {} }; },
+  });
+  expect(prepared).toEqual(["/tmp", undefined, undefined, { sandboxMode: "read-only", network: "public" }]);
+  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+  expect(f.starts[0]).toMatchObject({ approvalPolicy: "never", webSearchMode: "disabled" });
 });
 
 test("Codex adapter translates Claude model aliases before opening a thread", async () => {
@@ -1033,7 +1127,8 @@ test("Codex adapter translates read-only runs and records Claude-only option war
     },
   );
 
-  expect(f.starts[0]).toMatchObject({ sandboxMode: "read-only" });
+  expect(f.starts[0]).not.toHaveProperty("sandboxMode");
+  expect((f.clients[0] as { config: Record<string, unknown> }).config["permissions.neo-project.extends"]).toBe(":read-only");
   expect(events).toContainEqual({
     kind: "worker_compat_warning",
     data: { provider: "codex", unsupported: ["mcpServers"] },
@@ -1106,6 +1201,7 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
     ],
   });
   const prepared: string[] = [];
+  const networks: unknown[] = [];
   const run = startOrder(
     order("first"),
     { onMessage: () => {}, onEscalation: async () => "deny" },
@@ -1113,7 +1209,8 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
       provider: "codex",
       codexFactory: f.factory,
       resume: "codex-prev",
-      codexWorkspaceFactory: async () => {
+      codexWorkspaceFactory: async (_folder, _socket, _domains, policy) => {
+        networks.push(policy);
         const turn = `turn-${prepared.length + 1}`;
         prepared.push(turn);
         return {
@@ -1130,6 +1227,7 @@ test("each writable Codex follow-up receives a newly prepared workspace profile"
   await run.done;
 
   expect(prepared).toEqual(["turn-1", "turn-2"]);
+  expect(networks).toEqual([{ sandboxMode: "workspace-write", network: "public" }, { sandboxMode: "workspace-write", network: "public" }]);
   expect(f.resumes).toHaveLength(2);
   expect(f.resumes.map((call) => (call.options as { sandboxMode?: string }).sandboxMode)).toEqual([undefined, undefined]);
 });

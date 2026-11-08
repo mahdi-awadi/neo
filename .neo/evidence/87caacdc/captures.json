@@ -1,0 +1,76 @@
+{
+ "captures": [
+  {
+   "screen": "activity-panels-phone",
+   "phase": "before",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "before-expanded-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "before",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "before-expanded-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-expanded-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-collapsed-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "en",
+   "dir": "ltr",
+   "file": "after-keyboard-en.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-expanded-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-collapsed-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  },
+  {
+   "screen": "activity-panels-phone",
+   "phase": "after",
+   "locale": "ar",
+   "dir": "rtl",
+   "file": "after-keyboard-ar.png",
+   "consoleErrors": 0,
+   "failedRequests": 0
+  }
+ ]
+}

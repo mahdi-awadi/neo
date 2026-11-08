@@ -76,6 +76,9 @@
     "example-project": { "codexDockerSocket": "/var/run/docker.sock" }
   },
 
+  "// workerNetwork": "Public internet for every new own-work coding-agent session, including company, read-only and resumed sessions. Filesystem/tool/customer/publication restrictions stay separate. Invalid settings fail closed. Reload the intended engine build safely, then relaunch workers.",
+  "workerNetwork": { "ownWork": "public" },
+
   "// workerEnv": "Claude Code env knobs apply only with providers.ownWork=\"subscription\". When ownWork=\"codex\", CLAUDE_*, ANTHROPIC_*, and MAX_MCP_OUTPUT_TOKENS are filtered before launch.",
   "workerEnv": {
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70",

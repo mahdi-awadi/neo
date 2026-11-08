@@ -17,6 +17,7 @@ import { createMessageRoutes } from "./engine/message-routes";
 import { alwaysStripped, reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, runCommand, setRunCommandCfg, setRunCommandScrub } from "./engine/run-command";
+import { configureWorkerNetwork } from "./engine/worker-network";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows } from "./engine/context-policy";
 import { measureContext } from "./engine/context-meter";
@@ -336,6 +337,7 @@ async function main(): Promise<void> {
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);
+    configureWorkerNetwork(cfg.workerNetwork);
     setEngineTimeouts(cfg.engineTimeouts ?? DEFAULT_ENGINE_TIMEOUTS);
     if (cfg.updates.timeouts) setUpdateTimeouts(cfg.updates.timeouts);
     const names = scrub.mode === "report" ? reportableEngineKeys(scrub) : [];

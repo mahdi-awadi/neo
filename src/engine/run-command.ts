@@ -125,6 +125,9 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
   const max = opts.maxOutputChars ?? cfgDefault.maxOutputChars;
   const fail = (msg: string): RunCommandResult => ({ exit: null, stdout: "", stderr: "", timedOut: false, truncated: false, spawnError: msg, durationMs: Date.now() - t0 });
   if (cmd.length === 0) return fail("empty command");
+  // Cancellation known before launch must not create a process or inspect its executable/env.
+  // Keep the post-spawn abort check too: the signal may change while a child is starting.
+  if (opts.signal?.aborted) return { exit: null, stdout: "", stderr: "", timedOut: false, truncated: false, durationMs: Date.now() - t0 };
 
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {

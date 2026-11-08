@@ -882,6 +882,7 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
         // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
         spend: { labels: { source: "handoff", workClass: deps.workClass ?? "interactive", folder: order.folder, ...(session.order.id ? { orderId: session.order.id } : {}) } },
         ...deps.runDeps,
+        restrictedWorkerNetwork: deps.runDeps?.restrictedWorkerNetwork === true || session.customerDriven === true || session.lane?.customer === true || session.order.source === "customer",
       },
     );
     let timer: ReturnType<typeof setTimeout> | undefined;

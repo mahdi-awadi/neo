@@ -146,6 +146,27 @@ test("an already aborted command stops without reporting a timeout", async () =>
   expect(r.durationMs).toBeLessThan(1500);
 });
 
+test("an already aborted command never starts a child process", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const spawn = spyOn(Bun, "spawn").mockImplementation((() => { throw new Error("aborted command must not spawn"); }) as unknown as typeof Bun.spawn);
+  try {
+    const result = await runCommand(["sleep", "3"], { cwd, signal: ac.signal });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ exit: null, stdout: "", stderr: "", timedOut: false, truncated: false });
+    expect(result.spawnError).toBeUndefined();
+  } finally { spawn.mockRestore(); }
+});
+
+test("pre-aborted missing executable is cancellation, while an empty command still fails validation", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const result = await runCommand(["neo-no-such-pre-aborted-executable-1295"], { cwd, signal: ac.signal });
+  expect(result).toMatchObject({ exit: null, stdout: "", stderr: "", timedOut: false, truncated: false });
+  expect(result.spawnError).toBeUndefined();
+  expect((await runCommand([], { cwd, signal: ac.signal })).spawnError).toBe("empty command");
+});
+
 test("explicit zero timeout preserves normal output drain despite configured timeout", async () => {
   setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, timeoutMs: 1 });
   const r = await runCommand(["sh", "-c", "printf before; sleep 0.05; printf after; printf stderr >&2"], { cwd, timeoutMs: 0 });

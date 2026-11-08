@@ -342,7 +342,7 @@ async function applyContextPolicy(
     await handoff(target, policy, {
       registry: deps.registry,
       ledger: deps.ledger,
-      runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
+      runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null, restrictedWorkerNetwork: target.customerDriven === true || target.lane?.customer === true || target.order.source === "customer" }),
       decision,
       boundary: "resume",
       notify,
@@ -799,6 +799,7 @@ function runConfigFor(
   const isCompany = registry.getDefault()?.id === id;
   const base: RunDeps = {
     resume: sdkSessionId || undefined,
+    restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
     codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
     mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true }),
@@ -1248,7 +1249,7 @@ function startSession(
       const handoffDeps = {
         registry,
         ledger,
-        runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null }),
+        runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null, restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer" }),
         workClass: "interactive" as WorkClass,
         notify,
       };

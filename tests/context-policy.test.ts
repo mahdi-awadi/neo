@@ -650,3 +650,22 @@ test("a handoff turn records the instruction check's event in the ledger (item 9
   expect(events.length).toBe(1);
   expect(ledger.listEvents({ kind: "something_else", limit: 10 }).length).toBe(0);
 });
+
+
+test("handoff preserves restricted network provenance after minting a Neo source order", async () => {
+  for (const provenance of ["source", "session", "lane", "inherited"] as const) {
+    const registry = createRegistry();
+    const ledger = openLedger(":memory:");
+    const folder = mkdtempSync(join(tmpdir(), "neo-network-handoff-"));
+    const session = registry.add({ id: `network-${provenance}`, source: provenance === "source" ? "customer" : "neo", folder, task: "t", chatId: 1, createdAt: 0 }, 0,
+      provenance === "lane" ? { lane: { kind: "read-only", customer: true, projectFolder: folder } } : undefined);
+    if (provenance === "session") session.customerDriven = true;
+    let captured: import("../src/engine/session-runner").RunDeps | undefined;
+    await runHandoff(session, { ...CFG }, { registry, ledger,
+      runDeps: { restrictedWorkerNetwork: provenance === "inherited" },
+      run: (async (_o: Order, _h: unknown, d: import("../src/engine/session-runner").RunDeps) => { captured = d; return { ok: true, sessionId: "s", summary: "done", costUsd: 0 }; }) as never,
+    });
+    expect(captured?.restrictedWorkerNetwork).toBe(true);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

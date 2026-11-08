@@ -75,7 +75,7 @@ const PROVIDER_KEYS: Record<string, WorkerModelProvider> = {
   codex: "codex",
 };
 
-const READ_ONLY_DENY_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash"] as const;
+export const READ_ONLY_DENY_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash"] as const;
 
 /** The pinned Claude model id for each tier — the ONE place a model id is written in the engine.
  *  `config.ts` seeds `DEFAULTS.models` from here and `config.json` can override it, so a tier
