@@ -708,3 +708,18 @@ in the spec are documentation values only.
 | `policy.observeEventEveryMs` | `3600000` | Least gap between `observe` events for one subject. |
 | `policy.browserTools` | the Playwright and Chrome navigate/tab tools | Browser tools the prod rules judge by URL. |
 | `neoEnv.enabled` | `false` | The `NEO_ENV` switch. Only a real `true` turns it on. |
+| `catalog.enabled` | `false` | W6 (ADR-0103): the repo scan reads `neo.yaml` and builds the project graph. Only a real `true` turns it on. Restart-gated. |
+| `catalog.file` | `"neo.yaml"` | The repo-relative file the scan reads. An absolute path, a `..` segment or `://` keeps the default. |
+| `catalog.maxBytes` / `maxNodes` / `maxDepth` / `maxApis` / `maxRefs` | `65536` / `5000` / `20` / `20` / `100` | Guards: the most bytes, YAML nodes, nesting depth, APIs and references one catalogue file may have. Whole numbers of 1 or more. |
+| `catalog.readEveryMs` | `300000` | Guard: the least gap between catalogue scans of one project. |
+| `catalog.whatChangedDepth` | `1` | Notice: how far `what_changed` follows dependencies. `0` = off. |
+| `changesets.enabled` | `false` | W6: the `change_set` tool, the change-set runner, its cards and commands. Needs `catalog.enabled` and the verification hub. Only a real `true` turns it on. Restart-gated. |
+| `changesets.maxLegs` / `legBriefMaxChars` / `legSectionMaxChars` | `12` / `8000` / `2500` | Guards: the most legs in one change-set, and the size caps of a leg brief and of one section of it. |
+| `changesets.legWorkClass` | `"background"` | `interactive` or `background`: the work class of a leg's todo. Anything else keeps `background`. |
+| `changesets.defaultSize` | `"standard"` | `quick`, `standard` or `big`: the order size of a leg that names none. |
+| `changesets.proposalTtlMs` | `0` | Work limit: `0` = a proposed change-set never expires. |
+| `changesets.notLiveNoticeHours` | `48` | Notice only: how long a finished leg may stay not live before a notice. `0` = off. |
+| `changesets.remoteReadEveryMs` / `proposeRetryMs` | `600000` / `600000` | Guards: the least gap between remote live-fact reads, and between retries of a deploy proposal. |
+| `changesets.proposeDeploys` | `true` | Safety: a ready leg of an `owner: neo` target gets its W5 proposal (only a card, never a deploy). |
+| `changesets.handoff` | `{ dir: ".neo/handoffs", maxChars: 12000, contractDiffLines: 300 }` | Handoff files between legs. `dir` is relative to the project (no `..`, not absolute); the others are guards (1 or more). |
+| `verify.contracts` | `{ unavailableExits: [125, 126, 127], maxFileBytes: 2097152, matrix: { enabled: true, onProposal: true, maxCellsPerRun: 40, unavailableRetryMs: 1800000 } }` | W6 contract gates (`verify-cfg.ts`). `unavailableExits` is 1 to 10 whole numbers from 1 to 255: exit codes that mean the tool is missing (result `unavailable`, never a pass). `matrix.enabled` and `onProposal` default on but are inert without accepted catalogue entries and graph edges. A bad value keeps its default and logs one warning. Restart-gated. |

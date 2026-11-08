@@ -39,6 +39,7 @@ import {
   readWhatChangedCfg, readIncidentsCfg, readObservabilityCfg, readBisectCfg,
   type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
 } from "./engine/diagnose-cfg";
+import { readCatalogCfg, readChangesetsCfg, type CatalogCfg, type ChangesetsCfg } from "./engine/changeset-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
 import {
   readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg, readWorkerEfficiency,
@@ -424,6 +425,10 @@ export interface NeoConfig {
   deploy?: DeployCfg;
   /** ADR-0095: the prod-rules policy (`prodRules` off | observe | enforce). Read by readPolicyCfg. */
   policy?: PolicyCfg;
+  /** ADR-0103 (W6): the service catalogue (`neo.yaml`) scan. Off by default. Read by readCatalogCfg. */
+  catalog?: CatalogCfg;
+  /** ADR-0103 (W6): cross-project change-sets. Off by default; needs `catalog.enabled`. Read by readChangesetsCfg. */
+  changesets?: ChangesetsCfg;
   /** ADR-0095: the NEO_ENV switch (default off). Read by readNeoEnvCfg. */
   neoEnv?: NeoEnvCfg;
   /** Set by the daemon at boot from the project registry (`localEnv()`), never read from a file: the value of `NEO_ENV` for workers. */
@@ -841,7 +846,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     subagents: readSubagentsCfg(fileCfg.subagents),
     docsAudit: readDocsAuditCfg(fileCfg.docsAudit),
     replay: readReplayCfg(fileCfg.replay),
-    verify: readVerifyCfg(fileCfg.verify, dir),
+    verify: readVerifyCfg(fileCfg.verify, dir, (m) => console.warn(m)),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
     loops: readLoopsCfg(fileCfg.loops),
@@ -855,6 +860,8 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     deploy: readDeployCfg(fileCfg.deploy, (m) => console.warn(m)),
     policy: readPolicyCfg(fileCfg.policy, (m) => console.warn(m)),
     neoEnv: readNeoEnvCfg(fileCfg.neoEnv),
+    catalog: readCatalogCfg(fileCfg.catalog, (m) => console.warn(m)),
+    changesets: readChangesetsCfg(fileCfg.changesets, (m) => console.warn(m)),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
     stuckAfterMs: fileCfg.stuckAfterMs ?? DEFAULTS.stuckAfterMs,
     longTurnAlertMs: fileCfg.longTurnAlertMs ?? DEFAULTS.longTurnAlertMs,

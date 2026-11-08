@@ -72,7 +72,23 @@ export interface VerifyCfg {
   heldOut: { root: string };
   pathKinds: { docs: string[] };
   bug: BugCfg;
+  /** W6 spec 13: the contract-gate readers (`verify.contracts`). */
+  contracts: ContractsCfg;
 }
+
+/** W6 spec 13 `verify.contracts`: which exit codes mean a check could not run, and the compatibility matrix. */
+export interface ContractsCfg {
+  /** S: exit codes that mean "the tool is not there" (result `unavailable`, never a pass). */
+  unavailableExits: number[];
+  maxFileBytes: number;
+  matrix: { enabled: boolean; onProposal: boolean; maxCellsPerRun: number; unavailableRetryMs: number };
+}
+
+export const DEFAULT_CONTRACTS_CFG: ContractsCfg = {
+  unavailableExits: [125, 126, 127],
+  maxFileBytes: 2_097_152,
+  matrix: { enabled: true, onProposal: true, maxCellsPerRun: 40, unavailableRetryMs: 1_800_000 },
+};
 
 /** Defaults with the path fields in their raw (unresolved) form; `readVerifyCfg` resolves them. */
 const RAW_DEFAULTS = {
@@ -135,6 +151,7 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
     junitMaxBytes: 1_048_576,
     causeFileMaxBytes: 2_097_152,
   },
+  contracts: DEFAULT_CONTRACTS_CFG,
 };
 
 const obj = (v: unknown): Record<string, unknown> =>
@@ -206,13 +223,43 @@ function readBugCfg(raw: unknown): BugCfg {
   };
 }
 
+/** `verify.contracts` (W6 spec 13). A bad value keeps its default and adds ONE line to `warn`; fail closed. */
+export function readContractsCfg(raw: unknown, warn: (message: string) => void = () => {}): ContractsCfg {
+  const d = DEFAULT_CONTRACTS_CFG;
+  const r = obj(raw);
+  const p = "verify.contracts";
+  const pick = <T>(o: Record<string, unknown>, key: string, path: string, dv: T, ok: (v: unknown) => boolean, why: string): T => {
+    const v = o[key];
+    if (v === undefined) return dv;
+    if (ok(v)) return v as T;
+    warn(`config: ${path}.${key} ${why}; using the default`);
+    return dv;
+  };
+  const isBool = (v: unknown) => typeof v === "boolean";
+  const isInt1 = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= Number.MAX_SAFE_INTEGER;
+  const isExits = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every((x) => typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= 255);
+  if (r.matrix !== undefined && (!r.matrix || typeof r.matrix !== "object" || Array.isArray(r.matrix))) warn(`config: ${p}.matrix must be an object; using the default`);
+  const m = obj(r.matrix);
+  const mp = `${p}.matrix`;
+  return {
+    unavailableExits: pick(r, "unavailableExits", p, d.unavailableExits.slice(), isExits, "must be 1 to 10 whole numbers from 1 to 255"),
+    maxFileBytes: pick(r, "maxFileBytes", p, d.maxFileBytes, isInt1, "must be a whole number of 1 or more"),
+    matrix: {
+      enabled: pick(m, "enabled", mp, d.matrix.enabled, isBool, "must be true or false"),
+      onProposal: pick(m, "onProposal", mp, d.matrix.onProposal, isBool, "must be true or false"),
+      maxCellsPerRun: pick(m, "maxCellsPerRun", mp, d.matrix.maxCellsPerRun, isInt1, "must be a whole number of 1 or more"),
+      unavailableRetryMs: pick(m, "unavailableRetryMs", mp, d.matrix.unavailableRetryMs, isInt1, "must be a whole number of 1 or more"),
+    },
+  };
+}
+
 /** Whether the find-the-bug flow is on for one project: its own `bug` wins over `verify.bug.enabled`. */
 export function bugFor(cfg: VerifyCfg, project: string): boolean {
   return cfg.projects[project]?.bug ?? cfg.bug.enabled;
 }
 
 /** Config `verify` (spec §10). `neoFolder` anchors relative `evidenceDir` and `heldOut.root`. */
-export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
+export function readVerifyCfg(raw: unknown, neoFolder: string, warn?: (message: string) => void): VerifyCfg {
   const r = obj(raw);
   const d = DEFAULT_VERIFY_CFG;
   const sh = obj(r.stopHook);
@@ -264,6 +311,7 @@ export function readVerifyCfg(raw: unknown, neoFolder: string): VerifyCfg {
     heldOut: { root: underNeo(nonEmpty(obj(r.heldOut).root, RAW_DEFAULTS.heldOutRoot), neoFolder) },
     pathKinds: { docs: strList(obj(r.pathKinds).docs, d.pathKinds.docs) },
     bug: readBugCfg(r.bug),
+    contracts: readContractsCfg(r.contracts, warn),
   };
 }
 
