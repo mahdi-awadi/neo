@@ -59,7 +59,9 @@ test("openItem reads /api/item and fills the one sheet; a todo keeps its own she
   expect(o).toContain("/api/item?ref=");
   expect(o).toContain('setAttribute("aria-busy", "true")');
   expect(o).toContain("renderItemSheet(");
-  expect(o).toContain("sheet().showModal()");
+  expect(o).toContain("showSheet()");
+  expect(fn("showSheet")).toContain("sheet().showModal()");
+  expect(fn("showSheet")).toContain('$("tdclose").focus()'); // the sheet opens on Close, never on Allow (ADR-0102)
   expect(o).toContain('tx("item.notFound")');
   expect(fn("pinAction")).toContain('it.kind === "todo"');
 });
@@ -78,9 +80,11 @@ test("a decision: the full question, its card, one button per option and a reply
   expect(d).toContain('type="${q.multiSelect ? "checkbox" : "radio"}"');
   expect(d).toContain("{ picks }");
   expect(d).toContain('tx("item.submit")');
-  // An approval is closed only by Allow/Deny on its Telegram card: the sheet says so, with no reply box.
+  // An approval is closed only by Allow/Deny: it has its own block, with no reply box (ADR-0102).
   expect(d).toContain('dec.closedBy === "approval"');
-  expect(d).toContain('tx("item.approvalHint")');
+  expect(d).toContain("escalationBlock(dec, done)");
+  expect(fn("escalationBlock")).toContain("escalationActions(dec.id");
+  expect(fn("escalationActions")).toContain('kind: "escalation"');
   const a = fn("answerDecision");
   expect(a).toContain("cardAct(");
   expect(a).toContain('kind: "decision"');
@@ -92,8 +96,10 @@ test("a plan: rendered from /md-file?view=html, a Download link, Approve & build
   expect(p).toContain("mdFileHref(");
   expect(p).toContain('"&view=html"');
   expect(p).toContain("download");
-  expect(p).toContain('planAction(pl.id, "approve", pl.version');
-  expect(p).toContain('planAction(pl.id, "drop", pl.version');
+  expect(p).toContain('take("approve")');
+  expect(p).toContain('take("drop")');
+  expect(p).toContain("planAction(pl.id, a, pl.version");
+  expect(p).toContain("changesForm(");
   expect(p).toContain('confirm(tx("item.plan.confirmDrop"))');
   expect(p).toContain('tx("item.plan.missing"');
   expect(p).toContain("enhanceCode(");
@@ -126,7 +132,7 @@ test("todo rows in the Queue tab and on the project page are one button each tha
   const o = fn("openTodo");
   expect(o).toContain('setAttribute("aria-busy", "true")');
   expect(o).toContain("/api/todo/");
-  expect(o).toContain("showModal()");
+  expect(o).toContain("showSheet()");
   expect(o).toContain('tx("todoDetail.notFound")');
   const d = fn("renderTodoSheet");
   for (const k of ["todoDetail.project", "todoDetail.lane", "todoDetail.state", "todoDetail.created", "todoDetail.result", "todoDetail.brief", "todoDetail.openThread"]) expect(d).toContain(k);
@@ -147,9 +153,9 @@ test("the project page: needs you first, housekeeping collapsed under its count;
 
 test("every dynamic key exists in EN and AR, and AR is translated", () => {
   const keys = [
-    ...["plan", "decision", "alert", "todo", "attention"].map((k) => `pins.kind.${k}`),
+    ...["plan", "decision", "alert", "todo", "attention", "escalation"].map((k) => `pins.kind.${k}`),
     ...["review", "answer", "acknowledge", "retry", "open"].map((k) => `pins.action.${k}`),
-    "item.notFound", "item.submit", "item.approvalHint", "item.reply.label", "item.reply.placeholder", "item.reply.send", "item.answered", "item.closed", "item.question",
+    "item.notFound", "item.submit", "item.reply.label", "item.reply.placeholder", "item.reply.send", "item.answered", "item.closed", "item.question",
     "item.plan.download", "item.plan.loading", "item.plan.missing", "item.plan.confirmDrop", "item.about", "threads.planAction.drop",
     ...["queued", "running", "retry", "waiting", "failed", "done", "cancelled"].map((k) => `todoDetail.status.${k}`),
     "pins.pinned", "pins.unpinned", "pins.hidden",

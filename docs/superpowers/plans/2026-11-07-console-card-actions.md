@@ -663,7 +663,7 @@ Covers AC2.1, AC2.3–AC2.8 (UI), AC4.2, AC7.1–AC7.3 and spec §8.
 **Interfaces — Consumes:** Task 3 (`resultText`), Task 5 (`answerLine`, the SSE `card` event), Task 8 (the route and
 the view fields).
 
-- [ ] **Step 1: Write the failing tests**, by name and assertion:
+- [x] **Step 1: Write the failing tests**, by name and assertion:
   - "resultText renders every ResultCode in EN and in AR with its params, then the detail as text".
   - "answerLine in the console style: 'Allowed on Telegram · 2 min ago' and the Arabic line; the age and ids come back
     as LTR isolates".
@@ -673,17 +673,17 @@ the view fields).
     escalation".
   - The existing "no literal user-facing strings in the client modules" and "refs, paths, ids and times render as
     isolated LTR runs" tests run over the new code.
-- [ ] **Step 2: Run** `bun test tests/console-card-ui.test.ts tests/console-i18n.test.ts`. Expected: FAIL.
-- [ ] **Step 3: Write `card-ui.ts` and `cardAct`.**
-- [ ] **Step 4: Write the escalation block** and use it in the sheet, the feed card and under an `approval_stuck` or
+- [x] **Step 2: Run** `bun test tests/console-card-ui.test.ts tests/console-i18n.test.ts`. Expected: FAIL.
+- [x] **Step 3: Write `card-ui.ts` and `cardAct`.**
+- [x] **Step 4: Write the escalation block** and use it in the sheet, the feed card and under an `approval_stuck` or
   `decision_stale` item.
-- [ ] **Step 5: Give the plan block every action of its state.**
-- [ ] **Step 6: Move the attention, tool and inbox buttons to `cardAct`**, with their stamps.
-- [ ] **Step 7: Write the SSE `card` handler** (the strip through `loadPins`, an open sheet, the feed card, every
+- [x] **Step 5: Give the plan block every action of its state.**
+- [x] **Step 6: Move the attention, tool and inbox buttons to `cardAct`**, with their stamps.
+- [x] **Step 7: Write the SSE `card` handler** (the strip through `loadPins`, an open sheet, the feed card, every
   `data-subject` element, the inbox list, the running strip).
-- [ ] **Step 8: Add the catalogue keys** in EN and AR (Arabic written for an Arabic reader, not word for word).
-- [ ] **Step 9: Run** `bun test tests/console-card-ui.test.ts tests/console-i18n.test.ts tests/act.test.ts tests/console-pins-mobile.e2e.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 10: Commit:** `feat(console): every card's buttons, live, in Arabic and English (ADR-0102)`.
+- [x] **Step 8: Add the catalogue keys** in EN and AR (Arabic written for an Arabic reader, not word for word).
+- [x] **Step 9: Run** `bun test tests/console-card-ui.test.ts tests/console-i18n.test.ts tests/act.test.ts tests/console-pins-mobile.e2e.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 10: Commit:** `feat(console): every card's buttons, live, in Arabic and English (ADR-0102)`.
 
 ---
 

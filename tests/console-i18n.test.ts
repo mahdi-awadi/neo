@@ -105,6 +105,7 @@ function literalText(src: string): string[] {
 test("no literal user-facing strings in the client modules: text nodes and dialog/label text come from t()", () => {
   expect(literalText(APP)).toEqual([]);
   expect(literalText(readFileSync(join(WEB, "history.ts"), "utf8"))).toEqual([]); // the History tab (ADR-0067)
+  expect(literalText(readFileSync(join(WEB, "card-ui.ts"), "utf8"))).toEqual([]); // the card buttons (ADR-0102)
   // The check itself catches each kind (and ignores comments, regexes and code-only strings).
   const bad = `// it's fine\nconst r = /[&<>"]/g;\nel.textContent = "Hello there";\nalert("Send failed.");\nh += '<div class="x">Nothing yet</div>';\nh += \`<b>\${t("k")}</b>\`;\nb.className = "chip ok";`;
   expect(literalText(bad)).toEqual(["Hello there", "Send failed.", '<div class="x">Nothing yet</div>']);
@@ -406,4 +407,17 @@ test("item 14: the Arabic item names the launch and the extra count in Arabic an
   expect(en).toContain("and <ltr>2</ltr> more");
   const none = attentionRenderer("ar", true)({ ...item, facts: { ...item.facts, more: 0 } });
   expect(none).not.toContain("<ltr>0</ltr>");
+});
+
+test("ADR-0102: the card families exist in EN and AR; the removed keys are gone; the card words use the shared bidi rules", () => {
+  for (const key of ["card.allow", "card.deny", "card.allowHint", "card.approval", "card.notWaiting", "card.session.changed", "card.session.signIn", "card.session.reload", "card.plan.changesLabel", "card.plan.changesSend", "card.plan.confirmStop", "pins.kind.escalation", "waiting.next.allow"]) {
+    for (const m of [EN, AR]) expect(m.has(key), key).toBe(true);
+  }
+  for (const key of ["item.approvalHint", "inbox.confirmSend", "threads.changesHint"]) for (const m of [EN, AR]) expect(m.has(key), key).toBe(false);
+  // Every key the card module uses is in the catalogue.
+  const CARD = readFileSync(join(WEB, "card-ui.ts"), "utf8");
+  for (const m of CARD.matchAll(/\bt\("([a-zA-Z0-9.-]+)"/g)) expect(EN.has(m[1]!), m[1]).toBe(true);
+  // The who line isolates the age and the answer; the command block of an approval stays LTR.
+  expect(CARD).toContain('<bdi dir="ltr" class="ref">');
+  expect(SHELL).toContain(".sheet .escr pre{direction:ltr");
 });

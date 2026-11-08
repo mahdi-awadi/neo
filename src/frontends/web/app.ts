@@ -19,7 +19,8 @@ import { buildLabel } from "./build-label";
 import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
 import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
-import { resultLine } from "../../engine/card-text";
+import { resultLine, type ResultText } from "../../engine/card-text";
+import { answerFactOf, cardEffects, escalationState, requestFailure, whoLineHtml, type Failure } from "./card-ui";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
 import { spendCardsHtml } from "./usage-render";
@@ -82,14 +83,58 @@ const CSRF = document.querySelector('meta[name="neo-csrf"]')?.getAttribute("cont
 function post(p: string, b: unknown): Promise<Response> {
   return fetch(p, { method: "POST", headers: { "content-type": "application/json", "x-neo-csrf": CSRF }, body: JSON.stringify(b) });
 }
+/** A session problem (a console tab left open across an upgrade or a new login): the toast fades, so the way out stays
+ *  on the page as an alert with its one button (ADR-0102, Review focus 1). One bar at a time. */
+function sessionBar(f: Failure): void {
+  document.getElementById("sessbar")?.remove();
+  const bar = document.createElement("div");
+  bar.id = "sessbar";
+  bar.className = "sessbar";
+  bar.setAttribute("role", "alert");
+  const msg = document.createElement("span");
+  msg.setAttribute("dir", "auto");
+  msg.textContent = f.text;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "run";
+  b.textContent = f.button;
+  b.onclick = () => location.reload();
+  bar.append(msg, b);
+  document.body.appendChild(bar);
+}
+/** The card subject an action names (spec §3.2): the key `card` events and `data-subject` elements use. */
+function subjectOf(a: Record<string, unknown>): string {
+  switch (a.kind) {
+    case "plan": return `plan:${a.id}`;
+    case "attention": return `att:${a.id}`;
+    case "inbox": return `inbox:${a.id}`;
+    case "tool": return `tool:${a.toolUseId}`;
+    default: return `dec:${a.id}`;
+  }
+}
+function subjectEls(subject: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>("[data-subject]")].filter((el) => el.dataset.subject === subject);
+}
+/** Every element of a card takes its new stamp (a button reads it at the press). */
+function applyStamp(subject: string, stamp: string): void {
+  for (const el of subjectEls(subject)) if (el.dataset.stamp !== undefined || el.tagName === "BUTTON") el.dataset.stamp = stamp;
+}
 /** One card button (ADR-0102): the action goes to the one route, `POST /api/card-action`, and the reply is worded from
- *  the result: the engine module's own line when it has one, else the catalogue's words for its code. */
+ *  the result: the engine module's own line when it has one, else the catalogue's words for its code. A refusal of the
+ *  session itself (CSRF, sign-in) is said in words and gets a button, never a bare "failed". */
 function cardAct(btn: Element | null, action: Record<string, unknown>, okText?: string): Promise<ActResult> {
   return runAct(btn as HTMLButtonElement | null, async () => {
     const res = await post("/api/card-action", action);
     const data: unknown = await res.json().catch(() => null);
+    const failure = requestFailure(res.status, data, tx);
+    if (failure) {
+      sessionBar(failure);
+      return new Response(JSON.stringify({ ok: false, text: failure.text }), { status: res.status });
+    }
     const r = data !== null && typeof data === "object" ? (data as Any) : undefined;
-    const text = r && typeof r.code === "string" ? resultLine(r as Parameters<typeof resultLine>[0], tx) : undefined;
+    // The result carries the stamp the card has now: every button of it takes it at once (the stream's echo agrees).
+    if (typeof r?.stamp === "string") applyStamp(subjectOf(action), r.stamp);
+    const text = r && typeof r.code === "string" ? resultLine(r as unknown as ResultText, tx) : undefined;
     return new Response(JSON.stringify(r ? { ...r, ...(text ? { text } : {}) } : data), { status: res.status });
   }, {
     toast: (text, ok) => toast(ok && okText ? okText : text, ok),
@@ -752,7 +797,7 @@ function renderInbox(items: Any[]): void {
   let h = `<div class="card"><h3>${t("inbox.title")}</h3>`;
   items.forEach((i) => {
     const id = esc(i.id);
-    h += `<div class="irow" id="ir-${id}">`;
+    h += `<div class="irow" id="ir-${id}" data-subject="inbox:${id}" data-stamp="${esc(i.stamp ?? "")}">`;
     h += `<div class="imeta"><span class="ist ist-${esc(i.status)}">${t(`inbox.status.${i.status}`)}</span> <b>${esc(i.fromName || i.from)}</b> <span class="rfo">&lt;${ltr(i.from)}&gt; · ${esc(i.channel)}</span><button class="idel" title="${ph("inbox.deleteTitle")}" data-act="inbox-delete" data-id="${id}">${t("inbox.delete")}</button></div>`;
     h += `<div class="isubj">${i.subject ? esc(i.subject) : t("inbox.noSubject")}</div>`;
     h += `<div class="ibody">${esc((i.text || "").slice(0, 800))}</div>`;
@@ -772,6 +817,11 @@ function renderInbox(items: Any[]): void {
   });
   v.innerHTML = h + "</div>";
 }
+/** The draft version the inbox card showed, to send with the press (a changed draft is refused, not sent). */
+function inboxStampOf(id: string): { stamp?: string } {
+  const stamp = document.getElementById("ir-" + id)?.dataset.stamp;
+  return stamp ? { stamp } : {};
+}
 function dim(id: string, o: string): void {
   const row = document.getElementById("ir-" + id);
   if (row) row.style.opacity = o;
@@ -785,13 +835,14 @@ function inboxDraft(id: string, field: "instr" | "notes", btn: Element | null): 
 function sendReply(id: string, btn: Element | null): void {
   const el = document.getElementById("draft-" + id) as HTMLTextAreaElement | null;
   const reply = el ? el.value : "";
-  if (!reply.trim() || !confirm(tx("inbox.confirmSend"))) return;
-  void cardAct(btn, { kind: "inbox", id, action: "send", text: reply.trim() }).then(() => void loadInbox());
+  if (!reply.trim()) return;
+  // Send asks Allow or Deny on both surfaces (ADR-0102): the press itself is not a send.
+  void cardAct(btn, { kind: "inbox", id, action: "send", text: reply.trim(), ...inboxStampOf(id) }).then(() => void loadInbox());
 }
 function deleteInbox(id: string): void {
   if (!confirm(tx("inbox.confirmDelete"))) return;
   dim(id, "0.4");
-  void cardAct(null, { kind: "inbox", id, action: "delete" }).then(loadInbox);
+  void cardAct(null, { kind: "inbox", id, action: "delete", ...inboxStampOf(id) }).then(loadInbox);
 }
 
 // ── Phone and tablet layout (spec 2026-10-07, AC2–AC5) ──────────────────────────────────────────
@@ -1351,10 +1402,9 @@ function renderThreadPane(v: Any): void {
       .map((p: Any) => {
         const line = t("threads.planLine", { status: tx(`threads.planState.${p.state}`), done: p.stepsDone, total: p.stepsTotal, version: p.version });
         const buttons = (p.actions as string[])
-          .filter((a) => a !== "changes")
-          .map((a) => `<button class="chip" data-act="plan" data-id="${p.id}" data-action="${esc(a)}" data-version="${p.version}">${t(`threads.planAction.${a}`)}</button>`)
+          .map((a) => `<button class="chip${a === "drop" || a === "stop" ? " no" : ""}" data-act="plan" data-id="${p.id}" data-action="${esc(a)}" data-version="${p.version}" data-stamp="${esc(p.state)}" data-subject="plan:${p.id}">${t(`threads.planAction.${a}`)}</button>`)
           .join("");
-        return `<div class="tart"><b>${iso(p.title)}</b><span class="rfo">${line}</span>${ltr(p.path)}${buttons}</div>${(p.actions as string[]).includes("changes") ? `<div class="rfo">${t("threads.changesHint")}</div>` : ""}`;
+        return `<div class="tart" data-subject="plan:${p.id}"><b>${iso(p.title)}</b><span class="rfo">${line}</span>${ltr(p.path)}${buttons}</div>`;
       })
       .join("");
     h += "</div>";
@@ -1417,11 +1467,15 @@ function onThreadEvent(e: Any): void {
 function attentionButtons(it: Any, snoozeHours: number, box: HTMLElement, row: HTMLElement, answer: (text: string) => void, dropped?: () => void): void {
   ((it.actions as string[] | undefined) ?? ["todo", "snooze", "dismiss"]).forEach((action) => {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "chip";
     b.textContent = tx(`attention.${action}`, { id: it.id, hours: snoozeHours });
+    b.dataset.subject = `att:${it.id}`;
+    if (typeof it.stamp === "string" && it.stamp) b.dataset.stamp = it.stamp;
     b.onclick = () => {
-      // The toast carries the reply ("→ todo #912", or why it was refused); the row keeps it too.
-      void cardAct(b, { kind: "attention", id: it.id, action, ...(typeof it.stamp === "string" && it.stamp ? { stamp: it.stamp } : {}) }).then((r) => {
+      // The toast carries the reply ("→ todo #912", or why it was refused); the row keeps it too. The stamp is read
+      // at the press: a `card` event may have moved it since the button was drawn.
+      void cardAct(b, { kind: "attention", id: it.id, action, ...(b.dataset.stamp ? { stamp: b.dataset.stamp } : {}) }).then((r) => {
         answer(r.text);
         if ((r.data as Any)?.drop) {
           row.remove();
@@ -1861,9 +1915,43 @@ function closeThread(id: number, btn: Element | null): void {
       loadThreads(true);
   });
 }
+/** A plan button in a list row (ADR-0102): Changes opens its compose box; Drop and Stop ask first (they end work);
+ *  every other action goes at once, carrying the stamp the button was drawn with. */
+function planPress(id: number, action: string, version: number, btn: HTMLElement): void {
+  const stamp = btn.dataset.stamp;
+  if (action === "changes") return changesForm(btn.closest<HTMLElement>(".tart") ?? btn.parentElement!, id, version, stamp, () => {});
+  if (action === "drop" && !confirm(tx("item.plan.confirmDrop"))) return;
+  if (action === "stop" && !confirm(tx("card.plan.confirmStop"))) return;
+  void planAction(id, action, version, btn, { stamp });
+}
+/** The Changes box of a plan (ADR-0102): one compose box and "Send changes", opened under `anchor`. A second press
+ *  focuses the box that is open. `after` runs when the engine took the text. */
+function changesForm(anchor: HTMLElement, id: number, version: number, stamp: string | undefined, after: () => void): void {
+  const open = anchor.querySelector<HTMLElement>(".pchanges");
+  if (open) return void open.querySelector("textarea")?.focus();
+  const form = document.createElement("form");
+  form.className = "ireply pchanges";
+  const uid = `pch-${id}-${anchor.querySelectorAll("form").length}`;
+  form.innerHTML =
+    `<label class="rfo" for="${uid}">${esc(tx("card.plan.changesLabel"))}</label>` +
+    `<textarea id="${uid}" class="itx" rows="3" dir="auto" data-compose="send"></textarea>` +
+    `<button class="run" type="submit" data-compose-submit>${esc(tx("card.plan.changesSend"))}</button>`;
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    const ta = form.querySelector("textarea")!;
+    if (!ta.value.trim()) return ta.focus();
+    void planAction(id, "changes", version, form.querySelector("button"), { stamp, text: ta.value.trim() }).then((ok) => {
+      if (!ok) return;
+      form.remove();
+      after();
+    });
+  };
+  anchor.appendChild(form);
+  form.querySelector("textarea")!.focus();
+}
 /** A plan card action; resolves to whether the engine took it. */
-function planAction(id: number, action: string, version: number, btn: Element | null): Promise<boolean> {
-  return cardAct(btn, { kind: "plan", id, action, version }).then((r) => {
+function planAction(id: number, action: string, version: number, btn: Element | null, extra: { stamp?: string; text?: string } = {}): Promise<boolean> {
+  return cardAct(btn, { kind: "plan", id, action, version, ...(extra.stamp ? { stamp: extra.stamp } : {}), ...(extra.text ? { text: extra.text } : {}) }).then((r) => {
       const d = (r.data ?? {}) as Any;
       const row = feedMsg("⋯ " + linesHtml(r.text), "me", null);
       // A done or busy plan (ADR-0034): the reply says why nothing started and offers Run anyway / Run after it.
@@ -1872,7 +1960,7 @@ function planAction(id: number, action: string, version: number, btn: Element | 
         const b = document.createElement("button");
         b.className = "chip";
         b.textContent = offer === "after" ? tx("threads.planAction.after") : tx("threads.planAction.anyway");
-        b.onclick = () => void planAction(id, offer, version, b);
+        b.onclick = () => void planAction(id, offer, version, b, extra);
         row.appendChild(b);
       }
       if (TH.open !== undefined) openThread(TH.open);
@@ -1966,16 +2054,37 @@ function pinAction(it: Any, btn: HTMLElement): void {
 }
 
 // ── An opened item (ADR-0071): a decision, a plan or an attention item, in the one sheet ──────────
-function openItem(ref: string, btn: Element | null): void {
+/** The item the sheet shows (ADR-0102): its ref, and every card subject it covers, so a `card` event can refresh it. */
+const SHEET: { ref?: string; subjects: string[] } = { subjects: [] };
+/** Open the sheet with focus on Close, never on Allow or Deny: an approval needs an explicit press. */
+function showSheet(): void {
+  if (sheet().open) return;
+  sheet().showModal();
+  $("tdclose").focus();
+}
+function itemSubjects(d: Any): string[] {
+  if (d.type === "decision") return [`dec:${d.decision.id}`];
+  if (d.type === "plan") return [`plan:${d.plan.id}`, `dec:${d.decisionId}`];
+  return [`att:${d.attention.id}`, ...(d.linked ? itemSubjects(d.linked) : [])];
+}
+function openItem(ref: string, btn: Element | null, quiet = false): void {
   if (btn?.classList.contains("busy")) return;
   btn?.classList.add("busy");
   btn?.setAttribute("aria-busy", "true");
   void fetch(`/api/item?ref=${encodeURIComponent(ref)}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
-      if (!d) return void (toast(tx("item.notFound"), false), loadPins());
+      if (!d) {
+        loadPins();
+        if (!quiet) return toast(tx("item.notFound"), false);
+        // Refreshed by an event and gone now: no button is left to press, and the page says why.
+        $("tdbody").querySelectorAll(".acts").forEach((x) => x.remove());
+        return $("tdbody").insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("item.notFound"))}</div>`);
+      }
+      SHEET.ref = ref;
+      SHEET.subjects = itemSubjects(d);
       renderItemSheet(d);
-      if (!sheet().open) sheet().showModal();
+      showSheet();
     })
     .catch(() => toast(tx("toast.failed"), false))
     .finally(() => {
@@ -1984,7 +2093,7 @@ function openItem(ref: string, btn: Element | null): void {
     });
 }
 function renderItemSheet(d: Any): void {
-  const kind = d.type === "attention" ? "attention" : d.type === "plan" ? "plan" : d.decision.kind === "alert" ? "alert" : "decision";
+  const kind = d.type === "attention" ? "attention" : d.type === "plan" ? "plan" : d.decision.html !== undefined ? "escalation" : d.decision.kind === "alert" ? "alert" : "decision";
   $("tdhead").innerHTML = `<span class="tchip" id="tdtitle">${esc(tx(`pins.kind.${kind}`))}</span>`;
   const body = $("tdbody");
   body.innerHTML = "";
@@ -2016,12 +2125,15 @@ function renderItemSheet(d: Any): void {
 /** A decision: its full question, its card (ADR-0049), one button per option, and a reply box. An alert is
  *  acknowledged; a closed one shows its answer. */
 function decisionBlock(dec: Any, done: () => void): HTMLElement {
+  if (dec.html !== undefined) return escalationBlock(dec, done);
   const box = document.createElement("div");
   box.className = "itemb";
+  box.dataset.subject = `dec:${dec.id}`;
   const meta = [dec.project ? iso(dec.project) : "", iso(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
   box.innerHTML = `<h2 dir="auto">${esc(dec.question)}</h2><div class="rfo">${meta}</div>${decisionCardHtml(dec.spec)}`;
   if (!dec.answerable) {
-    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${tx("item.closed", { answer: iso(dec.answer ?? "") })}</div>`);
+    const fact = answerFactOf(dec, false);
+    box.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${fact ? whoLineHtml(fact, tx, Date.now()) : tx("item.closed", { answer: iso(dec.answer ?? "") })}</div>`);
     return box;
   }
   const acts = document.createElement("div");
@@ -2039,8 +2151,7 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   // A one-question, one-choice card (or plain options) answers with a tap.
   const oneTap = qs.length === 1 && !qs[0].multiSelect;
   if (dec.closedBy === "approval") {
-    // A governor approval is released only by Allow/Deny on its card, which unblocks the waiting tool call.
-    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("item.approvalHint"))}</div>`);
+    // A governor approval never gets here (it has its own block); a stale view without its html shows no reply box.
   } else if (dec.closedBy === "alert") {
     button(tx("pins.action.acknowledge"), "run", (b) => answerDecision(dec.id, { acknowledge: true }, b, done));
   } else if (!qs.length || oneTap) {
@@ -2091,6 +2202,47 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   }
   return box;
 }
+/** One card's last line when it is closed: who answered, how, and how long ago. Idempotent; the buttons go. */
+function settleCard(el: HTMLElement, fact?: { action: string; text?: string; via: string; at: number }): void {
+  el.querySelectorAll(".acts").forEach((x) => x.remove());
+  el.querySelectorAll(".who").forEach((x) => x.remove());
+  if (fact) el.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${whoLineHtml(fact, tx, Date.now())}</div>`);
+}
+/** Allow and Deny of one approval (ADR-0102): Allow first in the DOM, so it is on the right in Arabic. The engine
+ *  decides; `after` gets the result (no `outcome` in its data: the engine did not answer, the buttons stay). */
+function escalationActions(id: string, after: (r: ActResult) => void): HTMLElement {
+  const acts = document.createElement("div");
+  acts.className = "acts stick";
+  for (const verdict of ["allow", "deny"] as const) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip " + (verdict === "allow" ? "ok" : "no");
+    b.textContent = tx(`card.${verdict}`);
+    b.onclick = () => void cardAct(b, { kind: "escalation", id, verdict }).then(after);
+    acts.appendChild(b);
+  }
+  return acts;
+}
+/** A governor approval (ADR-0102): the sentence, the command as a code block, what Allow does, then Allow and Deny.
+ *  Nothing waiting any more: one line and no buttons. Closed: who answered. */
+function escalationBlock(dec: Any, done: () => void): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "itemb";
+  box.dataset.subject = `dec:${dec.id}`;
+  const meta = [dec.project ? iso(dec.project) : "", iso(age(Date.now() - dec.createdAt))].filter(Boolean).join(" · ");
+  box.innerHTML = `<h2 dir="auto">${esc(tx("card.approval"))}</h2><div class="rfo">${meta}</div><div class="escr" dir="auto">${dec.html}</div>`;
+  enhanceCode(box);
+  const state = escalationState(dec);
+  if (state === "closed") {
+    settleCard(box, answerFactOf(dec, true));
+  } else if (state === "notWaiting") {
+    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("card.notWaiting"))}</div>`);
+  } else {
+    box.insertAdjacentHTML("beforeend", `<div class="rfo" dir="auto">${esc(tx("card.allowHint"))}</div>`);
+    box.appendChild(escalationActions(dec.id, (r) => ((r.data as Any)?.outcome === undefined ? loadPins() : done())));
+  }
+  return box;
+}
 /** Answer (or acknowledge) a decision: the engine's one answer path, then the strip reloads. */
 function answerDecision(id: string, body: { answer?: string; acknowledge?: boolean; picks?: number[][] }, btn: Element | null, done: () => void): void {
   const answer = body.picks ? { picks: body.picks } : body.acknowledge ? { acknowledge: true } : { text: body.answer ?? "" };
@@ -2131,15 +2283,23 @@ function planBlock(pl: Any, done: () => void): HTMLElement {
     b.onclick = () => onclick(b);
     acts.appendChild(b);
   };
+  box.dataset.subject = `plan:${pl.id}`;
   const actions = (pl.actions ?? []) as string[];
-  if (actions.includes("approve")) button(tx("threads.planAction.approve"), "run", (b) => void planAction(pl.id, "approve", pl.version, b).then((ok) => ok && done()));
-  if (actions.includes("drop")) {
-    button(tx("threads.planAction.drop"), "chip no", (b) => {
-      if (!confirm(tx("item.plan.confirmDrop"))) return;
-      void planAction(pl.id, "drop", pl.version, b).then((ok) => ok && done());
+  const label = (a: string): string => tx(`threads.planAction.${a}`);
+  const take = (a: string) => (b: HTMLButtonElement): void => void planAction(pl.id, a, pl.version, b, { stamp: pl.stamp }).then((ok) => ok && done());
+  if (actions.includes("approve")) button(label("approve"), "run", take("approve"));
+  for (const a of ["execute", "anyway", "after", "done"]) if (actions.includes(a)) button(label(a), "chip", take(a));
+  if (actions.includes("changes")) button(label("changes"), "chip", () => changesForm(box, pl.id, pl.version, pl.stamp, done));
+  if (actions.includes("stop")) {
+    button(label("stop"), "chip no", (b) => {
+      if (confirm(tx("card.plan.confirmStop"))) take("stop")(b);
     });
   }
-  if (actions.includes("changes")) acts.insertAdjacentHTML("beforeend", `<div class="rfo">${esc(t("threads.changesHint"))}</div>`);
+  if (actions.includes("drop")) {
+    button(label("drop"), "chip no", (b) => {
+      if (confirm(tx("item.plan.confirmDrop"))) take("drop")(b);
+    });
+  }
   return box;
 }
 
@@ -2162,8 +2322,10 @@ function openTodo(id: number, btn: Element | null): void {
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
       if (!d) return toast(tx("todoDetail.notFound"), false);
+      SHEET.ref = undefined;
+      SHEET.subjects = [];
       renderTodoSheet(d);
-      if (!sheet().open) sheet().showModal();
+      showSheet();
     })
     .catch(() => toast(tx("toast.failed"), false))
     .finally(() => {
@@ -2312,7 +2474,7 @@ document.addEventListener("click", (ev) => {
     case "thread-older":
       return olderMessages();
     case "plan":
-      return void planAction(Number(id), el.dataset.action ?? "", Number(el.dataset.version), el);
+      return planPress(Number(id), el.dataset.action ?? "", Number(el.dataset.version), el);
     case "thread-close":
       return closeThread(Number(id), el);
     case "todo-open":
@@ -2448,6 +2610,26 @@ renderInstall();
   });
 };
 
+/** A card changed on any surface (spec §6.3): refresh the strip, the open sheet, the inbox or the running strip, and
+ *  every element that carries the subject. A closed card loses its buttons and shows who answered; a changed one takes
+ *  its new stamp. Idempotent: the console's own press has drawn the same already. */
+function onCardChange(change: Any): void {
+  if (!change || typeof change.subject !== "string") return;
+  const fx = cardEffects(change);
+  if (fx.pins) loadPins();
+  if (fx.inbox) void loadInbox();
+  if (fx.running) void loadState();
+  if (sheet().open && SHEET.ref && SHEET.subjects.includes(change.subject)) openItem(SHEET.ref, null, true);
+  if (change.event === "changed" && typeof change.stamp === "string") applyStamp(change.subject, change.stamp);
+  if (change.subject.startsWith("plan:") && TH.open !== undefined) openThread(TH.open);
+  if (change.event !== "answered" && change.event !== "closed") return;
+  for (const el of subjectEls(change.subject)) {
+    if (el.closest("dialog")) continue; // the sheet was re-read above
+    if (el.tagName === "BUTTON") el.remove();
+    else if (el.classList.contains("escc")) settleCard(el, change.answer);
+  }
+}
+
 const es = new EventSource("/stream");
 // Thread events are live only (never replayed): after a reconnect, re-read the list so changes made
 // during the gap show.
@@ -2468,6 +2650,7 @@ es.onmessage = (ev) => {
   } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject);
   else if (e.type === "projects") void loadState();
   else if (e.type === "attention") renderAttention(e);
+  else if (e.type === "card") onCardChange(e.change);
   else if (e.type === "history_forget") {
     // `/forget` typed here (ADR-0067): the entry, then a link to it in the History tab, whose Forget button
     // asks for the reason and confirms.
@@ -2483,24 +2666,14 @@ es.onmessage = (ev) => {
     // The server renders the reason (a shell command as a code block); an older daemon sends text only.
     c.innerHTML = "⚠ " + (e.html ?? esc(e.reason));
     enhanceCode(c);
-    const a = document.createElement("div");
-    a.className = "acts";
-    (["allow", "deny"] as const).forEach((dec) => {
-      const b = document.createElement("button");
-      b.className = "chip " + (dec === "allow" ? "ok" : "no");
-      b.textContent = tx(`feed.${dec}`);
-      b.onclick = () =>
-        void cardAct(b, { kind: "escalation", id: e.id, verdict: dec }).then((r) => {
-          // No reply (offline): the card stays for another tap. A reply — decided, or already gone — removes it.
-          if (r.data === undefined) return;
-          c.remove();
-          const ix = feedNodes.indexOf(c);
-          if (ix >= 0) feedNodes.splice(ix, 1);
-          refreshFeed(false);
-        });
-      a.appendChild(b);
-    });
-    c.appendChild(a);
+    c.dataset.subject = `dec:${e.id}`;
+    // The engine answered (decided, or already gone): the buttons become the who line. Else the card stays for another tap.
+    c.appendChild(escalationActions(e.id, (r) => {
+      const d = (r.data ?? {}) as Any;
+      if (d.outcome === undefined) return;
+      settleCard(c, d.answer);
+      if (!d.answer) c.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${esc(r.text)}</div>`);
+    }));
     pushFeed(c, "esc", null);
     tab("activity");
   } else if (e.type === "file") {
