@@ -71,6 +71,22 @@ deploy rows. Only rows of kind `deploy` count as deploys; `rollback` rows are co
   decision). A rollback the operator chose from `needs_operator` is not counted.
 - `refusedByReason`: `deploy_refused` events by their reason text.
 
+**Change-set numbers** (WCCA W6, spec 10.5). From the `changesets`, `changeset_legs` and `compat_cells` tables and the
+`deploy_state` events, read-only, in the snapshot's `changesets` object (also a text block). The block is absent when
+the window has no change-set rows.
+
+- `months`, `total`: change-sets created in the window, per UTC month (`YYYY-MM`), by the state they are in now.
+- `medianHoursApprovedToDone`: median of (end minus approval) over the `done` change-sets; null with none.
+- `medianHoursLegHeld`: median hours from the creation of a leg (it starts `held`) to its start; a leg that never
+  started is not in the median.
+- `legFailureByRole`: per role (`provider`, `expand`, `consumer`, `contract`), the legs created in the window, how many
+  are `failed` now, and the share. A leg that failed and was retried is not counted.
+- `skippedContractLegs`: contract legs that ended `skipped` (the operator kept both contracts).
+- `cells`: compatibility cells stored in the window, by result (`pass`, `fail`, `unavailable`). A cache hit reads a
+  row and writes none, so cached cells are not counted.
+- `deploysRefusedByCompat`: W5 proposals that went `checking` to `failed` with a reason that starts "the compatibility
+  check" (the W6 compatibility step stopped them).
+
 **Replay cohorts** (spec 10, 11.3). `bun tools/replay.ts cohort add|list|remove` and `report <cohort> [--batch <id>]
 [--json]` work on the ledger (`--ledger <path>`); `report` is read-only and prints the same data as `/replay report`.
 A batch never starts from the tool: `/replay run <cohort> [label]` is admin only, needs `replay.enabled`, and spends tokens.

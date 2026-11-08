@@ -70,7 +70,26 @@ export interface Snapshot {
   spend?: SpendMetrics;
   /** The deploy numbers (W5, spec 10.5); absent on a ledger with no `deploys` table or no deploy rows in the window. */
   deploy?: DeployMetrics;
+  /** The change-set numbers (W6, spec 10.5); absent on a ledger with no `changesets` table or no rows in the window. */
+  changesets?: ChangesetStats;
   note?: string;
+}
+export interface ChangesetStats {
+  /** Change-sets created in the window, per UTC month (YYYY-MM), by their state now. */
+  months: Array<{ month: string; byState: Record<string, number> }>;
+  total: { changesets: number; byState: Record<string, number> };
+  /** Median hours from approval to the end of a `done` change-set; null with none. */
+  medianHoursApprovedToDone: number | null;
+  /** Median hours a leg waited from creation (held) to its start; null with no started leg. */
+  medianHoursLegHeld: number | null;
+  /** Legs created in the window, per role: how many, how many are `failed` now, and the share. */
+  legFailureByRole: Record<string, { legs: number; failed: number; rate: number | null }>;
+  /** Contract legs that ended `skipped` (both contracts kept). */
+  skippedContractLegs: number;
+  /** Compatibility cells stored in the window, by result. Cache hits write no row, so they are not counted. */
+  cells: { total: number; pass: number; fail: number; unavailable: number };
+  /** W5 proposals the compatibility step stopped (`deploy_state` checking to failed, "the compatibility check ..."). */
+  deploysRefusedByCompat: number;
 }
 export interface DeployMetrics {
   /** Deploys (kind `deploy`) created in the window, per UTC week (the Monday's date), by their state now. */
@@ -235,6 +254,7 @@ function orderTokensOf(db: Database, orderId: string): { input: number; output: 
 
 const SOLVED_VERDICTS = new Set(["ready", "no_change_needed"]);
 const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
 
 interface SpendAcc {
   tokens: number;
@@ -489,6 +509,66 @@ function whyOf(db: Database, since: number, until: number, x: WhyExtras): WhyMet
   return { runCommits, corrections, memoryIndex, historyByKind };
 }
 
+/** The W6 numbers (spec 10.5) over a read-only handle: raw queries, since `openLedger` migrates. */
+function changesetsOf(db: Database, since: number, until: number): ChangesetStats | undefined {
+  if (!hasTable(db, "changesets")) return undefined;
+  const rows = db
+    .query(`SELECT state, created_at AS createdAt, approved_at AS approvedAt, ended_at AS endedAt FROM changesets WHERE created_at >= ? AND created_at <= ? ORDER BY id`)
+    .all(since, until) as Array<{ state: string; createdAt: number; approvedAt: number | null; endedAt: number | null }>;
+  if (rows.length === 0) return undefined;
+  const months = new Map<string, Record<string, number>>();
+  const total: Record<string, number> = {};
+  const toDone: number[] = [];
+  for (const r of rows) {
+    const m = dayOf(r.createdAt).slice(0, 7);
+    const b = months.get(m) ?? {};
+    months.set(m, b);
+    b[r.state] = (b[r.state] ?? 0) + 1;
+    total[r.state] = (total[r.state] ?? 0) + 1;
+    if (r.state === "done" && r.approvedAt !== null && r.endedAt !== null) toDone.push((r.endedAt - r.approvedAt) / HOUR_MS);
+  }
+  const sortObj = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+  const legs = hasTable(db, "changeset_legs")
+    ? (db
+        .query(`SELECT role, state, created_at AS createdAt, started_at AS startedAt FROM changeset_legs WHERE created_at >= ? AND created_at <= ?`)
+        .all(since, until) as Array<{ role: string; state: string; createdAt: number; startedAt: number | null }>)
+    : [];
+  const byRole: Record<string, { legs: number; failed: number; rate: number | null }> = {};
+  const held: number[] = [];
+  let skippedContractLegs = 0;
+  for (const l of legs) {
+    const x = byRole[l.role] ?? { legs: 0, failed: 0, rate: null };
+    byRole[l.role] = x;
+    x.legs++;
+    if (l.state === "failed") x.failed++;
+    if (l.role === "contract" && l.state === "skipped") skippedContractLegs++;
+    if (l.startedAt !== null) held.push((l.startedAt - l.createdAt) / HOUR_MS);
+  }
+  for (const x of Object.values(byRole)) x.rate = x.legs ? x.failed / x.legs : null;
+  const cells = { total: 0, pass: 0, fail: 0, unavailable: 0 };
+  if (hasTable(db, "compat_cells")) {
+    for (const c of db.query(`SELECT result, count(*) AS n FROM compat_cells WHERE at >= ? AND at <= ? GROUP BY result`).all(since, until) as Array<{ result: string; n: number }>) {
+      cells.total += c.n;
+      if (c.result === "pass" || c.result === "fail" || c.result === "unavailable") cells[c.result] = c.n;
+    }
+  }
+  let deploysRefusedByCompat = 0;
+  for (const e of db.query(`SELECT data FROM events WHERE kind = 'deploy_state' AND at >= ? AND at <= ?`).all(since, until) as Array<{ data: string | null }>) {
+    const d = parse(e.data);
+    if (d.from === "checking" && d.to === "failed" && typeof d.reason === "string" && d.reason.startsWith("the compatibility check")) deploysRefusedByCompat++;
+  }
+  return {
+    months: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, byState]) => ({ month, byState: sortObj(byState) })),
+    total: { changesets: rows.length, byState: sortObj(total) },
+    medianHoursApprovedToDone: toDone.length ? middle(toDone) : null,
+    medianHoursLegHeld: held.length ? middle(held) : null,
+    legFailureByRole: Object.fromEntries(Object.entries(byRole).sort(([a], [b]) => a.localeCompare(b))),
+    skippedContractLegs,
+    cells,
+    deploysRefusedByCompat,
+  };
+}
+
 /** Pure core: read the ledger in [sinceMs, nowMs] and aggregate. Never writes. */
 export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, extras: WhyExtras = {}): Snapshot {
   const days = new Map<string, Bucket>();
@@ -544,6 +624,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
     }
   })();
   const deploy = deployOf(db, sinceMs, nowMs);
+  const changesets = changesetsOf(db, sinceMs, nowMs);
   return {
     since: dayOf(sinceMs),
     until: dayOf(nowMs),
@@ -562,6 +643,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
     why: whyOf(db, sinceMs, nowMs, extras),
     ...(spend ? { spend } : {}),
     ...(deploy ? { deploy } : {}),
+    ...(changesets ? { changesets } : {}),
     ...(pr.available ? {} : { note: NOTE }),
   };
 }
@@ -604,6 +686,7 @@ export function renderText(s: Snapshot): string {
   if (s.why) lines.push(...renderWhy(s.why));
   if (s.spend) lines.push(...renderSpend(s.spend));
   if (s.deploy) lines.push(...renderDeploy(s.deploy));
+  if (s.changesets) lines.push(...renderChangesets(s.changesets));
   return lines.join("\n");
 }
 
@@ -616,6 +699,19 @@ function renderDeploy(m: DeployMetrics): string[] {
     `  TOTAL: ${m.total.deploys} deploys, ${states(m.total.byState)}${m.rollbackRows ? ` (+${m.rollbackRows} rollback rows)` : ""}`,
     `  change failure rate ${pct(m.changeFailureRate)} (${m.failedAfterUp}/${m.reachedUp} reached up) · ${f(m.medianMinutesToLive, 1)} min approved to live (median) · ${f(m.meanMinutesNeedsOperatorToResolved, 1)} min needs_operator to resolved (mean) · ${m.automaticRollbacks} automatic rollbacks`,
     ...(refused.length ? [`  refused proposals: ${refused.map(([r, n]) => `${n}x ${r}`).join("; ")}`] : []),
+  ];
+}
+
+function renderChangesets(m: ChangesetStats): string[] {
+  const states = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join(" ") || "-";
+  const roles = Object.entries(m.legFailureByRole).map(([r, x]) => `${r} ${x.failed}/${x.legs} (${pct(x.rate)})`).join(" · ") || "-";
+  return [
+    "change-sets per month (by state now):",
+    ...m.months.map((x) => `  ${x.month}: ${states(x.byState)}`),
+    `  TOTAL: ${m.total.changesets} change-sets, ${states(m.total.byState)}`,
+    `  ${f(m.medianHoursApprovedToDone, 1)} h approved to done (median) · ${f(m.medianHoursLegHeld, 1)} h a leg waited in its hold (median) · ${m.skippedContractLegs} skipped contract legs`,
+    `  leg failure by role: ${roles}`,
+    `  compat cells: ${m.cells.total} stored (${m.cells.pass} pass, ${m.cells.fail} fail, ${m.cells.unavailable} unavailable) · ${m.deploysRefusedByCompat} deploy proposals stopped by the compatibility step`,
   ];
 }
 

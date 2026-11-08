@@ -514,3 +514,86 @@ test("S.6 the text carries the deploy lines and --json is the same data", () => 
   expect(text).toContain("12.0 min approved to live");
   expect(JSON.parse(JSON.stringify(s)).deploy).toEqual(s.deploy);
 });
+
+// ── W6 T21 (S.5): change-set metrics ─────────────────────────────────────────────────────────────────────────
+import type { NewChangeset, NewLeg } from "../src/engine/ledger";
+import type { ChangesetPlan } from "../src/engine/changeset-types";
+
+const csPlan: ChangesetPlan = { v: 1, title: "t", kind: "breaking", provider: "api", apis: ["orders"], envs: ["dev"], legs: [], catalog: {}, policies: {} };
+function csFixture() {
+  const { ledger, db } = fixture();
+  let n = 0;
+  const legSet: NewLeg[] = [
+    { key: "expand", seq: 1, project: "api", folder: "/api", role: "expand", after: [] },
+    { key: "consumer:web", seq: 2, project: "web", folder: "/web", role: "consumer", after: ["expand"] },
+    { key: "contract", seq: 3, project: "api", folder: "/api", role: "contract", after: ["consumer:web"] },
+  ];
+  const add = (at: number, over: Partial<NewChangeset> = {}) => {
+    const r = ledger.insertChangeset({ title: "t", kind: "breaking", provider: "api", apis: [`orders${n}`], envs: ["dev"], plan: csPlan, planHash: `h${n++}`, proposedBy: "company", ...over }, legSet, at);
+    if (!("id" in r)) throw new Error("existing");
+    return r.id;
+  };
+  return { ledger, db, add };
+}
+const HOUR = 3_600_000;
+
+test("S.5 a ledger with no change-set rows has no changesets block and the text is unchanged", () => {
+  const { db } = csFixture();
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect("changesets" in s).toBe(false);
+  expect(renderText(s)).not.toContain("change-sets");
+});
+
+test("S.5 per month by state, medians, leg failure by role, skipped contract legs", () => {
+  const { ledger, db, add } = csFixture();
+  const a = add(D1);
+  expect(ledger.transitionChangeset(a, ["proposed"], "done", { approvedAt: D1 + HOUR }, D1 + 5 * HOUR)).toBe(true); // 4 h
+  const b = add(D1 + 1000);
+  expect(ledger.transitionChangeset(b, ["proposed"], "done", { approvedAt: D1 }, D1 + 2 * HOUR)).toBe(true); // 2 h
+  add(D2);
+  add(Date.UTC(2025, 0, 1)); // before the window
+  const legs = ledger.legsOf(a);
+  const leg = (key: string) => legs.find((l) => l.key === key)!.id;
+  expect(ledger.transitionLeg(leg("expand"), ["held"], "queued", { startedAt: D1 + 3 * HOUR }, D1 + 3 * HOUR)).toBe(true); // held 3 h
+  expect(ledger.transitionLeg(leg("consumer:web"), ["held"], "failed", { startedAt: D1 + 1 * HOUR }, D1 + HOUR)).toBe(true); // held 1 h
+  expect(ledger.transitionLeg(leg("contract"), ["held"], "skipped", {}, D1 + HOUR)).toBe(true);
+
+  const c = metricsSnapshot(db, SINCE, NOW).changesets!;
+  expect(c.months).toEqual([{ month: "2026-11", byState: { done: 2, proposed: 1 } }]);
+  expect(c.total).toEqual({ changesets: 3, byState: { done: 2, proposed: 1 } });
+  expect(c.medianHoursApprovedToDone).toBe(3); // 4 and 2
+  expect(c.medianHoursLegHeld).toBe(2); // 3 and 1
+  expect(c.legFailureByRole.consumer).toEqual({ legs: 3, failed: 1, rate: 1 / 3 });
+  expect(c.legFailureByRole.expand!.failed).toBe(0);
+  expect(c.skippedContractLegs).toBe(1);
+});
+
+test("S.5 compat cells by result and W5 proposals stopped by the compatibility step", () => {
+  const { ledger, db, add } = csFixture();
+  add(D1);
+  const cell = (api: string, result: "pass" | "fail" | "unavailable", at: number) =>
+    ledger.cellPut({ consumer: "web", consumerSha: "s", api, contractHash: "c", env: "dev", policyHash: "p", provider: "api", providerSha: "ps", result, at });
+  cell("a", "pass", D1);
+  cell("b", "pass", D1);
+  cell("c", "fail", D1);
+  cell("d", "unavailable", D1);
+  cell("e", "pass", SINCE - 1000); // before the window
+  const st = (from: string, to: string, reason: string, at: number) => ledger.recordEvent("deploy_state", { at, data: { id: 1, from, to, reason } });
+  st("checking", "failed", "the compatibility check failed: web (consumer) does not work with orders in dev", D1);
+  st("checking", "failed", "the revision check failed", D1);
+  st("checking", "failed", "the compatibility check failed (boom)", D2);
+  const c = metricsSnapshot(db, SINCE, NOW).changesets!;
+  expect(c.cells).toEqual({ total: 4, pass: 2, fail: 1, unavailable: 1 });
+  expect(c.deploysRefusedByCompat).toBe(2);
+});
+
+test("S.5 the text carries the change-set lines and --json is the same data", () => {
+  const { db, add } = csFixture();
+  add(D1);
+  const s = metricsSnapshot(db, SINCE, NOW);
+  const text = renderText(s);
+  expect(text).toContain("change-sets per month");
+  expect(text).toContain("2026-11");
+  expect(text).toContain("leg failure by role");
+  expect(JSON.parse(JSON.stringify(s)).changesets).toEqual(s.changesets);
+});

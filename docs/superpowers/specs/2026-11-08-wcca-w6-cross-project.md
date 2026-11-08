@@ -1702,7 +1702,7 @@ rollout (§16) is the operator's and has no boxes.
 - [ ] T18 (W-β) Commands — §10.2; AC S.2
 - [ ] T19 (W-γ) Console panels, the matrix view, AR and EN catalogues, the RTL test — §10.3; AC S.3, S.4
 - [ ] T20 (W-δ) The compat-matrix built-in loop, off and observed first — §7.9; AC 6.4.10
-- [ ] T21 (W-ε) Metrics — §10.5; AC S.5
+- [x] T21 (W-ε) Metrics — §10.5; AC S.5
 - [ ] T22 (W-ζ) Daemon wiring: the sync, the runner step, the two handlers, the catalogue reader in the registry — §3; AC 6.2.13 wiring
 
 **Checkpoint W:** tsc + tests green, commit
