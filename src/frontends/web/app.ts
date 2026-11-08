@@ -134,7 +134,7 @@ function cardAct(btn: Element | null, action: Record<string, unknown>, okText?: 
     const r = data !== null && typeof data === "object" ? (data as Any) : undefined;
     // The result carries the stamp the card has now: every button of it takes it at once (the stream's echo agrees).
     if (typeof r?.stamp === "string") applyStamp(subjectOf(action), r.stamp);
-    const text = r && typeof r.code === "string" ? resultLine(r as unknown as ResultText, tx) : undefined;
+    const text = r && typeof r.code === "string" ? resultLine(r as unknown as ResultText, tx, { stacked: true }) : undefined;
     return new Response(JSON.stringify(r ? { ...r, ...(text ? { text } : {}) } : data), { status: res.status });
   }, {
     toast: (text, ok) => toast(ok && okText ? okText : text, ok),
@@ -163,7 +163,15 @@ function toast(text: string, ok: boolean): void {
  *  `okText`: the console's own words for a success (a pin), instead of the engine's English reply.
  *  `words`: the console's own words for any reply, from its body (the History tab's ref or reason code). */
 function act(btn: Element | null, path: string, body: unknown, okText?: string, words?: (ok: boolean, text: string, data: unknown) => string): Promise<ActResult> {
-  return runAct(btn as HTMLButtonElement | null, () => post(path, body), {
+  const send = (): Promise<Response> => post(path, body); // the one POST of every act()
+  return runAct(btn as HTMLButtonElement | null, async () => {
+    const res = await send();
+    // A session refusal (stale CSRF, ended sign-in) is said in words with a button, as on a card, never a bare "csrf".
+    const failure = requestFailure(res.status, await res.clone().json().catch(() => null), tx);
+    if (!failure) return res;
+    sessionBar(failure);
+    return new Response(JSON.stringify({ ok: false, text: failure.text }), { status: res.status });
+  }, {
     toast: (text, ok, data) => toast(words ? words(ok, text, data) : ok && okText ? okText : text, ok),
     fallback: (ok) => tx(ok ? "toast.done" : "toast.failed"),
   });
@@ -2154,6 +2162,15 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
   const oneTap = qs.length === 1 && !qs[0].multiSelect;
   if (dec.closedBy === "approval") {
     // A governor approval never gets here (it has its own block); a stale view without its html shows no reply box.
+    // A deploy card's decision is answered on the project's deploy card: a link there, never a sheet with no way on.
+    if (dec.deployCard && dec.project) {
+      button(tx("item.openDeploy"), "chip", () => {
+        sheet().close();
+        tab("projects");
+        enterDetail("vprojects");
+        showProject(dec.project);
+      });
+    }
   } else if (dec.closedBy === "alert") {
     button(tx("pins.action.acknowledge"), "run", (b) => answerDecision(dec.id, { acknowledge: true }, b, done));
   } else if (!qs.length || oneTap) {
@@ -2676,8 +2693,7 @@ es.onmessage = (ev) => {
       settleCard(c, d.answer);
       if (!d.answer) c.insertAdjacentHTML("beforeend", `<div class="rfo who" dir="auto">${esc(r.text)}</div>`);
     }));
-    pushFeed(c, "esc", null);
-    tab("activity");
+    pushFeed(c, "esc", null); // no tab switch: an approval from any session must not move the operator off their tab
   } else if (e.type === "file") {
     const d = document.createElement("div") as FeedNode;
     d.className = "row out";

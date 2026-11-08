@@ -1240,6 +1240,7 @@
     }
   },
   "item": {
+    "openDeploy": "Open the project's deploy card",
     "notFound": "This item is gone — it was answered or closed.",
     "question": "The question",
     "about": "The decision it is about",

@@ -86,6 +86,11 @@ export function textAnswerRefusal(dec: Pick<DecisionRow, "id" | "orderId" | "kin
  *  the deploy runner owns it. */
 const DEPLOY_CARD_QUESTION = /^Deploy #\d+: /;
 
+/** True for a deploy card's decision: its buttons live on the project's deploy card, not on a reply box. */
+export function isDeployCardQuestion(question: string): boolean {
+  return DEPLOY_CARD_QUESTION.test(question);
+}
+
 /** True for a decision whose card another editor owns: a plan review (a document caption, ADR-0036) or a deploy card. */
 export function hasOwnCardEditor(question: string): boolean {
   return reviewedPath(question) !== undefined || DEPLOY_CARD_QUESTION.test(question);

@@ -49,6 +49,11 @@ import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
 
 const COOKIE = "neo_session";
+/** Over https the cookie is `__Host-` prefixed: the browser then refuses one set by a sibling or parent domain. */
+const HOST_COOKIE = `__Host-${COOKIE}`;
+/** No page of the console may be framed: a sibling subdomain would otherwise click Allow/Deny for the operator. */
+const FRAME_DENY = { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" } as const;
+const isHttps = (req: Request): boolean => new URL(req.url).protocol === "https:" || req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() === "https";
 /** The HTTP status of an action result: the outcome says what happened, the status says it for a client that reads only that. */
 const CARD_STATUS: Record<Outcome, 200 | 400 | 404 | 409 | 503> = { applied: 200, already: 409, busy: 409, changed: 409, refused: 409, gone: 404, invalid: 400, unavailable: 503 };
 /** The English words of a result, for the replies the change-set routes give (the console draws its own from the catalogue). */
@@ -136,9 +141,18 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     { ifUnset: true },
   );
 
+  /** The session token: every cookie of the name is tried, so a planted one (a bad `%` value, a well-formed fake sorted
+   *  first) cannot lock the operator out. The first that verifies wins; none = undefined. */
   function sessionToken(req: Request): string | undefined {
-    const m = (req.headers.get("cookie") ?? "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-    return m ? decodeURIComponent(m[1]) : undefined;
+    for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+      const eq = part.indexOf("=");
+      const name = part.slice(0, eq).trim();
+      if (eq < 0 || (name !== COOKIE && name !== HOST_COOKIE)) continue;
+      let token: string;
+      try { token = decodeURIComponent(part.slice(eq + 1).trim()); } catch { continue; }
+      if (deps.sessions.verify(token, now()) !== undefined) return token;
+    }
+    return undefined;
   }
   function sessionUser(req: Request): number | undefined {
     const token = sessionToken(req);
@@ -212,7 +226,9 @@ export function createWebApp(deps: WebAppDeps): WebApp {
   /** A refused state change: one event with the path, the reason and Sec-Fetch-Site. Never the token or the body. */
   function refuse(req: Request, path: string, status: number, reason: string): Response {
     deps.engine.ledger.recordEvent("web_action_refused", { data: { path: path.slice(0, 200), reason, site: req.headers.get("sec-fetch-site") ?? "", method: req.method } });
-    return Response.json({ ok: false, error: reason }, { status, headers: { "cache-control": "no-store" } });
+    // The words are for a tab on an older bundle, which shows `text` as it is (the session moved on, ADR-0102).
+    const text = reason === "csrf" ? createConsoleI18n(pageLang(req, deps.engine.cfg.consoleLang ?? "en")).t("card.session.changed") : undefined;
+    return Response.json({ ok: false, error: reason, ...(text ? { text } : {}) }, { status, headers: { "cache-control": "no-store" } });
   }
 
   // The web request is a unit of work (ADR-0010): a throw in any route is reported and answered with
@@ -242,7 +258,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         status: 302,
         headers: {
           location: "/",
-          "set-cookie": `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`,
+          "set-cookie": `${isHttps(req) ? HOST_COOKIE : COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`,
         },
       });
     }
@@ -257,7 +273,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
-        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store, must-revalidate" },
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store, must-revalidate", ...FRAME_DENY },
       });
     }
 
@@ -272,7 +288,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     }
     if (req.method === "GET" && path === "/offline.html") {
       return new Response(offlinePage(pageLang(req, deps.engine.cfg.consoleLang ?? "en")), {
-        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...FRAME_DENY },
       });
     }
     if (req.method === "GET" && path.startsWith("/icons/")) {

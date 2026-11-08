@@ -291,7 +291,7 @@ export function planActions(p: Pick<PlanRow, "status" | "gate">): PlanAction[] {
 }
 
 export function isPlanAction(s: string): s is PlanAction {
-  return s in PLAN_LABELS;
+  return Object.hasOwn(PLAN_LABELS, s);
 }
 
 /** One card as a frontend draws it: the caption and the buttons (`plan:<id>:<version>:<action>`). */

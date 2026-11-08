@@ -45,8 +45,11 @@ export function resultText(r: ResultText, t: Translate): string {
 
 /** One result as the line a person reads: the module's own words when it has them (a refusal's reason, what a plan
  *  action did), else the catalogue's. A lost race (`already`, `busy`) always names who won, so it never shows a detail. */
-export function resultLine(r: ResultText, t: Translate): string {
-  return r.detail && !SELF_CONTAINED.has(r.code) ? r.detail : resultText(r, t);
+export function resultLine(r: ResultText, t: Translate, o: { stacked?: boolean } = {}): string {
+  if (!r.detail || SELF_CONTAINED.has(r.code)) return resultText(r, t);
+  // The console (stacked): the translated outcome first, the module's own words under it, so a detail in English
+  // never replaces the outcome in Arabic (spec 8.1, AC7.2).
+  return o.stacked ? `${resultText({ ...r, detail: undefined }, t)}\n${r.detail}` : r.detail;
 }
 
 /** The answer that stands on a card, as `answerLine` reads it (the `AnswerFact` of the bus, structurally). */
@@ -66,7 +69,7 @@ export function answerLine(
   o: { now: number; style: "telegram" | "console"; isolate?: (s: string, ltr: boolean) => string },
 ): string {
   const iso = o.isolate ?? ((s: string) => s);
-  const surface = SURFACES.has(fact.via) ? t(`card.surface.${fact.via}`) : fact.via;
+  const surface = SURFACES.has(fact.via) ? t(`card.surface.${fact.via}`) : iso(fact.via, false);
   const how = fact.via === "engine" || fact.via === "company" ? t("card.tg.by", { surface }) : t("card.tg.on", { surface });
   const when = iso(o.style === "telegram" ? t("card.tg.time", { hm: utcHm(fact.at) }) : t("card.tg.ago", { age: ageText(o.now - fact.at, t) }), true);
   const chars = fact.text ? [...fact.text] : [];

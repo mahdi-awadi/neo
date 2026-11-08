@@ -5,7 +5,7 @@
  *  /md-file, ADR-0046). A todo is not here: the console has its own todo sheet. */
 import { join } from "node:path";
 import type { DecisionRow, Ledger } from "./ledger";
-import { answerable, textAnswerRefusal } from "./decision-settle";
+import { answerable, isDeployCardQuestion, textAnswerRefusal } from "./decision-settle";
 import { parseRef, staleDecisionOf } from "./needs-you";
 import { planActions, planState, type PlanAction, type PlanState } from "./plans";
 import { attentionView, type AttentionItemView } from "./project-view";
@@ -24,6 +24,8 @@ export interface DecisionView {
    *  Allow/Deny, an alert's OK — so the console never offers a reply that cannot work. */
   closedBy: "text" | "approval" | "alert";
   project?: string;
+  /** A deploy card's decision: only the project's deploy card answers it (the console links there). */
+  deployCard?: true;
   question: string;
   options?: string[];
   spec?: DecisionRow["spec"];
@@ -75,6 +77,7 @@ function decisionView(d: DecisionRow, deps: ItemDetailDeps): DecisionView {
     answerable: answerable(d),
     closedBy: refusal === "approval" || refusal === "alert" ? refusal : "text",
     ...(d.project ? { project: d.project } : {}),
+    ...(isDeployCardQuestion(d.question) ? { deployCard: true as const } : {}),
     question: d.question,
     ...(d.options?.length ? { options: d.options } : {}),
     ...(d.spec ? { spec: d.spec } : {}),
