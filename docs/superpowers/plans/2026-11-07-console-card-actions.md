@@ -209,7 +209,7 @@ The daemon builds the desk with `post: createEscalationPoster(operatorApi, () =>
 `consoleLive: () => webBound` (set in `startWeb`'s `onBound`), and
 `announce: (change) => bus.mirror("engine", { kind: "card", change })`.
 
-- [ ] **Step 1: Write the failing tests in `tests/escalation-desk.test.ts`** (a real in-memory ledger, a fake `post`, a
+- [x] **Step 1: Write the failing tests in `tests/escalation-desk.test.ts`** (a real in-memory ledger, a fake `post`, a
   `consoleLive` flag, an `announce` collector). The race in full:
 
 ```ts
@@ -245,21 +245,21 @@ test("two answers in one tick: the waiting call resolves once, with the first ve
     pending".
   - Web channel: "an escalation from a console session is answered by a Telegram tap, and the console stops replaying
     it".
-- [ ] **Step 2: Run `bun test tests/escalation-desk.test.ts`.** Expected: FAIL (`createEscalationDesk` is missing).
-- [ ] **Step 3: Write `createEscalationDesk`** as spec §4 says: a synchronous `answer` that takes the waiting entry
+- [x] **Step 2: Run `bun test tests/escalation-desk.test.ts`.** Expected: FAIL (`createEscalationDesk` is missing).
+- [x] **Step 3: Write `createEscalationDesk`** as spec §4 says: a synchronous `answer` that takes the waiting entry
   out of its map before it claims (its own claim fires the close hook); an `onDecisionClosed` listener that releases a
   waiting call when its row closes elsewhere; `closeOrphans(at)` over rows created before `at` that `isEscalationRow`
   matches, with one `escalations_orphaned` event.
-- [ ] **Step 4: Give `patientApproval`'s prompt abort a reason** (`"timeout"`, `"run_ended"`) and map it to the row's
+- [x] **Step 4: Give `patientApproval`'s prompt abort a reason** (`"timeout"`, `"run_ended"`) and map it to the row's
   answer text in the desk.
-- [ ] **Step 5: Pass `ctx` through** `pipeline.ts` (`project`, `order.folder`, `registryId`), `dispatch.ts` (`name`,
+- [x] **Step 5: Pass `ctx` through** `pipeline.ts` (`project`, `order.folder`, `registryId`), `dispatch.ts` (`name`,
   `folder`, `session.id`) and `recorded()`.
-- [ ] **Step 6: Switch both frontends' `askApproval` to the desk;** delete both waiting maps and the "⏳ approval
+- [x] **Step 6: Switch both frontends' `askApproval` to the desk;** delete both waiting maps and the "⏳ approval
   pending" mirror lines; add the poster and the `esc:` callback; handle the `card` line in both sinks.
-- [ ] **Step 7: Build the desk in `src/daemon.ts`** and call `closeOrphans(bootAt)` once both frontends have
+- [x] **Step 7: Build the desk in `src/daemon.ts`** and call `closeOrphans(bootAt)` once both frontends have
   registered their sinks.
-- [ ] **Step 8: Run** `bun test tests/escalation-desk.test.ts tests/escalation-decision.test.ts tests/approval-patience.test.ts tests/approval-resilience.test.ts tests/web-channel.test.ts tests/telegram-sink.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 9: Commit:** `feat(escalation): one escalation desk for Telegram and the console (ADR-0102)`.
+- [x] **Step 8: Run** `bun test tests/escalation-desk.test.ts tests/escalation-decision.test.ts tests/approval-patience.test.ts tests/approval-resilience.test.ts tests/web-channel.test.ts tests/telegram-sink.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 9: Commit:** `feat(escalation): one escalation desk for Telegram and the console (ADR-0102)`.
 
 ---
 

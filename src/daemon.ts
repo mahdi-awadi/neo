@@ -88,10 +88,11 @@ import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
-import { startTelegram, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
+import { startTelegram, createEscalationPoster, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
 import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
+import { createEscalationDesk } from "./engine/escalation";
 import { makeLoopReply } from "./engine/loop-mirror";
 import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
@@ -977,8 +978,17 @@ async function main(): Promise<void> {
     ...(spend.since !== undefined ? { spendSince: spend.since } : {}),
   };
   const gatewaySendUrl = cfg.gatewaySendUrl;
+  // The escalation desk (ADR-0102): the one home of every waiting approval, for Telegram and the console.
+  // The card is posted to the Decisions chat; the console sees it through the bus (`card` lines).
+  let webBound = false;
+  const desk = createEscalationDesk({
+    ledger,
+    ...(operatorApi ? { post: createEscalationPoster(operatorApi, () => cfg.decisionsChatId ?? admin.adminId()) } : {}),
+    consoleLive: () => webBound,
+    announce: (change) => bus.mirror("engine", { kind: "card", change }),
+  });
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -989,7 +999,7 @@ async function main(): Promise<void> {
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const webDeps: WebAppDeps = { desk, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -1002,12 +1012,18 @@ async function main(): Promise<void> {
         webFailed = true;
         faults.report("web.bind", e, { webHost: cfg.webHost, webPort: cfg.webPort });
       },
-      onBound: () => console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`),
+      onBound: () => (webBound = true, console.log(`  web       -> ${webAt} (sign in as @${botUsername})${publicHint}${webFailed ? " — bound after retry" : ""}`)),
     });
     stopHooks.push(async () => web.stop());
   } else {
     console.log("  telegram  -> NOT configured (set TELEGRAM_TOKEN in .env). Web console disabled (needs the bot for login).");
   }
+  // Both surfaces have registered their sinks: an escalation left open by the last life is closed now (its card
+  // is edited), once. Contained (ADR-0010).
+  faults.contain("escalation.closeOrphans", () => {
+    const n = desk.closeOrphans(bootAt);
+    if (n > 0) console.log(`  escalations -> ${n} left open by the last life, closed`);
+  });
 
   // Boot reconcile (ADR-0097 spec 5.7), after the operator channel set the todo launcher: a PR round the last life
   // queued but never submitted is left to the gate's next fire (it rebuilds the brief), and a claimed, unsent merge

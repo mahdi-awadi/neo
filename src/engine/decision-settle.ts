@@ -82,6 +82,24 @@ export function textAnswerRefusal(dec: Pick<DecisionRow, "id" | "orderId" | "kin
   return undefined;
 }
 
+/** A deploy card's decision (deploy-taps.ts): it has no order either, but only its card's buttons answer it and
+ *  the deploy runner owns it. */
+const DEPLOY_CARD_QUESTION = /^Deploy #\d+: /;
+
+/** The shape of a governor escalation (ADR-0102): a decision with no order that is not a plan review and not a
+ *  deploy card. An alert (kind `alert`) is not one. */
+export function escalationShape(d: Pick<DecisionRow, "kind" | "orderId" | "question">): boolean {
+  return d.kind === "decision" && !d.orderId && reviewedPath(d.question) === undefined && !DEPLOY_CARD_QUESTION.test(d.question);
+}
+
+/** True for a governor escalation: the shape, and not the card of a plan (current or replaced). The one
+ *  classifier the desk, the boot cleanup and the waiting list share. */
+export function isEscalationRow(d: Pick<DecisionRow, "id" | "kind" | "orderId" | "question">, ledger: Pick<Ledger, "decisionSettleFactsByIds">): boolean {
+  if (!escalationShape(d)) return false;
+  const card = ledger.decisionSettleFactsByIds([d.id]);
+  return card.planOf[d.id] === undefined && card.replaced?.[d.id] === undefined;
+}
+
 /** One open decision, as the rules see it. */
 export interface OpenDecisionFact {
   id: string;

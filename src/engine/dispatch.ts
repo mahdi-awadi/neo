@@ -195,7 +195,7 @@ export interface DispatchDeps {
   reply: (chatId: number, text: string, project?: string, priority?: Priority, meta?: ReplyMeta) => void | Promise<void>;
   /** `signal` aborts when the engine gives up waiting (approval timeout): drop the prompt. `cause`
    *  files the prompt and the verdict in the thread of the run that asked. */
-  askApproval: (chatId: number, reason: string, signal?: AbortSignal, cause?: Cause) => Promise<"allow" | "deny">;
+  askApproval: (chatId: number, reason: string, signal?: AbortSignal, cause?: Cause, ctx?: { project?: string; folder?: string; sessionId?: string }) => Promise<"allow" | "deny">;
   /** Deliver a worker-produced file back to the operator's channel (Telegram/web). */
   sendFile?: (chatId: number, path: string, caption?: string) => void | Promise<void>;
   /** Post a plan card (ADR-0019; frontend-supplied, operator surfaces only). Absent → no plan
@@ -1772,7 +1772,7 @@ export async function dispatchToProject(
           noteRegistry(() => deps.registry.noteBlocked(session.id, { kind: "approval", label: reason, since: now() }));
           try {
             const asking = liveCause();
-            return await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking), reason, {
+            return await patientApproval((signal) => deps.askApproval(replyChat, reason, signal, asking, { project: name, folder, sessionId: session.id }), reason, {
               patience: deps.governor ?? DEFAULT_GOVERNOR_CFG,
               say: (text, priority) => void say(text, priority, { cause: asking }),
               record: (kind, data) => event(kind, { orderId: order.id, folder, data: { project: name, ...data } }),

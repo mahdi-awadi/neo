@@ -40,7 +40,7 @@ function rig(failApproval = false) {
   const ledger = openLedger(":memory:");
   const bus = createOperatorBus();
   const mirrored: string[] = [];
-  bus.register({ id: "web", deliver: (l: any) => void mirrored.push(String(l.text)) } as never);
+  bus.register({ id: "web", deliver: (l: any) => void mirrored.push(String(l.kind === "card" ? l.change.reason : l.text)) } as never);
   let id = 100;
   const fetch = (async (url: string | URL, init?: { body?: unknown }) => {
     const method = String(url).split("/").pop()!;
@@ -122,15 +122,15 @@ test("approval: a short reason is sent unchanged", async () => {
 
 test("approval: when the post is rejected the gate denies and the decision row is resolved", async () => {
   const t = await sendApproval("Thanks.", true);
-  expect(reports).toContain("telegram.approval");
+  expect(reports).toContain("escalation.post");
   expect(t.ledger.listOpenDecisions()).toEqual([]);
 });
 
 test("approval: the console mirror still gets the full, uncut reason", async () => {
   const draft = "z".repeat(9000);
   const t = await sendApproval(draft);
-  const note = t.mirrored.find((x) => x.includes("approval pending"));
-  expect(note).toBeDefined();
+  const note = t.mirrored.find((x) => x.includes(draft));
+  expect(note).toBeDefined(); // the opened card line carries the whole reason
   expect(note!).toContain(draft);
   expect(note!).not.toContain("chars cut");
 });

@@ -311,7 +311,7 @@ test("telegram: an inbox send waiting on Allow/Deny no longer blocks the update 
   const ask = t.calls.find((c) => c.method === "sendMessage" && String(c.payload.text).includes("Approve this action?"));
   expect(ask).toBeDefined();
   const deny = ask!.payload.reply_markup.inline_keyboard[0][1].callback_data as string;
-  expect(deny.startsWith("d:")).toBe(true);
+  expect(deny.startsWith("esc:d:")).toBe(true);
 
   await within(t.press(deny), 500, "the Deny press");
   await tick();
@@ -326,7 +326,7 @@ test("telegram: when the approval post itself fails the gate denies instead of w
   await within(t.press(`inbox-send:${item.id}`), 500, "the inbox-send handler");
   await tick(30);
   expect(t.sent()).toContain("Send cancelled.");
-  expect(reported("telegram.approval").length).toBe(1);
+  expect(reported("escalation.post").length).toBe(1);
   expect(t.ledger.listOpenDecisions()).toEqual([]); // the escalation row is closed as denied
 });
 

@@ -54,10 +54,11 @@ test("a gold decision on an eticket thread counts as waiting for gold, not for e
 test("the next action is never empty, and the owner follows the facts", () => {
   const { led, t } = setup();
   const root = t.inbound({ chatId: 7, text: "work", surface: "telegram" });
-  const plain = led.openDecision({ kind: "decision", question: "Which bank?", folder: "/home/p", project: "p", cause: root }, 1_000);
-  const prod = led.openDecision({ kind: "decision", question: "Run the prod migration?", folder: "/home/p", project: "p", cause: root }, 1_001);
-  const judged = led.openDecision({ kind: "decision", question: "Which account?", folder: "/home/p", project: "p", cause: root }, 1_002);
+  const plain = led.openDecision({ kind: "decision", question: "Which bank?", folder: "/home/p", project: "p", orderId: "o-1", cause: root }, 1_000);
+  const prod = led.openDecision({ kind: "decision", question: "Run the prod migration?", folder: "/home/p", project: "p", orderId: "o-1", cause: root }, 1_001);
+  const judged = led.openDecision({ kind: "decision", question: "Which account?", folder: "/home/p", project: "p", orderId: "o-1", cause: root }, 1_002);
   const escalation = led.openDecision({ kind: "decision", question: "Allow git push?" }, 1_003); // a governor escalation: no order, no folder
+  const foldered = led.openDecision({ kind: "decision", question: "risky shell command: gh run rerun 1", folder: "/home/p", project: "p" }, 1_003); // the same, from a run in a repo: never the sweep's
   led.setMeta("waitingSweep.judged", { [judged]: { at: 2_000, commitAt: 0, ask: "pick the partner account" } }, 2_000);
   const parked = led.addTodo({ project: "p", folder: "/home/p", brief: "continue", workClass: "interactive", createdBy: "operator", cause: root }, 1_004);
   led.updateTodo(parked.id, { status: "waiting", waitingOn: plain });
@@ -70,7 +71,8 @@ test("the next action is never empty, and the owner follows the facts", () => {
   expect(by(plain)).toMatchObject({ owner: "sweep", next: "judge" }); // in a repo, not judged yet
   expect(by(prod)).toMatchObject({ owner: "operator", next: "answer", keep: true });
   expect(by(judged)).toMatchObject({ owner: "operator", next: "answer", ask: "pick the partner account" });
-  expect(by(escalation)).toMatchObject({ owner: "operator", next: "answer" });
+  expect(by(escalation)).toMatchObject({ owner: "operator", next: "allow" });
+  expect(by(foldered)).toMatchObject({ owner: "operator", next: "allow" });
   expect(by(`#${parked.id}`)).toMatchObject({ kind: "parked_todo", owner: "engine", next: "resumes", on: plain.slice(0, 8) });
 });
 

@@ -50,7 +50,7 @@ import { knownIds, type LineIds, type OperatorBus, type OperatorSink } from "../
 import { refSuffix, type Cause, type Trace } from "../engine/trace";
 import type { ReplyMeta } from "../engine/pipeline";
 import { surfaceFor, routeChat, priorityBadge, accentPrefix, type Priority } from "../engine/priority";
-import { openEscalationDecision, patientApproval, resolveEscalationDecision } from "../engine/escalation";
+import { createEscalationDesk, patientApproval, type EscalationDesk, type EscalationDeskDeps } from "../engine/escalation";
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { ApiCooldown } from "../engine/api-retry";
 import { faults } from "../engine/fault";
@@ -162,6 +162,8 @@ export function makeTelegramSink(deps: {
   return {
     id: "telegram",
     deliver: (line) => {
+      // A card change (ADR-0102): the posted card's edit is drawn by the card editor (Task 5); nothing to say here.
+      if (line.kind === "card") return;
       const dm = deps.adminId();
       if (dm === undefined) return; // nowhere to deliver — no operator has claimed admin yet
       if (line.kind === "reply") {
@@ -289,7 +291,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
+  reload?: { desk?: EscalationDesk; lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -322,9 +324,16 @@ export function createTelegramBot(
   const say = (chatId: number, text: string, extra?: Parameters<Bot["api"]["sendMessage"]>[2]): void =>
     faults.contain("telegram.send", () => bot.api.sendMessage(chatId, text, extra), { chatId });
   const allow = new Set(cfg.telegramAllowFrom);
-  // Pending approvals keyed by a per-request token: callback press -> resolver + the tracked
-  // decision row the escalation opened (resolved when the button is pressed).
-  const pending = new Map<string, { resolve: (decision: "allow" | "deny") => void; decisionId: string }>();
+  // Every waiting approval lives in the escalation desk (ADR-0102). The daemon builds one desk for both
+  // surfaces; a bot started without it (tests) gets its own, which shows the card on Telegram only.
+  const desk: EscalationDesk =
+    reload?.desk ??
+    createEscalationDesk({
+      ledger,
+      post: createEscalationPoster(bot.api, () => cfg.decisionsChatId ?? admin.adminId()),
+      consoleLive: () => false,
+      announce: (change) => bus?.mirror("telegram", { kind: "card", change }),
+    });
   // Remembers which project each sent worker message came from, so replying to a specific
   // message routes the follow-up back to that project (see send() + the reply handling below).
   // Ledger-backed so a mapping survives /reload — a lost route used to misroute the reply to the company.
@@ -562,38 +571,14 @@ export function createTelegramBot(
     ...(reload?.efficiency?.archive ? { archive: reload.efficiency.archive } : {}), // W4 §6.4: the PreCompact archive
     ...(reload?.efficiency?.spendBook ? { spendBook: reload.efficiency.spendBook } : {}), // W4 §6.2: the journal's session facts
     ...(reload?.efficiency?.contextCfg ? { contextCfg: reload.efficiency.contextCfg } : {}),
-    askApproval: (cid, reason, signal) =>
-      new Promise<"allow" | "deny">((resolve) => {
-        const token = crypto.randomUUID();
-        // Track the escalation as a DECISION so an ignored allow/deny still shows in /decisions + the
-        // secretary digest and survives a restart (the in-memory resolver is lost on restart, but the
-        // row stays OPEN — no silent loss). Best-effort project/folder attribution for grouping.
-        const sess = registry.findByChat(cid);
-        const decisionId = openEscalationDecision(ledger, { reason, project: sess?.name, folder: sess?.order.folder, chatId: cid });
-        pending.set(token, { resolve, decisionId });
-        // The engine gave up waiting (approval timeout, ADR-0012): it already denied, so drop the
-        // prompt and close the tracked decision row — a late tap then finds nothing to resolve.
-        signal?.addEventListener("abort", () => {
-          if (!pending.delete(token)) return;
-          faults.guard("telegram.approval", () => resolveEscalationDecision(ledger, decisionId, "deny"));
-          resolve("deny");
-        }, { once: true });
-        const kb = new InlineKeyboard().text("Allow", `a:${token}`).text("Deny", `d:${token}`);
-        // Route the blocking approval to the unmuted Decisions channel (falls back to the DM when
-        // decisionsChatId is unset — today's behavior). The Allow/Deny buttons stay actionable here;
-        // the web console just SEES the gate is pending.
-        // An approval nobody can see can never be pressed: when the post fails, the gate fails CLOSED
-        // (deny) and the fault is reported — the worker is never left waiting forever.
-        bot.api
-          .sendMessage(surfaceChat(cid, "decision"), fitCardText(`${priorityBadge("decision")} Approve this action?\n`, reason), { reply_markup: kb })
-          .catch((e) => {
-            if (!pending.delete(token)) return;
-            faults.guard("telegram.approval", () => resolveEscalationDecision(ledger, decisionId, "deny"));
-            resolve("deny");
-            faults.report("telegram.approval", e, { project: sess?.name, chatId: cid });
-          });
-        bus?.mirror("telegram", { kind: "notice", text: `⏳ approval pending: ${reason}` });
-      }),
+    askApproval: (cid, reason, signal, cause, ctx) => {
+      // A run that asks names itself (ctx); a bare ask (a command path) falls back to the chat's session.
+      const sess = ctx ? undefined : registry.findByChat(cid);
+      return desk.ask(
+        { chatId: cid, reason, ...(cause ? { cause } : {}), ...(ctx ?? { project: sess?.name, folder: sess?.order.folder, sessionId: sess?.id }) },
+        signal,
+      );
+    },
     sendFile: (cid, path, caption) =>
       faults.contain("telegram.sendFile", () => bot.api.sendDocument(cid, new InputFile(path), caption ? { caption } : {}), { chatId: cid }),
   });
@@ -1209,22 +1194,27 @@ export function createTelegramBot(
       return;
     }
 
-    const [kind, token] = ctx.callbackQuery.data.split(":");
-    const pend = token ? pending.get(token) : undefined;
-    if (pend) {
-      pending.delete(token);
-      const verdict = kind === "a" ? "allow" : "deny";
-      pend.resolve(verdict); // unblock the waiting worker
-      resolveEscalationDecision(ledger, pend.decisionId, verdict); // close the tracked decision row
-      bus?.mirror("telegram", { kind: "notice", text: `approval ${verdict} on Telegram` });
-      await ackCallback(ctx, verdict === "allow" ? "Allowed" : "Denied");
-      await ctx.editMessageReplyMarkup(); // drop the buttons
-    } else {
-      // No waiting resolver: it timed out (ADR-0012) or a restart dropped it. Say so and drop the
-      // stale buttons, so a late Allow never looks like it worked.
+    // An escalation card (ADR-0102): Allow or Deny goes to the desk, which owns the waiting call and the row.
+    const esc = /^esc:([ad]):([0-9a-f-]{36})$/.exec(cb);
+    if (esc) {
+      const verdict = esc[1] === "a" ? "allow" : "deny";
+      const out = desk.answer(esc[2]!, verdict, { via: "telegram", operatorId: ctx.from.id });
+      if (out.outcome === "applied") {
+        await ackCallback(ctx, verdict === "allow" ? "Allowed" : "Denied");
+      } else {
+        // Already answered elsewhere, timed out, or a restart dropped it: say so; never look like it worked.
+        await ackCallback(ctx, "No longer pending — this approval was already answered, timed out or expired.");
+      }
+      await ctx.editMessageReplyMarkup().catch(() => {}); // drop the buttons
+      return;
+    }
+    if (/^[ad]:.+$/.test(cb)) {
+      // A card posted before the desk existed: its in-memory resolver is gone.
       await ackCallback(ctx, "No longer pending — this approval timed out or expired.");
       await ctx.editMessageReplyMarkup().catch(() => {});
+      return;
     }
+    await ackCallback(ctx);
   });
 
   return bot;
@@ -1406,6 +1396,25 @@ export function createDecisionPoster(
     } catch {
       return undefined;
     }
+  };
+}
+
+/** The escalation card (ADR-0102): badge, #project tag and the reason, cut to Telegram's 4096 with a note that the
+ *  full text is in the console. `tail` (the answer line, once answered) stays whole and the total stays within 4096. */
+export function escalationCardText(project: string | undefined, reason: string, tail = ""): string {
+  const head = `${priorityBadge("decision")} ${projectTagPrefix(project)}Approve this action?\n`;
+  return fitCardText(head, reason, { max: TELEGRAM_TEXT_MAX - tail.length }) + tail;
+}
+
+/** Post an escalation to the Decisions chat with Allow and Deny (`esc:a:<id>`, `esc:d:<id>`). A failed send
+ *  rejects: the desk reports it and fails closed when no surface can show the ask. */
+export function createEscalationPoster(api: Pick<Api, "sendMessage">, target: () => number | undefined): NonNullable<EscalationDeskDeps["post"]> {
+  return async (card) => {
+    const chatId = target();
+    if (chatId === undefined) return undefined; // no operator has claimed admin yet
+    const kb = new InlineKeyboard().text("Allow", `esc:a:${card.id}`).text("Deny", `esc:d:${card.id}`);
+    const m = await api.sendMessage(chatId, escalationCardText(card.project, card.reason), { reply_markup: kb });
+    return { chatId, messageId: m.message_id };
   };
 }
 

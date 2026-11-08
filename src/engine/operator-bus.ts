@@ -8,6 +8,7 @@
 // by convention. `mirror(originId, …)` excludes the origin (which already displayed the line
 // locally): that exclusion is both the loop guard and the de-dupe.
 import type { Priority } from "./priority";
+import type { AnswerVia } from "./ledger";
 
 /** One line to display across surfaces. `reply` = Neo output / worker progress; `echo` = the
  *  operator's own inbound message arriving from another surface; `notice` = display-only chrome
@@ -16,7 +17,29 @@ import type { Priority } from "./priority";
 export type BusLine =
   | ({ kind: "reply"; text: string; project?: string; priority?: Priority } & LineIds)
   | ({ kind: "echo"; text: string } & LineIds)
-  | { kind: "notice"; text: string };
+  | { kind: "notice"; text: string }
+  | { kind: "card"; change: CardChange };
+
+/** Who answered a card, how, and when (ADR-0102). `text` is the answer's words, when it has any. */
+export interface AnswerFact {
+  subject: string;
+  action: string;
+  text?: string;
+  via: AnswerVia;
+  at: number;
+}
+
+/** One change of a card, drawn by every surface (ADR-0102): Telegram edits its message, the console gets an SSE event. */
+export interface CardChange {
+  /** `dec:<id>` | `plan:<id>` | `att:<id>` | `inbox:<id>` | `tool:<id>` */
+  subject: string;
+  event: "opened" | "answered" | "closed" | "changed";
+  stamp?: string;
+  answer?: AnswerFact;
+  project?: string;
+  /** An opened escalation, plain text. */
+  reason?: string;
+}
 
 /** The recorded line (its message ref) and its thread, when the engine traced it (ADR-0015). */
 export interface LineIds {

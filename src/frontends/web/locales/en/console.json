@@ -498,6 +498,7 @@
     },
     "next": {
       "answer": "answer: {{ask}}",
+      "allow": "allow or deny: {{ask}}",
       "acknowledge": "acknowledge: {{ask}}",
       "approve": "approve & build or drop: {{ask}}",
       "judge": "the sweep checks the repo: {{ask}}",

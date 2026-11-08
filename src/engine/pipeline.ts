@@ -133,7 +133,7 @@ export interface PipelineDeps {
   reply: (chatId: number, text: string, project?: string, priority?: Priority, meta?: ReplyMeta) => void | Promise<void>;
   /** `signal` aborts when the engine gives up waiting (approval timeout): drop the prompt. `cause`
    *  files the prompt in the asking run's thread (a dispatched run is not the chat's session). */
-  askApproval: (chatId: number, reason: string, signal?: AbortSignal, cause?: Cause) => Promise<"allow" | "deny">;
+  askApproval: (chatId: number, reason: string, signal?: AbortSignal, cause?: Cause, ctx?: { project?: string; folder?: string; sessionId?: string }) => Promise<"allow" | "deny">;
   /** Post a raised decision to the operator's Decisions channel (frontend-supplied; builds the
    *  inline keyboard). Threaded into neoMcpServers so the `ask_operator` tool can post — and its
    *  presence gates that tool (operator surfaces only; never the customer/ingress path). */
@@ -235,9 +235,9 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
         ledger.recordMessage(c, "assistant", t);
         return rawReply(c, t, project, priority);
       },
-      askApproval: async (c, reason, signal) => {
+      askApproval: async (c, reason, signal, asking, ctx) => {
         ledger.recordMessage(c, "assistant", `⚠ approve? ${reason}`);
-        const decision = await rawAskApproval(c, reason, signal);
+        const decision = await rawAskApproval(c, reason, signal, asking, ctx);
         ledger.recordMessage(c, "user", `approval: ${decision}`);
         return decision;
       },
@@ -274,12 +274,12 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
       // The channel learns which row it is posting (to bind its own id) and the line's thread.
       return rawReply(c, t + suffix, project, priority, { ...meta, kind, ...(cause ? { cause } : {}), ...(msgId !== undefined ? { msgId } : {}) });
     },
-    askApproval: async (c, reason, signal, asking) => {
+    askApproval: async (c, reason, signal, asking, ctx) => {
       const cause = asking ?? causeFor(target());
       const askId = faults.guard("pipeline.recordApproval", () =>
         trace.outbound({ chatId: c, text: `⚠ approve? ${reason}`, cause, kind: "approval", at: now() }),
       );
-      const decision = await rawAskApproval(c, reason, signal);
+      const decision = await rawAskApproval(c, reason, signal, cause, ctx);
       // The verdict answers the prompt: filed under it, in the same thread.
       const verdictCause = cause && { msgId: askId ?? cause.msgId, threadId: cause.threadId };
       faults.guard("pipeline.recordApproval", () =>
@@ -996,7 +996,7 @@ function startSession(
           /* observer only */
         }
         try {
-          return await patientApproval((signal) => deps.askApproval(chatId, reason, signal), reason, {
+          return await patientApproval((signal) => deps.askApproval(chatId, reason, signal, undefined, { project, folder: order.folder, sessionId: registryId }), reason, {
             patience: deps.cfg.governor ?? DEFAULT_GOVERNOR_CFG,
             say: (text, priority) => void deps.reply(chatId, text, project, priority),
             record: (kind, data) => ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data: { project, ...data } }),

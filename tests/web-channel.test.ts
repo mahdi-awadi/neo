@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createEscalationDesk } from "../src/engine/escalation";
 import { createWebChannel, type WebEvent } from "../src/engine/web-channel";
 import { createOperatorBus, type BusLine, type OperatorSink } from "../src/engine/operator-bus";
 import { openLedger } from "../src/engine/ledger";
@@ -402,7 +403,7 @@ test("a multi-line message keeps every line break: the worker brief and the Tele
   expect(tg.lines.filter((l) => l.kind === "echo").map((l) => (l as { text: string }).text)).toContain("follow\nup");
 });
 
-test("a web-raised escalation mirrors a pending notice to the bus, and its resolution mirrors too", async () => {
+test("a web-raised escalation reaches the bus as a card line, and its answer does too (ADR-0102)", async () => {
   const dir = scratch();
   const bus = createOperatorBus();
   const tg = recorder("telegram");
@@ -416,13 +417,40 @@ test("a web-raised escalation mirrors a pending notice to the bus, and its resol
   await ch.send(`/open ${dir} go`);
   void captured.onEscalation("risky shell: rm -rf build");
 
-  const pending = tg.lines.find((l) => l.kind === "notice") as { text: string } | undefined;
-  expect(pending?.text).toContain("pending");
-  expect(pending?.text).toContain("rm -rf");
+  const opened = tg.lines.find((l) => l.kind === "card") as { change: { event: string; reason?: string } } | undefined;
+  expect(opened?.change.event).toBe("opened");
+  expect(opened?.change.reason).toContain("rm -rf");
 
   const esc = events.find((e) => e.type === "escalation") as { id: string } | undefined;
-  ch.resolveApproval(esc!.id, "allow");
-  expect(tg.lines.some((l) => l.kind === "notice" && (l as { text: string }).text.includes("allow"))).toBe(true);
+  expect(ch.resolveApproval(esc!.id, "allow")).toBe(true);
+  const closed = tg.lines.filter((l) => l.kind === "card").map((l) => (l as { change: { event: string; answer?: { action: string; via: string } } }).change);
+  expect(closed.at(-1)).toMatchObject({ event: "answered", answer: { action: "allow", via: "web" } });
+});
+
+test("an escalation from a console session is answered by a Telegram tap, and the console stops replaying it (ADR-0102)", async () => {
+  const dir = scratch();
+  const bus = createOperatorBus();
+  let captured!: RunHandlers;
+  const f = fakeStart((h) => void (captured = h));
+  const eng = engine(f.start);
+  const desk = createEscalationDesk({ ledger: eng.ledger, consoleLive: () => true, announce: (change) => bus.mirror("engine", { kind: "card", change }) });
+  const ch = createWebChannel({ engine: eng, chatId: 0, bus, desk });
+  const events: WebEvent[] = [];
+  ch.subscribe((e) => events.push(e));
+
+  await ch.send(`/open ${dir} go`);
+  const verdict = captured.onEscalation("risky shell: rm -rf build");
+  const esc = events.find((e) => e.type === "escalation") as { id: string } | undefined;
+  expect(esc?.id).toBe(eng.ledger.listOpenDecisions()[0]!.id); // the escalation id is the decision id
+
+  expect(desk.answer(esc!.id, "allow", { via: "telegram", operatorId: 1 }).outcome).toBe("applied"); // the Telegram tap
+  expect(await verdict).toBe("allow");
+
+  const late: WebEvent[] = [];
+  ch.subscribe((e) => late.push(e), { after: 0 });
+  expect(late.filter((e) => e.type === "escalation")).toEqual([]); // nothing left to click
+  expect(ch.resolveApproval(esc!.id, "deny")).toBe(false);
+  expect(events.some((e) => e.type === "notice" && e.text.includes("allow on Telegram"))).toBe(true);
 });
 
 test("sendFile emits a file event and registers a token getFile can resolve", () => {
@@ -944,7 +972,7 @@ test("ADR-0054 C1: a WAITING thread row carries its waiting items — owner and 
   const root = eng.ledger.insertMessage({ chatId: 42, role: "user", content: "fix the wallet", at: 1_000, surface: "web", kind: "text" });
   eng.ledger.insertThread({ id: root, origin: "operator", title: "fix the wallet", state: "waiting", createdAt: 1_000 });
   eng.ledger.setMessageThread(root, root);
-  const d = eng.ledger.openDecision({ kind: "decision", question: "Run the prod migration?", folder: "/home/p", project: "p", cause: { msgId: root, threadId: root } }, 1_000);
+  const d = eng.ledger.openDecision({ kind: "decision", question: "Run the prod migration?", folder: "/home/p", project: "p", orderId: "o-1", cause: { msgId: root, threadId: root } }, 1_000);
   const ch = createWebChannel({ engine: eng, chatId: 42 });
   const row = ch.threads({ state: "waiting" }, { limit: 10 }).rows.find((r) => r.id === root) as unknown as { waiting?: Array<{ id: string; owner: string; next: string }> };
   expect(row?.waiting).toEqual([expect.objectContaining({ id: d, owner: "operator", next: "answer" })]);

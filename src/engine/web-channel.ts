@@ -41,7 +41,8 @@ import { snippetHtml, TELEGRAM_MAX } from "./format";
 import { feedLine, reasonHtml, type LineTone } from "./feed-line";
 import { styleLine } from "./priority";
 import type { UsageMeter } from "./usage";
-import { knownIds, type LineIds, type OperatorBus } from "./operator-bus";
+import { knownIds, type CardChange, type LineIds, type OperatorBus } from "./operator-bus";
+import { createEscalationDesk, type EscalationDesk } from "./escalation";
 import { createWorkerSdkSelection, type WorkerSdkState } from "./sdk-choice";
 import type { Cause, ThreadChange, ThreadCloseResult } from "./trace";
 import { faults } from "./fault";
@@ -192,7 +193,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
+export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -200,7 +201,6 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
   // open resumes with its old Last-Event-ID and still gets everything the new daemon emitted.
   let lastId = Date.now() * 1000;
   const listeners = new Set<(e: WebEvent, id: number) => void>();
-  const pending = new Map<string, (d: "allow" | "deny") => void>();
   const pendingEvents = new Map<string, { id: number; e: WebEvent }>(); // escalation id -> its feed event
 
   function emit(e: WebEvent): number {
@@ -217,12 +217,40 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
     void emit({ type: "message", text: html, tone, project, ...knownIds(ids) });
   };
 
+  // A card change from the escalation desk (ADR-0102). An opened escalation becomes today's `escalation` event,
+  // keyed by the decision id and replayed to a console that connects later; an answered or closed one stops
+  // being replayed (nothing left to click), and an answer from the other surface is shown as a notice.
+  function onCard(change: CardChange): void {
+    if (!change.subject.startsWith("dec:")) return;
+    const id = change.subject.slice(4);
+    if (change.event === "opened" && change.reason !== undefined) {
+      const e: WebEvent = { type: "escalation", id, reason: change.reason, html: reasonHtml(change.reason) };
+      pendingEvents.set(id, { id: emit(e), e });
+    } else if (change.event === "answered" || change.event === "closed") {
+      if (!pendingEvents.delete(id)) return;
+      const a = change.answer;
+      if (change.event === "answered" && a && a.via !== "web") emit({ type: "notice", text: `approval ${a.action} on ${a.via === "telegram" ? "Telegram" : "the engine"}` });
+    }
+  }
+  // The desk: the daemon's one desk, else (a channel built without it) a local one that shows the ask here only.
+  const desk: EscalationDesk =
+    opts.desk ??
+    createEscalationDesk({
+      ledger: opts.engine.ledger,
+      consoleLive: () => true,
+      announce: (change) => {
+        onCard(change);
+        opts.bus?.mirror("web", { kind: "card", change });
+      },
+    });
+
   // Register this surface as an operator sink: lines mirrored from the OTHER surface (Telegram)
   // render here. Output-only — deliver never re-enters the pipeline, so no mirrored line can become
   // an order or re-broadcast (see operator-bus.ts). An echo carries raw text (escaped client-side).
   opts.bus?.register({
     id: "web",
     deliver: (line) => {
+      if (line.kind === "card") return onCard(line.change);
       // Feature 2: a mirrored reply keeps the same single colored accent the other surface shows.
       // The accent is plain emoji text, so it degrades gracefully through mdToHtml (no rich markup).
       if (line.kind === "reply") message(styleLine(line.text, line.priority), line.project, line);
@@ -294,21 +322,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       message(styleLine(text, priority), project, ids); // local delivery, styled by priority (Feature 2)
       opts.bus?.mirror("web", { kind: "reply", text, project, priority, ...knownIds(ids) }); // + mirror to Telegram
     },
-    askApproval: (_chatId, reason, signal) =>
-      new Promise<"allow" | "deny">((resolve) => {
-        const id = crypto.randomUUID();
-        pending.set(id, resolve);
-        const e: WebEvent = { type: "escalation", id, reason, html: reasonHtml(reason) };
-        pendingEvents.set(id, { id: emit(e), e });
-        // The engine gave up waiting (approval timeout, ADR-0012): drop the prompt, and stop
-        // replaying it to reconnecting consoles (ADR-0014, the feed window) — nothing left to click.
-        signal?.addEventListener("abort", () => {
-          pendingEvents.delete(id);
-          if (pending.delete(id)) resolve("deny");
-        }, { once: true });
-        // The actionable prompt stays here (POST /approve); the other surface just SEES it pending.
-        opts.bus?.mirror("web", { kind: "notice", text: `⏳ approval pending on the web console: ${reason}` });
-      }),
+    askApproval: (chatId, reason, signal, cause, ctx) => desk.ask({ chatId, reason, ...(cause ? { cause } : {}), ...ctx }, signal),
     sendFile: (_chatId, path, caption) => void deliverFile(path, caption),
   };
 
@@ -452,13 +466,7 @@ export function createWebChannel(opts: { engine: EngineDeps; chatId: number; usa
       return () => void listeners.delete(listener);
     },
     resolveApproval(id, decision) {
-      const resolve = pending.get(id);
-      if (!resolve) return false;
-      pending.delete(id);
-      pendingEvents.delete(id);
-      resolve(decision);
-      opts.bus?.mirror("web", { kind: "notice", text: `approval ${decision} on the web console` });
-      return true;
+      return desk.answer(id, decision, { via: "web" }).outcome === "applied";
     },
     selectProject(id) {
       const result = engineSelectProject(id, opts.chatId, {

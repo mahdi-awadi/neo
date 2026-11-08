@@ -4,7 +4,9 @@
 // /decisions + the secretary digest, and survives a daemon restart (the in-memory Allow/Deny
 // resolver is lost on restart, but the row stays OPEN — no silent loss). Pure + AI-free; the
 // Telegram frontend calls these so the wiring stays thin and unit-testable without a Bot.
-import type { Ledger, NewCorrection } from "./ledger";
+import type { AnswerBy, Cause, DecisionRow, Ledger, NewCorrection } from "./ledger";
+import type { AnswerFact, CardChange } from "./operator-bus";
+import { isEscalationRow } from "./decision-settle";
 import type { Priority } from "./priority";
 import { humanAge } from "./liveness";
 import { correctionPattern, groupKey } from "./corrections";
@@ -98,7 +100,7 @@ export function patientApproval(
     // The run is gone (killed / stall-aborted): drop the prompt, deny, and say nothing.
     const onRunAbort = () =>
       finish(() => {
-        prompt.abort();
+        prompt.abort("run_ended");
         resolve("deny");
       });
     opts.signal?.addEventListener("abort", onRunAbort, { once: true });
@@ -116,7 +118,7 @@ export function patientApproval(
             /* observer only */
           }
           say(`⌛ no answer in ${humanAge(Date.now() - started)} — denied: ${reason}`, "alert");
-          prompt.abort();
+          prompt.abort("timeout");
           resolve("deny");
         });
       }, approvalTimeoutMs);
@@ -179,4 +181,162 @@ export function noteDenyCorrection(
 ): number | undefined {
   const { customer, tool, input, ...rest } = a;
   return noteCorrection(env, { kind: "deny", ...rest, tool, pattern: correctionPattern(tool, input, a.folder) }, { customer });
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The escalation desk (ADR-0102): the one home of every waiting approval. Both frontends' askApproval call
+// `ask`; Telegram's Allow/Deny taps and the console's buttons call `answer`. The decision row is the truth:
+// the first conditional write wins, and the waiting call resolves exactly once.
+
+export interface EscalationRequest { chatId: number; reason: string; project?: string; folder?: string; sessionId?: string; cause?: Cause }
+export interface PendingEscalation { id: string; reason: string; project?: string; since: number }
+export type DeskAnswer =
+  | { outcome: "applied"; verdict: "allow" | "deny"; row: DecisionRow }
+  | { outcome: "already"; row: DecisionRow }
+  | { outcome: "notWaiting"; row: DecisionRow }
+  | { outcome: "gone" };
+export interface EscalationDesk {
+  ask(req: EscalationRequest, signal?: AbortSignal): Promise<"allow" | "deny">;
+  /** Synchronous: nothing awaits between the check and the resolve, so two answers in one tick cannot both win. */
+  answer(id: string, verdict: "allow" | "deny", by: AnswerBy): DeskAnswer;
+  isLive(id: string): boolean;
+  pending(): PendingEscalation[];
+  /** Boot cleanup: supersede every open escalation row made before `at`. Returns how many. */
+  closeOrphans(at: number): number;
+}
+export interface EscalationDeskDeps {
+  ledger: Ledger;
+  /** Telegram's escalation card poster (built once by the daemon over the operator Bot API). */
+  post?: (card: { id: string; reason: string; project?: string }) => Promise<{ chatId: number; messageId: number } | undefined>;
+  /** True while the console's web server is bound. */
+  consoleLive: () => boolean;
+  announce: (change: CardChange) => void;
+  now?: () => number;
+}
+
+/** What the row says when the waiting call ends without an operator (the abort reason of `patientApproval`). */
+const ENGINE_DENY: Record<string, string> = {
+  timeout: "deny — no answer in time, denied by the engine",
+  run_ended: "deny — the run stopped, so the command is no longer waiting",
+};
+const NO_SURFACE = "deny — no surface could show it";
+const NOT_WAITING = "not answered: the engine restarted, so the command that asked is no longer waiting";
+const NOT_WAITING_NOW = "not answered: the command that asked is no longer waiting";
+
+/** The answer fact of a closed escalation row, for the card line. */
+function factOf(row: DecisionRow, at: number): AnswerFact {
+  const answer = row.answer ?? "";
+  const answered = row.status === "answered";
+  const verdict = /^allow\b/i.test(answer) ? "allow" : "deny";
+  const dash = answer.indexOf(" — ");
+  const text = answered ? (dash >= 0 ? answer.slice(dash + 3) : undefined) : answer || undefined;
+  return { subject: `dec:${row.id}`, action: answered ? verdict : "closed", ...(text ? { text } : {}), via: row.answeredVia ?? "engine", at: row.answeredAt ?? at };
+}
+
+export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
+  const { ledger } = deps;
+  const now = deps.now ?? Date.now;
+  const waiting = new Map<string, { resolve: (d: "allow" | "deny") => void; reason: string; project?: string; since: number }>();
+
+  // A row that closes by any path: release its waiting call with deny, and tell the surfaces. The desk's own
+  // claims take the entry out of the map first, so this finds nothing to release for them.
+  ledger.onDecisionClosed((e) => {
+    const w = waiting.get(e.id);
+    if (w) {
+      waiting.delete(e.id);
+      w.resolve("deny");
+    }
+    const row = ledger.decisionById(e.id);
+    if (!row || (!w && !isEscalationRow(row, ledger))) return;
+    try {
+      deps.announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, now()), ...(row.project ? { project: row.project } : {}) });
+    } catch (err) {
+      faults.report("escalation.announce", err, { project: row.project });
+    }
+  });
+
+  /** The engine ends a waiting call: take the entry out first, claim the row as a denial, resolve. */
+  const engineDeny = (id: string, answer: string): void => {
+    const w = waiting.get(id);
+    if (!w) return;
+    waiting.delete(id);
+    ledger.claimDecision(id, answer, { via: "engine" }, { from: ["open"] });
+    w.resolve("deny");
+  };
+
+  return {
+    ask(req, signal) {
+      return new Promise<"allow" | "deny">((resolve) => {
+        if (signal?.aborted) return resolve("deny");
+        const at = now();
+        const id = ledger.openDecision(
+          { kind: "decision", question: req.reason, project: req.project, folder: req.folder, sessionId: req.sessionId, chatId: req.chatId, ...(req.cause ? { cause: req.cause } : {}) },
+          at,
+        );
+        waiting.set(id, { resolve, reason: req.reason, project: req.project, since: at });
+        signal?.addEventListener(
+          "abort",
+          () => engineDeny(id, ENGINE_DENY[String(signal.reason)] ?? ENGINE_DENY.run_ended!),
+          { once: true },
+        );
+        try {
+          deps.announce({ subject: `dec:${id}`, event: "opened", reason: req.reason, ...(req.project ? { project: req.project } : {}) });
+        } catch (err) {
+          faults.report("escalation.announce", err, { project: req.project });
+        }
+        // An approval nobody can see can never be answered: when no surface shows it, fail closed (deny).
+        const noPost = (err?: unknown): void => {
+          if (err !== undefined) faults.report("escalation.post", err, { project: req.project });
+          ledger.recordEvent("escalation_post_failed", { data: { id, project: req.project, console: deps.consoleLive() } });
+          if (!deps.consoleLive()) engineDeny(id, NO_SURFACE);
+        };
+        if (!deps.post) {
+          if (!deps.consoleLive()) engineDeny(id, NO_SURFACE);
+          return;
+        }
+        deps.post({ id, reason: req.reason, ...(req.project ? { project: req.project } : {}) }).then(
+          (m) => {
+            if (!m) return noPost();
+            faults.guard("escalation.card", () => ledger.setDecisionMessage(id, m.chatId, m.messageId));
+          },
+          (err) => noPost(err),
+        );
+      });
+    },
+
+    answer(id, verdict, by) {
+      const row = ledger.decisionById(id);
+      if (!row) return { outcome: "gone" };
+      const w = waiting.get(id);
+      if (!w) {
+        if (row.status !== "open") return { outcome: "already", row };
+        ledger.supersedeDecision(id, NOT_WAITING_NOW);
+        return { outcome: "notWaiting", row: ledger.decisionById(id) ?? row };
+      }
+      waiting.delete(id);
+      const claim = ledger.claimDecision(id, verdict, by, { from: ["open"] });
+      if (claim.won) {
+        w.resolve(verdict);
+        return { outcome: "applied", verdict, row: claim.row! };
+      }
+      w.resolve(claim.row?.answer === "allow" ? "allow" : "deny");
+      return { outcome: "already", row: claim.row ?? row };
+    },
+
+    isLive: (id) => waiting.has(id),
+    pending: () => [...waiting].map(([id, w]) => ({ id, reason: w.reason, ...(w.project ? { project: w.project } : {}), since: w.since })),
+
+    closeOrphans(at) {
+      let closed = 0;
+      ledger.transaction(() => {
+        for (const row of ledger.listOpenDecisions()) {
+          if (row.createdAt >= at || waiting.has(row.id) || !isEscalationRow(row, ledger)) continue;
+          ledger.supersedeDecision(row.id, NOT_WAITING, at);
+          closed++;
+        }
+      });
+      if (closed > 0) ledger.recordEvent("escalations_orphaned", { data: { count: closed } });
+      return closed;
+    },
+  };
 }

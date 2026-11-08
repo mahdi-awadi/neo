@@ -5,7 +5,7 @@
  *  (meta `waitingSweep.judged`), so a web request never runs git. */
 import { basename } from "node:path";
 import type { Ledger } from "./ledger";
-import { decisionText, keepsOpen } from "./decision-settle";
+import { decisionText, escalationShape, keepsOpen } from "./decision-settle";
 import { JUDGED_KEY, type Judged } from "./waiting-sweep";
 
 /** Who moves it next: the operator (answer, approve), the waiting sweep (judge it against the repo),
@@ -13,7 +13,7 @@ import { JUDGED_KEY, type Judged } from "./waiting-sweep";
 export type WaitingOwner = "operator" | "sweep" | "engine";
 
 /** The next action, as a key the console translates. `ask` carries the words. */
-export type WaitingNext = "answer" | "acknowledge" | "approve" | "judge" | "resumes";
+export type WaitingNext = "answer" | "acknowledge" | "approve" | "judge" | "resumes" | "allow";
 
 export interface WaitingItem {
   kind: "decision" | "plan" | "parked_todo";
@@ -56,6 +56,11 @@ export function waitingWork(
     }
     if (d.kind === "alert") {
       items.push({ ...base, kind: "decision", owner: "operator", next: "acknowledge", ask: d.question });
+      continue;
+    }
+    // A governor escalation (ADR-0102) is the operator's: only Allow or Deny releases the waiting tool call.
+    if (escalationShape(d)) {
+      items.push({ ...base, kind: "decision", owner: "operator", next: "allow", ask: d.question });
       continue;
     }
     const ask = judged[d.id]?.ask?.trim();
