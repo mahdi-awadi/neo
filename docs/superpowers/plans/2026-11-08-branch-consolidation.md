@@ -35,8 +35,8 @@ This is repository integration, not a new product design. Reuse CONTEXT.md's Ver
 - [x] Lead starts a normal merge of the freshly verified CCR tip into `dev`, retaining both histories. All other currently known branch tips already require no merge.
 - [x] Implementer resolves only assigned conflict paths, with failing regression tests first for any newly identified behavior defect. Preserve evolved implementations where evidence shows the CCR feature is already superseded; port any uncovered distinct behavior and tests. Do not replace entire files or choose `ours` merely because `dev` is newer.
 - [x] Preserve the confirmed CCR recovery notice through [the current brief seam](../specs/2026-11-08-dispatch-recovery-notice.md); retain configurable verbatim behavior and current verdict semantics. Investigate the distinct stopped-run pipe-completion behavior with the bounded regression in that spec before deciding whether a runner port is needed.
-- [ ] Lead reviews the combined diff, verifies no unresolved paths, conflict markers, baseline modification or accidental generated files, and obtains planner review before committing the integration checkpoint.
-- [ ] Recompute ancestry for every inventoried tip. A fresh branch movement requires incorporating its new tip and rechecking the affected result before publication.
+- [x] Lead reviews the combined diff, verifies no unresolved paths, conflict markers, baseline modification or accidental generated files, and obtains planner review before committing the integration checkpoint.
+- [x] Recompute ancestry for every inventoried tip. A fresh branch movement requires incorporating its new tip and rechecking the affected result before publication.
 
 ### 3. Gates and supported executor
 
@@ -47,14 +47,16 @@ This is repository integration, not a new product design. Reuse CONTEXT.md's Ver
 
 ### 4. Publish dev, then main
 
-- [ ] Inspect same-SHA CI before any launch; reuse passing checks. The current API observation has no active runs and no releases, but the post-merge workflow contents and fresh remote state must be checked again.
+- [x] Inspect same-SHA CI before any launch; reuse passing checks. Read-only inspection on this resume found zero candidate runs, no active workflows, no releases and no tracked repository workflows. Refresh the observation for any later candidate before publication; no launch occurred.
 - [ ] Push only `refs/heads/dev:refs/heads/dev` normally. Keep hooks enabled and set `push.followTags=false` to limit publication to the named branch. Verify live remote `dev` equals the intended SHA.
 - [ ] Refresh the live `main` head. If it is an ancestor of verified `dev`, fast-forward local `main` to that exact tested SHA and normally push `refs/heads/main:refs/heads/main`. If main advanced independently, incorporate it into dev, resolve/test/re-publish dev, then repeat promotion; do not introduce untested main-only merge code.
 - [ ] Verify live remote dev/main SHAs and inspect resulting CI/release state. Do not equate a pushed source ref with a healthy deployed service; report any downstream result separately.
 
 ## Hard blockers and handoff
 
-The last full suite on `26b47eff` had 7,409 pass, 18 skip and 246 fail. Most reflect demonstrated executor restrictions; the additional verifier timeout remains unresolved despite an isolated pass. Docker and direct sockets are denied in the current executor. These block publication, not the useful local semantic integration above. Do not repeat the same full suite until the candidate or execution capability changes.
+Local integration and its final reviews are complete in `cfc74114df05f3787529521d2e85150071040c23`. Frozen install and typecheck on that commit exited 0. The integrated full suite exited 1 with **7,436 pass, 18 skip and 245 fail**, with no new failure names (`/tmp/neo-1290-final-tests.log`, `/tmp/neo-1290-final-failure-comparison.json`). The earlier verifier timeout passed in that full run; its historical cause is not inferred from the pass. All remaining failures are traced executor restrictions, including the detached-job user-manager bus denial diagnosed after the comparison file was written (`/tmp/neo-1290-detached-diagnostic.log`).
+
+The immediate Git transport blocker is this execution session denying TCP/UDP socket creation with `EPERM`; Git's resolution error is secondary and does not establish a host DNS outage (`/tmp/neo-git-network-diagnosis.log`). Fresh probes on this resume confirm the same denial. **Docker is not required for Git transport.** It is a separate dependency of the real pinned security scan. Request #944 asks for supported execution routes; none is currently exposed by the catalogue. Do not change sandbox restrictions, suppress findings or bypass hooks. Repeating unchanged full verification here cannot supply the missing capabilities.
 
 If supported execution or Git publication remains unavailable after local work, report exact merged/outstanding branches, local and freshly observed remote SHAs, capability errors, request #944 and the still-unrun gates. Preserve the operator's existing authorization; do not ask to authorize this same merge/push sequence again.
 
@@ -65,7 +67,7 @@ The normal merge retains the verified CCR source parent `5698aea6aae1edacf9b52d8
 
 Runner regression evidence: four real escaped-pipe cases failed before repair at about three seconds; after repair, 18 runner tests pass and the complete runner/verifier target has **55 pass, 0 fail** (`/tmp/neo-1290-runner-red.log`, `/tmp/neo-1290-runner-green.log`, `/tmp/neo-1290-runner-verify.log`). Recovery evidence: initial real-dispatch failures before the port, then **202 pass, 0 fail** across five affected files and **18 pass, 0 fail** focused edge cases (`/tmp/neo-1290-recovery-red.log`, `/tmp/neo-1290-recovery-targeted.log`, `/tmp/neo-1290-recovery-edges.log`). Both final typechecks exited 0, all check processes ended, and planner/manual security reviews found no remaining source blockers. This is not a real scanner or full publication-gate pass.
 
-Fresh GitHub API inventory confirmed all three remote tips stated above, no running workflow and no GitHub releases. Normal `git fetch origin` failed with `Could not resolve host: github.com` (`/tmp/neo-1290-fetch.log`). Consultation #946 confirmed no supported verifier/Docker executor is available through a callable route; request #944 is updated for this expanded authorized sequence. Docker socket access and OS socket creation remain denied. The final integrated commit still needs complete frozen checks, the reviewed installed-kit identity and actual pinned security scan before normal dev publication and main promotion. No additional authorization for this sequence is needed.
+Fresh GitHub API inventory confirmed all three remote tips stated above, no running workflow and no GitHub releases. Normal `git fetch origin` failed with `Could not resolve host: github.com` (`/tmp/neo-1290-fetch.log`). Later normal dev push attempts also failed before reaching the hook (`/tmp/neo-push-now-dev.log`, `/tmp/neo-push-now-dev-retry.log`, `/tmp/neo-push-now-dev-final.log`). Subsequent socket diagnostics identify the execution-session network restriction, rather than Docker or a proven host DNS problem, as the immediate transport blocker. Consultations #946/#948/#949 supplied no callable supported executor; request #944 remains open. Complete passing verification, reviewed installed-kit identity and the actual pinned security scan remain unfulfilled gates. No additional authorization for the specified publication sequence is needed.
 
 ## Semantic resolution audit
 
@@ -113,19 +115,19 @@ Before the recovery port, all 33 audited paths resolve exactly to the target tre
 | `tests/verify.test.ts` | Keep current frozen-policy/clean-checkout/hub tests plus reviewed ordinary/long-PATH regression. Do not introduce old mutable-folder policy fixtures. |
 | `tools/metrics-snapshot.ts` | Keep current read-only ledger metrics and present migration-compatible verified/spend/PR/history/deploy/change-set fields. Old report-event aggregation is superseded by verify-metrics and ledger verification rows. |
 
-## Verification so far
+## Audit-time verification before the merge checkpoint
 
 - `git diff --name-only --diff-filter=U`: empty after resolution.
-- `git diff 26b47eff -- CONTEXT.md HANDOFF.md docs src tests tools`: empty before recovery port; the lead-owned new consolidation plan is still untracked and preserved.
+- `git diff 26b47eff -- CONTEXT.md HANDOFF.md docs src tests tools`: empty before the recovery port. At that audit point, the lead-owned new consolidation plan was still untracked; it was subsequently committed with the merge.
 - The existing #1289 code, policy files, security baseline and generated evidence are unchanged.
 - No commit, publication, schema migration, deployment or restart was performed by this implementer.
 
-## Open
+## Completed implementation handoff and remaining dependency
 
-- Recovery port is implemented and tested; corrected typecheck exits 0. The lead owns final planner review and the merge commit.
-- Separate runner implementer owns final runner code/tests and their evidence; preserve those edits.
-- Lead commits the normal merge and checks branch ancestry.
-- Supported executor, real Docker gate and publication remain owned by the lead/request #944.
+- Recovery port is implemented and tested: 202 affected tests pass and corrected typecheck exits 0. Final planner/manual input-security review found no remaining source issue.
+- The runner port is implemented and reviewed: 55 runner/verifier tests pass, including the real escaped-output regressions and current scrub/group-cleanup contracts.
+- The lead committed the normal merge as `cfc74114df05f3787529521d2e85150071040c23`, retaining parents `26b47eff079d98507e1c79914e891fbdd5bcf37e` and `5698aea6aae1edacf9b52d83dbf32810a66071b7`. Fresh ancestry checks on this resume confirm every inventoried local and remote tip is included in local `dev`.
+- Supported execution, actual security clearance, passing complete gates and normal dev/main publication remain unfinished under request #944.
 
 ## Recovery port completed
 
@@ -140,4 +142,14 @@ Files: `src/engine/brief-sections.ts`, `src/engine/dispatch.ts`, `src/engine/his
 
 No source check/policy file or security baseline was relaxed. Generated evidence remains untouched.
 
-Final recovery typecheck: `bunx tsc --noEmit` exits 0 with empty `/tmp/neo-1290-recovery-typecheck.log`. `git diff --check` and staged diff check exit 0; no unresolved merge paths remain. All eight recovery-owned paths are staged; no commit was made by this implementer.
+Final recovery typecheck: `bunx tsc --noEmit` exited 0 with empty `/tmp/neo-1290-recovery-typecheck.log`. Diff checks passed and no unresolved paths remained at implementer handoff. The lead subsequently included all eight recovery-owned paths in the reviewed normal merge checkpoint.
+
+## Execution resume: checklist reconciliation (2026-11-08)
+
+The review/merge, ancestry and CI-inspection checkboxes above are reconciled against committed work and fresh read-only observations. This is a progress-only documentation correction, with no new domain term or ADR decision. No implementation, frozen check, test assertion, baseline, hook or generated evidence is changed.
+
+At resume, local `dev` was `8c46875708a8de94b4936ca8695ad3ad2743fc4a`; runtime code, tests and check policy are byte-identical to the code used by the recorded full-suite run at merge `cfc74114`. Fresh GitHub API inspection confirms remote `dev` and `main` at `ce8b4e6c572f018e7e320ed71a93f198b057bca7` and CCR at `5698aea6aae1edacf9b52d83dbf32810a66071b7`. Every local tip and each of these live remote tips is an ancestor of local `dev`. No branch was deleted or left unincorporated in `dev`.
+
+The inspected resume SHA has zero workflow runs. The repository has no tracked workflow files; the all-runs API contains only the historical completed Dependabot graph update and no active run, and the releases API is empty. The connector does not expose the workflow-list endpoint, so no successful read of that endpoint is claimed. Refresh same-SHA observations after a candidate change and before publication.
+
+The six unchecked steps remain genuinely incomplete: supported executor, reviewed installed-kit verification, passing real gates, verified dev publication, main promotion/publication, and post-publication verification. No push or main promotion has succeeded. The existing specific operator authorization remains valid; network access and verification capability, not another permission question, are the outstanding dependencies.
