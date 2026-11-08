@@ -31,6 +31,15 @@ export const visibleRow = (r: { facts?: { grouped?: unknown } }): boolean => r.f
 /** The docs-audit finding kinds (W4 §11.4, source `docs`): the docs-audit loop gate raises them. All housekeeping. */
 export const DOCS_ATTENTION_KINDS = ["docs_claude_md_long", "docs_rule_unscoped", "docs_adr_supersede_unmarked", "docs_adr_number_duplicate", "docs_link_missing"] as const;
 
+/** The kinds the deploy and host producers raise (source `deploy`, W5 spec 10.4). The needs-you ones wait on the
+ *  operator; the housekeeping ones clear by themselves when the fact changes. A test keeps the class table whole. */
+export const DEPLOY_NEEDS_YOU_KINDS = [
+  "registry_problem", "host_unreachable", "host_mismatch", "host_unknown_op", "host_drift", "deploy_key_problem", "shim_outdated",
+  "host_disk_low", "deploy_stuck", "deploy_rollback_failed",
+] as const;
+export const DEPLOY_HOUSEKEEPING_KINDS = ["undeployed", "version_unconfirmed", "deploy_slow_step"] as const;
+export const DEPLOY_KINDS = [...DEPLOY_NEEDS_YOU_KINDS, ...DEPLOY_HOUSEKEEPING_KINDS] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -61,6 +70,7 @@ const CLASS: Record<string, AttentionClass> = {
   incident_no_test: "needs_you",
   incident_undeployed: "needs_you",
   incident_source_refused: "needs_you",
+  ...Object.fromEntries(DEPLOY_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // deploy and host items (W5 §10.4)
   // An agent or the engine handles these; they never raise the badge.
   pr_comment_withheld: "housekeeping", // text from a non-allowed author was not passed to the worker
   pr_open: "housekeeping",
@@ -86,6 +96,7 @@ const CLASS: Record<string, AttentionClass> = {
   memory_near_limit: "housekeeping", // the memory index is near the load limit
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
+  ...Object.fromEntries(DEPLOY_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // a newer deploy or the probe clears them (W5 §10.4)
 };
 
 /** The kinds the table classes (the coverage test reads it). */

@@ -408,6 +408,15 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
 .memwarn{color:var(--danger);font-size:12px}
 .memdesc{flex-basis:100%;margin:0}
 :lang(ar) .memst{letter-spacing:normal}
+.dhosts,.denvs{min-width:0}
+.dhosts{margin:0 0 14px;padding:0 0 10px;border-bottom:1px solid var(--border)}
+.denv,.dhost{min-width:0;overflow-wrap:anywhere}
+.denv .tchip,.dhost .tchip{letter-spacing:.06em}
+.dcard{margin:8px 0;padding:8px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2);min-width:0}
+.dcard[data-break-glass] {border-color:color-mix(in srgb,var(--danger) 55%,var(--border))}
+.dcard .tart{padding:3px 0;font-size:12.5px;overflow-wrap:anywhere}
+.dcard .acts{margin-top:8px}
+:lang(ar) .denv .tchip,:lang(ar) .dhost .tchip{letter-spacing:normal}
 @media (max-width:768px){
 .hfbtn{display:inline-flex}
 .hfil{display:none;grid-template-columns:minmax(0,1fr)}
@@ -488,7 +497,7 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
    </div>
   </div>
   <div class="view" id="vprojects">
-   <div class="tlist"><div id="pjrows"></div></div>
+   <div class="tlist"><div id="hostspanel"></div><div id="pjrows"></div></div>
    <div class="tpane"><button class="back" type="button" data-act="back"><span class="arr" aria-hidden="true">‹</span><span data-i18n="nav.back"></span></button><div id="pjbody"><div class="fe" data-i18n="pj.pick"></div></div></div>
   </div>
   <div class="view" id="vhistory">

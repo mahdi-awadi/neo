@@ -54,10 +54,12 @@ export type AttentionAction =
   | "remove" | "todo" | "snooze" | "dismiss" | "accept" | "reject" | "reverify" | "golive" | "resolve" | "deployed"
   | "deps_test" | "deps_test_all" | "deps_security" | "deps_handled" | "watch" | "resume"
   // W7 (ADR-0100): apply a proposed rule or memory tidy; run a memory tidy now.
-  | "apply" | "tidy";
+  | "apply" | "tidy"
+  // W5 (ADR-0096): take a drifted host's running images as the live version; acknowledge an unknown host op.
+  | "adopt" | "ack";
 const ACTIONS: AttentionAction[] = [
   "remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed",
-  "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume", "apply", "tidy",
+  "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume", "apply", "tidy", "adopt", "ack",
 ];
 
 export { visibleRow };
@@ -83,6 +85,8 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "resume": return "resume";
     case "tidy": return "tidy";
     case "apply": return "apply";
+    case "adopt": return "adopt current";
+    case "ack": return "acknowledge";
     default: return "dismiss";
   }
 }
@@ -118,6 +122,13 @@ const PROPOSAL_ACTIONS: Record<string, AttentionAction[]> = {
   memory_tidy: ["apply", "reject", "snooze"],
   proposal: ["apply", "reject", "snooze"],
 };
+/** The host items' taps (W5 §10.4): Adopt current on drift, Acknowledge on an unknown host op. No → todo: the tap is the fix. */
+const DEPLOY_ACTIONS: Record<string, AttentionAction[]> = {
+  host_drift: ["adopt", "snooze", "dismiss"],
+  host_unknown_op: ["ack", "snooze", "dismiss"],
+};
+/** Which kind a deploy tap works on. */
+const DEPLOY_TAP_KINDS: Partial<Record<AttentionAction, string>> = { adopt: "host_drift", ack: "host_unknown_op" };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
 
 /** The group item's taps and the PR taps (W3 spec 10.2). The group item has no `→ todo`: its buttons are the choices. */
@@ -169,6 +180,8 @@ export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: st
   if (memory) return [...memory];
   const proposal = PROPOSAL_ACTIONS[row.kind];
   if (proposal) return [...proposal];
+  const deployActions = DEPLOY_ACTIONS[row.kind];
+  if (deployActions) return [...deployActions];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -204,7 +217,19 @@ export interface AttentionActionDeps {
   memoryTidy?: MemoryTidyFire;
   /** The proposal store (W7 §10): `apply` and `reject` on a proposal item. Absent = those taps answer "unavailable". */
   proposals?: ProposalDeps;
+  /** The deploy runner's `adopt` and the host heartbeat's `acknowledge` (W5): the Adopt and Acknowledge taps. Absent = unavailable. */
+  deploy?: DeployTapDeps;
 }
+
+/** What the host-item taps call: the same runner and heartbeat the `/deploy` and `/hosts` commands use. */
+export interface DeployTapDeps {
+  adopt(project: string, env: string, by: string): string;
+  acknowledge(host: string, by: string): string;
+}
+/** Who the runner and the heartbeat record for an attention tap (the surfaces check the admin before the tap). */
+const TAP_BY = "operator (attention tap)";
+/** The runner's answer when the adopt happened; any other answer is a refusal and the item stays. */
+const ADOPTED_PREFIX = "The running images of ";
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
 function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
@@ -260,6 +285,26 @@ async function proposalTap(deps: AttentionActionDeps, row: AttentionRow, action:
   }
 }
 
+/** `adopt` / `ack` on a host item (W5 §10.4): the runner's adopt, or the heartbeat's acknowledge. The item resolves
+ *  only when the call did what the tap says; a refusal keeps it, with the engine's words as the answer. */
+function deployTap(deps: AttentionActionDeps, row: AttentionRow, action: "adopt" | "ack", now: number): AttentionActionResult {
+  if (!deps.deploy) return { ok: false, text: `${action} is unavailable: deploys are not wired` };
+  const facts = factsOf(row);
+  if (action === "adopt") {
+    const env = typeof facts.env === "string" ? facts.env : "";
+    if (!env) return { ok: false, text: `#${row.id} names no environment` };
+    const text = deps.deploy.adopt(row.project, env, TAP_BY);
+    if (!text.startsWith(ADOPTED_PREFIX)) return { ok: false, text };
+    deps.ledger.updateAttention(row.id, { resolvedAt: now });
+    return { ok: true, text };
+  }
+  const host = typeof facts.host === "string" && facts.host ? facts.host : row.key;
+  const text = deps.deploy.acknowledge(host, TAP_BY);
+  if (text.startsWith("unknown host")) return { ok: false, text };
+  deps.ledger.updateAttention(row.id, { resolvedAt: now });
+  return { ok: true, text };
+}
+
 /** Items whose `→ todo` is being queued right now: a second tap meanwhile is refused, not doubled. */
 const queueing = new Set<number>();
 
@@ -287,6 +332,8 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
   const w3Kind = W3_TAP_KINDS[action];
   if (w3Kind !== undefined && row.kind !== w3Kind) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   if (action === "tidy" && !attentionActions(row).includes("tidy")) return { ok: false, text: `tidy does not apply to ${row.kind}` };
+  const deployKind = DEPLOY_TAP_KINDS[action];
+  if (deployKind !== undefined && row.kind !== deployKind) return { ok: false, text: `${action} does not apply to ${row.kind}` };
   // A proposal item's apply and reject are the proposal store's (one path for every proposal kind).
   if ((action === "apply" || action === "reject") && isProposalKind(row.kind)) return proposalTap(deps, row, action, now);
   switch (action) {
@@ -301,6 +348,15 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         return await w3Tap(deps, row, action, now);
       } catch (e) {
         faults.report("attention.w3Tap", e, { id, action });
+        return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    case "adopt":
+    case "ack":
+      // Contained (ADR-0010): a fault in the runner or the heartbeat is the tap's answer, never a throw.
+      try {
+        return deployTap(deps, row, action, now);
+      } catch (e) {
+        faults.report("attention.deployTap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
     case "tidy":

@@ -22,6 +22,7 @@ import { runAct, type ActResult } from "./act";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
 import { spendCardsHtml } from "./usage-render";
+import { environmentsHtml, hostsHtml } from "./deploy-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
 import { THREAD_ORIGINS } from "../../engine/thread-origins";
 import { CODED_FACTS } from "../../engine/attention-facts";
@@ -1446,6 +1447,7 @@ function projectCard(s: Any): string {
   );
 }
 function loadProjects(): void {
+  loadHosts();
   const seq = ++PJ.seq; // a slower older answer never overwrites a newer list
   void fetch("/api/projects", { cache: "no-store" })
     .then((r) => r.json())
@@ -1457,6 +1459,37 @@ function loadProjects(): void {
       if (d.total > rows.length) box.insertAdjacentHTML("beforeend", `<div class="empty">${t("pj.more", { n: d.total - rows.length })}</div>`);
     })
     .catch(() => ($("pjrows").innerHTML = `<div class="empty">${t("pj.loadFailed")}</div>`));
+}
+/** The Environments panel (W5 §10.3): `GET /api/deploys?project=`. Any refusal or empty answer leaves it hidden, so a
+ *  project without deploy targets, or an engine without deploys, shows nothing. */
+function loadEnvironments(project: string): void {
+  void fetch(`/api/deploys?project=${encodeURIComponent(project)}`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const el = document.getElementById("pjenv");
+      if (!el || PJ.open !== project) return;
+      el.innerHTML = d?.ok ? environmentsHtml({ frozen: !!d.frozen, targets: d.targets ?? [], cards: d.cards ?? [] }, FMT) : "";
+    })
+    .catch(() => undefined);
+}
+/** The Hosts panel (W5 §10.3), beside the project list: `GET /api/hosts`; hidden when there is none. */
+function loadHosts(): void {
+  void fetch("/api/hosts", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      $("hostspanel").innerHTML = d?.ok ? hostsHtml(d.hosts ?? [], FMT) : "";
+    })
+    .catch(() => undefined);
+}
+/** An open deploy card's button: the full hash goes with it; the engine refuses a stale card. */
+function deployAnswer(el: HTMLElement): void {
+  void act(el, "/api/deploy/answer", { id: Number(el.dataset.id), action: el.dataset.action ?? "", hash: el.dataset.hash ?? "" }).then(() => {
+    if (PJ.open) loadEnvironments(PJ.open);
+  });
+}
+/** Acknowledge an unknown host operation: unfreezes the host. */
+function hostAck(el: HTMLElement): void {
+  void act(el, "/api/hosts/acknowledge", { name: el.dataset.name ?? "" }).then(() => loadHosts());
 }
 function showProject(name: string): void {
   PJ.open = name;
@@ -1589,6 +1622,8 @@ function renderProjectPane(v: Any): void {
   // PULL REQUESTS and DEPENDENCY UPDATES (ADR-0097): the project's PR links, and each base branch's group sheet.
   if (v.prs) h += pjSect("pj.sect.prs", prBlockHtml(v.prs as Any[], FMT), { n: (v.prs as Any[]).length });
   if (v.depGroups) h += pjSect("pj.sect.deps", (v.depGroups as Any[]).map((g) => depSheetHtml(g, FMT)), { n: (v.depGroups as Any[]).reduce((n: number, g: Any) => n + g.count, 0) });
+  // ENVIRONMENTS — the deploy targets and the open deploy cards (W5 §10.3); filled in below, hidden when the project has none.
+  h += `<div id="pjenv"></div>`;
   // ATTENTION — each item with the shared one-tap buttons (filled in below).
   // ADR-0065: what needs the operator first; housekeeping collapsed under its count.
   // Grouped by the needs-you list itself, so the section always matches the badge: a hidden needs-you
@@ -1620,6 +1655,7 @@ function renderProjectPane(v: Any): void {
   // MEMORY — the project's auto-memory (W7 §11.3); only when the engine has the views and the project is tracked.
   if (v.memory) h += memoryPanelHtml(v.memory, v.name);
   $("pjbody").innerHTML = h;
+  loadEnvironments(v.name);
   const box = $("pjatt");
   const reload = (): void => (loadPins(), showProject(v.name));
   for (const it of others) $("pjneeds").appendChild(pinRow(it, reload));
@@ -1657,11 +1693,13 @@ function renderProjectPane(v: Any): void {
 /** The facts a description template may name (ADR-0059). A fact an item lacks reads `att.unknown`. */
 /** Facts that are references: shown as "#N". */
 /** The kinds the verification step raises (ADR-0085): they carry their own taps, not a worker brief. */
-const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailable", "verdict_stale"]);
+const VERIFY_BADGES = new Set(["policy_changed", "acceptance", "verify_unavailable", "verdict_stale", "host_drift", "host_unknown_op"]);
+/** Text facts read left to right: a version string (W5). */
+const LTR_TEXT_FACTS = new Set(["version", "minVersion"]);
 /** A policy hash shows its first characters, as Telegram's text does. */
 const HASH_SHOWN = 12;
 const ATT_REFS = new Set(["pr", "issue", "alert", "decision", "todo", "incident"]);
-const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why", "lines", "bytes", "notLoaded"];
+const ATT_FACTS = ["age", "label", "reason", "decision", "pct", "model", "files", "days", "pr", "dep", "from", "to", "workflow", "branch", "issue", "severity", "alert", "secretType", "ahead", "upstream", "base", "hours", "path", "hash", "todo", "unmet", "items", "incident", "project", "events", "state", "loop", "key", "paths", "launch", "more", "count", "rounds", "authors", "major", "failing", "local", "remote", "why", "lines", "bytes", "notLoaded", "host", "env", "fails", "version", "minVersion", "freeMb", "minMb", "services"];
 /** One attention item, self-explaining (ADR-0059): severity, #id, its kind badge and project, a plain title,
  *  why it is there (`att.why.<badge>` from its facts), its links, what → todo will do (`att.next.<badge>`)
  *  and the exact brief on tap. Every value is escaped and isolated (`iso`), so ids and branch names stay
@@ -1672,7 +1710,7 @@ function attentionItemHtml(it: Any, noteChip: string, from: string): string {
   // A ref keeps its "#", a percentage its "%", and both stay one left-to-right unit in Arabic (#31, not 31#).
   for (const k of ATT_FACTS) {
     const v = facts[k];
-    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : k === "paths" ? ltr(v) : k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN)) : iso(v);
+    vars[k] = v === undefined || v === "" ? iso(tx("att.unknown")) : ATT_REFS.has(k) ? ltr(`#${v}`) : k === "pct" ? ltr(`${v}%`) : typeof v === "number" ? ltr(v) : k === "paths" || LTR_TEXT_FACTS.has(k) ? ltr(v) : k === "hash" ? ltr(String(v).slice(0, HASH_SHOWN)) : iso(v);
   }
   // "and N more" after the shown paths: from the catalogue, the number a left-to-right run; nothing when there are no more.
   vars.more = typeof facts.more === "number" && facts.more > 0 ? ` ${tx("att.andMore", { n: ltr(facts.more) })}` : "";
@@ -2189,6 +2227,10 @@ document.addEventListener("click", (ev) => {
       return openTodo(Number(id), el);
     case "history-forget":
       return historyPanel.forget(el.dataset.ref ?? "");
+    case "deploy-answer":
+      return deployAnswer(el);
+    case "host-ack":
+      return hostAck(el);
     case "memory-tidy":
       return memoryTidy(el);
     case "memory-forget":

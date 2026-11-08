@@ -368,7 +368,9 @@
     "deps_security": "security only",
     "deps_handled": "I'll handle it",
     "watch": "watch",
-    "resume": "resume"
+    "resume": "resume",
+    "adopt": "adopt current",
+    "ack": "acknowledge"
   },
   "pj": {
     "pick": "Pick a project to see its dashboard.",
@@ -507,7 +509,95 @@
   },
   "deploy": {
     "gap": "{{integration}} {{n}} not running · {{days}}d",
-    "title": "running {{running}} on {{branch}} — {{n}} commits on {{integration}} are not live (oldest {{days}} days)"
+    "title": "running {{running}} on {{branch}} — {{n}} commits on {{integration}} are not live (oldest {{days}} days)",
+    "state": {
+      "checking": "checking",
+      "proposed": "waiting for you",
+      "approved": "approved",
+      "deploying": "deploying",
+      "verifying": "verifying",
+      "rolling_back": "rolling back",
+      "live": "live",
+      "rolled_back": "rolled back",
+      "failed": "failed",
+      "rollback_failed": "rollback failed",
+      "needs_operator": "needs you",
+      "rejected": "rejected",
+      "expired": "expired",
+      "superseded": "superseded",
+      "cancelled": "cancelled"
+    },
+    "hostState": {
+      "reachable": "reachable",
+      "unreachable": "unreachable",
+      "unknown": "not checked yet",
+      "frozen": "frozen"
+    },
+    "env": {
+      "title": "Environments",
+      "frozen": "Deploys are frozen. No proposal or step starts until /deploy resume.",
+      "openCards": "Open deploys",
+      "owner": {
+        "neo": "Neo deploys",
+        "external": "deployed elsewhere"
+      },
+      "live": "live {{sha}} since {{when}}",
+      "notLive": "no live version known",
+      "last": "last deploy {{id}} {{state}} {{sha}} on {{when}}",
+      "noDeploys": "no deploys yet"
+    },
+    "hosts": {
+      "title": "Hosts",
+      "shim": "shim {{version}}",
+      "disk": "{{mb}} MB free",
+      "lastOk": "answered {{when}}",
+      "acknowledge": "Acknowledge"
+    },
+    "card": {
+      "breakGlass": "BREAK-GLASS",
+      "title": "Deploy {{project}} to {{env}} ({{host}}) · {{id}}",
+      "titleRollback": "Roll back {{project}} on {{env}} ({{host}}) · {{id}}",
+      "breakGlassDetail": "Reason: {{reason}}. Skipped checks: {{skips}}",
+      "firstDeploy": "First deploy by Neo: the running images become the previous version.",
+      "fromTo": "From {{from}}{{since}} to {{to}}{{onBranch}}",
+      "unknownFrom": "unknown",
+      "since": " (live since {{liveSince}})",
+      "onBranch": " · {{commits}} commits on {{branch}}",
+      "checks": "Checks passed at {{sha}} ({{count}} checks, the accepted policy)",
+      "services": "Services: {{services}}{{of}}",
+      "of": " ({{count}} of {{total}})",
+      "images": "Images: {{images}}{{built}}",
+      "builtFrom": " — built from {{sha}} ✓",
+      "database": "Database: {{migrations}} migrations, {{compat}}.{{backup}} {{rollback}}",
+      "databaseNone": "Database: no migrations.",
+      "compat": {
+        "none": "no schema change",
+        "backward": "backward-compatible",
+        "forward_only": "forward-only",
+        "unknown": "compatibility unknown, treated as forward-only"
+      },
+      "backupFirst": " A backup runs first.",
+      "rollsBack": "Neo rolls back by itself if the checks fail.",
+      "noRollback": "Neo will NOT roll back by itself.",
+      "prodConfig": "Production config changed: {{files}}",
+      "none": "none",
+      "windows": "After the switch: {{windows}} health windows of {{minutes}} min",
+      "proposedBy": "Proposed by {{by}}{{thread}}: {{reason}}{{incident}}",
+      "thread": " (thread {{thread}})",
+      "incident": " (incident {{incident}})",
+      "startBy": "It starts within {{minutes}} min of your tap, or it expires.",
+      "state": "State: {{state}}{{step}}",
+      "step": " ({{step}})",
+      "button": {
+        "approve": "Approve",
+        "reject": "Reject",
+        "confirm": "Confirm break-glass",
+        "rollback": "Roll back app",
+        "keep": "Keep",
+        "handled": "Handled by me",
+        "retry": "Retry rollback"
+      }
+    }
   },
   "tools": {
     "running": "Running now",
@@ -574,7 +664,20 @@
       "pr_paused": "PR paused",
       "pr_round_blocked": "PR round blocked",
       "pr_comment_withheld": "PR comment withheld",
-      "pr_diverged": "PR branch out of step"
+      "pr_diverged": "PR branch out of step",
+      "registry_problem": "Deploy config entry dropped",
+      "host_unreachable": "Host unreachable",
+      "host_mismatch": "Host identity mismatch",
+      "host_unknown_op": "Unknown host operation",
+      "host_drift": "Host runs other images",
+      "deploy_key_problem": "Deploy key problem",
+      "shim_outdated": "Host shim outdated",
+      "host_disk_low": "Host disk low",
+      "deploy_stuck": "Deploy stuck",
+      "deploy_rollback_failed": "Rollback failed",
+      "undeployed": "Not deployed",
+      "version_unconfirmed": "Version not confirmed",
+      "deploy_slow_step": "Deploy step slow"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -632,7 +735,20 @@
       "pr_paused": "Pull request {{pr}} is paused after {{rounds}} rounds. Neo records its events but does not react.",
       "pr_round_blocked": "A round for pull request {{pr}} could not start: {{why}}.",
       "pr_comment_withheld": "{{count}} comments on pull request {{pr}} from {{authors}} were not passed to the worker.",
-      "pr_diverged": "The local branch of pull request {{pr}} ({{local}}) is behind or has diverged from the PR head ({{remote}})."
+      "pr_diverged": "The local branch of pull request {{pr}} ({{local}}) is behind or has diverged from the PR head ({{remote}}).",
+      "registry_problem": "An entry in the deploy configuration was dropped, so that host or target is not in use. Fix the entry in config.json. The item clears at the next start without the problem.",
+      "host_unreachable": "Host {{host}} failed {{fails}} checks in a row. Neo cannot see its state or deploy there. The item clears at the next good check.",
+      "host_mismatch": "The host that answers as {{host}} does not report itself as {{env}} in the registry. Neo does not trust its facts. The item clears when they agree.",
+      "host_unknown_op": "Host {{host}} ran {{count}} operations that Neo did not issue. Deploys to it are frozen. Acknowledge unfreezes the host after you have read the operations.",
+      "host_drift": "Host {{host}} runs other images than Neo expects for {{env}}, in {{services}} services. Adopt current takes the running images as the live version. The item also clears when the images agree again.",
+      "deploy_key_problem": "The deploy key for host {{host}} failed its check. Neo cannot reach the host until the key works. The item clears at the next good check.",
+      "shim_outdated": "The shim on host {{host}} is version {{version}}, below the minimum {{minVersion}}. Install the newer shim on the host. The item clears when a newer shim answers.",
+      "host_disk_low": "Host {{host}} has {{freeMb}} MB of free disk, below the minimum {{minMb}} MB. Free some space on the host. The item clears when it is above the minimum.",
+      "deploy_stuck": "A deploy is active and its host has not answered for too long. Neo does not change anything on the host while it is silent. The item clears when the host answers.",
+      "deploy_rollback_failed": "A deploy failed and the rollback failed too. The deploy card has the buttons to retry or to mark it handled. Nothing else changes the host.",
+      "undeployed": "{{count}} commits are on the branch but not deployed to {{env}}. The oldest is {{hours}} hours old. The item clears after a newer deploy.",
+      "version_unconfirmed": "The health windows passed, but the version address still shows the old commit. Nothing was rolled back. The item clears when the address shows the new commit.",
+      "deploy_slow_step": "A deploy step takes longer than usual. Neo keeps waiting. The deploy card shows the step."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -690,7 +806,20 @@
       "pr_paused": "Resume lets Neo react to this PR again. Dismiss keeps it paused.",
       "pr_round_blocked": "Fix what blocks the round; the next fire tries again. Dismiss hides this item.",
       "pr_comment_withheld": "Read the comments on GitHub yourself. Dismiss hides this item.",
-      "pr_diverged": "Sync the local branch with the PR head; the next fire tries again. Dismiss hides this item."
+      "pr_diverged": "Sync the local branch with the PR head; the next fire tries again. Dismiss hides this item.",
+      "registry_problem": "Edit the entry in config.json. Snooze or dismiss hides this item.",
+      "host_unreachable": "Check the host and its network. Neo tries again at every host check. Snooze or dismiss hides this item.",
+      "host_mismatch": "Fix the host name or environment in the registry, or the host's own settings. Snooze or dismiss hides this item.",
+      "host_unknown_op": "Acknowledge confirms you have read the operations and unfreezes deploys to the host.",
+      "host_drift": "Adopt current takes the running images as the live version. Snooze or dismiss hides this item.",
+      "deploy_key_problem": "Replace or repair the deploy key. Snooze or dismiss hides this item.",
+      "shim_outdated": "Install the newer shim on the host. Snooze or dismiss hides this item.",
+      "host_disk_low": "Free disk space on the host. Snooze or dismiss hides this item.",
+      "deploy_stuck": "Check the host. The deploy goes on when the host answers. Snooze or dismiss hides this item.",
+      "deploy_rollback_failed": "Use the buttons on the deploy card. Snooze or dismiss hides this item.",
+      "undeployed": "Propose a deploy when you are ready. Snooze or dismiss hides this item.",
+      "version_unconfirmed": "Check the version address of the service. Snooze or dismiss hides this item.",
+      "deploy_slow_step": "No action is needed unless the step stays slow. Snooze or dismiss hides this item."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",
