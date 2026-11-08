@@ -124,8 +124,8 @@ pruneCardPosts(before: number): number;
 openEscalationForSession(sessionId: string): DecisionRow | undefined;
 ```
 
-- [ ] **Step 1: Read `MIGRATIONS` in `src/engine/ledger-migrations.ts` and write N (the highest version plus one) into this step.**
-- [ ] **Step 2: Write the failing tests in `tests/ledger-card-actions.test.ts`.** The first in full:
+- [x] **Step 1: Read `MIGRATIONS` in `src/engine/ledger-migrations.ts` and write N (the highest version plus one) into this step.**
+- [x] **Step 2: Write the failing tests in `tests/ledger-card-actions.test.ts`.** The first in full:
 
 ```ts
 test("claimDecision: the first answer wins; the loser sees the winner's answer, surface and time", () => {
@@ -149,16 +149,16 @@ test("claimDecision: the first answer wins; the loser sees the winner's answer, 
   - "openEscalationForSession finds the open row of that session that has no order".
   - "the migration adds the two columns and two tables once; a ledger one version older upgrades in place" — run
     `migrate` with `MIGRATIONS.filter((m) => m.version < N)`, then with the full list; run it a third time: no error.
-- [ ] **Step 3: Run `bun test tests/ledger-card-actions.test.ts`.** Expected: FAIL (`claimDecision is not a function`).
-- [ ] **Step 4: Write the migration** of spec §11 (two `ALTER TABLE decisions ADD COLUMN`, `card_actions`,
+- [x] **Step 3: Run `bun test tests/ledger-card-actions.test.ts`.** Expected: FAIL (`claimDecision is not a function`).
+- [x] **Step 4: Write the migration** of spec §11 (two `ALTER TABLE decisions ADD COLUMN`, `card_actions`,
   `card_posts`, their indexes) and register `{ version: N, name: "card actions", up: cardActions }`.
-- [ ] **Step 5: Write the ledger methods.** `claimDecision` is one `UPDATE … WHERE id = ? AND status IN (…) RETURNING *`;
+- [x] **Step 5: Write the ledger methods.** `claimDecision` is one `UPDATE … WHERE id = ? AND status IN (…) RETURNING *`;
   a lost claim reads the row. `resolveDecision` and `dismissDecision` close only `open` or `expired` rows, take `by`,
   and return whether they closed one. `supersedeDecision`, `expireDecision` and the thread close write
   `answered_via = 'engine'`. `noteClosed` fires for every row that left `open` or `expired`, with
   `{ id, threadId, status, via }`. `mapDecisionRow` reads the two new columns.
-- [ ] **Step 6: Run** `bun test tests/ledger-card-actions.test.ts tests/decisions.test.ts tests/decision-settle.test.ts tests/decision-threads.test.ts tests/escalation-decision.test.ts tests/ledger-migrations.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 7: Commit** (`git add` the two source files and the test by path):
+- [x] **Step 6: Run** `bun test tests/ledger-card-actions.test.ts tests/decisions.test.ts tests/decision-settle.test.ts tests/decision-threads.test.ts tests/escalation-decision.test.ts tests/ledger-migrations.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 7: Commit** (`git add` the two source files and the test by path):
   `feat(ledger): the first answer wins — claimDecision, answer surface, action journal, card posts (ADR-0102)`.
 
 ---

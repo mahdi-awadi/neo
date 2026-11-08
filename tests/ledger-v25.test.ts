@@ -19,7 +19,7 @@ describe("F.1 migration v25", () => {
     const m = MIGRATIONS.find((x) => x.version === V)!;
     expect(m.name).toBe("cross-project change-sets");
     expect(MIGRATIONS.find((x) => x.version === V - 1)).toBeDefined();
-    expect(LATEST_LEDGER_VERSION).toBe(V);
+    expect(LATEST_LEDGER_VERSION).toBeGreaterThanOrEqual(V);
   });
 
   test("migration 25 upgrades a v24 ledger with rows; backup, empty tables, leg index, reopen", () => {
@@ -35,7 +35,7 @@ describe("F.1 migration v25", () => {
     old.close();
 
     const db = new Database(path);
-    expect(migrate(db, { path })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
+    expect(migrate(db, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
     expect(existsSync(`${path}.bak-v${V - 1}`)).toBe(true);
     expect(tables.map((t) => count(db, t))).toEqual(before);
     for (const t of ["catalog_versions", "changesets", "changeset_legs", "compat_cells"]) expect(count(db, t)).toBe(0);
@@ -63,7 +63,7 @@ describe("F.1 migration v25", () => {
     db.close();
 
     const again = new Database(path);
-    expect(migrate(again, { path })).toEqual({ from: V, to: V, backup: undefined });
+    expect(migrate(again, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V, to: V, backup: undefined });
     again.close();
   });
 });

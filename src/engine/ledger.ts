@@ -313,8 +313,19 @@ export interface NewDecision {
   cause?: Cause;
 }
 
+/** The surface that closed a decision (ADR-0102). `engine`: closed by the engine itself, not by a tap. */
+export type AnswerVia = "telegram" | "web" | "company" | "engine";
+export interface AnswerBy { via: AnswerVia; operatorId?: number }
+/** One line of the card action journal (ADR-0102): never a token, reason, command, draft or answer text. */
+export interface CardActionRow { id: number; subject: string; action: string; outcome: string; code: string; via: "telegram" | "web"; operatorId?: number; at: number }
+/** One row of a posted card message, so a later change can redraw it (ADR-0102). */
+export interface CardPostRow { chatId: number; messageId: number; row: number; subject: string; actions: string[]; kind: "attention_list" | "digest" | "inbox_view"; postedAt: number; settledAt?: number }
+
 export interface DecisionRow extends NewDecision {
   id: string;
+  /** Who closed it and through which surface; unset for rows closed before ADR-0102. */
+  answeredVia?: AnswerVia;
+  answeredBy?: number;
   /** `superseded`: closed by the engine because it no longer needs an answer (ADR-0038). `expired`:
    *  closed because its work moved on without the answer (ADR-0053). */
   status: "open" | "answered" | "dismissed" | "superseded" | "expired";
@@ -947,9 +958,27 @@ export interface Ledger {
    *  more than one match. `prefix` must be hex/dash only — the caller validates it. */
   decisionByPrefix(prefix: string): DecisionRow | undefined;
   /** Mark a decision answered + record the answer (the operator answered / a button was tapped). */
-  resolveDecision(id: string, answer: string, at?: number): void;
+  resolveDecision(id: string, answer: string, at?: number, by?: AnswerBy): boolean;
   /** Close an alert (or a decision) without an answer — the operator acknowledged it. */
-  dismissDecision(id: string): void;
+  dismissDecision(id: string, by?: AnswerBy): boolean;
+  /** The first answer wins (ADR-0102): one conditional UPDATE from a status in `opts.from` (default `open`).
+   *  A lost claim returns the row as it stands, with the winner's answer, surface and time. */
+  claimDecision(id: string, answer: string, by: AnswerBy, opts?: { from?: Array<"open" | "expired">; at?: number }): { won: boolean; row?: DecisionRow };
+  /** The card action journal (ADR-0102). */
+  recordCardAction(r: Omit<CardActionRow, "id">): number;
+  /** The newest row of `subject` whose outcome is `applied`. */
+  lastAppliedCardAction(subject: string): CardActionRow | undefined;
+  pruneCardActions(before: number): number;
+  /** Remember which message rows carry which subjects and actions. */
+  recordCardPosts(p: { chatId: number; messageId: number; kind: CardPostRow["kind"]; rows: Array<{ subject: string; actions: string[] }>; at: number }): void;
+  /** Posts that carry `subject`, newest first. */
+  cardPostsFor(subject: string, limit: number): CardPostRow[];
+  /** The rows of one posted message, in row order. */
+  cardPostRows(chatId: number, messageId: number): CardPostRow[];
+  settleCardPost(chatId: number, messageId: number, subject: string, at: number): void;
+  pruneCardPosts(before: number): number;
+  /** The open escalation of a session: a decision with that session and no order. */
+  openEscalationForSession(sessionId: string): DecisionRow | undefined;
   /** Close an open decision that no longer needs an answer (ADR-0038/0045), keeping `reason` in its
    *  answer. Only an `open` row changes. Todos parked on it (ADR-0029) are cancelled with the same
    *  reason and their ids come back — or, with `moveParkedTo`, wait on that decision instead
@@ -960,7 +989,7 @@ export interface Ledger {
   expireDecision(id: string, reason: string, at?: number): void;
   /** Hear every decision that leaves `open` (answered, dismissed, superseded, expired), with its
    *  thread — the trace re-derives that thread (ADR-0053). Returns the unsubscribe. */
-  onDecisionClosed(listener: (e: { id: string; threadId?: number }) => void): () => void;
+  onDecisionClosed(listener: (e: { id: string; threadId?: number; status: DecisionRow["status"]; via?: AnswerVia }) => void): () => void;
   /** Stamp the reminder fields (lastRemindedAt + reminderCount++) after a secretary digest. */
   noteDecisionsReminded(ids: string[], at?: number): void;
   /** Dispatcher inbox (ADR-0007): queue one final dispatch result for the company. Returns its id.
@@ -1179,6 +1208,8 @@ export interface Ledger {
   catalogVersions(project: string): CatalogVersionRow[];
   /** The newest accepted version per project. A project whose newest accepted version is a removal (`entry` null) is dropped. */
   acceptedCatalogs(): CatalogVersionRow[];
+  /** The newest version of each project when nobody has answered it yet (accept or reject), including a first version. */
+  waitingCatalogs(): CatalogVersionRow[];
   /** Accept a version. Only the newest seen version of the project, and only while nobody has answered it. */
   acceptCatalog(project: string, hash: string, by: string, at: number): boolean;
   /** Reject a version. Same rules as `acceptCatalog`. */
@@ -1870,8 +1901,24 @@ export function openLedger(
   let decisionCloses = 0;
   let toolActionInserts = 0;
   /** Who hears a decision leave `open` (ADR-0053: the trace re-derives its thread). */
-  const closeListeners = new Set<(e: { id: string; threadId?: number }) => void>();
-  const decisionOpen = (id: string): boolean => !!db.query(`SELECT 1 FROM decisions WHERE id = ? AND status = 'open'`).get(id);
+  const closeListeners = new Set<(e: { id: string; threadId?: number; status: DecisionRow["status"]; via?: AnswerVia }) => void>();
+  const cardActionOf = (r: { id: number; subject: string; action: string; outcome: string; code: string; via: string; operator_id: number | null; at: number }): CardActionRow => ({
+    id: r.id, subject: r.subject, action: r.action, outcome: r.outcome, code: r.code, via: r.via as CardActionRow["via"],
+    ...(r.operator_id !== null ? { operatorId: r.operator_id } : {}), at: r.at,
+  });
+  const cardPostOf = (r: { chat_id: number; message_id: number; row: number; subject: string; actions: string; kind: string; posted_at: number; settled_at: number | null }): CardPostRow => {
+    let actions: string[] = [];
+    try {
+      const a = JSON.parse(r.actions);
+      if (Array.isArray(a)) actions = a.filter((x): x is string => typeof x === "string");
+    } catch {
+      actions = []; // tolerate a corrupt blob
+    }
+    return {
+      chatId: r.chat_id, messageId: r.message_id, row: r.row, subject: r.subject, actions, kind: r.kind as CardPostRow["kind"],
+      postedAt: r.posted_at, ...(r.settled_at !== null ? { settledAt: r.settled_at } : {}),
+    };
+  };
   /** The settle facts that come from the decisions themselves (ADR-0038/0053): plan cards, parked
    *  todos, and for expiry, when each one's order ended and when later work in its folder ended done. */
   const settleFactsOf = (open: SettleDbRow[]): Pick<SettleFacts, "open" | "planOf" | "parked" | "replaced" | "planBuilding" | "ended"> => {
@@ -1929,8 +1976,13 @@ export function openLedger(
   /** Tell the listeners a decision closed. A listener is an observer: its fault is reported, never thrown. */
   const noteClosed = (id: string): void => {
     if (closeListeners.size === 0) return;
-    const row = db.query(`SELECT thread_id FROM decisions WHERE id = ?`).get(id) as { thread_id: number | null } | null;
-    const e = { id, ...(row?.thread_id != null ? { threadId: row.thread_id } : {}) };
+    const row = db.query(`SELECT thread_id, status, answered_via FROM decisions WHERE id = ?`).get(id) as { thread_id: number | null; status: string; answered_via: string | null } | null;
+    const e = {
+      id,
+      ...(row?.thread_id != null ? { threadId: row.thread_id } : {}),
+      status: (row?.status ?? "answered") as DecisionRow["status"],
+      ...(row?.answered_via ? { via: row.answered_via as AnswerVia } : {}),
+    };
     for (const l of closeListeners) faults.guard("ledger.decisionClosed", () => l(e), { decision: id });
   };
 
@@ -2202,7 +2254,7 @@ export function openLedger(
         for (const id of open) {
           for (const r of db.query(`SELECT id FROM project_todos WHERE status = 'waiting' AND waiting_on = ?`).all(id) as Array<{ id: number }>) todosCancelled.push(r.id);
           db.query(`UPDATE project_todos SET status = 'cancelled', ended_at = ?, result = ?, waiting_on = NULL WHERE status = 'waiting' AND waiting_on = ?`).run(at, reason, id);
-          db.query(`UPDATE decisions SET status = 'dismissed', answer = ?, answered_at = ? WHERE id = ? AND status = 'open'`).run(reason, at, id);
+          db.query(`UPDATE decisions SET status = 'dismissed', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
         }
         db.query(`UPDATE threads SET closed_by_operator = 1 WHERE id = ?`).run(threadId);
         return { closed: true, decisions: open.length, todosCancelled: todosCancelled.sort((a, b) => a - b), stillActive };
@@ -3039,21 +3091,76 @@ export function openLedger(
       const rows = db.query(`SELECT * FROM decisions WHERE substr(id, 1, ?1) = ?2 LIMIT 2`).all(prefix.length, prefix.toLowerCase()) as DecisionDbRow[];
       return rows.length === 1 ? mapDecisionRow(rows[0]!) : undefined;
     },
-    resolveDecision(id, answer, at = Date.now()) {
-      const wasOpen = decisionOpen(id);
-      db.query(`UPDATE decisions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?`).run(answer, at, id);
-      if (wasOpen) noteClosed(id);
+    resolveDecision(id, answer, at = Date.now(), by = { via: "engine" }) {
+      const r = db.query(`UPDATE decisions SET status = 'answered', answer = ?, answered_at = ?, answered_via = ?, answered_by = ? WHERE id = ? AND status IN ('open', 'expired')`)
+        .run(answer, at, by.via, by.operatorId ?? null, id);
+      if (r.changes === 0) return false;
+      noteClosed(id);
       pruneDecisions();
+      return true;
     },
-    dismissDecision(id) {
-      const wasOpen = decisionOpen(id);
-      db.query(`UPDATE decisions SET status = 'dismissed', answered_at = ? WHERE id = ?`).run(Date.now(), id);
-      if (wasOpen) noteClosed(id);
+    dismissDecision(id, by = { via: "engine" }) {
+      const r = db.query(`UPDATE decisions SET status = 'dismissed', answered_at = ?, answered_via = ?, answered_by = ? WHERE id = ? AND status IN ('open', 'expired')`)
+        .run(Date.now(), by.via, by.operatorId ?? null, id);
+      if (r.changes === 0) return false;
+      noteClosed(id);
       pruneDecisions();
+      return true;
+    },
+    claimDecision(id, answer, by, opts = {}) {
+      const from = (opts.from?.length ? opts.from : ["open"]).filter((x) => x === "open" || x === "expired");
+      const marks = from.map(() => "?").join(", ");
+      const won = db.query(`UPDATE decisions SET status = 'answered', answer = ?, answered_at = ?, answered_via = ?, answered_by = ? WHERE id = ? AND status IN (${marks}) RETURNING *`)
+        .get(answer, opts.at ?? Date.now(), by.via, by.operatorId ?? null, id, ...from) as DecisionDbRow | null;
+      if (won) {
+        noteClosed(id);
+        pruneDecisions();
+        return { won: true, row: mapDecisionRow(won) };
+      }
+      const row = db.query(`SELECT * FROM decisions WHERE id = ?`).get(id) as DecisionDbRow | null;
+      return { won: false, ...(row ? { row: mapDecisionRow(row) } : {}) };
+    },
+    recordCardAction(r) {
+      const res = db.query(`INSERT INTO card_actions (subject, action, outcome, code, via, operator_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(r.subject, r.action, r.outcome, r.code, r.via, r.operatorId ?? null, r.at);
+      return Number(res.lastInsertRowid);
+    },
+    lastAppliedCardAction(subject) {
+      const row = db.query(`SELECT * FROM card_actions WHERE subject = ? AND outcome = 'applied' ORDER BY id DESC LIMIT 1`).get(subject) as Parameters<typeof cardActionOf>[0] | null;
+      return row ? cardActionOf(row) : undefined;
+    },
+    pruneCardActions(before) {
+      return db.query(`DELETE FROM card_actions WHERE at < ?`).run(before).changes;
+    },
+    recordCardPosts(p) {
+      const ins = db.query(
+        `INSERT OR REPLACE INTO card_posts (chat_id, message_id, row, subject, actions, kind, posted_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      );
+      db.transaction(() => {
+        p.rows.forEach((r, i) => ins.run(p.chatId, p.messageId, i, r.subject, JSON.stringify(r.actions), p.kind, p.at));
+      })();
+    },
+    cardPostsFor(subject, limit) {
+      const rows = db.query(`SELECT * FROM card_posts WHERE subject = ? ORDER BY posted_at DESC, message_id DESC, row LIMIT ?`).all(subject, clampPage(limit)) as Parameters<typeof cardPostOf>[0][];
+      return rows.map(cardPostOf);
+    },
+    cardPostRows(chatId, messageId) {
+      const rows = db.query(`SELECT * FROM card_posts WHERE chat_id = ? AND message_id = ? ORDER BY row`).all(chatId, messageId) as Parameters<typeof cardPostOf>[0][];
+      return rows.map(cardPostOf);
+    },
+    settleCardPost(chatId, messageId, subject, at) {
+      db.query(`UPDATE card_posts SET settled_at = ? WHERE chat_id = ? AND message_id = ? AND subject = ?`).run(at, chatId, messageId, subject);
+    },
+    pruneCardPosts(before) {
+      return db.query(`DELETE FROM card_posts WHERE posted_at < ?`).run(before).changes;
+    },
+    openEscalationForSession(sessionId) {
+      const row = db.query(`SELECT * FROM decisions WHERE session_id = ? AND order_id IS NULL AND kind = 'decision' AND status = 'open' ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sessionId) as DecisionDbRow | null;
+      return row ? mapDecisionRow(row) : undefined;
     },
     supersedeDecision(id, reason, at = Date.now(), opts = {}) {
       const { changed, todosCancelled } = db.transaction(() => {
-        const r = db.query(`UPDATE decisions SET status = 'superseded', answer = ?, answered_at = ? WHERE id = ? AND status = 'open'`).run(reason, at, id);
+        const r = db.query(`UPDATE decisions SET status = 'superseded', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
         if (r.changes === 0) return { changed: false, todosCancelled: [] };
         if (opts.moveParkedTo) {
           db.query(`UPDATE project_todos SET waiting_on = ? WHERE status = 'waiting' AND waiting_on = ?`).run(opts.moveParkedTo, id);
@@ -3068,7 +3175,7 @@ export function openLedger(
       return { todosCancelled };
     },
     expireDecision(id, reason, at = Date.now()) {
-      const r = db.query(`UPDATE decisions SET status = 'expired', answer = ?, answered_at = ? WHERE id = ? AND status = 'open'`).run(reason, at, id);
+      const r = db.query(`UPDATE decisions SET status = 'expired', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
       if (r.changes > 0) noteClosed(id);
       pruneDecisions();
     },
@@ -4040,6 +4147,16 @@ export function openLedger(
         )
         .all() as Array<Record<string, unknown>>;
       return rows.map(mapCatalogVersion).filter((r) => r.entry !== null);
+    },
+    waitingCatalogs() {
+      const rows = db
+        .query(
+          `SELECT c.* FROM catalog_versions c WHERE c.accepted_at IS NULL AND c.rejected_at IS NULL AND c.rowid = (
+             SELECT d.rowid FROM catalog_versions d WHERE d.project = c.project ORDER BY d.seen_at DESC, d.rowid DESC LIMIT 1)
+           ORDER BY c.project`,
+        )
+        .all() as Array<Record<string, unknown>>;
+      return rows.map(mapCatalogVersion);
     },
     acceptCatalog(project, hash, by, at) {
       return answerCatalog(db, "accepted", project, hash, by, at);
@@ -5015,6 +5132,8 @@ interface DecisionDbRow {
   reminder_count: number;
   cause_msg_id: number | null;
   thread_id: number | null;
+  answered_via?: string | null;
+  answered_by?: number | null;
 }
 
 /** Map a stored decisions row to the public DecisionRow (drops nulls, parses the options JSON). */
@@ -5057,5 +5176,7 @@ function mapDecisionRow(r: DecisionDbRow): DecisionRow {
     lastRemindedAt: r.last_reminded_at ?? undefined,
     reminderCount: r.reminder_count,
     cause: causeOf(r.cause_msg_id, r.thread_id),
+    ...(r.answered_via ? { answeredVia: r.answered_via as AnswerVia } : {}),
+    ...(r.answered_by != null ? { answeredBy: r.answered_by } : {}),
   };
 }

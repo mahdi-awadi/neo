@@ -913,6 +913,30 @@ CREATE INDEX idx_compat_cells_api ON compat_cells (api, env, at);
 `);
 }
 
+/** v26 (ADR-0102): who answered a decision and through which surface; the card action journal; where cards were posted. */
+function cardActions(db: Database): void {
+  db.run(`
+ALTER TABLE decisions ADD COLUMN answered_via TEXT;
+ALTER TABLE decisions ADD COLUMN answered_by INTEGER;
+
+CREATE TABLE card_actions (
+  id INTEGER PRIMARY KEY,
+  subject TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL, code TEXT NOT NULL,
+  via TEXT NOT NULL, operator_id INTEGER, at INTEGER NOT NULL
+);
+CREATE INDEX idx_card_actions_subject ON card_actions (subject, id);
+CREATE INDEX idx_card_actions_at ON card_actions (at);
+
+CREATE TABLE card_posts (
+  chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, row INTEGER NOT NULL,
+  subject TEXT NOT NULL, actions TEXT NOT NULL, kind TEXT NOT NULL,
+  posted_at INTEGER NOT NULL, settled_at INTEGER,
+  PRIMARY KEY (chat_id, message_id, row)
+);
+CREATE INDEX idx_card_posts_subject ON card_posts (subject, posted_at);
+`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -939,6 +963,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 23, name: "efficiency", up: efficiency },
   { version: 24, name: "hosts and deploys", up: hostsAndDeploys },
   { version: 25, name: "cross-project change-sets", up: crossProjectChangesets },
+  { version: 26, name: "card actions", up: cardActions },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */
