@@ -257,6 +257,7 @@ const EXTRACT: { [T in HistoryTable]: (row: HistoryRowMap[T], ctx: SourceCtx) =>
 
   decisions(d: DecisionSourceRow, ctx) {
     const ref = `dec:${d.id}`;
+    if (d.tainted) return { status: "excluded", ref, rule: "customer_decision" };
     const thread = d.threadId ?? d.cause?.threadId;
     const v = anchoredVerdict({ chatId: d.chatId, orderId: d.orderId, threadId: thread }, ctx.look, "unclassified");
     if (v.verdict !== "ok") return gate(ref, v);

@@ -121,9 +121,9 @@ test("the migration adds the two columns and two tables once; a ledger one versi
   migrate(db, { path: ":memory:", migrations: MIGRATIONS.filter((m) => m.version < N) });
   const cols = () => (db.query("PRAGMA table_info(decisions)").all() as Array<{ name: string }>).map((c) => c.name);
   expect(cols()).not.toContain("answered_via");
-  expect(migrate(db, { path: ":memory:" })).toMatchObject({ from: N - 1, to: N });
+  expect(migrate(db, { path: ":memory:", migrations: MIGRATIONS.filter((m) => m.version <= N) })).toMatchObject({ from: N - 1, to: N });
   expect(cols()).toEqual(expect.arrayContaining(["answered_via", "answered_by"]));
   const tables = (db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((t) => t.name);
   expect(tables).toEqual(expect.arrayContaining(["card_actions", "card_posts"]));
-  expect(migrate(db, { path: ":memory:" })).toMatchObject({ from: N, to: N });
+  expect(migrate(db, { path: ":memory:", migrations: MIGRATIONS.filter((m) => m.version <= N) })).toMatchObject({ from: N, to: N });
 });

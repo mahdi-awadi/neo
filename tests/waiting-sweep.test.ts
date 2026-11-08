@@ -49,7 +49,7 @@ function setup(git: GitRunner, now = ASKED + 10 * 3_600_000) {
 }
 
 function ask(s: ReturnType<typeof setup>, question = "Which bank?", folder = "/home/p") {
-  const id = s.led.openDecision({ kind: "decision", question, cause: s.root, folder, project: "p" }, ASKED);
+  const id = s.led.openDecision({ kind: "decision", question, cause: s.root, folder, project: "p", orderId: "o-w" }, ASKED);
   s.t.refreshThread(s.root.threadId);
   return id;
 }
@@ -161,7 +161,7 @@ test("the reminder caps its lines and counts extra questions per thread", () => 
   ask(s, "Q one?");
   ask(s, "Q two?");
   const other = s.t.inbound({ chatId: 7, text: "deploy gold", surface: "telegram" });
-  s.led.openDecision({ kind: "decision", question: "Deploy now?", cause: other, folder: "/x", project: "gold" }, ASKED);
+  s.led.openDecision({ kind: "decision", question: "Deploy now?", cause: other, folder: "/x", project: "gold", orderId: "o-w" }, ASKED);
   s.t.refreshThread(other.threadId);
   const out = check(s.deps).out.split("\n");
   expect(out[0]).toBe("⏳ Waiting on you (2):");
@@ -197,7 +197,7 @@ test("ADR-0054 B4: a kept prod question with a newer commit in its repo needs ju
 
 test("ADR-0054 B4: a decision with no thread is judged too, and the reminder names it by its id", () => {
   const s = setup(fakeGit({ latest: ASKED + 5_000, commits: { def5678: ASKED + 5_000 } }));
-  const loose = s.led.openDecision({ kind: "decision", question: "Which bank for refunds?", folder: "/home/p", project: "p" }, ASKED);
+  const loose = s.led.openDecision({ kind: "decision", question: "Which bank for refunds?", folder: "/home/p", project: "p", orderId: "o-w" }, ASKED);
   const r1 = check(s.deps);
   expect(r1.met).toBe(false);
   expect(r1.toJudge.map((d) => d.id)).toEqual([loose]);

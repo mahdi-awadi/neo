@@ -311,6 +311,8 @@ export interface NewDecision {
   spec?: StructuredAsk;
   /** The message (and thread) this decision came from, when known. */
   cause?: Cause;
+  /** The text carries customer input (an inbox Send's address and draft): no prompt may include it. */
+  tainted?: boolean;
 }
 
 /** The surface that closed a decision (ADR-0102). `engine`: closed by the engine itself, not by a tap. */
@@ -2256,7 +2258,8 @@ export function openLedger(
       return { ...settleFactsOf(open), asked: open.map((d) => ({ id: d.id, question: d.question, createdAt: d.created_at })) };
     },
     closeThread(threadId, reason, at) {
-      return db.transaction(() => {
+      const closedIds: string[] = [];
+      const result = db.transaction(() => {
         const t = db.query(`SELECT closed_by_operator FROM threads WHERE id = ?`).get(threadId) as { closed_by_operator: number | null } | null;
         if (!t) return { closed: false, missing: true, decisions: 0, todosCancelled: [], stillActive: [] };
         const stillActive = (db.query(`SELECT id FROM project_todos WHERE thread_id = ? AND status IN ('queued', 'running', 'retry') ORDER BY id`).all(threadId) as Array<{ id: number }>).map((r) => r.id);
@@ -2269,8 +2272,12 @@ export function openLedger(
           db.query(`UPDATE decisions SET status = 'dismissed', answer = ?, answered_at = ?, answered_via = 'engine', answered_by = NULL WHERE id = ? AND status = 'open'`).run(reason, at, id);
         }
         db.query(`UPDATE threads SET closed_by_operator = 1 WHERE id = ?`).run(threadId);
+        closedIds.push(...open);
         return { closed: true, decisions: open.length, todosCancelled: todosCancelled.sort((a, b) => a - b), stillActive };
       })();
+      // After the commit, so a listener sees the closed row: a waiting approval is released, the cards update.
+      for (const id of closedIds) noteClosed(id);
+      return result;
     },
     reopenThread(threadId) {
       db.query(`UPDATE threads SET closed_by_operator = 0 WHERE id = ? AND closed_by_operator = 1`).run(threadId);
@@ -3042,8 +3049,8 @@ export function openLedger(
       db.query(
         `INSERT INTO decisions
            (id, kind, project, folder, order_id, session_id, chat_id, question, options, spec, status, created_at, reminder_count,
-            cause_msg_id, thread_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, ?)`,
+            cause_msg_id, thread_id, tainted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, ?, ?)`,
       ).run(
         id,
         rec.kind,
@@ -3058,6 +3065,7 @@ export function openLedger(
         at,
         rec.cause?.msgId ?? null,
         rec.cause?.threadId ?? null,
+        rec.tainted ? 1 : 0,
       );
       // A new question in a closed thread reopens it, so it is never hidden behind "done" (ADR-0038).
       if (rec.cause) db.query(`UPDATE threads SET closed_by_operator = 0 WHERE id = ? AND closed_by_operator = 1`).run(rec.cause.threadId);
@@ -3078,7 +3086,7 @@ export function openLedger(
     },
     openDecisionsFor(project, folder, limit) {
       const rows = db
-        .query(`SELECT * FROM decisions WHERE status = 'open' AND (project = ? OR folder = ?) ORDER BY created_at ASC, rowid ASC LIMIT ?`)
+        .query(`SELECT * FROM decisions WHERE status = 'open' AND tainted = 0 AND (project = ? OR folder = ?) ORDER BY created_at ASC, rowid ASC LIMIT ?`)
         .all(project, folder, clampPage(limit)) as DecisionDbRow[];
       return rows.map(mapDecisionRow);
     },
@@ -5182,6 +5190,7 @@ interface DecisionDbRow {
   thread_id: number | null;
   answered_via?: string | null;
   answered_by?: number | null;
+  tainted?: number | null;
 }
 
 /** Map a stored decisions row to the public DecisionRow (drops nulls, parses the options JSON). */
@@ -5226,5 +5235,6 @@ function mapDecisionRow(r: DecisionDbRow): DecisionRow {
     cause: causeOf(r.cause_msg_id, r.thread_id),
     ...(r.answered_via ? { answeredVia: r.answered_via as AnswerVia } : {}),
     ...(r.answered_by != null ? { answeredBy: r.answered_by } : {}),
+    ...(r.tainted ? { tainted: true } : {}),
   };
 }

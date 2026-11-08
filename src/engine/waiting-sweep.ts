@@ -6,6 +6,7 @@
 // the CLI over it; the `waiting-sweep` loop runs `check` as its goal.
 import { createHash } from "node:crypto";
 import { hasCommit, type GitRunner } from "./git-read";
+import { isEscalationRow } from "./decision-settle";
 import type { Ledger } from "./ledger";
 
 /** Config `waitingSweep` (docs/CONFIG.md). */
@@ -54,6 +55,8 @@ export interface WaitingDecision {
   folder?: string;
   question: string;
   createdAt: number;
+  /** A live governor approval: a running tool call waits on it, so the sweep neither judges nor closes it. */
+  escalation?: boolean;
   /** A plan card: it follows its plan (ADR-0036); an evidence close marks the plan done (ADR-0054). */
   plan: boolean;
   /** The repository the decision's folder is in, when it is in one. */
@@ -135,6 +138,7 @@ export function waitingDecisions(deps: SweepDeps): WaitingDecision[] {
         question: d.question,
         createdAt: d.createdAt,
         plan: f.planOf[d.id] !== undefined,
+        ...(row && isEscalationRow(row, deps.ledger) ? { escalation: true } : {}),
         ...(facts.repo ? { repo: facts.repo } : {}),
         ...(facts.latest !== undefined ? { latestCommitAt: facts.latest } : {}),
       });
@@ -153,6 +157,7 @@ export function waitingDecisions(deps: SweepDeps): WaitingDecision[] {
       question: d.question,
       createdAt: d.createdAt,
       plan: lf.planOf[d.id] !== undefined,
+      ...(isEscalationRow(d, deps.ledger) ? { escalation: true } : {}),
       ...(facts.repo ? { repo: facts.repo } : {}),
       ...(facts.latest !== undefined ? { latestCommitAt: facts.latest } : {}),
     });
@@ -164,7 +169,7 @@ export function waitingDecisions(deps: SweepDeps): WaitingDecision[] {
  *  judgement is old enough. A decision outside a repository never does. A plan card does (ADR-0054):
  *  evidence that it was built marks its plan done. */
 export function needsJudging(d: WaitingDecision, j: Judged | undefined, cfg: WaitingSweepCfg, now: number): boolean {
-  if (!d.repo) return false;
+  if (!d.repo || d.escalation) return false; // a live approval is the operator's alone: no paid worker run for it
   if (!j) return true;
   return d.latestCommitAt !== undefined && d.latestCommitAt > j.commitAt && now - j.at >= cfg.rejudgeAfterMs;
 }
@@ -256,6 +261,8 @@ export function closeWithEvidence(
 ): { ok: true; thread: string; todosCancelled: number[] } | { ok: false; why: string } {
   const d = findOne(deps, id8);
   if (typeof d === "string") return { ok: false, why: d };
+  // The sweep runs in its own process: it cannot release the waiting tool call, so it never closes a live approval.
+  if (d.escalation) return { ok: false, why: "a tool approval waits for Allow or Deny — the sweep does not close it" };
   if ((ev.commit === undefined) === (ev.file === undefined)) return { ok: false, why: "give exactly one of --commit or --file" };
   const why = reason.trim();
   if (why.length < 10 || why.length > 300) return { ok: false, why: "reason must be 10–300 characters" };

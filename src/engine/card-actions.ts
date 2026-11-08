@@ -285,7 +285,8 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     try {
       const row = ledger.decisionById(e.id);
       if (!row || isEscalationRow(row, ledger)) return;
-      const action = row.status === "answered" ? "answered" : row.status === "dismissed" ? "acknowledge" : "closed";
+      // A close by the engine (a thread closed, a sweep) is "closed", never an operator's acknowledgement.
+      const action = row.status === "answered" ? "answered" : row.status === "dismissed" && row.answeredVia !== "engine" ? "acknowledge" : "closed";
       announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, action), ...(row.project ? { project: row.project } : {}) });
     } catch (err) {
       faults.report("cards.announce", err, { decision: e.id });
@@ -310,6 +311,9 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
   };
 
   const escalation: KindHandler<"escalation"> = (a, actor) => {
+    // Only a governor escalation: the kind on an ordinary decision's id must never close it.
+    const target = ledger.decisionById(a.id);
+    if (!target || !isEscalationRow(target, ledger)) return { outcome: "gone", code: "gone", drop: true };
     const out = desk.answer(a.id, a.verdict, { via: actor.surface, operatorId: actor.operatorId });
     switch (out.outcome) {
       case "applied": return { outcome: "applied", code: a.verdict === "allow" ? "allowed" : "denied", drop: true, answer: factOf(out.row, a.verdict) };
@@ -441,7 +445,9 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     }
     const builds = a.action === "approve" || a.action === "execute" || a.action === "anyway" || a.action === "after";
     // A plan under revision is never built from the old text: its review was answered with changes.
-    if (builds && state === "awaiting" && dec?.status === "answered" && dec.answer !== undefined && !Object.values(PLAN_LABELS).includes(dec.answer) && !dec.answer.startsWith("Approved by the operator.")) {
+    // Only while a worker is revising it: one that ended without editing the file leaves the plan to Approve or Drop.
+    const revising = deps.registry.findByFolder(p.folder)?.status === "running";
+    if (builds && revising && state === "awaiting" && dec?.status === "answered" && dec.answer !== undefined && !Object.values(PLAN_LABELS).includes(dec.answer) && !dec.answer.startsWith("Approved by the operator.")) {
       return alreadyFrom({ ...dec });
     }
     const r = await applyPlanAction(plans, a.id, a.action, a.version, { canResume: true, by });
@@ -549,7 +555,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
         faults.contain("cards.inboxSend", async () => {
           try {
             const question = `Send this reply to ${approved.to}?\n\n${approved.draft}`;
-            const verdict = await patientApproval((signal) => desk.ask({ chatId: inbox.operatorChat() ?? actor.chatId ?? 0, reason: question }, signal), question, {
+            const verdict = await patientApproval((signal) => desk.ask({ chatId: inbox.operatorChat() ?? actor.chatId ?? 0, reason: question, tainted: true }, signal), question, {
               patience: inbox.patience,
               say: (text, priority) => inbox.say(text, priority),
               record: (kind, data) => ledger.recordEvent(kind, { data: { inboxItem: a.id, ...data } }),

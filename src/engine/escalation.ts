@@ -46,6 +46,10 @@ export function resolveEscalationDecision(
   ledger.resolveDecision(id, decision, at);
 }
 
+/** Prompt signals whose waiting call the ENGINE denied (a supersede, a thread close, a timeout, no surface). An
+ *  operator's Deny never lands here, so `patientApproval` records a correction only for the operator's own. */
+const engineDenied = new WeakSet<AbortSignal>();
+
 /** How long a pending approval may wait before the operator is reminded / it fails closed. */
 export interface ApprovalPatience {
   /** Re-notify every this many ms while unanswered. 0 = never. */
@@ -126,7 +130,7 @@ export function patientApproval(
     ask(prompt.signal).then(
       (d) =>
         finish(() => {
-          if (d === "deny") {
+          if (d === "deny" && !engineDenied.has(prompt.signal)) {
             try {
               opts.onOperatorDeny?.();
             } catch {
@@ -188,7 +192,11 @@ export function noteDenyCorrection(
 // `ask`; Telegram's Allow/Deny taps and the console's buttons call `answer`. The decision row is the truth:
 // the first conditional write wins, and the waiting call resolves exactly once.
 
-export interface EscalationRequest { chatId: number; reason: string; project?: string; folder?: string; sessionId?: string; cause?: Cause }
+export interface EscalationRequest {
+  chatId: number; reason: string; project?: string; folder?: string; sessionId?: string; cause?: Cause;
+  /** The reason carries customer input (an inbox Send): the row is marked so no prompt ever includes it. */
+  tainted?: boolean;
+}
 export interface PendingEscalation { id: string; reason: string; project?: string; since: number }
 export type DeskAnswer =
   | { outcome: "applied"; verdict: "allow" | "deny"; row: DecisionRow }
@@ -236,7 +244,16 @@ function factOf(row: DecisionRow, at: number): AnswerFact {
 export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
   const { ledger } = deps;
   const now = deps.now ?? Date.now;
-  const waiting = new Map<string, { resolve: (d: "allow" | "deny") => void; reason: string; project?: string; since: number }>();
+  const waiting = new Map<string, { resolve: (d: "allow" | "deny") => void; reason: string; project?: string; since: number; signal?: AbortSignal }>();
+
+  /** Tell the surfaces a row is closed (a post that lands late calls this too, so its card loses the buttons). */
+  const announceClosed = (row: DecisionRow): void => {
+    try {
+      deps.announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, now()), ...(row.project ? { project: row.project } : {}) });
+    } catch (err) {
+      faults.report("escalation.announce", err, { project: row.project });
+    }
+  };
 
   // A row that closes by any path: release its waiting call with deny, and tell the surfaces. The desk's own
   // claims take the entry out of the map first, so this finds nothing to release for them.
@@ -244,15 +261,12 @@ export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
     const w = waiting.get(e.id);
     if (w) {
       waiting.delete(e.id);
+      if (w.signal) engineDenied.add(w.signal);
       w.resolve("deny");
     }
     const row = ledger.decisionById(e.id);
     if (!row || (!w && !isEscalationRow(row, ledger))) return;
-    try {
-      deps.announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, now()), ...(row.project ? { project: row.project } : {}) });
-    } catch (err) {
-      faults.report("escalation.announce", err, { project: row.project });
-    }
+    announceClosed(row);
   });
 
   /** The engine ends a waiting call: take the entry out first, claim the row as a denial, resolve. */
@@ -260,6 +274,7 @@ export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
     const w = waiting.get(id);
     if (!w) return;
     waiting.delete(id);
+    if (w.signal) engineDenied.add(w.signal);
     ledger.claimDecision(id, answer, { via: "engine" }, { from: ["open"] });
     w.resolve("deny");
   };
@@ -270,10 +285,10 @@ export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
         if (signal?.aborted) return resolve("deny");
         const at = now();
         const id = ledger.openDecision(
-          { kind: "decision", question: req.reason, project: req.project, folder: req.folder, sessionId: req.sessionId, chatId: req.chatId, ...(req.cause ? { cause: req.cause } : {}) },
+          { kind: "decision", question: req.reason, project: req.project, folder: req.folder, sessionId: req.sessionId, chatId: req.chatId, ...(req.cause ? { cause: req.cause } : {}), ...(req.tainted ? { tainted: true } : {}) },
           at,
         );
-        waiting.set(id, { resolve, reason: req.reason, project: req.project, since: at });
+        waiting.set(id, { resolve, reason: req.reason, project: req.project, since: at, ...(signal ? { signal } : {}) });
         signal?.addEventListener(
           "abort",
           () => engineDeny(id, ENGINE_DENY[String(signal.reason)] ?? ENGINE_DENY.run_ended!),
@@ -298,6 +313,9 @@ export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
           (m) => {
             if (!m) return noPost();
             faults.guard("escalation.card", () => ledger.setDecisionMessage(id, m.chatId, m.messageId));
+            // The row closed while the post was in flight: the card was drawn with buttons nobody can use.
+            const row = ledger.decisionById(id);
+            if (row && row.status !== "open") announceClosed(row);
           },
           (err) => noPost(err),
         );
@@ -314,7 +332,15 @@ export function createEscalationDesk(deps: EscalationDeskDeps): EscalationDesk {
         return { outcome: "notWaiting", row: ledger.decisionById(id) ?? row };
       }
       waiting.delete(id);
-      const claim = ledger.claimDecision(id, verdict, by, { from: ["open"] });
+      let claim: ReturnType<Ledger["claimDecision"]>;
+      try {
+        claim = ledger.claimDecision(id, verdict, by, { from: ["open"] });
+      } catch (err) {
+        // The call must never stay pending for a write that failed: fail closed, then let the caller see the error.
+        if (w.signal) engineDenied.add(w.signal);
+        w.resolve("deny");
+        throw err;
+      }
       if (claim.won) {
         w.resolve(verdict);
         return { outcome: "applied", verdict, row: claim.row! };

@@ -937,6 +937,12 @@ CREATE INDEX idx_card_posts_subject ON card_posts (subject, posted_at);
 `);
 }
 
+/** A decision whose text carries customer input (an inbox Send names the customer and holds the draft): the
+ *  positive mark that keeps it out of every prompt (customer-tainted input never reaches Claude). */
+function taintedDecisions(db: Database): void {
+  db.run(`ALTER TABLE decisions ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -964,6 +970,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 24, name: "hosts and deploys", up: hostsAndDeploys },
   { version: 25, name: "cross-project change-sets", up: crossProjectChangesets },
   { version: 26, name: "card actions", up: cardActions },
+  { version: 27, name: "tainted decisions", up: taintedDecisions },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

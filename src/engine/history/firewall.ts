@@ -16,6 +16,8 @@ export type FirewallRule =
   | "customer_delivery"
   /** The row is a todo made by customer activity (ADR-0093), or the result of one. */
   | "customer_todo"
+  /** A decision whose text carries customer input (an inbox Send's address and draft). */
+  | "customer_decision"
   /** A production incident's title and excerpt are not indexed (W7 §4.1); the entry holds only structured fields. */
   | "prod_incident_text";
 

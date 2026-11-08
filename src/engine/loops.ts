@@ -620,7 +620,8 @@ export function resolveSecretaryLoop(
   };
   if (!ledger || !resolved.prompt.includes(OPEN_DECISIONS_PLACEHOLDER)) return resolved;
   const staleHours = cfg?.secretaryStaleHours ?? DEFAULT_STALE_HOURS;
-  const open = ledger.listOpenDecisions();
+  // A tainted row (an inbox Send: customer address and draft) never enters a prompt: customer input must not reach Claude.
+  const open = ledger.listOpenDecisions().filter((d) => !d.tainted);
   resolved.prompt = resolved.prompt
     .replace(OPEN_DECISIONS_PLACEHOLDER, renderOpenDecisions(open, now, staleHours))
     .replace(STALE_HOURS_PLACEHOLDER, String(staleHours));

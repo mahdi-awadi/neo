@@ -194,7 +194,7 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
 
   kind("decision_stale", () => {
     for (const d of ledger.listOpenDecisions()) {
-      if (d.kind !== "decision" || now - d.createdAt <= cfg.decisionStaleHours * HOUR) continue;
+      if (d.kind !== "decision" || d.tainted || now - d.createdAt <= cfg.decisionStaleHours * HOUR) continue;
       draft({ ...at(d.folder), kind: "decision_stale", key: d.id, title: `decision open ${age(now - d.createdAt)}: ${d.question}`, facts: { decision: d.id.slice(0, 8), question: d.question, since: d.createdAt } });
     }
   });
