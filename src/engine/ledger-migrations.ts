@@ -844,6 +844,75 @@ CREATE TABLE policy_rules (
 `);
 }
 
+/** v25 (ADR-0103, W6 spec §11): "cross-project change-sets". `catalog_versions` (the operator-accepted `neo.yaml`
+ *  catalogue per project, by hash), `changesets` and `changeset_legs` (one change across projects, one leg per
+ *  project), the todo's `changeset_leg_id` with a unique index (one open todo per leg), and `compat_cells` (the
+ *  consumer-by-contract check results). No history-feed trigger watches these tables. Frozen once shipped. */
+function crossProjectChangesets(db: Database): void {
+  db.run(`
+CREATE TABLE catalog_versions (
+  project TEXT NOT NULL, hash TEXT NOT NULL, folder TEXT NOT NULL,
+  entry TEXT,
+  warnings TEXT,
+  branch TEXT NOT NULL, source_sha TEXT NOT NULL,
+  seen_at INTEGER NOT NULL,
+  accepted_at INTEGER, accepted_by TEXT, rejected_at INTEGER, rejected_by TEXT,
+  PRIMARY KEY (project, hash)
+);
+CREATE INDEX idx_catalog_versions_accepted ON catalog_versions (project, accepted_at);
+
+CREATE TABLE changesets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL, kind TEXT NOT NULL, provider TEXT NOT NULL,
+  apis TEXT NOT NULL,
+  envs TEXT NOT NULL,
+  plan TEXT NOT NULL, plan_hash TEXT NOT NULL,
+  state TEXT NOT NULL,
+  proposed_by TEXT NOT NULL,
+  order_id TEXT, session_id TEXT, thread_id INTEGER, cause_msg_id INTEGER,
+  approved_by TEXT, approved_ref TEXT, approved_at INTEGER,
+  outcome TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER
+);
+CREATE INDEX idx_changesets_state ON changesets (state);
+
+CREATE TABLE changeset_legs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  changeset_id INTEGER NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL,
+  project TEXT NOT NULL, folder TEXT NOT NULL, role TEXT NOT NULL,
+  after TEXT NOT NULL,
+  state TEXT NOT NULL,
+  todo_id INTEGER, order_id TEXT, base_sha TEXT, head_sha TEXT, verification_id INTEGER,
+  no_change INTEGER NOT NULL DEFAULT 0,
+  live TEXT,
+  gate TEXT,
+  handoff_path TEXT, handoff TEXT,
+  proposals TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0, reason TEXT,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  started_at INTEGER, ready_at INTEGER, live_at INTEGER, ended_at INTEGER,
+  UNIQUE (changeset_id, key)
+);
+CREATE INDEX idx_changeset_legs_state ON changeset_legs (state);
+CREATE INDEX idx_changeset_legs_project ON changeset_legs (project, state);
+
+ALTER TABLE project_todos ADD COLUMN changeset_leg_id INTEGER;
+CREATE UNIQUE INDEX idx_todos_changeset_leg ON project_todos (changeset_leg_id)
+  WHERE changeset_leg_id IS NOT NULL AND status IN ('queued', 'running', 'retry', 'waiting', 'awaiting-acceptance');
+
+CREATE TABLE compat_cells (
+  consumer TEXT NOT NULL, consumer_sha TEXT NOT NULL,
+  api TEXT NOT NULL, contract_hash TEXT NOT NULL,
+  env TEXT NOT NULL, policy_hash TEXT NOT NULL,
+  provider TEXT NOT NULL, provider_sha TEXT NOT NULL,
+  result TEXT NOT NULL,
+  reason TEXT, verification_id INTEGER, at INTEGER NOT NULL,
+  PRIMARY KEY (consumer, consumer_sha, api, contract_hash, env, policy_hash)
+);
+CREATE INDEX idx_compat_cells_api ON compat_cells (api, env, at);
+`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -869,6 +938,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 22, name: "index the why", up: indexTheWhy },
   { version: 23, name: "efficiency", up: efficiency },
   { version: 24, name: "hosts and deploys", up: hostsAndDeploys },
+  { version: 25, name: "cross-project change-sets", up: crossProjectChangesets },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

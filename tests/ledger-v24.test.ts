@@ -34,7 +34,7 @@ describe("F.2 migration v24", () => {
     old.close();
 
     const db = new Database(path);
-    expect(migrate(db, { path })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
+    expect(migrate(db, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V - 1, to: V, backup: `${path}.bak-v${V - 1}` });
     expect(existsSync(`${path}.bak-v${V - 1}`)).toBe(true);
     expect(tables.map((t) => count(db, t))).toEqual(before);
     for (const t of ["hosts", "deploys", "policy_rules"]) expect(count(db, t)).toBe(0);
@@ -52,7 +52,7 @@ describe("F.2 migration v24", () => {
     db.close();
 
     const again = new Database(path);
-    expect(migrate(again, { path })).toEqual({ from: V, to: V, backup: undefined });
+    expect(migrate(again, { path, migrations: MIGRATIONS.filter((x) => x.version <= V) })).toEqual({ from: V, to: V, backup: undefined });
     again.close();
   });
 });

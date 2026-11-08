@@ -1674,7 +1674,7 @@ list made only of such lines would look finished before it starts. §22 maps eac
 rollout (§16) is the operator's and has no boxes.
 
 - [x] T1 (F) Domain types and the three config readers, every switch off by default — §3.1, §13; AC F.3
-- [ ] T2 (F) Ledger v25 migration: catalogue versions, change-sets, legs, cells, the todo leg link and its unique index — §11; AC F.1
+- [x] T2 (F) Ledger v25 migration: catalogue versions, change-sets, legs, cells, the todo leg link and its unique index — §11; AC F.1
 - [ ] T3 (F) Ledger v25 methods — §11; AC F.2
 
 **Checkpoint F:** tsc + tests green, commit
