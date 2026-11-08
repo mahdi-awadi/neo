@@ -7,17 +7,18 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
-import type { Ledger } from "../ledger";
+import type { AttentionDraft, Ledger } from "../ledger";
 import type { Registry } from "../registry";
 import type { GitRead } from "../git-read";
 import type { ReposCfg } from "../history/defaults";
 import type { RepoTarget } from "../history/repo-feed";
 import { autoMemoryDir } from "../memory-dir";
-import { reconcileScan } from "../attention";
+import { raise, reconcileScan } from "../attention";
+import { ENVIRONMENTS, type DeployTarget } from "../deploy-types";
 import type { AttentionCfg } from "./engine";
 import { gitDrafts, type ProjectCfg } from "./git";
 import { DEFAULT_GITHUB_CFG, githubDrafts } from "./github";
-import { probeDeploy, probeHealth, type DeployMeta, type Fetcher } from "./probe";
+import { probeDeploy, probeHealth, type DeployMeta, type Fetcher, type ProbeMeta } from "./probe";
 import type { PrCfg } from "../pr-cfg";
 import { syncLinks, type LinkSyncDeps } from "../pr-links";
 import type { PrFacts, PrLink } from "../pr-types";
@@ -38,6 +39,12 @@ export interface ScanDeps {
   probeTimeoutMs?: number;
   /** The probes' HTTP seam (default: global fetch). */
   fetch?: Fetcher;
+  /** The project's deploy targets from the registry (W5 T22, ADR-0095). A project with none is probed from its
+   *  top-level fields exactly as before; with some, each environment is probed and the primary is mirrored to the
+   *  old `probe:<project>` / `deploy:<project>` keys. Absent = none. */
+  deployTargets?: (project: string) => readonly DeployTarget[];
+  /** `deploy.undeployedNoticeHours`, read live; 0 or absent = no `undeployed` item. */
+  undeployedNoticeHours?: () => number;
   /** The `pr` config, read live (ADR-0097). Absent = the defaults, which are off: no link step. */
   pr?: () => PrCfg;
   /** The customer-lineage check of the link rule (default: the history firewall over the ledger). */
@@ -114,6 +121,10 @@ export async function runScan(d: ScanDeps): Promise<void> {
     if (scanned.has(project)) continue;
     d.ledger.deleteMeta(`probe:${project}`);
     d.ledger.deleteMeta(`deploy:${project}`);
+    for (const env of ENVIRONMENTS) {
+      d.ledger.deleteMeta(`probe:${project}:${env}`);
+      d.ledger.deleteMeta(`deploy:${project}:${env}`);
+    }
   }
   // A repo that is gone (deleted or moved): nothing there needs the operator any more.
   for (const source of ["git", "github"] as const) {
@@ -184,6 +195,8 @@ async function linkStep(d: ScanDeps, pr: PrCfg, folder: string, project: string,
 async function runProbes(d: ScanDeps, folder: string, project: string, cfg: ScanDeps["projects"][string], tracked: string[]): Promise<void> {
   const timeoutMs = d.probeTimeoutMs ?? DEFAULT_GITHUB_CFG.callTimeoutMs;
   const now = d.now();
+  const targets = d.deployTargets?.(project) ?? [];
+  if (targets.length) return runEnvProbes(d, folder, project, cfg, tracked, targets, timeoutMs);
   const [health, deploy] = await Promise.all([
     cfg.healthUrl ? probeHealth({ url: cfg.healthUrl, timeoutMs, now, ...(d.fetch ? { fetch: d.fetch } : {}) }) : undefined,
     cfg.deployedVersionUrl ? probeDeploy({ read: d.read, folder, cfg, branch: cfg.deployBranch ?? tracked[0], timeoutMs, now, ...(d.fetch ? { fetch: d.fetch } : {}) }) : undefined,
@@ -198,6 +211,80 @@ async function runProbes(d: ScanDeps, folder: string, project: string, cfg: Scan
     d.ledger.setMeta(`deploy:${project}`, deploy, now);
   }
   else d.ledger.deleteMeta(`deploy:${project}`);
+}
+
+/** The probes of a project with environments (spec 8.11): per environment `probe:<p>:<env>` and `deploy:<p>:<env>`,
+ *  one `deploy_seen` (with `env`, `by: "probe"`) per new sha, the primary mirrored to the old keys so every existing
+ *  reader works unchanged, then the `undeployed` housekeeping items. An environment no longer configured loses its rows.
+ *  The engine alone calls the endpoints; a probe row holds a status or an error, never an answer body. */
+async function runEnvProbes(
+  d: ScanDeps, folder: string, project: string, cfg: ScanDeps["projects"][string], tracked: string[],
+  targets: readonly DeployTarget[], timeoutMs: number,
+): Promise<void> {
+  const now = d.now();
+  const fetchOpt = d.fetch ? { fetch: d.fetch } : {};
+  const health = new Map<string, ProbeMeta>();
+  const deploys = new Map<string, DeployMeta>();
+  await Promise.all(targets.map(async (t) => {
+    const [h, v] = await Promise.all([
+      t.healthUrl ? probeHealth({ url: t.healthUrl, timeoutMs, now, ...fetchOpt }) : undefined,
+      t.deployedVersionUrl
+        ? probeDeploy({
+          read: d.read, folder, branch: t.fromBranch ?? cfg.deployBranch ?? tracked[0], timeoutMs, now, ...fetchOpt,
+          cfg: { deployedVersionUrl: t.deployedVersionUrl, ...(t.deployedVersionPath ? { deployedVersionPath: t.deployedVersionPath } : {}) },
+        })
+        : undefined,
+    ]);
+    if (h) health.set(t.env, h);
+    if (v) deploys.set(t.env, v);
+  }));
+  for (const env of ENVIRONMENTS) {
+    const h = health.get(env);
+    const v = deploys.get(env);
+    if (h) d.ledger.setMeta(`probe:${project}:${env}`, h, now); else d.ledger.deleteMeta(`probe:${project}:${env}`);
+    if (v) {
+      const last = d.ledger.deployHistory(project, 1, env)[0]?.to;
+      if (!v.error && v.sha && v.sha !== last) d.ledger.recordDeploySeen(project, folder, last, v.sha, now, v.branch, { env, by: "probe" });
+      d.ledger.setMeta(`deploy:${project}:${env}`, v, now);
+    } else d.ledger.deleteMeta(`deploy:${project}:${env}`);
+  }
+  const primary = targets.find((t) => t.primary)?.env;
+  const ph = primary ? health.get(primary) : undefined;
+  const pv = primary ? deploys.get(primary) : undefined;
+  if (ph) d.ledger.setMeta(`probe:${project}`, ph, now); else d.ledger.deleteMeta(`probe:${project}`);
+  if (pv) d.ledger.setMeta(`deploy:${project}`, pv, now); else d.ledger.deleteMeta(`deploy:${project}`);
+  await undeployedItems(d, folder, project, deploys, now);
+}
+
+/** `undeployed` housekeeping, one per environment whose oldest undeployed commit is older than
+ *  `deploy.undeployedNoticeHours` (0 or unset = off). It resolves when the count reaches 0 or the notice is off. An
+ *  environment whose probe or git read failed is not judged: its item stays as it is (a failed read resolves nothing). */
+async function undeployedItems(d: ScanDeps, folder: string, project: string, deploys: Map<string, DeployMeta>, now: number): Promise<void> {
+  const hours = d.undeployedNoticeHours?.() ?? 0;
+  const want = new Map<string, AttentionDraft>();
+  const unjudged = new Set<string>();
+  if (hours > 0) {
+    for (const [env, v] of deploys) {
+      if (v.error || !v.sha || typeof v.undeployed !== "number" || !v.branch) { unjudged.add(env); continue; }
+      if (v.undeployed === 0) continue;
+      const log = await d.read.git(folder, ["log", "--format=%ct", `${v.sha}..${v.branch}`]);
+      const times = log.ok ? log.out.split("\n").map((l) => Number(l.trim())).filter((n) => Number.isFinite(n) && n > 0) : [];
+      if (!times.length) { unjudged.add(env); continue; }
+      const ageH = (now - Math.min(...times) * 1000) / HOUR;
+      if (ageH < hours) continue;
+      want.set(env, {
+        project, folder, source: "deploy", kind: "undeployed", key: env, severity: "low",
+        title: `${project}: ${v.undeployed} ${v.undeployed === 1 ? "commit" : "commits"} not deployed to ${env}`,
+        detail: `${v.branch} is ahead of the ${env} version ${v.sha.slice(0, 7)}; the oldest is ${Math.floor(ageH)} hours old`,
+        facts: { env, count: v.undeployed, hours: Math.floor(ageH) },
+      });
+    }
+  }
+  for (const x of want.values()) raise(d.ledger, x, now);
+  for (const r of d.ledger.attentionRows(project, "deploy")) {
+    if (r.kind !== "undeployed" || r.resolvedAt !== undefined || want.has(r.key) || unjudged.has(r.key)) continue;
+    d.ledger.updateAttention(r.id, { resolvedAt: now });
+  }
 }
 
 function writeMeta(d: ScanDeps, project: string, m: Omit<ScanMeta, "lastScanAt" | "lastGoodAt" | "errorEventAt">, good = false): void {

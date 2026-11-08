@@ -36,6 +36,7 @@ import { type AutoMemoryCfg } from "./learn-cfg";
 import type { RepoTarget } from "./history/repo-feed";
 import type { MemoryViewDeps } from "./memory-dir";
 import { createHash } from "node:crypto";
+import type { DeployTarget, Environment } from "./deploy-types";
 
 /** Recent threads a project view lists (spec §9). */
 const THREADS_SHOWN = 10;
@@ -150,8 +151,11 @@ export interface ProjectGit {
   deployedSha?: string;
   /** The last deployed-version probe failed (configured only): why. */
   deployError?: string;
+  /** Per environment (W5, spec 8.11): the same facts from `deploy:<project>:<env>`. Only with registry environments. */
+  deployEnvs?: Partial<Record<Environment, DeployEnvFacts>>;
   error?: string;
 }
+export type DeployEnvFacts = Pick<ProjectGit, "undeployed" | "deployBranch" | "deployedSha" | "deployError">;
 
 export interface ProjectGithub {
   prs: number;
@@ -305,6 +309,8 @@ export interface ProjectViewDeps {
   probeStaleMs?: number;
   /** cfg.decisionSettle.keepPatterns — who owns a waiting decision (default DEFAULT_KEEP_PATTERNS). */
   keepPatterns?: readonly string[];
+  /** The project's deploy targets (the W5 registry). Absent or empty = no environments: the view is as before. */
+  deployTargets?: (project: string) => readonly DeployTarget[];
 }
 
 /** A probe row is current for this many scan intervals; older, it says nothing (the scan stopped). */
@@ -376,7 +382,8 @@ function common(d: Omit<ProjectViewDeps, "read">, name: string, folder: string, 
       const probe = raw && typeof raw.ok === "boolean" && fresh(raw.at, now, d.probeStaleMs ?? defaultStaleMs()) ? raw : undefined;
       const anyTodo = queue.length > 0 || d.ledger.listTodos({ folder, limit: 1 }).length > 0;
       const hasData = !!session || anyTodo || open.length > 0 || !!scan || !!probe || threads.length > 0;
-      return projectHealth({ healthUrl: d.projects[name]?.healthUrl, probe, needs: needs ? needs.length : 1, hasData });
+      const healthUrl = d.projects[name]?.healthUrl ?? d.deployTargets?.(name).find((t) => t.primary)?.healthUrl;
+      return projectHealth({ healthUrl, probe, needs: needs ? needs.length : 1, hasData });
     },
     "unknown" as ProjectHealth,
   );
@@ -495,7 +502,15 @@ export async function projectView(d: ProjectViewDeps, name: string, now: number)
     folder,
     now: nowPart,
     queue: c.queue,
-    git: { ...(await gitFacts(d.read, folder, cfg)), ...part("deploy", name, () => deployFacts(d.ledger, name, cfg, now, d.probeStaleMs ?? defaultStaleMs()), {}) },
+    git: {
+      ...(await gitFacts(d.read, folder, cfg)),
+      ...part("deploy", name, () => deployFacts(d.ledger, name, cfg, now, d.probeStaleMs ?? defaultStaleMs()), {}),
+      ...part("deployEnvs", name, () => {
+        const envs = (d.deployTargets?.(name) ?? []).map((t) => t.env);
+        const facts = deployEnvFacts(d.ledger, name, envs, now, d.probeStaleMs ?? defaultStaleMs());
+        return Object.keys(facts).length ? { deployEnvs: facts } : {};
+      }, {}),
+    },
     github,
     decisions,
     plans,
@@ -529,6 +544,19 @@ export function deployFacts(ledger: Ledger, name: string, cfg: ProjectCfg, now: 
   if (typeof m.undeployed === "number" && typeof m.sha === "string" && typeof m.branch === "string")
     return { undeployed: m.undeployed, deployBranch: m.branch, deployedSha: m.sha.slice(0, 7) };
   return typeof m.error === "string" ? { deployError: m.error } : {};
+}
+
+/** The deploy facts of each environment, from `deploy:<project>:<env>` rows no older than `staleMs`. An environment with
+ *  no fresh row, or a row that says neither a count nor an error, is left out. */
+export function deployEnvFacts(ledger: Ledger, name: string, envs: readonly Environment[], now: number, staleMs: number): Partial<Record<Environment, DeployEnvFacts>> {
+  const out: Partial<Record<Environment, DeployEnvFacts>> = {};
+  for (const env of envs) {
+    const m = ledger.getMeta(`deploy:${name}:${env}`)?.value as DeployMeta | undefined;
+    if (!m || typeof m !== "object" || !fresh(m.at, now, staleMs)) continue;
+    if (typeof m.undeployed === "number" && typeof m.sha === "string" && typeof m.branch === "string") out[env] = { undeployed: m.undeployed, deployBranch: m.branch, deployedSha: m.sha.slice(0, 7) };
+    else if (typeof m.error === "string") out[env] = { deployError: m.error };
+  }
+  return out;
 }
 
 /** One read that never throws (a throwing reader is a failed read). */
@@ -620,6 +648,8 @@ export function projectDeps(o: {
   read?: GitRead;
   /** cfg.decisionSettle.keepPatterns. */
   keepPatterns?: readonly string[];
+  /** The registry's targets per project (W5); absent = no environments. */
+  deployTargets?: (project: string) => readonly DeployTarget[];
 }): ProjectViewDeps {
   return {
     ledger: o.ledger,
@@ -628,6 +658,7 @@ export function projectDeps(o: {
     projects: o.cfg.projects ?? {},
     neoFolder: o.neoFolder ?? process.cwd(),
     probeStaleMs: PROBE_STALE_SCANS * (o.cfg.github ?? DEFAULT_GITHUB_CFG).scanEveryMs,
+    ...(o.deployTargets ? { deployTargets: o.deployTargets } : {}),
     ...(o.keepPatterns ?? o.cfg.decisionSettle?.keepPatterns ? { keepPatterns: o.keepPatterns ?? o.cfg.decisionSettle!.keepPatterns } : {}),
   };
 }
@@ -703,6 +734,10 @@ export function renderProject(v: ProjectView, now: number, o: { maxLines: number
   if (g.error) L.push(`git error: ${todoTitle(g.error)}`);
   if (g.undeployed !== undefined) L.push(`deploy: ${plural(g.undeployed, "commit")} not deployed (${g.deployBranch} @ ${g.deployedSha} live)`);
   else if (g.deployError) L.push(`deploy: could not read the deployed version (${todoTitle(g.deployError)})`);
+  for (const [env, f] of Object.entries(g.deployEnvs ?? {})) {
+    if (f.undeployed !== undefined) L.push(`deploy (${env}): ${plural(f.undeployed, "commit")} not deployed (${f.deployBranch} @ ${f.deployedSha} live)`);
+    else if (f.deployError) L.push(`deploy (${env}): could not read the deployed version (${todoTitle(f.deployError)})`);
+  }
 
   const gh = v.github;
   const ghParts =

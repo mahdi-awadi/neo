@@ -20,6 +20,7 @@ import { ENGINE_CHAT_ID } from "./trace";
 import type { Ledger, TodoStatus } from "./ledger";
 import type { NeoConfig } from "../config";
 import type { DeployMeta } from "./producers/probe";
+import { ENVIRONMENTS, type Environment } from "./deploy-types";
 
 export interface IncidentTickDeps {
   ledger: Ledger;
@@ -137,7 +138,7 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
         }
         for (const issue of read.issues) {
           const known = d.ledger.incidentByFingerprint(project, issue.fingerprint);
-          const around = known ? undefined : deploysAround(project, issue.firstSeen);
+          const around = known ? undefined : deploysAround(project, issue.firstSeen, s.env);
           const { created, row } = d.ledger.upsertIncidentFromSource(
             { ...issue, project, folder: folder ?? d.neoFolder, source: s.kind, env: s.env, ...(around ?? {}) }, now,
           );
@@ -150,8 +151,9 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
   }
 
   /** The deployed shas before and at `firstSeen`: the newest deploy at or before it, and what it replaced. */
-  function deploysAround(project: string, firstSeen: number): { whatChangedFrom?: string; whatChangedTo?: string } | undefined {
-    const hit = d.ledger.deployHistory(project, DEPLOY_HISTORY_LIMIT).find((h) => h.at <= firstSeen);
+  function deploysAround(project: string, firstSeen: number, env: Environment): { whatChangedFrom?: string; whatChangedTo?: string } | undefined {
+    // The incident's environment: a deploy of another environment is no cause (an env-less legacy row counts for all).
+    const hit = d.ledger.deployHistory(project, DEPLOY_HISTORY_LIMIT, env).find((h) => h.at <= firstSeen);
     if (!hit) return undefined;
     return { ...(hit.from !== undefined ? { whatChangedFrom: hit.from } : {}), whatChangedTo: hit.to };
   }
@@ -162,6 +164,16 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     for (const row of d.ledger.listIncidents({ limit: DERIVE_ROW_LIMIT })) {
       faults.guard("incident.derive", () => deriveOne(row, cfg, inc, contained, now), { project: row.project });
     }
+  }
+
+  /** The deployed-version row for the incident's environment. A project that has per-environment rows is judged only
+   *  by its own environment's row (a dev deploy never marks a prod incident deployed); one without them keeps the
+   *  old `deploy:<project>` key exactly as before. */
+  function deployMetaFor(project: string, env: Environment): DeployMeta | undefined {
+    const own = d.ledger.getMeta(`deploy:${project}:${env}`)?.value as DeployMeta | undefined;
+    if (own) return own;
+    if (ENVIRONMENTS.some((e) => d.ledger.getMeta(`deploy:${project}:${e}`))) return undefined;
+    return d.ledger.getMeta(`deploy:${project}`)?.value as DeployMeta | undefined;
   }
 
   function factsFor(row: IncidentRow, cfg: NeoConfig, contained: Map<string, boolean>): IncidentFacts & { linkedTodos: number } {
@@ -182,7 +194,7 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
       }
     }
     if (row.state === "fix_verified" && row.fixSha) {
-      const m = d.ledger.getMeta(`deploy:${row.project}`)?.value as DeployMeta | undefined;
+      const m = deployMetaFor(row.project, row.env);
       if (m && typeof m.sha === "string" && !m.error) {
         const key = `${row.folder}\0${row.fixSha}\0${m.sha}\0${row.testPath ?? ""}`;
         let has = contained.get(key);

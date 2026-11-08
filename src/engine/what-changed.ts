@@ -6,6 +6,7 @@
 import { z, type ZodRawShape } from "zod";
 import type { Ledger, WindowOrder } from "./ledger";
 import { DEPLOY_SEEN } from "./ledger";
+import type { Environment } from "./deploy-types";
 import type { CommitLine, GitRead, GitResult } from "./git-read";
 import type { WhatChangedCfg } from "./diagnose-cfg";
 import { matchesAny } from "./verify-profile";
@@ -46,11 +47,11 @@ export const WHAT_CHANGED_TOOL = "what_changed";
 export const WHAT_CHANGED_DESCRIPTION =
   "List what changed in a project since a point: commits, dependency, lockfile, config and migration changes " +
   "(.env.example shows key names only), plus Neo's own events (deploys, updater runs, loop fires, approvals, " +
-  "dispatch ends, incidents). `since` is a commit sha, an ISO date, `last-deploy` or `previous-deploy`; `until` " +
+  "dispatch ends, incidents). `since` is a commit sha, an ISO date, `last-deploy`, `last-deploy:<env>` or `previous-deploy`; `until` " +
   "is a sha, a date or `deployed`. Read-only. Use it first when something broke.";
 export const WHAT_CHANGED_ARGS: ZodRawShape = {
   project: z.string().optional().describe("Project name (default: this session's project)."),
-  since: z.string().describe("A commit sha (7-40 hex), an ISO date, `last-deploy` or `previous-deploy`."),
+  since: z.string().describe("A commit sha (7-40 hex), an ISO date, `last-deploy`, `last-deploy:<env>` (dev, staging or prod) or `previous-deploy`."),
   until: z.string().optional().describe("A commit sha, an ISO date or `deployed` (default: HEAD)."),
 };
 
@@ -58,6 +59,7 @@ export const WHAT_CHANGED_ARGS: ZodRawShape = {
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const SEP = "\u001f";
 const SHA_RE = /^[0-9a-f]{7,40}$/;
+const LAST_DEPLOY_ENV_RE = /^last-deploy:(dev|staging|prod)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 /** Fixed facts, not tunables: how much diff text is parsed, how many manifests are read, event-text widths. */
 const UPDATE_RUN = "update_run"; // recorded by the updater (host-wide, not per project)
@@ -202,8 +204,10 @@ export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Prom
   const until = i.until?.trim();
 
   // Input forms first: a bad input never reaches git.
-  const sinceKind = SHA_RE.test(since) ? "sha" : since === "last-deploy" || since === "previous-deploy" ? since : DATE_RE.test(since) ? "date" : undefined;
-  if (!sinceKind) return err("since must be a commit sha (7-40 hex), an ISO date, last-deploy or previous-deploy");
+  const envMatch = LAST_DEPLOY_ENV_RE.exec(since);
+  const sinceEnv = envMatch ? (envMatch[1] as Environment) : undefined;
+  const sinceKind = SHA_RE.test(since) ? "sha" : since === "last-deploy" || since === "previous-deploy" ? since : sinceEnv ? "last-deploy" : DATE_RE.test(since) ? "date" : undefined;
+  if (!sinceKind) return err("since must be a commit sha (7-40 hex), an ISO date, last-deploy, last-deploy:<env> or previous-deploy");
   let sinceMs = 0;
   if (sinceKind === "date") {
     const p = parseDate("since", since, now);
@@ -224,17 +228,17 @@ export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Prom
   const repo = probe.ok && probe.out.trim() === "true";
   if (!repo) notes.push(/not a git repository/i.test(probe.err ?? "") ? "not a git repository" : failNote("repository check", probe));
 
-  const deployed = (): { sha: string; at: number } | undefined => {
-    const hist = d.ledger.deployHistory(i.project, 1)[0];
-    const meta = d.ledger.getMeta(`deploy:${i.project}`)?.value;
+  const deployed = (env?: Environment): { sha: string; at: number } | undefined => {
+    const hist = d.ledger.deployHistory(i.project, 1, env)[0];
+    const meta = d.ledger.getMeta(env ? `deploy:${i.project}:${env}` : `deploy:${i.project}`)?.value;
     const m = isRec(meta) ? meta : {};
     const sha = typeof m.sha === "string" && m.sha ? m.sha : hist?.to;
     if (!sha) return undefined;
-    const seen = d.ledger.deployHistory(i.project, 50).find((h) => h.to === sha);
+    const seen = d.ledger.deployHistory(i.project, 50, env).find((h) => h.to === sha);
     const at = seen?.at ?? (typeof m.at === "number" ? m.at : undefined);
     return at === undefined ? undefined : { sha, at };
   };
-  const noDeploy = `no deploy recorded for ${i.project}`;
+  const noDeploy = `no deploy recorded for ${i.project}${sinceEnv ? ` in ${sinceEnv}` : ""}`;
 
   // A sha known to the ledger or the caller, resolved to a full commit when we can read the repo.
   const resolveSha = async (sha: string, what: string): Promise<{ end: Omit<WindowEnd, "label"> } | { error: string }> => {
@@ -265,7 +269,7 @@ export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Prom
     from = { sha: r.sha, at: sinceMs, label: dayOf(sinceMs) };
     fromSha = r.sha;
   } else if (sinceKind === "last-deploy") {
-    const dep = deployed();
+    const dep = deployed(sinceEnv);
     if (!dep) return err(noDeploy);
     const r = await resolveSha(dep.sha, `deployed ${short(dep.sha)}`);
     if ("error" in r) return err(r.error.replace(/^unknown commit/, "deployed commit is not in this repository:"));
