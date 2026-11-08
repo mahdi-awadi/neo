@@ -580,7 +580,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
   async function runRevisionCheck(row: DeployRow, baseSha: string): Promise<void> {
     const fail = (text: string): Promise<void> => failCheck(row, text);
     try {
-      const out = await d.hub.verifyRevision({ deployId: row.id, project: row.project, folder: row.folder, sha: row.sha, baseSha });
+      const out = await d.hub.verifyRevision({ deployId: row.id, project: row.project, folder: row.folder, sha: row.sha, baseSha, env: row.env });
       const accepted = d.policyHash(row.folder);
       if (out.result !== "pass") return await fail(out.reason || `the checks did not pass (${out.result})`);
       if (out.headSha !== row.sha) return await fail("the checks ran on another commit");

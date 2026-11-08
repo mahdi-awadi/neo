@@ -43,6 +43,8 @@ const HOST_KEY_TYPES: ReadonlySet<string> = new Set(
 );
 const RANK: Record<Environment, number> = { dev: 0, staging: 1, prod: 2 };
 const NAME_RE = /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/;
+/** An ssh login name: no leading "-" (it would be read as an ssh option), no spaces or shell characters. */
+const SSH_USER = /^[A-Za-z_][A-Za-z0-9._-]{0,31}$/;
 const IPV6_RE = /^[0-9a-f:.]+$/;
 const isEnv = (s: unknown): s is Environment => typeof s === "string" && (ENVIRONMENTS as readonly string[]).includes(s);
 const isHostName = (n: string): boolean => NAME_RE.test(n) || (n.includes(":") && IPV6_RE.test(n));
@@ -77,6 +79,7 @@ export function createProjectRegistry(
     }
     const s = h.ssh;
     if (!s?.address || !s.key || !s.hostKey) { bad(`host ${name}: a remote host needs ssh.address, ssh.key and ssh.hostKey; dropped`); return undefined; }
+    if (!SSH_USER.test(s.user)) { bad(`host ${name}: ssh.user must be a plain account name (letters, digits, . _ -; no leading -); dropped`); return undefined; }
     if (!isAbsolute(s.key) || s.key.split("/").includes("..")) { bad(`host ${name}: ssh.key must be a full path; dropped`); return undefined; }
     if (!d.isSecretPath(s.key)) { bad(`host ${name}: ssh.key is not a path the secret guard protects (use a file directly in a .ssh folder, or a key-file name); dropped`); return undefined; }
     if (!hostKeyOk(s.hostKey)) { bad(`host ${name}: ssh.hostKey must be "<type> <base64>" with a known key type; dropped`); return undefined; }

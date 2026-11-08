@@ -25,7 +25,12 @@ import { openTrustStore } from "../src/engine/trust";
 import { dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
 import type { RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
-import { answerDecision } from "../src/engine/reply-routing";
+import { routeAnswer } from "../src/engine/reply-routing";
+/** What every answer gesture does since ADR-0102: `claimDecision` closes the row (card-actions), `routeAnswer` routes. */
+const answerDecision = (deps: Parameters<typeof routeAnswer>[0], dec: Parameters<typeof routeAnswer>[1], answer: string, chatId: number) => {
+  deps.ledger.resolveDecision(dec.id, answer);
+  return routeAnswer(deps, dec, answer, chatId);
+};
 import { dashboardSnapshot } from "../src/engine/dashboard";
 import { handleCommand } from "../src/engine/commands";
 

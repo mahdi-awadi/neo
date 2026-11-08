@@ -68,7 +68,7 @@ export function handoffText(i: HandoffInput, cfg: HandoffCfg): string {
     L.push(`- ${plain(u.key)}: project ${plain(u.project)}, role ${u.role}, verified commit ${plain(u.head).slice(0, 40)}`);
     for (const f of u.live) L.push(`  live ${liveLine(f)}`);
   }
-  L.push("", "## The contract change");
+  L.push("", "## The contract change", DATA_LINE);
   if (!i.contractDiff.length) L.push("(no contract change)");
   for (const d of i.contractDiff) {
     L.push(`API ${plain(d.api)}, file ${plain(d.path)}, from ${d.from ? plain(d.from).slice(0, 12) : "(new)"} to ${plain(d.to).slice(0, 12)}`);

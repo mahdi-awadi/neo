@@ -27,3 +27,10 @@ export function numbersLtrText(text: string): string {
 export function ltrIsolate(s: string | number): string {
   return `\u2066${s}\u2069`;
 }
+
+/** Worker-supplied text as one safe line: control characters (line breaks included), the Unicode line and paragraph
+ *  separators and every bidi mark (embeddings, overrides, isolates, LRM/RLM/ALM) each become a space, so a worker
+ *  cannot forge a line or reorder text on an approval card. */
+export function stripControl(s: string): string {
+  return s.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+}

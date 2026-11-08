@@ -101,7 +101,7 @@ export function contractDepsOf(d: ContractWiringDeps): () => ContractCtxDeps {
       try {
         const folder = graph.entry(project)?.folder;
         if (!folder) return undefined;
-        const r = await liveShaOf(env, project, folder, e);
+        const r = await liveShaOf(env, project, folder, e, "provider");
         return r === "na" || r === "unknown" ? undefined : r.sha;
       } catch (err) {
         faults.report("changeset.liveSha", err, { project });
@@ -217,7 +217,7 @@ export function compatChecker(d: CompatCheckDeps): NonNullable<CommandDeps["comp
       let ran = 0;
       let left = 0;
       for (const e of envs) {
-        const pl = await liveShaOf(d, prov.project, pfolder, e);
+        const pl = await liveShaOf(d, prov.project, pfolder, e, "provider");
         if (pl === "na") continue;
         if (pl === "unknown") { notes.push(`${prov.project} in ${e}: the live version is unknown`); continue; }
         const text = await contractAt(d.git, pfolder, pl.sha, prov.api.contract, cfg.maxFileBytes);

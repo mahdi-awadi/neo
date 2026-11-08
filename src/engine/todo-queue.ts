@@ -253,7 +253,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const reverifying = new Set<number>();
   /** A todo handed on to a continuation: what was linked to it (a project note's → todo, ADR-0043)
    *  follows the work, so the continuation's done end resolves it. Contained. */
-  const carryLinks = (from: number, to: number): void => void faults.guard("todo.carryLinks", () => ledger.relinkAttentionTodo(from, to), { todo: from });
+  const carryLinks = (from: number, to: number): void => void faults.guard("todo.carryLinks", () => { ledger.relinkAttentionTodo(from, to); ledger.moveLegLink(from, to); }, { todo: from });
   /** Answers to a run's decision that arrived while its handoff was still running (order → answers):
    *  folded into the continuation, so the answer is never lost and no second session starts (ADR-0029). */
   const earlyAnswers = new Map<string, string[]>();

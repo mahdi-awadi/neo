@@ -43,13 +43,15 @@ import { createConsoleI18n, isLang, LANGS, type Lang } from "./web/i18n";
 import { BRAND, ICONS, iconType } from "./web/brand";
 import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
+import { WEB_CHAT } from "../engine/chats";
 
-const WEB_CHAT_ID = 0; // the web operator's session-routing key (Telegram ids are never 0)
 const COOKIE = "neo_session";
 
 export interface WebAppDeps {
   /** The daemon's one escalation desk (ADR-0102); absent → the channel keeps its own, for the console only. */
   desk?: import("../engine/escalation").EscalationDesk;
+  /** The daemon's one action path (ADR-0102); absent → the channel keeps its own. */
+  cards?: import("../engine/card-actions").CardActions;
   engine: EngineDeps; // cfg, ledger, registry, meter, start? — shared with Telegram
   usage?: UsageMeter; // measured subscription usage (for /usage)
   botToken: string;
@@ -102,7 +104,7 @@ export interface WebApp {
 
 export function createWebApp(deps: WebAppDeps): WebApp {
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const channel: WebChannel = createWebChannel({ ...(deps.desk ? { desk: deps.desk } : {}), engine: deps.engine, chatId: WEB_CHAT_ID, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+  const channel: WebChannel = createWebChannel({ ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
@@ -431,7 +433,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         return Response.json({ ok: false, error: "id + answer, picks or acknowledge: true required" }, { status: 400, ...NO_STORE });
       }
       return Response.json(
-        await channel.answerDecision(body.id, { ...(typeof body.answer === "string" ? { answer: body.answer } : {}), ...(body.acknowledge === true ? { acknowledge: true } : {}), ...(picks ? { picks } : {}) }),
+        await channel.answerDecision(body.id, { ...(typeof body.answer === "string" ? { answer: body.answer } : {}), ...(body.acknowledge === true ? { acknowledge: true } : {}), ...(picks ? { picks } : {}) }, sessionUser(req) ?? 0),
         NO_STORE,
       );
     }
@@ -553,7 +555,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const body = (await req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown };
       const ok =
         typeof body.id === "string" &&
-        channel.resolveApproval(body.id, body.decision === "allow" ? "allow" : "deny");
+        (await channel.resolveApproval(body.id, body.decision === "allow" ? "allow" : "deny", sessionUser(req) ?? 0));
       return Response.json({ ok });
     }
 

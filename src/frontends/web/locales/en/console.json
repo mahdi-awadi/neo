@@ -691,7 +691,8 @@
       "catalog_conflict": "Name or API claimed twice",
       "changeset_not_live": "Change step not live",
       "compat_broken": "Live versions do not fit",
-      "compat_unchecked": "No contract checks"
+      "compat_unchecked": "No contract checks",
+      "changeset_removal_kept": "Removal commit still on the branch"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -772,7 +773,8 @@
       "catalog_conflict": "{{name}} is claimed by {{project}} and also by {{others}}. Neither counts until only one claims it, so no change-set can rest on it.",
       "changeset_not_live": "{{ref}} ({{project}}) is ready but not live in {{env}} after {{hours}} hours. Its commit is on {{branch}}; {{env}} runs from {{base}}. Make it live there, or cancel the change-set.",
       "compat_broken": "{{project}} at {{from}} does not work with {{name}} as {{others}} serves it at {{to}} in {{env}}. Both are live now. The item clears when a later check passes.",
-      "compat_unchecked": "{{project}} consumes {{name}} but has no consumer-side contract check for it in {{env}}, so Neo cannot tell if a provider change breaks it. The item clears when a check covers it."
+      "compat_unchecked": "{{project}} consumes {{name}} but has no consumer-side contract check for it in {{env}}, so Neo cannot tell if a provider change breaks it. The item clears when a check covers it.",
+      "changeset_removal_kept": "{{ref}} ({{project}}): you kept both forms, but its removal commit {{sha}} is still on {{branch}}. Revert it before you push, or the old form goes away when you do."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -853,7 +855,8 @@
       "catalog_cycle": "Remove one dependency in the cycle. Snooze or dismiss hides this item.",
       "changeset_not_live": "Push or merge the branch yourself with your approval so the pipeline puts it live. Snooze or dismiss hides this item.",
       "compat_broken": "Fix the consumer or roll the provider back. The check runs again by itself. Snooze or dismiss hides this item.",
-      "compat_unchecked": "A worker adds a consumer-side contract check to the project. Snooze or dismiss hides this item."
+      "compat_unchecked": "A worker adds a consumer-side contract check to the project. Snooze or dismiss hides this item.",
+      "changeset_removal_kept": "Revert the commit yourself (git revert {{sha}}) before any push, then dismiss this item. Neo reverts and pushes nothing."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",
@@ -882,6 +885,31 @@
   "toast": {
     "done": "Done",
     "failed": "That did not work. Try again."
+  },
+  "card": {
+    "surface": { "telegram": "Telegram", "web": "the console", "company": "the company", "engine": "the engine" },
+    "age": { "seconds": "{{n}} s", "minutes": "{{n}} min", "hours": "{{n}} h", "days": "{{n}} d" },
+    "result": {
+      "allowed": "Allowed",
+      "denied": "Denied",
+      "answered": "Answered",
+      "resuming": "Answered — resuming {{project}}",
+      "acknowledged": "Acknowledged",
+      "done": "Done",
+      "drafting": "Drafting a reply",
+      "sendAsked": "Waiting for Allow or Deny to send",
+      "already": "Already answered: {{answer}} — on {{surface}}, {{age}} ago",
+      "busy": "Another action on this card is running — on {{surface}}",
+      "changed": "This card changed. Open it again.",
+      "gone": "Nothing to answer here any more.",
+      "notWaiting": "No longer waiting: the command that asked has stopped.",
+      "useAllowDeny": "Use Allow or Deny on the approval card.",
+      "usePlanButtons": "A plan is approved or dropped with its own buttons.",
+      "ackOnly": "An alert is acknowledged, not answered.",
+      "refused": "Refused.",
+      "unavailable": "Not available right now.",
+      "invalid": "That input is not valid."
+    }
   },
   "pins": {
     "title": "Pinned — needs you",
@@ -1441,6 +1469,9 @@
       "change": "Change: {{title}}.",
       "detail": "{{detail}}",
       "waitingOn": "Waiting on it: {{projects}}."
+    },
+    "reply": {
+      "keptWithCommit": "Both forms are kept, but the removal commit {{sha}} is still on the branch of {{project}}. Revert it before you push: Neo reverts nothing. One item in Needs you tracks it."
     }
   },
   "mem": {

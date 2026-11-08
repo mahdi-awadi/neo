@@ -241,7 +241,7 @@ describe("Telegram", () => {
     expect(t.calls.some((c) => c.method === "editMessageReplyMarkup")).toBe(true);
 
     await t.press(`esc:d:${id}`); // the second tap: already answered
-    expect(t.calls.find((c) => c.method === "answerCallbackQuery")?.payload.text).toMatch(/No longer pending/);
+    expect(t.calls.find((c) => c.method === "answerCallbackQuery")?.payload.text).toMatch(/Already answered: allow — on Telegram/);
     expect(t.f.ledger.decisionById(id)!.answer).toBe("allow");
 
     await t.press(`a:${crypto.randomUUID()}`);

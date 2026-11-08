@@ -30,7 +30,7 @@ const cell = (project: string, withKey = true): CompatCellPlan =>
 
 interface H {
   runner: DeployRunnerWithIdle; ledger: Ledger; folder: string; posts: DeployRow[]; notes: string[]; runs: string[]; plans: number;
-  set: { cells?: CompatCellPlan[]; enabled: boolean; planThrows: boolean; runResult: Record<string, string>; runThrows: Set<string>; revision: number };
+  set: { cells?: CompatCellPlan[]; enabled: boolean; planThrows: boolean; runResult: Record<string, string>; runThrows: Set<string>; revision: number; revisionEnv?: string | undefined };
 }
 let h: H;
 
@@ -62,7 +62,7 @@ function build(withCompat = true): H {
     ledger, registry,
     transport: { async call() { return { ok: true, res: { v: 1, ok: true, verb: "status", opId: "x", data: statusData, shim: { version: "1.2.0", build: "b" } } }; } } as never,
     async resolveImage(repo) { return { repo, digest: D("a"), revision: SHA }; },
-    hub: { freeze: (() => { throw new Error("unused"); }) as never, async verifyRevision() { set.revision++; return { result: "pass", reason: "ok", headSha: SHA, policyHash: "ph", id: 77 } as never; } },
+    hub: { freeze: (() => { throw new Error("unused"); }) as never, async verifyRevision(i: { env?: string }) { set.revision++; set.revisionEnv = i.env; return { result: "pass", reason: "ok", headSha: SHA, policyHash: "ph", id: 77 } as never; } },
     git: { revParse: (_f, r) => (r === SHA.slice(0, 7) || r === SHA ? SHA : undefined), isAncestor: () => true, changedFiles: () => ["src/a.ts"], recent: () => [SHA] },
     cards: { async post(r) { posts.push(r); return { chatId: 1, messageId: 100 + posts.length }; }, async edit() {}, async note(_r, t) { notes.push(t); } },
     ...(withCompat ? { compat } : {}),
@@ -167,6 +167,14 @@ describe("compatibility step on proposals (AC 6.4.9)", () => {
     expect(h.set.revision).toBe(1);
     expect(row.manifest.compatibility![0]!.result).toBe("pass");
     expect("verificationId" in row.manifest.evidence).toBe(true);
+  });
+
+  test("the revision check is told the row's environment (its contract baseline is that environment's)", async () => {
+    h.set.cells = [cell("shop-web")];
+    await h.runner.propose(input(), OP);
+    await h.runner.idle();
+    expect(h.set.revision).toBe(1);
+    expect(h.set.revisionEnv).toBe("prod");
   });
 
   test("a plan that throws refuses the proposal (fail closed)", async () => {

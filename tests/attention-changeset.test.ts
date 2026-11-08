@@ -50,6 +50,7 @@ test("each new kind has a badge, a reason and a next step in EN and AR, and its 
     changeset_not_live: { ref: "cs-12 step 2", project: "shop-web", env: "prod", hours: 50, branch: "feature", base: "main" },
     compat_broken: { project: "shop-web", from: "a1b2c3d", name: "shop-api", others: "shop", to: "9f8e7d6", env: "prod" },
     compat_unchecked: { project: "shop-web", name: "shop-api", env: "prod" },
+    changeset_removal_kept: { ref: "cs-12 step 3", project: "shop", sha: "a1b2c3d", branch: "main" },
   };
   for (const [kind, f] of Object.entries(facts)) {
     for (const cat of [EN, AR]) {

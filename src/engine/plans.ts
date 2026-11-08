@@ -903,6 +903,9 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
     restore(); // refused or held: nothing runs, the plan stays where it was
     return { ok: false, text };
   }
+  // A change-set leg whose worker wrote this plan: the build carries the leg now (its verdict moves the leg).
+  const planner = plan.orderId ? ledger.todoByOrder(plan.orderId) : undefined;
+  if (planner && planner.id !== todo.id && planner.changesetLegId !== undefined) ledger.moveLegLink(planner.id, todo.id);
   // The build is its own todo now: no writer waits on the plan any more.
   setStatus(() => ({ status: "executing", todoId: todo.id, heldAt: undefined }));
   answerCard(deps, plan, "execute");

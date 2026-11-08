@@ -306,7 +306,7 @@ export function routeAnswer(deps: FolderDeliveryDeps & { parked?: (dec: Pick<Dec
 ```
 Until Task 4, the plan, attention, tool and inbox kinds answer `unavailable`.
 
-- [ ] **Step 1: Write the failing tests in `tests/card-actions.test.ts`.** The decision race in full:
+- [x] **Step 1: Write the failing tests in `tests/card-actions.test.ts`.** The decision race in full:
 
 ```ts
 test("decision race: one resume; the loser is already with the winner's answer, surface and time", async () => {
@@ -340,18 +340,18 @@ test("decision race: one resume; the loser is already with the winner's answer, 
   - "resultText renders each code from the EN catalogue with its params and the detail".
   - Telegram: "a decision tap, a Submit, an Other answer and a reply to the card each call apply once with a telegram
     actor"; "a reply to an approval card answers use Allow or Deny and leaves it open".
-- [ ] **Step 2: Run `bun test tests/card-actions.test.ts`.** Expected: FAIL (the module does not exist).
-- [ ] **Step 3: Write the core of `card-actions.ts`:** field checks, the single-flight map (plan, attention, tool and
+- [x] **Step 2: Run `bun test tests/card-actions.test.ts`.** Expected: FAIL (the module does not exist).
+- [x] **Step 3: Write the core of `card-actions.ts`:** field checks, the single-flight map (plan, attention, tool and
   inbox subjects only), the journal row, the result, contained faults (spec §3.3).
-- [ ] **Step 4: Write the escalation and decision handlers** (spec §3.4), `routeAnswer`, the resumers (§3.6), and
+- [x] **Step 4: Write the escalation and decision handlers** (spec §3.4), `routeAnswer`, the resumers (§3.6), and
   `card-text.ts`'s `resultText`.
-- [ ] **Step 5: Switch Telegram's escalation and decision taps, its Other answer and its reply-to-card path to
+- [x] **Step 5: Switch Telegram's escalation and decision taps, its Other answer and its reply-to-card path to
   `apply`;** delete `answerAndResume`; register the resumer `{ surface: "telegram", owns: (c) => c !== WEB_CHAT, run }`.
-- [ ] **Step 6: Make the web channel's `resolveApproval` and `answerDecision` thin calls to `apply`;** register
+- [x] **Step 6: Make the web channel's `resolveApproval` and `answerDecision` thin calls to `apply`;** register
   `{ surface: "web", owns: (c) => c === WEB_CHAT, run }`.
-- [ ] **Step 7: Build `createCardActions` in `src/daemon.ts`** and give it to both frontends.
-- [ ] **Step 8: Run** `bun test tests/card-actions.test.ts tests/decision-answer.test.ts tests/web-channel.test.ts tests/engine-decisions.test.ts tests/raise-decision.test.ts` plus the Telegram decision tests, and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 9: Commit:** `feat(cards): one action path for escalations and decisions (ADR-0102)`.
+- [x] **Step 7: Build `createCardActions` in `src/daemon.ts`** and give it to both frontends.
+- [x] **Step 8: Run** `bun test tests/card-actions.test.ts tests/decision-answer.test.ts tests/web-channel.test.ts tests/engine-decisions.test.ts tests/raise-decision.test.ts` plus the Telegram decision tests, and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 9: Commit:** `feat(cards): one action path for escalations and decisions (ADR-0102)`.
 
 ---
 

@@ -145,7 +145,7 @@ test("Approve & build on a held plan answers its decision, resumes the worker, a
   expect(r.calls.find((c) => c.method === "answerCallbackQuery")?.payload.text).toBe("Approved — the worker that wrote it builds it now");
   // The same path as any decision answer: resolved with the approval brief, then the resume.
   expect(r.ledger.decisionById(p.decisionId!)).toMatchObject({ status: "answered", answer: expect.stringContaining("Approved by the operator. Execute the plan at plans/a.md") });
-  expect(r.calls.some((c) => c.method === "sendMessage" && c.payload.text === "✅ answered — resuming gold.")).toBe(true);
+  // The separate "answered — resuming" message is gone (ADR-0102): the card's answer line says it (Task 5).
   expect(r.edits).toEqual([{ messageId: 9, actions: ["done", "drop"], caption: expect.stringContaining("🔨 building") }]);
 });
 

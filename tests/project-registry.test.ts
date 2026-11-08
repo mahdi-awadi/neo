@@ -31,6 +31,13 @@ describe("host rules (AC F.4, registry half)", () => {
     expect(r.hosts().map((h) => h.name)).toEqual(["prod-1", "here"]);
     expect(r.host("prod-1")?.ssh?.key).toBe(KEY);
   });
+  test("an ssh user that is not a plain account name is dropped (no ssh option smuggling)", () => {
+    for (const user of ["-oProxyCommand=x", "a b", "a;b", "", "root\n"]) {
+      const r = make({ hosts: { a: remote("prod", {}, { user }) }, projects: {} });
+      expect(r.host("a")).toBeUndefined();
+      expect(r.problems()).toHaveLength(1);
+    }
+  });
   test("a key in a .ssh subfolder is dropped with one line", () => {
     const r = make({ hosts: { a: remote("prod", {}, { key: "/root/.ssh/sub/k" }) }, projects: {} });
     expect(r.hosts()).toEqual([]);

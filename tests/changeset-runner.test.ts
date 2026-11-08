@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import type { CatalogEntry } from "../src/engine/catalog";
 import { DEFAULT_CHANGESETS_CFG, type ChangesetsCfg } from "../src/engine/changeset-cfg";
 import {
-  createChangesetRunner, createDeployCompat, evaluateGate, legDecisionRef, parseLegRef, approvalRef,
+  createChangesetRunner, createDeployCompat, evaluateGate, legDecisionRef, parseLegRef, approvalRef, liveShaOf,
   type ChangesetRunnerWithIdle, type LegSubmit,
 } from "../src/engine/changeset-runner";
 import { answerEngineDecision, openEngineDecision, type EngineDecisionDeps } from "../src/engine/engine-decisions";
@@ -18,6 +18,7 @@ import { nodeHandoffIo, type HandoffIo } from "../src/engine/handoff";
 import { openLedger, type ChangesetRow, type Ledger, type LegRow } from "../src/engine/ledger";
 import { createLiveGit, type LiveDeps } from "../src/engine/live-facts";
 import { buildGraph, type AcceptedCatalog } from "../src/engine/project-graph";
+import { attentionClass } from "../src/engine/needs-you";
 import { DEFAULT_CONTRACTS_CFG, type ContractsCfg } from "../src/engine/verify-cfg";
 import type { CellResult } from "../src/engine/verify-hub";
 import type { DeployTarget, Environment } from "../src/engine/deploy-types";
@@ -56,7 +57,7 @@ interface World {
   said: Array<{ text: string; priority?: string }>; submits: LegSubmit[]; cells: Array<{ consumer: string; env: string; sha: string }>;
   cellResult: Record<string, CellResult["result"]>; clock: { t: number }; cfg: ChangesetsCfg; contracts: ContractsCfg;
   folders: Record<string, string>; targets: Record<string, Partial<DeployTarget>>; proposals: Array<{ p: ProposeInput; c: Caller }>;
-  proposeReply: { ok: boolean }; gitCalls: string[][]; handoffIo: HandoffIo; accepted: AcceptedCatalog[]; policyContract: Array<{ side?: "provider" | "consumer" }>;
+  proposeReply: { ok: boolean }; gitCalls: string[][]; gitHook?: (args: string[]) => Promise<boolean>; replies: string[]; handoffIo: HandoffIo; accepted: AcceptedCatalog[]; policyContract: Array<{ side?: "provider" | "consumer" }>;
 }
 let w: World;
 
@@ -82,8 +83,9 @@ function build(over: { cfg?: Partial<ChangesetsCfg>; contracts?: Partial<Contrac
   const proposals: World["proposals"] = [];
   const proposeReply = { ok: true };
   const gitCalls: string[][] = [];
+  const replies: string[] = [];
   const realGit = createGitRead({ timeoutMs: 10_000 });
-  const git2: GitRead = { git: async (f, a) => { gitCalls.push(a); return realGit.git(f, a); }, gh: async (f, a) => { gitCalls.push(["gh", ...a]); return realGit.gh(f, a); } };
+  const git2: GitRead = { git: async (f, a) => { gitCalls.push(a); const hook = world.gitHook; if (hook && (await hook(a))) world.gitHook = undefined; return realGit.git(f, a); }, gh: async (f, a) => { gitCalls.push(["gh", ...a]); return realGit.gh(f, a); } };
   const liveGit = createLiveGit({ timeoutMs: 10_000 });
   const live: LiveDeps = {
     ledger, mergeShaOf: () => undefined, confirmation: () => undefined,
@@ -96,9 +98,9 @@ function build(over: { cfg?: Partial<ChangesetsCfg>; contracts?: Partial<Contrac
   };
   const handoffIo: HandoffIo = { fs: nodeHandoffIo.fs, git: (f, a) => { gitCalls.push(a); return nodeHandoffIo.git(f, a); } };
   const decisions: EngineDecisionDeps = {
-    ledger, chatId: 7, now: () => clock.t, raise: (p) => raiseOperatorDecision({ ledger }, p), say: () => undefined,
+    ledger, chatId: 7, now: () => clock.t, raise: (p) => raiseOperatorDecision({ ledger }, p), say: (_c, t) => { replies.push(t); },
   };
-  const world = { root, ledger, decisions, said, submits, cells, cellResult, clock, cfg, contracts, folders, targets, proposals, proposeReply, gitCalls, handoffIo, accepted, policyContract: [{ side: "provider" as const }, { side: "consumer" as const }] } as unknown as World;
+  const world = { replies, root, ledger, decisions, said, submits, cells, cellResult, clock, cfg, contracts, folders, targets, proposals, proposeReply, gitCalls, handoffIo, accepted, policyContract: [{ side: "provider" as const }, { side: "consumer" as const }] } as unknown as World;
   const registry = {
     graph: () => buildGraph(world.accepted, { projectExists: () => true }),
     target: (p: string, e: Environment) => world.targets[`${p}:${e}`] as DeployTarget | undefined,
@@ -966,5 +968,157 @@ describe("status", () => {
     expect(one.sheet!.affected).toBeUndefined();
     expect(one.legs!.length).toBe(4);
     expect(w.runner.status(99).list).toEqual([]);
+  });
+});
+
+// ---- W6 final review findings ----
+
+describe("review: a continuation keeps the leg's verdict source", () => {
+  test("the leg reads the open continuation first, then the newest finished one; its verdict moves the leg", async () => {
+    await createAndApprove();
+    await ticks(2);
+    const first = w.ledger.openTodoForLeg(L("expand").id)!;
+    // a checkpoint handoff: a second todo carries the leg now; the first ended with no verdict of its own
+    const second = w.ledger.addTodo({ project: "shop", folder: w.folders.shop!, brief: "continue", workClass: "background", createdBy: "company" }, T0);
+    w.ledger.moveLegLink(first.id, second.id);
+    w.ledger.updateTodo(first.id, { status: "done" });
+    w.ledger.updateTodo(second.id, { status: "running" });
+    await ticks(2);
+    expect(state("expand")).toBe("running"); // not failed "no verdict": the continuation is the leg's todo
+    const base = git(w.folders.shop!, "rev-parse", "HEAD");
+    const head = commit(w.folders.shop!, "cont.txt", "x");
+    w.ledger.recordOrder({ id: "o-cont", source: "neo", folder: w.folders.shop!, task: "t", chatId: -2, createdAt: T0 });
+    w.ledger.setOrderStart("o-cont", { todoId: second.id, baseSha: base });
+    w.ledger.recordOutcome("o-cont", "done", "s", T0);
+    w.ledger.setOrderEnd("o-cont", { verdict: "ready", headSha: head });
+    w.ledger.updateTodo(second.id, { status: "done", orderId: "o-cont" });
+    await ticks(4);
+    expect(["checking", "ready", "live"]).toContain(state("expand"));
+    expect(L("expand").headSha).toBe(head);
+  });
+});
+
+describe("review: the remote source reads the base branch, not the checked-out one", () => {
+  test("a push of the checked-out dev branch is not live while origin/main lacks the commit", async () => {
+    w.targets = {};
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-app");
+    const shop = w.folders.shop!;
+    const bare = join(w.root, "shop.git");
+    git(w.root, "init", "-q", "--bare", bare);
+    git(shop, "remote", "add", "origin", bare);
+    git(shop, "push", "-q", "origin", "main");
+    git(shop, "checkout", "-q", "-b", "dev");
+    const id = await createAndApprove({ title: "add a field", kind: "additive", apis: ["shop-api"], envs: ["prod"], legs: [leg("shop", "provider"), leg("shop-web", "consumer")] });
+    await ticks(2);
+    endLeg("provider", { id });
+    await ticks(6);
+    git(shop, "push", "-q", "origin", "dev");
+    await ticks(3);
+    expect(L("provider", id).live?.find((f) => f.env === "prod")?.state).toBe("not_live");
+    expect(state("provider", id)).not.toBe("live");
+    expect(state("consumer:shop-web", id)).toBe("held");
+  });
+});
+
+describe("review: a library or a confirm provider has a live commit", () => {
+  const libEntry = () => [{ project: "lib", folder: "", hash: "h", acceptedAt: 1, entry: entry("lib", "library") }];
+  test("a library provider is live at its newest release tag", async () => {
+    const folder = w.folders.shop!;
+    const first = git(folder, "rev-parse", "HEAD");
+    git(folder, "tag", "v1");
+    const second = commit(folder, "r.txt", "r");
+    git(folder, "tag", "-a", "v2", "-m", "v2");
+    const accepted = libEntry().map((a) => ({ ...a, folder }));
+    const registry = { graph: () => buildGraph(accepted, { projectExists: () => true }), target: () => undefined, targets: () => [] };
+    const r = await liveShaOf({ ledger: w.ledger, registry: registry as never, git: createGitRead({ timeoutMs: 5000 }) }, "lib", folder, "prod", "provider");
+    expect(r).toEqual({ sha: second });
+    expect(second).not.toBe(first);
+  });
+  test("a library with no tag is unknown; a confirm provider is live at its confirmed leg head", async () => {
+    const folder = w.folders.shop!;
+    const env = { ledger: w.ledger, registry: { graph: () => buildGraph(w.accepted, { projectExists: () => true }), target: () => undefined, targets: () => [] } as never, git: createGitRead({ timeoutMs: 5000 }) };
+    // shop-app is an app: its source is confirm
+    expect(await liveShaOf(env, "shop-app", w.folders["shop-app"]!, "prod", "provider")).toBe("unknown");
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-web");
+    await createAndApprove(breaking({ legs: [leg("shop", "expand"), leg("shop-app", "consumer"), leg("shop", "contract")] }));
+    const appLeg = L("consumer:shop-app");
+    const head = commit(w.folders["shop-app"]!, "a.txt", "a");
+    w.ledger.patchLeg(appLeg.id, appLeg.state, { headSha: head, live: [{ env: "prod", source: "confirm", state: "live", by: "operator", ref: "d1", at: T0 }] }, T0);
+    expect(await liveShaOf(env, "shop-app", w.folders["shop-app"]!, "prod", "provider")).toEqual({ sha: head });
+    expect(await liveShaOf(env, "shop-app", w.folders["shop-app"]!, "staging", "provider")).toBe("unknown");
+    expect(await liveShaOf(env, "shop-app", w.folders["shop-app"]!, "prod")).toBe("unknown"); // as a consumer it stays a gap to confirm
+    void folder;
+  });
+});
+
+describe("review: a cancel while the handoff is built", () => {
+  test("the cancelled change-set submits no consumer and leaves no open todo", async () => {
+    const id = await createAndApprove();
+    await ticks(2);
+    const head = endLeg("expand", { id });
+    await ticks(6);
+    setLive("shop", head);
+    w.submits.length = 0;
+    w.gitHook = async (a) => { if (a[0] !== "diff") return false; w.runner.cancel(id, "neo"); return true; };
+    await ticks(3);
+    expect(cs(id).state).toBe("cancelled");
+    expect(legs(id).filter((l) => ["queued", "running"].includes(l.state))).toEqual([]);
+    expect(legs(id).map((l) => w.ledger.openTodoForLeg(l.id)?.id).filter((x) => x !== undefined)).toEqual([]);
+    expect(w.submits.length).toBe(0);
+  });
+});
+
+describe("review: a stale tap after Retry", () => {
+  async function failContract(): Promise<string> {
+    await createAndApprove();
+    await liveLeg("expand", "shop");
+    await ticks(2);
+    for (const k of ["consumer:shop-web", "consumer:shop-app"]) w.ledger.transitionLeg(L(k).id, ["queued"], "skipped", {}, T0);
+    await ticks(3);
+    endLeg("contract", { verdict: "failed" });
+    await ticks(6);
+    return legDecisionRef(1, "contract", "failed");
+  }
+  test("/changeset retry closes the failed card, and a late Keep both forms changes nothing", async () => {
+    const ref = await failContract();
+    const stale = openEngineDecision(w.ledger, "changeset-leg", ref)!;
+    const label = stale.spec!.questions[0]!.options[stale.spec!.questions[0]!.optionIds!.indexOf("keepBoth")]!;
+    const r = await w.runner.retryLeg(1, "contract", "web:1");
+    expect(r.ok).toBe(true);
+    expect(openEngineDecision(w.ledger, "changeset-leg", ref)).toBeUndefined();
+    // the row the user still sees on screen: the tap reaches the handler anyway
+    answerEngineDecision(w.decisions, stale, label);
+    await sleep(40);
+    await w.runner.idle();
+    expect(state("contract")).toBe("queued");
+    expect(cs().state).not.toBe("done");
+    expect(w.ledger.openTodoForLeg(L("contract").id)).toBeDefined();
+  });
+});
+
+describe("review: Keep both forms names the removal commit that stays", () => {
+  test("on a failed-gate card the reply holds the short sha, says to revert it, and one needs-you item is raised", async () => {
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-app");
+    setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));
+    await createAndApprove(breakingWeb());
+    await liveLeg("expand", "shop");
+    await ticks(2);
+    for (const l of legs().filter((x) => x.role === "consumer")) w.ledger.transitionLeg(l.id, ["queued"], "live", { liveAt: T0 }, T0);
+    await ticks(3);
+    const removal = endLeg("contract");
+    w.cellResult["shop-web"] = "fail";
+    await ticks(8);
+    expect(state("contract")).toBe("failed");
+    const ref = legDecisionRef(1, "contract", "failed");
+    w.replies.length = 0;
+    await answer("changeset-leg", ref, "keepBoth");
+    expect(state("contract")).toBe("skipped");
+    const reply = w.replies.join("\n");
+    expect(reply).toContain(removal.slice(0, 7));
+    expect(reply).toContain("Revert");
+    expect(reply).not.toContain("nothing removed");
+    const items = w.ledger.attentionRows("shop", "changeset").filter((r) => r.kind === "changeset_removal_kept" && r.resolvedAt === undefined);
+    expect(items.length).toBe(1);
+    expect(attentionClass("changeset_removal_kept")).toBe("needs_you");
   });
 });

@@ -5,7 +5,7 @@
  * no English). Every id, step number, sha, count, environment and date is an LTR isolate (`ltrIsolate`).
  * Modelled on deploy-card.ts.
  */
-import { ltrIsolate as ltr } from "./bidi";
+import { ltrIsolate as ltr, stripControl } from "./bidi";
 import { TELEGRAM_MAX } from "./format";
 import { DECISION_LIMITS, type DecisionInput } from "./structured-question";
 import type { ChangesetKind, ChangesetState, LegDecisionWhy, LegRole, LegState } from "./changeset-types";
@@ -28,7 +28,7 @@ export interface CsFacts {
 const MAX_ITEMS = 12;
 const MAX_FIELD = 120;
 const HASH_LEN = 12;
-const cap = (s: string, n = MAX_FIELD): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const cap = (s: string, n = MAX_FIELD): string => { const t = stripControl(s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const hash12 = (h: string): string => h.slice(0, HASH_LEN);
 const short = (sha: string): string => sha.slice(0, 7);
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

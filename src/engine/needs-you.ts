@@ -47,7 +47,7 @@ export const CATALOG_KINDS = [...CATALOG_NEEDS_YOU_KINDS, ...CATALOG_HOUSEKEEPIN
 
 /** The kinds the change-set runner and the compat-matrix loop raise (source `changeset`, W6 spec 10.4). A live consumer that
  *  fails against a live contract is a production fact the operator must see; the rest clear by themselves. */
-export const CHANGESET_NEEDS_YOU_KINDS = ["compat_broken"] as const;
+export const CHANGESET_NEEDS_YOU_KINDS = ["compat_broken", "changeset_removal_kept"] as const;
 export const CHANGESET_HOUSEKEEPING_KINDS = ["changeset_not_live", "compat_unchecked"] as const;
 export const CHANGESET_KINDS = [...CHANGESET_NEEDS_YOU_KINDS, ...CHANGESET_HOUSEKEEPING_KINDS] as const;
 

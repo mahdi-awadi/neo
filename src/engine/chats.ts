@@ -14,3 +14,6 @@ export const SIDE_CHAT = -5;
  *  counts as a task. Taken ids: -1 loop, judge and review runs; -2 SUB_CHAT; -3 CUSTOMER_CHAT; -4 the engine's trace (ENGINE_CHAT_ID);
  *  -5 SIDE_CHAT; -6 this; -7 todo summaries. */
 export const REPLAY_CHAT = -6;
+/** The web console's pseudo-chat (real operator chats are Telegram ids; they are never 0). A decision raised from
+ *  the console is homed here, and the console's resumer owns it (ADR-0102). */
+export const WEB_CHAT = 0;

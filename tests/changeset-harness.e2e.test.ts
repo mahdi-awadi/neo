@@ -65,7 +65,7 @@ interface World {
 }
 let w: World;
 
-function build(): World {
+function build(o: { library?: boolean } = {}): World {
   const root = mkdtempSync(join(tmpdir(), "neo-cs-e2e-"));
   const work = join(root, "work");
   const tools = join(root, "tools");
@@ -101,11 +101,19 @@ function build(): World {
   mkdirSync(work, { recursive: true });
   repo("shop", { "openapi.yaml": OLD, ".neo/checks.json": checks([{ name: "compat", run: [diff, "{base}", "{head}"], side: "provider" }]) });
   const consumerChecks = checks([{ name: "uses-contract", run: [uses, "{contract}", "{api}"], side: "consumer", apis: ["shop-api"] }]);
+  if (o.library) {
+    // A library provider is live by a release tag on its remote: the first release holds the starting commit.
+    const bare = join(root, "shop.git");
+    git(root, "init", "-q", "--bare", bare);
+    git(folders.shop!, "remote", "add", "origin", bare);
+    git(folders.shop!, "tag", "v1");
+    git(folders.shop!, "push", "-q", "origin", "main", "--tags");
+  }
   repo("shop-web", { "usage.txt": OLD, ".neo/checks.json": consumerChecks });
   repo("shop-admin", { "usage.txt": OLD, ".neo/checks.json": consumerChecks });
 
   const accepted: AcceptedCatalog[] = [
-    { project: "shop", folder: folders.shop!, hash: "h-shop", acceptedAt: 1, entry: entry("shop", "service", { provides: [API] }) },
+    { project: "shop", folder: folders.shop!, hash: "h-shop", acceptedAt: 1, entry: entry("shop", o.library ? "library" : "service", { provides: [API] }) },
     { project: "shop-web", folder: folders["shop-web"]!, hash: "h-web", acceptedAt: 1, entry: entry("shop-web", "website", { consumes: ["shop-api"] }) },
     { project: "shop-admin", folder: folders["shop-admin"]!, hash: "h-admin", acceptedAt: 1, entry: entry("shop-admin", "website", { consumes: ["shop-api"] }) },
   ];
@@ -223,6 +231,19 @@ async function goLive(key: string, files: Record<string, string>): Promise<strin
   const { head } = await worker(key, { files });
   await ticks(6); // settled -> gate -> ready
   markLive(w.ledger, w.clock, L(key).project, head);
+  await ticks(3);
+  return head;
+}
+
+/** A library leg is live when a release tag holds its commit: the release is cut and pushed by the operator (the test plays them). */
+let releaseSeq = 1;
+async function goLiveRelease(key: string, files: Record<string, string>): Promise<string> {
+  await ticks(2);
+  const { head } = await worker(key, { files });
+  await ticks(6);
+  git(L(key).folder, "tag", `v${++releaseSeq}`);
+  git(L(key).folder, "push", "-q", "origin", "--tags");
+  w.clock.t += 700_000; // past remoteReadEveryMs: the engine reads the tags again
   await ticks(3);
   return head;
 }
@@ -347,5 +368,27 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     expect(git(w.folders["shop-web"]!, "show", "HEAD:usage.txt")).toBe(OLD.trim());
     expect(w.said.filter((s) => s.priority === "result").length).toBe(1);
     expect(w.ledger.listOpenDecisions().length).toBe(0);
+  });
+
+  test("a library provider is live by its release tag: the change-set reaches done (edges 14, 23)", async () => {
+    rmSync(w.root, { recursive: true, force: true });
+    clearVerifyCache(); releaseSeq = 1;
+    w = build({ library: true });
+    await createAndApprove();
+    await ticks(2);
+    expect(state("expand")).toBe("queued");
+    await goLiveRelease("expand", { "openapi.yaml": BOTH });
+    expect(state("expand")).toBe("live"); // not stopped at "expand did not verify: unavailable"
+    expect(L("expand").gate!.cells.every((c) => c.result === "pass")).toBe(true);
+    await ticks(3);
+    expect(["consumer:shop-web", "consumer:shop-admin"].map(state)).toEqual(["queued", "queued"]);
+    await goLive("consumer:shop-web", { "usage.txt": NEW });
+    await goLive("consumer:shop-admin", { "usage.txt": NEW });
+    await ticks(3);
+    expect(state("contract")).toBe("queued");
+    await goLiveRelease("contract", { "openapi.yaml": NEW });
+    await ticks(3);
+    expect(cs().state).toBe("done");
+    expect(legs().map((l) => l.state)).toEqual(Array(4).fill("live"));
   });
 });

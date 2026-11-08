@@ -124,15 +124,14 @@ export function deliverIntoFolder(deps: FolderDeliveryDeps, folder: string, chat
   return text;
 }
 
-/** Record an answer to a tracked decision and resume the work that waits on it: a continuation parked
- *  on the decision goes back to its todo queue (ADR-0029); otherwise seed a resume of the project. The ONE
- *  path behind every answer gesture (a plain REPLY to the decision message, a tapped option button,
- *  or a typed "Other" answer): it marks the row answered — so it drops out of /decisions + the
- *  secretary digest — then, when the decision carries a resumable `folder`, seeds a focused resume
- *  and returns the grounded brief to handleMessage. Returns `undefined` when there is no folder to
- *  resume (e.g. a governor escalation with no project — that unblocks via its in-memory Allow/Deny
- *  resolver instead). Pure bookkeeping + registry seeding; the frontend does the actual send. */
-export function answerDecision(
+/** Where an answer to a tracked decision goes next (the write that closes the row is `claimDecision`, in
+ *  `card-actions`; it is not done here). A continuation parked on the decision goes back to its todo queue
+ *  (ADR-0029); otherwise seed a resume of the project. The ONE path behind every answer gesture (a tap, a
+ *  Submit, a typed answer, a plain REPLY to the card, from either surface): when the decision carries a
+ *  resumable `folder`, it seeds a focused resume and returns the grounded brief for the surface to run.
+ *  Returns `undefined` when nothing resumes (an engine decision, a loop decision, a parked todo, no folder).
+ *  Pure bookkeeping + registry seeding; the surface does the actual send. */
+export function routeAnswer(
   deps: FolderDeliveryDeps & {
     /** A continuation parked on this decision (ADR-0029): resume it through the todo queue and return
      *  true — then no operator session is seeded. */
@@ -145,7 +144,6 @@ export function answerDecision(
   answer: string,
   chatId: number,
 ): { brief: string; homeChat: number } | undefined {
-  deps.ledger.resolveDecision(dec.id, answer);
   if (deps.engine?.(dec, answer)) return undefined;
   // A loop's decision (WCCA W2 §4.5) is only recorded: the answer reaches the loop's next fire, never a
   // session resume, a parked todo or a dispatch.

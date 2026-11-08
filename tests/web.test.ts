@@ -658,7 +658,7 @@ test("POST /api/decision/answer answers an open decision through the shared path
   const ok = await post({ id: dec, answer: "  yes, write it  " });
   expect(await ok.json()).toMatchObject({ ok: true });
   expect(a.ledger.decisionById(dec)).toMatchObject({ status: "answered", answer: "yes, write it" });
-  expect(await (await post({ id: dec, answer: "again" })).json()).toMatchObject({ ok: false, text: "already answered" });
+  expect(await (await post({ id: dec, answer: "again" })).json()).toMatchObject({ ok: false, text: expect.stringContaining("Already answered: yes, write it") });
   expect(await (await post({ id: "nope", answer: "x" })).json()).toMatchObject({ ok: false });
   // A plan card is approved or dropped through the plan action, never answered in free text.
   const card = a.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/p.md — P", folder: "/home/p", project: "p" }, 2);
@@ -742,7 +742,7 @@ test("POST /api/decision/answer: picks are validated (single-select one pick, no
   expect(await (await post({ id: dec, picks: [[0.5], [1]] })).json()).toMatchObject({ ok: false }); // not an integer
   expect((await post({ id: dec, picks: Array.from({ length: 30 }, () => [0]) })).status).toBe(400); // over the bound
   expect(a.ledger.decisionById(dec)!.status).toBe("open");
-  expect(await (await post({ id: dec, picks: [[2, 0], [0]] })).json()).toMatchObject({ ok: true, text: "answered — resuming eticket-v3" });
+  expect(await (await post({ id: dec, picks: [[2, 0], [0]] })).json()).toMatchObject({ ok: true, text: "Answered — resuming eticket-v3" });
   expect(a.ledger.decisionById(dec)!.answer).toBe("Providers: Asia, Qi | When: Now");
   // The resumed project runs: a session was started in its folder.
   await Bun.sleep(20);

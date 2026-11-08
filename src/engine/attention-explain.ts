@@ -58,7 +58,7 @@ const SUBJECT: Record<string, string[]> = {
   catalog_changed: ["project"], catalog_invalid: ["project"], catalog_ignored: ["project"],
   catalog_dangling: ["ref"], catalog_cycle: ["path"], catalog_conflict: ["name"],
   // change-set items (W6 §10.4): the leg, the API, or the consumer the item is about.
-  changeset_not_live: ["ref"], compat_broken: ["name"], compat_unchecked: ["project"],
+  changeset_not_live: ["ref"], changeset_removal_kept: ["ref"], compat_broken: ["name"], compat_unchecked: ["project"],
   // docs-audit findings (W4 §11.4): the file the finding is about.
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, ["path"]])),
 };

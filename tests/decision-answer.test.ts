@@ -2,10 +2,16 @@ import { test, expect } from "bun:test";
 import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import { createMessageRoutes } from "../src/engine/message-routes";
-import { deliverIntoFolder, answerDecision, repliedContextBrief } from "../src/engine/reply-routing";
+import { deliverIntoFolder, routeAnswer, repliedContextBrief } from "../src/engine/reply-routing";
 import type { Order } from "../src/types";
 
 const CHAT = 42;
+
+/** What every answer gesture does since ADR-0102: `claimDecision` closes the row (card-actions), `routeAnswer` routes. */
+const answerDecision = (deps: Parameters<typeof routeAnswer>[0], dec: Parameters<typeof routeAnswer>[1], answer: string, chatId: number) => {
+  deps.ledger.resolveDecision(dec.id, answer);
+  return routeAnswer(deps, dec, answer, chatId);
+};
 
 function fixture() {
   const registry = createRegistry();
@@ -136,4 +142,13 @@ test("answerDecision: an engine hook that declines (false) leaves the normal res
   const id = ledger.openDecision({ kind: "decision", folder: "/home/acme", chatId: CHAT, question: "q?", options: ["a", "b"] });
   const out = answerDecision({ ...deps, engine: () => false }, ledger.decisionById(id)!, "a", CHAT);
   expect(out?.homeChat).toBe(CHAT);
+});
+
+test("routeAnswer never writes the row: the claim is the caller's (card-actions)", () => {
+  const { registry, ledger, deps } = fixture();
+  addSession(registry, "/home/acme", "idle");
+  const id = ledger.openDecision({ kind: "decision", project: "acme", folder: "/home/acme", question: "?" });
+  const out = routeAnswer(deps, ledger.decisionById(id)!, "yes", CHAT);
+  expect(out?.homeChat).toBe(CHAT);
+  expect(ledger.decisionById(id)!.status).toBe("open");
 });

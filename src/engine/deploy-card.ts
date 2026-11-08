@@ -3,7 +3,7 @@
  * `cardText` is the Telegram text, `cardButtons` its taps, `parseCardCallback` reads a tap back, `cardView` is the
  * console's view model (catalogue keys and params, no English). Every sha, digest, number and date is an LTR isolate.
  */
-import { ltrIsolate as ltr } from "./bidi";
+import { ltrIsolate as ltr, stripControl } from "./bidi";
 import type { DeployRow } from "./ledger";
 import type { CompatEntry, DeployState } from "./deploy-types";
 import { TELEGRAM_MAX } from "./format";
@@ -41,7 +41,7 @@ export interface DeployCardView {
 
 const MAX_ITEMS = 20;
 const MAX_FIELD = 200;
-const cap = (s: string, n = MAX_FIELD): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const cap = (s: string, n = MAX_FIELD): string => { const t = stripControl(s); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const list = (xs: string[]): string[] => (xs.length > MAX_ITEMS ? [...xs.slice(0, MAX_ITEMS), `+${xs.length - MAX_ITEMS}`] : xs);
 const hash12 = (row: DeployRow): string => row.manifestHash.slice(0, HASH_LEN);
 const short = (sha: string): string => sha.slice(0, 7);

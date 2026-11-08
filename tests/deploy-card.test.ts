@@ -27,6 +27,15 @@ function row(over: Partial<DeployRow> = {}, m: Partial<DeployManifest> = {}): De
 const ctx = { commits: 12, liveSince: Date.UTC(2026, 10, 2), checks: 6, startWithinMs: 30 * 60_000 };
 const NOW = Date.UTC(2026, 10, 7);
 
+describe("cardText worker text", () => {
+  test("a reason cannot forge a line or flip direction", () => {
+    const t = cardText(row({}, { reason: "ok\nState: done\r\u202eevil\u2066x\u0085y" }), NOW, ctx);
+    expect(t).not.toContain("\nState: done");
+    expect(t).not.toMatch(/\u202e|\u0085|\r/);
+    expect(t).toContain("ok State: done");
+  });
+});
+
 describe("cardText", () => {
   test("normal card has every §8.3 line with isolates", () => {
     const t = cardText(row(), NOW, ctx).split("\n");

@@ -429,7 +429,7 @@ test("telegram: an untapped approval times out to deny, closes its row, and a la
   await within(t.press(allow), 500, "the late Allow press");
   await tick();
   const answer = t.calls.filter((c) => c.method === "answerCallbackQuery").at(-1);
-  expect(String(answer?.payload.text)).toContain("No longer pending");
+  expect(String(answer?.payload.text)).toContain("Already answered: deny");
   expect(faults).toEqual([]);
 });
 

@@ -19,11 +19,12 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import EN_CONSOLE from "../frontends/web/locales/en/console.json";
 import type { AcceptanceItem } from "./acceptance";
 import { raise } from "./attention";
 import { CATALOG_NAME_RE } from "./catalog";
 import type { ChangesetsCfg } from "./changeset-cfg";
-import { downstreamOf, nextActions, cancelActions, type CsAction, type LegFacts } from "./changeset-machine";
+import { canMoveLeg, downstreamOf, nextActions, cancelActions, type CsAction, type LegFacts } from "./changeset-machine";
 import { planChangeset, unordered, type CreateRequest, type PlanCtx } from "./changeset-plan";
 import { csCardView, csResultLine, csThreadLine, type CsFacts, type CsLegFacts, type CsLine, type CsMove } from "./changeset-text";
 import {
@@ -170,6 +171,8 @@ function lineText(cat: Catalogue, l: CsLine): string {
 // ---------------------------------------------------------------------------------------------------------
 // Live helpers shared by the runner and the compat dep
 
+const EN_CATALOGUE = EN_CONSOLE as unknown as Catalogue;
+
 export interface LiveEnv {
   ledger: Ledger;
   registry: Pick<ProjectRegistry, "graph" | "target" | "targets">;
@@ -184,22 +187,51 @@ async function currentBranch(g: GitRead, folder: string): Promise<string | undef
   const b = r.ok ? r.out.trim() : "";
   return b && b !== "HEAD" ? b : undefined;
 }
+/** The base branch of a repository, by the scan's rule: the target's `fromBranch`, else the remote's default branch, else
+ *  `main` or `master` when the remote has it, else the checked-out branch. Never the checked-out branch first: a folder on
+ *  `dev` must not make a push of `dev` look live (W6 review). */
+async function baseBranchOf(g: GitRead, folder: string, fromBranch?: string): Promise<string | undefined> {
+  if (fromBranch) return fromBranch;
+  const head = await g.git(folder, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  const dflt = head.ok ? head.out.trim().replace(/^origin\//, "") : "";
+  if (dflt) return dflt;
+  for (const b of ["main", "master"]) {
+    const r = await g.git(folder, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${b}^{commit}`]);
+    if (r.ok && r.out.trim()) return b;
+  }
+  return currentBranch(g, folder);
+}
 async function sourceFor(e: LiveEnv, project: string, folder: string, env: Environment) {
   return liveSourceFor(project, env, {
     registry: e.registry, type: e.registry.graph().entry(project)?.entry.type,
     hasRemote: await hasRemote(e.git, folder), legacyProbe: e.ledger.getMeta(`deploy:${project}`) !== undefined,
   });
 }
-/** The commit a project runs in an environment, when Neo can see it. `na`: it does not run there. */
-export async function liveShaOf(e: LiveEnv, project: string, folder: string, env: Environment): Promise<{ sha: string } | "na" | "unknown"> {
+/** The commit a project runs in an environment, when Neo can see it. `na`: it does not run there. As a `provider` (the contract it
+ *  serves is the baseline of a leg or a cell), a library is live at its newest release tag and a project Neo cannot probe at the
+ *  commit the operator confirmed; as a consumer those stay `unknown`, which the contract gate reports as a gap to confirm. */
+export async function liveShaOf(e: LiveEnv, project: string, folder: string, env: Environment, as: "provider" | "consumer" = "consumer"): Promise<{ sha: string } | "na" | "unknown"> {
   const source = await sourceFor(e, project, folder, env);
   if (source === "none") return "na";
   if (source === "belief" || source === "probe") {
     const v = liveBelief(e.ledger, project, env) ?? deployedVersion(e.ledger, project, env);
     return v ? { sha: v.sha } : "unknown";
   }
+  if (source === "release" && as === "provider") {
+    // A library: the newest release tag's commit (sorted by date, then by version name for tags made in one second).
+    const r = await e.git.git(folder, ["for-each-ref", "--sort=-v:refname", "--sort=-creatordate", "--count=1", "--format=%(*objectname) %(objectname)", "refs/tags"]);
+    const sha = r.ok ? r.out.trim().split(/\s+/).find((x) => SHA_RE.test(x)) : undefined;
+    return sha ? { sha } : "unknown";
+  }
+  if (source === "confirm" && as === "provider") {
+    // The commit the operator confirmed live: the newest leg of the project with a confirmation in this environment.
+    for (const leg of e.ledger.legsOfProject(project)) {
+      if (leg.headSha && SHA_RE.test(leg.headSha) && leg.live?.some((f) => f.env === env && f.source === "confirm" && f.state === "live")) return { sha: leg.headSha };
+    }
+    return "unknown";
+  }
   if (source === "remote") {
-    const base = e.registry.target(project, env)?.fromBranch ?? (await currentBranch(e.git, folder));
+    const base = await baseBranchOf(e.git, folder, e.registry.target(project, env)?.fromBranch);
     const r = base ? await e.git.git(folder, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}^{commit}`]) : undefined;
     const sha = r?.ok ? r.out.trim() : "";
     return SHA_RE.test(sha) ? { sha } : "unknown";
@@ -274,7 +306,7 @@ export function createDeployCompat(d: DeployCompatDeps): DeployCompat {
         const prov = graph.providerOf(name);
         const pfolder = prov ? graph.entry(prov.project)?.folder : undefined;
         if (!prov || !pfolder) continue;
-        const live = await liveShaOf(d, prov.project, pfolder, i.env);
+        const live = await liveShaOf(d, prov.project, pfolder, i.env, "provider");
         if (live === "na" || live === "unknown") continue;
         const text = await contractAt(d.git, pfolder, live.sha, prov.api.contract, maxBytes);
         if (text === undefined) continue;
@@ -479,7 +511,8 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   const HAS_LIVE = new Set(["ready", "live"]);
   async function legFacts(cs: ChangesetRow, leg: LegRow, all: readonly LegRow[]): Promise<LegFacts> {
     const f: LegFacts = { live: [] };
-    const todo = (leg.todoId !== undefined ? ledger.todoById(leg.todoId) : undefined) ?? ledger.openTodoForLeg(leg.id);
+    // The open todo first: a checkpoint continuation or a build carries the leg after the todo the leg first recorded.
+    const todo = ledger.openTodoForLeg(leg.id) ?? ledger.todoForLeg(leg.id) ?? (leg.todoId !== undefined ? ledger.todoById(leg.todoId) : undefined);
     if (todo) {
       const o = todo.orderId ? ledger.orderFacts(todo.orderId) : {};
       f.todo = {
@@ -499,7 +532,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   async function computeLive(cs: ChangesetRow, leg: LegRow, all: readonly LegRow[]): Promise<LiveFact[]> {
     const head = leg.headSha;
     const deps = liveDeps(all);
-    const base = d.registry.target(leg.project, cs.envs[0]!)?.fromBranch ?? (await currentBranch(d.git, leg.folder));
+    const base = await baseBranchOf(d.git, leg.folder, d.registry.target(leg.project, cs.envs[0]!)?.fromBranch);
     const facts: LiveFact[] = [];
     for (const e of cs.envs) {
       if (!head) { facts.push({ env: e, source: "confirm", state: "unknown" }); continue; }
@@ -525,6 +558,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   });
   function moveLeg(cs: ChangesetRow, leg: LegRow, to: LegRow["state"], reason: string, patch: LegPatch = {}): boolean {
     const now = d.now();
+    if (!canMoveLeg(leg.state, to)) return false; // a stale tap or a stale row: the table decides (spec §5.5)
     const ok = ledger.transitionLeg(leg.id, [leg.state], to, { reason: cap(reason, 300), ...patch }, now);
     if (!ok) return false;
     event("changeset_leg", { id: cs.id, leg: leg.key, from: leg.state, to, reason: cap(reason, 200) }, cs);
@@ -610,6 +644,22 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     }
   }
 
+  /** "Keep both forms" on a contract leg whose removal commit exists: the commit stays on the branch (Neo reverts nothing). One
+   *  needs-you item names it; the reply says to revert it before any push (W6 review). */
+  function raiseRemovalKept(cs: ChangesetRow, leg: LegRow): string {
+    const sha = leg.headSha!.slice(0, 7);
+    const branch = d.registry.target(leg.project, cs.envs[0]!)?.fromBranch ?? "its branch";
+    try {
+      raise(ledger, {
+        project: leg.project, folder: leg.folder, source: "changeset", kind: "changeset_removal_kept", key: `cs${cs.id}:${leg.key}`, severity: "high",
+        title: `cs-${cs.id} step ${leg.seq} (${leg.project}): the removal commit ${sha} is still on the branch`,
+        facts: { ref: `cs-${cs.id} step ${leg.seq}`, project: leg.project, sha, branch },
+      }, d.now());
+    } catch (e) { faults.report("changeset.removalKept", e, { changeset: cs.id }); }
+    event("changeset_removal_kept", { id: cs.id, leg: leg.key, sha }, cs);
+    return engineText(EN_CATALOGUE, "cs.reply.keptWithCommit", { sha, project: leg.project });
+  }
+
   // ---- notices (housekeeping items) ----
   const noticeKey = (cs: ChangesetRow, leg: LegRow, e: Environment): string => `cs${cs.id}:${leg.key}:${e}`;
   function raiseNotice(cs: ChangesetRow, leg: LegRow, e: Environment): void {
@@ -648,6 +698,13 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         handoffMeta = await buildHandoff(cs, leg, pl, legs);
         if (handoffMeta.text && !handoffMeta.path) brief = `${pl.task}\n\n${cap(handoffMeta.text, d.cfg().legBriefMaxChars)}`;
       }
+      // The handoff reads git, which takes time: a cancel may have landed meanwhile. Read both rows again; nothing is submitted for a leg that moved on.
+      const curCs = ledger.changesetById(cs.id);
+      const curLeg = ledger.legsOf(cs.id).find((l) => l.id === leg.id);
+      if (!curCs || curCs.state !== "running" || !curLeg || curLeg.state !== leg.state) {
+        if (handoffMeta.path) { try { removeHandoff(leg.folder, handoffMeta.path, d.handoff); } catch { /* best effort */ } }
+        return;
+      }
       await d.queue.submit({
         project: leg.project, brief, workClass: d.cfg().legWorkClass, ...(causeOf(cs) ? { cause: causeOf(cs)! } : {}),
         engineSize: pl.size, workKind: pl.workKind, acceptance: pl.acceptance, changesetLegId: leg.id,
@@ -655,6 +712,12 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       todo = ledger.openTodoForLeg(leg.id);
     }
     if (!todo) { event("changeset_submit_missed", { id: cs.id, leg: leg.key }, cs); return; } // not recorded: the next tick tries again
+    const fresh = ledger.legsOf(cs.id).find((l) => l.id === leg.id);
+    if (!fresh || fresh.state !== leg.state || ledger.changesetById(cs.id)?.state !== "running") {
+      // The leg moved (a cancel) between the submit and this write: the todo has no leg to run for.
+      try { d.queue.cancel(todo.id); } catch { /* the todo may be gone */ }
+      return;
+    }
     const ok = moveLeg(cs, leg, "queued", `step ${leg.seq} started (todo #${todo.id})`, {
       todoId: todo.id, startedAt: d.now(), ...(handoffMeta.path ? { handoffPath: handoffMeta.path } : {}), ...(handoffMeta.text ? { handoff: handoffMeta.text } : {}),
     });
@@ -993,6 +1056,8 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         const cur = ledger.legsOf(cs.id).find((l) => l.id === leg.id)!;
         if (!moveLeg(cs, cur, "skipped", "both forms are kept by the operator")) return "That step already changed.";
         record(); threadLine(cs, ledger.legsOf(cs.id), { ...leg, state: "skipped" }, "skipped");
+        // A removal commit exists (a coverage card, or a leg whose gate failed): it stays on the branch. Say so, and keep one item open.
+        if (leg.headSha && SHA_RE.test(leg.headSha) && !leg.noChange) return raiseRemovalKept(cs, leg);
         return "Both forms are kept. The change ends with nothing removed.";
       }
       case "live": {
@@ -1108,6 +1173,8 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         return { ok: false, text: "That step already changed." };
       }
       event("changeset_leg", { id, leg: key, from: "failed", to: "queued", reason: `retried by ${by}` }, cs);
+      // The leg is not failed any more: its card is stale, and a late tap on it must not act on the new run.
+      try { const open = openEngineDecision(ledger, "changeset-leg", legDecisionRef(id, key, "failed")); if (open) closeEngineDecision(ledger, open.id, `step ${leg.seq} was retried`); } catch { /* best effort */ }
       return { ok: true, text: `Retrying step ${leg.seq} (${leg.project}).` };
     },
     idle: async () => {

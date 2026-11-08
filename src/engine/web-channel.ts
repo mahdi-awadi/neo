@@ -47,13 +47,15 @@ import { createWorkerSdkSelection, type WorkerSdkState } from "./sdk-choice";
 import type { Cause, ThreadChange, ThreadCloseResult } from "./trace";
 import { faults } from "./fault";
 import { applyPlanAction, planActions, planDepsFrom, planState, type PlanAction, type PlanActionResult, type PlanState } from "./plans";
-import { answerDecision, routeThreadMessage } from "./reply-routing";
-import { answerEngineDecision } from "./engine-decisions";
+import { routeThreadMessage } from "./reply-routing";
+import { createCardActions, type CardActions, type DecisionAnswer } from "./card-actions";
+import { resultText, translator } from "./card-text";
+import { WEB_CHAT } from "./chats";
+import EN from "../frontends/web/locales/en/console.json";
 import { projectDeps, projectSummaries, projectView, type ProjectSummary, type ProjectView } from "./project-view";
 import { PAGE_MAX, type MessageRow, type PlanRow, type SearchHit, type ThreadArtifacts, type ThreadFilter, type ThreadListRow, type ThreadRow } from "./ledger";
 import { waitingWork, type WaitingItem } from "./waiting-work";
 import { answerable, DEFAULT_KEEP_PATTERNS, textAnswerRefusal } from "./decision-settle";
-import { answerText, isComplete } from "./structured-question";
 import { needsYou, pin, type NeedsYouItem } from "./needs-you";
 import { itemDetail, type ItemDetail } from "./needs-you-detail";
 import type { PinState } from "./ledger";
@@ -128,7 +130,7 @@ export interface WebChannel {
    *  pending escalation older than the window is replayed too (ADR-0014). */
   subscribe(listener: (e: WebEvent, id: number) => void, opts?: { after?: number }): () => void;
   /** Resolve a pending escalation (POST /approve). Returns false if the id is unknown. */
-  resolveApproval(id: string, decision: "allow" | "deny"): boolean;
+  resolveApproval(id: string, decision: "allow" | "deny", operatorId?: number): Promise<boolean>;
   /** Make a project active from a clicked /list chip (the shared engine selectProject). */
   selectProject(id: string): void;
   /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. */
@@ -182,7 +184,7 @@ export interface WebChannel {
   /** ADR-0071: the item a pin names, with what is needed to act on it; undefined for a bad or gone ref. */
   item(ref: string): (ItemDetail & { snoozeHours: number }) | undefined;
   /** ADR-0071: answer (or acknowledge) a decision from the console — the same path as a Telegram answer. */
-  answerDecision(id: string, input: { answer?: string; acknowledge?: boolean; picks?: number[][] }): Promise<{ ok: boolean; text: string }>;
+  answerDecision(id: string, input: { answer?: string; acknowledge?: boolean; picks?: number[][] }, operatorId?: number): Promise<{ ok: boolean; text: string }>;
   /** One project's dashboard, with the snooze hours its attention buttons name. Undefined: no such project. */
   project(name: string): Promise<(ProjectView & { snoozeHours: number }) | undefined>;
   /** Push a line into the operator feed (used to surface customer-driven company work). */
@@ -193,7 +195,7 @@ export interface WebChannel {
   _testSendFile(path: string, caption?: string): string;
 }
 
-export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
+export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -334,6 +336,21 @@ export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDe
     return faults.guard("web.inbound", () => trace.inbound({ chatId: opts.chatId, text, surface: "web", threadId }));
   };
 
+  // The one action path (ADR-0102): the daemon's, else (a channel built without it) a local one. The console runs a
+  // resumed project on its own chat.
+  const tEn = translator(EN);
+  const cards: CardActions =
+    opts.cards ??
+    createCardActions({
+      ledger: opts.engine.ledger, registry: opts.engine.registry, desk, ...(opts.bus ? { bus: opts.bus } : {}), ...(opts.engine.trace ? { trace: opts.engine.trace } : {}),
+      answers: { worker: opts.engine.cfg.providers.ownWork, ...(opts.engine.todo ? { todo: opts.engine.todo } : {}), ...(opts.pr?.engine ? { engine: opts.pr.engine } : {}) },
+    });
+  cards.registerResumer({
+    surface: "web",
+    owns: (chatId) => chatId === WEB_CHAT,
+    run: async (brief, chatId, cause) => void (await handleMessage(brief, chatId, deps, "neo", cause)),
+  });
+
   return {
     check,
     send: async (typed, sendOpts) => {
@@ -465,8 +482,8 @@ export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDe
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    resolveApproval(id, decision) {
-      return desk.answer(id, decision, { via: "web" }).outcome === "applied";
+    async resolveApproval(id, decision, operatorId = 0) {
+      return (await cards.apply({ kind: "escalation", id, verdict: decision }, { surface: "web", operatorId, chatId: opts.chatId })).ok;
     },
     selectProject(id) {
       const result = engineSelectProject(id, opts.chatId, {
@@ -613,17 +630,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDe
       opts.bus?.mirror("web", { kind: "notice", text: `plan #${id}: ${r.text} (web console)` });
       // Approve & build on a plan a worker is held on (ADR-0036): answer its decision — the same path
       // as a Telegram answer — so that worker resumes and builds.
-      const dec = r.resume ? opts.engine.ledger.decisionById(r.resume.decisionId) : undefined;
-      if (r.resume && dec) {
-        const { registry, ledger, todo, cfg } = opts.engine;
-        const resumed = answerDecision(
-          { registry, ledger, worker: cfg.providers.ownWork, ...(todo ? { parked: (d, a) => !!todo.decisionAnswered(d.id, d.question, a) } : {}) },
-          dec,
-          r.resume.answer,
-          opts.chatId,
-        );
-        if (resumed) void faults.contain("web.planResume", handleMessage(resumed.brief, resumed.homeChat, deps, "neo", inbound(r.resume.answer, dec.cause?.threadId)));
-      }
+      if (r.resume) await cards.apply({ kind: "decision", id: r.resume.decisionId, answer: { text: r.resume.answer } }, { surface: "web", operatorId: 0, chatId: opts.chatId });
       return r;
     },
     async attentionAction(id, action) {
@@ -647,44 +654,14 @@ export function createWebChannel(opts: { desk?: EscalationDesk; engine: EngineDe
       // An attention item's snooze button names the configured hours, as on the project page.
       return d ? { ...d, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
     },
-    async answerDecision(id, input) {
-      const { registry, ledger, todo, cfg } = opts.engine;
+    async answerDecision(id, input, operatorId = 0) {
+      const { ledger } = opts.engine;
+      // Until the plan kind joins the one path (Task 4), a plan card is not answered with text from the console.
       const dec = ledger.decisionById(id);
-      if (!dec) return { ok: false, text: "no such decision" };
-      if (!answerable(dec)) return { ok: false, text: "already answered" };
-      const refusal = textAnswerRefusal(dec, ledger);
-      // An alert's OK closes it: nothing waits on its answer, so no worker is resumed.
-      if (refusal === "alert" && input.acknowledge) {
-        ledger.dismissDecision(dec.id);
-        opts.bus?.mirror("web", { kind: "notice", text: `✅ acknowledged (web console): ${dec.question.slice(0, 120)}` });
-        return { ok: true, text: "acknowledged" };
-      }
-      if (refusal === "plan") return { ok: false, text: "a plan is approved or dropped with its own buttons" };
-      if (refusal === "approval") return { ok: false, text: "an approval is answered with Allow or Deny on its card" };
-      if (refusal === "alert") return { ok: false, text: "an alert is acknowledged, not answered" };
-      // A structured card (ADR-0049) answers with its picks, joined exactly as a Telegram Submit joins them.
-      let answer: string;
-      if (input.picks !== undefined) {
-        const ask = dec.spec;
-        // Every pick an option of its question, at most one for a single-select question, none twice.
-        const valid =
-          !!ask &&
-          input.picks.length === ask.questions.length &&
-          input.picks.every((q, i) => q.every((o) => Number.isInteger(o) && o >= 0 && o < ask.questions[i]!.options.length) && new Set(q).size === q.length && (ask.questions[i]!.multiSelect || q.length <= 1));
-        if (!ask || !valid || !isComplete(ask, input.picks)) return { ok: false, text: "pick an answer for every question" };
-        answer = answerText(ask, input.picks);
-      } else answer = (input.answer ?? "").trim();
-      // The same bound a Telegram answer has: Telegram cannot carry a longer message.
-      if (!answer || answer.length > TELEGRAM_MAX) return { ok: false, text: `an answer is 1–${TELEGRAM_MAX} characters` };
-      const resumed = answerDecision(
-        { registry, ledger, worker: cfg.providers.ownWork, ...(todo ? { parked: (d, a) => !!todo.decisionAnswered(d.id, d.question, a) } : {}), ...(opts.pr?.engine ? { engine: (d, a) => answerEngineDecision(opts.pr!.engine!, d, a) } : {}) },
-        dec,
-        answer,
-        opts.chatId,
-      );
-      opts.bus?.mirror("web", { kind: "notice", text: `✅ answered (web console) — ${dec.project ?? "Neo"}: ${dec.question.slice(0, 120)}` });
-      if (resumed) void faults.contain("web.decisionResume", handleMessage(resumed.brief, resumed.homeChat, deps, "neo", inbound(answer, dec.cause?.threadId)));
-      return { ok: true, text: resumed ? `answered — resuming ${dec.project ?? "the project"}` : "answered" };
+      if (dec && answerable(dec) && textAnswerRefusal(dec, ledger) === "plan") return { ok: false, text: resultText({ code: "usePlanButtons" }, tEn) };
+      const answer: DecisionAnswer = input.acknowledge ? { acknowledge: true } : input.picks !== undefined ? { picks: input.picks } : { text: input.answer ?? "" };
+      const r = await cards.apply({ kind: "decision", id, answer }, { surface: "web", operatorId, chatId: opts.chatId });
+      return { ok: r.ok, text: resultText(r, tEn) };
     },
     projects() {
       const { ledger, registry, cfg } = opts.engine;

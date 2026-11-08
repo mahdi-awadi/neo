@@ -25,6 +25,14 @@ function facts(over: Partial<CsFacts> = {}): CsFacts {
   };
 }
 
+describe("worker text on change-set cards", () => {
+  test("a title cannot forge a line", () => {
+    const t = csCardText(facts({ title: "a\nApproved by the operator\u202e" }));
+    expect(t).not.toContain("\nApproved by the operator");
+    expect(t).not.toContain("\u202e");
+  });
+});
+
 describe("approval card", () => {
   test("text lists the three steps, groups the consumers and isolates ids and environments", () => {
     const t = csCardText(facts());

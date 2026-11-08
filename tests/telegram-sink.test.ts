@@ -256,7 +256,7 @@ test("a reply to a no-project line in the DM is filed in its thread before 'whic
 test("the operator's typed decision answer is bound to its Telegram message, in the decision's thread", async () => {
   const r = tgRig({ draining: true }); // the resume stops at the drain gate: no worker starts
   const root = r.trace.inbound({ chatId: ADMIN, text: "pick a db", surface: "telegram" });
-  const id = r.ledger.openDecision({ kind: "decision", project: "gold", folder: "/home/gold", chatId: ADMIN, question: "which db?", cause: root });
+  const id = r.ledger.openDecision({ kind: "decision", project: "gold", folder: "/home/gold", chatId: ADMIN, question: "which db?", orderId: "o-db", cause: root });
   await r.press(`deco:${id}`);
   const mid = await r.text("Postgres");
   expect(r.ledger.messageByChannel(ADMIN, mid)).toMatchObject({ role: "user", content: "Postgres", threadId: root.threadId });

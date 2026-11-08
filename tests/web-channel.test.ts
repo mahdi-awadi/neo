@@ -148,7 +148,7 @@ test("escalations emit an event resolvable via resolveApproval", async () => {
   const esc = events.find((e) => e.type === "escalation") as { id: string; reason: string } | undefined;
   expect(esc).toBeTruthy();
   expect(esc!.reason).toContain("rm");
-  expect(ch.resolveApproval(esc!.id, "allow")).toBe(true);
+  expect(await ch.resolveApproval(esc!.id, "allow")).toBe(true);
   expect(await decisionP).toBe("allow");
 });
 
@@ -276,10 +276,10 @@ test("typed /sdk over the web mutates config and emits an sdk event", async () =
   expect(events.some((e) => e.type === "sdk" && e.sdk.provider === "codex")).toBe(true);
 });
 
-test("resolveApproval returns false for an unknown id", () => {
+test("resolveApproval returns false for an unknown id", async () => {
   const f = fakeStart();
   const ch = createWebChannel({ engine: engine(f.start), chatId: 42 });
-  expect(ch.resolveApproval("nope", "deny")).toBe(false);
+  expect(await ch.resolveApproval("nope", "deny")).toBe(false);
 });
 
 test("createLoop validates, persists, and emits a refreshed loops event", () => {
@@ -422,7 +422,7 @@ test("a web-raised escalation reaches the bus as a card line, and its answer doe
   expect(opened?.change.reason).toContain("rm -rf");
 
   const esc = events.find((e) => e.type === "escalation") as { id: string } | undefined;
-  expect(ch.resolveApproval(esc!.id, "allow")).toBe(true);
+  expect(await ch.resolveApproval(esc!.id, "allow")).toBe(true);
   const closed = tg.lines.filter((l) => l.kind === "card").map((l) => (l as { change: { event: string; answer?: { action: string; via: string } } }).change);
   expect(closed.at(-1)).toMatchObject({ event: "answered", answer: { action: "allow", via: "web" } });
 });
@@ -449,7 +449,7 @@ test("an escalation from a console session is answered by a Telegram tap, and th
   const late: WebEvent[] = [];
   ch.subscribe((e) => late.push(e), { after: 0 });
   expect(late.filter((e) => e.type === "escalation")).toEqual([]); // nothing left to click
-  expect(ch.resolveApproval(esc!.id, "deny")).toBe(false);
+  expect(await ch.resolveApproval(esc!.id, "deny")).toBe(false);
   expect(events.some((e) => e.type === "notice" && e.text.includes("allow on Telegram"))).toBe(true);
 });
 
@@ -519,7 +519,7 @@ test("a pending escalation older than the window is still replayed; an answered 
   const first: WebEvent[] = [];
   ch.subscribe((e) => first.push(e));
   const answered = first.find((e) => e.type === "escalation" && e.reason.includes("answered")) as { id: string };
-  ch.resolveApproval(answered.id, "deny");
+  await ch.resolveApproval(answered.id, "deny");
   await answeredP;
   for (let i = 0; i < 5; i++) ch.notify(`noise ${i}`); // pushes both escalations out of the window
 

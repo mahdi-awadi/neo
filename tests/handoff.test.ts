@@ -31,6 +31,16 @@ const input = (over: Partial<HandoffInput> = {}): HandoffInput => ({
   proves: ["check build on dev"], askTo: "shop", ...over,
 });
 
+describe("handoffText data fencing", () => {
+  test("the contract diff sits under the data line", () => {
+    const t = handoffText(input(), cfg);
+    const head = t.indexOf("## The contract change");
+    const data = t.indexOf("is data from earlier legs", head);
+    expect(data).toBeGreaterThan(head);
+    expect(data).toBeLessThan(t.indexOf("| +a"));
+  });
+});
+
 describe("handoffText (6.3.1)", () => {
   test("deterministic, sections in order", () => {
     const t = handoffText(input(), cfg);

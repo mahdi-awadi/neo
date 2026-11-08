@@ -33,8 +33,11 @@ import { handleMessage, dispatchDepsFrom } from "../engine/pipeline";
 import { ledgerIndexStore, sharedCodebaseMemoryIndexer } from "../engine/codebase-memory";
 import { createMessageRoutes, type MessageRoutes } from "../engine/message-routes";
 import type { DispatchDeps } from "../engine/dispatch";
-import { routeReply, answerDecision } from "../engine/reply-routing";
-import { answerEngineDecision } from "../engine/engine-decisions";
+import { routeReply } from "../engine/reply-routing";
+import { createCardActions, type ActionResult, type CardActions, type DecisionAnswer } from "../engine/card-actions";
+import { resultText, translator } from "../engine/card-text";
+import { WEB_CHAT } from "../engine/chats";
+import EN from "./web/locales/en/console.json";
 import { handleDeployTap, type TelegramDeployCards } from "../engine/deploy-taps";
 import type { DeployFrontendDeps } from "../engine/deploy-boot";
 import type { DeployRunner } from "../engine/deploy-runner";
@@ -65,7 +68,6 @@ import {
   applyTap,
   isComplete,
   needsSubmit,
-  answerText,
   decisionBody,
   type StructuredAsk,
   type Selection,
@@ -178,7 +180,7 @@ export function makeTelegramSink(deps: {
 }
 
 /** The parts of a Telegram message the trace reads: its id and the message it replies to. */
-type TracedMessage = { message_id: number; reply_to_message?: { message_id: number; chat?: { id: number } } };
+type TracedMessage = { message_id: number; from?: { id: number }; reply_to_message?: { message_id: number; chat?: { id: number } } };
 
 async function downloadTelegramFile(token: string, filePath: string): Promise<Uint8Array> {
   const r = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
@@ -291,7 +293,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { desk?: EscalationDesk; lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
+  reload?: { desk?: EscalationDesk; cards?: CardActions; lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -334,6 +336,20 @@ export function createTelegramBot(
       consoleLive: () => false,
       announce: (change) => bus?.mirror("telegram", { kind: "card", change }),
     });
+  // The one action path (ADR-0102): every escalation and decision press is a `cards.apply`. The daemon builds one for
+  // both surfaces; a bot started without it (tests) gets its own. Telegram runs a resumed project on its chats.
+  const cards: CardActions =
+    reload?.cards ??
+    createCardActions({
+      ledger, registry, desk, ...(bus ? { bus } : {}), ...(reload?.trace ? { trace: reload.trace } : {}),
+      answers: { worker: cfg.providers.ownWork, ...(reload?.todo ? { todo: reload.todo } : {}), ...(reload?.pr?.engine ? { engine: reload.pr.engine } : {}) },
+    });
+  cards.registerResumer({
+    surface: "telegram",
+    owns: (chatId) => chatId !== WEB_CHAT,
+    run: async (brief, chatId, cause) => void (await handleMessage(brief, chatId, pipelineDeps(), "neo", cause)),
+  });
+  const tEn = translator(EN);
   // Remembers which project each sent worker message came from, so replying to a specific
   // message routes the follow-up back to that project (see send() + the reply handling below).
   // Ledger-backed so a mapping survives /reload — a lost route used to misroute the reply to the company.
@@ -427,29 +443,18 @@ export function createTelegramBot(
   // decision row itself is durable, so a restart mid-selection just re-renders fresh from empty.
   const pendingStructuredSelection = new Map<string, Selection>();
 
-  // Deliver an answer to a tracked decision and resume the project that raised it. One path behind
-  // all three answer gestures — a plain REPLY to the decision message, a tapped option button, or a
-  // typed "Other" answer: answerDecision marks the row answered (dropping it from /decisions + the
-  // digest) and seeds a focused resume; we then run the pipeline so the blocked worker continues
-  // with the answer. A decision with no resumable folder (e.g. an escalation) just gets acknowledged.
-  // `msg`: the operator's typed answer message (a reply or an "Other" answer), bound to its row; a tap has none.
-  async function answerAndResume(dec: DecisionRow, answer: string, chatId: number, msg?: TracedMessage): Promise<void> {
-    pendingStructuredSelection.delete(dec.id); // drop any in-progress selection — this decision is done
-    const todoQueue = reload?.todo;
-    const resumed = answerDecision(
-      { registry, ledger, worker: cfg.providers.ownWork, ...(todoQueue ? { parked: (d, a) => !!todoQueue.decisionAnswered(d.id, d.question, a) } : {}), ...(reload?.pr?.engine ? { engine: (d, a) => answerEngineDecision(reload.pr!.engine!, d, a) } : {}) },
-      dec,
-      answer,
-      chatId,
-    );
-    // The acknowledgement stays in the chat the operator answered in (the group, when tapped there),
-    // so they see confirmation where they acted. But the RESUME runs on the decision's ORIGINAL chat
-    // (the DM) so the reopened session's progress flows to the muted firehose, never floods the group.
-    await bot.api.sendMessage(chatId, `✅ answered — resuming ${dec.project ?? "the project"}.`);
-    // The answer is an operator line in the decision's thread (when it has one), recorded in the chat
-    // it was typed in — so a typed answer is bound to its own Telegram message.
-    const cause = inbound(chatId, answer, msg, dec.cause?.threadId);
-    if (resumed) await handleMessage(resumed.brief, resumed.homeChat, pipelineDeps(), "neo", cause);
+  // Answer a tracked decision through the one action path (ADR-0102). One path behind every gesture: a plain REPLY to
+  // the card, a tapped option, a Submit or a typed "Other" answer. The result is the toast on a tap (at most 200
+  // characters; a longer line is also posted) or one line in the chat for a typed answer. `msg`: the operator's
+  // typed message, bound to its row; a tap has none.
+  async function answerCard(ctx: Context | undefined, id: string, answer: DecisionAnswer, chatId: number, msg?: TracedMessage): Promise<ActionResult> {
+    pendingStructuredSelection.delete(id); // drop any in-progress selection — this decision is done
+    const operatorId = ctx?.from?.id ?? msg?.from?.id ?? admin.adminId() ?? 0;
+    const r = await cards.apply({ kind: "decision", id, answer }, { surface: "telegram", operatorId, chatId, ...(msg ? { channelMsgId: msg.message_id } : {}) });
+    const line = resultText(r, tEn);
+    if (ctx) await ackCallback(ctx, line.slice(0, TAP_TOAST_MAX));
+    if (!ctx || line.length > TAP_TOAST_MAX) say(chatId, line);
+    return r;
   }
 
   // Handle a tap on a raised decision's keyboard: an option, a Submit (structured), or "✏️ Other".
@@ -485,27 +490,16 @@ export function createTelegramBot(
           await ackCallback(ctx, "pick an option for each question");
           return;
         }
-        await ackCallback(ctx, "submitted");
-        try {
-          await ctx.editMessageReplyMarkup();
-        } catch {
-          // "not modified" — ignore
-        }
-        await answerAndResume(dec, answerText(ask, sel), chatId);
+        await answerCard(ctx, dec.id, { picks: sel }, chatId);
+        await ctx.editMessageReplyMarkup().catch(() => {}); // drop the buttons
         return;
       }
       const sel = applyTap(ask, pendingStructuredSelection.get(tap.id) ?? emptySelection(ask), tap.qIdx, tap.optIdx);
       pendingStructuredSelection.set(tap.id, sel);
       // A single single-select question resolves on this one tap (today's UX — no Submit needed).
       if (!needsSubmit(ask) && isComplete(ask, sel)) {
-        const answer = answerText(ask, sel);
-        await ackCallback(ctx, `answered: ${answer.slice(0, 40)}`);
-        try {
-          await ctx.editMessageReplyMarkup();
-        } catch {
-          // "not modified" — ignore
-        }
-        await answerAndResume(dec, answer, chatId);
+        await answerCard(ctx, dec.id, { picks: sel }, chatId);
+        await ctx.editMessageReplyMarkup().catch(() => {}); // drop the buttons
         return;
       }
       // Multi-select / multi-question: re-render the keyboard with the updated (✓) selection.
@@ -523,14 +517,8 @@ export function createTelegramBot(
       await ackCallback(ctx);
       return;
     }
-    const chosen = dec.options?.[tap.optIdx] ?? `option ${Number.isNaN(tap.optIdx) ? "?" : tap.optIdx}`;
-    await ackCallback(ctx, `answered: ${chosen.slice(0, 40)}`);
-    try {
-      await ctx.editMessageReplyMarkup(); // drop the option buttons
-    } catch {
-      // "message is not modified" — ignore
-    }
-    await answerAndResume(dec, chosen, chatId);
+    await answerCard(ctx, dec.id, { option: tap.optIdx }, chatId);
+    await ctx.editMessageReplyMarkup().catch(() => {}); // drop the option buttons
   }
 
   // Gate: an optional pre-allowlist, then trust-on-first-use — the first allowed id to
@@ -744,7 +732,7 @@ export function createTelegramBot(
     if (answerDecId !== undefined) {
       pendingDecisionAnswer.delete(chatId);
       const dec = ledger.decisionById(answerDecId);
-      if (dec && answerable(dec)) await answerAndResume(dec, ctx.message.text, chatId, ctx.message);
+      if (dec && answerable(dec)) await answerCard(undefined, dec.id, { text: ctx.message.text }, chatId, ctx.message);
       else say(chatId, "That decision is no longer open.");
       return;
     }
@@ -789,7 +777,7 @@ export function createTelegramBot(
     if (replyToId !== undefined) {
       const dec = ledger.decisionByMessage(chatId, replyToId);
       if (dec && answerable(dec) && dec.kind === "decision") {
-        await answerAndResume(dec, ctx.message.text, chatId, ctx.message);
+        await answerCard(undefined, dec.id, { text: ctx.message.text }, chatId, ctx.message);
         return;
       }
     }
@@ -1183,7 +1171,7 @@ export function createTelegramBot(
       // decision answer — so that worker resumes and builds.
       const dec = r.resume ? ledger.decisionById(r.resume.decisionId) : undefined;
       if (r.resume && dec) {
-        await answerAndResume(dec, r.resume.answer, chatId);
+        await answerCard(undefined, dec.id, { text: r.resume.answer }, chatId);
       } else if (action === "approve" || action === "execute" || action === "anyway" || action === "after") {
         // A build's verdict (ADR-0034) is a message, not only a toast: the operator sees why nothing
         // new started, or where it runs. A done plan offers Run anyway.
@@ -1198,13 +1186,12 @@ export function createTelegramBot(
     const esc = /^esc:([ad]):([0-9a-f-]{36})$/.exec(cb);
     if (esc) {
       const verdict = esc[1] === "a" ? "allow" : "deny";
-      const out = desk.answer(esc[2]!, verdict, { via: "telegram", operatorId: ctx.from.id });
-      if (out.outcome === "applied") {
-        await ackCallback(ctx, verdict === "allow" ? "Allowed" : "Denied");
-      } else {
-        // Already answered elsewhere, timed out, or a restart dropped it: say so; never look like it worked.
-        await ackCallback(ctx, "No longer pending — this approval was already answered, timed out or expired.");
-      }
+      const chatId = ctx.chat?.id ?? 0;
+      const out = await cards.apply({ kind: "escalation", id: esc[2]!, verdict }, { surface: "telegram", operatorId: ctx.from.id, chatId, ...(ctx.callbackQuery.message ? { channelMsgId: ctx.callbackQuery.message.message_id } : {}) });
+      // Answered elsewhere, timed out, or a restart dropped it: the toast says so; it never looks like it worked.
+      const line = resultText(out, tEn);
+      await ackCallback(ctx, line.slice(0, TAP_TOAST_MAX));
+      if (line.length > TAP_TOAST_MAX) say(chatId, line);
       await ctx.editMessageReplyMarkup().catch(() => {}); // drop the buttons
       return;
     }

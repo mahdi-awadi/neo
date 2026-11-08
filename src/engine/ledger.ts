@@ -1228,6 +1228,8 @@ export interface Ledger {
   openChangesetsOn(apis: readonly string[]): ChangesetRow[];
   /** The change-set's legs in `seq`, then id order. */
   legsOf(changesetId: number): LegRow[];
+  /** A project's legs across change-sets, newest first (at most `limit`). */
+  legsOfProject(project: string, limit?: number): LegRow[];
   /** Compare-and-set a leg's state and fields. A final-looking state (`live`, `skipped`, `cancelled`, `failed`) sets `ended_at`
    *  unless the patch gives one. True when exactly one row changed. */
   transitionLeg(id: number, from: LegState[], to: LegState, patch: LegPatch, at: number): boolean;
@@ -1237,6 +1239,10 @@ export interface Ledger {
   legByTodo(todoId: number): LegRow | undefined;
   /** The leg's open todo (queued, running, retry, waiting, awaiting-acceptance), if any. */
   openTodoForLeg(legId: number): TodoRow | undefined;
+  /** The newest todo that carries the leg, open or not (a finished continuation is the leg's verdict source). */
+  todoForLeg(legId: number): TodoRow | undefined;
+  /** A leg's todo continues in another todo (a checkpoint handoff, Approve & build): the link moves, in one write, so the unique index never sees two rows. */
+  moveLegLink(fromTodoId: number, toTodoId: number): void;
   /** A compatibility cell. An `unavailable` row older than `retryMs` reads as absent (the check runs again). */
   cellGet(key: CompatCellKey, now: number, retryMs: number): CompatCell | undefined;
   /** Write a cell, replacing the row with the same key. */
@@ -4229,6 +4235,9 @@ export function openLedger(
       const sets = ["updated_at = ?", ...cols.map((c) => `${c} = ?`)];
       return db.query(`UPDATE changeset_legs SET ${sets.join(", ")} WHERE id = ? AND state = ?`).run(at, ...vals, id, state).changes === 1;
     },
+    legsOfProject(project, limit = 50) {
+      return (db.query(`SELECT * FROM changeset_legs WHERE project = ? ORDER BY id DESC LIMIT ?`).all(project, clampPage(limit)) as Array<Record<string, unknown>>).map(mapLeg);
+    },
     legByTodo(todoId) {
       const r = db
         .query(`SELECT * FROM changeset_legs WHERE todo_id = ?1 OR id = (SELECT changeset_leg_id FROM project_todos WHERE id = ?1) ORDER BY (todo_id = ?1) DESC, id DESC LIMIT 1`)
@@ -4240,6 +4249,18 @@ export function openLedger(
         .query(`SELECT * FROM project_todos WHERE changeset_leg_id = ? AND status IN ('queued', 'running', 'retry', 'waiting', 'awaiting-acceptance') ORDER BY id DESC LIMIT 1`)
         .get(legId) as TodoDbRow | null;
       return r ? mapTodoRow(r) : undefined;
+    },
+    todoForLeg(legId) {
+      const r = db.query(`SELECT * FROM project_todos WHERE changeset_leg_id = ? ORDER BY id DESC LIMIT 1`).get(legId) as TodoDbRow | null;
+      return r ? mapTodoRow(r) : undefined;
+    },
+    moveLegLink(fromTodoId, toTodoId) {
+      db.transaction(() => {
+        const r = db.query(`SELECT changeset_leg_id AS id FROM project_todos WHERE id = ?`).get(fromTodoId) as { id: number | null } | null;
+        if (r?.id === null || r?.id === undefined) return;
+        db.query(`UPDATE project_todos SET changeset_leg_id = NULL WHERE id = ?`).run(fromTodoId);
+        db.query(`UPDATE project_todos SET changeset_leg_id = ? WHERE id = ? AND changeset_leg_id IS NULL`).run(r.id, toTodoId);
+      })();
     },
     cellGet(key, now, retryMs) {
       const r = db
