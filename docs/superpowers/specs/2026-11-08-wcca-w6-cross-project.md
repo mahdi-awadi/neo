@@ -1708,7 +1708,7 @@ rollout (§16) is the operator's and has no boxes.
 **Checkpoint W:** tsc + tests green, commit
 
 - [ ] T23 (D) Docs, CONFIG, HISTORY, the tool card, the CONTEXT terms of §21, the ADR status line — §20, §21
-- [ ] T24 (D) The opt-in end-to-end harness: a provider and two consumers through a breaking change-set to done — AC E.1
+- [x] T24 (D) The opt-in end-to-end harness: a provider and two consumers through a breaking change-set to done — AC E.1
 - [ ] T25 (D) Final planner review, security scan and review, fixes test-first
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054). The reload, any push or
