@@ -1680,7 +1680,7 @@ rollout (§16) is the operator's and has no boxes.
 **Checkpoint F:** tsc + tests green, commit
 
 - [x] T4 (P) The catalogue parser: Backstage subset, limits, refs, ignored fields, hash and diff — §4.1, §4.2; AC 6.1.3, SEC.2 parse half
-- [ ] T5 (P) The project graph and the registry's graph member — §4.5; AC 6.1.6; 6.1.1 and 6.1.2 unedited
+- [x] T5 (P) The project graph and the registry's graph member — §4.5; AC 6.1.6; 6.1.1 and 6.1.2 unedited
 - [x] T6 (P) The change-set planner: the validation chain, the order from roles, the plan hash, impossible splits at creation — §5.2, §5.3, §8; AC 6.2.1, 6.2.2, 6.5.1, 6.5.2
 - [x] T7 (P) The pure change-set machine and its transition tables — §5.5, §5.6; AC 6.2.5–6.2.12 transition level
 - [ ] T8 (P) Live facts: the sources, containment, the shared live-version reader for the incident tick and what_changed — §5.7; AC 6.2.7, I.3

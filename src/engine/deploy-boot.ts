@@ -28,6 +28,8 @@ import type { AttentionDraft, DeployRow, Ledger } from "./ledger";
 import { resolveImage as ociResolve, type OciDeps } from "./oci-client";
 import { BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, compilePolicy, emergencyPolicy, type CompiledPolicy, type PolicyMatcher, type PolicyRow } from "./policy";
 import { fetchDeployedSha, probeHealth } from "./producers/probe";
+import type { CatalogEntry } from "./catalog";
+import type { AcceptedCatalog } from "./project-graph";
 import { createProjectRegistry, type ProjectRegistry } from "./project-registry";
 import { runCommand } from "./run-command";
 import { migrationGlobsOf } from "./what-changed";
@@ -59,9 +61,17 @@ export interface DeployFrontendDeps {
 
 // ---- the registry and its problems -----------------------------------------------------------------------------------
 
+/** The ledger's accepted catalogue versions in the graph's shape (a removal has no entry and is dropped). */
+export function acceptedCatalogsOf(ledger: Pick<Ledger, "acceptedCatalogs">): AcceptedCatalog[] {
+  return ledger.acceptedCatalogs().flatMap((r) => (r.entry && r.acceptedAt !== undefined
+    ? [{ project: r.project, folder: r.folder, hash: r.hash, entry: r.entry as CatalogEntry, acceptedAt: r.acceptedAt }] : []));
+}
+
 /** Builds the project registry from the loaded config. Always built (an empty config gives an empty registry). */
 export function bootRegistry(d: { cfg: DeployBootConfig; ledger: Ledger; now: () => number; log?: (line: string) => void }): ProjectRegistry {
-  const registry = createProjectRegistry(registryCfgOf(d.cfg), { workRoot: d.cfg.workRoot, isSecretPath: isDeployKeyPath });
+  const registry = createProjectRegistry(registryCfgOf(d.cfg), {
+    workRoot: d.cfg.workRoot, isSecretPath: isDeployKeyPath, catalogs: () => acceptedCatalogsOf(d.ledger),
+  });
   reportRegistryProblems(d.ledger, registry, d.now(), d.log);
   return registry;
 }

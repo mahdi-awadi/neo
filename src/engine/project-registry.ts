@@ -3,8 +3,10 @@
 // folder, so nothing a project says can change where prod is, who owns a target or which names are production.
 // Each rule of spec 4.2 drops exactly one bad entry and adds one line to problems(). There is no setter: every value handed
 // out is a frozen entry or a fresh copy, so a caller cannot change what the registry says (AC 6.1.2).
+import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { RawEnvironment, RawHost, RegistryCfg } from "./deploy-cfg";
+import { buildGraph, EMPTY_GRAPH, type AcceptedCatalog, type ProjectGraph } from "./project-graph";
 import { ENVIRONMENTS, type DeployTarget, type Environment, type HostEntry } from "./deploy-types";
 
 export interface EndpointSet {
@@ -25,6 +27,8 @@ export interface ProjectRegistry {
   endpoints(): EndpointSet;
   /** Config entries that were dropped, in plain words. */
   problems(): readonly string[];
+  /** The project graph over the accepted catalogue entries (W6). Empty without a catalogue reader; rebuilt only when the accepted set changes. */
+  graph(): ProjectGraph;
 }
 
 /** Lower case, no brackets, no trailing dot: the one form a host name or IP is compared in. */
@@ -47,7 +51,10 @@ function hostKeyOk(k: string): boolean {
 }
 
 export function createProjectRegistry(
-  cfg: RegistryCfg, d: { workRoot: string; isSecretPath: (p: string) => boolean },
+  cfg: RegistryCfg, d: {
+    workRoot: string; isSecretPath: (p: string) => boolean;
+    catalogs?: () => readonly AcceptedCatalog[]; projectExists?: (name: string) => boolean;
+  },
 ): ProjectRegistry {
   const problems: string[] = [];
   const bad = (m: string): void => { problems.push(m); };
@@ -214,7 +221,21 @@ export function createProjectRegistry(
     kubeContexts: new Map(endpoints.kubeContexts),
   });
   const local = localName ? hosts.get(localName) : undefined;
+  const projectExists = d.projectExists ?? ((name: string): boolean => {
+    try { return !isAbsolute(name) && !name.includes("..") && existsSync(join(d.workRoot, name)); } catch { return false; }
+  });
+  let memo: ProjectGraph = EMPTY_GRAPH;
+  let memoStamp = EMPTY_GRAPH.stamp();
+  const graph = (): ProjectGraph => {
+    if (!d.catalogs) return EMPTY_GRAPH;
+    let rows: readonly AcceptedCatalog[];
+    try { rows = d.catalogs(); } catch { return EMPTY_GRAPH; } // fail closed: no reader, no graph
+    const stamp = [...rows].map((r) => `${r.project}:${r.hash}`).sort().join("\n");
+    if (stamp !== memoStamp) { memo = buildGraph(rows, { projectExists }); memoStamp = stamp; }
+    return memo;
+  };
   return Object.freeze({
+    graph,
     localEnv: (): "dev" | "staging" => (local?.env === "staging" ? "staging" : "dev"),
     hosts: () => frozenHosts,
     host: (name: string) => hosts.get(name),

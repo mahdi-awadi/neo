@@ -5,6 +5,7 @@ import { createHostHeartbeat, reconcileKinds, type HostHeartbeatDeps } from "../
 import { fakeTransport, type CallResult } from "../src/engine/host-transport";
 import { openLedger } from "../src/engine/ledger";
 import type { ProjectRegistry } from "../src/engine/project-registry";
+import { EMPTY_GRAPH } from "../src/engine/project-graph";
 import { raise } from "../src/engine/attention";
 
 const NOW = 1_000_000;
@@ -21,7 +22,7 @@ const target = (owner: "neo" | "external" = "neo"): DeployTarget => ({
 const registry = (t: DeployTarget[] = [target()]): ProjectRegistry => ({
   localEnv: () => "dev", hosts: () => [host()], host: (n) => (n === "prod-1" ? host() : undefined),
   targets: (p) => t.filter((x) => x.project === p), target: (p, e) => t.find((x) => x.project === p && x.env === e),
-  primaryEnv: () => "prod", endpoints: () => ({ names: new Map(), suffixes: [], dockerContexts: new Map(), kubeContexts: new Map() }),
+  graph: () => EMPTY_GRAPH, primaryEnv: () => "prod", endpoints: () => ({ names: new Map(), suffixes: [], dockerContexts: new Map(), kubeContexts: new Map() }),
   problems: () => [],
 });
 const ok = (verb: string, req: unknown, data: unknown, extra: object = {}): CallResult => ({
