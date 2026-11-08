@@ -13,6 +13,7 @@ import { publicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionVerdict, type InstructionFilesCfg, type InstructionGuard } from "./instruction-files";
 import { laneVerdict, type SessionLane } from "./lanes";
+import { policyHit, type CompiledPolicy, type PolicyHit } from "./policy";
 import { matchesAny } from "./verify-profile";
 import { writeItemsOf } from "./write-paths";
 
@@ -353,6 +354,77 @@ function causeGateVerdict(tool: string, input: Record<string, unknown>, ctx: Gov
   return enforce ? failed : undefined;
 }
 
+// ---- The prod rule set (W5 spec 7.2; ADR-0095) ----
+
+let policy: CompiledPolicy | undefined;
+let onPolicyMatch: ((hit: PolicyHit, tool: string, folder: string) => void) | undefined;
+let observeEveryMs = 0;
+let observeNow: () => number = Date.now;
+const observedAt = new Map<string, number>();
+
+/** Set the compiled prod rule set (the daemon calls this at boot and on every rule change). No argument = off:
+ *  every decision is today's. `onMatch` is told of each observe-mode hit (the verdict is unchanged); a throw is
+ *  ignored. `opts.observeEveryMs` limits it to one call per rule, folder and fingerprint per interval (0 = none). */
+export function setPolicy(
+  p?: CompiledPolicy,
+  onMatch?: (hit: PolicyHit, tool: string, folder: string) => void,
+  opts: { observeEveryMs?: number; now?: () => number } = {},
+): void {
+  policy = p;
+  onPolicyMatch = onMatch;
+  observeEveryMs = opts.observeEveryMs ?? 0;
+  observeNow = opts.now ?? Date.now;
+  observedAt.clear();
+}
+
+const rank = (v: Verdict): number => ("deny" in v ? 3 : "escalate" in v ? (v.fenced ? 2 : 1) : 0);
+
+/** The stricter of two verdicts: deny > fenced escalation > escalation > allow. Equal strength joins the reasons. */
+export function strictest(a: Verdict, b: Verdict): Verdict {
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra !== rb) return ra > rb ? a : b;
+  if ("deny" in a && "deny" in b) return a.deny === b.deny ? a : { deny: `${a.deny}\n\n${b.deny}` };
+  if ("escalate" in a && "escalate" in b) {
+    const text = a.escalate === b.escalate ? a.escalate : `${a.escalate}\n\nAlso: ${b.escalate}`;
+    return a.fenced ? { escalate: text, fenced: true } : { escalate: text };
+  }
+  return a;
+}
+
+/** The policy's verdict for one call, or undefined for "no opinion". Observe-only hits only notify. Fails closed. */
+function policyVerdict(tool: string, input: Record<string, unknown>, folder: string): Verdict | undefined {
+  if (!policy) return undefined;
+  let hit: PolicyHit | undefined;
+  try {
+    hit = policyHit(policy, tool, input, folder);
+  } catch {
+    return { deny: "The prod rule set could not read this call." };
+  }
+  if (!hit) return undefined;
+  if (hit.observeOnly) {
+    notifyObserve(hit, tool, folder);
+    return undefined;
+  }
+  if (hit.effect === "deny") return { deny: hit.reason };
+  if (hit.effect === "ask") return { escalate: hit.reason, fenced: true };
+  return { escalate: hit.reason };
+}
+
+function notifyObserve(hit: PolicyHit, tool: string, folder: string): void {
+  if (!onPolicyMatch) return;
+  try {
+    const key = `${hit.rule}\0${folder}\0${hit.fingerprint}`;
+    const now = observeNow();
+    const last = observedAt.get(key);
+    if (observeEveryMs > 0 && last !== undefined && now - last < observeEveryMs) return;
+    observedAt.set(key, now);
+    onPolicyMatch(hit, tool, folder);
+  } catch {
+    /* an observer must never change the verdict */
+  }
+}
+
 /** The governor's verdict for one tool call. On a run that carries the instruction guard (an autonomous path,
  *  ADR-0094) every escalation is fenced: project trust never approves it. */
 export function decide(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
@@ -389,6 +461,18 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
     if (why) return why;
   }
 
+  // The prod rule set (W5, ADR-0095): after the rules above, so their denies win; the strictest of this
+  // verdict and today's decision wins, so a policy hit never loosens the fence, a publication rule or the
+  // instruction rule. No policy set = today's decision, untouched.
+  const pol = policyVerdict(tool, input, startOf(ctx));
+  if (pol) {
+    if ("deny" in pol) return pol;
+    return strictest(decideAfterPolicy(tool, input, ctx), pol);
+  }
+  return decideAfterPolicy(tool, input, ctx);
+}
+
+function decideAfterPolicy(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   // Instruction and memory files (ADR-0094): before the safe-tool allow and ADR-0012's standing approval, so a
   // loop cannot write ~/.claude/settings.json. Only an autonomous path carries the guard. A deny ends the call. An
   // ask-mode escalation does not skip the rules below: a deny from them wins, and an escalation from them is

@@ -1643,7 +1643,7 @@ starts. The rollout (§16) is the operator's and has no boxes.
 - [ ] T20 (G) Proposals: the validation chain, identity, evidence, the card, supersede (§8.2, §8.3) — plan T20; AC 5.5.1–5.5.5, 5.6.1, 5.6.4
 - [ ] T21 (G, after T20) The stepper: steps, health windows, rollback, crash reconcile, freeze (§8.4–8.10) — plan T21; AC 5.5.6–5.5.17, 5.6.2, 5.6.3
 - [ ] T22 (G) Per-environment probes and environment-aware W2 facts (§8.11) — plan T22; AC 5.1.1, 5.1.2, 5.1.8, I.2, I.3
-- [ ] T23 (G) Governor wiring and the strictest-verdict rule (§7.2) — plan T23; AC 5.4.3, 5.4.4, 5.4.10–5.4.14 governor level
+- [x] T23 (G) Governor wiring and the strictest-verdict rule (§7.2) — plan T23; AC 5.4.3, 5.4.4, 5.4.10–5.4.14 governor level
 - [x] T24 (G) NEO_ENV in every worker launch, and the always-stripped token names (§6, §12.4) — plan T24; AC 5.3.1, 5.3.2, 5.7.3
 
 **Checkpoint G:** tsc + tests green, commit
