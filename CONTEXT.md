@@ -1604,31 +1604,123 @@ _Avoid_: replacement approval gate, protection waiver
 
 ## Scoped Codex production work
 
-**Codex production-launch grant**:
+**Codex production-launch grant** _(superseded by ADR-0095: Codex reaches servers only through the engine's deploy tools; never built)_:
 One durable, operator-created and one-use authority record for one Codex dispatch turn. It binds a
 project, root order, approved plan content hash, expiry and declared workflow capabilities. It is
 revalidated before every Codex CLI process and cannot be inferred from a worker prompt, path or
 plan title. A grant is neither a project-wide deployment setting nor Codex's own approval prompt.
 _Avoid_: production mode, deploy flag, trusted prompt
 
-**Declared workflow capability**:
+**Declared workflow capability** _(superseded by ADR-0095: Codex reaches servers only through the engine's deploy tools; never built)_:
 One named, operator-configured authority a production-launch grant may select: resolved Git
 metadata, a single Docker authorization socket, an enforceable egress destination set, or a
 prod-ops broker endpoint. It is absent by default and scoped to the one project/order/grant.
 _Avoid_: worker environment, privileged profile, blanket access
 
-**Environment reference**:
+**Environment reference** _(superseded by ADR-0095: Codex reaches servers only through the engine's deploy tools; never built)_:
 The validated *name* of a daemon-held environment value that a declared workflow needs. Configuration,
 events, worker instructions and command arguments carry the name, never its value. The value is
 injected only while the matching unexpired grant is active and the worker environment is in strict
 allowlist mode.
 _Avoid_: secret config, token setting, ambient credential
 
-**Prod-ops broker**:
+**Prod-ops broker** _(superseded by ADR-0095: Codex reaches servers only through the engine's deploy tools; never built)_:
 A narrowly authenticated local transport that accepts only the approved product, target and
 operation for a live production-launch grant, records the request and enforces expiry. It replaces
 access to a general SSH key, agent, Tailscale admin socket or home directory.
 _Avoid_: SSH access, deploy key, Tailscale access
+
+## Hosts and deploys (ADR-0095, ADR-0096)
+
+**Project registry**: The engine's one list of projects, their environments and the hosts those run on, read from the
+engine's own config. Where production is and who deploys it are never read from a project's files. _Avoid_: inventory,
+catalog (that is W6's descriptive part), registry (alone: that is the session registry).
+
+**Host**: A server Neo knows by name. The local host is where Neo and every worker run (dev, or staging); a remote host
+is reached only through its deploy shim. _Avoid_: node, box, machine, server (alone).
+
+**Environment**: One of `dev`, `staging`, `prod`: where a deployment runs and how strict its rules are. `prod` is where
+customers are. _Avoid_: stage, tier, host environment (that is what the local server is, ADR-0039), staging (for the
+integration branch).
+
+**Deploy target**: One project in one environment: its host, its owner, the branch it deploys from, its domains and its
+version and health URLs. _Avoid_: deployment (alone), app.
+
+**Deploy owner**: Who changes what runs on a deploy target: `external` (the project's own pipeline; Neo only watches) or
+`neo` (only through Neo's deploys). _Avoid_: release path, mode.
+
+**Target service**: One service of a deploy target as the host config names it, with its image repository. _Avoid_:
+service (alone: that is the upgrade guard's folder), container.
+
+**Deploy shim**: The one program a deploy key can run on a remote host: a forced command that accepts only its verbs, as
+typed JSON, for the projects its host config names. _Avoid_: agent, runner, deploy script.
+
+**Host config**: The shim's own root-owned settings on a host: how each project runs there (driver, folders, commands,
+health, metrics). The engine says what to run; the host config says how. _Avoid_: remote config, inventory.
+
+**Deploy key**: The engine's SSH key for one remote host's `neo-deploy` user. It works only from the dev host and only
+for the shim, and it never reaches a worker. _Avoid_: prod key, deploy credential.
+
+**Host job**: A long shim step (pull, backup, migrate, up) that runs detached on the host under its op id, so a dropped
+connection or an engine restart never runs it twice and never interrupts it. _Avoid_: remote task, background command.
+
+**Deploy**: One attempt to change what runs on a deploy target, as a state machine from `proposed` to a final state. Only
+the operator's tap on its card starts it. _Avoid_: release (the todo queue's word), rollout, push, publish.
+
+**Deploy manifest**: The exact content the operator approves: target, services, image digests, the source commit,
+migrations and their compatibility, backup, health windows and rollback rule. Its hash binds the approval. _Avoid_: plan
+(that is a plan file), release notes.
+
+**Deploy card**: The approval card for one deploy manifest. Only its buttons approve; a typed reply never does. _Avoid_:
+deploy request, approval message.
+
+**Deploy evidence**: A passing verification at exactly the deployed commit under the accepted verification policy, from an
+order's verification or a revision check. _Avoid_: green build, CI pass.
+
+**Revision check**: A verification the engine runs at one commit for a deploy, with no order and no claim: the checks,
+plus the migration and contract groups when the range touches their paths. _Avoid_: release build, CI run.
+
+**Migration compatibility**: What a deploy's database changes allow: `none`, `backward` (every migration declared
+backward-compatible by a verified claim), `forward_only`, or `unknown` (counted as forward-only). It decides whether a
+rollback may be automatic. _Avoid_: migration safety, reversible.
+
+**Health window**: One period after a deploy's switch in which the engine samples the target's health. Two windows decide
+`live`. _Avoid_: canary, bake time.
+
+**Severe breach**: A health fact that acts at once: a service down, failing checks in a row, a restart, a wrong image, or
+no samples. _Avoid_: hard failure.
+
+**Soft breach**: An error rate above its threshold. It acts only when both windows show it. _Avoid_: warning, degraded.
+
+**Automatic rollback**: The engine putting the previous images back after a breach, only when migration compatibility is
+`none` or `backward`. The engine never restores a database. _Avoid_: revert, undo.
+
+**Live belief**: The images and commit Neo last recorded as running on a deploy target. _Avoid_: current version,
+deployed version (that is the probe's reading).
+
+**Host drift**: A deploy target running images other than its live belief: something changed it outside Neo. _Avoid_:
+drift (alone: that is the git producer's branch kind), config drift.
+
+**Unknown host op**: A shim call in a host's ops log that the engine never made. It freezes deploys to that host until the
+operator acknowledges it. _Avoid_: intrusion, rogue call.
+
+**Break-glass**: An operator-approved deploy that skips one of a fixed few checks, with a stated reason and cause, two
+taps, and an alert record. A worker may propose it; only the operator approves it. _Avoid_: force deploy, override.
+
+**Deploy freeze**: The operator's stop for all deploys: no proposal, no new step; running host jobs finish. _Avoid_:
+kill switch, pause.
+
+**Policy rule**: A governor rule from `policy_rules`: built-in or the operator's. It can deny a call or turn it into an
+escalation, never allow one. _Avoid_: permission rule (that is the SDK's settings), allow rule.
+
+**Floor rule**: A built-in rule in code that no command can turn off: the deploy identity and `NEO_ENV`. _Avoid_: hard
+rule, system rule.
+
+**Prod endpoint**: A host name, address, domain or context name that the project registry gives for a staging or prod
+environment. The prod rules match commands and URLs against these. _Avoid_: prod host (alone), prod URL.
+
+**NEO_ENV**: The environment a worker session runs in, set by the engine from the project registry: `dev`, or `staging`
+on a staging engine host. A worker cannot change it. _Avoid_: APP_ENV, NODE_ENV (the project's own settings).
 
 ## World-class plan (ADR-0084 onward)
 

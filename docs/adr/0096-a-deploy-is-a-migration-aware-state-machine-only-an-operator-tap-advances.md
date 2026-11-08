@@ -1,6 +1,7 @@
 # A deploy is a migration-aware state machine that only an operator tap advances
 
-**Status:** proposed (2026-11-06; world-class plan W5, todo #1181). Accepted when the operator approves the W5 plan.
+**Status:** accepted (2026-11-08: the operator approved the W5 spec and plan). Built on dev, not live (commits bd4576b
+to ca05ae7; todo #1181). Going live is the operator's reload (ADR-0054).
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w5-hosts.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w5.md`.
 Related: ADR-0018 (polling), ADR-0034/0036/0071 (cards; an approval is released only by its card), ADR-0054 (done means
 live), ADR-0079 (GitHub protection optional), ADR-0081 (fresh approval per publication action), ADR-0084 (bounded

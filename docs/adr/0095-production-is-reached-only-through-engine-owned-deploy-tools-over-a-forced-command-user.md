@@ -1,8 +1,9 @@
 # Production is reached only through engine-owned deploy tools over a forced-command user
 
-**Status:** proposed (2026-11-06; world-class plan W5, todo #1181). Decision 6 is taken as the world-class plan
-recommends (W5 brief, 6 Nov 2026); decision 7's rule set (Decision 9) is this ADR's recommendation. Both are accepted
-when the operator approves the W5 plan. **Supersedes** ADR-0076 (one-use Codex production-launch grants, never built)
+**Status:** accepted (2026-11-08: the operator approved the W5 spec and plan; decision 6 as the world-class plan
+recommends, and decision 7's rule set (Decision 9) as written here). Built on dev, not live (commits bd4576b to ca05ae7;
+todo #1181). Going live is the operator's reload (ADR-0054); every rollout step of spec 16 needs its own fresh approval
+(ADR-0081). **Supersedes** ADR-0076 (one-use Codex production-launch grants, never built)
 and, **for deploys**, ADR-0070 (the prod-ops SSH identity exception).
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w5-hosts.md` · Plan: `docs/superpowers/plans/2026-11-06-wcca-w5.md`.
 Related: ADR-0006, ADR-0011, ADR-0024/0030/0039, ADR-0062, ADR-0069/0080/0081, ADR-0084 (workers run as the engine's

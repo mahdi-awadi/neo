@@ -1631,3 +1631,18 @@ on a day with commits (`docs-changed` gate). Replay cohorts (`/replay`, `tools/r
 the same past todos. Everything new is off by default. Probe answers: `docs/sdk-notes.md`. Checked end to end by
 `bun tools/w4-check.ts`. Docs: `docs/CONFIG.md`, `docs/loops.md`, `docs/metrics.md`. Built on dev (commits 2520961 to
 737686a), not live; going live is the operator's reload.
+
+## 2026-11-08 — Hosts and deploys: Neo reaches a server only through its own tools (W5, ADR-0095, ADR-0096, ledger v24)
+
+A project now has environments (`dev`, `staging`, `prod`) on named hosts, from one registry in `config.json`. A remote
+host runs a small deploy shim behind a forced-command `neo-deploy` user; the engine's SSH key can run only the shim's
+nine typed verbs. A deploy is a state machine: a worker or you propose, a card shows the manifest, only your tap
+approves, then pull, backup, migrate and up run as detached host jobs, two health windows judge the result, and a bad
+result rolls back by itself only when the database changes allow it. A freeze stops all deploys. Workers get four tools
+(`deploy_status`, `deploy_health`, `deploy_logs`, `deploy_propose`; none approves). The prod rule set (floors for the
+deploy key and `NEO_ENV`, built-in rules in `off`, `observe` or `enforce`, and `/rules` of your own) makes the governor
+stricter about production reach and fails closed at boot. New: `/deploy`, `/hosts`, `/rules`, `/audit`, console
+Environments and Hosts panels, 13 attention kinds, deploy metrics, `NEO_ENV` in every worker launch, an opt-in local
+harness (`tools/deploy/harness`). Everything is off by default. Operator guide: `docs/deploy.md`. Config:
+`docs/CONFIG.md`. Built on dev (commits bd4576b to ca05ae7), not live; going live is the operator's reload, and every
+server step of spec 16 needs its own approval.
