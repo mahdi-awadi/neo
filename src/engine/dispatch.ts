@@ -31,6 +31,7 @@ import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
 import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
+import { deployTools, type DeployToolDeps } from "./deploy-tools";
 import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
 import type { CauseGateCtx, CauseRow } from "./cause";
@@ -244,6 +245,9 @@ export interface DispatchDeps {
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
    *  no tool. The ingress path strips it (customer firewall). */
   whatChanged?: WhatChangedCfg;
+  /** The worker deploy tools (W5 T25, ADR-0095). Its PRESENCE (and `cfg().enabled`) gates `deploy_status`, `deploy_health`,
+   *  `deploy_logs` and `deploy_propose`: the daemon wires it on operator surfaces only, and ingress and a replay strip it. */
+  deploy?: DeployToolDeps;
   /** Config `verbatimOrder` (WCCA W1, spec §6.8): the operator's own words ride along in the brief. Absent → off. */
   verbatimOrder?: VerbatimOrderCfg;
   /** Config `noProgress` (WCCA W1, spec §6.7): a failure repeated `repeat` times gets a fresh read-only diagnosis and a note.
@@ -1912,7 +1916,7 @@ export async function dispatchToProject(
         // way to ask the operator anything. `dispatch:false` (no recursive dispatch). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
+        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -2580,6 +2584,8 @@ export interface NeoToolOpts {
    *  the input the session works on now, or a dispatch run's own order — never an ended turn's. Absent
    *  → `cause`. With none, the work roots its own thread (origin `dispatcher`). */
   workCause?: () => Cause | undefined;
+  /** This run is a side lane (ADR-0057): it gets the three read deploy tools, never `deploy_propose`. */
+  deploySide?: boolean;
   stitch?: boolean;
   stitchKey?: string;
   /** Extra tools served on this `neo` server (the governor trusts `mcp__neo__*` served by an SDK server). Only the
@@ -2838,6 +2844,21 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         },
       ),
     );
+  }
+  // The deploy tools (W5 T25, spec §9.2): operator paths only. `deps.deploy` is wired there and stripped by ingress and a
+  // replay; never on a consult run, a customer chat or a replay chat. Off unless `deploy.enabled`; a project session needs a
+  // target for its project (the company: any host). A customer-driven session is refused per call.
+  const dep = deps.deploy;
+  if (!consult && dep && replyChat !== CUSTOMER_CHAT && replyChat !== REPLAY_CHAT && dep.cfg().enabled) {
+    const project = opts.projectName ?? basename(opts.folder);
+    const isCompany = opts.dispatch;
+    if (isCompany ? dep.registry.hosts().length > 0 : dep.registry.targets(project).length > 0) {
+      tools.push(...deployTools(dep, {
+        project, folder: opts.folder, isCompany, proposeAllowed: !opts.deploySide,
+        ...(opts.sessionId ? { sessionId: opts.sessionId } : {}), ...(opts.orderId ? { orderId: opts.orderId } : {}),
+        customerDriven: () => opts.sessionId !== undefined && deps.registry?.get(opts.sessionId)?.customerDriven === true,
+      }));
+    }
   }
   // `project_notes` (ADR-0043, ADR-0050): one project tells or asks another. Gated on `deps.notes`, which
   // only operator surfaces wire (ingress strips it), and never on a consult run. The sender — project,

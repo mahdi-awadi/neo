@@ -91,6 +91,8 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     verify: undefined,
     // Nor the `what_changed` tool (W2): commits, configs and events of a project are the operator's to read.
     whatChanged: undefined,
+    // Nor the deploy tools (W5, ADR-0095): hosts are the operator's; a customer run reaches none.
+    deploy: undefined,
     // Nor a diagnosis consult or the no-progress detector (W1 §6.7): customer work never spawns a run.
     consult: undefined,
     noProgress: undefined,

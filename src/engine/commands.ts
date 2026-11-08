@@ -15,7 +15,7 @@ import { attentionActions, renderAttention, type AttentionAction } from "./atten
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import type { AttentionRow } from "./ledger";
 import { existsSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
@@ -49,6 +49,11 @@ import { headOf } from "./git-read";
 import { freezeAndReconcile } from "./verify-hub";
 import { describePolicy, type ResolvedPolicy } from "./verify-policy";
 import { ltrIsolate } from "./bidi";
+import { renderAudit, type AuditCheck } from "./audit";
+import type { DeployRunner } from "./deploy-runner";
+import type { HostHeartbeat } from "./host-heartbeat";
+import { ENVIRONMENTS, type Environment } from "./deploy-types";
+import { FLOOR_RULES, validateOperatorRule, type PolicyEffect, type PolicyMatcher } from "./policy";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
 import { isNoteName, listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type MemoryViewDeps, type NoteFs } from "./memory-dir";
@@ -131,6 +136,12 @@ export interface CommandDeps {
   memoryTidy?: MemoryTidyFire;
   /** The replay runner (`/replay run|stop`, spec §11.3), injected by the daemon. Absent → run and stop say so. */
   replay?: ReplayCommandDeps;
+  /** The deploy runner and the hosts heartbeat (`/deploy`, `/hosts`, spec §10.2). Absent → they say so. */
+  deploy?: { runner: DeployRunner; heartbeat?: HostHeartbeat };
+  /** Called after every `/rules` change so the daemon recompiles the policy at once (`setPolicy`). */
+  rulesChanged?: () => void;
+  /** `/audit`: the daemon builds `runAudit` with its paths and config. Absent → unavailable. */
+  audit?: () => AuditCheck[];
 }
 
 /** What `/replay` needs from the daemon. `run` starts a batch in the background and answers at once. */
@@ -417,6 +428,30 @@ const COMMANDS: Command[] = [
       deps.requestReload(); // drain + exit happens in the background; the supervisor restarts us
       return { text: "♻️ reloading: asking running sessions to wrap up, saving open sessions, then restarting…" };
     },
+  },
+  {
+    name: "deploy",
+    usage: "/deploy · /deploy <project> [env] · /deploy propose <project> <env> [sha|ready] [svc,svc] [--break-glass \"<reason>\"] · /deploy rollback <project> <env> · /deploy cancel <id> · /deploy stop|resume",
+    summary: "deploys: what is live, propose, roll back, cancel, freeze or resume (admin)",
+    run: ({ deps, args, chatId }) => deployCommand(args.trim(), chatId, deps),
+  },
+  {
+    name: "hosts",
+    usage: "/hosts · /hosts check <name> · /hosts ack <name>",
+    summary: "deploy hosts: state, check one now, acknowledge an unknown host operation (admin)",
+    run: ({ deps, args, chatId, now }) => hostsCommand(args.trim(), chatId, deps, now),
+  },
+  {
+    name: "rules",
+    usage: "/rules · /rules set <key> <deny|ask|ask_trusted|off> · /rules add <deny|ask> <endpoint|program|path|tool> <value> [project] · /rules rm <op-key>",
+    summary: "the production rules: list, change an effect, add or remove an operator rule (admin)",
+    run: ({ deps, args, chatId }) => rulesCommand(args.trim(), chatId, deps),
+  },
+  {
+    name: "audit",
+    usage: "/audit",
+    summary: "check the secrets setup: key files, allow-lists, dotenv files (admin; never shows a value)",
+    run: ({ deps, chatId }) => auditCommand(chatId, deps),
   },
   {
     name: "help",
@@ -1428,5 +1463,193 @@ function toolCommand(action: ToolAction, args: string, deps: CommandDeps, now: n
       { registry: deps.registry, ledger: deps.ledger, cfg: deps.toolControl ?? DEFAULT_TOOL_CONTROL_CFG, now: () => now },
       { project, ...(pick !== undefined ? { pick } : {}), action, by: { kind: "operator", surface: "command" } },
     ).then((r) => ({ text: r.text }), (e) => ({ text: `Could not ${verb}: ${e instanceof Error ? e.message : String(e)}` })),
+  };
+}
+
+// ------------------------------------------------------------------------------ W5: /deploy, /hosts, /rules, /audit
+
+const DEPLOY_ADMIN_ONLY = "Admin only — this command steers deploys, hosts and production rules.";
+const adminOk = (deps: CommandDeps, chatId: number): boolean => !deps.isAdmin || deps.isAdmin(chatId);
+const byOf = (chatId: number): string => `chat:${chatId}`;
+const isEnv = (v: string | undefined): v is Environment => !!v && (ENVIRONMENTS as readonly string[]).includes(v);
+const DEPLOY_USAGE = "Usage: /deploy · /deploy <project> [env] · /deploy propose <project> <env> [sha|ready] [svc,svc] [--break-glass \"<reason>\"] · /deploy rollback <project> <env> · /deploy cancel <id> · /deploy stop|resume";
+const DEPLOY_RECENT_SHOWN = 10;
+const DEPLOY_UNAVAILABLE = "Deploys are unavailable here (no deploy runner is wired).";
+const SHA_OR_READY = /^(?:ready|[0-9a-f]{7,40})$/i;
+
+function deployCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: DEPLOY_ADMIN_ONLY };
+  const runner = deps.deploy?.runner;
+  if (!runner) return { text: DEPLOY_UNAVAILABLE };
+  const [sub, ...rest] = args.split(/\s+/).filter(Boolean);
+  const by = byOf(chatId);
+  const guardLater = (p: Promise<{ text: string }>): CommandResult => ({
+    text: "",
+    later: p.then((r) => ({ text: r.text }), (e) => ({ text: `The deploy command failed: ${e instanceof Error ? e.message : String(e)}` })),
+  });
+  if (sub === "stop" || sub === "resume") return { text: runner.freeze(sub === "stop", by) };
+  if (sub === "cancel") {
+    if (rest.length !== 1 || !/^#?\d+$/.test(rest[0])) return { text: DEPLOY_USAGE };
+    const id = Number(rest[0].replace("#", ""));
+    return guardLater(runner.answer(id, { action: "cancel", by, surface: "telegram", ref: `cmd:${chatId}` }));
+  }
+  if (sub === "rollback") {
+    if (rest.length !== 2 || !isEnv(rest[1])) return { text: DEPLOY_USAGE };
+    return guardLater(runner.propose({ project: rest[0], env: rest[1], kind: "rollback", reason: "operator rollback command" }, { kind: "operator", by }));
+  }
+  if (sub === "propose") {
+    const bgAt = rest.indexOf("--break-glass");
+    const head = bgAt === -1 ? rest : rest.slice(0, bgAt);
+    let breakGlass: { reason: string } | undefined;
+    if (bgAt !== -1) {
+      const reason = rest.slice(bgAt + 1).join(" ").replace(/^["']|["']$/g, "").trim();
+      if (!reason) return { text: "A break-glass proposal needs a reason: --break-glass \"<reason>\"." };
+      breakGlass = { reason };
+    }
+    const [project, env, ...more] = head;
+    if (!project || !isEnv(env) || more.length > 2) return { text: DEPLOY_USAGE };
+    let ref: string | undefined;
+    if (more[0] && SHA_OR_READY.test(more[0])) ref = more.shift();
+    if (more.length > 1) return { text: DEPLOY_USAGE };
+    const services = more[0] ? more[0].split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+    return guardLater(runner.propose({
+      project, env, reason: "operator command",
+      ...(ref !== undefined ? { ref } : {}), ...(services?.length ? { services } : {}), ...(breakGlass ? { breakGlass } : {}),
+    }, { kind: "operator", by }));
+  }
+  // overview, or one project's view
+  const project = sub;
+  const env = rest[0];
+  if (rest.length > 1 || (env !== undefined && !isEnv(env))) return { text: DEPLOY_USAGE };
+  const view = runner.status(project, env as Environment | undefined);
+  const lines = [view.frozen ? "Deploys are FROZEN (/deploy resume lifts it)." : "Deploys are on."];
+  if (view.targets.length === 0) lines.push(project ? `No deploy targets for ${project}.` : "No deploy targets.");
+  for (const t of view.targets) {
+    const live = t.live ? `live ${num(t.live.sha.slice(0, 7))}` : "no live version recorded";
+    const host = `${t.host}${t.hostFrozen ? " (frozen)" : t.hostReachable === false ? " (unreachable)" : ""}`;
+    lines.push(`${t.project}/${t.env} · ${t.owner} · ${host} · ${live}`);
+    if (t.active) lines.push(`  active ${num(`#${t.active.id}`)} ${t.active.state}`);
+    if (t.open) lines.push(`  open ${num(`#${t.open.id}`)} ${t.open.state}`);
+    if (project) for (const r of t.recent.slice(0, DEPLOY_RECENT_SHOWN)) lines.push(`  ${num(`#${r.id}`)} ${r.state} ${num(r.sha.slice(0, 7))}`);
+  }
+  return { text: lines.join("\n") };
+}
+
+function hostsCommand(args: string, chatId: number, deps: CommandDeps, now: number): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: DEPLOY_ADMIN_ONLY };
+  const [sub, name, ...extra] = args.split(/\s+/).filter(Boolean);
+  if (!sub) {
+    const rows = deps.ledger.hostRows();
+    if (rows.length === 0) return { text: "No hosts have been contacted yet." };
+    return {
+      text: ["Hosts:", ...rows.map((h) => [
+        h.name, h.env, h.reachable === undefined ? "not checked" : h.reachable ? "reachable" : `unreachable${h.lastError ? ` (${h.lastError.slice(0, 80)})` : ""}`,
+        h.shimVersion ? `shim ${num(h.shimVersion)}` : "shim unknown",
+        h.diskFreeMb !== undefined ? `disk ${num(h.diskFreeMb)} MB free` : "disk unknown",
+        ...(h.frozen ? [`frozen${h.frozenReason ? `: ${h.frozenReason.slice(0, 80)}` : ""}`] : []),
+        ...(h.lastOkAt !== undefined ? [`last ok ${num(humanAge(now - h.lastOkAt))} ago`] : []),
+      ].join(" · "))].join("\n"),
+    };
+  }
+  const hb = deps.deploy?.heartbeat;
+  if ((sub !== "check" && sub !== "ack") || !name || extra.length) return { text: "Usage: /hosts · /hosts check <name> · /hosts ack <name>" };
+  if (!hb) return { text: DEPLOY_UNAVAILABLE };
+  if (sub === "ack") return { text: hb.acknowledge(name, byOf(chatId)) };
+  return { text: "", later: hb.check(name).then((t) => ({ text: t }), (e) => ({ text: `The check failed: ${e instanceof Error ? e.message : String(e)}` })) };
+}
+
+const RULES_USAGE = "Usage: /rules · /rules set <key> <deny|ask|ask_trusted|off> · /rules add <deny|ask> <endpoint|program|path|tool> <value> [project] · /rules rm <op-key>";
+const SETTABLE_EFFECTS: readonly PolicyEffect[] = ["deny", "ask", "ask_trusted", "off"];
+
+const matcherText = (m: unknown): string => {
+  const x = m as { kind?: string; value?: string; glob?: string; name?: string };
+  if (x.kind === "path") return `path ${x.glob}`;
+  if (x.kind === "tool") return `tool ${x.name}`;
+  if (x.kind === "builtin") return "built-in";
+  return `${x.kind} ${x.value}`;
+};
+
+function ruleChanged(deps: CommandDeps, key: string, from: string, to: string, by: string): void {
+  deps.ledger.recordEvent("policy_rule_changed", { data: { key, from, to, by } });
+  try { deps.rulesChanged?.(); } catch { /* the rule is stored; the next boot compiles it */ }
+}
+
+function rulesCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: DEPLOY_ADMIN_ONLY };
+  const words = args.split(/\s+/).filter(Boolean);
+  const by = byOf(chatId);
+  const rows = deps.ledger.policyRows();
+  if (words.length === 0) {
+    const lines = ["Floors (always deny):", ...FLOOR_RULES.map((f) => `  ${f} — floor, fixed`), "Built-in rules:"];
+    const builtin = rows.filter((r) => r.origin === "builtin");
+    lines.push(...(builtin.length ? builtin.map((r) => `  ${r.ruleKey} — ${r.effect}${r.project ? ` · ${r.project}` : ""}`) : ["  (none stored yet)"]));
+    lines.push("Operator rules:");
+    const op = rows.filter((r) => r.origin === "operator");
+    lines.push(...(op.length ? op.map((r) => `  ${r.ruleKey} — ${r.effect} · ${matcherText(r.matcher)}${r.project ? ` · ${r.project}` : ""}`) : ["  (none)"]));
+    return { text: lines.join("\n") };
+  }
+  const [sub, ...rest] = words;
+  if (sub === "set") {
+    const [key, effect] = rest;
+    if (rest.length !== 2 || !SETTABLE_EFFECTS.includes(effect as PolicyEffect)) return { text: RULES_USAGE };
+    if ((FLOOR_RULES as readonly string[]).includes(key)) return { text: `${key} is a floor, fixed: it cannot be changed.` };
+    const row = rows.find((r) => r.ruleKey === key);
+    if (!row) return { text: `No rule ${key}. /rules lists them.` };
+    if (!deps.ledger.setRuleEffect(key, effect as PolicyEffect, by, Date.now())) return { text: `Rule ${key} was not changed.` };
+    ruleChanged(deps, key, row.effect, effect, by);
+    return { text: `Rule ${key}: ${row.effect} → ${effect}. It applies now.` };
+  }
+  if (sub === "add") {
+    const [effect, kind, value, project, ...extra] = rest;
+    if ((effect !== "deny" && effect !== "ask") || !value || extra.length || !["endpoint", "program", "path", "tool"].includes(kind)) return { text: RULES_USAGE };
+    const matcher: PolicyMatcher = kind === "path" ? { kind, glob: value } : kind === "tool" ? { kind, name: value } : { kind: kind as "endpoint" | "program", value };
+    const bad = validateOperatorRule(matcher);
+    if (bad) return { text: bad };
+    const key = deps.ledger.addOperatorRule({ matcher, effect, ...(project ? { project } : {}), createdBy: by }, Date.now());
+    ruleChanged(deps, key, "none", effect, by);
+    return { text: `Rule ${key} added: ${effect} · ${matcherText(matcher)}${project ? ` · ${project}` : ""}. It applies now.` };
+  }
+  if (sub === "rm") {
+    const [key] = rest;
+    if (rest.length !== 1) return { text: RULES_USAGE };
+    const row = rows.find((r) => r.ruleKey === key && r.origin === "operator");
+    if (!row || !deps.ledger.removeOperatorRule(key)) return { text: `No operator rule ${key}. Only operator rules can be removed.` };
+    ruleChanged(deps, key, row.effect, "removed", by);
+    return { text: `Rule ${key} removed. It applies now.` };
+  }
+  return { text: RULES_USAGE };
+}
+
+function auditCommand(chatId: number, deps: CommandDeps): CommandResult {
+  if (!adminOk(deps, chatId)) return { text: DEPLOY_ADMIN_ONLY };
+  if (!deps.audit) return { text: "/audit is unavailable here." };
+  let checks: AuditCheck[];
+  try { checks = deps.audit(); } catch (e) { return { text: `The audit could not run: ${e instanceof Error ? e.message : String(e)}` }; }
+  deps.ledger.recordEvent("audit_run", { data: { checks: checks.map((c) => ({ id: c.id, status: c.status })), by: byOf(chatId) } });
+  return { text: renderAudit(checks) };
+}
+
+/** The rule store seam for W7's `policy_rule` proposals (`RuleDeps.addPolicyRule`): one operator rule from a
+ *  tool and a pattern. A file tool gives a `path` rule (the pattern is the glob), `Bash` a `program` rule (the
+ *  pattern is one exact program name), any other tool with pattern `*` a `tool` rule. The rule is scoped to the
+ *  project of `folder` (its first folder under the work root). Anything else throws, storing nothing. Returns the
+ *  numeric part of the new `op-<n>` key. */
+export function policyRuleAdder(d: { ledger: Ledger; workRoot: string; now: () => number; changed?: () => void }): (r: { folder: string; tool: string; pattern: string; effect: "ask" | "deny"; createdBy: string }) => number {
+  const FILE = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"]);
+  return (r) => {
+    const rel = relative(resolvePath(d.workRoot), resolvePath(r.folder));
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${r.folder} is not a project folder under the work root, so a rule cannot be scoped to it.`);
+    const project = rel.split("/")[0] || basename(r.folder);
+    let matcher: PolicyMatcher;
+    if (FILE.has(r.tool)) matcher = { kind: "path", glob: r.pattern };
+    else if (r.tool === "Bash") matcher = { kind: "program", value: r.pattern };
+    else if (r.pattern === "*") matcher = { kind: "tool", name: r.tool };
+    else throw new Error(`A rule for ${r.tool} takes the pattern * (the whole tool).`);
+    const bad = validateOperatorRule(matcher);
+    if (bad) throw new Error(bad);
+    const key = d.ledger.addOperatorRule({ matcher, effect: r.effect, project, createdBy: r.createdBy }, d.now());
+    d.ledger.recordEvent("policy_rule_changed", { data: { key, from: "none", to: r.effect, by: r.createdBy } });
+    try { d.changed?.(); } catch { /* stored; the next boot compiles it */ }
+    return Number(key.slice("op-".length));
   };
 }

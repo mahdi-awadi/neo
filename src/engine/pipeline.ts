@@ -144,6 +144,8 @@ export interface PipelineDeps {
   tools?: DispatchDeps["tools"];
   /** The task history (ADR-0067): gates `history_search` and `remember`. Operator surfaces only. */
   history?: DispatchDeps["history"];
+  /** The worker deploy tools (W5 T25): operator surfaces only; absent or `deploy.enabled` off = no tool. */
+  deploy?: DispatchDeps["deploy"];
   /** The verification hub (WCCA W1, ADR-0085): gates the `report` tool and every verification step. Operator surfaces only. */
   verify?: DispatchDeps["verify"];
   /** The read-only consult runner (ADR-0050), shared with project notes; the no-progress detector's
