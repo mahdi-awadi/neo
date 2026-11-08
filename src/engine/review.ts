@@ -30,6 +30,9 @@ export interface SecuritySignals {
 }
 
 export interface ReviewInput {
+  /** The reviewed order: the review's spend is labelled with it, so the order's journal total includes its reviews.
+   *  Absent: the spend carries no order label. */
+  orderId?: string;
   worktree: string; project: string; brief: string; workKind: WorkKind;
   claim?: Claim; noChangeClaim: boolean;
   diff: string; // capped at review.diffMaxChars, with a "[diff cut]" marker (the caller caps)
@@ -182,7 +185,7 @@ export async function reviewChange(
       ? d.server(onReview)
       : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
     const base: RunDeps = {
-      spend: { labels: { source: "review", workClass: d.workClass, folder: i.worktree, project: i.project, orderId: order.id } },
+      spend: { labels: { source: "review", workClass: d.workClass, folder: i.worktree, project: i.project, ...(i.orderId !== undefined ? { orderId: i.orderId } : {}) } },
       disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
       mcpServers: { neo: server },
       settingSources: rc.loadProjectRules ? ["project"] : [],

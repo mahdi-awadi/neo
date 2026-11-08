@@ -52,6 +52,8 @@ export function buildEntry(l: ReplayLedger, cohort: string, todoId: number, labe
   if (!REPLAY_LABELS.includes(label)) return { skip: `unknown label "${String(label)}"` };
   const todo = l.todoById(todoId);
   if (!todo) return { skip: `no such todo #${todoId}` };
+  // A customer's brief is never run again as operator work (spec §13.1): customer firewall, fail closed.
+  if (todo.createdBy === "customer") return { skip: "a customer todo is never replayed" };
   const f = l.todoReplayFacts(todoId);
   if (!f.verdict) return { skip: "no recorded verdict" };
   if (!f.baseSha) return { skip: "no base commit" };
@@ -224,8 +226,8 @@ export function replayAskStub(sink: Pick<ReplaySink, "intervention">): string {
 export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" | "replaced"> = {
   ledger: "replaced", registry: "kept", meter: "kept", usage: "kept", trust: "replaced", reply: "replaced", askApproval: "replaced",
   sendFile: "stripped", postPlan: "stripped", editPlan: "stripped", plans: "kept", commitFinish: "kept", notes: "stripped",
-  tools: "stripped", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept",
-  verbatimOrder: "kept", noProgress: "kept", consult: "kept", postDecision: "replaced", dispatchStallMs: "kept", workerShell: "kept",
+  tools: "kept", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept",
+  verbatimOrder: "kept", noProgress: "kept", consult: "kept", postDecision: "stripped", replayHooks: "replaced", planner: "kept", implementer: "kept", handoffNotesDir: "kept", dispatchStallMs: "kept", workerShell: "kept",
   procFs: "kept", dispatchProgressMs: "kept", dispatchSpinDigests: "kept", dispatchSpinPolicy: "kept", toolLoopLimit: "kept",
   toolLoopExempt: "kept", dispatcher: "replaced", liveness: "kept", dispatchGraceMs: "kept", apiRetryLadderMs: "kept",
   apiRetryJitterFrac: "kept", contextPolicy: "kept", workers: "kept", models: "kept", providers: "kept", governor: "stripped",
@@ -268,13 +270,14 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDe
     // The auto-deny is no operator's verdict: it records no correction (and `corrections` is stripped).
     autoVerdicts: true,
     reply: sink.reply,
-    // Nothing is posted; the wiring answers `ask_operator` with `replayAskStub`.
-    postDecision: async () => undefined,
+    // Nothing is posted and no decision is raised: `ask_operator` answers `replayAskStub`, and a plan counts one intervention.
+    postDecision: undefined,
+    replayHooks: { ask: () => replayAskStub(sink), plans: (count) => { for (let i = 0; i < count; i++) sink.intervention(); } },
     // A run searches the history but saves and forgets nothing.
     history: history && readOnlyHistory(history),
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
-    corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, tools: undefined, projectMessage: undefined,
+    corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, projectMessage: undefined,
     sendFile: undefined, postPlan: undefined, editPlan: undefined,
   };
 }

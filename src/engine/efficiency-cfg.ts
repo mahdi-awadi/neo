@@ -24,9 +24,13 @@ export interface SpendCfg {
   keepDays: number;
   rateLimitSampleEveryMs: number;
   windowGuard: WindowGuardMode;
+  /** The span in days of the cache figures and the guard count in `/usage` and the console (default: the 7-day limit window). */
+  viewDays: number;
+  /** Booking failures in a row after which the meter holds background work (fail closed) and reports. */
+  sinkFailureHold: number;
 }
 
-export const SPEND_DEFAULTS: Readonly<SpendCfg> = { keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" };
+export const SPEND_DEFAULTS: Readonly<SpendCfg> = { keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5 };
 
 export function readSpendCfg(raw: unknown): SpendCfg {
   const r = obj(raw);
@@ -34,6 +38,8 @@ export function readSpendCfg(raw: unknown): SpendCfg {
     keepDays: nonNegCount(r.keepDays, SPEND_DEFAULTS.keepDays),
     rateLimitSampleEveryMs: posInt(r.rateLimitSampleEveryMs, SPEND_DEFAULTS.rateLimitSampleEveryMs),
     windowGuard: oneOf(r.windowGuard, WINDOW_GUARD_MODES, SPEND_DEFAULTS.windowGuard),
+    viewDays: posInt(r.viewDays, SPEND_DEFAULTS.viewDays),
+    sinkFailureHold: posInt(r.sinkFailureHold, SPEND_DEFAULTS.sinkFailureHold),
   };
 }
 

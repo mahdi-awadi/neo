@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createLedgerMeter, heldByReserve, holdMessage, budgetHoldMessage, type Hold } from "../src/engine/budget";
 import type { RateLimitInfo } from "../src/engine/usage";
+import { ltrIsolate } from "../src/engine/bidi";
 
 const HOUR = 3_600_000;
 const NOW = 1_800_000_000_000; // ms
@@ -65,11 +66,25 @@ describe("ledger meter: spent and allowance (A.9)", () => {
       onError: (e) => errs.push(e),
     });
     expect(m.shouldThrottleBackground(NOW)).toBe(true);
-    expect(m.hold(NOW)?.kind).toBe("budget");
+    expect(m.hold(NOW)).toEqual({ kind: "journal", failure: "read" } satisfies Hold);
     expect(m.spent(NOW)).toBeCloseTo(8);
     expect(errs.length).toBe(1);
     expect(heldByReserve("background", m, NOW)).toBe(true);
     expect(heldByReserve("interactive", m, NOW)).toBe(false);
+  });
+});
+
+describe("ledger meter: booking failures (review 18)", () => {
+  test("a journal that cannot be booked holds background work, never interactive; a recovery lifts it", () => {
+    let failing = true;
+    const m = make({ bookingFailing: () => failing });
+    expect(m.hold(NOW)).toEqual({ kind: "journal", failure: "write" } satisfies Hold);
+    expect(m.shouldThrottleBackground(NOW)).toBe(true);
+    expect(heldByReserve("background", m, NOW)).toBe(true);
+    expect(heldByReserve("interactive", m, NOW)).toBe(false);
+    failing = false;
+    expect(m.hold(NOW)).toBeUndefined();
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
   });
 });
 
@@ -136,10 +151,17 @@ describe("holdMessage", () => {
   test("the budget text is today's text", () => {
     expect(holdMessage({ kind: "budget", spentUsd: 8.5, allowanceUsd: 8 })).toBe(budgetHoldMessage(8.5, 8));
   });
+  test("a journal hold says the journal could not be read or written, with no spent-of-spent figure", () => {
+    const read = holdMessage({ kind: "journal", failure: "read" });
+    expect(read).toContain("could not be read");
+    expect(read).not.toMatch(/\$\d/);
+    expect(read).toContain("NOT queued");
+    expect(holdMessage({ kind: "journal", failure: "write" })).toContain("could not be written");
+  });
   test("the window text names the window, share and reset as LTR isolates", () => {
     const t = holdMessage({ kind: "window", type: "five_hour", share: 0.85, resetsAt: FUTURE_S });
     expect(t).toContain("five_hour");
-    expect(t).toContain("⁦" + "85%" + "⁩");
+    expect(t).toContain(ltrIsolate("85%"));
     expect(t).toContain(new Date(FUTURE_S * 1000).toISOString());
     expect(t).toContain("NOT queued");
     expect(t).toContain("/open");

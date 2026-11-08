@@ -282,6 +282,9 @@ export interface NeoConfig {
   corrections?: CorrectionsCfg;
   /** `memory.*` keys config.json still sets: the section is retired (ADR-0100), ignored, and named in a boot alert. */
   retiredMemoryKeys?: string[];
+  /** Config values the readers refused and read as their defaults (W4 F.3: `transcripts.localGc` without the archive).
+   *  The daemon records each one at boot through `recordConfigRefusals`. */
+  configRefusals?: Array<{ key: string; detail: string }>;
   /** ADR-0067 Decision 8: the snapshot backup of Neo's SQLite files (`history.db` by default; the ledger
    *  only by the operator's decision). Read by readBackupCfg. */
   backup?: BackupCfg;
@@ -695,6 +698,14 @@ function wholeAtLeast(v: unknown, min: number, d: number): number {
   return typeof v === "number" && Number.isInteger(v) && v >= min ? v : d;
 }
 
+/** Boot record of the values the config readers refused (W4 F.3): one `config_warning` event per refusal, the same kind
+ *  as the other boot config warnings. The daemon calls it once after the ledger opens. Never throws. */
+export function recordConfigRefusals(cfg: Pick<NeoConfig, "configRefusals">, ledger: { recordEvent(kind: string, input?: { data?: Record<string, unknown> }): void }): void {
+  for (const r of cfg.configRefusals ?? []) {
+    try { ledger.recordEvent("config_warning", { data: { key: r.key, detail: r.detail } }); } catch { /* a boot record must not stop the boot */ }
+  }
+}
+
 export function loadConfig(dir: string = process.cwd()): NeoConfig {
   dotEnvKeys = loadDotEnv(dir);
 
@@ -814,6 +825,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     autoMemory: readAutoMemoryCfg(fileCfg.autoMemory),
     corrections: readCorrectionsCfg(fileCfg.corrections),
     retiredMemoryKeys: retiredMemoryKeys(fileCfg.memory),
+    ...(transcripts.refused ? { configRefusals: [{ key: "transcripts.localGc", detail: transcripts.refused }] } : {}),
     backup: readBackupCfg(fileCfg.backup),
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),

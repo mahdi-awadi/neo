@@ -22,7 +22,8 @@
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
-import { spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
+import { dayKey } from "./local-day";
+import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace } from "./codex-workspace";
 import { createCodexPlannerRole } from "./codex-planner";
@@ -51,7 +52,7 @@ import type { Order, OrderSource, Provider, SessionControl } from "../types";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
 import type { CauseGateCtx } from "./cause";
-import { EFFICIENCY_ENV_NAMES, efficiencyEnv, mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScrubOptions } from "./worker-env";
+import { efficiencyEnv, mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScrubOptions } from "./worker-env";
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
@@ -236,6 +237,8 @@ export interface RunDeps {
   maxConcurrentSubagents?: number;
   /** The SDK's `taskBudget: { total }` in tokens (> 0). Claude only; Codex drops it with a compatibility warning. */
   taskBudgetTokens?: number;
+  /** The `workers.<path>` this run's profile came from (set by `profileDeps`); names the knob in the budget-stop line. */
+  workerPath?: string;
   /** Sets `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC=1` (only on archived paths, spec §6.4). */
   transcriptGc?: boolean;
   query?: QueryFn;
@@ -412,28 +415,6 @@ export interface RunTokens {
   cacheCreation: number;
 }
 
-function tokenField(v: unknown): number {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
-}
-
-/** Sum the SDK result message's `modelUsage` entries into one token total. Returns undefined when
- *  there is no usable entry, so a missing report is absent, never zero or NaN. */
-export function sumModelUsage(modelUsage: unknown): RunTokens | undefined {
-  if (!modelUsage || typeof modelUsage !== "object") return undefined;
-  let total: RunTokens | undefined;
-  for (const u of Object.values(modelUsage as Record<string, unknown>)) {
-    if (!u || typeof u !== "object") continue;
-    const e = u as Record<string, unknown>;
-    total = addTokens(total, {
-      input: tokenField(e.inputTokens),
-      output: tokenField(e.outputTokens),
-      cacheRead: tokenField(e.cacheReadInputTokens),
-      cacheCreation: tokenField(e.cacheCreationInputTokens),
-    });
-  }
-  return total;
-}
-
 /** Add two token totals; either side may be absent. */
 export function addTokens(a: RunTokens | undefined, b: RunTokens | undefined): RunTokens | undefined {
   if (!a) return b;
@@ -450,18 +431,6 @@ export function addTokens(a: RunTokens | undefined, b: RunTokens | undefined): R
  *  token metric (verify-metrics, the metrics snapshot) uses this sum. Absent = 0. */
 export function totalTokens(t: RunTokens | undefined): number {
   return t ? t.input + t.output + t.cacheRead + t.cacheCreation : 0;
-}
-
-/** Map a Codex `turn.completed` usage block (cached input counts as cache read). */
-export function codexUsageTokens(usage: unknown): RunTokens | undefined {
-  if (!usage || typeof usage !== "object") return undefined;
-  const u = usage as Record<string, unknown>;
-  return {
-    input: tokenField(u.input_tokens),
-    output: tokenField(u.output_tokens),
-    cacheRead: tokenField(u.cached_input_tokens),
-    cacheCreation: tokenField(u.cache_write_input_tokens),
-  };
 }
 
 /** The default gap between two `rate_limit_sample` events of one window type, when nothing changed. */
@@ -909,11 +878,6 @@ const unlabelledNoted = new Set<string>();
 export function resetSpendUnlabelledNotes(): void {
   unlabelledNoted.clear();
 }
-function localDay(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 /** The text of a tool_result's content (a string, or an array of text blocks). */
 function toolResultText(content: unknown): string {
@@ -952,13 +916,13 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
 
   const noteUnlabelled = (at: number): void => {
     if (deps.spend) return;
-    const key = `${labels.source}|${localDay(at)}`;
+    const key = `${labels.source}|${dayKey(at)}`;
     if (unlabelledNoted.has(key)) return;
     unlabelledNoted.add(key);
-    observe(() => handlers.onEvent?.("spend_unlabelled", { source: labels.source, day: localDay(at) }));
+    observe(() => handlers.onEvent?.("spend_unlabelled", { source: labels.source, day: dayKey(at) }));
   };
 
-  const book = (sessionId: string, reading: Reading | undefined, span: TallySpan): void => {
+  const book = (sessionId: string, reading: Reading | undefined, span: TallySpan, completed = false): void => {
     seq++;
     const first = seq === 1;
     const prev = first ? undefined : previous;
@@ -966,7 +930,7 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
     const compute = (): Delta =>
       reading
         ? spendDelta({ provider, reading, streamed: span.streamed, first, resumed: !!deps.resume, previous: prev })
-        : partialDelta(prev, span.streamed);
+        : partialDelta(prev, span.streamed, completed);
     let delta: Delta;
     if (sink) {
       const at = Date.now();
@@ -976,6 +940,7 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
           provider, sessionId, runKey, seq, at, span, first, labels,
           ...(deps.resume ? { resumedFrom: deps.resume } : {}),
           ...(reading ? { reading } : {}),
+          ...(completed ? { completed } : {}),
           ...(prev ? { previous: prev } : {}),
         });
       } catch (err) {
@@ -1001,6 +966,8 @@ function createSpendRun(provider: "claude" | "codex", deps: RunDeps, handlers: R
     result(sessionId, reading) {
       const span = tally.take();
       if (reading) book(sessionId, reading, span);
+      // A result with no usable modelUsage still closes a span that was streamed: book it as a partial (review 19).
+      else if (span.apiCalls + span.subagentCalls > 0) book(sessionId, undefined, span, true);
       else if (span.firstCall && !firstCall) firstCall = span.firstCall;
     },
     turn(sessionId, usage) {
@@ -1113,14 +1080,10 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
           handlers.onRateLimit?.(info);
           const type = info.rateLimitType ?? "unknown";
           if (takeRateLimitSample(info, Date.now())) {
-            observe(() =>
-              handlers.onEvent?.("rate_limit_sample", {
-                type,
-                utilization: info.utilization ?? null,
-                resetsAt: info.resetsAt ?? null,
-                status: info.status ?? null,
-              }),
-            );
+            const sample = { type, utilization: info.utilization ?? null, resetsAt: info.resetsAt ?? null, status: info.status ?? null };
+            // The boot sink records it for every kind of run; without one the run's own event handler does (review 15).
+            const toLedger = rateLimitSampleSink();
+            observe(() => (toLedger ? toLedger(sample) : handlers.onEvent?.("rate_limit_sample", sample)));
           }
         }
       } else if (msg.type === "result") {
@@ -1139,7 +1102,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         // sent, so blaming the API ("the API failed (unknown)") is both wrong and unactionable.
         if (failed && RESUME_MISSING_RE.test(summary)) resumeMissing = true;
         if (msg.terminal_reason === "budget_exhausted" && typeof deps.taskBudgetTokens === "number" && deps.taskBudgetTokens > 0) {
-          summary = `${summary}${summary ? "\n\n" : ""}stopped at its token budget (workers.<path>.taskBudgetTokens = ${deps.taskBudgetTokens})`;
+          summary = `${summary}${summary ? "\n\n" : ""}stopped at its token budget (${taskBudgetKnob(deps)} = ${deps.taskBudgetTokens})`;
         }
         // An API failure is a `success` result marked is_error, or one that carries an HTTP status or an
         // assistant error field. error_max_turns / error_during_execution (a turn cap, an interrupt) are
@@ -1157,7 +1120,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
         // watchdog must not treat this as silence or a grinding activity (F1).
         handlers.onActivity?.("waiting");
-        handlers.onTurnComplete?.({ ok, sessionId, summary, costUsd: spend.costUsd() ?? costUsd, apiError: turnError });
+        handlers.onTurnComplete?.({ ok, sessionId, summary, costUsd: spend.costUsd() ?? 0, apiError: turnError });
         lastApiError = turnError;
         apiError = undefined; // reset per-turn so this turn's throttle can't taint the next turn
       }
@@ -1177,7 +1140,11 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
 
   // Streamed usage no result closed (an interrupt, a crash, or messages after the last result): one partial entry.
   spend.flushPartial(sessionId);
-  return { ok, sessionId, summary, costUsd: spend.costUsd() ?? costUsd, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...spend.fields(), ...(permissionDenials ? { permissionDenials } : {}) };
+  // The run's cost is what it booked. The SDK's running total is cumulative over the whole session, so it is never a
+  // fallback; when it was seen but nothing was booked for this run, the run reports 0 and says so (review 19).
+  const ownCost = spend.costUsd() ?? 0;
+  if (costUsd > 0 && ownCost === 0) observe(() => handlers.onEvent?.("spend_cost_unbooked", { sdkTotalCostUsd: costUsd }));
+  return { ok, sessionId, summary, costUsd: ownCost, apiError: lastApiError, resumeMissing: resumeMissing || undefined, ...spend.fields(), ...(permissionDenials ? { permissionDenials } : {}) };
 }
 
 /** Tool names from a result's `permission_denials`; undefined when none has a string `tool_name`. */
@@ -1497,6 +1464,20 @@ function codexTurnInput(input: string, deps: RunDeps): string {
   return "For design, features, implementation, debugging, and architecture review, delegate planning to the planner agent and wait for its result; after implementation, delegate final review and wait. For simple status checks and small edits, work directly. Follow any more specific instruction in the request below.\n\n" + input;
 }
 
+/** The `workers.<path>` names of config (the spend sources that are also worker paths). */
+const WORKER_PATH_NAMES: ReadonlySet<string> = new Set(["company", "project", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review"]);
+
+/** The config key that set this run's token budget: `workers.<path>.taskBudgetTokens`, the path from the run's own
+ *  `workerPath` or, failing that, its spend label when that names a worker path. */
+function taskBudgetKnob(deps: RunDeps): string {
+  const source = deps.spend?.labels.source;
+  const path = deps.workerPath ?? (source && WORKER_PATH_NAMES.has(source) ? source : undefined);
+  return path ? `workers.${path}.taskBudgetTokens` : "workers.<path>.taskBudgetTokens";
+}
+
+/** The result-line note for a Codex turn that ended without `turn.completed`. */
+export const CODEX_CUT_TURN_NOTE = "(this Codex turn ended before it finished: its tokens are not counted, because Codex reports usage only when a turn completes)";
+
 async function consumeCodexTurn(
   thread: CodexThreadLike,
   input: string,
@@ -1509,6 +1490,7 @@ async function consumeCodexTurn(
   let summary = "";
   let apiError: ApiErrorKind | undefined;
   let sessionConflict = false;
+  let turnCompleted = false;
 
   try {
     const { events } = await thread.runStreamed(input, signal ? { signal } : undefined);
@@ -1537,6 +1519,7 @@ async function consumeCodexTurn(
           }
         }
       } else if (event.type === "turn.completed") {
+        turnCompleted = true;
         spend.turn(sessionId || thread.id || "", event.usage); // one `turn` entry per turn (ADR-0090)
         ok = !sessionConflict;
         handlers.onActivity?.("waiting");
@@ -1568,6 +1551,8 @@ async function consumeCodexTurn(
     else handlers.onEvent?.("worker_error", { provider: "codex", error: reason });
   }
 
+  // A turn cut before `turn.completed` is not booked: Codex sends no usage per message (spec §4.3). Say so in the result line.
+  if (!turnCompleted && !sessionConflict) summary = `${summary}${summary ? "\n\n" : ""}${CODEX_CUT_TURN_NOTE}`;
   return { ok: ok && !sessionConflict, sessionId: sessionId || thread.id || "", summary, costUsd: 0, apiError, ...(sessionConflict ? { sessionConflict: true } : {}), ...spend.fields() };
 }
 
@@ -1633,7 +1618,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     maxTurns: deps.maxTurns || undefined,
     agents: deps.agents,
     // The keys this run's MCP server configs reference by `${NAME}` stay in the env (ADR-0062).
-    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv()), ...EFFICIENCY_ENV_NAMES]) : undefined,
+    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv()), ...(provider === "subscription" ? Object.keys(efficiencyEnv(deps)) : [])]) : undefined,
     // A fork needs a session to fork from: never sent without `resume`.
     forkSession: deps.forkSession && deps.resume ? true : undefined,
     settingSources: deps.settingSources,

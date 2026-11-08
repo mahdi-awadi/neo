@@ -49,7 +49,8 @@ export function verifiedStats(ledger: VerifiedReader, c: Cohort): VerifiedStats 
   for (const r of rows) {
     const todo = r.todoId!;
     todos.add(todo);
-    // An order with journal rows takes its tokens from the journal (its reviews are booked there too); any other
+    // An order with journal rows takes its tokens from the journal. Its reviews are booked there under the reviewed
+    // order's id (`ReviewInput.orderId`); a verification run that carries no order label is not in it. Any other
     // order keeps the outcome's tokens plus its verifications'.
     const booked = ledger.orderTokens?.(r.orderId);
     if (booked) journalOrders++;

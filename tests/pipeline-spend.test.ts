@@ -237,3 +237,14 @@ test("A.12 a context handoff run is booked as handoff with the session's class",
   await runHandoff({ ...info, sdkSessionId: "sdk-1" }, cfg.contextPolicy, { registry, ledger, start, workClass: "interactive" });
   expect(seen[0]!.spend?.labels).toMatchObject({ source: "handoff", workClass: "interactive", folder: dir, orderId: "ord-1" });
 });
+
+test("W4 review 10: compactFacts works with the archive off (its own switch)", async () => {
+  const f = liveFake();
+  const cfg = baseCfg({ context: { live: false, compactFacts: true } });
+  const h = harness(f.start, cfg, { archive: archiveDeps(false, []) });
+  const run = await handleMessage(`/open ${gitScratch()} work`, 9, h.base);
+  expect(f.runs[0]!.h.onPreCompact).toBeUndefined();
+  expect(f.runs[0]!.h.onSessionStartCompact?.("sdk-9")).toContain("open decisions: 0");
+  f.runs[0]!.finish(ok("sdk-9"));
+  await run!.done;
+});

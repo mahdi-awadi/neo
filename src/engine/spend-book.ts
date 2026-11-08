@@ -4,21 +4,28 @@
  * `WindowSpend` figures for the meter, the guard, `/usage` and the metrics.
  */
 import type { WorkClass } from "./budget";
-import type { Ledger, SessionFacts, SpendRow } from "./ledger";
+import type { FreshCarrierRow, Ledger, SpendSumRow } from "./ledger";
+import { journalFacts } from "./context-policy";
+import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import { faults } from "./fault";
 import { partialDelta, spendDelta } from "./spend";
 import type { Delta, Reading } from "./spend";
-import type { SpendSink } from "./spend-sink";
+import type { RateLimitSink, SpendSink } from "./spend-sink";
 import type { RunTokens } from "./session-runner";
-import type { RateLimitInfo } from "./usage";
+import { futureReset, type RateLimitInfo } from "./usage";
 
-export { configureSpend, spendSink } from "./spend-sink";
-export type { BookInput, SpendLabels, SpendSink, SpendSource } from "./spend-sink";
+export { configureSpend, spendSink, configureRateLimitSamples, rateLimitSampleSink } from "./spend-sink";
+export type { BookInput, RateLimitSampleData, RateLimitSink, SpendLabels, SpendSink, SpendSource } from "./spend-sink";
+
+/** The boot sink for rate-limit samples: one `rate_limit_sample` ledger event per sample (the event `latestRateLimitSamples` reads). */
+export function ledgerRateLimitSink(ledger: Pick<Ledger, "recordEvent">): RateLimitSink {
+  return (sample) => void ledger.recordEvent("rate_limit_sample", { data: { ...sample } });
+}
 
 /** The ledger methods the book uses. */
 export type SpendLedger = Pick<
   Ledger,
-  "bookSpend" | "bookedTotal" | "spendIn" | "costUsdIn" | "spendByLimitWindow" | "orderTokens" | "sessionFacts"
+  "bookSpend" | "bookedTotal" | "spendSums" | "freshByCarrier" | "costUsdIn" | "orderTokens" | "sessionFacts"
 >;
 
 /** What the journal knows about one session's context (spec §3.4): the one type lives in the context meter. */
@@ -47,18 +54,16 @@ export interface SpendBook extends SpendSink {
   window(q: { since: number; until: number; folder?: string }): WindowSpend;
   /** `resetsAt` (epoch seconds) of the window; an unknown or past reset for `five_hour` falls back to the last 5 hours. */
   inLimitWindow(type: "five_hour" | "seven_day", resetsAt: number): WindowSpend;
+  /** First calls of fresh queries by the order's carrier and by source (spec §5.5). */
+  freshByCarrier(since: number, until: number): FreshCarrierRow[];
   orderTokens(orderId: string): RunTokens | undefined;
+  /** True while bookings have failed `holdAfter` times in a row: the journal is stale, so the meter holds background work. */
+  failing(): boolean;
   sessionFacts(sessionId: string): SessionContextFacts | undefined;
 }
 
 /** The length of the five-hour limit window (its definition, not a tunable). */
 const FIVE_HOURS_MS = 5 * 3_600_000;
-
-interface FirstCallFacts {
-  input?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-}
 
 function emptyWindow(): WindowSpend {
   return {
@@ -67,33 +72,37 @@ function emptyWindow(): WindowSpend {
   };
 }
 
-function sumRows(rows: SpendRow[]): WindowSpend {
+/** The SQL groups (by work class and source) added up into one window figure. */
+function sumGroups(groups: SpendSumRow[]): WindowSpend {
   const w = emptyWindow();
-  for (const r of rows) {
-    w.entries++;
-    w.total += r.total;
-    const cls = r.workClass as WorkClass;
-    w.byClass[cls] = (w.byClass[cls] ?? 0) + r.total;
-    w.bySource[r.source] = (w.bySource[r.source] ?? 0) + r.total;
-    w.cacheRead += r.cacheRead;
-    w.inputSide += r.input + r.cacheRead + r.cacheWrite;
-    if (r.firstCall && typeof r.firstCall === "object") {
-      const f = r.firstCall as FirstCallFacts;
-      const input = f.input ?? 0;
-      const read = f.cacheRead ?? 0;
-      const write = f.cacheWrite ?? 0;
-      w.freshStarts++;
-      w.freshCacheRead += read;
-      w.freshInputSide += input + read + write;
-    }
+  for (const g of groups) {
+    w.entries += g.entries;
+    w.total += g.total;
+    const cls = g.workClass as WorkClass;
+    w.byClass[cls] = (w.byClass[cls] ?? 0) + g.total;
+    w.bySource[g.source] = (w.bySource[g.source] ?? 0) + g.total;
+    w.cacheRead += g.cacheRead;
+    w.inputSide += g.inputSide;
+    w.freshStarts += g.freshStarts;
+    w.freshCacheRead += g.freshCacheRead;
+    w.freshInputSide += g.freshInputSide;
   }
   return w;
 }
 
-export function createSpendBook(d: { ledger: SpendLedger; limits: () => RateLimitInfo[]; now: () => number }): SpendBook {
+export function createSpendBook(d: {
+  ledger: SpendLedger;
+  limits: () => RateLimitInfo[];
+  now: () => number;
+  /** Booking failures in a row after which `failing()` is true (cfg.spend.sinkFailureHold). */
+  holdAfter?: number;
+}): SpendBook {
   const { ledger } = d;
+  const holdAfter = d.holdAfter !== undefined && d.holdAfter >= 1 ? d.holdAfter : SPEND_DEFAULTS.sinkFailureHold;
   let reported = false;
-  /** One fault report per process: a broken ledger would otherwise report on every result. */
+  let holdReported = false;
+  let failures = 0;
+  /** One fault report per outage: a broken ledger would otherwise report on every result. A booking that works ends the outage. */
   const reportOnce = (e: unknown, ctx: Record<string, unknown>): void => {
     if (reported) return;
     reported = true;
@@ -102,16 +111,12 @@ export function createSpendBook(d: { ledger: SpendLedger; limits: () => RateLimi
 
   /** The latest known reset (epoch seconds) of a window type, only while it is in the future. */
   const resetOf = (type: "five_hour" | "seven_day"): number | undefined => {
-    let found: number | undefined;
     try {
-      const nowSec = d.now() / 1000;
-      for (const l of d.limits()) {
-        if (l.rateLimitType === type && typeof l.resetsAt === "number" && l.resetsAt > nowSec) found = l.resetsAt;
-      }
+      return futureReset(d.limits(), type, d.now());
     } catch (e) {
       reportOnce(e, { step: "limits" });
+      return undefined;
     }
-    return found;
   };
 
   return {
@@ -126,7 +131,7 @@ export function createSpendBook(d: { ledger: SpendLedger; limits: () => RateLimi
       }
       const delta = e.reading
         ? spendDelta({ provider: e.provider, reading: e.reading, streamed: e.span.streamed, first: e.first, resumed: e.resumedFrom !== undefined, previous })
-        : partialDelta(previous, e.span.streamed);
+        : partialDelta(previous, e.span.streamed, e.completed === true);
       try {
         const w5h = resetOf("five_hour");
         const w7d = resetOf("seven_day");
@@ -147,33 +152,36 @@ export function createSpendBook(d: { ledger: SpendLedger; limits: () => RateLimi
           apiCalls: e.span.apiCalls, subagentCalls: e.span.subagentCalls,
           ...(e.span.context ? { contextTokens: e.span.context.tokens } : {}),
           ...(model !== undefined ? { model } : {}),
-          ...(e.first && e.span.firstCall ? { firstCall: e.span.firstCall } : {}),
+          ...(e.first && e.resumedFrom === undefined && e.span.firstCall ? { firstCall: e.span.firstCall } : {}),
           ...(w5h !== undefined ? { w5hReset: w5h } : {}),
           ...(w7d !== undefined ? { w7dReset: w7d } : {}),
         });
+        failures = 0;
+        reported = false;
+        holdReported = false;
       } catch (err) {
+        failures++;
         reportOnce(err, { sessionId: e.sessionId, runKey: e.runKey, seq: e.seq });
+        // The journal is stale from here on: the meter holds background work once this is true, and says so once.
+        if (failures >= holdAfter && !holdReported) {
+          holdReported = true;
+          faults.report("spend.book", err, { failures, hold: "background work is held until a booking works" });
+        }
       }
       return delta;
     },
+    failing: () => failures >= holdAfter,
     costUsdIn: (since, until) => ledger.costUsdIn(since, until),
-    window: (q) => sumRows(ledger.spendIn(q)),
+    window: (q) => sumGroups(ledger.spendSums(q)),
+    freshByCarrier: (since, until) => ledger.freshByCarrier(since, until),
     inLimitWindow(type, resetsAt) {
       if (type === "five_hour" && !(resetsAt > d.now() / 1000)) {
         const now = d.now();
-        return { ...sumRows(ledger.spendIn({ since: now - FIVE_HOURS_MS, until: now })), lastFiveHours: true };
+        return { ...sumGroups(ledger.spendSums({ since: now - FIVE_HOURS_MS, until: now })), lastFiveHours: true };
       }
-      return sumRows(ledger.spendByLimitWindow(type, resetsAt));
+      return sumGroups(ledger.spendSums({ limitWindow: type, resetsAt }));
     },
     orderTokens: (orderId) => ledger.orderTokens(orderId),
-    sessionFacts(sessionId) {
-      const f: SessionFacts | undefined = ledger.sessionFacts(sessionId);
-      if (!f) return undefined;
-      return {
-        ...(f.contextTokens !== undefined ? { contextTokens: f.contextTokens } : {}),
-        ...(f.model !== undefined ? { model: f.model } : {}),
-        responses: f.apiCalls, firstAt: f.firstAt, lastAt: f.lastAt,
-      };
-    },
+    sessionFacts: (sessionId) => journalFacts(ledger)(sessionId),
   };
 }

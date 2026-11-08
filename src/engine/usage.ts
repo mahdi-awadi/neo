@@ -36,6 +36,18 @@ export type RateLimitInfo = {
   utilization?: number; // present as you approach the limit
 };
 
+/** A reported utilization as a fraction: a value over 1 is a percent (spec 4.7). The one normaliser for the guard and `/usage`. */
+export function utilizationShare(u: number): number {
+  return u > 1 ? u / 100 : u;
+}
+
+/** The latest reset (epoch seconds) of a window type that is still in the future at `nowMs`; undefined when none is. */
+export function futureReset(limits: readonly RateLimitInfo[], type: "five_hour" | "seven_day", nowMs: number): number | undefined {
+  let found: number | undefined;
+  for (const l of limits) if (l.rateLimitType === type && typeof l.resetsAt === "number" && l.resetsAt > nowMs / 1000) found = l.resetsAt;
+  return found;
+}
+
 export type UsageSnapshot = {
   perWindow: { hourly: WindowUsage; daily: WindowUsage; weekly: WindowUsage };
   contextOccupancy: number; // last turn's live context fill (health signal)

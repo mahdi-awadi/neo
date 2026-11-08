@@ -103,6 +103,14 @@ function diffReading(reading: Reading, previous: Reading): Reading {
 
 const emptyReading = (): Reading => ({ ...zeroUsage(), byModel: {} });
 
+/** The reading's cost share for a streamed tally of an unknown base: the tally carries no cost, so the meter would miss
+ *  the first resumed result. The share is by tokens, capped at 1; the reading's history is not booked. */
+function proratedCost(reading: Reading, streamed: Reading): number {
+  const all = tokensOf(reading);
+  if (all <= 0 || reading.costUsd <= 0) return 0;
+  return reading.costUsd * Math.min(1, tokensOf(streamed) / all);
+}
+
 /** §4.1, first match. */
 export function spendDelta(i: DeltaInput): Delta {
   const { reading, streamed, previous } = i;
@@ -114,16 +122,21 @@ export function spendDelta(i: DeltaInput): Delta {
     return { rule: "reset", spent: reading, booked: reading };
   }
   if (!i.resumed) return { rule: "fresh", spent: reading, booked: reading };
-  if (!previous) return { rule: "unknown_base", spent: streamed, booked: reading };
+  if (!previous) return { rule: "unknown_base", spent: { ...streamed, costUsd: proratedCost(reading, streamed) }, booked: reading };
   if (!anyBelow(reading, previous) && tokensOf(reading) - tokensOf(previous) >= tokensOf(streamed)) {
     return { rule: "continued", spent: diffReading(reading, previous), booked: reading };
   }
   return { rule: "restarted", spent: reading, booked: reading };
 }
 
-/** A span with streamed usage and no result (an interrupt or a crash): books the tally. */
-export function partialDelta(booked: Reading | undefined, streamed: Reading): Delta {
-  return { rule: "partial", spent: streamed, booked: sumReadings(booked, streamed) ?? streamed };
+/** A span with streamed usage and no readable reading: books the tally.
+ *  - An aborted turn (an interrupt or a crash): the session's booked total stays at the last result's reading. The CLI's
+ *    saved total leaves the aborted turn out, so adding the tally would send the next resume to "restarted" and book
+ *    the history again (AC A.6). With no earlier result the booked total is empty.
+ *  - A `completed` turn (a result whose usage the SDK did not report): the CLI's saved total includes it, so the booked
+ *    total grows by the tally and the next reading is not booked twice. */
+export function partialDelta(booked: Reading | undefined, streamed: Reading, completed: boolean = false): Delta {
+  return { rule: "partial", spent: streamed, booked: completed ? (sumReadings(booked, streamed) ?? streamed) : (booked ?? emptyReading()) };
 }
 
 /** The SDK result's `modelUsage` summed into one reading; the cost is `total_cost_usd`. Undefined when no entry is usable. */

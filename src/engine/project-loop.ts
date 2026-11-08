@@ -6,7 +6,7 @@
 // "Neo works while you sleep" (docs/loops.md).
 import { runLoop, type LoopOutcome } from "./loop-runner";
 import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
-import { runOrder, type RunDeps } from "./session-runner";
+import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 import type { Order } from "../types";
 import { loopBrief } from "./standing-rules";
 import type { SpendLabels } from "./spend-sink";
@@ -56,6 +56,12 @@ export interface ProjectLoopOpts {
    *  loop prompt only (the caller's `brief` then adds nothing but its own sections). Claude gets the append; Codex gets
    *  the block in front of the prompt on a new thread only. Absent: the `brief` carries the rules, as before. */
   systemRules?: { append: string; excludeDynamicSections: boolean };
+  /** The transcript archive's PreCompact hook (W4 §6.4): a loop run copies its transcript before the CLI compacts it. */
+  onPreCompact?: NonNullable<RunHandlers["onPreCompact"]>;
+  /** A compact boundary (W4 C.6): records `context_compacted` and fills the archive row. */
+  onCompacted?: NonNullable<RunHandlers["onCompacted"]>;
+  /** Let the CLI trim the live transcript (the archive is on and `transcripts.localGc` allows loops). */
+  transcriptGc?: boolean;
 }
 
 export async function runProjectLoop(
@@ -93,11 +99,14 @@ export async function runProjectLoop(
         createdAt: Date.now(),
       };
       if (rules && !codex) current.systemPrompt = rules;
+      if (opts.transcriptGc) current.transcriptGc = true;
       if (opts.spendLabels) current.spend = { labels: opts.spendLabels };
       const result = await run(
         order,
         {
           onMessage: (t) => (opts.onMessage ?? opts.onProgress)?.(t),
+          ...(opts.onPreCompact ? { onPreCompact: opts.onPreCompact } : {}),
+          ...(opts.onCompacted ? { onCompacted: opts.onCompacted } : {}),
           onEscalation: async () => "deny", // autonomous loop never does risky/irreversible ops
           // Only the instruction check's event leaves a loop run (ADR-0094); the loop's other run events stay out.
           ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") opts.onEvent!(kind, data); } } : {}),

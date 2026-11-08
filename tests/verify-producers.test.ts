@@ -498,6 +498,7 @@ describe("review (AC 1.8.5, 1.8.6, 1.8.7, 1.8.9)", () => {
     const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim({ status: "no_change_needed" }) }), g.deps);
     expect(v.result).toBe("pass");
     expect(g.reviewCalls[0]?.noChangeClaim).toBe(true);
+    expect(g.reviewCalls[0]?.orderId).toBe(input(r, g).orderId); // review 5: the reviewed order labels the review's spend
   });
   test("a docs order and a quick feature never call the reviewer", async () => {
     const docs = mkRepo({}, (d) => { mkdirSync(join(d, "docs"), { recursive: true }); writeFileSync(join(d, "docs/x.md"), "x\n"); });

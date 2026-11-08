@@ -7,7 +7,8 @@ import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { handleCommand, replayReportOf, type CommandDeps } from "../src/engine/commands";
 import { entryToRow, type ReplayEntry } from "../src/engine/replay";
-import { parseArgs, runReplayTool } from "../tools/replay";
+import { parseArgs, runReplayTool, openToolLedger, writesLedger } from "../tools/replay";
+import { Database } from "bun:sqlite";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -48,6 +49,48 @@ describe("parseArgs", () => {
     expect("error" in parseArgs(["--ledger"])).toBe(true);
     expect("error" in parseArgs(["report", "c", "--batch"])).toBe(true);
     expect("error" in parseArgs(["cohort", "--nope"])).toBe(true);
+  });
+});
+
+describe("the tool never migrates (review 17)", () => {
+  const args = (path: string, ...words: string[]) => ({ words, ledgerPath: path, json: false });
+
+  test("which commands write", () => {
+    expect(writesLedger(["cohort", "add", "c", "1"])).toBe(true);
+    expect(writesLedger(["cohort", "remove", "c", "1"])).toBe(true);
+    expect(writesLedger(["cohort", "list"])).toBe(false);
+    expect(writesLedger(["report", "c"])).toBe(false);
+  });
+
+  test("list and report open read-only on a current ledger: reads work and a write throws", () => {
+    const { path, ledger } = rig();
+    seedBatch(ledger);
+    const ro = openToolLedger(args(path, "report", "c"));
+    expect(runReplayTool(["cohort", "list"], { ledger: ro }).out).toContain("c: 2 entries");
+    expect(() => ro.putReplayEntry(entryToRow(entry(9), 1))).toThrow();
+  });
+
+  test("cohort add opens writable, without migrating, on a current ledger", () => {
+    const { path } = rig();
+    const rw = openToolLedger(args(path, "cohort", "add", "c", "1"));
+    rw.putReplayEntry(entryToRow(entry(1), 1));
+    expect(rw.replayEntries("c")).toHaveLength(1);
+  });
+
+  test("a ledger that is not at the newest version is refused for every command, and left as it was", () => {
+    const dir = mkdtempSync(join(tmpdir(), "replay-old-"));
+    dirs.push(dir);
+    const path = join(dir, "old.db");
+    const old = new Database(path);
+    old.run("CREATE TABLE events (kind TEXT)");
+    old.run("PRAGMA user_version = 3");
+    old.close();
+    for (const words of [["report", "c"], ["cohort", "list"], ["cohort", "add", "c", "1"], ["cohort", "remove", "c", "1"]]) {
+      expect(() => openToolLedger(args(path, ...words))).toThrow(/version 3.*start the engine/);
+    }
+    const check = new Database(path, { readonly: true });
+    expect((check.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(3);
+    expect((check.query("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get() as { n: number }).n).toBe(1);
   });
 });
 

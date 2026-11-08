@@ -207,6 +207,16 @@ test("a timeout aborts the run", async () => {
   expect(r.error).toMatch(/timed out/);
 });
 
+test("review 5: the spend is labelled with the reviewed order's id, never the review run's own", async () => {
+  const h = harness([(cb) => (cb([]), ok())]);
+  await reviewChange(input({ orderId: "reviewed-1" }), h.d);
+  expect(h.seen[0]!.deps.spend?.labels).toMatchObject({ source: "review", orderId: "reviewed-1" });
+  expect(h.seen[0]!.order.id).not.toBe("reviewed-1");
+  const h2 = harness([(cb) => (cb([]), ok())]);
+  await reviewChange(input(), h2.d);
+  expect(h2.seen[0]!.deps.spend?.labels && "orderId" in h2.seen[0]!.deps.spend.labels).toBe(false);
+});
+
 test("the default server is a real in-process neo server", async () => {
   const seen: RunDeps[] = [];
   const run = (async (_o: Order, _h: RunHandlers, deps: RunDeps = {}) => { seen.push(deps); return ok(); }) as never;

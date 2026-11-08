@@ -354,3 +354,27 @@ test("U.2 dashboardSnapshot carries spend built from the seeded limits, and none
   const bare = dashboardSnapshot({ registry, ledger, usage: usage as any, chatId: 0, now: 5000, reposRoot: "/nonexistent" });
   expect("spend" in bare).toBe(false);
 });
+
+test("U.2 the span is cfg.spend.viewDays and the fresh-start share is split per carrier (review 4, 22)", () => {
+  const registry = createRegistry();
+  const ledger = openLedger(":memory:");
+  const win = { total: 100, entries: 2, byClass: { interactive: 25, background: 75 }, bySource: { loop: 20, dispatch: 80 }, cacheRead: 90, inputSide: 100, freshStarts: 3, freshCacheRead: 50, freshInputSide: 100 };
+  const spans: Array<[number, number]> = [];
+  const book = {
+    inLimitWindow: () => ({ ...win, entries: 0 }),
+    window: (q: { since: number; until: number }) => (spans.push([q.since, q.until]), win),
+    freshByCarrier: () => [
+      { carrier: "brief", source: "dispatch", starts: 1, cacheRead: 10, inputSide: 100 },
+      { carrier: "system", source: "dispatch", starts: 1, cacheRead: 90, inputSide: 100 },
+      { carrier: "system", source: "loop", starts: 1, cacheRead: 70, inputSide: 100 },
+    ],
+  };
+  const now = 20 * 86_400_000;
+  const s = dashboardSnapshot({ registry, ledger, spendBook: book as any, spendViewDays: 14, chatId: 0, now, reposRoot: "/nonexistent" });
+  expect(spans).toEqual([[now - 14 * 86_400_000, now]]);
+  expect(s.spend?.cache?.days).toBe(14);
+  expect(s.spend?.cache?.freshByCarrier).toEqual([
+    { carrier: "system", share: 160 / 200, starts: 2 },
+    { carrier: "brief", share: 0.1, starts: 1 },
+  ]);
+});

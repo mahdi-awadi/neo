@@ -275,6 +275,7 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
     if (sig.evidence) out.push(sig.evidence);
     const max = ctx.cfg.review.diffMaxChars;
     const input: ReviewInput = {
+      orderId: ctx.input.orderId,
       worktree: ctx.worktree, project: ctx.input.project, brief: ctx.input.brief, workKind: ctx.input.workKind,
       ...(ctx.input.claim ? { claim: ctx.input.claim } : {}),
       noChangeClaim: ctx.input.claim?.status === "no_change_needed",

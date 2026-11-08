@@ -4,6 +4,8 @@
 // `running`, and runs the once-per-local-day prune. Every step is contained: a failure here reports once and never
 // stops the boot or a run (fail closed for the meter, fail open for the bookkeeping).
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { endReplayWorktree, gitWrite, type LaneWorktree } from "./lane-worktree";
 import type { ReplayCommandDeps } from "./commands";
 import { createLedgerMeter, type LedgerMeter } from "./budget";
 import { WINDOW_GUARD_HOLD_EVENT } from "./dashboard";
@@ -134,16 +136,28 @@ export function createDailyPrune(d: {
   };
 }
 
-/** At boot: a replay row a dead process left `running` becomes `unavailable`, and worktrees it left under the replay
- *  root go. Returns the number of rows cut. */
+/** At boot: a replay row a dead process left `running` becomes `unavailable`, worktrees it left under the replay root go,
+ *  and so do the `replay/*` branches a cut run left in the cohorts' repositories (a replay's work is always thrown away).
+ *  Returns the number of rows cut. */
 export function bootReplay(d: {
-  ledger: Pick<Ledger, "cutRunningReplays">;
+  ledger: Pick<Ledger, "cutRunningReplays" | "cohorts" | "replayEntries">;
   now: () => number;
   worktreeRoot: string;
   sweep: (roots: readonly string[]) => unknown;
+  /** Test seam: the git writer (default the worktree module's). */
+  git?: GitRunner;
 }): number {
   const cut = faults.guard("replay.cut", () => d.ledger.cutRunningReplays(d.now())) ?? 0;
   faults.guard("replay.sweep", () => d.sweep([d.worktreeRoot]));
+  faults.guard("replay.branches", () => {
+    const run = d.git ?? gitWrite;
+    const folders = new Set<string>();
+    for (const c of d.ledger.cohorts()) for (const e of d.ledger.replayEntries(c.cohort)) folders.add(e.folder);
+    for (const folder of folders) {
+      const names = (run(folder, ["for-each-ref", "--format=%(refname:short)", "refs/heads/replay/"]) ?? "").split("\n").filter((n) => n.startsWith("replay/"));
+      for (const branch of names) endReplayWorktree(folder, { path: join(d.worktreeRoot, ".gone"), branch } as LaneWorktree, run);
+    }
+  });
   return cut;
 }
 

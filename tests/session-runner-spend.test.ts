@@ -32,7 +32,7 @@ function fakeSink(bookedBySession: Record<string, Reading> = {}) {
       const previous = e.first && e.resumedFrom ? bookedBySession[e.resumedFrom] : e.previous;
       const delta = e.reading
         ? spendDelta({ provider: e.provider, reading: e.reading, streamed: e.span.streamed, first: e.first, resumed: !!e.resumedFrom, previous })
-        : partialDelta(previous, e.span.streamed);
+        : partialDelta(previous, e.span.streamed, e.completed === true);
       if (delta.rule !== "zeroed") {
         const s = delta.spent;
         entries.push({ input: e, rule: delta.rule, spentTotal: s.input + s.output + s.cacheRead + s.cacheCreation });
@@ -211,10 +211,10 @@ test("no sink and no resume: the result matches today's for a single fresh resul
   expect(spendSink()).toBeUndefined();
 });
 
-test("a result without modelUsage keeps today's cost and has no tokens", async () => {
+test("a result without modelUsage books nothing: no tokens, cost 0 (the SDK total is not a fallback)", async () => {
   const q = fakeQuery({ type: "result", subtype: "success", result: "ok", total_cost_usd: 0.25, session_id: "s" });
   const r = await runOrder(order(), handlers().h, { query: q });
-  expect(r.costUsd).toBe(0.25);
+  expect(r.costUsd).toBe(0);
   expect(r.tokens).toBeUndefined();
 });
 
@@ -245,4 +245,65 @@ test("a throwing sink never breaks the run: the run's numbers stay right and the
   expect(r.ok).toBe(true);
   expect(total(r.tokens)).toBe(15);
   expect(events.filter((e) => e.kind === "spend_sink_error")).toHaveLength(1);
+});
+
+test("review 19: a result with no usable modelUsage books the streamed span as a partial that grows the booked total", async () => {
+  const { sink, entries } = fakeSink();
+  const q = fakeQuery(assistant("m1", 100, 10), result(undefined, 3), assistant("m2", 20), result(mu(120, 10, 0, 0, 3.5), 3.5));
+  const r = await runOrder(order(), handlers().h, deps(q, sink));
+  // The span of the unreadable result is booked; the next reading is booked as the difference from it, so nothing is booked twice.
+  expect(entries.map((e) => [e.rule, e.spentTotal])).toEqual([["partial", 110], ["next", 20]]);
+  expect(entries[0]!.input.completed).toBe(true);
+  expect(total(r.tokens)).toBe(130);
+});
+
+test("review 19: an aborted span is not 'completed', so the booked total stays at the last reading", async () => {
+  const { sink, entries } = fakeSink();
+  const q = fakeQuery(assistant("m1", 100), result(mu(100), 0.1), assistant("m2", 20));
+  await runOrder(order(), handlers().h, deps(q, sink));
+  expect(entries[1]!.input.completed).toBeUndefined();
+});
+
+test("review 19: the run's cost never falls back to the SDK's cumulative total; it is 0 with a note when nothing was booked", async () => {
+  const { sink, entries } = fakeSink();
+  const { h, events } = handlers();
+  const turns: number[] = [];
+  const q = fakeQuery(result(undefined, 7.5));
+  const r = await runOrder(order(), { ...h, onTurnComplete: (t) => void turns.push(t.costUsd) }, deps(q, sink));
+  expect(entries).toEqual([]);
+  expect(r.costUsd).toBe(0);
+  expect(turns).toEqual([0]);
+  expect(events.find((e) => e.kind === "spend_cost_unbooked")?.data).toEqual({ sdkTotalCostUsd: 7.5 });
+  const ok = handlers();
+  const r2 = await runOrder(order(), ok.h, deps(fakeQuery(assistant("m1", 10), result(mu(10, 0, 0, 0, 0.25), 0.25)), fakeSink().sink));
+  expect(r2.costUsd).toBeCloseTo(0.25);
+  expect(ok.events.some((e) => e.kind === "spend_cost_unbooked")).toBe(false);
+});
+
+// ---- review 20: Codex cut turn note, the budget-stop line --------------------------------------------------------------
+const codexUse = (input: number, output: number) => ({ input_tokens: input, cached_input_tokens: 0, output_tokens: output });
+const codexFactory = (events: unknown[], thrown?: Error) => {
+  const thread = { id: "t1", runStreamed: async () => ({ events: (async function* () { for (const e of events) yield e; if (thrown) throw thrown; })() }) };
+  return (async () => ({ startThread: () => thread, resumeThread: () => thread })) as never;
+};
+
+test("review 20: a Codex turn cut before turn.completed says in the result line that its tokens are not counted", async () => {
+  const { CODEX_CUT_TURN_NOTE } = await import("../src/engine/session-runner");
+  const cut = await runOrder(order(), handlers().h, {
+    provider: "codex", codexFactory: codexFactory([{ type: "item.completed", item: { type: "agent_message", text: "half done" } }], new Error("killed")),
+  });
+  expect(cut.summary).toContain("half done");
+  expect(cut.summary).toContain(CODEX_CUT_TURN_NOTE);
+  const done = await runOrder(order(), handlers().h, {
+    provider: "codex", codexFactory: codexFactory([{ type: "item.completed", item: { type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: codexUse(10, 2) }]),
+  });
+  expect(done.summary).toBe("ok");
+});
+
+test("review 20: the budget-stop line names the real config path", async () => {
+  const stop = { ...result(mu(10), 0.1), terminal_reason: "budget_exhausted" };
+  const viaLabel = await runOrder(order(), handlers().h, { query: fakeQuery(assistant("m1", 10), stop), taskBudgetTokens: 500, spend: { labels: { source: "loop", workClass: "background" } } });
+  expect(viaLabel.summary).toContain("(workers.loop.taskBudgetTokens = 500)");
+  const viaPath = await runOrder(order(), handlers().h, { query: fakeQuery(assistant("m1", 10), stop), taskBudgetTokens: 500, workerPath: "review" });
+  expect(viaPath.summary).toContain("(workers.review.taskBudgetTokens = 500)");
 });

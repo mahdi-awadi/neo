@@ -5,7 +5,7 @@ import { isLaneKind, type LaneKind } from "./lanes";
 import { isOrderSize, type OrderSize, type SizeBy, type SizeUp } from "./order-size";
 import { Database } from "bun:sqlite";
 import { openSqlite } from "./sqlite";
-import { migrate } from "./ledger-migrations";
+import { LATEST_LEDGER_VERSION, migrate } from "./ledger-migrations";
 import { safeFtsQuery } from "./fts-query";
 import { SNIPPET_OPEN, SNIPPET_CLOSE } from "./format";
 import type { Order, OrderSource, Provider, RouteTarget } from "../types";
@@ -543,6 +543,28 @@ export interface SpendRow {
   costUsd: number;
   firstCall?: unknown;
 }
+/** The journal summed by (work class, source), as `spendSums` returns it. */
+export interface SpendSumRow {
+  workClass: string;
+  source: string;
+  entries: number;
+  total: number;
+  cacheRead: number;
+  /** input + cache read + cache write. */
+  inputSide: number;
+  /** Rows that carry a first call. */
+  freshStarts: number;
+  freshCacheRead: number;
+  freshInputSide: number;
+}
+/** The first calls of fresh queries for one (carrier, source). */
+export interface FreshCarrierRow {
+  carrier: string;
+  source: string;
+  starts: number;
+  cacheRead: number;
+  inputSide: number;
+}
 /** What the journal knows about one session. */
 export interface SessionFacts {
   /** From the newest row that has a context reading. */
@@ -959,6 +981,12 @@ export interface Ledger {
   costUsdIn(since: number, until: number): number;
   /** Rows whose reported reset (`five_hour` = 5h, `seven_day` = 7d) is `resetsAt`; any other type has none. */
   spendByLimitWindow(type: string, resetsAt: number): SpendRow[];
+  /** The journal summed in SQL by (work class, source): one group per pair. The filter is a time range (optionally one
+   *  folder) or a limit window (`resetsAt` of the 5h or 7d reset; any other type has none). */
+  spendSums(f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number }): SpendSumRow[];
+  /** First calls of fresh queries in `since <= at <= until`, by the carrier of the order's newest `dispatch_start` event
+   *  (`unknown` when the order has none) and by source. */
+  freshByCarrier(since: number, until: number): FreshCarrierRow[];
   /** The tokens an order spent, or undefined when it has no rows. */
   orderTokens(orderId: string): RunTokens | undefined;
   /** The tokens a loop run spent, or undefined when it has no rows. */
@@ -973,7 +1001,7 @@ export interface Ledger {
   insertArchive(a: ArchiveInput): number;
   /** Change the listed fields of one archive row; an empty patch changes nothing. */
   updateArchive(id: number, patch: ArchivePatch): void;
-  /** Archives with `at < at`, oldest first. */
+  /** Archives with `at < at` that are not yet pruned, oldest first. */
   archivesBefore(at: number): ArchiveRow[];
   /** Add a replay entry, or replace the one with the same (cohort, todo). */
   putReplayEntry(e: ReplayEntry): void;
@@ -1640,9 +1668,15 @@ function spendTokens(r: unknown): RunTokens | undefined {
 
 export function openLedger(
   path: string,
-  opts: { routeKeep?: number; eventsKeep?: number; decisionsKeep?: number; toolActionsKeep?: number; busyTimeoutMs?: number } = {},
+  opts: {
+    routeKeep?: number; eventsKeep?: number; decisionsKeep?: number; toolActionsKeep?: number; busyTimeoutMs?: number;
+    /** A tool's open: never migrate. The db must already be at the code's newest version, else this throws. */
+    noMigrate?: boolean;
+    /** A read-only handle (implies `noMigrate`): every write throws. */
+    readonly?: boolean;
+  } = {},
 ): Ledger {
-  const db = openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
+  const db = opts.readonly ? new Database(path, { readonly: true }) : openSqlite(path, { busyTimeoutMs: opts.busyTimeoutMs });
   const routeKeep = opts.routeKeep ?? ROUTE_KEEP;
   /** Bound the route table: drop the oldest rows past a generous keep-window (source of truth stays intact). */
   const pruneRoutes = (): void =>
@@ -1650,7 +1684,15 @@ export function openLedger(
   const eventsKeep = opts.eventsKeep ?? EVENTS_KEEP;
   const decisionsKeep = opts.decisionsKeep ?? DECISIONS_KEEP;
   const toolActionsKeep = opts.toolActionsKeep ?? TOOL_ACTIONS_KEEP;
-  migrate(db, { path });
+  if (opts.readonly || opts.noMigrate) {
+    const have = (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (have !== LATEST_LEDGER_VERSION) {
+      db.close();
+      throw new Error(`the ledger at ${path} is at version ${have}, the code expects ${LATEST_LEDGER_VERSION}: only the engine migrates it, so start the engine first`);
+    }
+  } else {
+    migrate(db, { path });
+  }
   let eventInserts = 0;
   let verificationInserts = 0;
   let excerptKeepDays = 90;
@@ -2915,6 +2957,49 @@ export function openLedger(
       if (!col) return [];
       return (db.query(`SELECT ${SPEND_COLS} FROM spend WHERE ${col} = ? ORDER BY id`).all(resetsAt) as Array<Record<string, string | number | null>>).map(spendRowOf);
     },
+    spendSums(f) {
+      let where: string;
+      let args: Array<string | number>;
+      if ("limitWindow" in f) {
+        const col = f.limitWindow === "five_hour" ? "w5h_reset" : f.limitWindow === "seven_day" ? "w7d_reset" : undefined;
+        if (!col) return [];
+        where = `${col} = ?`;
+        args = [f.resetsAt];
+      } else {
+        where = f.folder === undefined ? "at >= ? AND at <= ?" : "at >= ? AND at <= ? AND folder = ?";
+        args = f.folder === undefined ? [f.since, f.until] : [f.since, f.until, f.folder];
+      }
+      const rows = db
+        .query(
+          `SELECT work_class, source, COUNT(*) AS n, SUM(total) AS total, SUM(cache_read) AS cache_read,
+                  SUM(input + cache_read + cache_write) AS input_side,
+                  SUM(first_call IS NOT NULL) AS fresh_starts,
+                  SUM(COALESCE(json_extract(first_call, '$.cacheRead'), 0)) AS fresh_read,
+                  SUM(COALESCE(json_extract(first_call, '$.input'), 0) + COALESCE(json_extract(first_call, '$.cacheRead'), 0)
+                      + COALESCE(json_extract(first_call, '$.cacheWrite'), 0)) AS fresh_side
+           FROM spend WHERE ${where} GROUP BY work_class, source ORDER BY work_class, source`,
+        )
+        .all(...args) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        workClass: r.work_class as string, source: r.source as string, entries: r.n as number,
+        total: (r.total as number | null) ?? 0, cacheRead: (r.cache_read as number | null) ?? 0, inputSide: (r.input_side as number | null) ?? 0,
+        freshStarts: (r.fresh_starts as number | null) ?? 0, freshCacheRead: (r.fresh_read as number | null) ?? 0, freshInputSide: (r.fresh_side as number | null) ?? 0,
+      }));
+    },
+    freshByCarrier(since, until) {
+      const rows = db
+        .query(
+          `SELECT COALESCE((SELECT json_extract(e.data, '$.carrier') FROM events e
+                             WHERE e.kind = 'dispatch_start' AND e.order_id = s.order_id ORDER BY e.at DESC, e.rowid DESC LIMIT 1), 'unknown') AS carrier,
+                  s.source AS source, COUNT(*) AS starts,
+                  SUM(COALESCE(json_extract(s.first_call, '$.cacheRead'), 0)) AS cache_read,
+                  SUM(COALESCE(json_extract(s.first_call, '$.input'), 0) + COALESCE(json_extract(s.first_call, '$.cacheRead'), 0)
+                      + COALESCE(json_extract(s.first_call, '$.cacheWrite'), 0)) AS input_side
+           FROM spend s WHERE s.at >= ? AND s.at <= ? AND s.first_call IS NOT NULL GROUP BY carrier, s.source ORDER BY carrier, s.source`,
+        )
+        .all(since, until) as Array<{ carrier: string; source: string; starts: number; cache_read: number | null; input_side: number | null }>;
+      return rows.map((r) => ({ carrier: r.carrier, source: r.source, starts: r.starts, cacheRead: r.cache_read ?? 0, inputSide: r.input_side ?? 0 }));
+    },
     orderTokens: (orderId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE order_id = ?`).get(orderId)),
     loopRunTokens: (runId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE loop_run_id = ?`).get(runId)),
     sessionFacts(sessionId) {
@@ -2981,7 +3066,7 @@ export function openLedger(
       db.query(`UPDATE transcript_archives SET ${set.map(([c]) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...set.map(([, v]) => v!), id);
     },
     archivesBefore(at) {
-      const rows = db.query(`SELECT * FROM transcript_archives WHERE at < ? ORDER BY at, id`).all(at) as Array<Record<string, string | number | null>>;
+      const rows = db.query(`SELECT * FROM transcript_archives WHERE at < ? AND state != 'pruned' ORDER BY at, id`).all(at) as Array<Record<string, string | number | null>>;
       return rows.map((r) => ({
         id: r.id as number, sdkSessionId: r.sdk_session_id as string, folder: r.folder as string, project: r.project as string,
         ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),

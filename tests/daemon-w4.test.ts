@@ -91,6 +91,31 @@ describe("boot: replay", () => {
     expect(swept).toEqual([["/tmp/neo-replay-x"]]);
   });
 
+  test("W4 review 13: a cut replay's replay/* branches go in the boot sweep, other branches stay", () => {
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+    const { join } = require("node:path") as typeof import("node:path");
+    const { tmpdir } = require("node:os") as typeof import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "neo-boot-replay-"));
+    const sh = (...a: string[]) => spawnSync("git", a, { cwd: dir, encoding: "utf8" }).stdout.trim();
+    sh("init", "-q", "-b", "main");
+    sh("config", "user.email", "t@t");
+    sh("config", "user.name", "t");
+    writeFileSync(join(dir, "a"), "a");
+    sh("add", ".");
+    sh("commit", "-qm", "i");
+    sh("branch", "replay/b-1");
+    sh("branch", "keep/me");
+    const ledger = openLedger(":memory:");
+    ledger.putReplayEntry({
+      cohort: "c", todoId: 1, label: "bug", project: "p", folder: dir, workKind: "bug", size: "big", brief: "b", baseSha: "x", policyHash: "h", verifyMode: "off",
+      recorded: { verdict: "ready", tokens: 1, tokensSource: "journal", interventions: 0, minutes: 1, orderIds: [] }, addedAt: 1,
+    } as never);
+    bootReplay({ ledger, now: () => T0, worktreeRoot: "/tmp/neo-replay-x", sweep: () => {} });
+    expect(sh("branch", "--list", "replay/*")).toBe("");
+    expect(sh("branch", "--list", "keep/*")).toContain("keep/me");
+  });
+
   test("a failing sweep never stops the boot", () => {
     const ledger = openLedger(":memory:");
     expect(bootReplay({ ledger, now: () => T0, worktreeRoot: "/x", sweep: () => { throw new Error("git"); } })).toBe(0);

@@ -81,6 +81,19 @@ describe("spendDelta (A.1)", () => {
     expect(d.booked).toEqual(reading);
   });
 
+  test("6 unknown_base: the streamed tally carries the reading's cost prorated by tokens (the meter counts it once)", () => {
+    const reading = r({ input: 900, output: 100, costUsd: 2 }, { m: u({ input: 900, output: 100, costUsd: 2 }) });
+    const streamed = r({ input: 90, output: 10 }, { m: u({ input: 90, output: 10 }) });
+    const d = spendDelta({ provider: "claude", reading, streamed, first: true, resumed: true });
+    expect(d.rule).toBe("unknown_base");
+    expect(d.spent.costUsd).toBeCloseTo(0.2);
+    expect(d.spent.input).toBe(90);
+    expect(d.booked.costUsd).toBe(2);
+    // The streamed tally never exceeds the reading: the share is capped at 1.
+    const big = spendDelta({ provider: "claude", reading: r({ input: 10, costUsd: 1 }), streamed: r({ input: 50 }), first: true, resumed: true });
+    expect(big.spent.costUsd).toBe(1);
+  });
+
   test("7 continued: difference exactly equal to the streamed total", () => {
     const prev = r({ input: 100, output: 10 }, { m: u({ input: 100, output: 10 }) });
     const reading = r({ input: 150, output: 20 }, { m: u({ input: 150, output: 20 }) });
@@ -109,18 +122,24 @@ describe("spendDelta (A.1)", () => {
 });
 
 describe("partialDelta", () => {
-  test("books the tally; booked = previous + tally", () => {
+  test("books the tally; booked stays at the last result's reading (the CLI's saved total excludes the aborted turn)", () => {
     const prev = r({ input: 10 }, { m: u({ input: 10 }) });
     const tally = r({ input: 4, output: 2 }, { m: u({ input: 4, output: 2 }) });
     const d = partialDelta(prev, tally);
     expect(d.rule).toBe("partial");
     expect(d.spent).toEqual(tally);
-    expect(d.booked).toMatchObject({ input: 14, output: 2 });
-    expect(d.booked.byModel.m).toEqual(u({ input: 14, output: 2 }));
+    expect(d.booked).toEqual(prev);
   });
-  test("no previous: booked is the tally", () => {
+  test("no previous: booked is empty, never the tally", () => {
     const tally = r({ input: 4 });
-    expect(partialDelta(undefined, tally).booked).toEqual(tally);
+    expect(partialDelta(undefined, tally).booked).toEqual(NONE);
+  });
+  test("a resume after a partial is 'continued', not 'restarted' (history is not booked twice)", () => {
+    const prev = r({ input: 100, output: 10 });
+    const partial = partialDelta(prev, r({ input: 20 }));
+    const next = spendDelta({ provider: "claude", reading: r({ input: 150, output: 10 }), streamed: r({ input: 50 }), first: true, resumed: true, previous: partial.booked });
+    expect(next.rule).toBe("continued");
+    expect(next.spent.input).toBe(50);
   });
 });
 

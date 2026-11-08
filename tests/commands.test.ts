@@ -1031,6 +1031,15 @@ test("U.1 /usage shows the spend, cache, guard and since lines as LTR isolates, 
   expect(out).toContain(`spend counted once per result since ${isoNum("2026-11-07")} (ADR-0090)`);
 });
 
+test("U.1 /usage splits the fresh starts per carrier and uses cfg.spend.viewDays", () => {
+  const usage = fakeUsage({ rateLimits: [{ status: "allowed", rateLimitType: "seven_day", resetsAt: futureSec }] });
+  const book = { ...fakeBook({ seven: winOf() }), freshByCarrier: () => [{ carrier: "system", source: "dispatch", starts: 3, cacheRead: 90, inputSide: 100 }] };
+  const d = { ...deps({ usage, ledger: openLedger(":memory:") }), spendBook: book, cfg: { providers: { ownWork: "claude", customerWork: "gemini" }, spend: { windowGuard: "off", viewDays: 3 } } as never };
+  const out = handleCommand("/usage", 1, d)!.text;
+  expect(out).toContain(`fresh starts by carrier: system ${isoNum("90%")} (${isoNum("3")})`);
+  expect(out).toContain(`${isoNum("3")} days)`);
+});
+
 test("U.1 /usage leaves out lines with no data and falls back to today's output with no book", () => {
   const usage = fakeUsage();
   const plain = handleCommand("/usage", 1, deps({ usage }))!.text;

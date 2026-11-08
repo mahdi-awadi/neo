@@ -11,9 +11,9 @@ import type { Registry } from "./registry";
 import type { Ledger, TodoRow } from "./ledger";
 import type { IncidentState } from "./incidents";
 import type { CauseStatus } from "./cause";
-import type { UsageMeter, UsageSnapshot, RateLimitInfo } from "./usage";
+import { futureReset, type UsageMeter, type UsageSnapshot, type RateLimitInfo } from "./usage";
 import type { SpendBook } from "./spend-book";
-import type { WindowGuardMode } from "./efficiency-cfg";
+import { SPEND_DEFAULTS, type WindowGuardMode } from "./efficiency-cfg";
 import type { Provider } from "../types";
 import { listLoops, type LoopInfo } from "./loops";
 import { basename } from "node:path";
@@ -184,8 +184,8 @@ export interface DashContextEvent {
 
 /** The ledger event the window guard writes when it would have held work (observe mode). */
 export const WINDOW_GUARD_HOLD_EVENT = "window_guard_would_hold";
-/** The span of the cache figures and the guard count in `/usage` and the console: the seven-day limit window. */
-export const SPEND_VIEW_DAYS = 7;
+/** The book queries the spend views use. `freshByCarrier` is optional: without it the fresh-start split has no carrier part. */
+export type SpendViewBook = Pick<SpendBook, "window" | "inLimitWindow"> & Partial<Pick<SpendBook, "freshByCarrier">>;
 
 /** One limit window of Neo's own spend (spec 11.1, 11.2). Shares are worked out by the renderer from these totals. */
 export interface SpendWindowView {
@@ -205,29 +205,46 @@ export interface SpendWindowView {
 export interface SpendView {
   windows: SpendWindowView[];
   /** Shares are 0..1; a share with no input is left out. */
-  cache?: { readShare?: number; freshShare?: number; freshStarts: number; days: number };
+  cache?: {
+    readShare?: number; freshShare?: number; freshStarts: number; days: number;
+    /** The fresh-start cache share per brief carrier (spec §5.5), largest count first. */
+    freshByCarrier?: Array<{ carrier: string; share: number; starts: number }>;
+  };
   guard?: { mode: Exclude<WindowGuardMode, "off">; holds: number; days: number };
   /** Epoch ms of the first journal row, when the caller knows it. */
   since?: number;
 }
 
+/** The fresh-start cache share per carrier (the sources of one carrier are added up); undefined without data. */
+function freshCarrierShares(book: SpendViewBook, since: number, until: number): Array<{ carrier: string; share: number; starts: number }> | undefined {
+  if (!book.freshByCarrier) return undefined;
+  const acc = new Map<string, { read: number; side: number; starts: number }>();
+  for (const r of book.freshByCarrier(since, until)) {
+    const a = acc.get(r.carrier) ?? { read: 0, side: 0, starts: 0 };
+    a.read += r.cacheRead;
+    a.side += r.inputSide;
+    a.starts += r.starts;
+    acc.set(r.carrier, a);
+  }
+  const out = [...acc].filter(([, a]) => a.side > 0).map(([carrier, a]) => ({ carrier, share: a.read / a.side, starts: a.starts }));
+  out.sort((a, b) => b.starts - a.starts || a.carrier.localeCompare(b.carrier));
+  return out.length ? out : undefined;
+}
+
 /** The spend figures for `/usage` and the dashboard, from the book and the persisted limit samples. Never throws:
  *  a broken book gives `undefined`, and the views fall back to today's output. */
 export function spendView(d: {
-  book: Pick<SpendBook, "window" | "inLimitWindow">;
+  book: SpendViewBook;
   limits: readonly RateLimitInfo[];
   now: number;
+  /** cfg.spend.viewDays: the span of the cache figures and the guard count. */
+  days: number;
   ledger?: Pick<Ledger, "countEvents">;
   windowGuard?: WindowGuardMode;
   since?: number;
 }): SpendView | undefined {
   try {
-    const nowSec = d.now / 1000;
-    const reset = (type: "five_hour" | "seven_day"): number | undefined => {
-      let found: number | undefined;
-      for (const l of d.limits) if (l.rateLimitType === type && typeof l.resetsAt === "number" && l.resetsAt > nowSec) found = l.resetsAt;
-      return found;
-    };
+    const reset = (type: "five_hour" | "seven_day"): number | undefined => futureReset(d.limits, type, d.now);
     const windows: SpendWindowView[] = [];
     for (const type of ["five_hour", "seven_day"] as const) {
       const resetsAt = reset(type);
@@ -242,16 +259,19 @@ export function spendView(d: {
       });
     }
     const out: SpendView = { windows };
-    const span = d.book.window({ since: d.now - SPEND_VIEW_DAYS * 86_400_000, until: d.now });
+    const since = d.now - d.days * 86_400_000;
+    const span = d.book.window({ since, until: d.now });
     if (span.entries > 0 && span.inputSide > 0) {
       out.cache = {
         readShare: span.cacheRead / span.inputSide,
         ...(span.freshInputSide > 0 ? { freshShare: span.freshCacheRead / span.freshInputSide } : {}),
-        freshStarts: span.freshStarts, days: SPEND_VIEW_DAYS,
+        freshStarts: span.freshStarts, days: d.days,
       };
+      const byCarrier = freshCarrierShares(d.book, since, d.now);
+      if (byCarrier) out.cache.freshByCarrier = byCarrier;
     }
     if (d.windowGuard && d.windowGuard !== "off" && d.ledger) {
-      out.guard = { mode: d.windowGuard, holds: d.ledger.countEvents({ kind: WINDOW_GUARD_HOLD_EVENT, since: d.now - SPEND_VIEW_DAYS * 86_400_000 }), days: SPEND_VIEW_DAYS };
+      out.guard = { mode: d.windowGuard, holds: d.ledger.countEvents({ kind: WINDOW_GUARD_HOLD_EVENT, since }), days: d.days };
     }
     if (d.since !== undefined) out.since = d.since;
     return windows.length || out.cache ? out : undefined;
@@ -594,9 +614,11 @@ export function dashboardSnapshot(opts: {
   ledger: Ledger;
   usage?: UsageMeter;
   /** The spend journal's queries; absent = today's snapshot with no `spend`. */
-  spendBook?: Pick<SpendBook, "window" | "inLimitWindow">;
+  spendBook?: SpendViewBook;
   /** cfg.spend.windowGuard, for the guard line. */
   windowGuard?: WindowGuardMode;
+  /** cfg.spend.viewDays (default: the SPEND defaults). */
+  spendViewDays?: number;
   /** Epoch ms of the first journal row. */
   spendSince?: number;
   chatId: number;
@@ -701,7 +723,7 @@ export function dashboardSnapshot(opts: {
   }
   const usageSnap = opts.usage ? opts.usage.snapshot(now) : null;
   const spend = opts.spendBook
-    ? spendView({ book: opts.spendBook, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince })
+    ? spendView({ book: opts.spendBook, days: opts.spendViewDays ?? SPEND_DEFAULTS.viewDays, limits: usageSnap?.rateLimits ?? [], now, ledger: opts.ledger, windowGuard: opts.windowGuard, since: opts.spendSince })
     : undefined;
   return {
     todos,

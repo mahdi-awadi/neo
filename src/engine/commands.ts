@@ -18,9 +18,9 @@ import { basename, isAbsolute, join } from "node:path";
 import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
-import type { UsageMeter, RateLimitInfo } from "./usage";
-import { spendView, type SpendView, type SpendWindowView } from "./dashboard";
-import type { SpendBook } from "./spend-book";
+import { utilizationShare, type UsageMeter, type RateLimitInfo } from "./usage";
+import { spendView, type SpendView, type SpendViewBook, type SpendWindowView } from "./dashboard";
+import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import type { TrustStore } from "./trust";
 import type { Inbox } from "./inbox";
 import { renderInboxList, type InboxListEntry } from "./inbox-actions";
@@ -68,7 +68,7 @@ export interface CommandDeps {
   /** Measured subscription usage (for /usage). Optional so tests/glue can omit it. */
   usage?: UsageMeter;
   /** The spend journal's queries (for /usage). Absent = the meter lines only, as before. */
-  spendBook?: Pick<SpendBook, "window" | "inLimitWindow">;
+  spendBook?: SpendViewBook;
   /** Epoch ms of the first spend journal row, for the "counted once since" line. Absent = no such line. */
   spendSince?: number;
   /** Injectable clock (session ages). Defaults to Date.now. */
@@ -1157,7 +1157,7 @@ function renderRateLine(r: RateLimitInfo): string {
   const name = rateLimitName(r.rateLimitType);
   const reset = r.resetsAt ? ` · resets ${new Date(r.resetsAt * 1000).toUTCString()}` : "";
   if (typeof r.utilization === "number") {
-    const used = Math.round(r.utilization <= 1 ? r.utilization * 100 : r.utilization);
+    const used = Math.round(utilizationShare(r.utilization) * 100);
     const icon = r.status === "rejected" ? "⛔" : used >= 80 ? "⚠️" : "🟢";
     return `${icon} ${name}: ${used}% used · ${100 - used}% left${reset}`;
   }
@@ -1170,7 +1170,7 @@ function renderRateLine(r: RateLimitInfo): string {
 function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
   const spend = deps?.spendBook && usage
     ? faults.guard("usage.spend", () =>
-        spendView({ book: deps.spendBook!, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince }),
+        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince }),
       )
     : undefined;
   const base = renderMeter(usage, now, spend);
@@ -1211,6 +1211,9 @@ function spendLines(v: SpendView): string[] {
   if (v.cache?.readShare !== undefined) {
     const fresh = v.cache.freshShare !== undefined ? ` · fresh starts ${ltrIsolate(Math.round(v.cache.freshShare * 100) + "%")} from cache (${ltrIsolate(v.cache.freshStarts)} starts, ${ltrIsolate(v.cache.days)} days)` : "";
     lines.push(`cache: ${ltrIsolate(Math.round(v.cache.readShare * 100) + "%")} of input read from cache${fresh}`);
+    if (v.cache.freshByCarrier?.length) {
+      lines.push("  fresh starts by carrier: " + v.cache.freshByCarrier.map((c) => `${c.carrier} ${ltrIsolate(Math.round(c.share * 100) + "%")} (${ltrIsolate(c.starts)})`).join(" · "));
+    }
   }
   if (v.guard) lines.push(`window guard: ${v.guard.mode} — would have held ${ltrIsolate(v.guard.holds)} times in ${ltrIsolate(v.guard.days)} days`);
   return lines;

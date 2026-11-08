@@ -37,7 +37,7 @@ import { routeReply, answerDecision } from "../engine/reply-routing";
 import { answerEngineDecision } from "../engine/engine-decisions";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import { applyMemoryForget, handleCommand, selectProject, killProject, telegramCommands, type CommandDeps, type MemoryForgetCard, type CommandResult, type SelectableProject, type TelegramCommand } from "../engine/commands";
-import { handleLoop, listLoops, matchLoop, launchLoop } from "../engine/loops";
+import { handleLoop, listLoops, matchLoop, launchLoop, operatorLoopShouldStop } from "../engine/loops";
 import { renderInboxItem, draftInboxReply, sendInboxReply, type InboxListEntry, type InboxSendOutcome } from "../engine/inbox-actions";
 import { customerLauncher, TaintedIsolationUnavailable, type IngressDeps } from "../engine/ingress";
 import { deliverChunked, projectHashtag } from "../engine/format";
@@ -765,7 +765,7 @@ export function createTelegramBot(
       handleLoop(ctx.message.text, chatId, {
         reply: (cid, t) => faults.contain("telegram.send", () => sendWorkerLine(cid, t)),
         store: ledger,
-        shouldStop: () => meter.shouldThrottleBackground(),
+        shouldStop: operatorLoopShouldStop(meter),
         cfg,
         trace,
         plans: loopPlans,
@@ -1036,7 +1036,7 @@ export function createTelegramBot(
         launchLoop(loop, ctx.chat?.id ?? 0, {
           reply: (cid, t) => faults.contain("telegram.send", () => sendWorkerLine(cid, t)),
           store: ledger,
-          shouldStop: () => meter.shouldThrottleBackground(),
+          shouldStop: operatorLoopShouldStop(meter),
           cfg,
           trace,
           plans: loopPlans,

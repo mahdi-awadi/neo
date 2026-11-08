@@ -9,6 +9,8 @@ import {
   computeUsageSnapshot,
   readPlanLimitsEndDate,
   createUsageMeter,
+  utilizationShare,
+  futureReset,
   type UsageTurn,
 } from "../src/engine/usage";
 
@@ -161,4 +163,24 @@ test("seed does not overwrite a limit already noted live", () => {
   meter.noteRateLimit({ rateLimitType: "five_hour", resetsAt: 300 });
   meter.seed([{ rateLimitType: "five_hour", resetsAt: 100 }, { resetsAt: 5 }]);
   expect(meter.rateLimits()).toEqual([{ rateLimitType: "five_hour", resetsAt: 300 }]);
+});
+
+test("review 22: utilizationShare is one fraction; a value over 1 is a percent", () => {
+  expect(utilizationShare(0.4)).toBe(0.4);
+  expect(utilizationShare(1)).toBe(1);
+  expect(utilizationShare(40)).toBe(0.4);
+  expect(utilizationShare(100)).toBe(1);
+});
+
+test("review 22: futureReset gives the latest reset of a type that is still in the future", () => {
+  const limits = [
+    { rateLimitType: "five_hour", resetsAt: 900 },
+    { rateLimitType: "five_hour", resetsAt: 1000 },
+    { rateLimitType: "seven_day", resetsAt: 50 },
+    { rateLimitType: "seven_day" },
+  ];
+  expect(futureReset(limits, "five_hour", 800_000)).toBe(1000);
+  expect(futureReset(limits, "five_hour", 1_000_000)).toBeUndefined(); // not strictly in the future
+  expect(futureReset(limits, "seven_day", 800_000)).toBeUndefined();
+  expect(futureReset([], "five_hour", 0)).toBeUndefined();
 });

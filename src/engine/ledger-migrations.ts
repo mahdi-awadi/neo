@@ -871,6 +871,9 @@ export const MIGRATIONS: Migration[] = [
   { version: 24, name: "hosts and deploys", up: hostsAndDeploys },
 ];
 
+/** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */
+export const LATEST_LEDGER_VERSION: number = Math.max(...MIGRATIONS.map((m) => m.version));
+
 /** Bring `db` up to the newest version. Each migration runs in its own transaction, so earlier good
  *  ones stay applied when a later one throws. Before the first pending migration a file db that
  *  already has tables is copied to `<path>.bak-v<from>` (once). A failure throws out: the daemon

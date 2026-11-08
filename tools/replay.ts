@@ -7,7 +7,8 @@
 //   bun tools/replay.ts cohort remove <name> <todoId> ... [--ledger <path>]
 //   bun tools/replay.ts report <name> [--batch <id>] [--json] [--ledger <path>]
 //
-// `cohort add` goes through `buildEntry` (the same facts the engine uses); a todo that lacks a verdict, a base or a
+// The tool never migrates: it refuses a ledger that is not at the code's newest version (start the engine first).
+// `cohort list` and `report` open the ledger read-only. `cohort add` goes through `buildEntry` (the same facts the engine uses); a todo that lacks a verdict, a base or a
 // policy is skipped with its reason and the exit code is 1. `report` is read-only. Labels: bug, feature,
 // cross-service, no-defect, other (default other).
 import { LEDGER_PATH, openLedger, type Ledger } from "../src/engine/ledger";
@@ -93,13 +94,31 @@ export function runReplayTool(argv: string[], d: ToolDeps): ToolResult {
   return fail(USAGE);
 }
 
+/** Whether a command writes the ledger: only `cohort add` and `cohort remove` do. */
+export function writesLedger(words: string[]): boolean {
+  return words[0] === "cohort" && (words[1] === "add" || words[1] === "remove");
+}
+
+/** Open the ledger for this command without migrating it: read-only unless the command writes. A ledger that is not at
+ *  the code's newest version is refused (the error says to start the engine, which migrates). */
+export function openToolLedger(a: ToolArgs, open: typeof openLedger = openLedger): Ledger {
+  return open(a.ledgerPath, writesLedger(a.words) ? { noMigrate: true } : { readonly: true });
+}
+
 if (import.meta.main) {
   const args = parseArgs(process.argv.slice(2));
   if ("error" in args) {
     console.error(args.error);
     process.exit(1);
   }
-  const res = runReplayTool(process.argv.slice(2), { ledger: openLedger(args.ledgerPath) });
+  let ledger: Ledger;
+  try {
+    ledger = openToolLedger(args);
+  } catch (e) {
+    console.error(`replay tool: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  const res = runReplayTool(process.argv.slice(2), { ledger });
   (res.code === 0 ? console.log : console.error)(res.out);
   process.exit(res.code);
 }

@@ -79,6 +79,8 @@ export interface SpendStats {
   cacheReadShare: number | null;
   /** The same share over the first call of fresh queries only. */
   freshStartCacheShare: number | null;
+  /** The same share per brief carrier (the order's `dispatch_start.carrier`; `unknown` for a first call with no such event). */
+  freshStartByCarrier: Record<string, number>;
   /** Mean minutes from the first order's creation to the last order's end, over the todos solved in the window. */
   minutesPerSolved: number | null;
 }
@@ -219,10 +221,11 @@ interface SpendAcc {
   inputSide: number;
   freshRead: number;
   freshSide: number;
+  freshCarrier: Map<string, { read: number; side: number }>;
   minutes: number;
   solved: number;
 }
-const newSpendAcc = (): SpendAcc => ({ tokens: 0, byClass: new Map(), bySource: new Map(), cacheRead: 0, inputSide: 0, freshRead: 0, freshSide: 0, minutes: 0, solved: 0 });
+const newSpendAcc = (): SpendAcc => ({ tokens: 0, byClass: new Map(), bySource: new Map(), cacheRead: 0, inputSide: 0, freshRead: 0, freshSide: 0, freshCarrier: new Map(), minutes: 0, solved: 0 });
 const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
 function finishSpend(a: SpendAcc): SpendStats {
   const share = (m: Map<string, number>) => Object.fromEntries([...m].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, v / a.tokens]));
@@ -231,6 +234,9 @@ function finishSpend(a: SpendAcc): SpendStats {
     spendShare: a.tokens > 0 ? { byClass: share(a.byClass), bySource: share(a.bySource) } : { byClass: {}, bySource: {} },
     cacheReadShare: ratio(a.cacheRead, a.inputSide),
     freshStartCacheShare: ratio(a.freshRead, a.freshSide),
+    freshStartByCarrier: Object.fromEntries(
+      [...a.freshCarrier].filter(([, c]) => c.side > 0).sort(([x], [y]) => x.localeCompare(y)).map(([k, c]) => [k, c.read / c.side]),
+    ),
     minutesPerSolved: ratio(a.minutes, a.solved),
   };
 }
@@ -271,8 +277,15 @@ function spendOf(db: Database, since: number, until: number, corrected: boolean)
     f(total);
   };
   const rows = db
-    .query(`SELECT at, work_class, source, input, cache_read, cache_write, total, first_call FROM spend WHERE at >= ? AND at <= ?`)
-    .all(since, until) as Array<{ at: number; work_class: string; source: string; input: number; cache_read: number; cache_write: number; total: number; first_call: string | null }>;
+    .query(
+      `SELECT at, work_class, source, input, cache_read, cache_write, total, first_call,
+              CASE WHEN first_call IS NULL THEN NULL ELSE
+                COALESCE((SELECT json_extract(e.data, '$.carrier') FROM events e
+                           WHERE e.kind = 'dispatch_start' AND e.order_id = spend.order_id ORDER BY e.at DESC, e.rowid DESC LIMIT 1), 'unknown')
+              END AS carrier
+       FROM spend WHERE at >= ? AND at <= ?`,
+    )
+    .all(since, until) as Array<{ at: number; work_class: string; source: string; input: number; cache_read: number; cache_write: number; total: number; first_call: string | null; carrier: string | null }>;
   for (const r of rows) {
     bump(r.at, (a) => {
       a.tokens += r.total;
@@ -282,8 +295,15 @@ function spendOf(db: Database, since: number, until: number, corrected: boolean)
       a.inputSide += r.input + r.cache_read + r.cache_write;
       const f = r.first_call ? (parse(r.first_call) as { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown }) : undefined;
       if (f) {
-        a.freshRead += num(f.cacheRead);
-        a.freshSide += num(f.input) + num(f.cacheRead) + num(f.cacheWrite);
+        const read = num(f.cacheRead);
+        const side = num(f.input) + read + num(f.cacheWrite);
+        a.freshRead += read;
+        a.freshSide += side;
+        const key = r.carrier ?? "unknown";
+        const c = a.freshCarrier.get(key) ?? { read: 0, side: 0 };
+        c.read += read;
+        c.side += side;
+        a.freshCarrier.set(key, c);
       }
     });
   }
@@ -488,8 +508,9 @@ export function renderText(s: Snapshot): string {
 
 function renderSpend(m: SpendMetrics): string[] {
   const shares = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k}=${pct(v)}`).join(" ") || "-";
+  const carrierShares = (o: Record<string, number>) => (Object.keys(o).length ? ` (fresh-start by carrier: ${shares(o)})` : "");
   const line = (label: string, x: SpendStats) =>
-    `  ${label}: ${x.tokens} tokens · class ${shares(x.spendShare.byClass)} · source ${shares(x.spendShare.bySource)} · cache read ${pct(x.cacheReadShare)} · fresh-start cache ${pct(x.freshStartCacheShare)} · ${f(x.minutesPerSolved, 1)} min/solved`;
+    `  ${label}: ${x.tokens} tokens · class ${shares(x.spendShare.byClass)} · source ${shares(x.spendShare.bySource)} · cache read ${pct(x.cacheReadShare)} · fresh-start cache ${pct(x.freshStartCacheShare)}${carrierShares(x.freshStartByCarrier)} · ${f(x.minutesPerSolved, 1)} min/solved`;
   return [`spend journal since ${m.journalStart}${m.corrected ? " (old dispatch_end tokens booked again, --corrected)" : ""}:`, ...m.days.map((d) => line(d.day, d)), line("TOTAL", m.total)];
 }
 

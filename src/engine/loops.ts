@@ -17,9 +17,12 @@ import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, se
 import { openDecisionsRule } from "./loop-gate";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
+import { heldByReserve, type Meter, type WorkClass } from "./budget";
+import { orderBody } from "./brief-sections";
+import { compacted, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome } from "./loop-runner";
-import type { runOrder, RunDeps } from "./session-runner";
+import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
@@ -121,6 +124,9 @@ export interface LoopDeps {
   proposer?: ProposerDeps;
   /** The spend book's journal reader for the resume gate (W4); absent: the transcript. */
   spendBook?: SpendBookFacts;
+  /** The transcript archive's deps (W4 §6.4, C.6); set by the daemon. A loop run gets the PreCompact hook when the
+   *  archive is on, and every compact boundary records `context_compacted` either way. Absent: neither. */
+  archive?: ArchiveDeps;
 }
 
 /** A loop fire is engine-started work: it gets its own thread (spec §4.2, background roots). Returns
@@ -681,6 +687,15 @@ export function secretaryGateOutcome(loop: LoopDef, ledger: Pick<Ledger, "listOp
   return { met: false, iterations: 0, reason: "stopped", lastDetail: g.detail, spentUsd: 0 };
 }
 
+/** The work class of a loop the operator starts by hand (`/loop <name>`, the run button): their own action, so interactive
+ *  (ADR 0001: the reserve holds background work only). A scheduled fire stays background. */
+export const OPERATOR_LOOP_WORK_CLASS: WorkClass = "interactive";
+
+/** The throttle for an operator-started loop: `heldByReserve` with the command's class, so it is never held by the reserve. */
+export function operatorLoopShouldStop(meter: Pick<Meter, "shouldThrottleBackground">): () => boolean {
+  return () => heldByReserve(OPERATOR_LOOP_WORK_CLASS, meter);
+}
+
 /** A loop that uses the big dispatch preamble (`loop.preamble`): the same rules, with the loop push rule in place
  *  of the interactive one (a loop cannot ask the operator). */
 export function loopPreambleBrief(prompt: string): string {
@@ -688,9 +703,21 @@ export function loopPreambleBrief(prompt: string): string {
 }
 
 /** The `system` carrier's text for a loop (W4 §5.3, P.6): the loop rules block, or for a `preamble` loop the standing
- *  rules with the loop push rule in place of the interactive one. */
+ *  rules block (the push rule is in the big head, which stays in the prompt: see `loopPreambleBody`). */
 function loopRulesAppend(loop: LoopDef, silentToken?: string): string {
-  return loop.preamble ? standingRulesBlock().replace(PUSH_RULE, LOOP_PUSH_RULE) : loopRulesBlock(silentToken ? { silentToken } : undefined);
+  return loop.preamble ? standingRulesBlock() : loopRulesBlock(silentToken ? { silentToken } : undefined);
+}
+
+/** A `preamble` loop's prompt on the `system` carrier (§13.6, P.2): the big workflow head and tail with the loop push
+ *  rule in place of the interactive one. The shared rules ride in the system prompt. */
+export function loopPreambleBody(prompt: string): string {
+  return orderBody("big", prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
+}
+
+/** The brief builder of a loop run: the carrier decides whether the rules ride in the brief or in the system prompt. */
+function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: string): (p: string) => string {
+  if (systemRules) return loop.preamble ? loopPreambleBody : (p) => p;
+  return loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined);
 }
 
 const ANSWERS_HEADING = "## Operator answers since the last fire";
@@ -740,7 +767,7 @@ function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<
  *  cfg omitted ⇒ today's behavior (no profile, no gate). `loop` must already be resolved (resolveLoopCfg). */
 function loopRunExtras(
   loop: LoopDef,
-  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps; spendBook?: SpendBookFacts },
+  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps; spendBook?: SpendBookFacts; archive?: ArchiveDeps },
   readOnly = false,
   chatId?: number,
   runId?: number,
@@ -758,6 +785,9 @@ function loopRunExtras(
   spendLabels: SpendLabels;
   /** Set on the `system` carrier (cfg.briefs.carrier): the rules ride in the system prompt, not the brief. */
   systemRules?: { append: string; excludeDynamicSections: boolean };
+  onPreCompact?: NonNullable<RunHandlers["onPreCompact"]>;
+  onCompacted?: NonNullable<RunHandlers["onCompacted"]>;
+  transcriptGc?: boolean;
 } {
   const cfg = deps.cfg;
   // W2 §4.5: only a loop the operator switched on (config AND the loop) may ask; never an observe fire.
@@ -789,9 +819,15 @@ function loopRunExtras(
     source: loop.secretary ? "secretary" : "loop", workClass: "background", folder: loop.folder, project: basename(loop.folder),
     ...(runId !== undefined ? { loopRunId: runId } : {}),
   };
+  const arch = deps.archive;
+  const archiveOn = arch?.cfg().archive.enabled === true;
+  const archiveCtx = (sessionId: string): ArchiveCtx => ({ sessionId, folder: loop.folder, project: basename(loop.folder), source: "loop" });
   return {
     answers,
     spendLabels,
+    ...(arch ? { onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(arch, archiveCtx(m.sessionId), m) } : {}),
+    ...(arch && archiveOn ? { onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(arch, archiveCtx(i.sessionId))(i) } : {}),
+    ...(arch && archiveOn && gcAllowed(arch.cfg(), "loop") ? { transcriptGc: true } : {}),
     ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
     ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) }); } } : {}),
@@ -891,7 +927,7 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
           void deps.reply(chatId, text);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(systemRules ? (p) => p : loop.preamble ? loopPreambleBrief : (p) => loopBrief(p), answers),
+        brief: withAnswers(loopBriefBuilder(loop, !!systemRules), answers),
         spendLabels,
         ...(systemRules ? { systemRules } : {}),
         ...extras,
@@ -950,6 +986,9 @@ export interface ScheduledLoopDeps {
   proposer?: ProposerDeps;
   /** The spend book's journal reader for the resume gate (W4); absent: the transcript. */
   spendBook?: SpendBookFacts;
+  /** The transcript archive's deps (W4 §6.4, C.6); set by the daemon. A loop run gets the PreCompact hook when the
+   *  archive is on, and every compact boundary records `context_compacted` either way. Absent: neither. */
+  archive?: ArchiveDeps;
   now?: () => number;
 }
 
@@ -1005,7 +1044,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
           void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(systemRules ? (p) => p : loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined), answers),
+        brief: withAnswers(loopBriefBuilder(loop, !!systemRules, silentToken), answers),
         spendLabels,
         ...(systemRules ? { systemRules } : {}),
         ...extras,

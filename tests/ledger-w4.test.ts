@@ -90,6 +90,43 @@ describe("F.2 spend journal", () => {
     expect(led.spendByLimitWindow("overage", 5000)).toEqual([]);
   });
 
+  test("spendSums groups by class and source in SQL and equals the row sums", () => {
+    const led = mem();
+    const fc = (input: number, cacheRead: number, cacheWrite: number) => ({ input, cacheRead, cacheWrite });
+    led.bookSpend(row({ at: 100, source: "dispatch", workClass: "background", w5hReset: 5000, firstCall: fc(5, 900, 10) }));
+    led.bookSpend(row({ at: 200, seq: 2, source: "dispatch", workClass: "background", w5hReset: 5000 }));
+    led.bookSpend(row({ at: 300, seq: 3, source: "loop", workClass: "background", w5hReset: 6000, spent: usage(1, 1, 1, 1, 1) }));
+    led.bookSpend(row({ at: 400, seq: 4, source: "neo", workClass: "interactive", w5hReset: 5000 }));
+    const all = led.spendSums({ since: 0, until: 1000 });
+    expect(all).toHaveLength(3);
+    const d = all.find((g) => g.source === "dispatch")!;
+    expect(d).toMatchObject({ workClass: "background", entries: 2, total: 270, cacheRead: 200, inputSide: 270 - 10, freshStarts: 1, freshCacheRead: 900, freshInputSide: 915 });
+    const rows = led.spendIn({ since: 0, until: 1000 });
+    expect(all.reduce((n, g) => n + g.total, 0)).toBe(rows.reduce((n, r) => n + r.total, 0));
+    expect(led.spendSums({ since: 150, until: 350 }).reduce((n, g) => n + g.entries, 0)).toBe(2);
+    expect(led.spendSums({ since: 0, until: 1000, folder: "/nope" })).toEqual([]);
+    expect(led.spendSums({ limitWindow: "five_hour", resetsAt: 5000 }).reduce((n, g) => n + g.entries, 0)).toBe(3);
+    expect(led.spendSums({ limitWindow: "seven_day", resetsAt: 5000 })).toEqual([]);
+  });
+
+  test("freshByCarrier joins the first calls to the order's dispatch_start carrier", () => {
+    const led = mem();
+    const fc = (input: number, cacheRead: number, cacheWrite: number) => ({ input, cacheRead, cacheWrite });
+    led.recordEvent("dispatch_start", { orderId: "o1", at: 50, data: { carrier: "system" } });
+    led.recordEvent("dispatch_start", { orderId: "o2", at: 50, data: { carrier: "brief" } });
+    led.bookSpend(row({ at: 100, orderId: "o1", source: "dispatch", firstCall: fc(10, 90, 0) }));
+    led.bookSpend(row({ at: 110, orderId: "o2", source: "dispatch", sdkSessionId: "s2", firstCall: fc(50, 50, 0) }));
+    led.bookSpend(row({ at: 120, orderId: "o2", source: "dispatch", sdkSessionId: "s3", firstCall: fc(50, 150, 0) }));
+    led.bookSpend(row({ at: 130, orderId: "o9", source: "review", sdkSessionId: "s4", firstCall: fc(10, 0, 0) }));
+    led.bookSpend(row({ at: 140, orderId: "o2", source: "dispatch", sdkSessionId: "s5" }));
+    const got = led.freshByCarrier(0, 1000).sort((a, b) => a.carrier.localeCompare(b.carrier));
+    expect(got).toEqual([
+      { carrier: "brief", source: "dispatch", starts: 2, cacheRead: 200, inputSide: 300 },
+      { carrier: "system", source: "dispatch", starts: 1, cacheRead: 90, inputSide: 100 },
+      { carrier: "unknown", source: "review", starts: 1, cacheRead: 0, inputSide: 10 },
+    ]);
+  });
+
   test("orderTokens and loopRunTokens sum their rows, undefined without rows", () => {
     const led = mem();
     expect(led.orderTokens("o1")).toBeUndefined();
@@ -172,6 +209,13 @@ describe("F.2 transcript archives", () => {
     });
     expect(led.archivesBefore(100)).toEqual([]);
     expect(led.archivesBefore(1000).map((a) => a.path)).toEqual(["/data/a.jsonl", "/data/b.jsonl"]);
+  });
+  test("archivesBefore leaves out rows already pruned", () => {
+    const led = mem();
+    const gone = led.insertArchive(arch({ path: "/data/gone.jsonl" }));
+    led.insertArchive(arch({ at: 150, path: "/data/kept.jsonl" }));
+    led.updateArchive(gone, { state: "pruned" });
+    expect(led.archivesBefore(1000).map((a) => a.path)).toEqual(["/data/kept.jsonl"]);
   });
   test("updateArchive with an empty patch changes nothing", () => {
     const led = mem();

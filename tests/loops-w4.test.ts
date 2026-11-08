@@ -12,11 +12,13 @@ import { configureLoopBuiltins, runGate } from "../src/engine/loop-gate";
 import { BUILTIN_GATES, CUSTOM_BUILTIN_GATES, isScriptOnly } from "../src/engine/loop-types";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
 import { DOCS_AUDIT_DEFAULTS } from "../src/engine/efficiency-cfg";
-import { effectiveLoops, startScheduledLoop, type LoopDef } from "../src/engine/loops";
-import { loopRulesBlock, standingRulesBlock, LOOP_PUSH_RULE, PUSH_RULE } from "../src/engine/standing-rules";
+import { effectiveLoops, operatorLoopShouldStop, startScheduledLoop, type LoopDef } from "../src/engine/loops";
+import { loopRulesBlock, standingRulesBlock, LOOP_PUSH_RULE, PUSH_RULE, BIG_TAIL } from "../src/engine/standing-rules";
+import { orderBody } from "../src/engine/brief-sections";
 import { applyLoopFile } from "../tools/create-loop";
 import type { NeoConfig } from "../src/config";
-import type { RunDeps, RunResult } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
+import type { ArchiveDeps } from "../src/engine/transcript-archive";
 
 const T0 = 1_800_000_000_000;
 const roots: string[] = [];
@@ -129,12 +131,40 @@ test("P.6 a scheduled loop on the system carrier appends the loop rules (silence
   expect(seen[0]!.deps?.systemPrompt?.append).toBe(loopRulesBlock({ silentToken: DEFAULT_LOOPS_CFG.silentToken }));
 
   await startScheduledLoop({ ...plain, preamble: true }, { ...base, cfg: cfgOf("system") });
-  expect(seen[1]!.task).toBe("go");
-  expect(seen[1]!.deps?.systemPrompt?.append).toBe(standingRulesBlock().replace(PUSH_RULE, LOOP_PUSH_RULE));
+  // P.2: a preamble loop keeps the big workflow head and tail (with the loop push rule) in the prompt; the rules ride in system.
+  expect(seen[1]!.task).toBe(orderBody("big", "go").replace(PUSH_RULE, LOOP_PUSH_RULE));
+  expect(seen[1]!.task).toContain(LOOP_PUSH_RULE);
+  expect(seen[1]!.task).not.toContain(PUSH_RULE);
+  expect(seen[1]!.task).toContain(BIG_TAIL);
+  expect(seen[1]!.deps?.systemPrompt?.append).toBe(standingRulesBlock());
 
   await startScheduledLoop(plain, { ...base, cfg: cfgOf("brief") });
   expect(seen[2]!.task).toContain(loopRulesBlock({ silentToken: DEFAULT_LOOPS_CFG.silentToken }));
   expect(seen[2]!.deps?.systemPrompt).toBeUndefined();
+});
+
+test("C.6 / §6.4 a loop run gets the PreCompact hook when the archive is on, and a compact boundary records context_compacted either way", async () => {
+  const ledger = openLedger(":memory:");
+  const mkArchive = (enabled: boolean): ArchiveDeps => ({
+    ledger, cfg: () => ({ archive: { enabled, dir: "/tmp/x", keepDays: 1 }, localGc: true, factsMaxChars: 0 }) as unknown as ReturnType<ArchiveDeps["cfg"]>,
+    now: () => 1, facts: () => ({ dirty: 0, dirtySample: [], openDecisions: 0 }),
+  });
+  const seen: Array<{ h: RunHandlers; d?: RunDeps }> = [];
+  const run = (async (_o: unknown, h: RunHandlers, d?: RunDeps) => { seen.push({ h, d }); return result("s"); }) as never;
+  const base = { chatId: 1, reply: () => {}, run, check: async () => ({ met: false, detail: "" }) };
+  await startScheduledLoop(plain, { ...base, archive: mkArchive(true) });
+  expect(typeof seen[0]!.h.onPreCompact).toBe("function");
+  expect(seen[0]!.d?.transcriptGc).toBe(true);
+  seen[0]!.h.onCompacted?.({ sessionId: "sx", trigger: "auto", preTokens: 10, postTokens: 2 });
+  await startScheduledLoop(plain, { ...base, archive: mkArchive(false) });
+  expect(seen[1]!.h.onPreCompact).toBeUndefined();
+  expect(seen[1]!.d?.transcriptGc).toBeUndefined();
+  seen[1]!.h.onCompacted?.({ sessionId: "sy", trigger: "manual", preTokens: 20 });
+  const ev = ledger.listEvents({ kind: "context_compacted" });
+  expect(ev.map((e) => e.data)).toEqual(expect.arrayContaining([expect.objectContaining({ pre: 10, source: "loop", archived: false }), expect.objectContaining({ pre: 20, trigger: "manual" })]));
+  expect(ev).toHaveLength(2);
+  await startScheduledLoop(plain, base);
+  expect(seen[2]!.h.onCompacted).toBeUndefined();
 });
 
 // ---------------------------------------------------------------------------------------------- D.2 docs-audit
@@ -285,4 +315,9 @@ test("D.4 docs/loops/docs-audit.example.json validates through tools/create-loop
   expect(r.def.prompt).toBe("");
   expect(r.def.enabledByDefault).toBe(false);
   expect(r.def.observe).toBe(true);
+});
+
+test("an operator-started loop (/loop, the run button) is never held by the interactive reserve", () => {
+  const spent = { shouldThrottleBackground: () => true };
+  expect(operatorLoopShouldStop(spent)()).toBe(false);
 });

@@ -328,3 +328,135 @@ test("a customer dispatch never archives", async () => {
   await wait();
   if (drive.ctl.h) expect(drive.ctl.h.onPreCompact).toBeUndefined();
 });
+
+// ---- W4 review fixes ----
+import { resolve } from "node:path";
+import { laneVerdict } from "../src/engine/lanes";
+import { REPLAY_ASK_ANSWER } from "../src/engine/replay";
+import { neoMcpServers } from "../src/engine/dispatch";
+
+const sinkCount = () => {
+  const s = { n: 0, reports: [] as string[] };
+  return { s, sink: { intervention: () => void s.n++, reply: () => {}, report: (_p: string, t: string) => void s.reports.push(t) } };
+};
+type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<{ isError?: boolean; content: Array<{ type: string; text?: string }> }>;
+const toolsOf = (servers: unknown): Record<string, { handler: ToolHandler }> =>
+  (servers as { neo: { instance: { _registeredTools: Record<string, { handler: ToolHandler }> } } }).neo.instance._registeredTools;
+
+test("W4 review 1: a pending real dispatcher report survives a replay run", async () => {
+  const p = project();
+  const { d, ledger } = makeDeps();
+  ledger.queueDispatcherReport("other", "a real report for the company");
+  const { sink } = sinkCount();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", replayToolDeps(d, sink), REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+  await wait();
+  drive.ctl.resolve!(good);
+  await wait(100);
+  expect(ledger.pendingDispatcherReports().map((r) => r.text)).toEqual(["a real report for the company"]);
+});
+
+test("W4 review 2: ask_operator in a replay answers the stub, counts, and writes nothing real", async () => {
+  const p = project();
+  const { d, ledger } = makeDeps({ postDecision: async () => ({ chatId: 1, messageId: 2 }) });
+  const { s, sink } = sinkCount();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", replayToolDeps(d, sink), REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+  await wait();
+  expect(drive.ctl.h!.askOperator).toBe(true); // the native ask is steered to the stub tool
+  const tool = toolsOf(drive.ctl.runDeps!.mcpServers).ask_operator;
+  expect(tool).toBeDefined();
+  const out = await tool!.handler({ title: "Which?", context: "c", options: [{ label: "A", explanation: "a" }, { label: "B", explanation: "b" }], recommended: { option: "A", reason: "r" } }, {});
+  expect(out.content[0]!.text).toBe(REPLAY_ASK_ANSWER);
+  expect(s.n).toBe(1);
+  expect(ledger.listOpenDecisions()).toEqual([]);
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("W4 review 3: a replay run carries the code-lane rules, rooted at the project folder", async () => {
+  const p = project();
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+  await wait();
+  const lane = drive.ctl.runDeps!.lane as { kind: string; projectFolder: string };
+  expect(lane).toMatchObject({ kind: "code", projectFolder: p.dir });
+  const wt = drive.ctl.order!.folder;
+  const ctx = { folder: wt, lane: lane as never };
+  for (const command of ["git update-ref -d refs/heads/main", "git branch -D main", "git switch main", "docker restart proj-db"]) {
+    expect(laneVerdict("Bash", { command }, ctx)).toBeDefined();
+  }
+  expect(laneVerdict("Bash", { command: "git commit -am x" }, ctx)).toBeUndefined();
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("W4 review 3b: the replay session is not a side lane in the registry", async () => {
+  const p = project();
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+  await wait();
+  expect(d.registry.list().every((s) => !s.lane)).toBe(true);
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("W4 review 13: tools_for stays in a replay, tool_api does not", () => {
+  const { d } = makeDeps();
+  const cat = { cfg: { hintPaths: [] }, find: () => [], relay: async () => "x", hint: () => undefined } as never;
+  const servers = neoMcpServers({ ...d, tools: cat }, REPLAY_CHAT, { dispatch: false, folder: "/home/acme" });
+  const names = Object.keys(toolsOf(servers));
+  expect(names).toContain("tools_for");
+  expect(names).not.toContain("tool_api");
+  expect(Object.keys(toolsOf(neoMcpServers({ ...d, tools: cat }, 1, { dispatch: false, folder: "/home/acme" })))).toContain("tool_api");
+});
+
+test("W4 review 13: a replay records no run commits and gets no trailers section", async () => {
+  const p = project();
+  const { d, ledger } = makeDeps({ historyCfg: { trailers: { mode: "ask", projects: {} } } as never });
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p) });
+  await wait();
+  expect(drive.ctl.order!.task).not.toContain("Commit trailers");
+  drive.ctl.resolve!(good);
+  await wait(100);
+  expect(ledger.runCommitsForOrder(drive.ctl.order!.id)).toEqual([]);
+});
+
+test("W4 review 9: a dispatched worker carries the project fence and the helper settings", async () => {
+  const p = project();
+  const notes = join(p.root, "notes");
+  const { d } = makeDeps({
+    workRoot: p.root, handoffNotesDir: notes, providers: { ownWork: "claude" } as never,
+    planner: { model: "opus", effort: "max" }, implementer: { model: "sonnet", effort: "high" },
+    subagents: { planner: { maxTurns: 12, autoCompactWindow: 0 }, implementer: { maxTurns: 40, autoCompactWindow: 0 }, backend: {}, frontend: {} } as never,
+  });
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, 1, { start: drive.start as never, root: p.root });
+  await wait();
+  const rd = drive.ctl.runDeps as { projectFence?: { root: string; allow: string[] }; agents?: Record<string, { maxTurns?: number; model?: string }> };
+  expect(rd.projectFence).toEqual({ root: p.root, allow: [resolve(notes)] });
+  expect(rd.agents!.planner!.maxTurns).toBe(12);
+  expect(rd.agents!.implementer!.maxTurns).toBe(40);
+  // the governor fences a write in another project of the work root
+  const other = join(p.root, "other");
+  const v = decide("Write", { file_path: join(other, "x.ts") }, { folder: p.dir, projectFence: rd.projectFence, outOfFolderWrites: "allow" });
+  expect(v).toMatchObject({ fenced: true });
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("W4 review 10: compactFacts is its own switch: the archive off still gets the SessionStart text, and no archive hooks", async () => {
+  const p = project();
+  const { d } = makeDeps({ archive: archiveDeps({ enabled: false }).archive, contextCfg: () => ({ live: false, compactFacts: true }) });
+  const drive = drivenStart();
+  await dispatchToProject("proj", "x", d, 1, { start: drive.start as never, root: p.root });
+  await wait();
+  expect(drive.ctl.h!.onPreCompact).toBeUndefined();
+  expect(drive.ctl.h!.onCompacted).toBeUndefined();
+  expect(drive.ctl.h!.onSessionStartCompact?.("s1")).toContain("Where this task stands");
+  drive.ctl.resolve!(good);
+  await wait();
+});

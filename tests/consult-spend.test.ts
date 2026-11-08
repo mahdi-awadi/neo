@@ -77,8 +77,8 @@ test("A.12 a review run is booked as review with the order's class; the meter is
   const notes: unknown[] = [];
   const run = (async (o: Order, _h: RunHandlers, d: RunDeps = {}): Promise<RunResult> => (seen.push({ o, d }), { ok: true, sessionId: "s", summary: "", costUsd: 0.5 })) as never;
   const cfg = { workers: {}, workerEnv: {}, verify: { ...DEFAULT_VERIFY_CFG, review: { ...DEFAULT_VERIFY_CFG.review, attempts: 1 } } } as never;
-  await reviewChange(rinput, { run, cfg, workClass: "interactive", ...({ meter: { note: (u: unknown) => void notes.push(u) } } as object), server: () => ({}) });
-  expect(seen[0]!.d.spend?.labels).toEqual({ source: "review", workClass: "interactive", folder: "/tmp/wt", project: "demo", orderId: seen[0]!.o.id });
+  await reviewChange({ ...rinput, orderId: "reviewed-order" }, { run, cfg, workClass: "interactive", ...({ meter: { note: (u: unknown) => void notes.push(u) } } as object), server: () => ({}) });
+  expect(seen[0]!.d.spend?.labels).toEqual({ source: "review", workClass: "interactive", folder: "/tmp/wt", project: "demo", orderId: "reviewed-order" });
   expect(notes).toEqual([]);
 });
 

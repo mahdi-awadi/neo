@@ -65,6 +65,7 @@ describe("buildEntry (R.1)", () => {
     expect(skip({ todoReplayFacts: () => ({ verdict: "ready", baseSha: "a", policyHash: "h", verifyMode: "observe", orderIds: ["o1"] }) }).skip).toBe("no recorded minutes");
     expect(skip({ orderTokens: () => undefined }).skip).toBe("no recorded tokens");
     expect(skip({}, OK_GIT, "nonsense").skip).toMatch(/label/);
+    expect(skip({ todoById: () => ({ project: "p", folder: "/f", workKind: "bug", size: "standard", brief: "x", acceptance: [], createdBy: "customer" }) }).skip).toMatch(/customer/);
   });
   test("the base is checked in the todo's folder", () => {
     let seen: string[] = [];
@@ -213,7 +214,7 @@ describe("replayToolDeps (R.4)", () => {
     }
   });
   test("the side-effect deps are gone", () => {
-    for (const k of ["notes", "projectMessage", "sendFile", "postPlan", "editPlan", "todo", "tools", "companyFolder", "governor"]) expect(out[k]).toBeUndefined();
+    for (const k of ["notes", "projectMessage", "sendFile", "postPlan", "editPlan", "todo", "postDecision", "companyFolder", "governor"]) expect(out[k]).toBeUndefined();
   });
   test("escalations are denied and counted", async () => {
     const before = s.interventions;
@@ -241,8 +242,13 @@ describe("replayToolDeps (R.4)", () => {
     expect(REPLAY_ASK_ANSWER).toBe("No operator in a replay: choose your recommended option, say so in your report, and continue.");
     expect(s.interventions).toBe(before + 1);
   });
-  test("postDecision posts nothing", async () => {
-    expect(await (out.postDecision as () => Promise<unknown>)()).toBeUndefined();
+  test("no decision is posted: postDecision is stripped; ask_operator and plans are counted through replayHooks", () => {
+    expect(out.postDecision).toBeUndefined();
+    const hooks = out.replayHooks as { ask: () => string; plans: (n: number) => void };
+    const before = s.interventions;
+    expect(hooks.ask()).toBe(REPLAY_ASK_ANSWER);
+    hooks.plans(2);
+    expect(s.interventions).toBe(before + 3);
   });
   test("remember and forget are refused, search is kept", async () => {
     const h = out.history as { remember: () => { ok: boolean }; forget: () => Promise<{ ok: boolean }>; search: () => unknown };

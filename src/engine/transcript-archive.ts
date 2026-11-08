@@ -147,10 +147,24 @@ export function preCompact(d: ArchiveDeps, c: ArchiveCtx): (i: { transcriptPath:
   };
 }
 
-/** A compact boundary fills the pre and post tokens of the session's newest archive row. Never throws. */
-export function compacted(d: ArchiveDeps, c: ArchiveCtx, m: { trigger: string; preTokens: number; postTokens?: number; durationMs?: number }): void {
+/** What `compacted` needs: the ledger only. `ArchiveDeps` fits; so does a bare ledger when the archive is off. */
+export interface CompactedDeps { ledger: Pick<Ledger, "recordEvent" | "updateArchive"> }
+
+/** A compact boundary (spec C.6): records one `context_compacted` event whether or not the archive is on, then fills the
+ *  pre and post tokens of the session's newest archive row, if it has one. Never throws. */
+export function compacted(d: CompactedDeps, c: ArchiveCtx, m: { trigger: string; preTokens: number; postTokens?: number; durationMs?: number }): void {
+  const id = newestRow.get(c.sessionId);
   try {
-    const id = newestRow.get(c.sessionId);
+    d.ledger.recordEvent("context_compacted", {
+      sessionId: c.sessionId, folder: c.folder, ...(c.orderId ? { orderId: c.orderId } : {}),
+      data: {
+        project: c.project, source: c.source, trigger: m.trigger, pre: m.preTokens,
+        ...(m.postTokens !== undefined ? { post: m.postTokens } : {}),
+        ...(m.durationMs !== undefined ? { durationMs: m.durationMs } : {}), archived: id !== undefined,
+      },
+    });
+  } catch { /* a diagnostic record must not break the run */ }
+  try {
     if (id === undefined) return;
     d.ledger.updateArchive(id, { preTokens: m.preTokens, ...(m.postTokens !== undefined ? { postTokens: m.postTokens } : {}) });
   } catch { /* a diagnostic fill must not break the run */ }

@@ -5,6 +5,7 @@ import { createSpendBook, configureSpend, spendSink } from "../src/engine/spend-
 import type { BookInput, SpendLedger } from "../src/engine/spend-book";
 import { configureFaults, createFaultReporter } from "../src/engine/fault";
 import type { Reading } from "../src/engine/spend";
+import { SPEND_DEFAULTS } from "../src/engine/efficiency-cfg";
 
 const NOW = 1_800_000_000_000;
 const rd = (input: number, output = 0, cacheRead = 0, cacheCreation = 0, costUsd = 0): Reading => ({
@@ -47,11 +48,11 @@ describe("book", () => {
     expect(lookups).toBe(1);
   });
 
-  test("a partial span books the streamed tally on top of the previous total", () => {
+  test("a partial span books the streamed tally and keeps the booked total at the last reading", () => {
     const { l, book } = mk();
     const d = book.book(input({ reading: undefined, first: false, previous: rd(100), span: span(rd(7, 3)) }));
     expect(d.rule).toBe("partial");
-    expect(d.booked.input).toBe(107);
+    expect(d.booked.input).toBe(100);
     expect(l.spendIn({ since: 0, until: NOW })[0]).toMatchObject({ input: 7, output: 3 });
   });
 
@@ -76,6 +77,17 @@ describe("book", () => {
   });
 });
 
+describe("firstCall on resumed queries (review 4)", () => {
+  test("a resumed query's first entry does not store firstCall (its cache share is not a fresh start)", () => {
+    const { l, book } = mk();
+    book.book(input({ sessionId: "src", reading: rd(1000, 100), span: span(rd(50)) }));
+    const s = { ...span(rd(200, 20)), firstCall: { input: 5, cacheRead: 900, cacheWrite: 10 } };
+    book.book(input({ sessionId: "s2", resumedFrom: "src", reading: rd(1200, 120), span: s }));
+    const rows = l.spendIn({ since: 0, until: NOW });
+    expect(rows.find((r) => r.sdkSessionId === "s2")!.firstCall).toBeUndefined();
+  });
+});
+
 describe("a ledger that throws on insert", () => {
   afterEach(() => configureFaults(createFaultReporter({ log: (l) => console.error(l) }, { dedupeMs: 0, maxAlertsPerHour: 0, companyHandoff: false, maxHandoffsPerHour: 0 })));
   test("returns the delta and reports one fault per process", () => {
@@ -91,6 +103,39 @@ describe("a ledger that throws on insert", () => {
     expect(b.rule).toBe("next");
     expect(b.spent.input).toBe(100);
     expect(logs.filter((x) => x.includes("spend.book"))).toHaveLength(1);
+  });
+});
+
+describe("repeated booking failures (review 18)", () => {
+  afterEach(() => configureFaults(createFaultReporter({ log: (l) => console.error(l) }, { dedupeMs: 0, maxAlertsPerHour: 0, companyHandoff: false, maxHandoffsPerHour: 0 })));
+  test("after N failures in a row the book is failing and reports the hold once; a booking that works ends it", () => {
+    const logs: string[] = [];
+    configureFaults(createFaultReporter({ log: (l) => logs.push(l) }, { dedupeMs: 0, maxAlertsPerHour: 0, companyHandoff: false, maxHandoffsPerHour: 0 }));
+    const { l } = mk();
+    let broken = true;
+    const flaky = { ...l, bookSpend: (r: never) => { if (broken) throw new Error("disk full"); return l.bookSpend(r); } } as SpendLedger;
+    const book = createSpendBook({ ledger: flaky, limits: () => [], now: () => NOW, holdAfter: 3 });
+    expect(book.failing()).toBe(false);
+    book.book(input());
+    book.book(input({ seq: 2 }));
+    expect(book.failing()).toBe(false);
+    book.book(input({ seq: 3 }));
+    expect(book.failing()).toBe(true);
+    book.book(input({ seq: 4 }));
+    expect(logs.filter((x) => x.includes("spend.book"))).toHaveLength(2); // the first failure, and the hold; not one per failure
+    broken = false;
+    book.book(input({ seq: 5 }));
+    expect(book.failing()).toBe(false);
+    expect(l.spendIn({ since: 0, until: NOW })).toHaveLength(1);
+  });
+  test("the default limit comes from the spend config", () => {
+    const { l } = mk();
+    const bad = { ...l, bookSpend: () => { throw new Error("x"); } } as SpendLedger;
+    const book = createSpendBook({ ledger: bad, limits: () => [], now: () => NOW });
+    for (let i = 0; i < SPEND_DEFAULTS.sinkFailureHold - 1; i++) book.book(input({ seq: i + 1 }));
+    expect(book.failing()).toBe(false);
+    book.book(input({ seq: 99 }));
+    expect(book.failing()).toBe(true);
   });
 });
 
@@ -153,6 +198,22 @@ describe("queries", () => {
     expect(book.orderTokens("none")).toBeUndefined();
     expect(book.sessionFacts("z")).toEqual({ contextTokens: 321, model: "m1", responses: 2, firstAt: NOW, lastAt: NOW });
     expect(book.sessionFacts("none")).toBeUndefined();
+  });
+});
+
+describe("the sums are done in SQL (review 7)", () => {
+  test("window and inLimitWindow never load the journal rows; freshByCarrier delegates", () => {
+    const { l } = mk();
+    const boom = () => { throw new Error("rows loaded"); };
+    const spy = { ...l, spendIn: boom, spendByLimitWindow: boom } as unknown as SpendLedger;
+    const book = createSpendBook({ ledger: spy, limits: () => [], now: () => NOW });
+    l.bookSpend({ at: NOW, provider: "claude", sdkSessionId: "s", runKey: "r", seq: 1, rule: "fresh", source: "dispatch", workClass: "background",
+      spent: rd(10, 5, 100, 20), booked: rd(10, 5, 100, 20), streamed: true, apiCalls: 1, subagentCalls: 0, w5hReset: NOW / 1000 + 60,
+      firstCall: { input: 10, cacheRead: 100, cacheWrite: 20 } });
+    expect(book.window({ since: 0, until: NOW + 1 }).total).toBe(135);
+    expect(book.window({ since: 0, until: NOW + 1 })).toMatchObject({ cacheRead: 100, inputSide: 130, freshStarts: 1, freshCacheRead: 100, freshInputSide: 130 });
+    expect(book.inLimitWindow("five_hour", NOW / 1000 + 60).total).toBe(135);
+    expect(book.freshByCarrier(0, NOW + 1)).toEqual([{ carrier: "unknown", source: "dispatch", starts: 1, cacheRead: 100, inputSide: 130 }]);
   });
 });
 

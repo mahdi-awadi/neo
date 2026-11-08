@@ -140,3 +140,16 @@ test("runProjectLoop uses opts.brief for every iteration; default equals loopBri
   await run(def);
   expect(def).toEqual([loopBrief("do it"), loopBrief("do it")]);
 });
+
+test("W4 §6.4: the PreCompact and compact hooks and the trim flag reach the run of a loop iteration", async () => {
+  const pre = async () => {};
+  const done = () => {};
+  let seen: { h?: Record<string, unknown>; gc?: boolean } = {};
+  await runProjectLoop(
+    { folder: "/p/gold", prompt: "x", goal: { kind: "command", command: ["true"] }, bounds: { maxIterations: 1 }, onPreCompact: pre, onCompacted: done, transcriptGc: true },
+    { run: async (_o, h, d) => { seen = { h: h as unknown as Record<string, unknown>, gc: d?.transcriptGc }; return ok("s"); }, check: async () => ({ met: false, detail: "" }) },
+  );
+  expect(seen.h?.onPreCompact).toBe(pre);
+  expect(seen.h?.onCompacted).toBe(done);
+  expect(seen.gc).toBe(true);
+});

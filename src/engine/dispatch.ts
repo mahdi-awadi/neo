@@ -21,7 +21,7 @@ import type { Frozen } from "./verify-policy";
 import { registerCodexMcpTools } from "./codex-mcp-bridge";
 import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session-conflict";
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
-import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg } from "./lanes";
+import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg, type SessionLane } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
 import { createLaneWorktree, createPrWorktree, endLaneWorktree, endReplayWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -115,7 +115,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
 import { commitFinishLine, createCommitFinish, readRunBaseline, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
-import { applyPlanAction, offerPlanFile, onRunEndPlans, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
+import { applyPlanAction, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
@@ -224,6 +224,16 @@ export interface DispatchDeps {
   historyCfg?: HistoryCfg;
   /** Config `subagents` (W4 §7): the team agents' caps. Absent → no caps (today's behaviour). */
   subagents?: SubagentsCfg;
+  /** Config `planner` and `implementer` (ADR-0063, ADR-0083): the helper agents' model and effort a dispatched worker gets.
+   *  Absent → the shipped defaults. */
+  planner?: NeoConfig["planner"];
+  implementer?: NeoConfig["implementer"];
+  /** Config `handoffNotesDir`: the one engine folder under the work root every worker may write (the project fence's allow list). */
+  handoffNotesDir?: string;
+  /** Set only by a replay (W4, spec §10.2). `ask`: the answer to an `ask_operator` call, counted as an intervention (a replay
+   *  wires no `postDecision`, so a question writes no decision, thread or blocked mark). `plans`: the number of plan files the
+   *  run wrote, each one an intervention (the recorded run's approval). Absent = the real tools and no count. */
+  replayHooks?: { ask: () => string; plans: (count: number) => void };
   /** Config `briefs` (W4 §5, ADR-0091): where the shared rules ride. Read once at dispatch start. Absent → the brief carries them (today). */
   briefs?: BriefsCfg;
   /** Config `corrections` (W7 T30): `record` and `followUpWindowMs`. Absent → the defaults (recording on). */
@@ -522,6 +532,12 @@ export function rulesHash(): string {
   return createHash("sha256").update(standingRulesBlock()).digest("hex").slice(0, 12);
 }
 
+/** True when a Codex thread was given the standing rules block at the current rules hash (the `codex_rules_in_thread` event). */
+function codexThreadHoldsRules(ledger: Pick<Ledger, "listEvents">, sessionId: string): boolean {
+  const hash = rulesHash();
+  return ledger.listEvents({ kind: "codex_rules_in_thread", limit: 2000 }).some((e) => e.data?.sessionId === sessionId && e.data?.rulesHash === hash);
+}
+
 /** The dispatch preamble of an order's size (ADR-0072). Big is `briefWithProjectDocs`, byte for byte. */
 export function briefForSize(size: OrderSize, task: string): string {
   return sizedBrief(size, task);
@@ -646,11 +662,17 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workerShell">> = {
+    Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
     ...workerCfg,
     providers: deps.providers ? { ...deps.providers } : undefined,
     models: deps.models,
     governor: deps.governor,
+    // The project fence (ADR-0031) and the helper agents' settings reach a dispatched worker exactly as they reach a project session.
+    workRoot: deps.workRoot,
+    handoffNotesDir: deps.handoffNotesDir,
+    planner: deps.planner,
+    implementer: deps.implementer,
+    subagents: deps.subagents,
   };
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
   // value, so a config flip during this dispatch can never give a quick preamble with no guard.
@@ -838,6 +860,9 @@ export async function dispatchToProject(
     customerScratch ??= mkdtempSync(join(tmpdir(), "neo-customer-"));
     return customerSandbox({ cwd: folder, writable: [customerScratch], denyWrite: [folder], home: homedir() });
   };
+  // A replay's worker meets the code-lane rules (ADR-0057): no ref moves, no branch delete, no stash, no container lifecycle,
+  // and no write in the main folder, whose repository its worktree shares. It is not a lane session in the registry.
+  const replayLane: SessionLane | undefined = replay ? { kind: "code", projectFolder: folder } : undefined;
   const sessionLane = sideKind
     ? {
         kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}),
@@ -856,7 +881,8 @@ export async function dispatchToProject(
   // brief: that session's system prompt is already fixed. The parts of the brief are collected here and assembled again
   // at each moment the ledger records the order, so the record equals what the worker gets.
   const briefsCfg = deps.briefs ?? BRIEFS_DEFAULTS;
-  const carrier = wasRunning ? "brief" : briefsCfg.carrier;
+  // A customer brief never takes the carrier change (spec §13.1): its rules stay in the brief, as they always were.
+  const carrier = wasRunning || customer ? "brief" : briefsCfg.carrier;
   const briefProvider = ownWork === "codex" ? "codex" : "claude";
   /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
   const parts: BriefParts = { size, task: workerTask };
@@ -879,7 +905,7 @@ export async function dispatchToProject(
   deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
   recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
-  const runCommits = customer ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
+  const runCommits = customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   const verifyHub = deps.verify;
@@ -1041,7 +1067,7 @@ export async function dispatchToProject(
       undefined;
   /** What this order's runs are booked as (spec §4.5): a dispatch, team, side lane or company-dispatch run, and the handoff run it starts. */
   const spendLabels = (source: "dispatch" | "handoff"): SpendLabels => ({
-    source: replay ? "replay" : source, workClass, folder, project: name, orderId: order.id, ...(todoId !== undefined ? { todoId } : {}),
+    source: customer ? "ingress" : replay ? "replay" : source, workClass, folder, project: name, orderId: order.id, ...(todoId !== undefined ? { todoId } : {}),
     ...(replay?.runId !== undefined ? { replayRunId: replay.runId } : {}),
   });
   const start = opts.start ?? startOrder;
@@ -1134,7 +1160,9 @@ export async function dispatchToProject(
     // handed off. Never onto a resume that is being KEPT: a block prepended to a live conversation on every repeat
     // dispatch would stack a fresh copy each time.
     // A resumed Codex thread already holds the rules block in its history (spec §5.3): its input is the body only.
-    if (worker === "codex" && gatedResume !== undefined && carrier === "system") {
+    // Only a thread a system-mode dispatch started (or one that was given the block before, at this rules hash) holds the rules;
+    // any other resumed thread gets the block once, at the head of this input, and is recorded below as holding it.
+    if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume)) {
       parts.resumedCodexThread = true;
       assemble();
       deps.ledger.recordOrder(order);
@@ -1302,7 +1330,7 @@ export async function dispatchToProject(
     }
     // Neo's commit trailers (W7 spec §8.3): per order, after the brief and the verification section. Customer lanes never.
     const trailerCfg = deps.historyCfg?.trailers ?? TRAILERS_DEFAULTS;
-    const trailerMode: TrailerMode = customer ? "off" : trailerModeFor(trailerCfg, basename(folder));
+    const trailerMode: TrailerMode = customer || replay ? "off" : trailerModeFor(trailerCfg, basename(folder));
     const trailerSet = trailerMode === "off" ? undefined : faults.guard("dispatch.trailers", () => {
       const planId = todoId === undefined ? undefined : deps.ledger.todoById(todoId)?.planId;
       return trailerSetFor({ orderId: order.id, ...(cause ? { threadId: cause.threadId } : {}), ...(todoId !== undefined ? { todoId } : {}), ...(planId !== undefined ? { planId } : {}) });
@@ -1671,10 +1699,11 @@ export async function dispatchToProject(
           ? {
               onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i),
               onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive!, archiveCtx(m.sessionId), m),
-              ...(deps.contextCfg?.().compactFacts
-                ? { onSessionStartCompact: (sessionId: string) => faults.guard("dispatch.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg!.factsMaxChars), { folder }) }
-                : {}),
             }
+          : {}),
+        // The compact-facts line (C.11) is its own switch (`context.compactFacts`): it needs the archive's facts reader, not the archive.
+        ...(archiveCfg && deps.contextCfg?.().compactFacts
+          ? { onSessionStartCompact: (sessionId: string) => faults.guard("dispatch.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg.factsMaxChars), { folder }) }
           : {}),
         onMessage: (t, kind) => {
           lastActivityAt = now();
@@ -1727,7 +1756,7 @@ export async function dispatchToProject(
         },
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),
         // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
-        askOperator: !!deps.postDecision,
+        askOperator: !!deps.postDecision || (replay !== undefined && !!deps.replayHooks),
         onEvent: (kind, data) => event(kind, { orderId: order.id, folder, data }),
         onContextWindow: (model, tokens) => deps.ledger.recordModelWindow(model, tokens),
         autoApprove: () => deps.trust.isTrusted(folder),
@@ -1888,7 +1917,7 @@ export async function dispatchToProject(
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const, codexNetworkAccessEnabled: false } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
-        ...(sessionLane ? { lane: sessionLane } : {}),
+        ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),
         ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true, ...(customerSandboxOpt ? { sandbox: customerSandboxOpt } : {}) } : {}),
       }),
     );
@@ -2140,6 +2169,8 @@ export async function dispatchToProject(
       if (result.sessionId) {
         deps.registry.setSdkSessionId(session.id, result.sessionId, worker);
         deps.ledger.recordSession(order.id, result.sessionId, worker);
+        // A Codex thread given the rules block in its input holds it from now on (spec §5.3): later resumes send the body only.
+        if (worker === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash() } });
       }
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
@@ -2241,6 +2272,11 @@ export async function dispatchToProject(
         // observer only — the report below must still go out
       }
     }
+    // A replay posts no plan card: each plan file it wrote counts as one intervention (spec §10.2), read before its worktree goes.
+    if (replay && deps.replayHooks) {
+      const counter = deps.replayHooks;
+      faults.guard("dispatch.replayPlans", () => counter.plans(changedPlanFiles(order.folder, replay.baseSha, (deps.plans ?? DEFAULT_PLANS_CFG).paths).length), { folder });
+    }
     // Plans the run wrote go to the operator (ADR-0019) — their own detached unit, so a slow card
     // post never holds up the result below.
     if (deps.postPlan) {
@@ -2265,7 +2301,7 @@ export async function dispatchToProject(
     // The dispatcher ALWAYS gets the final result: deliver the inbox now (waking an idle company);
     // whatever cannot be delivered yet stays queued for the next flush.
     try {
-      if (!customer) await flushDispatcherInbox(deps.ledger, dispatcher, now());
+      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
     } catch {
       // observer only
     }
@@ -2320,7 +2356,7 @@ export async function dispatchToProject(
     }
     try {
       await say(`${name}: ${summary}`, "alert", { kind: "result", cause });
-      if (!customer) await flushDispatcherInbox(deps.ledger, dispatcher, now());
+      if (!customer && !replay) await flushDispatcherInbox(deps.ledger, dispatcher, now());
     } catch {
       // observer only
     }
@@ -2692,7 +2728,19 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // trade-offs + recommendation — the Zod schema makes a shapeless question impossible to raise),
   // posts it to the Decisions channel with tappable option buttons, captures the message id, and tells
   // the worker to check-point + stop — the operator's tap/reply resumes this session as a follow-up.
-  if (!consult && deps.postDecision) {
+  // A replay has no operator (spec §10.2): its `ask_operator` answers the stub and counts one intervention. It writes no
+  // decision, opens no thread and marks no session blocked, so it never reaches `raiseOperatorDecision`.
+  if (!consult && replyChat === REPLAY_CHAT && deps.replayHooks) {
+    const answer = deps.replayHooks.ask;
+    tools.push(
+      tool(
+        "ask_operator",
+        "Ask the operator a decision. In this run there is no operator: the answer is a fixed reply that tells you to choose your recommended option and continue.",
+        { title: z.string(), context: z.string().optional(), options: z.array(z.unknown()).optional(), recommended: z.unknown().optional(), multiSelect: z.boolean().optional() },
+        async () => ({ content: [{ type: "text" as const, text: answer() }] }),
+      ),
+    );
+  } else if (!consult && deps.postDecision) {
     tools.push(
       askOperatorTool({
         raise: (p) => raiseOperatorDecision(deps, p),
@@ -2834,7 +2882,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // `tool_api` (ADR-0044): an API call with a key the engine holds. Gated on `deps.tools`; the caller is
   // this session's project and folder — never a tool argument. All guards live in `relayCall`.
   const catalogue = deps.tools;
-  if (!consult && catalogue) {
+  // The relay sends real API calls with the engine's keys: never from a replay, which keeps only `tools_for`.
+  if (!consult && catalogue && replyChat !== REPLAY_CHAT) {
     tools.push(
       tool(
         "tool_api",

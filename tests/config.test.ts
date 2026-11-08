@@ -5,7 +5,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadConfig } from "../src/config";
+import { loadConfig, recordConfigRefusals } from "../src/config";
 import { DEFAULT_DECISION_SETTLE } from "../src/engine/decision-settle";
 
 const dir = () => mkdtempSync(join(tmpdir(), "neo-cfg-"));
@@ -598,7 +598,7 @@ test("W7: a memory.* key in config.json is listed as retired", () => {
 // W4 T5 (AC F.3, F.4)
 test("W4 sections default when config.json is absent", () => {
   const c = loadConfig(dir());
-  expect(c.spend).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" });
+  expect(c.spend).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5 });
   expect(c.briefs).toEqual({ carrier: "brief", excludeDynamicSections: true });
   expect(c.context).toEqual({ live: false, compactFacts: false });
   expect(c.transcripts?.archive.enabled).toBe(false);
@@ -638,6 +638,25 @@ test("transcripts.localGc without the archive reads false and is noted once per 
     expect(c.transcripts?.localGc).toBe(false);
   } finally { console.warn = orig; }
   expect(seen.filter((m) => m.includes("transcripts.localGc")).length).toBe(1);
+});
+
+test("F.3 the localGc refusal is returned by loadConfig and recorded as one config_warning event by the boot helper", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ transcripts: { localGc: true } }));
+  const orig = console.warn;
+  console.warn = () => {};
+  let c: ReturnType<typeof loadConfig>;
+  try { c = loadConfig(d); } finally { console.warn = orig; }
+  expect(c.configRefusals).toHaveLength(1);
+  const events: Array<{ kind: string; data?: Record<string, unknown> }> = [];
+  recordConfigRefusals(c, { recordEvent: (kind, input) => { events.push({ kind, data: input?.data }); } });
+  expect(events).toHaveLength(1);
+  expect(events[0]!.kind).toBe("config_warning");
+  expect(events[0]!.data).toMatchObject({ key: "transcripts.localGc" });
+  expect(String(events[0]!.data?.detail)).toContain("archive.enabled");
+  // a clean config records nothing
+  const clean = loadConfig(dir());
+  recordConfigRefusals(clean, { recordEvent: () => { throw new Error("no event expected"); } });
 });
 
 test("workers: the new profile fields are validated, other fields pass through", () => {

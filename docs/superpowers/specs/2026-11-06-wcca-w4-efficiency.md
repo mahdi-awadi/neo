@@ -56,7 +56,7 @@ W4 makes Neo spend its subscription windows on work, and shows where they go. Wh
 - **Replay.** A replay cohort runs past todos again under the current harness and compares verdict, tokens,
   interventions and time.
 
-**Defaults keep today's behaviour,** with four deliberate exceptions. Each one only corrects a measurement:
+**Defaults keep today's behaviour,** with eight deliberate exceptions (1 to 4 correct a measurement; 5 to 8 were forced by the build and are on by default):
 1. Spend is booked in the journal, and the meter reads it (ADR-0090). A resumed run no longer counts twice, and a new
    engine process keeps the window. `budgetWindowUsd` keeps its meaning.
 2. `RunResult.tokens` and `RunResult.costUsd` are the run's own spend. Every reader gets corrected numbers with no
@@ -64,8 +64,16 @@ W4 makes Neo spend its subscription windows on work, and shows where they go. Wh
 3. Transcript readers count each response once. `contextPolicy.maxTurns` drops from 200 to 100 so the rule fires at
    about the same point: it counted transcript lines, about two per response.
 4. The checkpoint watch reads the main session only. Today it also reads the context of helper agents.
+5. The return contract (§7.3) is added to the planner, implementer, backend and frontend prompts with no switch.
+6. The `docs-sweep` built-in has the `docs-changed` gate (§8.3) with no switch: it skips a day with no commits.
+7. Context readings are journal-first: the spend book's session facts answer before the transcript is read (the
+   transcript stays the fallback). The reading is the same fact, from a cheaper source.
+8. The rate-limit sampler also samples at once on every status or reset change, besides the `rateLimitSampleEveryMs` interval (§0.1, W0.7).
 
-Every new behaviour is a switch, off by default: `briefs.carrier`, `spend.windowGuard`, `context.live`,
+The meter's `note` is removed (§4.6, A.12), so the tests that called `meter.note(...)` were edited to book through the
+journal instead. Those test edits are part of the change, not a loosening of what they check.
+
+Every other new behaviour is a switch, off by default: `briefs.carrier`, `spend.windowGuard`, `context.live`,
 `context.compactFacts`, `transcripts.archive.enabled`, `transcripts.localGc` and `replay.enabled`. The helper-agent
 caps are unset.
 
@@ -359,12 +367,12 @@ export function gcAllowed(cfg: TranscriptsCfg, source: SpendSource): boolean;
 ### 3.10 `src/engine/docs-audit.ts` and the gates
 
 ```ts
-export type DocsFindingKind = "claude_md_long" | "memory_index_long" | "rule_unscoped" | "adr_supersede_unmarked"
+export type DocsFindingKind = "claude_md_long" | "rule_unscoped" | "adr_supersede_unmarked"
   | "adr_number_duplicate" | "doc_link_missing";
 export interface DocsFinding { kind: DocsFindingKind; path: string; detail: string; key: string /* stable, for reconcile */ }
 export interface DocsReader {
   read(rel: string): string | undefined;   // bounded by docsAudit.maxFileBytes
-  list(relDir: string): string[]; exists(rel: string): boolean; memoryIndex(): string | undefined;
+  list(relDir: string): string[]; exists(rel: string): boolean;
 }
 export function auditDocs(r: DocsReader, cfg: DocsAuditCfg): DocsFinding[];   // pure over the reader; never throws
 export function fsDocsReader(folder: string, cfg: DocsAuditCfg): DocsReader;
@@ -716,13 +724,13 @@ does not use `omitClaudeMd`: Neo's agents follow the project's conventions and n
 | Kind | Rule | Default |
 |---|---|---|
 | `claude_md_long` | the root `CLAUDE.md` has more than `claudeMdMaxLines` lines | 200 |
-| `memory_index_long` | the project's auto-memory `MEMORY.md` (the ADR-0020/0100 location) has more than `memoryIndexMaxLines` lines or `memoryIndexMaxBytes` bytes; Claude Code loads only that much | 200 / 25,000 |
 | `rule_unscoped` | a `<rulesDir>/*.md` without `paths:` in its front matter, so it loads in every session | `.claude/rules` |
 | `adr_supersede_unmarked` | ADR A says "supersedes ADR-NNNN" and ADR NNNN's status line lacks "superseded"; or an ADR says "superseded by ADR-NNNN" and NNNN does not exist | `docs/adr` |
 | `adr_number_duplicate` | two ADR files share one number | — |
 | `doc_link_missing` | `CLAUDE.md` links to a repo path that does not exist (a markdown link, or a backticked path with a slash and an extension or a trailing slash) | `checkLinks: true` |
 
-Each finding has the key `<kind>:<path>[:<detail key>]` and a detail in plain words.
+`memory_index_long` was dropped from this audit: W7's memory health items own the auto-memory `MEMORY.md` size check
+(one owner, no duplicate item). Each finding has the key `<kind>:<path>[:<detail key>]` and a detail in plain words.
 
 ### 8.2 The `docs-audit` built-in (script-only)
 
@@ -867,7 +875,7 @@ replies are English engine text, like other command replies; numbers are LTR iso
 
 ### 11.4 Attention kinds (source `docs`, housekeeping)
 
-- The kinds: `docs_claude_md_long`, `docs_memory_index_long`, `docs_rule_unscoped`, `docs_adr_supersede_unmarked`,
+- The kinds: `docs_claude_md_long`, `docs_rule_unscoped`, `docs_adr_supersede_unmarked`,
   `docs_adr_number_duplicate`, `docs_link_missing`.
 - Each kind is in the needs-you table as housekeeping (ADR-0065) and has AR+EN `att.kind.*`, `att.why.*` and
   `att.next.*` keys.
@@ -1001,7 +1009,7 @@ read at boot.
   - `archive`: `{ enabled: false, dir: "data/transcripts", keepDays: 30 }`. A relative `dir` is resolved against the
     engine folder; an absolute one is kept.
   - `localGc` `false`. It reads as `true` only together with `archive.enabled`; otherwise it reads as false and one
-    config event is recorded.
+    `config_warning` event is recorded at boot (`recordConfigRefusals`).
   - `factsDirtySample` 10 · `factsMaxChars` 1500.
 - **`subagents`** (`readSubagentsCfg`): `planner`, `implementer`, `backend` and `frontend`, each `{ maxTurns: 0,
   autoCompactWindow: 0 }` (0 = none).
@@ -1009,8 +1017,8 @@ read at boot.
   - `subagentCacheTtl`: unset, `"5m"` or `"1h"`;
   - `maxConcurrentSubagents`: unset or an integer ≥ 0 (0 = no limit);
   - `taskBudgetTokens`: unset or an integer ≥ 1.
-- **`docsAudit`** (`readDocsAuditCfg`): `claudeMdMaxLines` 200 · `memoryIndexMaxLines` 200 · `memoryIndexMaxBytes`
-  25000 · `adrDir` `"docs/adr"` · `rulesDir` `".claude/rules"` · `checkLinks` `true` · `lookbackHours` 24 ·
+- **`docsAudit`** (`readDocsAuditCfg`): `claudeMdMaxLines` 200 ·
+  `adrDir` `"docs/adr"` · `rulesDir` `".claude/rules"` · `checkLinks` `true` · `lookbackHours` 24 ·
   `maxFiles` 0 (none) · `maxFileBytes` 1048576.
 - **`replay`** (`readReplayCfg`): `enabled` `false` · `worktreeRoot` = `<tmpdir>/neo-replay`, read when the config is
   read; an absolute path is kept.
@@ -1057,8 +1065,9 @@ read at boot.
   - `latestRateLimitSamples` gives the newest event per type.
   - `todoReplayFacts` and `interventionsFor` match a fixture.
 - F.3 Each §14 reader returns its defaults for `undefined` and keeps the default for each bad value. 0 means none for
-  the caps. `transcripts.localGc: true` without `archive.enabled: true` reads as `false`, and one config event is
-  recorded.
+  the caps. `transcripts.localGc: true` without `archive.enabled: true` reads as `false`, and one `config_warning` event
+  (`key: transcripts.localGc`) is recorded at boot: `loadConfig` returns the refusals in `configRefusals` and the daemon
+  writes them with `recordConfigRefusals` (as for W7's `memory_retired_config`).
 - F.4 The default of `contextPolicy.maxTurns` is 100; an explicit value wins.
 
 **A — Accounting** (review focus 10)
@@ -1076,11 +1085,13 @@ read at boot.
 - A.5 Resumed and other first readings:
   - A resumed query whose first reading is the booked total + x books x (review focus 10).
   - A restarted query books its reading.
-  - An unknown base books the streamed tally.
+  - An unknown base books the streamed tally, with the reading's cost prorated by tokens (so the meter counts it once).
   - A fork books from the parent's booked total.
   - A zeroed final result books nothing and keeps `RunResult.tokens`.
-- A.6 A `/kill` after the last result, with streamed messages pending, books one `partial` entry, and the session's
-  booked total grows by it.
+- A.6 A `/kill` after the last result, with streamed messages pending, books one `partial` entry. The session's
+  booked total stays at the last result's reading: the CLI's saved total leaves the aborted turn out, so adding the
+  tally would send the next resume to `restarted` and book the history again. A partial with no earlier result keeps
+  an empty booked total.
 - A.7 A loop of three iterations at 100 each books 300, not 600. `maxTokens`, `dailyTokens` and `loop_runs` see 300.
 - A.8 A consult fork books only its own spend.
 - A.9 The meter:

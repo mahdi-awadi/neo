@@ -194,7 +194,7 @@ test("runOrder auto-allows a safe tool (echoing updatedInput), forwards text, re
   expect(result.ok).toBe(true);
   expect(result.summary).toBe("done");
   expect(result.sessionId).toBe("sess-1");
-  expect(result.costUsd).toBe(0.01);
+  expect(result.costUsd).toBe(0); // nothing was booked: the SDK's cumulative total is not a fallback (review 19)
 });
 
 test("runOrder escalates a risky tool and denies it when the human denies", async () => {

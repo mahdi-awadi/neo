@@ -6,9 +6,7 @@ import { join } from "node:path";
 import { openLedger } from "../src/engine/ledger";
 import { metricsSnapshot, openReadonly, renderText } from "../tools/metrics-snapshot";
 import {
-  sumModelUsage,
   addTokens,
-  codexUsageTokens,
   takeRateLimitSample,
   resetRateLimitSamples,
   rateLimitSampleEveryMs,
@@ -112,30 +110,10 @@ test("openReadonly refuses writes", () => {
   }
 });
 
-test("sumModelUsage sums entries and tolerates bad input", () => {
-  expect(
-    sumModelUsage({
-      a: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 100, cacheCreationInputTokens: 7 },
-      b: { inputTokens: 1, outputTokens: 2 },
-      bad: "x",
-    }),
-  ).toEqual({ input: 11, output: 7, cacheRead: 100, cacheCreation: 7 });
-  expect(sumModelUsage(undefined)).toBeUndefined();
-  expect(sumModelUsage({})).toBeUndefined();
-  expect(sumModelUsage({ a: { inputTokens: NaN, outputTokens: "3" } })).toEqual({ input: 0, output: 0, cacheRead: 0, cacheCreation: 0 });
+test("addTokens adds two totals and tolerates absent ones", () => {
   const t = { input: 1, output: 1, cacheRead: 1, cacheCreation: 1 };
   expect(addTokens(undefined, undefined)).toBeUndefined();
   expect(addTokens(t, t)).toEqual({ input: 2, output: 2, cacheRead: 2, cacheCreation: 2 });
-});
-
-test("codexUsageTokens maps cached input to cacheRead", () => {
-  expect(codexUsageTokens({ input_tokens: 10, cached_input_tokens: 4, output_tokens: 3, cache_write_input_tokens: 2 })).toEqual({
-    input: 10,
-    output: 3,
-    cacheRead: 4,
-    cacheCreation: 2,
-  });
-  expect(codexUsageTokens(null)).toBeUndefined();
 });
 
 test("takeRateLimitSample allows one per window type per interval", () => {
@@ -346,6 +324,22 @@ test("A.15 spend: tokens, shares, cache shares per day and total; the existing k
   // the old keys (windowShare included) are the same as on a ledger without the journal
   expect(s.days.map((d) => d.windowShare)).toEqual(before.days.map((d) => d.windowShare));
   expect(s.total.dispatches).toBe(before.total.dispatches);
+});
+
+test("A.15 the fresh-start cache share is split per carrier from the order's dispatch_start (review 4)", () => {
+  const { ledger, db } = spendFixture();
+  const use = (input: number, cacheRead: number): Reading => ({ input, output: 0, cacheRead, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} });
+  ledger.recordEvent("dispatch_start", { orderId: "o-sys", at: D1, data: { carrier: "system" } });
+  ledger.recordEvent("dispatch_start", { orderId: "o-brief", at: D1, data: { carrier: "brief" } });
+  const book = (id: string, orderId: string, fc: { input: number; cacheRead: number; cacheWrite: number }) =>
+    ledger.bookSpend({ at: D1 + 5000, provider: "claude", sdkSessionId: id, runKey: id, seq: 1, rule: "fresh", source: "dispatch", workClass: "background",
+      spent: use(fc.input, fc.cacheRead), booked: use(fc.input, fc.cacheRead), streamed: false, apiCalls: 1, subagentCalls: 0, orderId, firstCall: fc });
+  book("a", "o-sys", { input: 10, cacheRead: 90, cacheWrite: 0 });
+  book("b", "o-brief", { input: 90, cacheRead: 10, cacheWrite: 0 });
+  const s = metricsSnapshot(db, SINCE, NOW);
+  expect(s.spend!.days[0]!.freshStartByCarrier).toEqual({ brief: 0.1, system: 0.9, unknown: 300 / 500 });
+  expect(s.spend!.total.freshStartByCarrier.system).toBe(0.9);
+  expect(renderText(s)).toContain("fresh-start by carrier: brief=10% system=90%");
 });
 
 test("A.15 a ledger with no journal rows has no spend block", () => {

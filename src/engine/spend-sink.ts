@@ -36,6 +36,9 @@ export interface BookInput {
   reading?: Reading;
   span: TallySpan;
   first: boolean;
+  /** A partial span (no `reading`) that a result closed whose usage was unreadable: the turn finished, so the session's
+   *  booked total grows by the span. Unset: an aborted turn (the booked total stays). */
+  completed?: boolean;
   /** Not first: this query's previous booked total. First: absent (the sink reads the resume source's total). */
   previous?: Reading;
   labels: SpendLabels;
@@ -56,4 +59,25 @@ export function configureSpend(sink: SpendSink | undefined): void {
 /** The boot sink; undefined in a bare process or test (the runner then computes deltas and books nothing). */
 export function spendSink(): SpendSink | undefined {
   return current;
+}
+
+/** One `rate_limit_sample` ledger event's data: the window the CLI reported, as it was when a sample fell due. */
+export interface RateLimitSampleData {
+  type: string;
+  utilization: number | null;
+  resetsAt: number | null;
+  status: string | null;
+}
+/** Records one sample. Never needs to be awaited; a throw is ignored by the runner. */
+export type RateLimitSink = (sample: RateLimitSampleData) => void;
+
+let rateLimitSink: RateLimitSink | undefined;
+
+/** Set once at boot, like `configureSpend`: every run (dispatch, loop, judge, review, consult, ingress) then records its
+ *  samples, not only the runs whose handlers forward `onEvent`. `undefined` clears it (the runner then uses `onEvent`). */
+export function configureRateLimitSamples(sink: RateLimitSink | undefined): void {
+  rateLimitSink = sink;
+}
+export function rateLimitSampleSink(): RateLimitSink | undefined {
+  return rateLimitSink;
 }

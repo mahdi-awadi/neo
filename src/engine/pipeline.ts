@@ -717,6 +717,9 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     noProgress: deps.cfg.noProgress,
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
     subagents: deps.cfg.subagents, // W4 §7: team agents' caps; absent = none
+    planner: deps.cfg.planner, // ADR-0063: the planner and implementer helpers' model, effort and caps reach a dispatched worker
+    implementer: deps.cfg.implementer,
+    handoffNotesDir: deps.cfg.handoffNotesDir, // ADR-0031: the one engine folder the project fence lets a worker write
     briefs: deps.cfg.briefs, // W4 §5 (ADR-0091): the brief carrier; absent = today's brief
     historyCfg: deps.cfg.history, // W7: run commits and trailers settings for dispatched work; absent = the defaults
     // ADR-0061: the company's `project_message` — the operator's own delivery path, with these deps.
@@ -949,10 +952,11 @@ function startSession(
         ? {
             onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i),
             onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive!, archiveCtx(m.sessionId), m),
-            ...(deps.cfg.context?.compactFacts
-              ? { onSessionStartCompact: (sessionId: string) => faults.guard("pipeline.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg!.factsMaxChars), ctx) }
-              : {}),
           }
+        : {}),
+      // The compact-facts line (C.11) is its own switch (`context.compactFacts`): it needs the archive's facts reader, not the archive.
+      ...(archiveCfg && deps.cfg.context?.compactFacts
+        ? { onSessionStartCompact: (sessionId: string) => faults.guard("pipeline.compactFacts", () => compactFacts(deps.archive!.facts(archiveCtx(sessionId)), archiveCfg.factsMaxChars), ctx) }
         : {}),
       onMessage: (t, kind) => {
         registry.noteOutput(registryId, now());

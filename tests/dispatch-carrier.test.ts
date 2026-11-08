@@ -2,6 +2,7 @@
 // block into the cached system prompt; Codex gets the block in front of the input on a new thread only.
 import { test, expect } from "bun:test";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -88,15 +89,54 @@ test("P.5 Codex, new thread: the block leads the input; no system prompt is set"
   expect(r.seen[0]!.task).toContain(TASK);
 });
 
-test("P.5 Codex, resumed thread: the body only, the block is already in the thread", async () => {
+test("P.5 Codex, resumed thread that holds the rules: the body only", async () => {
   const d = makeDeps({ briefs: SYSTEM, providers: { ownWork: "codex" } as never });
   d.notes = undefined;
+  d.ledger.recordEvent("codex_rules_in_thread", { data: { sessionId: "sdk-existing", rulesHash: hash(standingRulesBlock()) } });
   const r = run(d, { resume: true, provider: "codex" });
   await r.go();
   const t = r.seen[0]!;
   expect(t.deps?.resume).toBe("sdk-existing");
   expect(t.task).not.toContain("REQUIRED — engineering baseline");
   expect(t.task).toContain(TASK);
+});
+
+test("W4 review 20: a resumed Codex thread no system-mode dispatch started gets the rules block once", async () => {
+  const d = makeDeps({ briefs: SYSTEM, providers: { ownWork: "codex" } as never });
+  d.notes = undefined;
+  const r = run(d, { resume: true, provider: "codex" });
+  await r.go();
+  expect(r.seen[0]!.deps?.resume).toBe("sdk-existing");
+  expect(r.seen[0]!.task.startsWith(`${standingRulesBlock()}\n\n`)).toBe(true);
+});
+
+test("W4 review 20: a thread holding an older rules block gets the new one", async () => {
+  const d = makeDeps({ briefs: SYSTEM, providers: { ownWork: "codex" } as never });
+  d.notes = undefined;
+  d.ledger.recordEvent("codex_rules_in_thread", { data: { sessionId: "sdk-existing", rulesHash: "old-hash" } });
+  const r = run(d, { resume: true, provider: "codex" });
+  await r.go();
+  expect(r.seen[0]!.task.startsWith(`${standingRulesBlock()}\n\n`)).toBe(true);
+});
+
+test("W4 review 11: a customer dispatch never takes the carrier change", async () => {
+  const d = makeDeps({ briefs: SYSTEM, customerSandboxCheck: () => undefined });
+  const root = mkdtempSync(join(tmpdir(), "neo-carrier-"));
+  mkdirSync(join(root, "p1"));
+  spawnSync("git", ["init", "-q", "-b", "main"], { cwd: join(root, "p1") });
+  const seen: { task: string; deps?: RunDeps }[] = [];
+  const start = (order: Order, _h: RunHandlers, dd?: RunDeps) => {
+    seen.push({ task: order.task, deps: dd });
+    return { followUp: () => {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
+  };
+  const said = await dispatchToProject("p1", TASK, d, -3, { start: start as never, now: () => 1, root, lane: { kind: "read-only" } });
+  if (!seen.length) throw new Error(said);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(seen[0]!.deps?.systemPrompt).toBeUndefined();
+  expect(seen[0]!.task).toContain("REQUIRED — engineering baseline");
+  expect(d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data).toMatchObject({ carrier: "brief" });
+  const labels = (seen[0]!.deps as { spend?: { labels?: { source?: string } } }).spend?.labels;
+  expect(labels?.source).toBe("ingress");
 });
 
 test("P.8 dispatch_start holds the carrier and the rules hash", async () => {
@@ -112,4 +152,15 @@ test("the pipeline hands the config's briefs section to dispatched work", async 
   const { dispatchDepsFrom } = await import("../src/engine/pipeline");
   const briefs = { carrier: "system" } as never;
   expect(dispatchDepsFrom({ cfg: { briefs } } as never).briefs).toBe(briefs);
+});
+
+test("W4 review 9: dispatchDepsFrom passes the planner, implementer and handoff notes folder to dispatch", async () => {
+  const { dispatchDepsFrom } = await import("../src/engine/pipeline");
+  const planner = { model: "opus", effort: "max" } as never;
+  const implementer = { model: "sonnet", effort: "high" } as never;
+  const d = dispatchDepsFrom({ cfg: { planner, implementer, handoffNotesDir: "/notes", workRoot: "/home" } } as never);
+  expect(d.planner).toBe(planner);
+  expect(d.implementer).toBe(implementer);
+  expect(d.handoffNotesDir).toBe("/notes");
+  expect(d.workRoot).toBe("/home");
 });

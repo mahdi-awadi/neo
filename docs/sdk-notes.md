@@ -382,7 +382,27 @@ warning (bare `allowedTools` auto-approve the tool before `canUseTool`); this is
   `result:success` with no input from us; the final `idle` came 20.2 s after the first result. So the notification
   streams while idle, a new turn starts by itself, and `idle` arrives twice (once right after the turn the task was
   started in, once after the woken turn). A reader must not treat the first `idle` as "work finished" when a
-  background task is running (`background_tasks_changed` is the level signal). No follow-up todo is needed.
+  background task is running (`background_tasks_changed` is the level signal). ~~No follow-up todo is needed.~~
+  **Correction (2026-11-08, review finding 23): the first `idle` is NOT the end of the brief while a Bash background
+  task runs, and the engine treats it as one.** What the code does: `session-runner.ts` `onSessionState("idle")` calls
+  `handlers.onSettled()` at once (about lines 1869-1872); `dispatch.ts` `onSettled` (about 1874-1890) runs `settleTail`,
+  which calls `runRef.close()`. So a dispatch whose worker started a `run_in_background` Bash command and ended its
+  turn is closed 10 ms after the first result, before the `task_notification` (18.2 s later in the probe) can wake the
+  session. The task's output and the woken turn are lost. The code comment (`RunHandlers.onSettled`, ADR-0007) says
+  idle comes "only after the background-agent loop exits"; that may hold for background *agents* (the Task tool; not probed). The K.3
+  probe shows it does not hold for background *shell tasks*; `idle` fires right after the turn that started them.
+  What the engine already tracks: `tool-calls.ts` `liveBackground()` lists the backgrounded calls whose SDK task has not
+  ended (fed by `task_started` / `task_notification`), and the liveness monitor (`dispatch.ts` ~433, ~2011) already
+  counts such a call as activity. Only the settle path ignores it.
+  The change needed (session-runner.ts and dispatch.ts are other agents' files, so not made here): in
+  `session-runner.ts` `onSessionState`, on `idle`, call `onTurnEnd` as now but call `onSettled` only when
+  `toolCalls.liveBackground().length === 0`; the idle after the woken turn (the second `idle` in the probe) then
+  settles the run. The same guard applies to the `!stateEvents` branch of `onTurnComplete`. A test: feed `task_started`
+  then `session_state_changed: idle` and expect no `onSettled`; feed `task_notification` (completed), `running`, `idle`
+  and expect one. The risk to cap: a background task that never ends (a dev server started with `run_in_background`)
+  would then hold the run open. Bound it with the stall monitor's existing tool-call limit or a settle grace
+  (`engineTimeouts`), and let the Stop hook's `backgroundTasks` count decide a block message. Until then the live
+  behaviour is: dispatch closes at the first idle.
 - **K.4 trimming: the hook runs first; no trimming seen.** With `CLAUDE_CODE_TRANSCRIPT_LOCAL_GC=1`, two turns and
   a manual `/compact`: the PreCompact hook ran (`trigger: "manual"`); at the hook the transcript was 226,318 bytes,
   38 lines, and the hook's copy was 226,318 bytes (equal), and it held the old marker. After the compaction (3 s

@@ -14,7 +14,8 @@
 // The engine's meter is the journal meter (createLedgerMeter): it reads the spend journal, so a restart loses
 // nothing. The in-memory meter below is the test double and the bot's default parameter; only it has `note`.
 
-import type { RateLimitInfo } from "./usage";
+import { ltrIsolate } from "./bidi";
+import { utilizationShare, type RateLimitInfo } from "./usage";
 
 export interface Meter {
   /** True when BACKGROUND work (dispatches, loop fires, scheduled jobs) must pause because the
@@ -114,15 +115,12 @@ export function budgetHoldMessage(spentUsd: number, allowanceUsd: number): strin
 
 export type Hold =
   | { kind: "budget"; spentUsd: number; allowanceUsd: number }
-  | { kind: "window"; type: string; share: number; /** epoch SECONDS, as the SDK reports it */ resetsAt: number };
+  | { kind: "window"; type: string; share: number; /** epoch SECONDS, as the SDK reports it */ resetsAt: number }
+  /** The spend journal cannot be trusted, so the window's spend is unknown: it could not be read, or bookings keep failing. */
+  | { kind: "journal"; failure: "read" | "write" };
 
 export type WindowHold = Extract<Hold, { kind: "window" }>;
 export type WindowGuardSetting = "off" | "observe" | "enforce";
-
-/** A utilization as a fraction; a value over 1 is a percent (spec 4.7). */
-function shareOf(u: number): number {
-  return u > 1 ? u / 100 : u;
-}
 
 /**
  * The meter on the spend journal (ADR-0090). `spent` is the journal's USD over `windowMs`, so every
@@ -140,6 +138,9 @@ export function createLedgerMeter(o: {
   limits: () => RateLimitInfo[];
   onWouldHold?: (h: WindowHold) => void;
   onError?: (e: unknown) => void;
+  /** True while bookings keep failing (the spend book's count of failures in a row is at its limit): the journal is
+   *  then stale, so background work is held (fail closed). Absent = never. */
+  bookingFailing?: () => boolean;
   now?: () => number;
 }): LedgerMeter {
   const available = o.windowBudgetUsd * (1 - o.reservePct);
@@ -167,6 +168,16 @@ export function createLedgerMeter(o: {
     }
   }
 
+  /** A probe that throws counts as failing: the guard must not break, and it fails closed. */
+  function safely(probe: (() => boolean) | undefined): boolean {
+    if (!probe) return false;
+    try {
+      return probe();
+    } catch {
+      return true;
+    }
+  }
+
   function windowHold(now: number): WindowHold | undefined {
     const mode = o.guard();
     if (mode === "off") return undefined;
@@ -174,7 +185,7 @@ export function createLedgerMeter(o: {
     for (const l of o.limits()) {
       if (typeof l.utilization !== "number" || typeof l.resetsAt !== "number" || !l.rateLimitType) continue;
       if (l.resetsAt * 1000 <= now) continue;
-      const share = shareOf(l.utilization);
+      const share = utilizationShare(l.utilization);
       if (share < lineShare) continue;
       if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
     }
@@ -196,7 +207,9 @@ export function createLedgerMeter(o: {
 
   function hold(now: number = clock()): Hold | undefined {
     const { usd, failed } = read(now);
-    if (failed || usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
+    if (failed) return { kind: "journal", failure: "read" };
+    if (safely(o.bookingFailing)) return { kind: "journal", failure: "write" };
+    if (usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
     return windowHold(now);
   }
 
@@ -212,10 +225,16 @@ export function createLedgerMeter(o: {
 /** The hold text for a refused background dispatch. Numbers and times are LTR isolates. */
 export function holdMessage(h: Hold): string {
   if (h.kind === "budget") return budgetHoldMessage(h.spentUsd, h.allowanceUsd);
-  const iso = (t: string) => `\u2066${t}\u2069`;
+  if (h.kind === "journal") {
+    return (
+      `⏸ Background work is on hold — the spend journal could not be ${h.failure === "read" ? "read" : "written"}, ` +
+      `so the engine cannot tell how much of the window is spent. This dispatch was NOT queued; re-send it once ` +
+      `the journal works again, or open the project yourself with /open — your own turns are never held.`
+    );
+  }
   return (
-    `⏸ Background work is on hold — the ${h.type} limit window is at ${iso(`${Math.round(h.share * 100)}%`)}, ` +
-    `and the rest is reserved for your own turns. It resets at ${iso(new Date(h.resetsAt * 1000).toISOString())}. ` +
+    `⏸ Background work is on hold — the ${h.type} limit window is at ${ltrIsolate(`${Math.round(h.share * 100)}%`)}, ` +
+    `and the rest is reserved for your own turns. It resets at ${ltrIsolate(new Date(h.resetsAt * 1000).toISOString())}. ` +
     `This dispatch was NOT queued; re-send it after the window resets, or open the project yourself with /open — ` +
     `your own turns are never held.`
   );

@@ -12,7 +12,7 @@ const junk: unknown[] = [undefined, null, "x", 7, [], true];
 
 test("defaults for undefined and non-objects", () => {
   for (const j of junk) {
-    expect(readSpendCfg(j)).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off" });
+    expect(readSpendCfg(j)).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5 });
     expect(readBriefsCfg(j)).toEqual({ carrier: "brief", excludeDynamicSections: true });
     expect(readContextCfg(j)).toEqual({ live: false, compactFacts: false });
     expect(readTranscriptsCfg(j, NEO).cfg).toEqual({
@@ -36,7 +36,9 @@ test("defaults for undefined and non-objects", () => {
 });
 
 test("spend: good values kept, bad values keep the default", () => {
-  expect(readSpendCfg({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce" })).toEqual({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce" });
+  expect(readSpendCfg({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce", viewDays: 14, sinkFailureHold: 3 })).toEqual({ keepDays: 14, rateLimitSampleEveryMs: 60_000, windowGuard: "enforce", viewDays: 14, sinkFailureHold: 3 });
+  expect(readSpendCfg({})).toMatchObject({ viewDays: 7, sinkFailureHold: 5 });
+  for (const bad of [0, -1, 2.5, "7", null]) expect(readSpendCfg({ viewDays: bad, sinkFailureHold: bad })).toMatchObject({ viewDays: 7, sinkFailureHold: 5 });
   expect(readSpendCfg({ windowGuard: "observe" }).windowGuard).toBe("observe");
   expect(readSpendCfg({ keepDays: 0 }).keepDays).toBe(0);
   for (const bad of [-1, 1.5, "3", Number.NaN, null]) expect(readSpendCfg({ keepDays: bad }).keepDays).toBe(0);

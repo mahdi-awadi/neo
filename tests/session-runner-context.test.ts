@@ -76,6 +76,22 @@ test("S.2 efficiencyEnv is pure and the scrub keeps both names", () => {
   }
 });
 
+test("review 16: an ambient transcript-GC variable is stripped unless this run's efficiencyEnv set it", async () => {
+  const saved = process.env.CLAUDE_CODE_TRANSCRIPT_LOCAL_GC;
+  process.env.CLAUDE_CODE_TRANSCRIPT_LOCAL_GC = "1";
+  setDefaultEnvScrub({ engineKeys: new Set(EFFICIENCY_ENV_NAMES), relayKeys: new Set(), inherit: new Set(), mode: "strip" });
+  try {
+    expect((await envOf({})).CLAUDE_CODE_TRANSCRIPT_LOCAL_GC).toBeUndefined();
+    expect((await envOf({ transcriptGc: false })).CLAUDE_CODE_TRANSCRIPT_LOCAL_GC).toBeUndefined();
+    expect((await envOf({ transcriptGc: true })).CLAUDE_CODE_TRANSCRIPT_LOCAL_GC).toBe("1");
+    expect((await envOf({ maxConcurrentSubagents: 2 })).CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("2");
+  } finally {
+    setDefaultEnvScrub(undefined);
+    if (saved === undefined) delete process.env.CLAUDE_CODE_TRANSCRIPT_LOCAL_GC;
+    else process.env.CLAUDE_CODE_TRANSCRIPT_LOCAL_GC = saved;
+  }
+});
+
 // ---- C.9 the GC env --------------------------------------------------------------------------------------------
 test("C.9 the GC env is set only when transcriptGc is true", async () => {
   expect((await envOf({})).CLAUDE_CODE_TRANSCRIPT_LOCAL_GC).toBeUndefined();
@@ -247,6 +263,24 @@ test("A.11 otherwise a sample is due once the interval has passed, and the inter
   expect(getRateLimitSampleEveryMs()).toBe(50);
   expect(takeRateLimitSample(info, 1049)).toBe(false);
   expect(takeRateLimitSample(info, 1050)).toBe(true);
+});
+
+test("A.11 review 15: with a boot sink every run's samples go to it, and the run's onEvent is not used", async () => {
+  const got: Array<Record<string, unknown>> = [];
+  const events: string[] = [];
+  const { configureRateLimitSamples } = await import("../src/engine/spend-sink");
+  configureRateLimitSamples((s) => void got.push({ ...s }));
+  try {
+    const ev = (status: string) => ({ type: "rate_limit_event", rate_limit_info: { rateLimitType: "five_hour", status, resetsAt: 9, utilization: 0.4 } });
+    // A run whose handlers have no onEvent at all (a loop, judge or review run) still records.
+    await optionsOf({}, { onEvent: undefined }, [ev("allowed"), ev("allowed"), ev("allowed_warning"), okResult()]);
+    await optionsOf({}, { onEvent: (kind) => void events.push(kind) }, [ev("rejected"), okResult()]);
+  } finally {
+    configureRateLimitSamples(undefined);
+  }
+  expect(got.map((s) => s.status)).toEqual(["allowed", "allowed_warning", "rejected"]);
+  expect(got[0]).toEqual({ type: "five_hour", utilization: 0.4, resetsAt: 9, status: "allowed" });
+  expect(events).not.toContain("rate_limit_sample");
 });
 
 test("A.11 the stream records a rate_limit_sample on a status change", async () => {
