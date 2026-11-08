@@ -1,6 +1,7 @@
 // WCCA W5 T29 (ADR-0095, ADR-0096): the daemon's boot wiring for hosts, deploys and the prod rule set, kept out of daemon.ts so
 // it can be tested with fakes. Everything is off by default: with `deploy.enabled` false, `policy.prodRules` "off" and `neoEnv`
-// off nothing is built, no step runs, no policy is set and no host is contacted. Fail closed: a missing fact, a thrown error
+// off nothing is built, no step runs, no host is contacted and the built-in prod rules are silent (the deploy-identity floor and the
+// operator rules still apply, spec §2). Fail closed: a missing fact, a thrown error
 // or an unusable config is a refusal, and a failure here reports once and never stops the boot.
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -12,7 +13,8 @@ import { runAudit } from "./audit";
 import type { DeployTapDeps } from "./attention-actions";
 import type { CommandDeps } from "./commands";
 import { DEFAULT_DEPLOY_CFG, DEFAULT_POLICY_CFG, registryCfgOf, type DeployCfg } from "./deploy-cfg";
-import { createDeployRunner, FREEZE_META, type DeployCards, type DeployRunnerWithIdle } from "./deploy-runner";
+import { createDeployRunner, FREEZE_META, readLive, type DeployCards, type DeployRunnerWithIdle } from "./deploy-runner";
+import type { CardContext } from "./deploy-card";
 import { createDeployCards, type CardApi, type TelegramDeployCards } from "./deploy-taps";
 import type { DeployToolDeps } from "./deploy-tools";
 import type { DeployTarget } from "./deploy-types";
@@ -20,18 +22,20 @@ import { faults } from "./fault";
 import { git, isAncestor } from "./git-read";
 import { setPolicy } from "./governor";
 import { createHostHeartbeat, HOST_ATTENTION_PROJECT, reconcileKinds, type HostHeartbeat } from "./host-heartbeat";
+import { DEFAULT_WHAT_CHANGED_CFG } from "./diagnose-cfg";
 import { sshTransport, writeKnownHosts, type HostTransport } from "./host-transport";
-import type { AttentionDraft, Ledger } from "./ledger";
+import type { AttentionDraft, DeployRow, Ledger } from "./ledger";
 import { resolveImage as ociResolve, type OciDeps } from "./oci-client";
 import { BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, compilePolicy, emergencyPolicy, type CompiledPolicy, type PolicyMatcher, type PolicyRow } from "./policy";
 import { fetchDeployedSha, probeHealth } from "./producers/probe";
 import { createProjectRegistry, type ProjectRegistry } from "./project-registry";
 import { runCommand } from "./run-command";
+import { migrationGlobsOf } from "./what-changed";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
 import type { VerifyHub } from "./verify-hub";
 
 /** The slice of the loaded config the deploy wiring reads. Each field is read when used, so a live config change counts. */
-export type DeployBootConfig = Pick<NeoConfig, "workRoot" | "hosts" | "projects" | "deploy" | "policy" | "neoEnv" | "verify"> & Partial<Pick<NeoConfig, "observability" | "tools">>;
+export type DeployBootConfig = Pick<NeoConfig, "workRoot" | "hosts" | "projects" | "deploy" | "policy" | "neoEnv" | "verify"> & Partial<Pick<NeoConfig, "observability" | "tools" | "whatChanged">>;
 
 const deployCfg = (c: DeployBootConfig): DeployCfg => c.deploy ?? DEFAULT_DEPLOY_CFG;
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -88,8 +92,8 @@ export function reportRegistryProblems(ledger: Ledger, registry: ProjectRegistry
 // ---- the prod rule set ------------------------------------------------------------------------------------------------
 
 /**
- * `ensureBuiltinRules`, then `setPolicy(compilePolicy(...))`. With `policy.prodRules` "off" and `neoEnv` off no policy is set (today's
- * verdicts). `recompile` is the closure `/rules` calls after each change. A compile that throws retries with the built-in rows only
+ * `ensureBuiltinRules`, then `setPolicy(compilePolicy(...))`. A policy is always compiled (spec §2): with `policy.prodRules` "off" the
+ * built-in rules are silent, while the deploy-identity floor and the operator rules still decide. `recompile` is the closure `/rules` calls after each change. A compile that throws retries with the built-in rows only
  * (event `policy_compile_failed`, item `policy_unavailable`); if that throws too, `enforce` installs `emergencyPolicy` and `observe`
  * keeps none. A later good compile resolves the item. Observe-mode hits become `policy_match` events (the governor limits them to one per rule, folder and fingerprint
  * per `policy.observeEventEveryMs`).
@@ -104,20 +108,24 @@ function resolvePolicyUnavailable(ledger: Ledger, now: number): void {
   }
 }
 
-export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry: ProjectRegistry; dataDir: string; now: () => number }): { recompile(): void } {
+/** What a recompile did, for `/rules` to answer truthfully: the mode in force and whether the rows compiled cleanly. */
+export interface PolicyStatus { mode: "off" | "observe" | "enforce"; ok: boolean }
+
+export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry: ProjectRegistry; dataDir: string; now: () => number }): { recompile(): PolicyStatus } {
   const failedStages = new Set<string>(); // one event per failing stage until a compile succeeds
-  const recompile = (): void => {
+  const recompile = (): PolicyStatus => {
+    const policy = d.cfg.policy ?? DEFAULT_POLICY_CFG;
+    let ok = false;
     try {
-      const policy = d.cfg.policy ?? DEFAULT_POLICY_CFG;
       const neoEnv = d.cfg.neoEnv?.enabled === true;
-      if (policy.prodRules === "off" && !neoEnv) {
-        setPolicy(undefined);
-        return;
+      // Spec §2: in "off" the built-in rules are silent, but the deploy-identity floor (a remote host with a key) and the operator
+      // rules always apply, so a policy is always compiled. The built-in rows are stored only when something reads them.
+      if (policy.prodRules !== "off" || neoEnv) {
+        d.ledger.ensureBuiltinRules(
+          BUILTIN_RULES.map((name) => ({ ruleKey: name, matcher: { kind: "builtin", name }, effect: BUILTIN_DEFAULT_EFFECT[name] })),
+          d.now(),
+        );
       }
-      d.ledger.ensureBuiltinRules(
-        BUILTIN_RULES.map((name) => ({ ruleKey: name, matcher: { kind: "builtin", name }, effect: BUILTIN_DEFAULT_EFFECT[name] })),
-        d.now(),
-      );
       const remote = d.registry.hosts().find((h) => h.ssh);
       const compileWith = (builtinOnly: boolean): CompiledPolicy => {
         const rows: PolicyRow[] = d.ledger.policyRows().filter((r) => !builtinOnly || r.origin === "builtin").map((r) => ({
@@ -162,6 +170,7 @@ export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry:
       } else {
         failedStages.clear();
         resolvePolicyUnavailable(d.ledger, d.now());
+        ok = true;
       }
       setPolicy(
         compiled,
@@ -171,6 +180,7 @@ export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry:
     } catch (e) {
       faults.report("deploy.policy", e);
     }
+    return { mode: policy.prodRules, ok };
   };
   return { recompile };
 }
@@ -201,6 +211,72 @@ export function auditOf(d: { cfg: DeployBootConfig; ledger: Ledger; registry: Pr
       projectFolders: [...new Set(targets.map((t) => t.folder))],
       endpoints: { names: [...ep.names.keys()], suffixes: ep.suffixes.map((s) => s.suffix) },
     });
+  };
+}
+
+// ---- engine-side facts the runner, the heartbeat and the cards read -----------------------------------------------------
+
+/** The migration globs of a project folder: the one lookup of `what_changed` (accepted policy `paths.migration`, else `whatChanged.migrationGlobs`). */
+export function migrationGlobsFor(d: { cfg: DeployBootConfig; ledger: Pick<Ledger, "acceptedPolicy"> }): (folder: string) => string[] {
+  return (folder) => migrationGlobsOf(d.ledger, folder, d.cfg.whatChanged?.migrationGlobs ?? DEFAULT_WHAT_CHANGED_CFG.migrationGlobs);
+}
+
+const logsOpKey = (host: string, opId: string): string => `host-logs-op:${host}:${opId}`;
+
+/**
+ * Wraps the transport so every `logs` op id is recorded BEFORE the call (a meta row per host and op id). The heartbeat asks whether an
+ * op the shim logged was issued by the engine; an indexed lookup answers it however old the call is. If the record cannot be
+ * written the call is not made.
+ */
+export function recordingTransport(inner: HostTransport, ledger: Pick<Ledger, "setMeta">, now: () => number): HostTransport {
+  return {
+    call(host, verb, req) {
+      if (verb === "logs") {
+        try {
+          ledger.setMeta(logsOpKey(host.name, (req as { opId: string }).opId), { at: now() }, now());
+        } catch (e) {
+          return Promise.resolve({ ok: false, error: { kind: "spawn", detail: `the issued op id could not be recorded: ${errText(e)}` } });
+        }
+      }
+      return inner.call(host, verb, req);
+    },
+  };
+}
+
+/** The issued-`logs`-op lookup for the heartbeat: a `Set` whose `has` is a direct read of the record, so no event window or cap can hide an old op. */
+export function issuedLogOpsOf(ledger: Pick<Ledger, "getMeta">): (host: string, since?: number) => Set<string> {
+  return (host) => {
+    class Issued extends Set<string> {
+      override has(opId: string): boolean {
+        try { return ledger.getMeta(logsOpKey(host, opId)) !== undefined; } catch { return false; }
+      }
+    }
+    return new Issued();
+  };
+}
+
+/** The card's facts (ADR-0096 D2): commits since the live sha, when it went live, the checks that passed, and the start-by window. */
+export function cardContextOf(d: {
+  ledger: Pick<Ledger, "getMeta" | "verificationById">; cfg: () => DeployCfg; git: { countBetween(folder: string, a: string, b: string): number | undefined };
+}): (row: DeployRow) => CardContext | undefined {
+  return (row) => {
+    const ctx: CardContext = { startWithinMs: d.cfg().startWithinMs };
+    try {
+      const from = row.manifest?.prevSha ?? row.prevSha;
+      if (from) {
+        const n = d.git.countBetween(row.folder, from, row.sha);
+        if (n !== undefined) ctx.commits = n;
+      }
+      const live = readLive(d.ledger, row.project, row.env);
+      if (live && live.sha !== "" && live.at > 0) ctx.liveSince = live.at;
+      if (row.evidenceId !== undefined) {
+        const ev = d.ledger.verificationById(row.evidenceId)?.evidence;
+        if (ev) ctx.checks = ev.filter((e) => e.ok).length;
+      }
+    } catch (e) {
+      faults.report("deploy.cardContext", e);
+    }
+    return ctx;
   };
 }
 
@@ -253,6 +329,11 @@ const gitFor = {
     const out = git(folder, ["diff", "--name-only", "-z", a, b], undefined, 16 * 1024 * 1024);
     return out === undefined ? undefined : out.split("\0").filter(Boolean);
   },
+  countBetween(folder: string, a: string, b: string): number | undefined {
+    if (!/^[0-9a-f]{7,64}$/i.test(a) || !/^[0-9a-f]{7,64}$/i.test(b)) return undefined;
+    const out = git(folder, ["rev-list", "--count", `${a}..${b}`])?.trim();
+    return out !== undefined && /^\d{1,9}$/.test(out) ? Number(out) : undefined;
+  },
   recent(folder: string, branch: string, limit: number): string[] | undefined {
     if (!/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/.test(branch)) return undefined;
     const out = git(folder, ["rev-list", `--max-count=${Math.max(1, Math.floor(limit))}`, `refs/heads/${branch}`]);
@@ -271,11 +352,12 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
   if (remote.length === 0) return undefined;
   try {
     writeKnownHosts(d.knownHostsDir, d.registry.hosts());
-    const transport: HostTransport = d.transport ?? sshTransport({
+    const rawTransport: HostTransport = d.transport ?? sshTransport({
       run: d.run ?? runCommand,
       cfg: cfg().ssh, knownHostsDir: d.knownHostsDir, engineUid: d.engineUid ?? process.getuid?.() ?? -1,
       record: (e) => { try { d.ledger.recordEvent("host_call", { data: { ...e } }); } catch { /* the trail is best effort */ } },
     });
+    const transport = recordingTransport(rawTransport, d.ledger, d.now);
     const env = d.env ?? process.env;
     const ociDeps = (): OciDeps => ({
       fetch: d.fetch ?? fetch, cfg: cfg().oci,
@@ -292,14 +374,7 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
     };
     const heartbeat = createHostHeartbeat({
       registry: d.registry, transport, ledger: d.ledger, cfg, now: d.now,
-      issuedLogOps: (host, since) => {
-        const ops = new Set<string>();
-        for (const e of d.ledger.eventsInWindow({ kinds: ["host_call"], since, until: d.now() + 1, limit: 5000 })) {
-          const x = e.data as { host?: unknown; verb?: unknown; opId?: unknown } | undefined;
-          if (x?.host === host && x.verb === "logs" && typeof x.opId === "string") ops.add(x.opId);
-        }
-        return ops;
-      },
+      issuedLogOps: issuedLogOpsOf(d.ledger),
       liveBelief: (project, envName) => {
         const v = d.ledger.getMeta(`deploy-live:${project}:${envName}`)?.value as { digests?: unknown } | undefined;
         if (!v || typeof v.digests !== "object" || v.digests === null) return undefined;
@@ -312,10 +387,9 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
       reconcile: (scope, drafts) => reconcileKinds(d.ledger, scope, drafts, d.now()),
     });
     const cards: TelegramDeployCards | undefined = d.cardApi
-      ? createDeployCards({ api: d.cardApi, chatId: d.chatId, ledger: d.ledger, now: d.now })
+      ? createDeployCards({ api: d.cardApi, chatId: d.chatId, ledger: d.ledger, now: d.now, ctxFor: cardContextOf({ ledger: d.ledger, cfg, git: gitFor }) })
       : undefined;
     const noCards: DeployCards = { post: async () => undefined, edit: async () => {} };
-    const timeoutMs = cfg().oci.timeoutMs;
     const runner = createDeployRunner({
       ledger: d.ledger, registry: d.registry, transport, resolveImage, hub: d.hub, git: gitFor, cards: cards ?? noCards, cfg,
       policyHash: (folder) => {
@@ -324,18 +398,19 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
         const r = resolvePolicy(folder, head, realPolicyGit, d.cfg.verify);
         return r.kind === "ok" ? r.hash : undefined;
       },
-      // No claim-to-file mapping exists in the ledger yet: every migration file is "unknown", which counts as forward-only.
+      // Backward claims are NOT sourced yet (no claim-to-file mapping in the ledger): every migration file is "unknown", which counts as
+      // forward-only. That fails closed (spec §8.2 note, ADR-0096 consequences).
       claimsFor: () => [],
-      migrationGlobs: () => ["**/migrations/**", "**/migrate/**", "**/*.sql"],
+      migrationGlobs: migrationGlobsFor({ cfg: d.cfg, ledger: d.ledger }),
       isAdmin: (a) => {
         const m = /^(?:chat:)?(\d{1,15})$/.exec(a.by);
         return m !== null && d.isAdminId(Number(m[1]));
       },
       projects: () => Object.keys(d.cfg.projects ?? {}).filter((p) => d.registry.targets(p).length > 0),
       now: d.now, raise,
-      probePublic: async (url) => ({ ok: (await probeHealth({ url, timeoutMs, now: d.now(), ...(d.fetch ? { fetch: d.fetch as never } : {}) })).ok }),
+      probePublic: async (url) => ({ ok: (await probeHealth({ url, timeoutMs: cfg().publicProbeTimeoutMs, now: d.now(), ...(d.fetch ? { fetch: d.fetch as never } : {}) })).ok }),
       fetchVersion: (t) => (t.deployedVersionUrl
-        ? fetchDeployedSha({ url: t.deployedVersionUrl, ...(t.deployedVersionPath ? { path: t.deployedVersionPath } : {}), timeoutMs, ...(d.fetch ? { fetch: d.fetch as never } : {}) })
+        ? fetchDeployedSha({ url: t.deployedVersionUrl, ...(t.deployedVersionPath ? { path: t.deployedVersionPath } : {}), timeoutMs: cfg().publicProbeTimeoutMs, ...(d.fetch ? { fetch: d.fetch as never } : {}) })
         : Promise.resolve(undefined)),
       timer: d.timer ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); }),
     });
@@ -353,6 +428,7 @@ export function bootDeploy(d: DeployBootDeps): DeployBoot | undefined {
       runner, heartbeat, ...(cards ? { cards } : {}), steps,
       tools: {
         runner, registry: d.registry, transport, cfg, now: d.now,
+        hostChecked: (name) => d.ledger.hostRow(name) !== undefined,
         ...(d.prodTelemetry ? { prodTelemetry: d.prodTelemetry } : {}),
       },
       async reconcileAtBoot() {

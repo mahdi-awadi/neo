@@ -24,6 +24,7 @@ import { faults } from "./fault";
 import { reviewedPath } from "./plan-review";
 import { CUSTOMER_CHAT } from "./chats";
 import type { TrailerValues } from "./trailers";
+import type { ChangesetKind, ChangesetPlan, ChangesetState, GateRecord, LegRole, LegState, LiveFact } from "./changeset-types";
 import type { DeployKind, DeployManifest, DeployState, DeployStep, Environment, HealthSample, MigrationCompat } from "./deploy-types";
 
 /** Generous cap on persisted reply-routes — the ledger is the source of truth, so this only bounds
@@ -189,7 +190,7 @@ export interface BootRow {
 
 /** Where an attention item comes from (spec §7): one producer per source. */
 /** `note`: a project note (ADR-0043) — raised by a worker tool, never by a scan. */
-export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident" | "docs" | "deploy";
+export type AttentionSource = "github" | "git" | "engine" | "plan" | "restart" | "note" | "skillify" | "verify" | "loop" | "incident" | "docs" | "deploy" | "catalog" | "changeset";
 export type AttentionSeverity = "high" | "normal" | "low";
 
 /** What a producer reports: one finding, identified by (project, kind, key). */
@@ -1171,6 +1172,49 @@ export interface Ledger {
   /** The project's deploy changes, newest first. With `env`: rows of that environment plus env-less rows. */
   deployHistory(project: string, limit: number, env?: Environment): Array<{ from?: string; to: string; at: number }>;
 
+  // ---- Cross-project change-sets (W6, ADR-0103; ledger v25). Parameterized SQL only. ----
+  /** Record a catalogue version seen in a repo. Idempotent on (project, hash): true when a new row was inserted. */
+  saveCatalogVersion(v: NewCatalogVersion): boolean;
+  /** The project's versions, newest seen first. */
+  catalogVersions(project: string): CatalogVersionRow[];
+  /** The newest accepted version per project. A project whose newest accepted version is a removal (`entry` null) is dropped. */
+  acceptedCatalogs(): CatalogVersionRow[];
+  /** Accept a version. Only the newest seen version of the project, and only while nobody has answered it. */
+  acceptCatalog(project: string, hash: string, by: string, at: number): boolean;
+  /** Reject a version. Same rules as `acceptCatalog`. */
+  rejectCatalog(project: string, hash: string, by: string, at: number): boolean;
+  /** Insert a change-set and its legs in one transaction. An open row (proposed, running, needs_operator) with the same
+   *  plan hash gives `{ existing }`. Otherwise every `proposed` row of the same provider and APIs becomes `superseded`
+   *  (`supersededIds`) and the new row and legs are written (legs default to `held`). A throwing insert rolls all back. */
+  insertChangeset(c: NewChangeset, legs: NewLeg[], at: number): { id: number; supersededIds: number[] } | { existing: number };
+  /** Compare-and-set: move change-set `id` from one of `from` to `to` and apply `patch` (undefined values are skipped).
+   *  A final state sets `ended_at`. True when exactly one row changed. */
+  transitionChangeset(id: number, from: ChangesetState[], to: ChangesetState, patch: ChangesetPatch, at: number): boolean;
+  changesetById(id: number): ChangesetRow | undefined;
+  /** Every change-set in one of the states, oldest first. */
+  changesetsInStates(states: readonly ChangesetState[]): ChangesetRow[];
+  /** Open change-sets (proposed, running, needs_operator) whose APIs include one of `apis`, oldest first. */
+  openChangesetsOn(apis: readonly string[]): ChangesetRow[];
+  /** The change-set's legs in `seq`, then id order. */
+  legsOf(changesetId: number): LegRow[];
+  /** Compare-and-set a leg's state and fields. A final-looking state (`live`, `skipped`, `cancelled`, `failed`) sets `ended_at`
+   *  unless the patch gives one. True when exactly one row changed. */
+  transitionLeg(id: number, from: LegState[], to: LegState, patch: LegPatch, at: number): boolean;
+  /** Patch a leg only while it is in `state` (state unchanged). True when one row changed. */
+  patchLeg(id: number, state: LegState, patch: LegPatch, at: number): boolean;
+  /** The leg a todo carries: by the leg's `todo_id`, or by the todo's `changeset_leg_id` (a crash between the two writes). */
+  legByTodo(todoId: number): LegRow | undefined;
+  /** The leg's open todo (queued, running, retry, waiting, awaiting-acceptance), if any. */
+  openTodoForLeg(legId: number): TodoRow | undefined;
+  /** A compatibility cell. An `unavailable` row older than `retryMs` reads as absent (the check runs again). */
+  cellGet(key: CompatCellKey, now: number, retryMs: number): CompatCell | undefined;
+  /** Write a cell, replacing the row with the same key. */
+  cellPut(row: CompatCell): void;
+  /** The API's cells, newest first; with `env`, only that environment. */
+  cellsForApi(api: string, env?: Environment): CompatCell[];
+  /** Counts for the metrics tool: change-sets created in [since, until) by state, their legs by state, cells written by result. */
+  changesetMetrics(since: number, until: number): ChangesetMetrics;
+
   // ---- Deploys, hosts and policy rules (W5, ADR-0096; ledger v24). Parameterized SQL only. ----
   /** Propose a deploy in one transaction: the same `proposalKey` as the open row (checking or proposed) gives
    *  `{ existing }`; otherwise the open row becomes `superseded` and the new row is inserted (default state `checking`).
@@ -1195,7 +1239,7 @@ export interface Ledger {
   /** The first contact with a host: inserts the row when missing, never overwrites one. */
   ensureHostRow(name: string, env: Environment, at: number): void;
   /** A good read of the host: reachable, `fails` back to 0. Updates an existing row only. */
-  upsertHostStatus(name: string, facts: HostFacts, at: number): void;
+  upsertHostStatus(name: string, facts: HostFacts, at: number, opts?: { keepOkAt?: boolean }): void;
   /** A failed call: `fails` + 1, reachable false. Returns the new `fails` (0 when the host has no row). */
   recordHostFailure(name: string, error: string, at: number): number;
   hostRow(name: string): HostRow | undefined;
@@ -1299,6 +1343,120 @@ export interface PolicyRuleRow {
 export interface BuiltinRule { ruleKey: string; matcher: unknown; effect: PolicyEffect; note?: string; project?: string }
 export interface NewOperatorRule { matcher: unknown; effect: PolicyEffect; project?: string; note?: string; createdBy: string }
 
+// ---- W6 change-set rows (ledger v25) ----
+export interface NewCatalogVersion {
+  project: string; hash: string; folder: string;
+  /** The parsed catalogue entry; `null` = the file was removed. */
+  entry: object | null; warnings?: string[]; branch: string; sourceSha: string; seenAt: number;
+}
+export interface CatalogVersionRow extends NewCatalogVersion {
+  acceptedAt?: number; acceptedBy?: string; rejectedAt?: number; rejectedBy?: string;
+}
+export interface NewChangeset {
+  title: string; kind: ChangesetKind; provider: string; apis: string[]; envs: Environment[];
+  plan: ChangesetPlan; planHash: string; proposedBy: string;
+  orderId?: string; sessionId?: string; threadId?: number; causeMsgId?: number;
+}
+export interface ChangesetRow extends NewChangeset {
+  id: number; state: ChangesetState; approvedBy?: string; approvedRef?: string; approvedAt?: number; outcome?: string;
+  createdAt: number; updatedAt: number; endedAt?: number;
+}
+export type ChangesetPatch = Partial<Pick<ChangesetRow, "orderId" | "sessionId" | "threadId" | "causeMsgId" | "approvedBy" | "approvedRef" | "approvedAt" | "outcome">>;
+export interface NewLeg {
+  key: string; seq: number; project: string; folder: string; role: LegRole; after: string[]; state?: LegState;
+}
+export interface LegRow extends NewLeg {
+  id: number; changesetId: number; state: LegState; todoId?: number; orderId?: string; baseSha?: string; headSha?: string;
+  verificationId?: number; noChange: boolean; live?: LiveFact[]; gate?: GateRecord; handoffPath?: string; handoff?: string;
+  proposals?: Record<string, { deployId?: number; refusal?: string; at: number }>; attempts: number; reason?: string;
+  createdAt: number; updatedAt: number; startedAt?: number; readyAt?: number; liveAt?: number; endedAt?: number;
+}
+export type LegPatch = Partial<Omit<LegRow, "id" | "changesetId" | "key" | "seq" | "project" | "folder" | "role" | "after" | "state" | "createdAt" | "updatedAt">>;
+export interface CompatCellKey { consumer: string; consumerSha: string; api: string; contractHash: string; env: Environment; policyHash: string }
+export interface CompatCell extends CompatCellKey {
+  provider: string; providerSha: string; result: "pass" | "fail" | "unavailable"; reason?: string; verificationId?: number; at: number;
+}
+export interface ChangesetMetrics { changesets: Record<string, number>; legs: Record<string, number>; cells: Record<string, number> }
+
+const CHANGESET_OPEN_SQL = `('proposed','running','needs_operator')`;
+const CHANGESET_FINAL_SQL = `('done','cancelled','rejected','expired','superseded')`;
+const CHANGESET_COLS: Record<string, Col> = {
+  orderId: ["order_id"], sessionId: ["session_id"], threadId: ["thread_id"], causeMsgId: ["cause_msg_id"],
+  approvedBy: ["approved_by"], approvedRef: ["approved_ref"], approvedAt: ["approved_at"], outcome: ["outcome"],
+};
+const LEG_COLS: Record<string, Col> = {
+  todoId: ["todo_id"], orderId: ["order_id"], baseSha: ["base_sha"], headSha: ["head_sha"], verificationId: ["verification_id"],
+  noChange: ["no_change", "bool"], live: ["live", "json"], gate: ["gate", "json"], handoffPath: ["handoff_path"], handoff: ["handoff"],
+  proposals: ["proposals", "json"], attempts: ["attempts"], reason: ["reason"],
+  startedAt: ["started_at"], readyAt: ["ready_at"], liveAt: ["live_at"], endedAt: ["ended_at"],
+};
+/** Column/value pairs of a patch for one of the W6 column maps. A key outside the map is ignored; undefined is skipped. */
+function colAssignments(map: Record<string, Col>, patch: object): { cols: string[]; vals: Array<string | number | null> } {
+  const cols: string[] = [];
+  const vals: Array<string | number | null> = [];
+  for (const [k, v] of Object.entries(patch)) {
+    const c = map[k];
+    if (!c || v === undefined) continue;
+    cols.push(c[0]);
+    vals.push(c[1] === "json" ? JSON.stringify(v) : c[1] === "bool" ? (v ? 1 : 0) : (v as string | number | null));
+  }
+  return { cols, vals };
+}
+/** Optional fields of a row, written only when the column holds a value (JSON columns parsed). */
+function optionalCols(r: Record<string, unknown>, map: Record<string, Col>, skip: ReadonlySet<string> = new Set()): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, [col, enc]] of Object.entries(map)) {
+    if (skip.has(k)) continue;
+    const raw = r[col];
+    if (raw === null || raw === undefined) continue;
+    const v = enc === "json" ? parseJson(raw as string) : raw;
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+function mapCatalogVersion(r: Record<string, unknown>): CatalogVersionRow {
+  const warnings = parseJson<string[]>(r.warnings as string | null);
+  const entry = r.entry === null ? null : (parseJson<object>(r.entry as string) ?? null);
+  return {
+    project: r.project as string, hash: r.hash as string, folder: r.folder as string, entry,
+    ...(warnings ? { warnings } : {}), branch: r.branch as string, sourceSha: r.source_sha as string, seenAt: r.seen_at as number,
+    ...(r.accepted_at !== null ? { acceptedAt: r.accepted_at as number } : {}),
+    ...(r.accepted_by !== null ? { acceptedBy: r.accepted_by as string } : {}),
+    ...(r.rejected_at !== null ? { rejectedAt: r.rejected_at as number } : {}),
+    ...(r.rejected_by !== null ? { rejectedBy: r.rejected_by as string } : {}),
+  };
+}
+function mapChangeset(r: Record<string, unknown>): ChangesetRow {
+  return {
+    id: r.id as number, title: r.title as string, kind: r.kind as ChangesetKind, provider: r.provider as string,
+    apis: parseJson<string[]>(r.apis as string) ?? [], envs: parseJson<Environment[]>(r.envs as string) ?? [],
+    plan: parseJson<ChangesetPlan>(r.plan as string) as ChangesetPlan, planHash: r.plan_hash as string,
+    state: r.state as ChangesetState, proposedBy: r.proposed_by as string,
+    createdAt: r.created_at as number, updatedAt: r.updated_at as number,
+    ...optionalCols(r, CHANGESET_COLS),
+    ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
+  };
+}
+function mapLeg(r: Record<string, unknown>): LegRow {
+  return {
+    id: r.id as number, changesetId: r.changeset_id as number, key: r.key as string, seq: r.seq as number,
+    project: r.project as string, folder: r.folder as string, role: r.role as LegRole,
+    after: parseJson<string[]>(r.after as string) ?? [], state: r.state as LegState,
+    noChange: r.no_change === 1, attempts: r.attempts as number,
+    createdAt: r.created_at as number, updatedAt: r.updated_at as number,
+    ...optionalCols(r, LEG_COLS, new Set(["noChange", "attempts"])),
+  };
+}
+function mapCell(r: Record<string, unknown>): CompatCell {
+  return {
+    consumer: r.consumer as string, consumerSha: r.consumer_sha as string, api: r.api as string, contractHash: r.contract_hash as string,
+    env: r.env as Environment, policyHash: r.policy_hash as string, provider: r.provider as string, providerSha: r.provider_sha as string,
+    result: r.result as CompatCell["result"], ...(r.reason !== null ? { reason: r.reason as string } : {}),
+    ...(r.verification_id !== null ? { verificationId: r.verification_id as number } : {}), at: r.at as number,
+  };
+}
+const LEG_FINAL_STATES: readonly LegState[] = ["live", "skipped", "cancelled", "failed"];
+
 const DEPLOY_OPEN_SQL = `('checking','proposed')`;
 const DEPLOY_ACTIVE_SQL = `('approved','deploying','verifying','rolling_back','needs_operator','rollback_failed')`;
 type Col = readonly [column: string, enc?: "json" | "bool"];
@@ -1324,6 +1482,16 @@ function deployAssignments(patch: object): { cols: string[]; vals: Array<string 
     vals.push(c[1] === "json" ? JSON.stringify(v) : c[1] === "bool" ? (v ? 1 : 0) : (v as string | number | null));
   }
   return { cols, vals };
+}
+/** Accept or reject a catalogue version: only the newest seen version of the project, and only while it is unanswered. */
+function answerCatalog(db: Database, how: "accepted" | "rejected", project: string, hash: string, by: string, at: number): boolean {
+  return db
+    .query(
+      `UPDATE catalog_versions SET ${how}_at = ?, ${how}_by = ?
+       WHERE project = ? AND hash = ? AND accepted_at IS NULL AND rejected_at IS NULL
+         AND rowid = (SELECT rowid FROM catalog_versions WHERE project = ? ORDER BY seen_at DESC, rowid DESC LIMIT 1)`,
+    )
+    .run(at, by, project, hash, project).changes === 1;
 }
 function mapDeploy(r: Record<string, unknown>): DeployRow {
   const out: Record<string, unknown> = {
@@ -1467,6 +1635,9 @@ export interface NewTodo {
   /** Not the round's own todo: a continuation of it (a question or a handoff), or a round released after a failed
    *  launch. The unique (link, round) index skips it. */
   prCont?: boolean;
+  /** The change-set leg this todo carries (ledger v25, W6). The unique index allows one open todo per leg:
+   *  `addTodo` throws the SQLite constraint error for a second one. */
+  changesetLegId?: number;
 }
 
 export interface TodoRow extends NewTodo {
@@ -3357,8 +3528,8 @@ export function openLedger(
         .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
       const r = db
         .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont, changeset_leg_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
@@ -3366,7 +3537,7 @@ export function openLedger(
           rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
           rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
           rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
-          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null,
+          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null, rec.changesetLegId ?? null,
         ) as { id: number };
       if (rec.prLinkId !== undefined && rec.prRound !== undefined) {
         db.query(`UPDATE pr_links SET delivered_round = MAX(delivered_round, ?) WHERE id = ?`).run(rec.prRound, rec.prLinkId);
@@ -3851,12 +4022,149 @@ export function openLedger(
     deployMetrics(since) {
       return (db.query(`SELECT * FROM deploys WHERE created_at >= ? ORDER BY id`).all(since) as Array<Record<string, unknown>>).map(mapDeploy);
     },
+    saveCatalogVersion(v) {
+      return db
+        .query(`INSERT OR IGNORE INTO catalog_versions (project, hash, folder, entry, warnings, branch, source_sha, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(v.project, v.hash, v.folder, v.entry === null ? null : JSON.stringify(v.entry), v.warnings ? JSON.stringify(v.warnings) : null,
+          v.branch, v.sourceSha, v.seenAt).changes === 1;
+    },
+    catalogVersions(project) {
+      return (db.query(`SELECT * FROM catalog_versions WHERE project = ? ORDER BY seen_at DESC, rowid DESC`).all(project) as Array<Record<string, unknown>>).map(mapCatalogVersion);
+    },
+    acceptedCatalogs() {
+      const rows = db
+        .query(
+          `SELECT c.* FROM catalog_versions c WHERE c.accepted_at IS NOT NULL AND c.rowid = (
+             SELECT d.rowid FROM catalog_versions d WHERE d.project = c.project AND d.accepted_at IS NOT NULL
+             ORDER BY d.accepted_at DESC, d.rowid DESC LIMIT 1) ORDER BY c.project`,
+        )
+        .all() as Array<Record<string, unknown>>;
+      return rows.map(mapCatalogVersion).filter((r) => r.entry !== null);
+    },
+    acceptCatalog(project, hash, by, at) {
+      return answerCatalog(db, "accepted", project, hash, by, at);
+    },
+    rejectCatalog(project, hash, by, at) {
+      return answerCatalog(db, "rejected", project, hash, by, at);
+    },
+    insertChangeset(c, legs, at) {
+      return db.transaction(() => {
+        const same = db.query(`SELECT id FROM changesets WHERE plan_hash = ? AND state IN ${CHANGESET_OPEN_SQL} ORDER BY id LIMIT 1`).get(c.planHash) as { id: number } | null;
+        if (same) return { existing: same.id };
+        const apis = JSON.stringify(c.apis);
+        const supersededIds = (
+          db.query(`SELECT id FROM changesets WHERE state = 'proposed' AND provider = ? AND apis = ? ORDER BY id`).all(c.provider, apis) as Array<{ id: number }>
+        ).map((r) => r.id);
+        for (const id of supersededIds) {
+          db.query(`UPDATE changesets SET state = 'superseded', updated_at = ?, ended_at = ? WHERE id = ?`).run(at, at, id);
+        }
+        const { cols, vals } = colAssignments(CHANGESET_COLS, c);
+        const names = ["title", "kind", "provider", "apis", "envs", "plan", "plan_hash", "state", "proposed_by", "created_at", "updated_at", ...cols];
+        const { id } = db
+          .query(`INSERT INTO changesets (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) RETURNING id`)
+          .get(c.title, c.kind, c.provider, apis, JSON.stringify(c.envs), JSON.stringify(c.plan), c.planHash, "proposed", c.proposedBy, at, at, ...vals) as { id: number };
+        for (const l of legs) {
+          db.query(
+            `INSERT INTO changeset_legs (changeset_id, key, seq, project, folder, role, after, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(id, l.key, l.seq, l.project, l.folder, l.role, JSON.stringify(l.after), l.state ?? "held", at, at);
+        }
+        return { id, supersededIds };
+      })();
+    },
+    transitionChangeset(id, from, to, patch, at) {
+      if (from.length === 0) return false;
+      const { cols, vals } = colAssignments(CHANGESET_COLS, patch);
+      const sets = ["state = ?", "updated_at = ?", `ended_at = CASE WHEN ? IN ${CHANGESET_FINAL_SQL} THEN ? ELSE ended_at END`, ...cols.map((c) => `${c} = ?`)];
+      return db
+        .query(`UPDATE changesets SET ${sets.join(", ")} WHERE id = ? AND state IN (${from.map(() => "?").join(", ")})`)
+        .run(to, at, to, at, ...vals, id, ...from).changes === 1;
+    },
+    changesetById(id) {
+      const r = db.query(`SELECT * FROM changesets WHERE id = ?`).get(id) as Record<string, unknown> | null;
+      return r ? mapChangeset(r) : undefined;
+    },
+    changesetsInStates(states) {
+      if (states.length === 0) return [];
+      return (db.query(`SELECT * FROM changesets WHERE state IN (${states.map(() => "?").join(", ")}) ORDER BY id`).all(...states) as Array<Record<string, unknown>>).map(mapChangeset);
+    },
+    openChangesetsOn(apis) {
+      if (apis.length === 0) return [];
+      return (
+        db
+          .query(`SELECT * FROM changesets WHERE state IN ${CHANGESET_OPEN_SQL} AND EXISTS (SELECT 1 FROM json_each(changesets.apis) WHERE value IN (${apis.map(() => "?").join(", ")})) ORDER BY id`)
+          .all(...apis) as Array<Record<string, unknown>>
+      ).map(mapChangeset);
+    },
+    legsOf(changesetId) {
+      return (db.query(`SELECT * FROM changeset_legs WHERE changeset_id = ? ORDER BY seq, id`).all(changesetId) as Array<Record<string, unknown>>).map(mapLeg);
+    },
+    transitionLeg(id, from, to, patch, at) {
+      if (from.length === 0) return false;
+      const { cols, vals } = colAssignments(LEG_COLS, patch);
+      const ends = LEG_FINAL_STATES.includes(to) && patch.endedAt === undefined;
+      const sets = ["state = ?", "updated_at = ?", ...(ends ? ["ended_at = ?"] : []), ...cols.map((c) => `${c} = ?`)];
+      return db
+        .query(`UPDATE changeset_legs SET ${sets.join(", ")} WHERE id = ? AND state IN (${from.map(() => "?").join(", ")})`)
+        .run(to, at, ...(ends ? [at] : []), ...vals, id, ...from).changes === 1;
+    },
+    patchLeg(id, state, patch, at) {
+      const { cols, vals } = colAssignments(LEG_COLS, patch);
+      const sets = ["updated_at = ?", ...cols.map((c) => `${c} = ?`)];
+      return db.query(`UPDATE changeset_legs SET ${sets.join(", ")} WHERE id = ? AND state = ?`).run(at, ...vals, id, state).changes === 1;
+    },
+    legByTodo(todoId) {
+      const r = db
+        .query(`SELECT * FROM changeset_legs WHERE todo_id = ?1 OR id = (SELECT changeset_leg_id FROM project_todos WHERE id = ?1) ORDER BY (todo_id = ?1) DESC, id DESC LIMIT 1`)
+        .get(todoId) as Record<string, unknown> | null;
+      return r ? mapLeg(r) : undefined;
+    },
+    openTodoForLeg(legId) {
+      const r = db
+        .query(`SELECT * FROM project_todos WHERE changeset_leg_id = ? AND status IN ('queued', 'running', 'retry', 'waiting', 'awaiting-acceptance') ORDER BY id DESC LIMIT 1`)
+        .get(legId) as TodoDbRow | null;
+      return r ? mapTodoRow(r) : undefined;
+    },
+    cellGet(key, now, retryMs) {
+      const r = db
+        .query(
+          `SELECT * FROM compat_cells WHERE consumer = ? AND consumer_sha = ? AND api = ? AND contract_hash = ? AND env = ? AND policy_hash = ?
+             AND NOT (result = 'unavailable' AND at < ?)`,
+        )
+        .get(key.consumer, key.consumerSha, key.api, key.contractHash, key.env, key.policyHash, now - retryMs) as Record<string, unknown> | null;
+      return r ? mapCell(r) : undefined;
+    },
+    cellPut(row) {
+      db.query(
+        `INSERT OR REPLACE INTO compat_cells (consumer, consumer_sha, api, contract_hash, env, policy_hash, provider, provider_sha, result, reason, verification_id, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(row.consumer, row.consumerSha, row.api, row.contractHash, row.env, row.policyHash, row.provider, row.providerSha, row.result,
+        row.reason ?? null, row.verificationId ?? null, row.at);
+    },
+    cellsForApi(api, env) {
+      const rows = env === undefined
+        ? db.query(`SELECT * FROM compat_cells WHERE api = ? ORDER BY at DESC, rowid DESC`).all(api)
+        : db.query(`SELECT * FROM compat_cells WHERE api = ? AND env = ? ORDER BY at DESC, rowid DESC`).all(api, env);
+      return (rows as Array<Record<string, unknown>>).map(mapCell);
+    },
+    changesetMetrics(since, until) {
+      const tally = (sql: string): Record<string, number> => {
+        const out: Record<string, number> = {};
+        for (const r of db.query(sql).all(since, until) as Array<{ k: string; n: number }>) out[r.k] = r.n;
+        return out;
+      };
+      return {
+        changesets: tally(`SELECT state AS k, count(*) AS n FROM changesets WHERE created_at >= ? AND created_at < ? GROUP BY state`),
+        legs: tally(`SELECT state AS k, count(*) AS n FROM changeset_legs WHERE created_at >= ? AND created_at < ? GROUP BY state`),
+        cells: tally(`SELECT result AS k, count(*) AS n FROM compat_cells WHERE at >= ? AND at < ? GROUP BY result`),
+      };
+    },
     ensureHostRow(name, env, at) {
       db.query(`INSERT OR IGNORE INTO hosts (name, env, updated_at) VALUES (?, ?, ?)`).run(name, env, at);
     },
-    upsertHostStatus(name, facts, at) {
-      const sets = ["reachable = 1", "fails = 0", "last_ok_at = ?", "updated_at = ?"];
-      const vals: Array<string | number | null> = [at, at];
+    upsertHostStatus(name, facts, at, opts) {
+      // `keepOkAt`: a cut-short status answer carries no status, so it must not make the stored one look fresh.
+      const sets = opts?.keepOkAt ? ["reachable = 1", "fails = 0", "updated_at = ?"] : ["reachable = 1", "fails = 0", "last_ok_at = ?", "updated_at = ?"];
+      const vals: Array<string | number | null> = opts?.keepOkAt ? [at] : [at, at];
       for (const [k, c] of HOST_FACT_COLS) {
         const v = facts[k];
         if (v !== undefined) { sets.push(`${c} = ?`); vals.push(v as string | number); }
@@ -4445,6 +4753,7 @@ function causeOf(msgId: number | null, threadId: number | null): Cause | undefin
 
 /** The raw project_todos row shape as stored in SQLite. */
 interface TodoDbRow {
+  changeset_leg_id?: number | null;
   id: number;
   project: string;
   folder: string;
@@ -4582,6 +4891,7 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     ...(r.incident_id !== null && r.incident_id !== undefined ? { incidentId: r.incident_id } : {}),
     ...(r.pr_link_id !== null && r.pr_link_id !== undefined ? { prLinkId: r.pr_link_id } : {}),
     ...(r.pr_round !== null && r.pr_round !== undefined ? { prRound: r.pr_round } : {}),
+    ...(r.changeset_leg_id !== null && r.changeset_leg_id !== undefined ? { changesetLegId: r.changeset_leg_id } : {}),
   };
 }
 

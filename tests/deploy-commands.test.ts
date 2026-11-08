@@ -36,7 +36,7 @@ function runner(): DeployRunner {
       };
     },
     freeze(on, by) { calls.push(`freeze ${on} ${by}`); frozen = on; return on ? "Deploys are frozen." : "Deploys are resumed."; },
-    adopt(p, e, by) { calls.push(`adopt ${p} ${e} ${by}`); return "adopted"; },
+    adopt(p, e, by) { calls.push(`adopt ${p} ${e} ${by}`); return { ok: true, text: "adopted" }; },
   };
 }
 
@@ -229,6 +229,18 @@ describe("/rules (7.4)", () => {
     expect(run("/rules add deny program").text).toContain("Usage");
     expect(ledger.policyRows()).toEqual([]);
     expect(changed).toBe(0);
+  });
+
+  test("the reply is true about whether the change applies (spec §2)", () => {
+    ledger.ensureBuiltinRules([{ ruleKey: "prod-endpoint", matcher: { kind: "builtin", name: "prod-endpoint" }, effect: "ask" }], 1);
+    const withStatus = (mode: "off" | "observe" | "enforce", ok = true) => ({ rulesChanged: () => ({ mode, ok }) });
+    expect(run("/rules set prod-endpoint deny", ADMIN, withStatus("off")).text).toContain("no effect while policy.prodRules is off");
+    expect(run("/rules set prod-endpoint ask", ADMIN, withStatus("observe")).text).toContain("observe mode");
+    expect(run("/rules set prod-endpoint deny", ADMIN, withStatus("enforce")).text).toContain("It applies now.");
+    expect(run("/rules add deny program rsync", ADMIN, withStatus("off")).text).toContain("It applies now."); // operator rules always apply
+    expect(run("/rules add deny program rsync2", ADMIN, withStatus("enforce", false)).text).toContain("could not be fully loaded");
+    expect(run("/rules add deny program rsync3", ADMIN, { rulesChanged: undefined }).text).toContain("applies at the next start");
+    expect(run("/rules add deny program rsync4", ADMIN, { rulesChanged: () => { throw new Error("x"); } }).text).toContain("could not be reloaded");
   });
 
   test("rm removes an operator rule only", () => {

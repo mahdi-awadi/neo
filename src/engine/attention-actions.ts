@@ -223,13 +223,12 @@ export interface AttentionActionDeps {
 
 /** What the host-item taps call: the same runner and heartbeat the `/deploy` and `/hosts` commands use. */
 export interface DeployTapDeps {
-  adopt(project: string, env: string, by: string): string;
+  /** `ok` is true only when the live record changed; `text` is the engine's plain answer either way. */
+  adopt(project: string, env: string, by: string): { ok: boolean; text: string };
   acknowledge(host: string, by: string): string;
 }
-/** Who the runner and the heartbeat record for an attention tap (the surfaces check the admin before the tap). */
+/** Who the runner and the heartbeat record for an attention tap when the surface names no actor (the surfaces check the admin before the tap). */
 const TAP_BY = "operator (attention tap)";
-/** The runner's answer when the adopt happened; any other answer is a refusal and the item stays. */
-const ADOPTED_PREFIX = "The running images of ";
 
 /** The policy hash at the folder's HEAD, or undefined when HEAD or the file cannot be read or is invalid. */
 function headPolicyHash(folder: string, cfg: VerifyCfg): string | undefined {
@@ -287,19 +286,19 @@ async function proposalTap(deps: AttentionActionDeps, row: AttentionRow, action:
 
 /** `adopt` / `ack` on a host item (W5 §10.4): the runner's adopt, or the heartbeat's acknowledge. The item resolves
  *  only when the call did what the tap says; a refusal keeps it, with the engine's words as the answer. */
-function deployTap(deps: AttentionActionDeps, row: AttentionRow, action: "adopt" | "ack", now: number): AttentionActionResult {
+function deployTap(deps: AttentionActionDeps, row: AttentionRow, action: "adopt" | "ack", now: number, by: string): AttentionActionResult {
   if (!deps.deploy) return { ok: false, text: `${action} is unavailable: deploys are not wired` };
   const facts = factsOf(row);
   if (action === "adopt") {
     const env = typeof facts.env === "string" ? facts.env : "";
     if (!env) return { ok: false, text: `#${row.id} names no environment` };
-    const text = deps.deploy.adopt(row.project, env, TAP_BY);
-    if (!text.startsWith(ADOPTED_PREFIX)) return { ok: false, text };
+    const r = deps.deploy.adopt(row.project, env, by);
+    if (!r.ok) return { ok: false, text: r.text };
     deps.ledger.updateAttention(row.id, { resolvedAt: now });
-    return { ok: true, text };
+    return { ok: true, text: r.text };
   }
   const host = typeof facts.host === "string" && facts.host ? facts.host : row.key;
-  const text = deps.deploy.acknowledge(host, TAP_BY);
+  const text = deps.deploy.acknowledge(host, by);
   if (text.startsWith("unknown host")) return { ok: false, text };
   deps.ledger.updateAttention(row.id, { resolvedAt: now });
   return { ok: true, text };
@@ -316,12 +315,12 @@ export interface AttentionActionResult {
   drop?: boolean;
 }
 
-export async function applyAttentionAction(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number): Promise<AttentionActionResult> {
-  const r = await apply(deps, id, action, now);
+export async function applyAttentionAction(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number, by?: string): Promise<AttentionActionResult> {
+  const r = await apply(deps, id, action, now, by);
   return r.ok && action !== "todo" && r.drop === undefined ? { ...r, drop: true } : r;
 }
 
-async function apply(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number): Promise<AttentionActionResult> {
+async function apply(deps: AttentionActionDeps, id: number, action: AttentionAction, now: number, by?: string): Promise<AttentionActionResult> {
   const { ledger } = deps;
   const row = ledger.attentionById(id);
   if (!row) return { ok: false, text: `no attention item #${id}`, drop: true };
@@ -354,7 +353,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
     case "ack":
       // Contained (ADR-0010): a fault in the runner or the heartbeat is the tap's answer, never a throw.
       try {
-        return deployTap(deps, row, action, now);
+        return deployTap(deps, row, action, now, by ?? TAP_BY);
       } catch (e) {
         faults.report("attention.deployTap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };

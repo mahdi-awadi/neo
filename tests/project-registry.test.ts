@@ -180,7 +180,7 @@ describe("queries (AC F.5)", () => {
     });
     const ep = r.endpoints();
     expect([...ep.names.keys()].sort()).toEqual(
-      ["2001:db8::10", "203.0.113.10", "203.0.113.11", "prod-1.example.net", "shop.example.com", "stage.example.com"].sort(),
+      ["2001:db8::10", "203.0.113.10", "203.0.113.11", "p", "prod-1.example.net", "s", "shop.example.com", "stage.example.com"].sort(),
     );
     expect(ep.names.get("shop.example.com")).toEqual({ env: "prod", host: "p", project: "shop" });
     expect(ep.names.get("203.0.113.11")?.env).toBe("staging");
@@ -189,6 +189,19 @@ describe("queries (AC F.5)", () => {
     expect(ep.suffixes).toEqual([{ suffix: ".api.example.com", env: "prod", project: "shop" }]);
     expect([...ep.dockerContexts]).toEqual([["prod-ctx", "prod"], ["stage-ctx", "staging"]]);
     expect([...ep.kubeContexts]).toEqual([["prod-k8s", "prod"]]);
+  });
+  test("a host's own name and the hosts of an environment's version and health URLs are production names", () => {
+    const r = make(cfgOf({ "prod-1": remote("prod") }, {
+      prod: environment("prod-1", { deployedVersionUrl: "https://Ver.Example.com/v", healthUrl: "http://[2001:db8::7]:8080/h" }),
+    }));
+    const ep = r.endpoints();
+    expect(ep.names.get("prod-1")).toEqual({ env: "prod", host: "prod-1" });
+    expect(ep.names.get("ver.example.com")).toEqual({ env: "prod", host: "prod-1", project: "shop" });
+    expect(ep.names.get("2001:db8::7")).toEqual({ env: "prod", host: "prod-1", project: "shop" });
+  });
+  test("a dev environment's URLs are not production names", () => {
+    const r = make(cfgOf({ d: remote("dev") }, { dev: environment("d", { healthUrl: "https://dev.example.com/h" }) }));
+    expect(r.endpoints().names.has("dev.example.com")).toBe(false);
   });
   test("a name on a staging and a prod environment is production", () => {
     const hosts = { p: remote("prod"), s: remote("staging", {}, { address: "203.0.113.11" }) };
@@ -240,4 +253,49 @@ test("a project with environments ignores its top-level probe fields, with one w
   expect(out.shop).toEqual({ issueLabel: "bug", environments: {} });
   expect(out.plain?.healthUrl).toBe("https://y.example.com/h");
   expect(warns.filter((w) => w.includes("projects.shop"))).toHaveLength(1);
+});
+
+describe("one environment per project per host (rule 11)", () => {
+  test("a dev environment on the host of the prod one is dropped with one line; the stricter one stays", () => {
+    const r = make(cfgOf({ p: remote("prod") }, { dev: environment("p"), prod: environment("p") }));
+    expect(r.targets("shop").map((t) => t.env)).toEqual(["prod"]);
+    expect(r.problems()).toHaveLength(1);
+    expect(r.problems()[0]).toContain("already has the prod environment");
+  });
+  test("the same holds when prod is listed first, and different projects may share a host", () => {
+    const r = make({ hosts: { p: remote("prod") }, projects: { shop: { environments: { prod: environment("p"), dev: environment("p") } }, blog: { environments: { dev: environment("p") } } } });
+    expect(r.targets("shop").map((t) => t.env)).toEqual(["prod"]);
+    expect(r.targets("blog").map((t) => t.env)).toEqual(["dev"]);
+    expect(r.problems()).toHaveLength(1);
+  });
+});
+
+describe("the registry hands out copies (AC 6.1.2, no setter)", () => {
+  const reg = () => make(cfgOf({ p: remote("prod", { aliases: ["a.example.net"] }) }, { prod: environment("p", { domains: ["shop.example.com", "*.api.example.com"] }) }));
+  test("a mutation of a returned host does nothing", () => {
+    const r = reg();
+    const h = r.host("p") as { aliases: string[]; env: string; ssh?: { key: string } };
+    expect(() => { h.env = "dev"; }).toThrow();
+    expect(() => { h.aliases.push("x"); }).toThrow();
+    expect(() => { h.ssh!.key = "/tmp/x"; }).toThrow();
+    expect(r.host("p")?.env).toBe("prod");
+    expect(r.hosts()[0]!.ssh?.key).toBe(KEY);
+  });
+  test("a mutation of the endpoint maps and lists changes nothing", () => {
+    const r = reg();
+    const ep = r.endpoints();
+    ep.names.clear();
+    expect(() => { ep.suffixes.length = 0; }).toThrow();
+    ep.dockerContexts.set("x", "prod");
+    expect(r.endpoints().names.has("shop.example.com")).toBe(true);
+    expect(r.endpoints().suffixes).toHaveLength(1);
+    expect(r.endpoints().dockerContexts.has("x")).toBe(false);
+  });
+  test("a returned target cannot be changed", () => {
+    const r = reg();
+    const t = r.target("shop", "prod") as { owner: string; domains: string[] };
+    expect(() => { t.owner = "neo"; }).toThrow();
+    expect(() => { t.domains.push("x"); }).toThrow();
+    expect(r.target("shop", "prod")?.owner).toBe("external");
+  });
 });

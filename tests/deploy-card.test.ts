@@ -61,6 +61,14 @@ describe("cardText", () => {
     expect(t).not.toContain("✓");
     expect(t).not.toContain("commits on");
   });
+  test("the database line states every automatic effect (review 13)", () => {
+    const line = (m: Partial<DeployManifest>) => cardText(row({}, { migrations: [], ...m }), NOW).split("\n").find((l) => l.startsWith("Database:"))!;
+    // an unknown compatibility (a first deploy): a backup runs, and Neo does not roll back by itself
+    expect(line({ compat: "unknown", backup: true, autoRollback: false }))
+      .toBe("Database: compatibility unknown, no earlier version to compare, treated as forward-only. A backup runs first. Neo will NOT roll back by itself.");
+    // no schema change: no backup, and Neo rolls back by itself on a breach
+    expect(line({ compat: "none", backup: false, autoRollback: true })).toBe("Database: no migrations. Neo rolls back by itself if the checks fail.");
+  });
   test("every number outside text is isolated: no bare digits run in sha/digest/date/count positions", () => {
     const t = cardText(row(), NOW, ctx);
     for (const v of ["1a2b3c4", "9f8e7d6", "2 Nov", "sha256:5b1e…c0d2", "#42"]) expect(t).toContain(L(v));

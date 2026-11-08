@@ -43,6 +43,8 @@ export interface DeployCfg {
   slowStepNoticeMs: number; unreachableNoticeMs: number;
   minFreeDiskMb: number; minShimVersion: string; workerBreakGlass: boolean; breakGlassMinReason: number;
   breakGlassConfirmMs: number; healthMinIntervalMs: number;
+  /** The engine's own GET of an environment's public health URL and version URL (spec §8.5). */
+  publicProbeTimeoutMs: number;
   /** N: 0 = off. */
   undeployedNoticeHours: number;
   samplesKeep: number;
@@ -68,7 +70,7 @@ export const DEFAULT_PROD_CONFIG_GLOBS: readonly string[] = [
 export const DEFAULT_DEPLOY_CFG: Readonly<DeployCfg> = {
   enabled: false, startWithinMs: 1_800_000, proposalTtlMs: 0, statusFreshMs: 600_000, jobPollMs: 10_000,
   slowStepNoticeMs: 1_800_000, unreachableNoticeMs: 900_000, minFreeDiskMb: 2048, minShimVersion: "1.0.0",
-  workerBreakGlass: true, breakGlassMinReason: 20, breakGlassConfirmMs: 300_000, healthMinIntervalMs: 30_000,
+  workerBreakGlass: true, breakGlassMinReason: 20, breakGlassConfirmMs: 300_000, healthMinIntervalMs: 30_000, publicProbeTimeoutMs: 10_000,
   undeployedNoticeHours: 72, samplesKeep: 200,
   ssh: { connectTimeoutSec: 10, serverAliveSec: 15, callTimeoutMs: 120_000, maxResponseChars: 1_000_000 },
   heartbeat: { everyMs: 300_000, unreachableAfter: 3 },
@@ -129,6 +131,7 @@ export function readDeployCfg(raw: unknown, warn: Warn): DeployCfg {
     breakGlassMinReason: n0(r, "breakGlassMinReason", d.breakGlassMinReason),
     breakGlassConfirmMs: n1(r, "breakGlassConfirmMs", d.breakGlassConfirmMs),
     healthMinIntervalMs: n1(r, "healthMinIntervalMs", d.healthMinIntervalMs),
+    publicProbeTimeoutMs: n1(r, "publicProbeTimeoutMs", d.publicProbeTimeoutMs),
     undeployedNoticeHours: n0(r, "undeployedNoticeHours", d.undeployedNoticeHours),
     samplesKeep: n1(r, "samplesKeep", d.samplesKeep),
     ssh: {

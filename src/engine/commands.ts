@@ -139,8 +139,9 @@ export interface CommandDeps {
   replay?: ReplayCommandDeps;
   /** The deploy runner and the hosts heartbeat (`/deploy`, `/hosts`, spec §10.2). Absent → they say so. */
   deploy?: { runner: DeployRunner; heartbeat?: HostHeartbeat };
-  /** Called after every `/rules` change so the daemon recompiles the policy at once (`setPolicy`). */
-  rulesChanged?: () => void;
+  /** Called after every `/rules` change so the daemon recompiles the policy at once (`setPolicy`). It may say what it did, so the
+   *  reply is true: the mode in force and whether the rows compiled cleanly. */
+  rulesChanged?: () => void | { mode: "off" | "observe" | "enforce"; ok: boolean };
   /** `/audit`: the daemon builds `runAudit` with its paths and config. Absent → unavailable. */
   audit?: () => AuditCheck[];
   /** The registry's deploy targets per project (the `/project` page's environments). Absent = none. */
@@ -1572,9 +1573,17 @@ const matcherText = (m: unknown): string => {
   return `${x.kind} ${x.value}`;
 };
 
-function ruleChanged(deps: CommandDeps, key: string, from: string, to: string, by: string): void {
+/** Records the change, runs the recompile hook, and returns the sentence the reply may truthfully end with. */
+function ruleChanged(deps: CommandDeps, key: string, from: string, to: string, by: string, builtin: boolean): string {
   deps.ledger.recordEvent("policy_rule_changed", { data: { key, from, to, by } });
-  try { deps.rulesChanged?.(); } catch { /* the rule is stored; the next boot compiles it */ }
+  if (!deps.rulesChanged) return "It is saved and applies at the next start.";
+  let status: void | { mode: "off" | "observe" | "enforce"; ok: boolean };
+  try { status = deps.rulesChanged(); } catch { return "It is saved, but the policy could not be reloaded now; it applies at the next start."; }
+  if (!status) return "It applies now.";
+  if (!status.ok) return "It is saved, but the rules could not be fully loaded (see the needs-you item); the built-in rules only, or the emergency policy, are in force.";
+  if (builtin && status.mode === "off") return "It is saved but has no effect while policy.prodRules is off.";
+  if (builtin && status.mode === "observe") return "It applies now, in observe mode: matches are recorded and nothing is blocked.";
+  return "It applies now.";
 }
 
 function rulesCommand(args: string, chatId: number, deps: CommandDeps): CommandResult {
@@ -1599,8 +1608,8 @@ function rulesCommand(args: string, chatId: number, deps: CommandDeps): CommandR
     const row = rows.find((r) => r.ruleKey === key);
     if (!row) return { text: `No rule ${key}. /rules lists them.` };
     if (!deps.ledger.setRuleEffect(key, effect as PolicyEffect, by, Date.now())) return { text: `Rule ${key} was not changed.` };
-    ruleChanged(deps, key, row.effect, effect, by);
-    return { text: `Rule ${key}: ${row.effect} → ${effect}. It applies now.` };
+    const applied = ruleChanged(deps, key, row.effect, effect, by, row.origin === "builtin");
+    return { text: `Rule ${key}: ${row.effect} → ${effect}. ${applied}` };
   }
   if (sub === "add") {
     const [effect, kind, value, project, ...extra] = rest;
@@ -1609,16 +1618,16 @@ function rulesCommand(args: string, chatId: number, deps: CommandDeps): CommandR
     const bad = validateOperatorRule(matcher);
     if (bad) return { text: bad };
     const key = deps.ledger.addOperatorRule({ matcher, effect, ...(project ? { project } : {}), createdBy: by }, Date.now());
-    ruleChanged(deps, key, "none", effect, by);
-    return { text: `Rule ${key} added: ${effect} · ${matcherText(matcher)}${project ? ` · ${project}` : ""}. It applies now.` };
+    const applied = ruleChanged(deps, key, "none", effect, by, false);
+    return { text: `Rule ${key} added: ${effect} · ${matcherText(matcher)}${project ? ` · ${project}` : ""}. ${applied}` };
   }
   if (sub === "rm") {
     const [key] = rest;
     if (rest.length !== 1) return { text: RULES_USAGE };
     const row = rows.find((r) => r.ruleKey === key && r.origin === "operator");
     if (!row || !deps.ledger.removeOperatorRule(key)) return { text: `No operator rule ${key}. Only operator rules can be removed.` };
-    ruleChanged(deps, key, row.effect, "removed", by);
-    return { text: `Rule ${key} removed. It applies now.` };
+    const applied = ruleChanged(deps, key, row.effect, "removed", by, false);
+    return { text: `Rule ${key} removed. ${applied}` };
   }
   return { text: RULES_USAGE };
 }

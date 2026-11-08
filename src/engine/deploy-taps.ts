@@ -8,16 +8,13 @@
 import { cardButtons, cardText, parseCardCallback, type CardAction as TapAction, type CardContext } from "./deploy-card";
 import type { CardAction, CardAnswer, CardContextLite, DeployCards, DeployRunner } from "./deploy-runner";
 import type { DeployRow, Ledger } from "./ledger";
-import type { DeployState } from "./deploy-types";
+import { FINAL_STATES } from "./deploy-machine";
 
 /** The card's action names to the runner's. */
 export const RUNNER_ACTION: Record<TapAction, CardAction> = {
   approve: "approve", reject: "reject", confirm: "confirm", rollback: "rollback_app", rollbackConfirm: "rollback_confirm", keep: "keep_live",
   handled: "handled", retry: "retry_rollback",
 };
-
-/** States after which a card shows no buttons and its decision row is closed. */
-const FINAL: readonly DeployState[] = ["live", "rolled_back", "failed", "rejected", "expired", "superseded", "cancelled"];
 
 export const OUT_OF_DATE = "This card is out of date. Use the newest card.";
 
@@ -77,7 +74,7 @@ export function createDeployCards(d: DeployCardsDeps): TelegramDeployCards {
   const ctxOf = (row: DeployRow, lite?: CardContextLite): CardContext => ({ ...(d.ctxFor?.(row) ?? {}), ...(lite?.armed ? { armed: true } : {}) });
 
   function closeDecision(row: DeployRow): void {
-    if (!FINAL.includes(row.state) || !row.decisionId) return;
+    if (!FINAL_STATES.includes(row.state) || !row.decisionId) return;
     try {
       const dec = d.ledger.decisionById(row.decisionId);
       if (dec?.status === "open") d.ledger.resolveDecision(dec.id, `Deploy #${row.id} is ${row.state}.`, d.now());

@@ -7,6 +7,7 @@ import { opIdFor } from "../src/engine/deploy-machine";
 import type { CallResult } from "../src/engine/host-transport";
 import { openLedger, type AttentionDraft, type DeployRow, type Ledger } from "../src/engine/ledger";
 import { createProjectRegistry } from "../src/engine/project-registry";
+import { raise as raiseAttention } from "../src/engine/attention";
 import type { DeployManifest, DeployState, MigrationCompat } from "../src/engine/deploy-types";
 
 const SHA = "9f8e7d6a".repeat(5);
@@ -148,7 +149,7 @@ function makeRunner(): DeployRunnerWithIdle {
     cards: { async post() { return { chatId: 1, messageId: 1 }; }, async edit() { edits++; } },
     cfg: () => cfg, policyHash: () => policy, claimsFor: () => [], migrationGlobs: () => [],
     isAdmin: () => admin, projects: () => ["shop"], now: () => now,
-    raise: (x) => { drafts.push(x); },
+    raise: (x) => { drafts.push(x); raiseAttention(ledger, x, now); },
     fetchVersion: async () => versionShown,
   });
 }
@@ -617,5 +618,109 @@ describe("the runner's own timer", () => {
     expect(timers[0]!.ms).toBe(Math.min(cfg.verify.sampleMs, cfg.jobPollMs));
     await r2.tick();
     expect(timers.length).toBe(1);
+  });
+});
+
+const openItems = (kind: string) => ledger.attentionRows("shop", "deploy").filter((r) => r.kind === kind && r.resolvedAt === undefined);
+
+describe("deploy items clear when their condition clears (review 12, spec 10.4)", () => {
+  test("version_unconfirmed clears when the version URL shows the sha", async () => {
+    versionShown = OLD;
+    const r0 = seedApproved();
+    expect((await drive(r0.id)).state).toBe("live");
+    expect(openItems("version_unconfirmed")).toHaveLength(1);
+    await runner.tick();
+    expect(openItems("version_unconfirmed")).toHaveLength(1); // still the old sha
+    versionShown = SHA;
+    await runner.tick();
+    expect(openItems("version_unconfirmed")).toHaveLength(0);
+  });
+  test("deploy_rollback_failed clears when the rollback is retried", async () => {
+    host.fail.add("up");
+    host.fail.add("rb_up");
+    const r0 = seedApproved();
+    expect((await drive(r0.id, 120)).state).toBe("rollback_failed");
+    expect(openItems("deploy_rollback_failed")).toHaveLength(1);
+    host.fail.delete("up");
+    host.fail.delete("rb_up");
+    expect((await runner.answer(r0.id, ans(r0.id, "retry_rollback"))).ok).toBe(true);
+    expect(openItems("deploy_rollback_failed")).toHaveLength(0);
+  });
+  test("deploy_rollback_failed clears when the operator closes the deploy as handled", async () => {
+    host.fail.add("up");
+    host.fail.add("rb_up");
+    const r0 = seedApproved();
+    expect((await drive(r0.id, 120)).state).toBe("rollback_failed");
+    expect((await runner.answer(r0.id, ans(r0.id, "handled"))).ok).toBe(true);
+    expect(openItems("deploy_rollback_failed")).toHaveLength(0);
+  });
+  test("deploy_slow_step clears when the step ends", async () => {
+    host.hold.add("migrate");
+    const r0 = seedApproved(manifest({ migrations: ["m.sql"], compat: "backward", backup: true }));
+    for (let i = 0; i < 6; i++) { await runner.tick(); now += 10_000; }
+    now += cfg.slowStepNoticeMs + 1;
+    await runner.tick();
+    await runner.tick();
+    expect(openItems("deploy_slow_step")).toHaveLength(1);
+    host.hold.delete("migrate");
+    release("migrate");
+    expect((await drive(r0.id)).state).toBe("live");
+    expect(openItems("deploy_slow_step")).toHaveLength(0);
+  });
+  test("deploy_stuck clears when the host answers, and a second outage raises it again", async () => {
+    const r0 = seedApproved();
+    for (let i = 0; i < 12 && row(r0.id).state !== "verifying"; i++) { await runner.tick(); now += 30_000; }
+    const outage = async () => {
+      host.down = true;
+      for (let i = 0; i < 30; i++) { await runner.tick(); now += 60_000; }
+    };
+    await outage();
+    expect(openItems("deploy_stuck")).toHaveLength(1);
+    expect(drafts.filter((x) => x.kind === "deploy_stuck")).toHaveLength(1);
+    host.down = false;
+    await runner.tick();
+    expect(openItems("deploy_stuck")).toHaveLength(0);
+    expect((row(r0.id).baseline as any).m.stuckNoticed).toBeUndefined();
+    await outage();
+    expect(drafts.filter((x) => x.kind === "deploy_stuck")).toHaveLength(2);
+    expect(openItems("deploy_stuck")).toHaveLength(1);
+  });
+});
+
+describe("the deploy freeze and the operator's taps (review 23, spec 8.10)", () => {
+  async function stuckRow(): Promise<DeployRow> {
+    host.fail.add("up");
+    const r0 = seedApproved(manifest({ migrations: ["m.sql"], compat: "forward_only", backup: true }));
+    const r = await drive(r0.id);
+    expect(r.state).toBe("needs_operator");
+    host.fail.delete("up");
+    return r;
+  }
+  test("a rollback the operator confirms while frozen starts no step until resume", async () => {
+    const r = await stuckRow();
+    runner.freeze(true, "neo");
+    await runner.answer(r.id, ans(r.id, "rollback_app"));
+    expect((await runner.answer(r.id, ans(r.id, "rollback_confirm"))).ok).toBe(true);
+    const logged = host.log.length;
+    for (let i = 0; i < 4; i++) { await runner.tick(); now += 30_000; }
+    expect(row(r.id).state).toBe("rolling_back");
+    expect(host.log.slice(logged).some((l) => l.startsWith("up:"))).toBe(false);
+    runner.freeze(false, "neo");
+    expect((await drive(r.id)).state).toBe("rolled_back");
+  });
+  test("a retried rollback while frozen starts no step until resume", async () => {
+    host.fail.add("up");
+    host.fail.add("rb_up");
+    const r0 = seedApproved();
+    expect((await drive(r0.id, 120)).state).toBe("rollback_failed");
+    host.fail.delete("up");
+    host.fail.delete("rb_up");
+    runner.freeze(true, "neo");
+    expect((await runner.answer(r0.id, ans(r0.id, "retry_rollback"))).ok).toBe(true);
+    const logged = host.log.length;
+    for (let i = 0; i < 4; i++) { await runner.tick(); now += 30_000; }
+    expect(host.log.slice(logged).some((l) => l.startsWith("up:"))).toBe(false);
+    runner.freeze(false, "neo");
+    expect((await drive(r0.id, 120)).state).toBe("rolled_back");
   });
 });

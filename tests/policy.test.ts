@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_POLICY_CFG, type PolicyCfg } from "../src/engine/deploy-cfg";
+import { createProjectRegistry } from "../src/engine/project-registry";
 import {
   BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, FLOOR_RULES, GIT_TEXT_SUBCOMMANDS, TEXT_PROGRAMS, compilePolicy, policyHit, ruleReason,
   validateOperatorRule, type PolicyEffect, type PolicyMatcher, type PolicyRegistry, type PolicyRow,
@@ -276,4 +277,25 @@ describe("fingerprint", () => {
     expect(bash("curl https://shop.example.com/b")!.fingerprint).not.toBe(a.fingerprint);
     expect(a.fingerprint).toMatch(/^[0-9a-f]{16}$/);
   });
+});
+
+describe("prod-endpoint over the REAL registry (spec §4.2, review finding 6)", () => {
+  const real = createProjectRegistry(
+    {
+      hosts: { "prod-9": { env: "prod", local: false, addresses: [], aliases: [], dockerContexts: [], kubeContexts: [], platform: "linux/amd64",
+        ssh: { address: "203.0.113.99", port: 22, user: "neo-deploy", key: KEY, hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc" } } },
+      projects: { shop: { environments: { prod: {
+        host: "prod-9", owner: "neo", domains: [], deployedVersionPath: "version", imageTag: "{sha}", identity: "label", prodConfigGlobs: [],
+        deployedVersionUrl: "https://ver.example.org/v", healthUrl: "https://health.example.org/h",
+      } } } },
+    },
+    { workRoot: work, isSecretPath: () => true },
+  );
+  const compiled = compilePolicy({
+    registry: real, rows: [], neoEnv: true, engineOnlyPaths: [engineDeploy], deployUser: "neo-deploy", workRoot: work,
+    cfg: { ...DEFAULT_POLICY_CFG, prodRules: "enforce" },
+  });
+  test.each(["ssh prod-9 uptime", "curl https://ver.example.org/v", "curl https://health.example.org/h", "ssh 203.0.113.99 ls"])(
+    "matches: %s", (c) => expect(bash(c, compiled)?.rule).toBe("prod-endpoint"),
+  );
 });

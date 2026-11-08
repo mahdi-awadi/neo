@@ -72,5 +72,7 @@ deploy fact the engine can trust before a fix counts as live.
 
 - Every deploy is a card the operator reads and taps. The first `owner: neo` target needs a host config, a backup
   command when it has migrations, and images labelled with their commit.
+- Backward-compatible claims are not sourced yet: `claimsFor` is empty, so any deploy with a migration file is `unknown`
+  (forward-only, no automatic rollback of the database). This fails closed; a later step maps W1 claims to files.
 - Projects keep their own pipelines until the operator moves a target to `owner: neo`.
 - The `deploys` table gives the change failure rate, the time to live and the time to restore.

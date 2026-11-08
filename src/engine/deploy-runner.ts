@@ -15,7 +15,8 @@ import { autoRollbackAllowed, compatFor, migrationFiles, type CompatClaim } from
 import { findEvidence } from "./deploy-evidence";
 import { manifestHash, proposalKey } from "./deploy-manifest";
 import { IMAGE_RE } from "./deploy-protocol";
-import { HOST_ATTENTION_PROJECT } from "./host-heartbeat";
+import { revisionMatches } from "./deploy-machine";
+import { HOST_ATTENTION_PROJECT, versionBelow } from "./host-heartbeat";
 import { ACTIVE_STATES, type DeployKind, type DeployManifest, type DeployState, type DeployTarget, type Environment, type MigrationCompat } from "./deploy-types";
 import type { HostTransport } from "./host-transport";
 import type { AttentionDraft, DeployRow, Ledger, NewDeploy } from "./ledger";
@@ -49,7 +50,8 @@ export interface DeployRunner {
   tick(): Promise<void>;
   status(project?: string, env?: Environment): DeployStatusView;
   freeze(on: boolean, by: string): string;
-  adopt(project: string, env: Environment, by: string): string;
+  /** Records the images that run now as the live version. `ok` is true only when it did so; `text` is the plain answer. */
+  adopt(project: string, env: Environment, by: string): { ok: boolean; text: string };
 }
 /** The runner plus `idle()`: resolves when every background revision check has finished (tests, shutdown). */
 export type DeployRunnerWithIdle = DeployRunner & { idle(): Promise<void>; reconcileAtBoot(): Promise<void> };
@@ -113,6 +115,24 @@ interface StatusData { host?: string; env?: string; projects: Record<string, Sta
 
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
+/** The one reader of the global deploy freeze flag (the runner and the stepper both ask it). */
+export function readFreeze(ledger: Pick<Ledger, "getMeta">): boolean {
+  const v = ledger.getMeta(FREEZE_META)?.value;
+  return isRec(v) ? v.on === true : v === true;
+}
+
+/** The one reader of the engine's live-image record for a target; undefined when none or malformed. */
+export function readLive(ledger: Pick<Ledger, "getMeta">, project: string, env: Environment): LiveBelief | undefined {
+  const v = ledger.getMeta(liveMetaKey(project, env))?.value;
+  if (!isRec(v) || typeof v.sha !== "string" || !isRec(v.digests)) return undefined;
+  const digests: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v.digests)) if (typeof x === "string") digests[k] = x;
+  return {
+    sha: v.sha, digests, ...(typeof v.deployId === "number" ? { deployId: v.deployId } : {}),
+    at: typeof v.at === "number" ? v.at : 0,
+  };
+}
+
 /** The parts of a shim `status` answer the runner reads. Anything else is dropped; undefined when not an object. */
 export function parseStatus(raw: unknown): StatusData | undefined {
   if (!isRec(raw)) return undefined;
@@ -138,22 +158,9 @@ export function parseStatus(raw: unknown): StatusData | undefined {
   };
 }
 
-function versionAtLeast(have: string | undefined, min: string): boolean {
-  const parse = (s: string): number[] | undefined => (/^\d+\.\d+\.\d+$/.test(s) ? s.split(".").map(Number) : undefined);
-  const a = have === undefined ? undefined : parse(have);
-  const b = parse(min);
-  if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) if (a[i]! !== b[i]!) return a[i]! > b[i]!;
-  return true;
-}
-
 /** `{sha}` and `{sha7}` in the target's image tag template. */
 export function imageTagFor(template: string, sha: string): string {
   return template.replaceAll("{sha7}", sha.slice(0, 7)).replaceAll("{sha}", sha);
-}
-
-function labelOk(revision: string, sha: string): boolean {
-  return revision === sha || (revision.length >= 7 && sha.startsWith(revision));
 }
 
 function causeText(c: ProposeInput["cause"]): string | undefined {
@@ -187,20 +194,8 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     } catch { /* a failed edit leaves old buttons; the row's state and hash refuse a stale tap */ }
   };
   const nextOpId = (): string => `st.${d.now().toString(36)}.${(opCounter++).toString(36)}`;
-  const liveOf = (project: string, env: Environment): LiveBelief | undefined => {
-    const v = ledger.getMeta(liveMetaKey(project, env))?.value;
-    if (!isRec(v) || typeof v.sha !== "string" || !isRec(v.digests)) return undefined;
-    const digests: Record<string, string> = {};
-    for (const [k, x] of Object.entries(v.digests)) if (typeof x === "string") digests[k] = x;
-    return {
-      sha: v.sha, digests, ...(typeof v.deployId === "number" ? { deployId: v.deployId } : {}),
-      at: typeof v.at === "number" ? v.at : 0,
-    };
-  };
-  const frozen = (): boolean => {
-    const v = ledger.getMeta(FREEZE_META)?.value;
-    return isRec(v) ? v.on === true : v === true;
-  };
+  const liveOf = (project: string, env: Environment): LiveBelief | undefined => readLive(ledger, project, env);
+  const frozen = (): boolean => readFreeze(ledger);
 
   /** Spec §8.2 step 2: the host's status, from the last good heartbeat when fresh, else one read-only call. */
   async function statusOf(host: NonNullable<ReturnType<ProjectRegistry["host"]>>, project: string): Promise<StatusData> {
@@ -208,7 +203,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     const hrow = ledger.hostRow(host.name);
     if (!hrow) return refuse(`Host ${host.name} has no check yet. Run the first host check, then propose again.`);
     if (hrow.frozen) return refuse(`Host ${host.name} is frozen${hrow.frozenReason ? ` (${hrow.frozenReason})` : ""}. Clear it first.`);
-    if (!versionAtLeast(hrow.shimVersion, cfg.minShimVersion)) {
+    if (hrow.shimVersion === undefined || versionBelow(hrow.shimVersion, cfg.minShimVersion)) {
       return refuse(`The deploy shim on ${host.name} is older than ${cfg.minShimVersion}. Update it first.`);
     }
     // The heartbeat raises an open host_mismatch item (it does not freeze the host): refuse while one is open.
@@ -332,7 +327,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
         if ("error" in r) return refuse(`Image ${svc.repo}:${tag} cannot be verified: ${r.error}.`);
         if (!DIGEST_RE.test(r.digest)) return refuse(`The registry gave no valid digest for ${svc.repo}:${tag}.`);
         if (r.revision !== undefined) {
-          if (!labelOk(r.revision, sha)) return refuse(`The image of ${s} was built from ${r.revision.slice(0, 12)}, not from ${sha.slice(0, 7)}. Break-glass cannot skip this.`);
+          if (!revisionMatches(r.revision, sha)) return refuse(`The image of ${s} was built from ${r.revision.slice(0, 12)}, not from ${sha.slice(0, 7)}. Break-glass cannot skip this.`);
         } else if (target.identity === "label") {
           return refuse(`The image of ${s} has no revision label, so it cannot be tied to ${sha.slice(0, 7)}.`);
         }
@@ -344,7 +339,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     let migrations: string[] = [];
     let compat: MigrationCompat = "none";
     let changed: string[] | undefined;
-    const base = kind === "rollback" ? sha : (live?.sha ?? d.ledger.deployHistory(target.project, 1, target.env)[0]?.to);
+    const base = kind === "rollback" ? sha : (live?.sha || d.ledger.deployHistory(target.project, 1, target.env)[0]?.to);
     if (kind === "rollback") {
       // What a rollback would leave behind: the migrations between the older and the live version.
       const files = live ? d.git.changedFiles(target.folder, sha, live.sha) : undefined;
@@ -532,6 +527,10 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     }
     // approve / confirm
     if (row.state !== "proposed") return no(`Deploy #${id} is ${row.state}; nothing to approve.`);
+    // No step starts while frozen: an approval taken now would only expire. Refuse it and say how to go on.
+    if (frozen() || ledger.hostRow(row.host)?.frozen) {
+      return no("Deploys are frozen, so nothing can be approved now. Lift it with /deploy resume (or clear the host), then tap again.");
+    }
     const active = ledger.activeDeploy(row.project, row.env);
     if (active) return no(`#${active.id} is still running on ${row.project}/${row.env}; tap again when it ends.`);
     if (row.breakGlass) {
@@ -608,18 +607,20 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
       return on ? "Deploys are frozen. No proposal or step starts until /deploy resume." : "Deploys are on again.";
     },
     adopt(project, env, by) {
+      const no = (text: string) => ({ ok: false, text });
       const tg = d.registry.target(project, env);
-      if (!tg || tg.owner !== "neo") return `${project}/${env} is not a Neo deploy target.`;
+      if (!tg || tg.owner !== "neo") return no(`${project}/${env} is not a Neo deploy target.`);
       const st = parseStatus(ledger.hostRow(tg.host)?.status);
       const sp = st?.projects[tg.project];
       const digests: Record<string, string> = {};
       for (const s of sp?.services ?? []) if (s.image && IMAGE_RE.test(s.image)) digests[s.name] = s.image;
-      if (Object.keys(digests).length === 0) return `No running image digests are known for ${project}/${env}. Wait for a host check.`;
-      if (ledger.activeDeploy(tg.project, tg.env)) return `A deploy of ${project}/${env} is running; adopt after it ends.`;
+      if (Object.keys(digests).length === 0) return no(`No running image digests are known for ${project}/${env}. Wait for a host check.`);
+      if (ledger.activeDeploy(tg.project, tg.env)) return no(`A deploy of ${project}/${env} is running; adopt after it ends.`);
       const prev = liveOf(tg.project, tg.env);
-      ledger.setMeta(liveMetaKey(tg.project, tg.env), { sha: prev?.sha ?? "", digests, at: d.now() }, d.now());
-      event("deploy_adopted", { project, env, by, services: Object.keys(digests) });
-      return `The running images of ${project}/${env} are now the live version.`;
+      // The old sha belongs to the old images, so it is not kept: the adopted version has no known commit ("").
+      ledger.setMeta(liveMetaKey(tg.project, tg.env), { sha: "", digests, at: d.now() }, d.now());
+      event("deploy_adopted", { project, env, by, services: Object.keys(digests), digests, ...(prev?.sha ? { replacedSha: prev.sha } : {}) });
+      return { ok: true, text: `The running images of ${project}/${env} are now the live version.` };
     },
     async idle() { while (background.size > 0) await Promise.all([...background]); },
   };

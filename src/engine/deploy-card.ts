@@ -139,10 +139,17 @@ export function cardText(row: DeployRow, _now: number, ctx?: CardContext): strin
   return text.length <= TELEGRAM_MAX ? text : `${text.slice(0, TELEGRAM_MAX - 1)}…`;
 }
 
+/** Every automatic effect of the deploy on the database, in plain words: the backup, and whether Neo rolls back alone. */
 function dbLine(f: Facts): string {
-  if (f.migrations === 0) return "Database: no migrations.";
+  const backup = f.backup ? " A backup runs first." : "";
+  const rollback = f.autoRollback ? " Neo rolls back by itself if the checks fail." : " Neo will NOT roll back by itself.";
+  if (f.migrations === 0) {
+    // No migration file is listed. "unknown" means the engine could not compare versions (a first deploy): it cannot tell.
+    if (f.compat === "unknown") return `Database: compatibility unknown, no earlier version to compare, treated as forward-only.${backup}${rollback}`;
+    return `Database: no migrations.${backup}${rollback}`;
+  }
   const kind = f.compat === "backward" ? "backward-compatible" : f.compat === "unknown" ? "compatibility unknown, treated as forward-only" : "forward-only";
-  return `Database: ${ltr(f.migrations)} migrations, ${kind}.${f.backup ? " A backup runs first." : ""}${f.autoRollback ? " Neo rolls back by itself if the checks fail." : " Neo will NOT roll back by itself."}`;
+  return `Database: ${ltr(f.migrations)} migrations, ${kind}.${backup}${rollback}`;
 }
 
 export function cardView(row: DeployRow, _now: number, ctx?: CardContext): DeployCardView {

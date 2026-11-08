@@ -690,6 +690,7 @@ in the spec are documentation values only.
 | `deploy.startWithinMs` | `1800000` | Safety: an approved deploy not started within this time expires. |
 | `deploy.proposalTtlMs` | `0` | Work limit: `0` = a proposal never expires. |
 | `deploy.statusFreshMs` / `jobPollMs` / `healthMinIntervalMs` | `600000` / `10000` / `30000` | Guards: how old a host status may be, the job poll step, the least gap between health probes. |
+| `deploy.publicProbeTimeoutMs` | `10000` | How long the engine waits for an environment's public health URL and version URL (its own GET, not the image registry's `oci.timeoutMs`). |
 | `deploy.slowStepNoticeMs` / `unreachableNoticeMs` | `1800000` / `900000` | Notice only; `slowStepNoticeMs` `0` = no notice. |
 | `deploy.undeployedNoticeHours` | `72` | Notice only; `0` = off. |
 | `deploy.minFreeDiskMb` | `2048` | Safety: a host with less free disk is not deployed to. |

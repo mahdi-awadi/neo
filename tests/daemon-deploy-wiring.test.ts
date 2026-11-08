@@ -5,7 +5,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditOf, bootDeploy, bootPolicy, bootRegistry, frontendDepsOf, type DeployBootConfig } from "../src/engine/deploy-boot";
+import { auditOf, bootDeploy, bootPolicy, bootRegistry, cardContextOf, frontendDepsOf, issuedLogOpsOf, migrationGlobsFor, recordingTransport, type DeployBootConfig } from "../src/engine/deploy-boot";
+import { DEFAULT_WHAT_CHANGED_CFG } from "../src/engine/diagnose-cfg";
 import { DEFAULT_DEPLOY_CFG, DEFAULT_POLICY_CFG, type RawEnvironment, type RawHost } from "../src/engine/deploy-cfg";
 import { decide, setPolicy } from "../src/engine/governor";
 import { fakeTransport } from "../src/engine/host-transport";
@@ -72,11 +73,20 @@ describe("the policy at boot and after a rule change", () => {
     const registry = bootRegistry({ cfg, ledger, now: () => NOW, log: () => {} });
     return { ledger, ...bootPolicy({ cfg, ledger, registry, dataDir: join(work, "data"), now: () => NOW }) };
   }
-  test("prodRules off and neoEnv off: no policy is set and today's verdicts stand", () => {
+  // SPEC-REQUIRED BEHAVIOUR CHANGE (spec §2, final review finding 4): this test used to lock "no policy at all" when prodRules and neoEnv
+  // are off. The deploy-identity floor is on whenever a remote host with a key exists, and operator rules always apply.
+  test("prodRules off and neoEnv off: the floor and the operator rows are installed, the built-in rules stay silent (spec-required change)", () => {
     const b = boot(cfgOf());
-    b.recompile();
-    expect(sh("docker --context main-ctx ps")).toEqual({ allow: true });
-    expect(b.ledger.policyRows()).toEqual([]); // not even the built-in rows
+    const status = b.recompile();
+    expect(status).toEqual({ mode: "off", ok: true });
+    expect(sh("docker --context main-ctx ps")).toEqual({ allow: true }); // built-ins are off
+    expect(sh("ssh neo-deploy@203.0.113.10 ls")).toHaveProperty("deny"); // the deploy-identity floor
+    expect(b.ledger.policyRows()).toEqual([]); // no built-in row is stored while everything is off
+    expect(sh("rsync-thing --go")).toEqual({ allow: true });
+    const add = policyRuleAdder({ ledger: b.ledger, workRoot: work, now: () => NOW, changed: b.recompile });
+    expect(add({ folder: join(work, "shop"), tool: "Bash", pattern: "rsync-thing", effect: "deny", createdBy: "proposal:att:1" })).toBeGreaterThan(0);
+    const v = sh("rsync-thing --go");
+    expect("deny" in v || "escalate" in v).toBe(true); // an operator rule always applies, even in off
   });
   test("enforce: set at boot; a config change plus recompile (what /rules does) takes effect at once", () => {
     const cfg = cfgOf({ policy: { ...DEFAULT_POLICY_CFG, prodRules: "enforce" } });
@@ -157,6 +167,51 @@ describe("the policy fails closed when the compile throws", () => {
   });
 });
 
+describe("the engine-side facts the runner and the tools read", () => {
+  test("migration globs: the accepted policy's paths.migration, else whatChanged.migrationGlobs, else the default (one lookup)", () => {
+    const ledger = openLedger(":memory:");
+    const folder = join(work, "shop");
+    const cfg = cfgOf({ whatChanged: { ...DEFAULT_WHAT_CHANGED_CFG, migrationGlobs: ["db/**"] } });
+    expect(migrationGlobsFor({ cfg, ledger })(folder)).toEqual(["db/**"]);
+    expect(migrationGlobsFor({ cfg: cfgOf(), ledger })(folder)).toEqual([...DEFAULT_WHAT_CHANGED_CFG.migrationGlobs]);
+    ledger.savePolicy(folder, "h1", { paths: { migration: ["schema/**"] } }, NOW);
+    ledger.acceptPolicy(folder, "h1", "op", NOW);
+    expect(migrationGlobsFor({ cfg, ledger })(folder)).toEqual(["schema/**"]);
+  });
+  test("an issued logs op id is recorded BEFORE the call and found directly, however many calls came after", async () => {
+    const ledger = openLedger(":memory:");
+    const registry = bootRegistry({ cfg: cfgOf(), ledger, now: () => NOW, log: () => {} });
+    const host = registry.host("prod-1")!;
+    let seenDuringCall = false;
+    const inner = fakeTransport(() => { seenDuringCall = issuedLogOpsOf(ledger)("prod-1").has("op.first"); return { ok: false, error: { kind: "spawn", detail: "x" } }; });
+    const t = recordingTransport(inner, ledger, () => NOW);
+    await t.call(host, "logs", { opId: "op.first", project: "shop", service: "api", sinceSec: 60, lines: 5 } as never);
+    expect(seenDuringCall).toBe(true);
+    for (let i = 0; i < 6000; i++) await t.call(host, "health", { opId: `h.${i}`, project: "shop" } as never);
+    const set = issuedLogOpsOf(ledger)("prod-1", 0);
+    expect(set.has("op.first")).toBe(true);
+    expect(set.has("op.never")).toBe(false);
+    expect(issuedLogOpsOf(ledger)("other-host").has("op.first")).toBe(false);
+  });
+  test("the card context: commits, live-since, passed checks and the start-by window", () => {
+    const ledger = openLedger(":memory:");
+    ledger.setMeta("deploy-live:shop:prod", { sha: "a".repeat(40), digests: {}, at: NOW - 5000 }, NOW);
+    const ctx = cardContextOf({
+      ledger, cfg: () => ({ ...DEFAULT_DEPLOY_CFG, startWithinMs: 600_000 }),
+      git: { countBetween: (_f: string, a: string, b: string) => (a === "a".repeat(40) && b === "b".repeat(40) ? 12 : undefined) },
+    });
+    const row = { project: "shop", env: "prod", folder: "/w/shop", state: "proposed", sha: "b".repeat(40), prevSha: "a".repeat(40), manifest: { prevSha: "a".repeat(40) } } as never;
+    expect(ctx(row)).toEqual({ commits: 12, liveSince: NOW - 5000, startWithinMs: 600_000 });
+    const vid = ledger.recordVerification({
+      orderId: "deploy:7", trigger: "revision", workKind: "chore", required: ["checks"], result: "pass", reason: "ok",
+      evidence: [{ kind: "test", name: "unit", ok: true }, { kind: "tsc", name: "types", ok: true }, { kind: "lint", name: "lint", ok: false }],
+      findings: [], startedAt: 1, endedAt: 500, baseSha: "b", headSha: "b".repeat(40), policyHash: "h1", envId: "e", folder: "/w/shop", project: "shop",
+    } as never);
+    expect(ctx({ ...(row as object), evidenceId: vid } as never)).toEqual({ commits: 12, liveSince: NOW - 5000, startWithinMs: 600_000, checks: 2 });
+    expect(ctx({ ...(row as object), prevSha: undefined, manifest: {} } as never)).toEqual({ liveSince: NOW - 5000, startWithinMs: 600_000 }); // no live sha known, no commit count
+  });
+});
+
 describe("hosts, the heartbeat steps and the runner", () => {
   test("deploy off, or no remote host: nothing is built, no step, no file, no call", () => {
     const off = deploy(cfgOf({ deploy: { ...DEFAULT_DEPLOY_CFG, enabled: false } }));
@@ -205,6 +260,12 @@ describe("hosts, the heartbeat steps and the runner", () => {
     expect(w.boot!.tools.prodTelemetry?.()).toBe("redacted");
     expect(w.boot!.tools.cfg().enabled).toBe(true);
   });
+  test("the tools may contact a host only after the operator's first check made its row", () => {
+    const w = deploy(cfgOf());
+    expect(w.boot!.tools.hostChecked("prod-1")).toBe(false);
+    w.ledger.ensureHostRow("prod-1", "prod", NOW);
+    expect(w.boot!.tools.hostChecked("prod-1")).toBe(true);
+  });
 });
 
 describe("what the surfaces get", () => {
@@ -224,7 +285,7 @@ describe("what the surfaces get", () => {
     const f = frontendDepsOf({ deploy: w.boot, rulesChanged: () => {}, audit: () => [], registry: w.registry });
     expect(f.commands?.runner).toBe(w.boot!.runner);
     expect(f.commands?.heartbeat).toBe(w.boot!.heartbeat);
-    expect(typeof f.attention!.adopt("shop", "prod", "me")).toBe("string");
+    expect(typeof f.attention!.adopt("shop", "prod", "me").text).toBe("string");
     expect(typeof f.attention!.acknowledge("prod-1", "me")).toBe("string");
   });
   test("/audit runs the checks over the registry and shows no secret", () => {

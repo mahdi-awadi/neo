@@ -139,7 +139,7 @@ export function createHostHeartbeat(d: HostHeartbeatDeps): HostHeartbeat {
     // Review focus 1: a cut-short status carries no decision. Keep the version facts; leave every status item as it is.
     if (s.res.truncated) {
       d.ledger.recordEvent("host_call", { data: { host: h.name, verb: "status", ok: false, reason: "truncated" }, at });
-      d.ledger.upsertHostStatus(h.name, { shimVersion: shim.version, shimBuild: shim.build }, at);
+      d.ledger.upsertHostStatus(h.name, { shimVersion: shim.version, shimBuild: shim.build }, at, { keepOkAt: true });
       settle(h, REACH_KINDS, []);
       settle(h, ["shim_outdated"], versionDrafts(h, shim.version, cfg));
       return `host ${h.name}: reachable, shim ${shim.version}; the status answer was cut short, so nothing was compared`;
@@ -148,7 +148,7 @@ export function createHostHeartbeat(d: HostHeartbeatDeps): HostHeartbeat {
     if (!parsed.success) return fail(h, "status answer not understood");
     const st = parsed.data;
 
-    const facts: HostFacts = { shimVersion: shim.version, shimBuild: shim.build, diskFreeMb: st.diskFreeMb, status: { projects: st.projects } };
+    const facts: HostFacts = { shimVersion: shim.version, shimBuild: shim.build, diskFreeMb: st.diskFreeMb, status: { host: st.host, env: st.env, projects: st.projects } };
     if (st.platform) facts.platform = st.platform;
     if (st.docker) facts.dockerVersion = st.docker;
     d.ledger.upsertHostStatus(h.name, facts, at);

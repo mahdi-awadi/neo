@@ -15,16 +15,15 @@
 import { baselineOf, judgeWindow, afterWindow, type Baseline } from "./deploy-health";
 import { autoRollbackAllowed } from "./deploy-compat";
 import {
-  canTransition, nextAction, opIdFor, type MachineAction, type MachineDeps, type MachineFacts, type MachineRow,
+  canTransition, FINAL_STATES, nextAction, opIdFor, type MachineAction, type MachineDeps, type MachineFacts, type MachineRow,
 } from "./deploy-machine";
-import { liveMetaKey, parseStatus, type CardAnswer, type DeployRunnerDeps } from "./deploy-runner";
+import { liveMetaKey, parseStatus, readFreeze, readLive, type CardAnswer, type DeployRunnerDeps } from "./deploy-runner";
 import type { DeployState, DeployTarget, HealthSample, HostEntry, ServiceHealth, WindowVerdict } from "./deploy-types";
 import type { DeployPatch, DeployRow } from "./ledger";
 import { versionBelow } from "./host-heartbeat";
 import type { CallResult } from "./host-transport";
 import type { Verb } from "./deploy-protocol";
 
-const FINAL: readonly DeployState[] = ["live", "rolled_back", "failed", "rejected", "expired", "superseded", "cancelled"];
 /** The states a pass looks at (`checking` belongs to the revision check, not the stepper). */
 const STEPPED: readonly DeployState[] = ["proposed", "approved", "deploying", "verifying", "rolling_back", "needs_operator", "rollback_failed"];
 /** A named fact: most actions one pass may chain (a full deploy needs about ten); stops a loop that never settles. */
@@ -94,6 +93,7 @@ const stOpId = (d: DeployRunnerDeps): string => `st.${d.now().toString(36)}.${(o
 
 /** One pass over every non-final row. Per target single-flight. Never throws. */
 export async function stepAll(d: DeployRunnerDeps): Promise<void> {
+  await recheckVersions(d);
   let rows: DeployRow[];
   try { rows = d.ledger.deploysInStates(STEPPED); } catch { return; }
   let busy = inflight.get(d.ledger);
@@ -128,7 +128,7 @@ async function stepRow(d: DeployRunnerDeps, id: number): Promise<void> {
   let forced: MachineFacts["job"] | undefined;
   for (let i = 0; i < MAX_CHAIN; i++) {
     const row = ctx.row();
-    if (!row || FINAL.includes(row.state)) return;
+    if (!row || FINAL_STATES.includes(row.state)) return;
     const host = d.registry.host(row.host);
     const target = d.registry.target(row.project, row.env);
     const cfg = d.cfg();
@@ -188,10 +188,7 @@ async function stepRow(d: DeployRunnerDeps, id: number): Promise<void> {
   }
 }
 
-const isFrozen = (d: DeployRunnerDeps): boolean => {
-  const v = d.ledger.getMeta("deploy-freeze")?.value;
-  return isRec(v) ? v.on === true : v === true;
-};
+const isFrozen = (d: DeployRunnerDeps): boolean => readFreeze(d.ledger);
 
 // ---- host facts ----
 
@@ -207,7 +204,18 @@ function markReached(d: DeployRunnerDeps, id: number, ok: boolean): void {
   const since = metaOf(readStored(row)).unreachableSince;
   if (ok && since === undefined) return;
   if (!ok && since !== undefined) return;
-  patchStored(d, id, (s) => withMeta(s, { unreachableSince: ok ? undefined : d.now() }));
+  // The host answers again: the outage is over, so the stuck notice may be raised again by the next one (spec §10.4).
+  if (ok) resolveItem(d, row, "deploy_stuck");
+  patchStored(d, id, (s) => withMeta(s, ok ? { unreachableSince: undefined, stuckNoticed: undefined } : { unreachableSince: d.now() }));
+}
+
+/** Resolves the open deploy item of `kind` for this deploy (its key is the deploy id). Never throws. */
+function resolveItem(d: DeployRunnerDeps, row: Pick<DeployRow, "id" | "project">, kind: string): void {
+  try {
+    for (const r of d.ledger.attentionRows(row.project, "deploy")) {
+      if (r.kind === kind && r.key === `${row.id}` && r.resolvedAt === undefined) d.ledger.updateAttention(r.id, { resolvedAt: d.now() });
+    }
+  } catch { /* an item that cannot be resolved stays; the trail has the facts */ }
 }
 
 async function call(d: DeployRunnerDeps, host: HostEntry, verb: Verb, req: unknown): Promise<CallResult> {
@@ -295,10 +303,22 @@ const digestOf = (s: string): string => (s.includes("@") ? s.slice(s.lastIndexOf
 function transition(d: DeployRunnerDeps, row: DeployRow, to: DeployState, patch: DeployPatch, extra: Record<string, unknown> = {}): boolean {
   if (!canTransition(row.state, to)) return false;
   const now = d.now();
-  const full: DeployPatch = { ...patch, ...(FINAL.includes(to) ? { endedAt: now } : {}) };
+  const full: DeployPatch = { ...patch, ...(FINAL_STATES.includes(to) ? { endedAt: now } : {}) };
   if (!d.ledger.transitionDeploy(row.id, [row.state], to, full, now)) return false;
   event(d, "deploy_state", { id: row.id, project: row.project, env: row.env, from: row.state, to, ...extra });
+  clearNotices(d, row, to);
   return true;
+}
+
+/** The items a state change clears (spec §10.4): a step that ended is no longer slow; a rollback that is retried or closed
+ *  is no longer failed; a final deploy is no longer stuck. `version_unconfirmed` clears only when the probe shows the sha. */
+function clearNotices(d: DeployRunnerDeps, row: DeployRow, to: DeployState): void {
+  resolveItem(d, row, "deploy_slow_step");
+  if (row.state === "rollback_failed") resolveItem(d, row, "deploy_rollback_failed");
+  if (FINAL_STATES.includes(to)) {
+    resolveItem(d, row, "deploy_stuck");
+    resolveItem(d, row, "deploy_rollback_failed");
+  }
 }
 
 async function editCard(d: DeployRunnerDeps, id: number, ctx?: { armed?: boolean }): Promise<void> {
@@ -351,20 +371,40 @@ async function afterEnter(d: DeployRunnerDeps, before: DeployRow, to: DeployStat
 }
 
 function liveDigests(d: DeployRunnerDeps, row: DeployRow): Record<string, string> {
-  const v = d.ledger.getMeta(liveMetaKey(row.project, row.env))?.value;
-  const out: Record<string, string> = {};
-  if (isRec(v) && isRec(v.digests)) for (const [k, x] of Object.entries(v.digests)) if (typeof x === "string") out[k] = x;
-  return out;
+  return readLive(d.ledger, row.project, row.env)?.digests ?? {};
 }
 
 function setBelief(d: DeployRunnerDeps, row: DeployRow, sha: string | undefined, digests: Record<string, string>, _from: DeployState): void {
   const now = d.now();
-  const prev = d.ledger.getMeta(liveMetaKey(row.project, row.env))?.value;
-  const prevSha = isRec(prev) && typeof prev.sha === "string" && prev.sha !== "" ? prev.sha : row.prevSha;
+  const prev = readLive(d.ledger, row.project, row.env);
+  const prevSha = prev && prev.sha !== "" ? prev.sha : row.prevSha;
   d.ledger.setMeta(liveMetaKey(row.project, row.env), { sha: sha ?? "", digests, deployId: row.id, at: now }, now);
   if (sha) {
     d.ledger.recordDeploySeen(row.project, row.folder, prevSha, sha, now, row.manifest.fromBranch, { env: row.env, by: "neo", deployId: row.id, digests });
   }
+}
+
+const versionShows = (seen: string, sha: string): boolean => seen.length >= 7 && (sha.startsWith(seen) || seen.startsWith(sha));
+
+/** An open `version_unconfirmed` item clears when the version URL shows the sha, or a newer deploy took over (spec §10.4). */
+async function recheckVersions(d: DeployRunnerDeps): Promise<void> {
+  if (!d.fetchVersion) return;
+  try {
+    for (const project of d.ledger.attentionProjects("deploy")) {
+      for (const item of d.ledger.attentionRows(project, "deploy")) {
+        if (item.kind !== "version_unconfirmed" || item.resolvedAt !== undefined) continue;
+        const dep = d.ledger.deployById(Number(item.key));
+        if (!dep) { resolveItem(d, { id: Number(item.key), project }, "version_unconfirmed"); continue; }
+        const live = readLive(d.ledger, dep.project, dep.env);
+        if (live?.deployId !== undefined && live.deployId !== dep.id) { resolveItem(d, dep, "version_unconfirmed"); continue; }
+        const target = d.registry.target(dep.project, dep.env);
+        if (!target) continue;
+        let seen: string | undefined;
+        try { seen = await d.fetchVersion(target); } catch { seen = undefined; }
+        if (seen !== undefined && versionShows(seen.trim(), dep.sha)) resolveItem(d, dep, "version_unconfirmed");
+      }
+    }
+  } catch { /* a failed recheck leaves the item open */ }
 }
 
 async function checkVersion(d: DeployRunnerDeps, row: DeployRow): Promise<void> {
@@ -374,7 +414,7 @@ async function checkVersion(d: DeployRunnerDeps, row: DeployRow): Promise<void> 
   try { seen = await d.fetchVersion(target); } catch { seen = undefined; }
   if (seen === undefined) return;
   const s = seen.trim();
-  if (s.length >= 7 && (row.sha.startsWith(s) || s.startsWith(row.sha))) return;
+  if (versionShows(s, row.sha)) return;
   raise(d, row, "version_unconfirmed", `${row.project}/${row.env} still shows ${s.slice(0, 12)} after deploy #${row.id}`,
     "The health windows passed; the version URL still shows the old commit. Nothing was rolled back.", "low");
 }

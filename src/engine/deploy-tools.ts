@@ -14,6 +14,7 @@ import type { DeployRunner } from "./deploy-runner";
 import { MAX_LOGS_LINES, MAX_LOGS_SINCE_SEC, NAME_RE } from "./deploy-protocol";
 import { ENVIRONMENTS, type Environment } from "./deploy-types";
 import type { HostTransport } from "./host-transport";
+import { sourceAllowed } from "./incident-sources";
 import { redactUrls } from "./producers/probe";
 import type { ProjectRegistry } from "./project-registry";
 import { findSecret } from "./secret-patterns";
@@ -23,8 +24,13 @@ export interface DeployToolDeps {
   registry: Pick<ProjectRegistry, "host" | "target" | "targets" | "hosts">;
   transport: HostTransport;
   cfg: () => DeployCfg;
-  /** `observability.prodTelemetry`, read at each call. Absent = `"never"`: no staging or production log reaches a worker. */
+  /**
+   * `observability.prodTelemetry`, read at each call. Absent = `"never"`. Either way no staging or production log reaches a
+   * worker today: `"redacted"` needs the redaction layer (W2 T31), and `sourceAllowed` treats it as `"never"` until then.
+   */
   prodTelemetry?: () => "never" | "redacted";
+  /** True when the operator's first `/hosts check` of this host was done (the host has a row). A remote host is not contacted before. */
+  hostChecked: (host: string) => boolean;
   /** `observability.piiPatterns`: log lines matching one are withheld (with `findSecret`). Absent = none. */
   piiPatterns?: () => readonly RegExp[];
   now?: () => number;
@@ -53,6 +59,7 @@ const ENV = z.enum(ENVIRONMENTS);
 const PROJECT_ARG = z.string().optional().describe("the project (default: this session's project; a project session may name only its own)");
 const SHORT_HEX = 12;
 const MS_MIN = 60_000;
+const RANK: Record<Environment, number> = { dev: 0, staging: 1, prod: 2 };
 
 type Reply = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 const reply = (text: string, isError = false): Reply => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text }] });
@@ -130,7 +137,10 @@ export function deployTools(d: DeployToolDeps, o: DeployToolOpts): SdkMcpToolDef
     const t = d.registry.target(project, env);
     if (!t) return refuse(`${clean(project)} has no ${env} environment.`);
     const host = d.registry.host(t.host);
-    return host ? { host, project } : refuse(`The host of ${clean(project)} ${env} is not known.`);
+    if (!host) return refuse(`The host of ${clean(project)} ${env} is not known.`);
+    // Spec §2: the operator's first `/hosts check` is the consent for any contact with a remote host.
+    if (host.ssh && !d.hostChecked(host.name)) return refuse(`The host of ${clean(project)} ${env} has not been checked by the operator yet; no host is contacted before that.`);
+    return { host, project };
   };
 
   const health = tool(
@@ -160,7 +170,7 @@ export function deployTools(d: DeployToolDeps, o: DeployToolOpts): SdkMcpToolDef
 
   const logs = tool(
     "deploy_logs",
-    "Read recent log lines of one service on an environment's host. Development only unless the operator has turned redacted production telemetry on; lines that look like secrets or personal data are withheld and counted. Bounded by the configured line and character limits.",
+    "Read recent log lines of one service on an environment's host. Development hosts only: staging and production logs are refused until the redaction layer exists. Lines that look like secrets or personal data are withheld and counted. Bounded by the configured line and character limits.",
     {
       project: PROJECT_ARG, env: ENV,
       service: z.string().regex(NAME_RE).describe("the service name"),
@@ -170,11 +180,14 @@ export function deployTools(d: DeployToolDeps, o: DeployToolOpts): SdkMcpToolDef
     (a: { project?: string; env: Environment; service: string; sinceMinutes?: number; lines?: number }) => guard(async () => {
       const p = projectOf(a.project, true);
       if ("refusal" in p) return p.refusal;
-      if (a.env !== "dev" && (d.prodTelemetry?.() ?? "never") !== "redacted") {
-        return refuse(`Refused: ${a.env} logs are off (observability.prodTelemetry is "never"). Ask the operator to read them, or use ${"`deploy_health`"}.`);
-      }
       const t = targetOf(p.project as string, a.env);
       if (!("host" in t)) return t;
+      // The stricter of the environment and its host: a dev environment on a prod host is prod (spec §4.2 rule 5).
+      const strict: Environment = RANK[t.host.env] > RANK[a.env] ? t.host.env : a.env;
+      const gate = sourceAllowed({ project: t.project, kind: "command", env: strict === "dev" ? "dev" : "prod" }, d.prodTelemetry?.() ?? "never");
+      if (!gate.ok) {
+        return refuse(`Refused: ${strict} logs are not readable by a worker (${gate.why}). Ask the operator to read them, or use ${"`deploy_health`"}.`);
+      }
       const cfg = d.cfg();
       const want = Math.min(a.lines ?? cfg.logs.maxLines, cfg.logs.maxLines);
       const r = await d.transport.call(t.host, "logs", {
@@ -208,7 +221,7 @@ export function deployTools(d: DeployToolDeps, o: DeployToolOpts): SdkMcpToolDef
     "Propose a deploy (or a rollback) of one environment. This only files a proposal: the operator approves or rejects it on its card, and nothing changes on the server before that. The engine checks the image and the verification first and tells you the first check that fails. You cannot approve, start, cancel or roll back a deploy.",
     {
       project: PROJECT_ARG, env: ENV,
-      ref: z.string().optional().describe('a commit, branch or "ready" (the newest verified commit); default "ready"'),
+      ref: z.string().optional().describe('a commit sha (full, or at least 7 hex characters) or "ready" (the newest verified commit); default "ready". A branch, a tag or HEAD~1 is refused.'),
       services: z.array(z.string().regex(NAME_RE)).optional().describe("only these services (default: the environment's)"),
       kind: z.enum(["deploy", "rollback"]).optional(),
       reason: z.string().describe("why, in one or two plain sentences"),

@@ -56,16 +56,27 @@ export function knownHostsLine(host: HostEntry): string {
   return lines.join("\n");
 }
 
-/** Writes `<dir>/<host name>` for every remote host. Host names are validated so a name cannot leave the folder. */
-export function writeKnownHosts(dir: string, hosts: readonly HostEntry[]): void {
+export interface SkippedHost { host: string; why: string }
+
+/** Writes `<dir>/<host name>` for every remote host. A name that is not safe as a file name (or a file that cannot be
+ *  written) skips THAT host with one report; the other hosts are still written. The skipped hosts are returned. */
+export function writeKnownHosts(dir: string, hosts: readonly HostEntry[], report?: (s: SkippedHost) => void): SkippedHost[] {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const skipped: SkippedHost[] = [];
   for (const h of hosts) {
     if (h.local || !h.ssh) continue;
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(h.name)) throw new Error(`host name not safe for a file name: ${h.name}`);
-    const file = join(dir, h.name);
-    writeFileSync(file, `${knownHostsLine(h)}\n`, { mode: 0o600 });
-    chmodSync(file, 0o600);
+    try {
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(h.name)) throw new Error(`host name not safe for a file name: ${h.name}`);
+      const file = join(dir, h.name);
+      writeFileSync(file, `${knownHostsLine(h)}\n`, { mode: 0o600 });
+      chmodSync(file, 0o600);
+    } catch (err) {
+      const s = { host: h.name, why: err instanceof Error ? err.message : String(err) };
+      skipped.push(s);
+      try { report?.(s); } catch { /* a failing report does not stop the other hosts */ }
+    }
   }
+  return skipped;
 }
 
 /** The key must be a regular file, owned by the engine's user, with no group or other bits. */

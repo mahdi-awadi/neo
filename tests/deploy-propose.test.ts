@@ -140,6 +140,16 @@ describe("refusals of spec 8.2 steps 1-3 (AC 5.5.1)", () => {
     h.ledger.upsertHostStatus("prod-1", { shimVersion: "0.9.0" }, NOW);
     expect((await h.runner.propose(input({ ref: SHA }), OP)).text).toContain("older than");
   });
+  test("the shim version compare is the heartbeat's: a leading v is read, a 4-part or suffixed version too (review 24)", async () => {
+    withEvidence();
+    for (const v of ["v1.2.0", "1.2.0-rc1", "1.10.0"]) {
+      h.ledger.upsertHostStatus("prod-1", { shimVersion: v }, NOW);
+      const r = await h.runner.propose(input({ ref: SHA }), OP);
+      expect(r.text).not.toContain("older than");
+    }
+    h.ledger.upsertHostStatus("prod-1", { shimVersion: "v0.9.0" }, NOW);
+    expect((await h.runner.propose(input({ ref: SHA }), OP)).text).toContain("older than");
+  });
   test("an open host_mismatch item from the heartbeat refuses (AC 5.1.4); a resolved one does not", async () => {
     withEvidence();
     const id = h.ledger.insertAttention({
@@ -386,6 +396,23 @@ describe("approval (spec 8.3; AC 5.5.5)", () => {
     const rej = await h.runner.answer(id, ans(id, { action: "reject" }));
     expect(rej.ok).toBe(false);
   });
+  test("approve while the deploy is frozen is refused with a clear reply, and the row stays proposed (review 23)", async () => {
+    h.runner.freeze(true, "neo");
+    const r = await h.runner.answer(id, ans(id));
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("frozen");
+    expect(r.text).toContain("/deploy resume");
+    expect(h.ledger.deployById(id)!.state).toBe("proposed");
+    h.runner.freeze(false, "neo");
+    expect((await h.runner.answer(id, ans(id))).ok).toBe(true);
+  });
+  test("approve while the host is frozen is refused too", async () => {
+    h.ledger.freezeHost("prod-1", "unknown host op", NOW);
+    const r = await h.runner.answer(id, ans(id));
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("frozen");
+    expect(h.ledger.deployById(id)!.state).toBe("proposed");
+  });
   test("reject and cancel finish the row and edit the card", async () => {
     expect((await h.runner.answer(id, ans(id, { action: "reject" }))).ok).toBe(true);
     expect(h.ledger.deployById(id)!.state).toBe("rejected");
@@ -490,11 +517,16 @@ describe("rollback proposals, freeze, adopt and status", () => {
     h.runner.freeze(true, "neo");
     expect(h.runner.status("shop", "prod").frozen).toBe(true);
     expect(h.runner.status().targets).toHaveLength(1);
-    expect(h.runner.adopt("shop", "prod", "neo")).toContain("No running image digests");
+    expect(h.runner.adopt("shop", "prod", "neo")).toMatchObject({ ok: false, text: expect.stringContaining("No running image digests") });
     h.ledger.upsertHostStatus("prod-1", {
       status: statusData({ projects: { shop: { backup: true, services: [{ name: "api", repo: "r", image: `ghcr.io/acme/shop-api@${D("e")}` }] } } }),
     }, NOW);
-    expect(h.runner.adopt("shop", "prod", "neo")).toContain("live version");
+    expect(h.runner.adopt("shop", "prod", "telegram:42")).toMatchObject({ ok: true, text: expect.stringContaining("live version") });
+    // the live record is consistent: the adopted images and no sha of the old images (review 20)
+    expect(h.ledger.getMeta(liveMetaKey("shop", "prod"))!.value).toMatchObject({ sha: "", digests: { api: `ghcr.io/acme/shop-api@${D("e")}` } });
+    const ev = h.ledger.listEvents({ kind: "deploy_adopted" });
+    expect(ev).toHaveLength(1);
+    expect(ev[0]!.data).toMatchObject({ project: "shop", env: "prod", by: "telegram:42", services: ["api"] });
     expect((h.ledger.getMeta(liveMetaKey("shop", "prod"))!.value as { digests: object }).digests).toEqual({ api: `ghcr.io/acme/shop-api@${D("e")}` });
   });
   test("propose never throws: a throwing git is a refusal", async () => {

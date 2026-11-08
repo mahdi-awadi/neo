@@ -109,7 +109,13 @@ export function opIdFor(id: number, step: DeployStep, attempt: number): string {
 }
 
 const wait = (why: string, at?: number): MachineAction => (at === undefined ? { do: "wait", why } : { do: "wait", why, at });
-const FINAL: readonly DeployState[] = ["live", "rolled_back", "failed", "rejected", "expired", "superseded", "cancelled"];
+/** The one list of final states (no way out): the stepper, the card taps and this machine all read it. */
+export const FINAL_STATES: readonly DeployState[] = ["live", "rolled_back", "failed", "rejected", "expired", "superseded", "cancelled"];
+
+/** The one revision-label rule (spec §8.2 step 6): the label equals the sha, or is a prefix of it at least 7 long. */
+export function revisionMatches(revision: string, sha: string): boolean {
+  return revision === sha || (revision.length >= 7 && sha.startsWith(revision));
+}
 
 function isRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x);
@@ -125,7 +131,7 @@ function pullMismatch(result: unknown, m: DeployManifest): string | undefined {
   for (const svc of want) {
     const e = pulled[svc];
     if (!isRecord(e) || e.image !== m.images[svc]) return `pulled digest differs from the manifest for ${svc}`;
-    if (e.revision !== undefined && e.revision !== m.sha) return `image revision label differs from the commit for ${svc}`;
+    if (e.revision !== undefined && !(typeof e.revision === "string" && revisionMatches(e.revision, m.sha))) return `image revision label differs from the commit for ${svc}`;
   }
   return undefined;
 }
@@ -256,7 +262,8 @@ function verifyingAction(row: MachineRow, f: MachineFacts, cfg: MachineCfg, deps
   }
   if (f.hostReached === false) return unreachable(row, f, cfg);
   const w = windowState(row, f, cfg.verify.windowMs, cfg);
-  if (w.gap && !w.over) {
+  // A gap restarts the window whether or not the window is over: an outage past the window end proves nothing.
+  if (w.gap) {
     return { do: "move", to: "verifying", step, reason: "sample gap; the window restarts", patch: { windowStartedAt: f.now } };
   }
   const index = step === "window1" ? 0 : 1;
@@ -296,7 +303,7 @@ function rollingBackAction(row: MachineRow, f: MachineFacts, cfg: MachineCfg, de
   }
   if (f.hostReached === false) return unreachable(row, f, cfg);
   const w = windowState(row, f, cfg.verify.rollbackWindowMs, cfg);
-  if (w.gap && !w.over) return { do: "move", to: "rolling_back", step, reason: "sample gap; the window restarts", patch: { windowStartedAt: f.now } };
+  if (w.gap) return { do: "move", to: "rolling_back", step, reason: "sample gap; the window restarts", patch: { windowStartedAt: f.now } };
   if (w.inWin.length === 0) {
     return w.over ? { do: "move", to: "rollback_failed", reason: "no samples after the rollback" } : sampleOrWait(f, cfg, undefined);
   }
@@ -327,7 +334,7 @@ function decide(row: MachineRow, f: MachineFacts, cfg: MachineCfg, deps: Machine
     case "rolling_back": return rollingBackAction(row, f, cfg, deps);
     case "needs_operator": return wait("waiting for the operator");
     case "rollback_failed": return wait("rollback failed; waiting for the operator");
-    default: return wait(FINAL.includes(row.state) ? "final" : "unknown state");
+    default: return wait(FINAL_STATES.includes(row.state) ? "final" : "unknown state");
   }
 }
 

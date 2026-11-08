@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEPLOY_STATES, type DeployManifest, type DeployState, type HealthSample, type WindowVerdict } from "../src/engine/deploy-types";
 import {
-  canTransition, FAIL_CLOSED_DEPS, nextAction, opIdFor, TRANSITIONS, type MachineAction, type MachineCfg, type MachineDeps,
+  canTransition, FAIL_CLOSED_DEPS, FINAL_STATES, nextAction, opIdFor, revisionMatches, TRANSITIONS, type MachineAction, type MachineCfg, type MachineDeps,
   type MachineFacts, type MachineRow,
 } from "../src/engine/deploy-machine";
 
@@ -127,6 +127,21 @@ describe("deploying: pull", () => {
     const result = { pulled: { app: { image: D1, revision: "c0ffee" } } };
     expect(nextAction(r(), facts({ job: job("done", id, { result }) }), cfg)).toMatchObject({ do: "move", to: "deploying", step: "up" });
   });
+  test("the label rule is the spec's: the full sha or a prefix of 7 or more (review 16)", () => {
+    const sha = "c0ffee1234567890c0ffee1234567890c0ffee12";
+    expect(revisionMatches(sha, sha)).toBe(true);
+    expect(revisionMatches(sha.slice(0, 7), sha)).toBe(true);
+    expect(revisionMatches(sha.slice(0, 6), sha)).toBe(false);
+    expect(revisionMatches("deadbee", sha)).toBe(false);
+    const m = manifest({ sha });
+    const ok7 = { pulled: { app: { image: D1, revision: sha.slice(0, 7) } } };
+    const bad = { pulled: { app: { image: D1, revision: "deadbee" } } };
+    expect(nextAction(r({ manifest: m }), facts({ job: job("done", id, { result: ok7 }) }), cfg)).toMatchObject({ to: "deploying", step: "up" });
+    expect(nextAction(r({ manifest: m }), facts({ job: job("done", id, { result: bad }) }), cfg)).toMatchObject({ to: "failed" });
+  });
+  test("FINAL_STATES is the states with no way out", () => {
+    for (const s of DEPLOY_STATES) expect(FINAL_STATES.includes(s)).toBe(TRANSITIONS[s].length === 0);
+  });
   test("migrations -> backup then migrate then up", () => {
     const m = manifest({ migrations: ["001.sql"] });
     const result = { pulled: { app: { image: D1 } } };
@@ -246,6 +261,13 @@ describe("verifying", () => {
     const a = nextAction(v(), at(10_000 + 31_000 * 3 + 1000, [ok(11_000)]), cfg, verdictDeps(good, after("live")));
     expect(a).toMatchObject({ to: "verifying", step: "window1", patch: { windowStartedAt: 10_000 + 31_000 * 3 + 1000 } });
   });
+  test("an outage past the window end restarts the window instead of judging it (review 11)", () => {
+    const now = 10_000 + W + 200_000;
+    const a = nextAction(v(), at(now, [ok(11_000)]), cfg, verdictDeps(good, after("live")));
+    expect(a).toMatchObject({ do: "move", to: "verifying", step: "window1", patch: { windowStartedAt: now } });
+    const none = nextAction(v(), at(now, []), cfg, verdictDeps(good, after("live")));
+    expect(none).toMatchObject({ do: "move", to: "verifying", patch: { windowStartedAt: now } });
+  });
   test("a gap of exactly sampleGapRestart x sampleMs does not restart", () => {
     const a = nextAction(v(), at(11_000 + 90_000, [ok(11_000)]), cfg, verdictDeps(good, after("live")));
     expect(a.do).not.toBe("move");
@@ -314,6 +336,11 @@ describe("rolling_back", () => {
     expect(nextAction(w, facts({ now: 50_000, samples: [ok(40_000)] }), cfg, verdictDeps({ kind: "severe", reasons: ["x"] }, () => "live")))
       .toMatchObject({ to: "rollback_failed" });
     expect(nextAction(w, facts({ now: 50_000, samples: [ok(40_000)] }), cfg, deps).do).toBe("wait");
+  });
+  test("rb_window: an outage past the window end restarts the window (review 11)", () => {
+    const w = r({ step: "rb_window", windowStartedAt: 10_000 });
+    const now = 10_000 + 300_000 + 200_000;
+    expect(nextAction(w, facts({ now, samples: [ok(11_000)] }), cfg, deps)).toMatchObject({ to: "rolling_back", step: "rb_window", patch: { windowStartedAt: now } });
   });
   test("rb_window: a soft verdict does not fail a rollback; no samples at the end fail it", () => {
     const w = r({ step: "rb_window", windowStartedAt: 10_000 });

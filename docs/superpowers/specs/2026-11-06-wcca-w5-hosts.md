@@ -488,6 +488,9 @@ Example values only (documentation addresses and domains):
 9. A project with `environments` ignores its top-level `deployedVersionUrl`, `deployedVersionPath`, `healthUrl` and
    `deployBranch`, with one warning. Without `environments` the project behaves exactly as today.
 10. `primary`: the environment marked `primary: true`, else `prod` when declared, else the only environment, else none.
+11. A project may have only one environment per host. The shim knows only the project name, so a second environment of one
+    project on one host would replace the first one's containers. The stricter environment stays (`prod`, then `staging`,
+    then `dev`); the weaker one is dropped with one line.
 
 ### 4.3 What the registry is not (the W6.1 contract)
 
@@ -843,6 +846,10 @@ command returns that sentence:
    from the W1 claims of `ready` orders whose verified diff touched each file: all `backward` → `backward`; any
    `forward_only` → `forward_only`; a file with no claim, or no known live sha → `unknown`; no files → `none`.
    Migrations present (or `unknown`) and the host config has no `backup` → refused ("configure a backup command first").
+
+    *Note (built state):* the claim source is not wired yet. `claimsFor` returns no claims, so every migration file counts as
+    "no claim" and the compatibility is `unknown` (forward-only). This fails closed: the card says Neo will not roll back by
+    itself. A `backward` result needs a later step that maps the W1 claims of `ready` orders to files.
 8. **Evidence:** a verification with result `pass`, `head_sha = sha` and the project's current accepted policy hash
    (`findEvidence`). Found → `proposed`. Not found → `checking`: `verifyRevision` runs in the background (W1's per-repo
    slot); on `pass` → `proposed` and the card; otherwise → `failed` with the verification's reason as one thread line,

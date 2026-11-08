@@ -1,7 +1,8 @@
 // The one registry of hosts and environments (ADR-0095, W5 spec 3.3 and 4; W6.1 joins it as `catalog?`, never set by W5).
 // Pure over the engine's own config plus an injected secret-path check: it reads no file and never looks in a project
 // folder, so nothing a project says can change where prod is, who owns a target or which names are production.
-// Each rule of spec 4.2 drops exactly one bad entry and adds one line to problems(). There is no setter.
+// Each rule of spec 4.2 drops exactly one bad entry and adds one line to problems(). There is no setter: every value handed
+// out is a frozen entry or a fresh copy, so a caller cannot change what the registry says (AC 6.1.2).
 import { isAbsolute, join } from "node:path";
 import type { RawEnvironment, RawHost, RegistryCfg } from "./deploy-cfg";
 import { ENVIRONMENTS, type DeployTarget, type Environment, type HostEntry } from "./deploy-types";
@@ -86,7 +87,10 @@ export function createProjectRegistry(
   const envs = new Map<string, Map<Environment, RawEnvironment>>();
   for (const [project, p] of Object.entries(cfg.projects)) {
     const kept = new Map<Environment, RawEnvironment>();
-    for (const [envName, e] of Object.entries(p.environments ?? {})) {
+    const hostUsedBy = new Map<string, Environment>();
+    // Stricter first, so rule 11 keeps the stricter environment and drops the weaker one, whatever the config order.
+    const listed = Object.entries(p.environments ?? {}).sort(([a], [b]) => (isEnv(b) ? RANK[b] : -1) - (isEnv(a) ? RANK[a] : -1));
+    for (const [envName, e] of listed) {
       if (!isEnv(envName)) { bad(`project ${project}: unknown environment ${envName}; dropped`); continue; }
       const at = `project ${project} environment ${envName}`;
       const host = e.host ? hosts.get(e.host) : undefined;
@@ -96,6 +100,10 @@ export function createProjectRegistry(
       if (host.local && envName !== "dev") { bad(`${at}: only a dev environment may use the local host; dropped`); continue; }
       if (host.local && e.owner === "neo") { bad(`${at}: owner "neo" is refused on the local host; dropped`); continue; }
       if (!/\{sha7?\}/.test(e.imageTag)) { bad(`${at}: imageTag must contain {sha} or {sha7}; dropped`); continue; }
+      // rule 11: the shim knows only the project name, so a second environment of one project on one host would replace the first one's containers
+      const taken = hostUsedBy.get(host.name);
+      if (taken) { bad(`${at}: host ${host.name} already has the ${taken} environment of this project (one environment per project per host); dropped`); continue; }
+      hostUsedBy.set(host.name, envName);
       const domains: string[] = [];
       for (const raw of e.domains) {
         const n = normalizeHostName(raw);
@@ -159,7 +167,7 @@ export function createProjectRegistry(
   };
   for (const h of hosts.values()) {
     if (h.env === "dev") continue;
-    for (const n of [h.ssh?.address, ...h.addresses, ...h.aliases]) if (n) addName(n, { env: h.env, host: h.name });
+    for (const n of [h.name, h.ssh?.address, ...h.addresses, ...h.aliases]) if (n) addName(n, { env: h.env, host: h.name });
     for (const c of h.dockerContexts) endpoints.dockerContexts.set(c, h.env);
     for (const c of h.kubeContexts) endpoints.kubeContexts.set(c, h.env);
   }
@@ -173,17 +181,47 @@ export function createProjectRegistry(
     }
   }
 
+  const urlHost = (u: string | undefined): string | undefined => {
+    if (!u) return undefined;
+    try { return new URL(u).hostname || undefined; } catch { return undefined; }
+  };
+  for (const [project, m] of envs) {
+    for (const [env, e] of m) {
+      if (env === "dev") continue;
+      for (const u of [e.deployedVersionUrl, e.healthUrl]) {
+        const n = urlHost(u);
+        if (n) addName(n, { env, host: e.host!, project });
+      }
+    }
+  }
+
   const frozenProblems: readonly string[] = Object.freeze([...problems]);
+  for (const h of hosts.values()) {
+    for (const a of [h.addresses, h.aliases, h.dockerContexts, h.kubeContexts]) Object.freeze(a);
+    if (h.ssh) Object.freeze(h.ssh);
+    Object.freeze(h);
+  }
   const frozenHosts: readonly HostEntry[] = Object.freeze([...hosts.values()]);
+  const freezeTarget = (t: DeployTarget): DeployTarget => {
+    Object.freeze(t.domains);
+    Object.freeze(t.prodConfigGlobs);
+    return Object.freeze(t);
+  };
+  const endpointsCopy = (): EndpointSet => ({
+    names: new Map([...endpoints.names].map(([k, v]) => [k, Object.freeze({ ...v })])),
+    suffixes: Object.freeze(endpoints.suffixes.map((x) => Object.freeze({ ...x }))) as EndpointSet["suffixes"],
+    dockerContexts: new Map(endpoints.dockerContexts),
+    kubeContexts: new Map(endpoints.kubeContexts),
+  });
   const local = localName ? hosts.get(localName) : undefined;
   return Object.freeze({
     localEnv: (): "dev" | "staging" => (local?.env === "staging" ? "staging" : "dev"),
     hosts: () => frozenHosts,
     host: (name: string) => hosts.get(name),
-    targets: (project: string) => targetsOf(project),
-    target: (project: string, env: Environment) => targetsOf(project).find((t) => t.env === env),
+    targets: (project: string) => Object.freeze(targetsOf(project).map(freezeTarget)),
+    target: (project: string, env: Environment) => { const t = targetsOf(project).find((x) => x.env === env); return t ? freezeTarget(t) : undefined; },
     primaryEnv: primaryOf,
-    endpoints: () => endpoints,
+    endpoints: endpointsCopy,
     problems: () => frozenProblems,
   });
 }

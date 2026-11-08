@@ -197,6 +197,14 @@ function parseDate(field: "since" | "until", s: string, now: number): DateParse 
 interface Resolved { from: WindowEnd; to: WindowEnd; fromSha?: string }
 const err = (error: string): { error: string } => ({ error });
 
+/** The migration globs of a folder: the accepted policy's `paths.migration`, else the fallback (`whatChanged.migrationGlobs`). The one lookup. */
+export function migrationGlobsOf(ledger: Pick<Ledger, "acceptedPolicy">, folder: string, fallback: readonly string[]): string[] {
+  const policy = ledger.acceptedPolicy(folder);
+  const paths = isRec(policy?.body) && isRec(policy.body.paths) ? policy.body.paths : {};
+  const polMig = Array.isArray(paths.migration) && paths.migration.length > 0 && paths.migration.every((x) => typeof x === "string") ? (paths.migration as string[]) : undefined;
+  return polMig ?? [...fallback];
+}
+
 export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Promise<WhatChanged | { error: string }> {
   const notes: string[] = [];
   const now = d.now();
@@ -383,10 +391,7 @@ async function gitSections(i: WhatChangedInput, d: WhatChangedDeps, w: WhatChang
     files.push({ path, status, ...(counts.get(path) ?? {}) });
   }
 
-  const policy = d.ledger.acceptedPolicy(i.folder);
-  const paths = isRec(policy?.body) && isRec(policy.body.paths) ? policy.body.paths : {};
-  const polMig = Array.isArray(paths.migration) && paths.migration.length > 0 && paths.migration.every((x) => typeof x === "string") ? (paths.migration as string[]) : undefined;
-  const migGlobs = polMig ?? cfg.migrationGlobs;
+  const migGlobs = migrationGlobsOf(d.ledger, i.folder, cfg.migrationGlobs);
 
   const deps: DepChange[] = [];
   const locks: FileChange[] = [];

@@ -207,7 +207,7 @@ function rig(kind: string, key: string, facts: Record<string, string | number>) 
   const id = ledger.attentionRows("shop", "deploy")[0]!.id;
   const calls: string[][] = [];
   const deploy = {
-    adopt: (p: string, e: string, by: string) => (calls.push(["adopt", p, e, by]), `The running images of ${p}/${e} are now the live version.`),
+    adopt: (p: string, e: string, by: string) => (calls.push(["adopt", p, e, by]), { ok: true, text: `The running images of ${p}/${e} are now the live version.` }),
     acknowledge: (h: string, by: string) => (calls.push(["ack", h, by]), `host ${h}: acknowledged by ${by}; deploys are allowed again`),
   };
   return { ledger, id, calls, deps: { ledger, snoozeMs: 1000, deploy } };
@@ -223,7 +223,7 @@ test("Adopt calls the runner with the item's project and env, then resolves the 
 
 test("Adopt refused by the runner keeps the item; Adopt on another kind is refused", async () => {
   const r = rig("host_drift", "prod-1:shop:prod", { host: "prod-1", env: "prod", services: 1 });
-  r.deps.deploy.adopt = () => "A deploy of shop/prod is running; adopt after it ends.";
+  r.deps.deploy.adopt = () => ({ ok: false, text: "A deploy of shop/prod is running; adopt after it ends." });
   const out = await applyAttentionAction(r.deps, r.id, "adopt", 5000);
   expect(out.ok).toBe(false);
   expect(out.text).toContain("running");
@@ -231,6 +231,18 @@ test("Adopt refused by the runner keeps the item; Adopt on another kind is refus
   const o = rig("host_disk_low", "prod-1", { host: "prod-1", env: "prod", freeMb: 1, minMb: 2 });
   expect((await applyAttentionAction(o.deps, o.id, "adopt", 5000)).ok).toBe(false);
   expect(o.calls).toEqual([]);
+});
+
+test("Adopt decides on the structured result, not on the text; the real actor is passed (review 20)", async () => {
+  const r = rig("host_drift", "prod-1:shop:prod", { host: "prod-1", env: "prod", services: 1 });
+  r.deps.deploy.adopt = () => ({ ok: false, text: "The running images of shop/prod are not known." });
+  const refused = await applyAttentionAction(r.deps, r.id, "adopt", 5000);
+  expect(refused.ok).toBe(false);
+  expect(r.ledger.attentionById(r.id)!.resolvedAt).toBeUndefined();
+  const q = rig("host_drift", "prod-1:shop:prod", { host: "prod-1", env: "prod", services: 1 });
+  const done = await applyAttentionAction(q.deps, q.id, "adopt", 5000, "telegram:42");
+  expect(done.ok).toBe(true);
+  expect(q.calls).toEqual([["adopt", "shop", "prod", "telegram:42"]]);
 });
 
 test("Acknowledge calls the heartbeat with the host and resolves the item; a missing deploy wiring answers unavailable", async () => {

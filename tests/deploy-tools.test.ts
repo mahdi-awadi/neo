@@ -9,6 +9,7 @@ import { neoMcpServers, type DispatchDeps } from "../src/engine/dispatch";
 import { CONSULT_CHAT } from "../src/engine/consult";
 import { createMeter } from "../src/engine/budget";
 import { CUSTOMER_CHAT, REPLAY_CHAT } from "../src/engine/chats";
+import { DEPLOY_PROPOSE_TOOL, deployTools } from "../src/engine/deploy-tools";
 import { fakeTransport, type CallResult } from "../src/engine/host-transport";
 import { ingressToolDeps, type IngressDeps } from "../src/engine/ingress";
 import { openLedger } from "../src/engine/ledger";
@@ -35,7 +36,7 @@ const rawEnv = (host: string): RawEnvironment => ({
   host, owner: "neo", fromBranch: "main", domains: [], deployedVersionPath: "version", imageTag: "{sha7}", identity: "label", prodConfigGlobs: [],
 });
 const registry = () => createProjectRegistry(
-  { hosts: { "dev-1": rawHost("dev"), "prod-1": rawHost("prod") }, projects: { shop: { environments: { dev: rawEnv("dev-1"), prod: rawEnv("prod-1") } } } },
+  { hosts: { "dev-1": rawHost("dev"), "prod-1": rawHost("prod") }, projects: { shop: { environments: { dev: rawEnv("dev-1"), prod: rawEnv("prod-1") } }, blog: { environments: { dev: rawEnv("prod-1") } } } },
   { workRoot: "/work", isSecretPath: (p) => basename(dirname(p)) === ".ssh" },
 );
 const answer = (verb: "health" | "logs", data: unknown): CallResult => ({ ok: true, res: { v: 1, ok: true, verb, opId: "x", data, shim: { version: "1", build: "b" } } });
@@ -46,7 +47,7 @@ const HEALTH = {
 const PLANTED = ["hunter2", "hunter2"].join("");
 const SECRET_LINE = ["login with password", PLANTED, "for admin"].join("=");
 
-function build(over: { cfg?: Partial<DeployCfg>; logs?: string[]; prodTelemetry?: "never" | "redacted"; pii?: RegExp[]; fail?: boolean } = {}) {
+function build(over: { cfg?: Partial<DeployCfg>; logs?: string[]; prodTelemetry?: "never" | "redacted"; pii?: RegExp[]; fail?: boolean; checked?: (host: string) => boolean } = {}) {
   const proposals: Array<{ p: ProposeInput; c: Caller }> = [];
   const cfg: DeployCfg = { ...DEFAULT_DEPLOY_CFG, enabled: true, ...over.cfg };
   const transport = fakeTransport((_h, verb) => {
@@ -70,7 +71,7 @@ function build(over: { cfg?: Partial<DeployCfg>; logs?: string[]; prodTelemetry?
     status: () => view,
   };
   const deploy = {
-    runner, registry: registry(), transport, cfg: () => cfg, prodTelemetry: () => over.prodTelemetry ?? "never",
+    runner, registry: registry(), transport, cfg: () => cfg, hostChecked: over.checked ?? (() => true), prodTelemetry: () => over.prodTelemetry ?? "never",
     ...(over.pii ? { piiPatterns: () => over.pii as RegExp[] } : {}), now: () => t,
   };
   const deps: DispatchDeps = {
@@ -203,14 +204,48 @@ describe("deploy_logs", () => {
     expect(r).toContain("cut to the limit");
     expect(r.split("\n").slice(1).join("\n").length).toBeLessThanOrEqual(40);
   });
-  test("under redacted, secret and personal-data lines are withheld and counted", async () => {
-    const b = build({ prodTelemetry: "redacted", pii: [/\bssn=\d+/], logs: ["ok one", SECRET_LINE, "user ssn=123456789 seen", "ok two https://x.test/p?token=abc"] });
-    const r = text(await call(worker(b.deps), "deploy_logs", { env: "prod", service: "api" }));
-    expect(r).toContain("2 withheld");
-    expect(r).toContain("ok one");
+  test("under redacted, prod logs are still refused: the redaction layer is not built, so redacted behaves as never", async () => {
+    const b = build({ prodTelemetry: "redacted", logs: ["ok one", "ok two"] });
+    const r = await call(worker(b.deps), "deploy_logs", { env: "prod", service: "api" });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("redaction layer");
+    expect(text(r)).not.toContain("ok one");
+    expect(b.transport.calls).toHaveLength(0);
+  });
+  test("a dev environment on a prod host is prod: refused under redacted too, no host call", async () => {
+    const b = build({ prodTelemetry: "redacted", logs: ["secret-free line"] });
+    const co = neoMcpServers(b.deps, 7, { dispatch: true, folder: "/work/company", sessionId: "c1", orderId: "oc" });
+    const r = await call(co, "deploy_logs", { project: "blog", env: "dev", service: "api" });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain("prod logs");
+    expect(b.transport.calls).toHaveLength(0);
+    const ok = await call(co, "deploy_logs", { project: "shop", env: "dev", service: "api" });
+    expect(ok.isError).toBeUndefined();
+  });
+  test("dev logs still withhold secret lines", async () => {
+    const b = build({ logs: ["ok one", SECRET_LINE, "ok two https://x.test/p?token=abc"] });
+    const r = text(await call(worker(b.deps), "deploy_logs", { env: "dev", service: "api" }));
+    expect(r).toContain("1 withheld");
     expect(r).not.toContain(PLANTED);
-    expect(r).not.toContain("123456789");
     expect(r).not.toContain("token=abc");
+  });
+});
+
+describe("the first host check is the consent for any contact (spec §2)", () => {
+  test("health and logs are refused with no host call until the host has a row", async () => {
+    const b = build({ checked: () => false });
+    for (const [n, a] of [["deploy_health", { env: "prod" }], ["deploy_logs", { env: "dev", service: "api" }]] as const) {
+      const r = await call(worker(b.deps), n, a);
+      expect(r.isError).toBe(true);
+      expect(text(r)).toContain("not been checked");
+    }
+    expect(b.transport.calls).toHaveLength(0);
+  });
+  test("once the host is checked the call goes through", async () => {
+    const seen: string[] = [];
+    const b = build({ checked: (h) => { seen.push(h); return true; } });
+    expect((await call(worker(b.deps), "deploy_health", { env: "prod" })).isError).toBeUndefined();
+    expect(seen).toEqual(["prod-1"]);
   });
 });
 
@@ -224,6 +259,12 @@ describe("deploy_propose", () => {
       p: { project: "shop", env: "prod", reason: "fix rounding", ref: "ready", services: ["api"], breakGlass: { reason: "because" } },
       c: { kind: "worker", project: "shop", sessionId: "s1", orderId: "o1", customerDriven: false },
     });
+  });
+  test("the ref text says a sha or ready, and that a branch is refused", () => {
+    const t = deployTools(build().deploy, { project: "shop", folder: "/work/shop", isCompany: false, proposeAllowed: true, customerDriven: () => false });
+    const ref = (t.find((x) => x.name === DEPLOY_PROPOSE_TOOL) as unknown as { inputSchema: { ref: { description: string } } }).inputSchema.ref.description;
+    expect(ref).toContain("A branch, a tag or HEAD~1 is refused");
+    expect(ref).not.toContain("commit, branch");
   });
   test("a runner refusal is an error reply", async () => {
     const b = build();

@@ -57,8 +57,16 @@ describe("knownHostsLine / writeKnownHosts", () => {
     expect(readFileSync(join(dir, "prod-1"), "utf8")).toBe("10.0.0.5 ssh-ed25519 AAAAhostkey\n");
     expect(() => readFileSync(join(dir, "here"))).toThrow();
   });
-  test("refuses an unsafe host name", () => {
-    expect(() => writeKnownHosts(join(tmp(), "kh"), [{ ...host(), name: "../x" }])).toThrow();
+  test("an unsafe host name is skipped with one report; the other hosts are still written (review 21)", () => {
+    const dir = join(tmp(), "kh");
+    const reports: Array<{ host: string; why: string }> = [];
+    const skipped = writeKnownHosts(dir, [{ ...host(), name: "../x" }, host(), { ...host(), name: "prod-2" }], (s) => reports.push(s));
+    expect(skipped.map((s) => s.host)).toEqual(["../x"]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.why).toContain("not safe");
+    expect(readFileSync(join(dir, "prod-1"), "utf8")).toContain("ssh-ed25519");
+    expect(readFileSync(join(dir, "prod-2"), "utf8")).toContain("ssh-ed25519");
+    expect(() => readFileSync(join(dir, "..", "x"))).toThrow();
   });
 });
 
