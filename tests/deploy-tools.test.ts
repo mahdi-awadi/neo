@@ -204,11 +204,11 @@ describe("deploy_logs", () => {
     expect(r).toContain("cut to the limit");
     expect(r.split("\n").slice(1).join("\n").length).toBeLessThanOrEqual(40);
   });
-  test("under redacted, prod logs are still refused: the redaction layer is not built, so redacted behaves as never", async () => {
+  test("under redacted, prod logs are still refused: they are free text, and prod telemetry allows structured fields only (ADR-0087)", async () => {
     const b = build({ prodTelemetry: "redacted", logs: ["ok one", "ok two"] });
     const r = await call(worker(b.deps), "deploy_logs", { env: "prod", service: "api" });
     expect(r.isError).toBe(true);
-    expect(text(r)).toContain("redaction layer");
+    expect(text(r)).toContain("structured fields only");
     expect(text(r)).not.toContain("ok one");
     expect(b.transport.calls).toHaveLength(0);
   });

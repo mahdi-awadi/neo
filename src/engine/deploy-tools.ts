@@ -26,7 +26,7 @@ export interface DeployToolDeps {
   cfg: () => DeployCfg;
   /**
    * `observability.prodTelemetry`, read at each call. Absent = `"never"`. Either way no staging or production log reaches a
-   * worker today: `"redacted"` needs the redaction layer (W2 T31), and `sourceAllowed` treats it as `"never"` until then.
+   * worker through `deploy_logs`: they are free text, and `"redacted"` allows structured fields only (ADR-0087, `sourceAllowed`).
    */
   prodTelemetry?: () => "never" | "redacted";
   /** True when the operator's first `/hosts check` of this host was done (the host has a row). A remote host is not contacted before. */
@@ -170,7 +170,7 @@ export function deployTools(d: DeployToolDeps, o: DeployToolOpts): SdkMcpToolDef
 
   const logs = tool(
     "deploy_logs",
-    "Read recent log lines of one service on an environment's host. Development hosts only: staging and production logs are refused until the redaction layer exists. Lines that look like secrets or personal data are withheld and counted. Bounded by the configured line and character limits.",
+    "Read recent log lines of one service on an environment's host. Development hosts only: staging and production logs are free text, so they are refused (production telemetry allows structured fields only). Lines that look like secrets or personal data are withheld and counted. Bounded by the configured line and character limits.",
     {
       project: PROJECT_ARG, env: ENV,
       service: z.string().regex(NAME_RE).describe("the service name"),
