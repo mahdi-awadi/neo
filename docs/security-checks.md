@@ -86,6 +86,20 @@ that is missing or not executable fails the hook with exit 1 (ADR-0051): commit 
 `/security-scan` (a Claude Code command) runs the push layer on the branch, triages, then the
 built-in `/security-review`.
 
+## Publication scope (ADR-0104)
+
+The push layer's Trivy misconfiguration scan reads the complete raw Git tree of every distinct
+positive pushed commit, including tracked files matching ignore or archive-export rules. Dirty
+working files and untracked research clones cannot replace those committed bytes. Each tree is
+mounted read-only at the original repository path so finding paths and fingerprints remain stable;
+all tip results feed the existing high/critical gate. Historical Gitleaks coverage is unchanged.
+
+Invalid revisions, missing Git objects, unsupported gitlinks and escaping or cyclic symlinks block
+snapshot preparation explicitly. No working-folder fallback is used. Full/nightly and baseline
+scans continue to inspect the working folder; local research findings there remain visible. This
+changes no scanner threshold, baseline fingerprint or existing scanner-outage policy. The installed
+kit must include the reviewed snapshot helper before its pre-push scan can use this correction.
+
 ## Per-project settings — `.security/config.json`
 
 | Key | Meaning |

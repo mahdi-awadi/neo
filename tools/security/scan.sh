@@ -188,10 +188,11 @@ run_osv() {
 }
 
 run_trivy_fs() { # scanners (the kit's rule packs quote example secrets: never scanned as project code)
-  docker run --rm -v "$repo:$repo:ro" -v neo-sec-trivy-cache:/root/.cache "$TRIVY_IMAGE" fs --quiet --format json \
+  local tree="${2:-$repo}" output="${3:-$work/trivy-fs.json}"
+  docker run --rm -v "$tree:$repo:ro" -v neo-sec-trivy-cache:/root/.cache "$TRIVY_IMAGE" fs --quiet --format json \
     --scanners "$1" --severity MEDIUM,HIGH,CRITICAL --skip-dirs node_modules --skip-dirs .git \
-    --skip-dirs "**/tools/security/rules" "$repo" > "$work/trivy-fs.json" 2>/dev/null || true
-  specs+=("trivy:$work/trivy-fs.json")
+    --skip-dirs "**/tools/security/rules" "$repo" > "$output" 2>/dev/null || true
+  specs+=("trivy:$output")
 }
 
 run_gosec() {
@@ -249,10 +250,17 @@ case "$mode" in
   push)
     # The commits not yet on any remote. The pre-push hook passes "<local sha>... --not --remotes".
     range="${1:-HEAD --not --remotes}"; read -ra logargs <<<"$range"
+    # Resolve and materialize before starting any scanner; a bad publication subject blocks.
+    bun "$SEC_KIT/push-snapshots.ts" "$repo" "$work/push-trees" "${logargs[@]}" > "$work/push-trees.manifest" || exit 1
     mapfile -t changed < <(git -C "$repo" log --name-only --format= --diff-filter=ACMR "${logargs[@]}" 2>/dev/null | sort -u)
     mapfile -t files < <(scannable "${changed[@]}")
     mapfile -t dfs < <(list_dockerfiles)
-    SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"; run_osv; run_trivy_fs misconfig; run_hadolint "${dfs[@]}"
+    SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"; run_osv
+    while IFS= read -r -d '' tip && IFS= read -r -d '' tree; do
+      echo "[security] trivy publication tree $tip"
+      run_trivy_fs misconfig "$tree" "$work/trivy-$tip.json"
+    done < "$work/push-trees.manifest"
+    run_hadolint "${dfs[@]}"
     printf '%s\n' "${changed[@]}" | grep -q '\.go$' && run_gosec
     rc=0; report push || rc=1; run_tests || rc=1; exit $rc ;;
   full|baseline)

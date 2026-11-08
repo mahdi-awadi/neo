@@ -12,6 +12,7 @@ case "$1" in
   info|rm) exit 0 ;;
   inspect) exit 1 ;;
   run)
+    if [[ " $* " == *" fs "* && "\${FAKE_TRIVY_SCOPE:-}" == 1 ]]; then bun "$FAKE_TRIVY_SCRIPT" "$@"; exit $?; fi
     if [[ " $* " == *" sh /kit/osv-go.sh "* ]]; then # the osv run with Go call analysis (ADR-0066)
       for a in "$@"; do
         if [[ "$a" == *upperdir=* ]]; then u="\${a#*upperdir=}"; u="\${u%%,*}"; (cd "$u" && find . -type l -printf 'upper-link %P -> %l\\n') >> "$FAKE_DOCKER_LOG"; fi
@@ -330,5 +331,96 @@ describe("post-edit hook: bounded scan, warns and lets the edit continue (#1194)
   });
   test("NEO_SCAN_TIMEOUT_S does not leak into the write-time bound", () => {
     expect(hook({ NEO_SCAN_TIMEOUT_S: "999" }).limits[0]).toBe("60");
+  });
+});
+
+
+// The external scanner is the only fake: Git, snapshot materialization, Docker argv, normalization
+// and the blocking decision run end to end. A committed unsafe file must remain a HIGH finding.
+const TRIVY_SCOPE_SCRIPT = `
+const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(2), target = args.at(-1);
+let source;
+for (let i=0;i<args.length;i++) if(args[i]==="-v" && args[i+1].endsWith(":"+target+":ro")) source=args[i+1].slice(0,-(target.length+4));
+if(!source) throw new Error("missing source mount");
+const files=[];
+function visit(dir,prefix="") { for(const name of fs.readdirSync(dir)) {
+ const rel=prefix+name, file=path.join(dir,name), stat=fs.lstatSync(file);
+ if(name===".git" || name==="node_modules" || rel==="tools/security/rules") continue;
+ if(stat.isDirectory()) visit(file,rel+"/");
+ else if(stat.isFile()) files.push({rel,unsafe:fs.readFileSync(file,"utf8").includes("NEO_TEST_UNSAFE")});
+}}
+visit(source);
+fs.appendFileSync(process.env.FAKE_DOCKER_LOG,"trivy-scope "+JSON.stringify({source,target,files})+"\\n");
+console.log(JSON.stringify({Results:files.filter(f=>f.unsafe).map(f=>({Target:path.join(target,f.rel),Misconfigurations:[{ID:"TEST-HIGH",Severity:"HIGH",Title:"unsafe committed configuration",Message:"unsafe committed configuration",CauseMetadata:{StartLine:1}}]}))}));
+`;
+function scopedScan() {
+  const s = setup([], {}, { FAKE_TRIVY_SCOPE: "1" });
+  const script = join(s.repo, ".security", "fake-trivy.cjs");
+  writeFileSync(script, TRIVY_SCOPE_SCRIPT);
+  const run = (...args: string[]) => {
+    // The fixture passes the scanner script through the existing controlled command environment.
+    const previous = process.env.FAKE_TRIVY_SCRIPT;
+    process.env.FAKE_TRIVY_SCRIPT = script;
+    try { return s.run(...args); } finally {
+      if (previous === undefined) delete process.env.FAKE_TRIVY_SCRIPT; else process.env.FAKE_TRIVY_SCRIPT = previous;
+    }
+  };
+  const git = (...args: string[]) => {
+    const p = Bun.spawnSync(["git", "-C", s.repo, ...args]);
+    if (p.exitCode) throw new Error(p.stderr.toString());
+    return p.stdout.toString().trim();
+  };
+  const commit = () => { git("add", "-A"); git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "change"); return git("rev-parse", "HEAD"); };
+  const scopes = () => s.log().split("\n").filter(l=>l.startsWith("trivy-scope ")).map(l=>JSON.parse(l.slice(12)));
+  const report = () => {
+    const name = require("node:fs").readdirSync(join(s.repo,".security/reports")).filter((n: string)=>n.startsWith("push-")).sort().at(-1);
+    return JSON.parse(readFileSync(join(s.repo,".security/reports",name),"utf8"));
+  };
+  return { ...s, run, git, commit, scopes, report };
+}
+
+describe("push Trivy committed tree", () => {
+  test("ignored local unsafe content is absent, while ordinary committed HIGH still blocks", () => {
+    const s=scopedScan();
+    writeFileSync(join(s.repo,".gitignore"),"research/\n.security/\n"); s.commit();
+    mkdirSync(join(s.repo,"research")); writeFileSync(join(s.repo,"research/Dockerfile"),"NEO_TEST_UNSAFE");
+    expect(s.run("push",s.repo,"HEAD --not --remotes").exitCode).toBe(0);
+    expect(s.scopes()[0].source).not.toBe(s.repo);
+    expect(s.scopes()[0].files.some((f: {rel:string})=>f.rel==="research/Dockerfile")).toBe(false);
+    writeFileSync(join(s.repo,"Dockerfile"),"NEO_TEST_UNSAFE"); s.commit();
+    expect(s.run("push",s.repo,"HEAD --not --remotes").exitCode).toBe(1);
+    expect(s.report().findings.some((f: {rule:string,file:string})=>f.rule==="TEST-HIGH"&&f.file==="Dockerfile")).toBe(true);
+  });
+  test("dirty work cannot hide committed HIGH, and tracked ignored/export-ignore paths remain scanned", () => {
+    const s=scopedScan();
+    writeFileSync(join(s.repo,".gitignore"),"ignored\n.security/\n"); writeFileSync(join(s.repo,".gitattributes"),"exported export-ignore\n");
+    writeFileSync(join(s.repo,"ignored"),"NEO_TEST_UNSAFE"); writeFileSync(join(s.repo,"exported"),"NEO_TEST_UNSAFE");
+    s.git("add","-f","ignored"); s.commit();
+    writeFileSync(join(s.repo,"ignored"),"safe working copy"); require("node:fs").rmSync(join(s.repo,"exported"));
+    expect(s.run("push",s.repo,"HEAD --not --remotes").exitCode).toBe(1);
+    expect(s.report().findings.filter((f: {rule:string})=>f.rule==="TEST-HIGH").map((f: {file:string})=>f.file).sort()).toEqual(["exported","ignored"]);
+  });
+  test("every tip report accumulates, fingerprints are stable, and Gitleaks keeps its exact range", () => {
+    const s=scopedScan(); writeFileSync(join(s.repo,".gitignore"),".security/\n");
+    writeFileSync(join(s.repo,"Dockerfile"),"NEO_TEST_UNSAFE"); const first=s.commit();
+    writeFileSync(join(s.repo,"Dockerfile"),"safe"); const second=s.commit();
+    s.git("update-ref","refs/remotes/origin/dev",first);
+    const range=first+" "+second+" "+first+" --not --remotes";
+    expect(s.run("push",s.repo,range).exitCode).toBe(1);
+    const findings=s.report().findings.filter((f:{rule:string})=>f.rule==="TEST-HIGH"); expect(findings).toHaveLength(1);
+    expect(s.scopes()).toHaveLength(2);
+    expect(s.log()).toContain("--log-opts="+range);
+    expect(s.run("push",s.repo,second+" "+first+" --not --remotes").exitCode).toBe(1);
+    expect(s.report().findings.filter((f:{rule:string})=>f.rule==="TEST-HIGH")[0].fingerprint).toBe(findings[0].fingerprint);
+    for(const scope of s.scopes()) expect(existsSync(scope.source)).toBe(false); // scan trap cleans snapshots
+  });
+  test("bad revisions block explicitly, and full/baseline retain the working-folder scope", () => {
+    const s=scopedScan();
+    const failed=s.run("push",s.repo,"not-a-revision --not --remotes");
+    expect(failed.exitCode).toBe(1); expect(failed.stderr.toString()).toContain("publication snapshot");
+    writeFileSync(join(s.repo,"local-Dockerfile"),"NEO_TEST_UNSAFE");
+    expect(s.run("full",s.repo).exitCode).toBe(1); expect(s.scopes().at(-1).source).toBe(s.repo);
+    expect(s.run("baseline",s.repo).exitCode).toBe(0); expect(s.scopes().at(-1).source).toBe(s.repo);
   });
 });
