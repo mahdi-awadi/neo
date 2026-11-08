@@ -22,7 +22,7 @@
 - One invalid hostname among valid names must not leave a partial grant or direct Docker fallback.
 - Literal dots must survive wrapper/SDK serialization without turning a hostname into nested configuration.
 - Non-repository folders need the network profile; read-only turns must never receive it.
-- Project lookup on resume/dispatch/loops must not inherit another project's opt-in.
+- Project lookup on resume/dispatch/loops must not inherit another project's opt-in; missing company identity must deny the new capability without crashing existing partial-config execution.
 - Combining direct Docker networking with a domain allowlist must fail rather than promise unenforced restrictions.
 
 ## Task 1: Validated policy and native profile
@@ -48,6 +48,7 @@ Interface: `RunDeps.codexNetworkDomains?: string[]` and its `codexWorkspaceFacto
 - [x] Prove read-only turns ignore the grant, failed preparation does not launch a client, and each writable turn prepares its own policy. Preserve existing native profile, Docker and planner behavior.
 - [x] Document the field, exact-host validation, default denial, Docker conflict, named-project scope, separate publication approval and new-launch requirement in `docs/CONFIG.md`.
 - [x] Run the changed targeted suites and `bunx tsc --noEmit`, review the diff and record actual results. Lead commits the propagation/documentation checkpoint.
+- [x] Repair the full-suite company-identity regression with failing-first coverage for missing, nonstring and blank `companyFolder` alongside configured domains: no network grant and no loop crash. Retain the existing P.6 partial-config test unchanged; rerun `tests/loops-w4.test.ts`, loop/wiring regressions and typecheck, then obtain final source review.
 
 ## Task 3: Review, supported activation and publication
 
@@ -66,4 +67,6 @@ Read-only investigation traced the restriction to `codex-workspace.ts` emitting 
 
 Core TDD logs `/tmp/neo-network-core-{red,ip-red,local-red,fallback-red,rpc-red,green}.log` demonstrate the initial missing capability and subsequent unsafe-form, Docker fallback and HTTP-method regressions failing before their fixes. Final core suite: 80 pass, 0 fail. Wiring final targeted suite: 13 pass, 0 fail, `/tmp/neo-network-wiring-final-full-methods.log`. Final typecheck exited 0, `/tmp/neo-network-final-typecheck.log`; frozen install exited 0, `/tmp/neo-network-final-install.log`. Lead inspected both diffs and test output. Planner final source and manual input/security review found no remaining must-fix issue; this is not a claim that the unavailable native `/security-review` tool ran.
 
-The exact full `bun test` run is still pending here; its result and publication blockers will be recorded before handoff. No publication or active-sandbox change follows from these local checkboxes.
+Initial implementation checkpoint: `b0541c99528c5b623706ed28f6f2bf8a8635628c`. The first exact full `bun test` exited 1: 7,453 pass, 18 skip, 247 fail, 1 error, 7,718 tests. Of the failures, 245 match the prior executor failures; two additional cases were the company-identity code defect below and a changeset integration test exceeding Bun’s 5-second deadline (5,142 ms), followed by a late assertion after cancellation. The unchanged isolated changeset case passed in 3,976 ms, so no state-machine defect has been established. The corrected-source full run is pending in `/tmp/neo-network-identity-full-tests.log`. No publication or active-sandbox change follows from these local checkboxes.
+
+The first integrated run exposed a new code regression at `src/engine/loops.ts:826`: company exclusion passed an absent `companyFolder` to `resolve`. The existing P.6 fixture at `tests/loops-w4.test.ts:122` intentionally supplies only worker/brief settings; `/tmp/neo-network-final-tests.log` records `ERR_INVALID_ARG_TYPE` before the loop worker starts. This is a source defect, separate from the previously known executor failures. The repair must fail closed for the new network capability while preserving the existing loop behavior; the targeted repair and renewed final planner/manual input-security review are complete. The new missing/empty/blank/nonstring identity regression went red then green; the original P.6 passes without fixture changes. Loop suites: 64 pass, 2 existing read-only-home executor failures, `/tmp/neo-network-identity-loops.log`; typecheck exited 0, `/tmp/neo-network-identity-typecheck.log`. Complete integrated verification remains open.

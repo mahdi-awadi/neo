@@ -823,7 +823,8 @@ function loopRunExtras(
     // The project name is the configured identity (as everywhere else in Neo), never a path-prefix
     // authorization. It selects only this loop's explicit capabilities.
     const codexDockerSocket = cfg.projects?.[basename(loop.folder)]?.codexDockerSocket;
-    const codexNetworkDomains = alwaysReadOnly || resolve(loop.folder) === resolve(cfg.companyFolder)
+    const companyFolder = typeof cfg.companyFolder === "string" && cfg.companyFolder.trim() ? cfg.companyFolder : undefined;
+    const codexNetworkDomains = alwaysReadOnly || !companyFolder || resolve(loop.folder) === resolve(companyFolder)
       ? undefined : cfg.projects?.[basename(loop.folder)]?.codexNetworkDomains;
     const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(codexDockerSocket ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
     if (asking && ledger && deps.postDecision && chatId !== undefined) {

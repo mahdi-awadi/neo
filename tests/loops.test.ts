@@ -351,6 +351,20 @@ test("company loop cannot inherit a same-named project network grant", async () 
   expect(seen?.codexNetworkDomains).toBeUndefined();
 });
 
+test("missing or malformed company identity leaves project networking closed while the loop still runs", async () => {
+  for (const companyFolder of [undefined, "", "   ", 7]) {
+    let seen: RunDeps | undefined;
+    await startScheduledLoop(remLoop("/home/eticket-v3"), {
+      chatId: 1, reply: () => {},
+      cfg: loopCfg({ companyFolder: companyFolder as unknown as string, projects: { "eticket-v3": { codexNetworkDomains: ["github.com"] } } }),
+      run: async (_o, _h, runDeps) => { seen = runDeps; return okRun(); },
+      check: async () => ({ met: false, detail: "run once" }),
+    });
+    expect(seen).toBeDefined();
+    expect(seen?.codexNetworkDomains).toBeUndefined();
+  }
+});
+
 test("/loop <name> on enables a scheduled loop via the store", () => {
   const replies: string[] = [];
   const enabled = new Map<string, boolean>();
