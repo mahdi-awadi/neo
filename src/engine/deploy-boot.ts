@@ -23,7 +23,7 @@ import { createHostHeartbeat, HOST_ATTENTION_PROJECT, reconcileKinds, type HostH
 import { sshTransport, writeKnownHosts, type HostTransport } from "./host-transport";
 import type { AttentionDraft, Ledger } from "./ledger";
 import { resolveImage as ociResolve, type OciDeps } from "./oci-client";
-import { BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, compilePolicy, type PolicyMatcher, type PolicyRow } from "./policy";
+import { BUILTIN_DEFAULT_EFFECT, BUILTIN_RULES, compilePolicy, emergencyPolicy, type CompiledPolicy, type PolicyMatcher, type PolicyRow } from "./policy";
 import { fetchDeployedSha, probeHealth } from "./producers/probe";
 import { createProjectRegistry, type ProjectRegistry } from "./project-registry";
 import { runCommand } from "./run-command";
@@ -89,11 +89,23 @@ export function reportRegistryProblems(ledger: Ledger, registry: ProjectRegistry
 
 /**
  * `ensureBuiltinRules`, then `setPolicy(compilePolicy(...))`. With `policy.prodRules` "off" and `neoEnv` off no policy is set (today's
- * verdicts). `recompile` is the closure `/rules` calls after each change. A compile that throws keeps the last good policy and
- * reports a fault. Observe-mode hits become `policy_match` events (the governor limits them to one per rule, folder and fingerprint
+ * verdicts). `recompile` is the closure `/rules` calls after each change. A compile that throws retries with the built-in rows only
+ * (event `policy_compile_failed`, item `policy_unavailable`); if that throws too, `enforce` installs `emergencyPolicy` and `observe`
+ * keeps none. A later good compile resolves the item. Observe-mode hits become `policy_match` events (the governor limits them to one per rule, folder and fingerprint
  * per `policy.observeEventEveryMs`).
  */
+function resolvePolicyUnavailable(ledger: Ledger, now: number): void {
+  try {
+    for (const row of ledger.attentionRows(HOST_ATTENTION_PROJECT, "deploy")) {
+      if (row.kind === "policy_unavailable" && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now });
+    }
+  } catch (e) {
+    faults.report("deploy.policyResolve", e);
+  }
+}
+
 export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry: ProjectRegistry; dataDir: string; now: () => number }): { recompile(): void } {
+  const failedStages = new Set<string>(); // one event per failing stage until a compile succeeds
   const recompile = (): void => {
     try {
       const policy = d.cfg.policy ?? DEFAULT_POLICY_CFG;
@@ -106,14 +118,51 @@ export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry:
         BUILTIN_RULES.map((name) => ({ ruleKey: name, matcher: { kind: "builtin", name }, effect: BUILTIN_DEFAULT_EFFECT[name] })),
         d.now(),
       );
-      const rows: PolicyRow[] = d.ledger.policyRows().map((r) => ({
-        key: r.ruleKey, origin: r.origin, matcher: r.matcher as PolicyMatcher, effect: r.effect, ...(r.project ? { project: r.project } : {}),
-      }));
       const remote = d.registry.hosts().find((h) => h.ssh);
-      const compiled = compilePolicy({
-        registry: d.registry, rows, cfg: policy, neoEnv,
-        engineOnlyPaths: [join(d.dataDir, "deploy")], deployUser: remote?.ssh?.user ?? "neo-deploy", workRoot: d.cfg.workRoot,
-      });
+      const compileWith = (builtinOnly: boolean): CompiledPolicy => {
+        const rows: PolicyRow[] = d.ledger.policyRows().filter((r) => !builtinOnly || r.origin === "builtin").map((r) => ({
+          key: r.ruleKey, origin: r.origin, matcher: r.matcher as PolicyMatcher, effect: r.effect, ...(r.project ? { project: r.project } : {}),
+        }));
+        return compilePolicy({
+          registry: d.registry, rows, cfg: policy, neoEnv,
+          engineOnlyPaths: [join(d.dataDir, "deploy")], deployUser: remote?.ssh?.user ?? "neo-deploy", workRoot: d.cfg.workRoot,
+        });
+      };
+      let compiled: CompiledPolicy | undefined;
+      let stage: string | undefined;
+      let failure: unknown;
+      try {
+        compiled = compileWith(false);
+      } catch (e) {
+        failure = e;
+        stage = "operator_rows"; // the operator rows are the likely bad input: retry with the built-ins only
+        try {
+          compiled = compileWith(true);
+        } catch (e2) {
+          stage = "builtin_rows";
+          failure = e2;
+        }
+      }
+      if (stage !== undefined) {
+        faults.report("deploy.policy", failure);
+        const first = !failedStages.has(stage);
+        failedStages.add(stage);
+        if (first) d.ledger.recordEvent("policy_compile_failed", { data: { stage, error: errText(failure).slice(0, 200) } });
+        // Enforce with nothing compiled must still refuse remote reach; observe never changes a verdict, so it keeps no policy.
+        compiled ??= policy.prodRules === "enforce"
+          ? emergencyPolicy({ engineOnlyPaths: [join(d.dataDir, "deploy")] })
+          : undefined;
+        raiseAttention(d.ledger, {
+          project: HOST_ATTENTION_PROJECT, folder: "", source: "deploy", kind: "policy_unavailable", key: "policy:compile",
+          title: "Prod rules could not be fully loaded", severity: "high", facts: { stage },
+          detail: stage === "operator_rows"
+            ? "The operator rules could not be compiled. Only the built-in rules are in force. Remove the bad rule with /rules rm."
+            : "No prod rules could be compiled. " + (compiled ? "A deny-remote-reach emergency policy is in force." : "Observe mode keeps no policy."),
+        }, d.now());
+      } else {
+        failedStages.clear();
+        resolvePolicyUnavailable(d.ledger, d.now());
+      }
       setPolicy(
         compiled,
         (hit, tool, folder) => d.ledger.recordEvent("policy_match", { folder, data: { rule: hit.rule, effect: hit.effect, tool, fingerprint: hit.fingerprint } }),

@@ -676,6 +676,7 @@
       "host_disk_low": "Host disk low",
       "deploy_stuck": "Deploy stuck",
       "deploy_rollback_failed": "Rollback failed",
+      "policy_unavailable": "Prod rules not fully loaded",
       "undeployed": "Not deployed",
       "version_unconfirmed": "Version not confirmed",
       "deploy_slow_step": "Deploy step slow"
@@ -747,6 +748,7 @@
       "host_disk_low": "Host {{host}} has {{freeMb}} MB of free disk, below the minimum {{minMb}} MB. Free some space on the host. The item clears when it is above the minimum.",
       "deploy_stuck": "A deploy is active and its host has not answered for too long. Neo does not change anything on the host while it is silent. The item clears when the host answers.",
       "deploy_rollback_failed": "A deploy failed and the rollback failed too. The deploy card has the buttons to retry or to mark it handled. Nothing else changes the host.",
+      "policy_unavailable": "The prod rules could not be fully compiled. Neo fell back to the built-in rules, or to a deny-remote-reach policy, so remote calls stay blocked. A bad operator rule is the usual cause.",
       "undeployed": "{{count}} commits are on the branch but not deployed to {{env}}. The oldest is {{hours}} hours old. The item clears after a newer deploy.",
       "version_unconfirmed": "The health windows passed, but the version address still shows the old commit. Nothing was rolled back. The item clears when the address shows the new commit.",
       "deploy_slow_step": "A deploy step takes longer than usual. Neo keeps waiting. The deploy card shows the step."
@@ -818,6 +820,7 @@
       "host_disk_low": "Free disk space on the host. Snooze or dismiss hides this item.",
       "deploy_stuck": "Check the host. The deploy goes on when the host answers. Snooze or dismiss hides this item.",
       "deploy_rollback_failed": "Use the buttons on the deploy card. Snooze or dismiss hides this item.",
+      "policy_unavailable": "Remove or fix the bad rule with /rules rm. The item clears at the next good compile. Snooze or dismiss hides this item.",
       "undeployed": "Propose a deploy when you are ready. Snooze or dismiss hides this item.",
       "version_unconfirmed": "Check the version address of the service. Snooze or dismiss hides this item.",
       "deploy_slow_step": "No action is needed unless the step stays slow. Snooze or dismiss hides this item."

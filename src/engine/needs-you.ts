@@ -35,7 +35,7 @@ export const DOCS_ATTENTION_KINDS = ["docs_claude_md_long", "docs_rule_unscoped"
  *  operator; the housekeeping ones clear by themselves when the fact changes. A test keeps the class table whole. */
 export const DEPLOY_NEEDS_YOU_KINDS = [
   "registry_problem", "host_unreachable", "host_mismatch", "host_unknown_op", "host_drift", "deploy_key_problem", "shim_outdated",
-  "host_disk_low", "deploy_stuck", "deploy_rollback_failed",
+  "host_disk_low", "deploy_stuck", "deploy_rollback_failed", "policy_unavailable",
 ] as const;
 export const DEPLOY_HOUSEKEEPING_KINDS = ["undeployed", "version_unconfirmed", "deploy_slow_step"] as const;
 export const DEPLOY_KINDS = [...DEPLOY_NEEDS_YOU_KINDS, ...DEPLOY_HOUSEKEEPING_KINDS] as const;

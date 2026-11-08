@@ -149,7 +149,7 @@ test("app.ts wires the panels: the API calls, the delegated taps and the host ta
 });
 
 // ── Attention kinds (spec §10.4) ──────────────────────────────────────────────────────────────────
-const NEEDS = ["registry_problem", "host_unreachable", "host_mismatch", "host_unknown_op", "host_drift", "deploy_key_problem", "shim_outdated", "host_disk_low", "deploy_stuck", "deploy_rollback_failed"];
+const NEEDS = ["registry_problem", "host_unreachable", "host_mismatch", "host_unknown_op", "host_drift", "deploy_key_problem", "shim_outdated", "host_disk_low", "deploy_stuck", "deploy_rollback_failed", "policy_unavailable"];
 const HOUSE = ["undeployed", "version_unconfirmed", "deploy_slow_step"];
 
 test("every deploy kind is in the class table with the spec's class", () => {

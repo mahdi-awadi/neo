@@ -111,6 +111,52 @@ describe("the policy at boot and after a rule change", () => {
   });
 });
 
+describe("the policy fails closed when the compile throws", () => {
+  const sh = (command: string) => decide("Bash", { command }, { folder: join(work, "shop"), outOfFolderWrites: "allow" });
+  const badRow = { ruleKey: "op:bad", origin: "operator", effect: "deny", project: undefined, get matcher(): never { throw new Error("bad operator row"); } };
+  function boot(cfg: DeployBootConfig, mode: "operator" | "all") {
+    const ledger = openLedger(":memory:");
+    const registry = bootRegistry({ cfg, ledger, now: () => NOW, log: () => {} });
+    let bad = true;
+    const reg = mode === "all" ? { ...registry, endpoints: () => { if (bad) throw new Error("registry broken"); return registry.endpoints(); }, hosts: () => registry.hosts() } : registry;
+    const led = new Proxy(ledger, { get: (t, k) => (k === "policyRows" ? () => (bad ? [...t.policyRows(), badRow] : t.policyRows()) : (t as never)[k]) });
+    const b = bootPolicy({ cfg, ledger: led, registry: reg as never, dataDir: join(work, "data"), now: () => NOW });
+    return { ledger, ...b, fix: () => { bad = false; } };
+  }
+  const open = (l: ReturnType<typeof openLedger>) => l.attentionRows("hosts", "deploy").filter((r) => r.kind === "policy_unavailable" && r.resolvedAt === undefined);
+  test("a bad operator row: the built-ins still apply, one event, one item; a good recompile resolves it", () => {
+    const cfg = cfgOf({ policy: { ...DEFAULT_POLICY_CFG, prodRules: "enforce" } });
+    const b = boot(cfg, "operator");
+    b.recompile();
+    b.recompile();
+    expect(sh("docker --context main-ctx ps")).toHaveProperty("escalate");
+    expect(b.ledger.listEvents({ kind: "policy_compile_failed" }).length).toBe(1);
+    expect(open(b.ledger).length).toBe(1);
+    b.fix();
+    b.recompile();
+    expect(open(b.ledger)).toEqual([]);
+  });
+  test("enforce and nothing compiles: the emergency policy denies remote reach and allows plain local work", () => {
+    const b = boot(cfgOf({ policy: { ...DEFAULT_POLICY_CFG, prodRules: "enforce" } }), "all");
+    b.recompile();
+    for (const c of ["ssh prod-1 ls", "scp a b:/x", "rsync -a a b:/x", "docker --context main-ctx ps", "docker -H ssh://x ps", "kubectl --context prod get pods", "cat ~/.ssh/id_ed25519"]) {
+      expect(sh(c)).toHaveProperty("deny");
+    }
+    expect(sh("ls -la")).toEqual({ allow: true });
+    expect(open(b.ledger).length).toBe(1);
+    b.fix();
+    b.recompile();
+    expect(open(b.ledger)).toEqual([]);
+    expect(sh("ssh prod-1 ls")).not.toEqual({ allow: true });
+  });
+  test("observe and nothing compiles: no policy, verdicts unchanged, item raised", () => {
+    const b = boot(cfgOf({ policy: { ...DEFAULT_POLICY_CFG, prodRules: "observe" } }), "all");
+    b.recompile();
+    expect(sh("ssh prod-1 ls")).not.toHaveProperty("deny");
+    expect(open(b.ledger).length).toBe(1);
+  });
+});
+
 describe("hosts, the heartbeat steps and the runner", () => {
   test("deploy off, or no remote host: nothing is built, no step, no file, no call", () => {
     const off = deploy(cfgOf({ deploy: { ...DEFAULT_DEPLOY_CFG, enabled: false } }));

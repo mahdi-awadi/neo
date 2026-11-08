@@ -53,7 +53,7 @@ const SUBJECT: Record<string, string[]> = {
   memory_over_limit: ["project"], memory_near_limit: ["project"], memory_tidy: ["project"],
   // host items (W5 §10.4): the host the item is about; the deploy items read by their own title.
   host_unreachable: ["host"], host_mismatch: ["host"], host_unknown_op: ["host"], host_drift: ["host"], deploy_key_problem: ["host"],
-  shim_outdated: ["host"], host_disk_low: ["host"],
+  shim_outdated: ["host"], host_disk_low: ["host"], policy_unavailable: ["stage"],
   // docs-audit findings (W4 §11.4): the file the finding is about.
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, ["path"]])),
 };

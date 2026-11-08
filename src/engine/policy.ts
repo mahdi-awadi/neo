@@ -559,7 +559,7 @@ function dockerDefaultRule(p: Compiled, items: Item[]): string | undefined {
   return undefined;
 }
 
-const KUBES: ReadonlySet<string> = new Set(["kubectl", "helm", "k9s"]);
+const KUBES: ReadonlySet<string> = new Set(["kubectl", "helm", "k9s", "kustomize"]);
 function kubeRule(p: Compiled, items: Item[]): string | undefined {
   for (const { seg } of items) {
     if (!KUBES.has(prog(seg))) continue;
@@ -699,6 +699,14 @@ function operatorMatch(row: PolicyRow, c: Ctx): string | undefined {
 /** The strictest hit for one tool call, or undefined. Pure apart from `realish`. Never throws. */
 export function policyHit(pol: CompiledPolicy, tool: string, input: Record<string, unknown>, folder: string): PolicyHit | undefined {
   const p = impl(pol);
+  if (EMERGENCY.has(pol)) {
+    try {
+      const detail = emergencyDetail(pol as Emergency, tool, input, folder);
+      return detail === undefined ? undefined : mk("deploy-identity", "deny", detail, folder, tool + JSON.stringify(input).slice(0, 200), false);
+    } catch {
+      return mk("deploy-identity", "deny", "the call could not be read", folder, tool, false);
+    }
+  }
   try {
     return evaluate(p, tool, input, folder);
   } catch {
@@ -790,4 +798,69 @@ function envFilePath(tool: string, input: Record<string, unknown>, folder: strin
     if (typeof v === "string" && v && resolve(folder, v) === resolve(envFile)) return "CLAUDE_ENV_FILE";
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------- the emergency policy
+
+interface Emergency extends CompiledPolicy { engine: string[] }
+const EMERGENCY = new WeakSet<object>();
+const SSH_DIR = /(^|\/)\.ssh(\/|$)/;
+const REMOTE_ENV = new Set(["DOCKER_CONTEXT", "DOCKER_HOST", "KUBECONFIG"]);
+
+/**
+ * What stands in for the prod rules when they cannot be compiled in `enforce` mode (spec 7, fail closed): it examines nothing but
+ * remote reach and denies it, whatever the host: ssh, scp and rsync, docker or kube with a context or host other than the local one,
+ * and the deploy identity paths (a `.ssh` folder, the engine-only paths). It never allows; a call it cannot read is a deny. Everything
+ * else gets no opinion, so today's verdicts stand.
+ */
+export function emergencyPolicy(i: { engineOnlyPaths: string[] }): CompiledPolicy {
+  const engine = new Set<string>();
+  for (const p of i.engineOnlyPaths) {
+    if (!p) continue;
+    const abs = resolve(p);
+    engine.add(abs);
+    engine.add(realish(abs));
+  }
+  const out: Emergency = { mode: "enforce", engine: [...engine] };
+  EMERGENCY.add(out);
+  return out;
+}
+
+function emergencyDetail(p: Emergency, tool: string, input: Record<string, unknown>, folder: string): string | undefined {
+  const onEngine = (a: string): boolean => p.engine.some((e) => a === e || a.startsWith(`${e}/`));
+  if (tool !== "Bash") {
+    if (!FILE_TOOLS.has(tool) && !tool.startsWith("mcp__")) return undefined;
+    for (const v of Object.values(input)) {
+      if (typeof v !== "string" || !v) continue;
+      if (SSH_DIR.test(v) || onEngine(resolve(folder, v)) || onEngine(realish(resolve(folder, v)))) return "a deploy identity path";
+    }
+    return undefined;
+  }
+  const raw = input.command;
+  if (typeof raw !== "string") return "the call could not be read";
+  return walkBash(raw, folder, (seg): string | undefined => {
+    if (sshCall(seg)) return "ssh";
+    const copy = copyCall(seg);
+    if (copy) return copy.tool;
+    const name = basename(seg.words[0] ?? "");
+    for (const a of seg.assigns) if (REMOTE_ENV.has(a.name) && a.value !== "default" && !a.value.startsWith("unix://")) return `${a.name}=${a.value}`;
+    const w = seg.words;
+    if (DOCKERS.has(name) || KUBES.has(name)) {
+      for (let k = 1; k < w.length; k++) {
+        const f = w[k]!;
+        const eq = f.indexOf("=");
+        const flag = eq > 0 ? f.slice(0, eq) : f;
+        const val = eq > 0 ? f.slice(eq + 1) : (w[k + 1] ?? "");
+        if (["--context", "-c", "--host", "-H", "--kubeconfig", "--server", "-s", "--tlsverify"].includes(flag)) {
+          if (flag === "-c" && KUBES.has(name)) continue;
+          if (val !== "default" && !val.startsWith("unix://")) return `${name} ${flag}`;
+        }
+      }
+      if (DOCKERS.has(name) && w[1] === "context" && ["create", "use", "update"].includes(w[2] ?? "")) return "docker context change";
+    }
+    for (const word of [...seg.words, ...seg.redirects, ...seg.assigns.map((a) => a.value)]) {
+      if (SSH_DIR.test(word) || onEngine(resolve(seg.cwd, word))) return "a deploy identity path";
+    }
+    return undefined;
+  });
 }
