@@ -44,6 +44,10 @@ export interface HealthSample {
   publicHealth?: { ok: boolean; status?: number };
 }
 export type WindowVerdict = { kind: "ok" } | { kind: "soft"; reasons: string[] } | { kind: "severe"; reasons: string[] };
+/** One compatibility cell of a proposal. `project` is the other party: the consumer when this project provides `api`,
+ *  the provider when it consumes it. Only `pass` counts as a pass; the rest are listed as "not checked" or a failure. */
+export type CompatCellResult = "pass" | "fail" | "unavailable" | "unchecked";
+export interface CompatEntry { project: string; api: string; role: "provider" | "consumer"; env: Environment; result: CompatCellResult }
 export interface DeployManifest {
   v: 1; kind: DeployKind; project: string; env: Environment; host: string;
   services: string[]; images: Record<string, string>; // service -> "repo@sha256:<64 hex>"
@@ -53,5 +57,7 @@ export interface DeployManifest {
   verify: { windows: number; windowMs: number; sampleMs: number };
   prodConfigChanged: string[]; firstNeoDeploy: boolean;
   breakGlass?: { reason: string; skips: string[] };
+  /** W6 §7.8: the compatibility cells of the proposal. Written only when the step ran, so a manifest without it hashes as before. */
+  compatibility?: CompatEntry[];
   reason: string; cause?: { incidentId?: number; todoId?: number; thread?: string };
 }

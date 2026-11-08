@@ -5,7 +5,7 @@
  */
 import { ltrIsolate as ltr } from "./bidi";
 import type { DeployRow } from "./ledger";
-import type { DeployState } from "./deploy-types";
+import type { CompatEntry, DeployState } from "./deploy-types";
 import { TELEGRAM_MAX } from "./format";
 
 export type CardAction = "approve" | "reject" | "confirm" | "rollback" | "rollbackConfirm" | "keep" | "handled" | "retry";
@@ -100,6 +100,16 @@ function facts(row: DeployRow, ctx?: CardContext): Facts {
   };
 }
 
+const GAP_WORDS: Record<string, string> = { unchecked: "not checked (no contract checks)", unavailable: "not checked (could not run)" };
+/** "Compatibility in production: shop-web ✓ · reports ✓ · shop-app not checked (no contract checks)"; only `pass` gets a tick. */
+function compatLine(m: { compatibility?: CompatEntry[] }): string | undefined {
+  const c = m.compatibility;
+  if (!c || c.length === 0) return undefined;
+  const env = c[0]!.env;
+  const items = list(c.map((e) => `${cap(e.project, 60)} ${e.result === "pass" ? "✓" : e.result === "fail" ? "✗ failed" : GAP_WORDS[e.result] ?? "not checked"}`));
+  return `Compatibility in ${env === "prod" ? "production" : env}: ${items.join(" · ")}`;
+}
+
 export function cardText(row: DeployRow, _now: number, ctx?: CardContext): string {
   const m = row.manifest;
   const f = facts(row, ctx);
@@ -125,6 +135,8 @@ export function cardText(row: DeployRow, _now: number, ctx?: CardContext): strin
   if (f.images.length) {
     out.push(`Images: ${f.images.map(([s, d]) => `${s} ${ltr(d)}`).join(" · ")}${f.verified ? ` — built from ${ltr(short(f.toSha))} ✓` : ""}`);
   }
+  const cl = compatLine(m);
+  if (cl) out.push(cl);
   out.push(dbLine(f));
   out.push(`Production config changed: ${f.prodConfig.length ? f.prodConfig.map((p) => cap(p, 80)).join(", ") : "none"}`);
   out.push(`After the switch: ${ltr(f.windows)} health windows of ${ltr(f.windowMin)} min`);
@@ -167,6 +179,10 @@ export function cardView(row: DeployRow, _now: number, ctx?: CardContext): Deplo
   if (ctx?.checks !== undefined) add("checks", { sha: short(f.toSha), count: ctx.checks });
   add("services", { services: f.services, count: f.services.length, ...(f.total !== undefined ? { total: f.total } : {}) });
   if (f.images.length) add("images", { images: f.images.map(([s, d]) => `${s} ${d}`), sha: short(f.toSha), verified: f.verified ? 1 : 0 });
+  if (m.compatibility && m.compatibility.length > 0) {
+    const names = (r: CompatEntry["result"][]) => list(m.compatibility!.filter((e) => r.includes(e.result)).map((e) => cap(e.project, 60)));
+    add("compat", { env: m.compatibility[0]!.env, ok: names(["pass"]), failed: names(["fail"]), unchecked: names(["unchecked"]), unavailable: names(["unavailable"]) });
+  }
   add("database", { migrations: f.migrations, compat: f.compat, backup: f.backup ? 1 : 0, autoRollback: f.autoRollback ? 1 : 0 });
   add("prodConfig", { files: f.prodConfig });
   add("windows", { windows: f.windows, minutes: f.windowMin });

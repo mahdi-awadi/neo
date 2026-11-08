@@ -17,9 +17,9 @@ import { manifestHash, proposalKey } from "./deploy-manifest";
 import { IMAGE_RE } from "./deploy-protocol";
 import { revisionMatches } from "./deploy-machine";
 import { HOST_ATTENTION_PROJECT, versionBelow } from "./host-heartbeat";
-import { ACTIVE_STATES, type DeployKind, type DeployManifest, type DeployState, type DeployTarget, type Environment, type MigrationCompat } from "./deploy-types";
+import { ACTIVE_STATES, type CompatCellResult, type CompatEntry, type DeployKind, type DeployManifest, type DeployState, type DeployTarget, type Environment, type MigrationCompat } from "./deploy-types";
 import type { HostTransport } from "./host-transport";
-import type { AttentionDraft, DeployRow, Ledger, NewDeploy } from "./ledger";
+import type { AttentionDraft, CompatCellKey, DeployRow, Ledger, NewDeploy } from "./ledger";
 import { OPERATOR_ACTIONS, operatorAnswer, reconcileAtBoot, stepAll } from "./deploy-stepper";
 import type { ResolvedImage } from "./oci-client";
 import type { ProjectRegistry } from "./project-registry";
@@ -30,8 +30,24 @@ export interface ProposeInput {
   cause?: { incidentId?: number; todoId?: number; thread?: string }; breakGlass?: { reason: string };
 }
 export type Caller =
-  | { kind: "operator"; by: string } | { kind: "company"; sessionId?: string; orderId?: string }
+  | { kind: "operator"; by: string } | { kind: "engine"; by: string } | { kind: "company"; sessionId?: string; orderId?: string }
   | { kind: "worker"; project: string; sessionId?: string; orderId?: string; customerDriven: boolean };
+/** One cell a proposal needs (W6 §7.8). `key` is absent when no consumer-side check covers the API: the cell is `unchecked`. */
+export interface CompatCellPlan {
+  /** The other party: the consumer when this project provides the API, the provider when it consumes it. */
+  project: string; api: string; role: "provider" | "consumer"; env: Environment; key?: CompatCellKey;
+}
+/** The compatibility step's dependency. Present only when `catalog.enabled` and `verify.contracts.matrix.onProposal`. */
+export interface DeployCompat {
+  enabled(): boolean;
+  /** The cells of a deploy; undefined or empty = the project has no graph edges that matter, so the step is inert. */
+  plan(i: { project: string; folder: string; env: Environment; sha: string; liveSha?: string }):
+    CompatCellPlan[] | undefined | Promise<CompatCellPlan[] | undefined>;
+  /** Runs one missing cell (`hub.verifyCell`); it caches its own row. */
+  run(cell: CompatCellPlan): Promise<{ result: string; reason?: string }>;
+  /** `verify.contracts.matrix.unavailableRetryMs`. */
+  retryMs(): number;
+}
 export type ProposeResult = { ok: true; id: number; state: "checking" | "proposed"; text: string } | { ok: false; text: string };
 export type CardAction = "approve" | "confirm" | "reject" | "cancel" | "rollback_app" | "rollback_confirm"
   | "keep_live" | "handled" | "retry_rollback";
@@ -78,6 +94,8 @@ export interface DeployRunnerDeps {
     recent(folder: string, branch: string, limit: number): string[] | undefined;
   };
   cards: DeployCards;
+  /** The W6 compatibility step on proposals. Absent = proposals behave as before. */
+  compat?: DeployCompat;
   cfg: () => DeployCfg;
   policyHash: (folder: string) => string | undefined;
   claimsFor: (folder: string, from: string, to: string) => CompatClaim[];
@@ -112,6 +130,12 @@ const HASH_MIN = 12;
 interface StatusService { name: string; repo: string; image?: string }
 interface StatusProject { services: StatusService[]; backup: boolean }
 interface StatusData { host?: string; env?: string; projects: Record<string, StatusProject> }
+
+const cellEntry = (c: CompatCellPlan, result: CompatCellResult): CompatEntry =>
+  ({ project: c.project, api: c.api, role: c.role, env: c.env, result });
+/** Fail closed: anything that is not exactly a known result reads as `unavailable`, never as a pass. */
+const asCellResult = (v: unknown): CompatCellResult =>
+  v === "pass" || v === "fail" || v === "unchecked" ? v : "unavailable";
 
 const isRec = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -239,9 +263,11 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     if (frozen()) refuse("Deploys are frozen. The operator lifts it with /deploy resume.");
     if (c.kind === "worker" && c.customerDriven) refuse("A customer-driven session cannot propose a deploy.");
     if (typeof p.reason !== "string" || p.reason.trim() === "") refuse("Give a reason for the deploy.");
+    if (c.kind === "engine" && (typeof c.by !== "string" || c.by.trim() === "")) refuse("An engine proposal names who proposed it.");
     const bg = p.breakGlass !== undefined;
     if (bg) {
       if (c.kind === "worker" && !cfg.workerBreakGlass) refuse("A worker cannot propose a break-glass deploy.");
+      if (c.kind === "engine") refuse("The engine cannot propose a break-glass deploy.");
       if (p.breakGlass!.reason.trim().length < cfg.breakGlassMinReason) {
         refuse(`A break-glass reason needs at least ${cfg.breakGlassMinReason} characters.`);
       }
@@ -382,6 +408,40 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
       state = "checking";
     }
 
+    // 8b. the compatibility step (W6 §7.8): after evidence, before the open proposal
+    let compatibility: CompatEntry[] | undefined;
+    let pendingCells: CompatCellPlan[] = [];
+    let compatFail: string | undefined;
+    if (kind === "deploy" && d.compat) {
+      let cells: CompatCellPlan[] | undefined;
+      try {
+        if (d.compat.enabled()) cells = await d.compat.plan({ project: target.project, folder: target.folder, env: target.env, sha, ...(live?.sha ? { liveSha: live.sha } : {}) });
+      } catch (e) {
+        if (!bg) return refuse(`The compatibility check could not be planned (${e instanceof Error ? e.message : "error"}). Nothing was proposed.`);
+        skips.push("the compatibility check");
+      }
+      if (cells && cells.length > 0) {
+        const known = cells.map((c) => ({ c, r: cachedCell(c) }));
+        const failed = known.find((k) => k.r === "fail");
+        const missing = known.some((k) => k.r === undefined);
+        const have = known.flatMap((k) => (k.r === undefined ? [] : [cellEntry(k.c, k.r)]));
+        if (bg) {
+          // Break-glass never runs the cells; what is cached is shown, and a failing or missing cell is a recorded skip.
+          if (failed || missing) skips.push("the compatibility check");
+          if (have.length > 0) compatibility = have;
+        } else if (failed) {
+          compatibility = have;
+          compatFail = cellFailText(failed.c);
+          state = "checking"; // the row is written, then ends failed with one thread line and no card
+        } else if (missing) {
+          pendingCells = cells;
+          state = "checking";
+        } else {
+          compatibility = have;
+        }
+      }
+    }
+
     const manifest: DeployManifest = {
       v: 1, kind, project: target.project, env: target.env, host: host.name, services: wanted, images, sha,
       ...(prevSha ? { prevSha } : {}), ...(target.fromBranch ? { fromBranch: target.fromBranch } : {}),
@@ -392,10 +452,11 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
       verify: { windows: cfg.verify.windows, windowMs: cfg.verify.windowMs, sampleMs: cfg.verify.sampleMs },
       prodConfigChanged, firstNeoDeploy: kind === "deploy" && live === undefined,
       ...(bg ? { breakGlass: { reason: p.breakGlass!.reason.trim(), skips } } : {}),
+      ...(compatibility ? { compatibility } : {}),
       reason: p.reason.trim(), ...(p.cause ? { cause: p.cause } : {}),
     };
     const cause = causeText(p.cause);
-    const proposedBy = c.kind === "operator" ? `operator:${c.by}` : c.kind === "company" ? "company" : `worker:${c.project}`;
+    const proposedBy = c.kind === "operator" ? `operator:${c.by}` : c.kind === "engine" ? `engine:${c.by.trim()}` : c.kind === "company" ? "company" : `worker:${c.project}`;
     const nd: NewDeploy = {
       project: target.project, folder: target.folder, env: target.env, host: host.name, kind, state,
       manifest, manifestHash: manifestHash(manifest), proposalKey: proposalKey(manifest), sha, digests: images,
@@ -403,8 +464,8 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
       ...("verificationId" in evidence && evidence.verificationId > 0 ? { evidenceId: evidence.verificationId } : {}),
       ...("policyHash" in evidence ? { policyHash: evidence.policyHash } : {}),
       migrationCompat: compat, breakGlass: bg, reason: manifest.reason, ...(cause ? { cause } : {}), proposedBy,
-      ...(c.kind !== "operator" && c.orderId ? { orderId: c.orderId } : {}),
-      ...(c.kind !== "operator" && c.sessionId ? { sessionId: c.sessionId } : {}),
+      ...("orderId" in c && c.orderId ? { orderId: c.orderId } : {}),
+      ...("sessionId" in c && c.sessionId ? { sessionId: c.sessionId } : {}),
     };
 
     // 9. the open proposal
@@ -428,8 +489,12 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
         }, now);
       } catch { /* the event stands */ }
     }
+    if (compatFail !== undefined) {
+      await failCheck(row, compatFail);
+      return { ok: false, text: `Deploy #${row.id} stopped: ${compatFail}.` };
+    }
     if (state === "proposed") await postCard(row);
-    else track(runRevisionCheck(row, base ?? sha));
+    else track(runChecks(row, base ?? sha, pendingCells));
     const text = state === "proposed"
       ? `Deploy #${row.id} proposed: ${row.project} to ${row.env} at ${sha.slice(0, 7)}. The card is waiting for the admin.`
       : `Deploy #${row.id} is checking ${sha.slice(0, 7)} first. The card comes when the checks pass.`;
@@ -462,15 +527,58 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     background.add(t);
   }
 
-  async function runRevisionCheck(row: DeployRow, baseSha: string): Promise<void> {
-    const fail = async (text: string): Promise<void> => {
-      const patch = { outcome: text, endedAt: d.now() };
-      if (ledger.transitionDeploy(row.id, ["checking"], "failed", patch, d.now())) {
-        stateEvent(row, "checking", "failed", { reason: text });
-        const r = ledger.deployById(row.id);
-        if (r) { try { await d.cards.note?.(r, `Deploy #${row.id} stopped: ${text}`); } catch { /* ignore */ } }
+  /** A checking row ends `failed` with one thread line and no card (revision check or compatibility step). */
+  async function failCheck(row: DeployRow, text: string): Promise<void> {
+    const patch = { outcome: text, endedAt: d.now() };
+    if (ledger.transitionDeploy(row.id, ["checking"], "failed", patch, d.now())) {
+      stateEvent(row, "checking", "failed", { reason: text });
+      const r = ledger.deployById(row.id);
+      if (r) { try { await d.cards.note?.(r, `Deploy #${row.id} stopped: ${text}`); } catch { /* ignore */ } }
+    }
+  }
+
+  /** The cached result of a cell: `unchecked` without a key; undefined = must run. Only an exact `pass` is a pass. */
+  function cachedCell(c: CompatCellPlan): CompatCellResult | undefined {
+    if (!c.key) return "unchecked";
+    try {
+      const r = d.ledger.cellGet(c.key, d.now(), d.compat?.retryMs() ?? 0);
+      return r ? asCellResult(r.result) : undefined;
+    } catch { return undefined; }
+  }
+  const cellFailText = (c: CompatCellPlan): string =>
+    `the compatibility check failed: ${c.project} (${c.role === "provider" ? "consumer" : "provider"}) does not work with ${c.api} in ${c.env}`;
+
+  /** The background checks of a `checking` row: its missing compatibility cells, then the revision check or the card. */
+  async function runChecks(row: DeployRow, baseSha: string, cells: CompatCellPlan[]): Promise<void> {
+    let cur = row;
+    if (cells.length > 0) {
+      try {
+        const entries: CompatEntry[] = [];
+        for (const c of cells) {
+          let r = cachedCell(c);
+          if (r === undefined) {
+            try { r = asCellResult((await d.compat!.run(c)).result); } catch { r = "unavailable"; }
+          }
+          if (r === "fail") return await failCheck(row, cellFailText(c));
+          entries.push(cellEntry(c, r));
+        }
+        const manifest: DeployManifest = { ...row.manifest, compatibility: entries };
+        const hash = manifestHash(manifest);
+        if (!ledger.patchDeploy(row.id, "checking", { manifest, manifestHash: hash }, d.now())) return; // superseded or cancelled
+        cur = { ...row, manifest, manifestHash: hash };
+      } catch (e) {
+        return await failCheck(row, `the compatibility check failed (${e instanceof Error ? e.message : "error"})`);
       }
-    };
+    }
+    if ("pending" in cur.manifest.evidence) return runRevisionCheck(cur, baseSha);
+    if (!ledger.transitionDeploy(row.id, ["checking"], "proposed", {}, d.now())) return;
+    stateEvent(row, "checking", "proposed");
+    const fresh = ledger.deployById(row.id);
+    if (fresh) await postCard(fresh);
+  }
+
+  async function runRevisionCheck(row: DeployRow, baseSha: string): Promise<void> {
+    const fail = (text: string): Promise<void> => failCheck(row, text);
     try {
       const out = await d.hub.verifyRevision({ deployId: row.id, project: row.project, folder: row.folder, sha: row.sha, baseSha });
       const accepted = d.policyHash(row.folder);
