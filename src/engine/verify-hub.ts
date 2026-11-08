@@ -24,13 +24,25 @@ import type { runCommand } from "./run-command";
 import type { runOrder } from "./session-runner";
 import { assignVerdict, verdictLine, type Claim, type TodoVerdictEnd, type Verification } from "./verdict";
 import { dispatchWorkKind } from "./todo-queue";
-import { createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
+import { buildContractCtx, type ContractCtx, type ContractCtxDeps, type ContractMode } from "./contracts";
+import type { LegRole } from "./changeset-types";
+import type { Environment } from "./deploy-types";
+import { createVerifySlots, realVerifyGit, verify, type CellInput, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
 import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
 
 /** What `hub.verify` takes: a verification input plus the dispatch's work class (a background one is held by the reserve). */
-export type HubVerifyInput = VerifyInput & { workClass?: WorkClass };
+export type HubVerifyInput = VerifyInput & {
+  workClass?: WorkClass;
+  /** W6 §7.3: the environments the contract context covers (order: the primary environment, else dev; revision: the deploy's). */
+  envs?: Environment[];
+  /** W6 §7.3: the change-set leg (for the `leg` context and a `contract` leg's skipped provider-side checks). */
+  legInfo?: { changesetId: number; role: LegRole };
+};
+
+/** W6 §7.6: the answer for one compatibility cell. `unchecked` writes no row. */
+export interface CellResult { result: "pass" | "fail" | "unavailable" | "unchecked"; reason: string; cached: boolean; verificationId?: number }
 
 export interface VerifyHub {
   cfg(): VerifyCfg; // live
@@ -50,7 +62,11 @@ export interface VerifyHub {
   verify(i: HubVerifyInput): Promise<VerifyOutcome>;
   /** W5 §3.10: the revision check of a deploy: the project's checks (and migration / contract) on a clean detached
    *  checkout of `sha`, under the policy frozen at `sha`. No claim, no reviewer. The row's order id is `deploy:<id>`. */
-  verifyRevision(i: { deployId: number; project: string; folder: string; sha: string; baseSha: string }): Promise<VerifyOutcome>;
+  verifyRevision(i: { deployId: number; project: string; folder: string; sha: string; baseSha: string; env?: Environment }): Promise<VerifyOutcome>;
+  /** W6 §7.6: the policy read at `sha`, frozen only if that exact hash was accepted at some time. No reconcile, no `policy_changed` item. */
+  freezeAt(folder: string, sha: string): Frozen;
+  /** W6 §7.6: one compatibility cell: the cache first, else one `compat` verification in its own slot under `freezeAt`. */
+  verifyCell(i: CellInput): Promise<CellResult>;
   /** §7.4: verify an ended order's claim again at its folder's current HEAD (T24). */
   reverify(orderId: string, by: "operator" | "company"):
     Promise<{ ok: true; end: TodoVerdictEnd; text: string } | { ok: false; text: string }>;
@@ -232,9 +248,25 @@ function pruneStore(dir: string, keepDays: number, now: number): void {
 
 // ---------------------------------------------------------------------------------------------------------
 
+/** The policy at `sha`, frozen only when that hash was accepted at some time (W6 §7.6). Reads and writes nothing else. */
+export function freezeAtCommit(d: { ledger: Pick<Ledger, "policyByHash">; cfg: VerifyCfg }, folder: string, sha: string): Frozen {
+  const r = resolvePolicy(folder, sha, realPolicyGit, d.cfg);
+  if (r.kind === "none") return { kind: "none", why: "no_checks", detail: `no checks file at ${sha.slice(0, 12)}` };
+  if (r.kind === "invalid") return { kind: "none", why: "invalid", detail: r.error };
+  const row = d.ledger.policyByHash(folder, r.hash);
+  if (!row || row.acceptedAt === undefined) {
+    return { kind: "none", why: "unaccepted", detail: "the checks at this commit were never accepted", resolvedHash: r.hash };
+  }
+  return { kind: "frozen", hash: r.hash, policy: row.body as ResolvedPolicy };
+}
+
+const hasSided = (f: Frozen): boolean => f.kind === "frozen" && f.policy.groups.contract.some((c) => c.side !== undefined);
+
 export function createVerifyHub(d: {
   ledger: Ledger; cfg: () => NeoConfig; run: typeof runCommand; review: typeof reviewChange; runOrder: typeof runOrder;
   meter?: Meter; neoFolder: string; now: () => number;
+  /** W6: what the contract contexts read (accepted catalogue, providers, live commits, `git show`). Absent: sided checks are unavailable. */
+  contracts?: { deps: () => ContractCtxDeps; primaryEnv?: (project: string) => Environment | undefined };
 }): VerifyHub {
   const live = (): VerifyCfg => d.cfg().verify ?? DEFAULT_VERIFY_CFG;
   const slot = createVerifySlots(live().maxConcurrent);
@@ -272,7 +304,9 @@ export function createVerifyHub(d: {
       // so its verification (and its reviewer prompt) is exactly the W1 one.
       const bug = input.bug ?? cfgBugFor(cfg, input.project);
       const cause = bug ? (input.cause ?? hub.latestCause({ ...(input.todoId !== undefined ? { todoId: input.todoId } : {}), orderId: input.orderId })) : undefined;
-      const i: HubVerifyInput = { ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}) };
+      let i: HubVerifyInput = { ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}) };
+      // W6 §7.3: the contract context, built only when the frozen policy declares a sided check (defaults unchanged otherwise).
+      if (i.contract === undefined && hasSided(i.frozen)) i = { ...i, contract: await contractCtxFor(i) };
       const workClass = i.workClass ?? DEFAULT_WORK_CLASS;
       const git = realVerifyGit(cfg);
       const review = async (ri: ReviewInput): Promise<ReviewResult> => {
@@ -299,10 +333,47 @@ export function createVerifyHub(d: {
 
     verifyRevision(i) {
       return hub.verify({
+        ...(i.env !== undefined ? { envs: [i.env] } : {}),
         orderId: `deploy:${i.deployId}`, project: i.project, folder: i.folder, repoFolder: i.folder,
         workKind: "chore", size: "standard", brief: "", baseSha: i.baseSha, endHead: i.sha, endClean: true,
         frozen: hub.freeze(i.folder, i.sha, i.project), acceptance: [], trigger: "revision", revision: true,
       });
+    },
+
+    freezeAt: (folder, sha) => freezeAtCommit({ ledger: d.ledger, cfg: live() }, folder, sha),
+
+    async verifyCell(c) {
+      const cfg = live();
+      const at = d.now();
+      const frozen = hub.freezeAt(c.folder, c.sha);
+      if (frozen.kind === "none") {
+        // No checks file at all: the consumer has nothing to check with (unchecked). Never accepted or invalid: not known.
+        if (frozen.why === "no_checks") return { result: "unchecked", reason: "the consumer has no contract check for this API", cached: false };
+        return { result: "unavailable", reason: frozen.why === "unaccepted" ? "the checks at this commit were never accepted" : `the checks at this commit are invalid: ${frozen.detail}`, cached: false };
+      }
+      if (!frozen.policy.groups.contract.some((x) => x.side === "consumer" && (x.apis === undefined || x.apis.includes(c.api)))) {
+        return { result: "unchecked", reason: "the consumer has no contract check for this API", cached: false };
+      }
+      const key = { consumer: c.consumer, consumerSha: c.sha, api: c.api, contractHash: c.contract.hash, env: c.env, policyHash: frozen.hash };
+      const hit = d.ledger.cellGet(key, at, cfg.contracts.matrix.unavailableRetryMs);
+      if (hit) return { result: hit.result, reason: hit.reason ?? "", cached: true, ...(hit.verificationId !== undefined ? { verificationId: hit.verificationId } : {}) };
+      const id = createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 16);
+      const ctx: ContractCtx = {
+        mode: "cell", envs: [c.env], provides: [],
+        consumes: [{ api: c.api, type: c.contract.type, contract: { [c.env]: c.contract } }],
+      };
+      const v = await hub.verify({
+        orderId: `compat-${id}`, project: c.consumer, folder: c.folder, repoFolder: c.folder,
+        workKind: "chore", size: "standard", brief: "", baseSha: c.sha, endHead: c.sha, endClean: true,
+        frozen, acceptance: [], trigger: "compat", cell: c, contract: ctx,
+      });
+      const result = v.result === "pass" ? "pass" : v.result === "fail" ? "fail" : "unavailable";
+      const reason = v.reason;
+      d.ledger.cellPut({
+        ...key, provider: c.contract.project, providerSha: c.contract.sha, result, reason,
+        ...(v.id !== undefined ? { verificationId: v.id } : {}), at: d.now(),
+      });
+      return { result, reason, cached: false, ...(v.id !== undefined ? { verificationId: v.id } : {}) };
     },
 
     async reverify(orderId, by) {
@@ -351,6 +422,23 @@ export function createVerifyHub(d: {
     heldOutRoots: () => [heldRoot(), join(heldRoot(), ".work")],
   };
   return hub;
+
+  /** §7.3: the order, leg or revision context. Missing wiring or a failed read is an `unavailable` context, never a throw. */
+  async function contractCtxFor(i: HubVerifyInput): Promise<ContractCtx> {
+    const mode: ContractMode = i.revision ? "revision" : i.leg ? "leg" : "order";
+    const envs: Environment[] = i.envs && i.envs.length > 0 ? i.envs : [d.contracts?.primaryEnv?.(i.project) ?? "dev"];
+    if (!d.contracts) return { mode, envs, provides: [], consumes: [], unavailable: "contract checks are not wired in this build" };
+    try {
+      const sha = i.endHead ?? realVerifyGit(live()).head(i.folder);
+      if (!sha) return { mode, envs, provides: [], consumes: [], unavailable: `cannot read HEAD of ${i.folder}` };
+      return await buildContractCtx({
+        mode, project: i.project, folder: i.folder, sha, envs,
+        ...(i.baseSha ? { baseSha: i.baseSha } : {}), ...(i.legInfo ? { leg: i.legInfo } : {}),
+      }, d.contracts.deps());
+    } catch (e) {
+      return { mode, envs, provides: [], consumes: [], unavailable: `cannot build the contract context: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
 
   /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */
   function record(v: Verification, meta: { folder: string; project: string; todoId?: number }, cfg: VerifyCfg): number {

@@ -27,6 +27,10 @@ export interface ProfileInput {
   trailers?: boolean;
   /** W5 §3.10: a deploy's revision check. Only `checks`, `migration` and `contract` apply; the rest never does. */
   revision?: boolean;
+  /** W6 §7.7: a change-set leg's order also needs `contract` evidence (on top of its work kind's). */
+  leg?: boolean;
+  /** W6 §7.6: a compatibility cell proves `contract` only. */
+  cell?: boolean;
   policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
 }
 
@@ -85,6 +89,12 @@ function revisionEvidence(i: ProfileInput): RequiredKind[] {
 
 /** The evidence an order needs (§4.2). Sorted, unique. */
 export function requiredEvidence(i: ProfileInput): RequiredKind[] {
+  if (i.cell === true) return ["contract"];
+  const r = baseEvidence(i);
+  return i.leg === true && !r.includes("contract") ? [...r, "contract"].sort() as RequiredKind[] : r;
+}
+
+function baseEvidence(i: ProfileInput): RequiredKind[] {
   if (i.revision === true) return revisionEvidence(i);
   const declared: WorkKind =
     i.laneKind === "read-only" || i.laneKind === "ops" || i.laneKind === "test" ? "investigate" : i.workKind;

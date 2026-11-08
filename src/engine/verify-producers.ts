@@ -10,6 +10,9 @@
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { contractExitResult, contractFilePath, fillArgv, writeContractFile, type ContractCtx, type ContractText, type Missing } from "./contracts";
+import type { Environment } from "./deploy-types";
+import type { ResolvedCommand } from "./verify-policy";
 import { reproduce } from "./reproduce";
 import { trailerLines } from "./trailers";
 import type { ReviewInput, ReviewResult, SecuritySignals } from "./review";
@@ -78,6 +81,82 @@ const group = (name: "migration" | "contract"): EvidenceProducer => async (ctx) 
     for (const c of commands) evidence.push(await ctx.exec(name, c.name, c.argv, c.timeoutMs));
   }
   return problems.length ? blocked(problems.join("; "), evidence) : { evidence };
+};
+
+// W6 sided contract checks (spec §7.2-§7.5): per (API, environment), exit codes only, a missing tool is unavailable.
+
+const isMissing = (v: unknown): v is Missing => !!v && typeof v === "object" && "unavailable" in v;
+const contractEv = (name: string, ok: boolean, note: string): Evidence => ({ kind: "contract", name, source: "engine", ok, note });
+
+/** Exit codes only (§7.5): 0 passes, an unavailable exit or a spawn error is `unavailable`, anything else fails. */
+function classifyContract(ev: Evidence, unavailableExits: readonly number[]): Evidence {
+  // The engine's own notes (no worktree, aborted, spawn error, budget) already say "could not run".
+  if (ev.note?.startsWith("unavailable:") || ev.note?.startsWith("skipped:")) return ev;
+  const r = contractExitResult({ exit: ev.exit ?? null, ...(ev.timedOut ? { timedOut: true } : {}) }, unavailableExits);
+  if (r.result === "unavailable") return { ...ev, ok: false, note: `unavailable: ${r.reason}` };
+  return { ...ev, ok: r.result === "pass" };
+}
+
+/** Does the check run for this API? An absent `apis` means every API of its side. */
+const covers = (c: Pick<ResolvedCommand, "apis">, api: string): boolean => c.apis === undefined || c.apis.includes(api);
+
+const contractProducer: EvidenceProducer = async (ctx) => {
+  const commands = ctx.policy?.groups.contract ?? [];
+  const cell = ctx.input.cell;
+  // No sided check and no cell: exactly the W1 group.
+  if (!cell && !commands.some((c) => c.side !== undefined)) return group("contract")(ctx);
+  if (commands.length === 0) return blocked("contract checks not declared");
+  const cc: ContractCtx | undefined = ctx.input.contract;
+  const exits = ctx.cfg.contracts.unavailableExits;
+  const evidence: Evidence[] = [];
+  const seen = new Set<string>();
+
+  const run = async (c: ResolvedCommand, label: string, api: string, env: Environment, kind: "base" | "contract", text: ContractText, headPath?: string): Promise<void> => {
+    const name = `${c.name} (${api}, ${env})`;
+    if (!ctx.worktree) { evidence.push(contractEv(name, false, "unavailable: no worktree")); return; }
+    const rel = contractFilePath(api, env, kind, text.path);
+    if (isMissing(rel)) { evidence.push(contractEv(name, false, `unavailable: ${rel.unavailable}`)); return; }
+    const argv = fillArgv(c.argv, { env, api, sha: ctx.head, ...(kind === "base" ? { base: rel } : { contract: rel }), ...(headPath !== undefined ? { head: headPath } : {}) });
+    if (isMissing(argv)) { evidence.push(contractEv(name, false, `unavailable: ${argv.unavailable}`)); return; }
+    // Two environments with the same contract and the same command run the check once.
+    const key = [label, api, text.hash, ...argv].join("\0");
+    if (seen.has(key)) return;
+    seen.add(key);
+    try { writeContractFile(ctx.worktree, rel, text.text); } catch (e) { evidence.push(contractEv(name, false, `unavailable: cannot write the contract file: ${msg(e)}`)); return; }
+    evidence.push(classifyContract(await ctx.exec("contract", name, argv, c.timeoutMs), exits));
+  };
+
+  for (const c of commands) {
+    if (c.side === undefined) {
+      if (!cell) evidence.push(await ctx.exec("contract", c.name, c.argv, c.timeoutMs)); // a W1 check runs once, never in a cell
+      continue;
+    }
+    if (cell && c.side !== "consumer") continue; // provider-side checks do not run in a cell
+    if (!cc) { evidence.push(contractEv(c.name, false, "unavailable: no contract context")); continue; }
+    if (cc.unavailable) { evidence.push(contractEv(c.name, false, `unavailable: ${cc.unavailable}`)); continue; }
+    if (c.side === "provider") {
+      if (cc.skipProvider) { evidence.push(contractEv(c.name, true, `not applicable: ${cc.skipProvider}`)); continue; }
+      for (const p of cc.provides) {
+        if (!covers(c, p.api)) continue;
+        for (const env of cc.envs) {
+          const base = p.base[env];
+          if (!base || isMissing(base)) { evidence.push(contractEv(`${c.name} (${p.api}, ${env})`, false, `unavailable: ${base ? base.unavailable : "no contract baseline"}`)); continue; }
+          await run(c, c.name, p.api, env, "base", base, p.path);
+        }
+      }
+    } else {
+      for (const q of cc.consumes) {
+        if (!covers(c, q.api) || (cell && q.api !== cell.api)) continue;
+        for (const env of cc.envs) {
+          const t = q.contract[env];
+          if (!t || isMissing(t)) { evidence.push(contractEv(`${c.name} (${q.api}, ${env})`, false, `unavailable: ${t ? t.unavailable : "no contract to check against"}`)); continue; }
+          await run(c, c.name, q.api, env, "contract", t);
+        }
+      }
+    }
+  }
+  if (evidence.length === 0) evidence.push(contractEv("contract", true, "no API to check"));
+  return { evidence };
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -330,7 +409,7 @@ function reproductionProducer(d: ProducerDeps): EvidenceProducer {
 /** The producers `verify()` takes as `deps.producers`. A producer is present only when its dependencies are. */
 export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, EvidenceProducer>> {
   const out: Partial<Record<ProducerKind, EvidenceProducer>> = {
-    acceptance, trailers, migration: group("migration"), contract: group("contract"), reproduction: reproductionProducer(d),
+    acceptance, trailers, migration: group("migration"), contract: contractProducer, reproduction: reproductionProducer(d),
   };
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore });

@@ -26,6 +26,8 @@ import { runCommandBaseEnv, type runCommand } from "./run-command";
 import type { Claim, Evidence, EvidenceKind, LintFinding, RequiredKind, Verification, VerificationResult, VerificationTrigger, WorkKind } from "./verdict";
 import type { TrailerSet } from "./trailers";
 import { lintDiff, parseDiff } from "./diff-lint";
+import type { ContractCtx, ContractText } from "./contracts";
+import type { Environment } from "./deploy-types";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { policyDiff, realPolicyGit, type Frozen, type PolicyRead, type ResolvedCommand, type ResolvedPolicy } from "./verify-policy";
 import { matchesAny, requiredEvidence } from "./verify-profile";
@@ -59,7 +61,16 @@ export interface VerifyInput {
   trailerCheck?: TrailerCheck;
   /** W5 §3.10: a deploy's revision check: only checks, migration and contract; the migration group needs no claim. */
   revision?: true;
+  /** W6 §7.3: the contract context the hub built (placeholders, baselines, consumer contracts). Absent: sided checks are unavailable. */
+  contract?: ContractCtx;
+  /** W6 §7.7: a change-set leg's order: `contract` evidence is required on top of the work kind's. */
+  leg?: true;
+  /** W6 §7.6: a compatibility cell: only `contract` is required, only consumer-side checks for the cell's API run, after the frozen setup. */
+  cell?: CellInput;
 }
+
+/** One compatibility cell: the consumer at a commit, against one contract of one API in one environment. */
+export interface CellInput { consumer: string; folder: string; sha: string; api: string; env: Environment; contract: ContractText }
 
 /** The result of `checkTrailers` over the run's own, unpushed, non-merge commits. */
 export interface TrailerCheck { ok: string[]; carried: string[]; missing: string[] }
@@ -333,7 +344,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
   } catch { /* the result stands without a row id */ }
   // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
   // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
-  if (out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify") {
+  if (out.cacheable && out.result !== "blocked" && !s.probed && i.trigger !== "reverify" && i.trigger !== "compat") {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
     cache.set(cacheKey(i, s), v);
   }
@@ -374,7 +385,10 @@ function inputSigOf(i: VerifyInput): string {
   const trailers = i.trailers ? `\0trailers:${i.trailerCheck ? i.trailerCheck.missing.join(",") : "?"}` : "";
   // W5: a revision check has a different evidence set, so it never shares a cached verdict with a normal one.
   const revision = i.revision ? "\0revision" : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers + revision).slice(0, 24);
+  // W6: a leg needs more evidence; its contract context decides sided checks (env, base and contract hashes).
+  const leg = i.leg ? "\0leg" : "";
+  const contract = i.contract ? `\0contract:${sha256(JSON.stringify(i.contract))}` : "";
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers + revision + leg + contract).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -412,6 +426,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     ...(i.bug !== undefined ? { bug: i.bug } : {}),
     ...(i.trailers ? { trailers: true } : {}),
     ...(i.revision ? { revision: true } : {}),
+    ...(i.leg ? { leg: true } : {}),
+    ...(i.cell ? { cell: true } : {}),
   });
   s.findings = collapsePolicyFindings(lintDiff({
     diff,
@@ -434,7 +450,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   }
 
   // 5. Cache (a policy with env probes is never cached: its env id exists only after the probe).
-  if (i.trigger !== "reverify" && !(policy && policy.envProbe.length > 0)) {
+  if (i.trigger !== "reverify" && i.trigger !== "compat" && !(policy && policy.envProbe.length > 0)) {
     const hit = cache.get(cacheKey(i, s));
     if (hit && hit.result !== "unavailable") { s.cached = hit; return { result: hit.result, reason: hit.reason }; }
   }
@@ -512,16 +528,21 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   }
 
   // 7. Setup, then checks.
-  if (policy && s.required.includes("checks")) {
+  // W6 §7.6: a compatibility cell runs the frozen setup too, though it has no `checks` evidence.
+  if (policy && (s.required.includes("checks") || i.cell)) {
     for (const c of policy.setup) {
       d.onStep?.(`verifying: setup ${c.name}`);
       const ev = await exec("setup", c.name, c.argv, c.timeoutMs);
       s.evidence.push(ev);
       if (!ev.ok) {
         if (isEngineSide(ev)) return unavailable(`setup ${c.name}: ${ev.note}`);
+        // A cell whose consumer cannot be set up proves nothing about the contract: unavailable, never a fail of the leg.
+        if (i.cell) return unavailable(`setup ${c.name} failed: the consumer could not be prepared`);
         return { result: "fail", reason: `setup failed: ${c.name}`, cacheable: true };
       }
     }
+  }
+  if (policy && s.required.includes("checks")) {
     const list: ResolvedCommand[] = policy.checks;
     let n = 0;
     for (const c of list) {

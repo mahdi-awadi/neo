@@ -679,7 +679,13 @@
       "policy_unavailable": "Prod rules not fully loaded",
       "undeployed": "Not deployed",
       "version_unconfirmed": "Version not confirmed",
-      "deploy_slow_step": "Deploy step slow"
+      "deploy_slow_step": "Deploy step slow",
+      "catalog_changed": "neo.yaml changed",
+      "catalog_invalid": "neo.yaml invalid",
+      "catalog_ignored": "neo.yaml fields ignored",
+      "catalog_dangling": "Unknown reference",
+      "catalog_cycle": "Dependency cycle",
+      "catalog_conflict": "Name or API claimed twice"
     },
     "why": {
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
@@ -751,7 +757,13 @@
       "policy_unavailable": "The prod rules could not be fully compiled. Neo fell back to the built-in rules, or to a deny-remote-reach policy, so remote calls stay blocked. A bad operator rule is the usual cause.",
       "undeployed": "{{count}} commits are on the branch but not deployed to {{env}}. The oldest is {{hours}} hours old. The item clears after a newer deploy.",
       "version_unconfirmed": "The health windows passed, but the version address still shows the old commit. Nothing was rolled back. The item clears when the address shows the new commit.",
-      "deploy_slow_step": "A deploy step takes longer than usual. Neo keeps waiting. The deploy card shows the step."
+      "deploy_slow_step": "A deploy step takes longer than usual. Neo keeps waiting. The deploy card shows the step.",
+      "catalog_changed": "{{project}} has a new neo.yaml version {{hash}} with {{lines}} changes against the accepted one. It counts only after you accept it. Reject keeps the accepted version and never asks about this one again.",
+      "catalog_invalid": "The neo.yaml of {{project}} on the base branch cannot be used: {{reason}}. Neo keeps the last accepted version. The item clears when a valid file is committed.",
+      "catalog_ignored": "The neo.yaml of {{project}} names {{count}} fields that Neo never reads (environments, hosts, deploy rules, migrations). Neo ignores them. Those come from the engine config only.",
+      "catalog_dangling": "{{project}} refers to {{ref}}, which is not a project folder and not an API that any accepted project provides. The item clears when the reference resolves or goes.",
+      "catalog_cycle": "{{project}} is on a dependency cycle: {{path}}. The item clears when the cycle is gone.",
+      "catalog_conflict": "{{name}} is claimed by {{project}} and also by {{others}}. Neither counts until only one claims it, so no change-set can rest on it."
     },
     "next": {
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
@@ -823,7 +835,13 @@
       "policy_unavailable": "Remove or fix the bad rule with /rules rm. The item clears at the next good compile. Snooze or dismiss hides this item.",
       "undeployed": "Propose a deploy when you are ready. Snooze or dismiss hides this item.",
       "version_unconfirmed": "Check the version address of the service. Snooze or dismiss hides this item.",
-      "deploy_slow_step": "No action is needed unless the step stays slow. Snooze or dismiss hides this item."
+      "deploy_slow_step": "No action is needed unless the step stays slow. Snooze or dismiss hides this item.",
+      "catalog_changed": "Accept makes the version count. Reject keeps the accepted version. Snooze hides this item.",
+      "catalog_conflict": "Change one neo.yaml so that only one project claims it. Snooze or dismiss hides this item.",
+      "catalog_invalid": "Fix and commit neo.yaml on the base branch. Snooze or dismiss hides this item.",
+      "catalog_ignored": "Remove those fields from neo.yaml to clear this item. Snooze or dismiss hides it.",
+      "catalog_dangling": "Correct the reference in neo.yaml or add the missing project. Snooze or dismiss hides this item.",
+      "catalog_cycle": "Remove one dependency in the cycle. Snooze or dismiss hides this item."
     },
     "noBrief": "→ todo cannot help with this item. Snooze or dismiss it.",
     "showBrief": "what the worker gets",

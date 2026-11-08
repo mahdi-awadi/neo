@@ -40,6 +40,11 @@ export const DEPLOY_NEEDS_YOU_KINDS = [
 export const DEPLOY_HOUSEKEEPING_KINDS = ["undeployed", "version_unconfirmed", "deploy_slow_step"] as const;
 export const DEPLOY_KINDS = [...DEPLOY_NEEDS_YOU_KINDS, ...DEPLOY_HOUSEKEEPING_KINDS] as const;
 
+/** The kinds the catalogue sync raises (source `catalog`, W6 spec 10.4). A new version and a conflict wait on the operator. */
+export const CATALOG_NEEDS_YOU_KINDS = ["catalog_changed", "catalog_conflict"] as const;
+export const CATALOG_HOUSEKEEPING_KINDS = ["catalog_invalid", "catalog_ignored", "catalog_dangling", "catalog_cycle"] as const;
+export const CATALOG_KINDS = [...CATALOG_NEEDS_YOU_KINDS, ...CATALOG_HOUSEKEEPING_KINDS] as const;
+
 /** Every kind a producer raises, by class. A test keeps every producer's kind list in this table. */
 const CLASS: Record<string, AttentionClass> = {
   // Only the operator can move these.
@@ -71,6 +76,7 @@ const CLASS: Record<string, AttentionClass> = {
   incident_undeployed: "needs_you",
   incident_source_refused: "needs_you",
   ...Object.fromEntries(DEPLOY_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // deploy and host items (W5 §10.4)
+  ...Object.fromEntries(CATALOG_NEEDS_YOU_KINDS.map((k) => [k, "needs_you" as const])), // catalogue items (W6 §10.4)
   // An agent or the engine handles these; they never raise the badge.
   pr_comment_withheld: "housekeeping", // text from a non-allowed author was not passed to the worker
   pr_open: "housekeeping",
@@ -96,6 +102,7 @@ const CLASS: Record<string, AttentionClass> = {
   memory_near_limit: "housekeeping", // the memory index is near the load limit
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
+  ...Object.fromEntries(CATALOG_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // the file or the graph fixes them (W6 §10.4)
   ...Object.fromEntries(DEPLOY_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // a newer deploy or the probe clears them (W5 §10.4)
 };
 

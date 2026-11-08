@@ -54,6 +54,9 @@ const SUBJECT: Record<string, string[]> = {
   // host items (W5 §10.4): the host the item is about; the deploy items read by their own title.
   host_unreachable: ["host"], host_mismatch: ["host"], host_unknown_op: ["host"], host_drift: ["host"], deploy_key_problem: ["host"],
   shim_outdated: ["host"], host_disk_low: ["host"], policy_unavailable: ["stage"],
+  // catalogue items (W6 §10.4): the project's own kinds read by their subject.
+  catalog_changed: ["project"], catalog_invalid: ["project"], catalog_ignored: ["project"],
+  catalog_dangling: ["ref"], catalog_cycle: ["path"], catalog_conflict: ["name"],
   // docs-audit findings (W4 §11.4): the file the finding is about.
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, ["path"]])),
 };

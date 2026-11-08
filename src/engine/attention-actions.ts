@@ -15,6 +15,7 @@ import { DEFAULT_SIZES_CFG, type OrderSize, type SizesCfg } from "./order-size";
 import { badgeLabel, explainAttention, whyEn } from "./attention-explain";
 import { todoTitle } from "./todo-title";
 import { faults } from "./fault";
+import { answerCatalog } from "./catalog-sync";
 import { exec } from "./update-sys";
 import type { ExecResult } from "./updater";
 import type { Registry } from "./registry";
@@ -127,6 +128,10 @@ const DEPLOY_ACTIONS: Record<string, AttentionAction[]> = {
   host_drift: ["adopt", "snooze", "dismiss"],
   host_unknown_op: ["ack", "snooze", "dismiss"],
 };
+/** The catalogue item's taps (W6 §4.4): Accept or Reject the version the card names (hash-bound). No → todo. */
+const CATALOG_ACTIONS: Record<string, AttentionAction[]> = {
+  catalog_changed: ["accept", "reject", "snooze"],
+};
 /** Which kind a deploy tap works on. */
 const DEPLOY_TAP_KINDS: Partial<Record<AttentionAction, string>> = { adopt: "host_drift", ack: "host_unknown_op" };
 const W2_TAPS: ReadonlySet<AttentionAction> = new Set(["golive", "resolve", "deployed"]);
@@ -182,6 +187,8 @@ export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: st
   if (proposal) return [...proposal];
   const deployActions = DEPLOY_ACTIONS[row.kind];
   if (deployActions) return [...deployActions];
+  const catalogActions = CATALOG_ACTIONS[row.kind];
+  if (catalogActions) return [...catalogActions];
   const f = worktreeFacts(row);
   const removable = !!f && f.dirty === false && (f.merged === true || f.pushed === true);
   // No brief template, no → todo (ADR-0059): the tap could only be refused, on every surface.
@@ -374,7 +381,7 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
     case "reverify":
       // Contained (ADR-0010): a fault in the queue or the ledger is the tap's answer, never a throw.
       try {
-        return await verifyTap(deps, row, action, now);
+        return await verifyTap(deps, row, action, now, by ?? TAP_BY);
       } catch (e) {
         faults.report("attention.verifyTap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -460,8 +467,14 @@ function itemTodoId(row: AttentionRow): number | undefined {
 /** accept / reject / reverify (spec 7.2). `accept` on `policy_changed` accepts the hash in the item's facts
  *  while it is the policy the folder's HEAD resolves to; a hash that is stale or unknown asks for `/verify policy` (which
  *  refreshes the item) and accepts nothing. The todo taps go to the todo queue, which settles the item. */
-async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "accept" | "reject" | "reverify", now: number): Promise<AttentionActionResult> {
+async function verifyTap(deps: AttentionActionDeps, row: AttentionRow, action: "accept" | "reject" | "reverify", now: number, by: string): Promise<AttentionActionResult> {
   const { ledger } = deps;
+  if (row.kind === "catalog_changed") {
+    if (action === "reverify") return { ok: false, text: `reverify does not apply to ${row.kind}` };
+    // Bound to the hash on the card: a stale card accepts nothing (spec 4.4).
+    const hash = factsOf(row).hash;
+    return answerCatalog(ledger, { project: row.project, hash: typeof hash === "string" ? hash : "", how: action, by, now });
+  }
   if (row.kind === "policy_changed") {
     const hash = factsOf(row).hash;
     // Only the policy the folder's HEAD resolves to NOW can be accepted (spec 7.2): an older card accepts

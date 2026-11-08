@@ -22,6 +22,8 @@ import { probeDeploy, probeHealth, type DeployMeta, type Fetcher, type ProbeMeta
 import type { PrCfg } from "../pr-cfg";
 import { syncLinks, type LinkSyncDeps } from "../pr-links";
 import type { PrFacts, PrLink } from "../pr-types";
+import { createCatalogSync, type CatalogSync } from "../catalog-sync";
+import type { CatalogCfg } from "../changeset-cfg";
 
 const HOUR = 3_600_000;
 
@@ -52,6 +54,9 @@ export interface ScanDeps {
   /** Sends the merge notice (`pr-notice.ts` `sendNotice`, wired by the daemon). Absent = it is not sent and the
    *  claim is released, so a later scan with a notice sends it. */
   notice?: LinkSyncDeps["notice"];
+  /** The catalogue sync (W6 §4.3): the `catalog` config read live and the folder rule. Absent or `enabled: false` = no
+   *  read and no item. */
+  catalog?: { cfg: () => CatalogCfg; projectExists: (name: string) => boolean };
 }
 
 /** What `gh:<project>` holds. */
@@ -107,15 +112,17 @@ export async function repoTargets(
 export async function runScan(d: ScanDeps): Promise<void> {
   const scanned = new Set<string>();
   const tracked = await trackedRepos(d);
+  const catalog = d.catalog ? createCatalogSync({ ledger: d.ledger, read: d.read, now: d.now, ...d.catalog }) : undefined;
   for (const folder of tracked) {
     const project = basename(folder);
     scanned.add(project);
     try {
-      await scanProject(d, folder, project);
+      await scanProject(d, folder, project, catalog);
     } catch (e) {
       writeMeta(d, project, { github: true, counts: {}, error: e instanceof Error ? e.message : String(e) });
     }
   }
+  catalog?.graphStep();
   // A configured project the scan no longer tracks: its probe rows say nothing current.
   for (const project of Object.keys(d.projects)) {
     if (scanned.has(project)) continue;
@@ -136,7 +143,7 @@ export async function runScan(d: ScanDeps): Promise<void> {
   }
 }
 
-async function scanProject(d: ScanDeps, folder: string, project: string): Promise<void> {
+async function scanProject(d: ScanDeps, folder: string, project: string, catalog?: CatalogSync): Promise<void> {
   const now = d.now();
   const cfg = d.projects[project] ?? {};
   const openDirty = d.ledger.attentionRows(project, "git").find((r) => r.kind === "dirty" && r.key === folder && r.resolvedAt === undefined);
@@ -162,6 +169,8 @@ async function scanProject(d: ScanDeps, folder: string, project: string): Promis
   const failed = [...git.failed, ...gh.failed];
   const error = failed.length ? gh.error ?? `could not read: ${failed.join(", ")}` : linkError;
   writeMeta(d, project, { github: gh.github, counts, ...(error ? { error } : {}) }, failed.length === 0);
+  // Its own unit: a fault is the catalogue meta row's error, never the scan's (spec §4.3).
+  await catalog?.step({ folder, project, ...(git.tracked[0] ? { base: git.tracked[0] } : {}) });
   await runProbes(d, folder, project, cfg, git.tracked);
 }
 
