@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CatalogEntry } from "../src/engine/catalog";
@@ -152,5 +152,22 @@ describe("contractBaseline (7.4)", () => {
   });
   test("no provider is unavailable", async () => {
     expect(await contractBaseline({ ...i, api: "nope-api" }, deps().baseline)).toHaveProperty("unavailable");
+  });
+  test("writeContractFile refuses a directory symlink and a leaf symlink, and writes nothing outside", () => {
+    const d = mkdtempSync(join(tmpdir(), "ct-"));
+    const out = mkdtempSync(join(tmpdir(), "ct-out-"));
+    try {
+      mkdirSync(join(d, ".neo"), { recursive: true });
+      symlinkSync(out, join(d, ".neo/contracts"));
+      expect(() => writeContractFile(d, ".neo/contracts/a1/dev-base.json", "x")).toThrow();
+      expect(readdirSync(out)).toEqual([]);
+      rmSync(join(d, ".neo/contracts"));
+      mkdirSync(join(d, ".neo/contracts/a1"), { recursive: true });
+      const target = join(out, "victim.json");
+      writeFileSync(target, "keep");
+      symlinkSync(target, join(d, ".neo/contracts/a1/dev-base.json"));
+      expect(() => writeContractFile(d, ".neo/contracts/a1/dev-base.json", "x")).toThrow();
+      expect(readFileSync(target, "utf8")).toBe("keep");
+    } finally { rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
   });
 });

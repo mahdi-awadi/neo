@@ -129,7 +129,7 @@ import { HISTORY_SEARCH_DESCRIPTION, historyRefusedInCustomerSession, historySea
 import { QUERY_KINDS, RUN_COMMITS_DEFAULTS, TRAILERS_DEFAULTS, type HistoryCfg } from "./history/defaults";
 import { checkTrailers, trailerFinishBrief, trailerModeFor, trailerSetFor, trailersSection, type TrailerMode } from "./trailers";
 import { repliedContextBrief } from "./reply-routing";
-import { answerEngineDecision } from "./engine-decisions";
+import { parseEngineMarker } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
 import { NOTES_TOOL_DESCRIPTION, runNoteAction, type ConsultRunner, type NoteToolArgs, type NoteToolSender, type ProjectNotes } from "./project-notes";
 import { diagnosisPrompt } from "./consult";
@@ -3270,20 +3270,13 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             const refusal = textAnswerRefusal(dec, deps.ledger);
             if (refusal === "plan") return text(`Not done — #${dec.id.slice(0, 8)} is a plan card: use \`plan\` (approve or drop).`);
             if (refusal) return text(`Not done — #${dec.id.slice(0, 8)} is an approval or an alert: ask the operator to tap Allow or Deny (or OK) on its card.`);
+            // An engine card (changeset, deps, ...; ADR-0097 §8) is never answered here: this tool also runs for a worker,
+            // so only the operator's own tap or typed answer (Telegram, console), which are authenticated, may approve one.
+            if (parseEngineMarker(dec.orderId)) return text(`Not done — #${dec.id.slice(0, 8)} is an engine card: ask the operator to tap its button.`);
             // The answer is the operator's; a continuation parked on it resumes through the queue. No
             // one-shot focus is set here (that is the frontends' answer path, which sends the next line):
             // the dispatcher dispatches the resume brief itself (ADR-0054 review).
             deps.ledger.resolveDecision(dec.id, args.answer);
-            // An engine card (ADR-0097 §8) goes to its typed handler: it is never a resume brief and never a parked
-            // todo's answer. The handlers are registered once by the daemon; their reply line is said on the card's chat.
-            const handled = answerEngineDecision(
-              { ledger: deps.ledger, raise: async () => { throw new Error("an answer raises no decision"); }, chatId: dec.chatId ?? replyChat, say: (chat, line) => deps.reply(chat, line, dec.project) },
-              dec, args.answer,
-            );
-            if (handled) {
-              deps.ledger.recordEvent("decision_chat_answer", { cause: live, data: { id: dec.id, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });
-              return text(`Recorded the operator's answer to #${dec.id.slice(0, 8)}; the engine carries it out and reports in the chat. Nothing to dispatch.`);
-            }
             const parked = !!todoQueue.decisionAnswered(dec.id, dec.question, args.answer);
             const resumed = !parked && dec.folder ? { brief: repliedContextBrief(dec.question, args.answer) } : undefined;
             deps.ledger.recordEvent("decision_chat_answer", { cause: live, data: { id: dec.id, via: deps.trace?.ref(live.msgId) ?? String(live.msgId) } });

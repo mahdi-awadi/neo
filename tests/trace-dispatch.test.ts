@@ -597,7 +597,9 @@ test("ADR-0054 B1: the dispatcher records the operator's chat answer through `de
   expect(s.registry.getFocus(7)).toBeUndefined();
 });
 
-test("W3 final review 7: `decision` on an engine card runs the engine handler and never returns a resume brief", async () => {
+// Security: the tool runs for a worker too, so an engine card (changeset, deps, ...) must never be answered through it.
+// Only the operator's own tap or typed answer (Telegram, console) approves one. (Was: the tool ran the engine handler.)
+test("security: `decision` refuses an engine card - it stays open, the handler never runs, no answer is recorded", async () => {
   const s = setup();
   const folder = join(s.root, "eticket-v3");
   const c = s.inbound("update them all");
@@ -606,11 +608,11 @@ test("W3 final review 7: `decision` on an engine card runs the engine handler an
   const d = s.ledger.openDecision({ kind: "decision", question: "Dependency updates?", folder, orderId: engineMarker("chatkind", "main"), cause: c });
   const servers = neoMcpServers({ ...s.deps }, 7, { dispatch: true, workClass: "interactive", folder: join(s.root, "agent"), orderId: "co-1", cause: () => c, workCause: () => c });
   const out = await tool(servers, "decision")({ id: d.slice(0, 8), action: "answer", answer: "update them all" });
-  expect(out).not.toContain("Dispatch this brief");
-  expect(out).toContain("engine");
-  expect(s.ledger.decisionById(d)).toMatchObject({ status: "answered", answer: "update them all" });
+  expect(out).toContain(`Not done — #${d.slice(0, 8)} is an engine card: ask the operator to tap its button.`);
   await new Promise((r) => setTimeout(r, 20));
-  expect(seen).toEqual([{ ref: "main", answer: { typed: "update them all" } }]);
+  expect(s.ledger.decisionById(d)?.status).toBe("open");
+  expect(seen).toEqual([]);
+  expect(s.ledger.listEvents({ kind: "decision_chat_answer" })).toEqual([]);
 });
 
 test("ADR-0054 review: `decision` refuses a governor escalation and an alert — their answers are not chat text", async () => {

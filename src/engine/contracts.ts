@@ -3,11 +3,12 @@
 // pattern first and the argv never passes through a shell. A check passes on exit 0 only; a missing tool is
 // "unavailable", never a pass. Pure, except `writeContractFile` (one bounded write into the throwaway checkout).
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type ApiType, CATALOG_NAME_RE, type CatalogEntry } from "./catalog";
 import type { LegRole } from "./changeset-types";
 import { ENVIRONMENTS, type Environment } from "./deploy-types";
+import { fencedDir, nodeFenceFs } from "./path-fence";
 
 export const CONTRACT_PLACEHOLDERS = ["{base}", "{head}", "{contract}", "{env}", "{api}", "{sha}"] as const;
 export type ContractSide = "provider" | "consumer";
@@ -97,9 +98,13 @@ export function contractFilePath(api: string, env: Environment, kind: "base" | "
 /** Write one contract into the throwaway checkout at a path `contractFilePath` made. Refuses any other path. */
 export function writeContractFile(checkout: string, rel: string, text: string): void {
   if (!MADE_PATH_RE.test(rel)) throw new Error(`refusing to write contract file ${rel.slice(0, 80)}`);
-  const full = join(checkout, rel);
-  mkdirSync(dirname(full), { recursive: true });
-  writeFileSync(full, text, { mode: 0o600 });
+  // The checkout is untrusted (a commit can hold `.neo/contracts` or the file as a symlink): the folders are walked
+  // through the handoff fence (a symlink must lead back inside), and a symlink at the leaf is refused, never followed.
+  const dir = fencedDir(checkout, dirname(rel), nodeFenceFs, 0o700, true);
+  if (typeof dir !== "string") throw new Error(`refusing to write contract file ${rel.slice(0, 80)}: ${dir.error}`);
+  const full = join(dir, basename(rel));
+  if (nodeFenceFs.stat(full)?.symlink) throw new Error(`refusing to write contract file ${rel.slice(0, 80)}: it is a symlink`);
+  writeFileSync(full, text, { mode: 0o600, flag: "w" });
 }
 
 export type ContractExit =

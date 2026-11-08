@@ -13,6 +13,7 @@ import type { HandoffCfg } from "./changeset-cfg";
 import type { ChangesetKind, LegRole, LiveFact, PlannedLeg } from "./changeset-types";
 import type { Environment } from "./deploy-types";
 import { git, type GitRunner } from "./git-read";
+import { fencedDir } from "./path-fence";
 import { nodeNoteFs, type NoteFs } from "./memory-dir";
 import { quoteData } from "./project-notes";
 import { findSecret } from "./secret-patterns";
@@ -107,32 +108,11 @@ export function handoffRel(id: number, key: string, cfg: HandoffCfg): string {
 
 // ------------------------------------------------------------------------------------------------ the writer
 
-const inside = (root: string, p: string): boolean => p === root || p.startsWith(root + sep);
-
 /** A relative path that stays under the folder: no absolute path, no `..`, no NUL, not empty. */
 function cleanRel(rel: string): string | undefined {
   if (!rel || rel.includes("\0") || isAbsolute(rel)) return undefined;
   const n = normalize(rel);
   return n === "." || n === ".." || n.startsWith(".." + sep) || isAbsolute(n) ? undefined : n;
-}
-
-/** Walk `rel`'s folders under the real folder. A missing one is made; a symlink must lead back inside. */
-function fencedDir(folder: string, relDir: string, d: HandoffIo, create: boolean): string | { error: string } {
-  const root = d.fs.realpath(folder);
-  if (!root) return { error: "project folder not found" };
-  let cur = root;
-  for (const part of relDir.split(sep).filter(Boolean)) {
-    const next = join(cur, part);
-    const st = d.fs.stat(next);
-    if (!st) {
-      if (!create) return { error: "folder missing" };
-      d.fs.mkdirp(next, HANDOFF_DIR_MODE);
-    }
-    const real = d.fs.realpath(next);
-    if (!real || !inside(root, real)) return { error: "path leaves the project folder" };
-    cur = real;
-  }
-  return cur;
 }
 
 // The exclude line for a handoff folder, in the repository's local exclude file; idempotent. Never `.gitignore`.
@@ -167,7 +147,7 @@ export function writeHandoff(folder: string, rel: string, text: string, d: Hando
     // The exclude comes first: no file is written unless the line is in place.
     const ex = ensureExclude(folder, `**/${dirRel.split(sep).join("/")}/`, d);
     if (ex) return ex;
-    const dir = fencedDir(folder, dirRel, d, true);
+    const dir = fencedDir(folder, dirRel, d.fs, HANDOFF_DIR_MODE, true);
     if (typeof dir !== "string") return dir;
     const target = join(dir, clean.slice(dirRel.length + 1));
     const st = d.fs.stat(target);
@@ -185,7 +165,7 @@ export function removeHandoff(folder: string, rel: string, d: HandoffIo = nodeHa
   const clean = cleanRel(rel);
   if (!clean || dirname(clean) === ".") return false;
   try {
-    const dir = fencedDir(folder, dirname(clean), d, false);
+    const dir = fencedDir(folder, dirname(clean), d.fs, HANDOFF_DIR_MODE, false);
     if (typeof dir !== "string") return false;
     const target = join(dir, clean.slice(dirname(clean).length + 1));
     const st = d.fs.stat(target);
