@@ -1474,7 +1474,7 @@ and is committed with its box ticked here.
 
 **Checkpoint W:** tsc + tests green, commit
 
-- [ ] T26 (D) Docs, examples, the CONTEXT terms, an end-to-end check and the final planner review — files: `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/loops.md`, `docs/metrics.md`, `CONTEXT.md` (§21), the ADR status lines; tests: the full suite and the end-to-end check
+- [x] T26 (D) Docs, examples, the CONTEXT terms, an end-to-end check and the final planner review — files: `docs/CONFIG.md`, `docs/HISTORY.md`, `docs/loops.md`, `docs/metrics.md`, `CONTEXT.md` (§21), the ADR status lines; tests: the full suite and the end-to-end check
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054). Going live, any
 merge and the rollout of §17 are the operator's, each with fresh approval (ADR-0081).

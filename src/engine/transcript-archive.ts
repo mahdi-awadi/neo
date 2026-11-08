@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import type { TranscriptsCfg } from "./efficiency-cfg";
 import type { Ledger } from "./ledger";
+import { dayKey } from "./local-day";
 import type { SpendSource } from "./spend-sink";
 
 const DAY_MS = 86_400_000;
@@ -53,10 +54,6 @@ export function resetArchiveState(): void {
   alertDay = "";
 }
 
-const localDay = (ms: number): string => {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-};
 const seg = (s: string): string => {
   const clean = s.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_");
   return clean === "" ? "_" : clean.slice(0, 120);
@@ -75,7 +72,7 @@ function fail(d: ArchiveDeps, c: ArchiveCtx, rowId: number | undefined, detail: 
   } catch { /* the failure report must not throw */ }
   try { if (rowId !== undefined) d.ledger.updateArchive(rowId, { state: "failed", detail }); } catch { /* ignore */ }
   try {
-    const day = localDay(d.now());
+    const day = dayKey(d.now());
     if (day !== alertDay) { alertDay = day; alerted.clear(); }
     if (alerted.has(c.sessionId)) return;
     if (alerted.size >= MAP_CAP) alerted.clear();

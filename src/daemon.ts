@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_TOOLS_CFG, ledgerUsageSource, openCatalogue, relayKeyNames } from "./engine/tools-catalogue";
 import { fsSkillSource } from "./engine/tool-skills";
-import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE } from "./config";
+import { loadConfig, loadedDotEnvKeys, DEFAULT_TRACE, recordConfigRefusals } from "./config";
 import { createMessageRoutes } from "./engine/message-routes";
 import { alwaysStripped, reportableEngineKeys, type EnvScrubOptions } from "./engine/worker-env";
 import { DEFAULT_ENGINE_TIMEOUTS, setEngineTimeouts, setUpdateTimeouts } from "./engine/limits";
@@ -394,6 +394,8 @@ async function main(): Promise<void> {
       ledger.recordEvent("memory_retired_config", { data: { keys: cfg.retiredMemoryKeys } });
     }
   }
+  // A config value the loader refused (an unusable W4 knob, for one): one event per refusal, per boot.
+  recordConfigRefusals(cfg, ledger);
   // Trailer mode `require` with verification `off` acts as `ask` (W7 spec §8.5): one warning per project at boot.
   if (cfg.history && cfg.verify) {
     for (const project of requireWithoutVerify(cfg.history.trailers, cfg.verify)) {
@@ -707,7 +709,7 @@ async function main(): Promise<void> {
     try {
       await startScheduledLoop(resolveLoop(def), {
         chatId: admin.adminId() ?? -1, reply: loopReply, shouldStop: () => meter.shouldThrottleBackground(),
-        cfg, store: ledger, trace, alert: alertOperator, spendBook: spend.book, ...(proposerDeps ? { proposer: proposerDeps } : {}),
+        cfg, store: ledger, trace, alert: alertOperator, spendBook: spend.book, archive, ...(proposerDeps ? { proposer: proposerDeps } : {}),
       });
     } catch (e) {
       faults.report("loop.memoryTidy", e, { loop: def.name });
@@ -764,6 +766,7 @@ async function main(): Promise<void> {
             trace,
             alert: alertOperator,
             spendBook: spend.book,
+            archive,
           });
         }
         return startScheduledLoop(def, {
@@ -776,6 +779,7 @@ async function main(): Promise<void> {
           plans: postPlan ? planDepsFrom({ ledger, postPlan, editPlan, trace, todo }, cfg.plans) : undefined,
           alert: alertOperator,
           spendBook: spend.book,
+          archive,
           ...(proposerDeps ? { proposer: proposerDeps } : {}),
           // W2 T30 (decision 4): a loop the operator switched on (loops.askOperator + the loop's askOperator)
           // may ask through the one decision poster; without both switches the loop gets no `neo` server.

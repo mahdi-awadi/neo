@@ -52,6 +52,7 @@ test("a code lane may not move refs the main checkout shares", () => {
     expect(denied(c, lane("code", wt)), c).toBe(true);
   }
   expect(denied("git branch", lane("code", wt))).toBe(false);
+  for (const c of ["git stash", "git stash push -m x", "git stash pop", "git -C . stash"]) expect(denied(c, lane("code", wt)), c).toBe(true);
   expect(denied("git update-ref refs/heads/x HEAD", lane("ops"))).toBe(true); // a git write for every kind
 });
 

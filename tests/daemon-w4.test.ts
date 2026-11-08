@@ -7,14 +7,17 @@ import { SPEND_DEFAULTS, type SpendCfg, type TranscriptsCfg } from "../src/engin
 import { bootArchive, bootReplay, bootSpend, createDailyPrune, harnessCfgHash, SPEND_SINCE_KEY, taskFactsOf } from "../src/engine/efficiency-boot";
 import { openLedger } from "../src/engine/ledger";
 import { createReplayRunner, replayDispatcher } from "../src/engine/replay-runner";
-import { configureSpend, spendSink } from "../src/engine/spend-book";
+import { configureRateLimitSamples, configureSpend, rateLimitSampleSink, spendSink } from "../src/engine/spend-book";
 import type { RateLimitInfo } from "../src/engine/usage";
 import { readTranscriptsCfg } from "../src/engine/efficiency-cfg";
 
 const daemon = readFileSync(new URL("../src/daemon.ts", import.meta.url), "utf8");
 const T0 = Date.UTC(2026, 10, 7, 10, 0, 0);
 
-afterEach(() => configureSpend(undefined));
+afterEach(() => {
+  configureSpend(undefined);
+  configureRateLimitSamples(undefined);
+});
 
 const BASE_CFG = { budgetWindowUsd: 10, subscriptionInteractiveReservePct: 0.2, budgetWindowMs: 3_600_000 };
 
@@ -302,3 +305,35 @@ describe("daemon.ts wires it", () => {
   });
 });
 
+
+describe("review follow-ups: boot wiring", () => {
+  test("bootSpend sets the rate-limit sample sink: a sample becomes a rate_limit_sample event", () => {
+    const ledger = openLedger(":memory:");
+    const { usage } = fakeUsage();
+    bootSpend({ ledger, usage, cfg: () => ({ ...BASE_CFG }), now: () => T0 });
+    const sink = rateLimitSampleSink();
+    expect(sink).toBeDefined();
+    sink!({ type: "five_hour", utilization: 0.5, resetsAt: null, status: "allowed" } as never);
+    expect(ledger.countEvents({ kind: "rate_limit_sample", since: 0 })).toBe(1);
+  });
+
+  test("spend.sinkFailureHold sets the hold, and a failing booking holds background work through the meter", () => {
+    const ledger = { ...openLedger(":memory:"), bookSpend: () => { throw new Error("db"); } } as never;
+    const { usage } = fakeUsage();
+    const out = bootSpend({ ledger, usage, cfg: () => ({ ...BASE_CFG, spend: { ...SPEND_DEFAULTS, sinkFailureHold: 2 } }), now: () => T0 });
+    const input = { at: T0, provider: "claude", sessionId: "s", runKey: "r", seq: 1, first: false, labels: { source: "dispatch", workClass: "interactive" }, span: { streamed: undefined, apiCalls: 0, subagentCalls: 0 } } as never;
+    out.book.book(input);
+    expect(out.book.failing()).toBe(false); // 1 of 2
+    expect(out.meter.shouldThrottleBackground(T0)).toBe(false);
+    out.book.book(input);
+    expect(out.book.failing()).toBe(true);
+    expect(out.meter.shouldThrottleBackground(T0)).toBe(true);
+  });
+
+  test("daemon.ts records config refusals after the ledger opens and gives every loop call site the archive", () => {
+    expect(daemon).toContain("recordConfigRefusals(cfg, ledger)");
+    const sites = daemon.split("startScheduledLoop(").slice(1);
+    expect(sites).toHaveLength(3);
+    for (const site of sites) expect(site.slice(0, 900)).toMatch(/\barchive,/);
+  });
+});

@@ -216,6 +216,8 @@ export function laneVerdict(tool: string, input: Record<string, unknown>, ctx: {
       if (git.sub === "branch" && git.args.some((a) => /^(-[dDmMfcC]+|--delete|--move|--force|--copy)$/.test(a))) {
         return no("`git branch` delete, rename or force (refs are shared with the main checkout)");
       }
+      // `git stash` writes refs/stash, which the worktrees share with the main checkout.
+      if (git.sub === "stash") return no("`git stash` (it writes the shared refs/stash; commit your work instead)");
       if (git.sub === "switch") return no("`git switch` (stay on your side branch)");
       if (git.sub === "checkout" && !git.args.includes("--")) return no("`git checkout` of another branch (stay on your side branch; `git checkout -- <file>` is fine)");
       return undefined;

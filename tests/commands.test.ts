@@ -8,6 +8,7 @@ import { openLedger } from "../src/engine/ledger";
 import { openTrustStore } from "../src/engine/trust";
 import { openInbox } from "../src/engine/inbox";
 import { DEFAULT_TOOL_CONTROL_CFG } from "../src/engine/tool-control";
+import { REPLAY_CHAT } from "../src/engine/chats";
 import type { Order, Provider } from "../src/types";
 
 function order(over: Partial<Order> = {}): Order {
@@ -90,6 +91,19 @@ test("/list shows open projects with name, folder, status, and task", () => {
   expect(out).toContain("app");
   expect(out).toContain("/proj/app");
   expect(out).toContain("add tests");
+});
+
+test("/list hides replay sessions but the registry still holds them", () => {
+  const registry = createRegistry();
+  registry.add(order({ folder: "/proj/app", task: "real work" }), 1000);
+  registry.add(order({ folder: "/proj/replayed", task: "replay task", chatId: REPLAY_CHAT }), 1000);
+  const out = handleCommand("/list", 1, deps({ registry }))!.text;
+  expect(out).toContain("/proj/app");
+  expect(out).not.toContain("replayed");
+  expect(registry.list()).toHaveLength(2);
+  const only = createRegistry();
+  only.add(order({ folder: "/proj/replayed", chatId: REPLAY_CHAT }), 1000);
+  expect(handleCommand("/list", 1, deps({ registry: only }))!.text.toLowerCase()).not.toContain("replayed");
 });
 
 test("/list reports none when there are no open projects", () => {

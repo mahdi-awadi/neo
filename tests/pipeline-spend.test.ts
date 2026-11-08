@@ -248,3 +248,17 @@ test("W4 review 10: compactFacts works with the archive off (its own switch)", a
   f.runs[0]!.finish(ok("sdk-9"));
   await run!.done;
 });
+
+test("C.6 a compact boundary with no archive configured still records context_compacted", async () => {
+  const f = liveFake();
+  const h = harness(f.start);
+  const run = await handleMessage(`/open ${gitScratch()} work`, 9, h.base);
+  const r = f.runs[0]!;
+  expect(r.h.onPreCompact).toBeUndefined();
+  r.h.onCompacted!({ sessionId: "sdk-noarchive", trigger: "auto", preTokens: 900, postTokens: 100 });
+  const ev = h.ledger.listEvents({ kind: "context_compacted" });
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data).toMatchObject({ trigger: "auto", pre: 900, post: 100, archived: false });
+  r.finish(ok("sdk-9"));
+  await run!.done;
+});

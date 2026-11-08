@@ -319,6 +319,21 @@ test("archive off, no deps, or compactFacts off: no hooks (or no facts hook)", a
   await wait();
 });
 
+test("a compact boundary with no archive deps still records context_compacted on the ledger", async () => {
+  const p = project();
+  const plain = makeDeps();
+  const a = drivenStart();
+  await dispatchToProject("proj", "x", plain.d, 1, { start: a.start as never, root: p.root });
+  await wait();
+  expect(a.ctl.h!.onPreCompact).toBeUndefined();
+  a.ctl.h!.onCompacted!({ sessionId: "sdk-nodeps", trigger: "auto", preTokens: 500 });
+  const ev = plain.ledger.listEvents({ kind: "context_compacted" });
+  expect(ev).toHaveLength(1);
+  expect(ev[0]!.data).toMatchObject({ trigger: "auto", pre: 500, archived: false });
+  a.ctl.resolve!(good);
+  await wait();
+});
+
 test("a customer dispatch never archives", async () => {
   const p = project();
   const { archive } = archiveDeps();
@@ -455,7 +470,7 @@ test("W4 review 10: compactFacts is its own switch: the archive off still gets t
   await dispatchToProject("proj", "x", d, 1, { start: drive.start as never, root: p.root });
   await wait();
   expect(drive.ctl.h!.onPreCompact).toBeUndefined();
-  expect(drive.ctl.h!.onCompacted).toBeUndefined();
+  expect(typeof drive.ctl.h!.onCompacted).toBe("function"); // the compact record needs no archive (item 2)
   expect(drive.ctl.h!.onSessionStartCompact?.("s1")).toContain("Where this task stands");
   drive.ctl.resolve!(good);
   await wait();

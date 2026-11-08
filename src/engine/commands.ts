@@ -8,6 +8,7 @@ import { prCommand } from "./pr-command";
 import type { LinkSyncDeps } from "./pr-links";
 import type { PrMetrics } from "./pr-metrics";
 import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
+import { REPLAY_CHAT } from "./chats";
 import { callLine, controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolAction, type ToolControlCfg } from "./tool-control";
 import { gapLine, type IntegrationGap } from "./producers/restart";
 import { attentionActions, renderAttention, type AttentionAction } from "./attention-actions";
@@ -1000,7 +1001,8 @@ function stateIcon(state: SessionState): string {
 function renderList(deps: CommandDeps, now: number, chatId: number): CommandResult {
   const { registry, trust, signals, ledger } = deps;
   const windowTokensByModel = contextWindows(ledger, deps.windowTokensByModel);
-  const sessions = registry.list();
+  // A replay run's session (W4) is the engine's own test run, not a project the operator opened: `/list` hides it.
+  const sessions = registry.list().filter((s) => s.order.chatId !== REPLAY_CHAT);
   // A fix is done only when it runs (ADR-0054): say so first, every time the operator asks.
   const gap = gapLine(deps.deployGap?.());
   if (sessions.length === 0) return { text: gap ? `${gap}\nNo open projects.` : "No open projects." };

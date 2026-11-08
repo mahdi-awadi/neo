@@ -31,7 +31,7 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
 
 test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
-  expect(Object.keys(d)).toEqual(["instructionFiles", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
+  expect(Object.keys(d)).toEqual(["workerPath", "instructionFiles", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
   expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
@@ -250,5 +250,12 @@ test("T16: the pass-through fields are dropped for a provider that does not supp
   const d = profileDeps({ ...set, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } }, "dispatch");
   expect("subagentCacheTtl" in d).toBe(false);
   expect("maxConcurrentSubagents" in d).toBe(false);
-  expect("taskBudgetTokens" in d).toBe(false);
+  // The task budget stays so the Codex adapter can warn that it cannot enforce it (S.3).
+  expect(d.taskBudgetTokens).toBe(500000);
+});
+
+test("profileDeps names the worker path in workerPath; a caller's value wins", () => {
+  expect(profileDeps(cfg, "dispatch").workerPath).toBe("dispatch");
+  expect(profileDeps(cfg, "loop").workerPath).toBe("loop");
+  expect(profileDeps(cfg, "loop", { workerPath: "x" }).workerPath).toBe("x");
 });

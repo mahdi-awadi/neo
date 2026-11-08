@@ -948,11 +948,10 @@ function startSession(
   const run = start(
     order,
     {
+      // Every compact boundary is recorded (spec C.6), archive on or off; only the PreCompact copy needs the archive.
+      onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive ?? { ledger: deps.ledger }, archiveCtx(m.sessionId), m),
       ...(archiveOn
-        ? {
-            onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i),
-            onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(deps.archive!, archiveCtx(m.sessionId), m),
-          }
+        ? { onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(deps.archive!, archiveCtx(i.sessionId))(i) }
         : {}),
       // The compact-facts line (C.11) is its own switch (`context.compactFacts`): it needs the archive's facts reader, not the archive.
       ...(archiveCfg && deps.cfg.context?.compactFacts

@@ -11,9 +11,10 @@ import { createLedgerMeter, type LedgerMeter } from "./budget";
 import { WINDOW_GUARD_HOLD_EVENT } from "./dashboard";
 import type { ContextCfg, SpendCfg, TranscriptsCfg } from "./efficiency-cfg";
 import { faults } from "./fault";
+import { dayKey } from "./local-day";
 import { branchOf, git, headOf, uncommittedFrom, type GitRunner } from "./git-read";
 import type { Ledger } from "./ledger";
-import { configureSpend, createSpendBook, type SpendBook, type SpendLedger } from "./spend-book";
+import { configureRateLimitSamples, configureSpend, createSpendBook, ledgerRateLimitSink, type SpendBook, type SpendLedger } from "./spend-book";
 import { setRateLimitSampleEveryMs } from "./session-runner";
 import { pruneArchives, type ArchiveCtx, type ArchiveDeps, type TaskFacts } from "./transcript-archive";
 import type { UsageMeter } from "./usage";
@@ -49,9 +50,10 @@ export function bootSpend(d: {
   cfg: () => { spend?: SpendCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number };
   now: () => number;
 }): SpendBoot {
-  const book = createSpendBook({ ledger: d.ledger, limits: () => d.usage.rateLimits(), now: d.now });
-  configureSpend(book);
   const cfg = d.cfg();
+  const book = createSpendBook({ ledger: d.ledger, limits: () => d.usage.rateLimits(), now: d.now, ...(cfg.spend ? { holdAfter: cfg.spend.sinkFailureHold } : {}) });
+  configureSpend(book);
+  configureRateLimitSamples(ledgerRateLimitSink(d.ledger));
   const sampleEveryMs = cfg.spend?.rateLimitSampleEveryMs;
   if (sampleEveryMs !== undefined) setRateLimitSampleEveryMs(sampleEveryMs);
   faults.guard("spend.seed", () => d.usage.seed(d.ledger.latestRateLimitSamples()));
@@ -63,6 +65,7 @@ export function bootSpend(d: {
     guard: () => d.cfg().spend?.windowGuard ?? "off",
     limits: () => d.usage.rateLimits(),
     onWouldHold: (h) => faults.guard("spend.wouldHold", () => d.ledger.recordEvent(WINDOW_GUARD_HOLD_EVENT, { data: { type: h.type, share: h.share, resetsAt: h.resetsAt } })),
+    bookingFailing: () => book.failing(),
     onError: (e) => faults.report("spend.meter", e),
     now: d.now,
   });
@@ -109,11 +112,6 @@ export function bootArchive(d: { ledger: ArchiveDeps["ledger"]; transcripts: () 
   return { ledger: d.ledger, cfg: d.transcripts, now: d.now, facts: d.facts, ...(d.alert ? { alert: d.alert } : {}) };
 }
 
-const localDay = (ms: number): string => {
-  const x = new Date(ms);
-  return `${x.getFullYear()}-${x.getMonth() + 1}-${x.getDate()}`;
-};
-
 /** Once per local day: the transcript archives past `transcripts.archive.keepDays` and the spend rows past
  *  `spend.keepDays` (0 = keep). Each prune is contained on its own; a day is spent even when one fails, so a broken
  *  disk does not retry on every heartbeat tick. */
@@ -126,7 +124,7 @@ export function createDailyPrune(d: {
   let lastDay = "";
   return () => {
     const now = d.now();
-    const day = localDay(now);
+    const day = dayKey(now);
     if (day === lastDay) return false;
     lastDay = day;
     faults.guard("archive.prune", () => pruneArchives(d.archive));

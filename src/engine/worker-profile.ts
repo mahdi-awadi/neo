@@ -83,12 +83,16 @@ export function profileDeps(
   if (supportsRunConfigField(d.provider, "effort") && p.effort && d.effort === undefined) d.effort = p.effort;
   if (supportsRunConfigField(d.provider, "skills") && p.skills !== undefined && d.skills === undefined) d.skills = p.skills;
   if (supportsRunConfigField(d.provider, "maxTurns") && p.maxTurns && d.maxTurns === undefined) d.maxTurns = p.maxTurns;
-  // W4: helper-agent and task-budget controls are Claude SDK only; a Codex run drops them. Unset stays unset.
+  // The path names the profile this run came from, so the budget-stop line can name the `workers.<path>` knob.
+  if (d.workerPath === undefined) d.workerPath = path;
+  // W4: helper-agent controls are Claude SDK only; a Codex run drops them. Unset stays unset.
   if (sdkProvider(d.provider) === "subscription") {
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
     if (p.maxConcurrentSubagents !== undefined && d.maxConcurrentSubagents === undefined) d.maxConcurrentSubagents = p.maxConcurrentSubagents;
-    if (p.taskBudgetTokens && d.taskBudgetTokens === undefined) d.taskBudgetTokens = p.taskBudgetTokens;
   }
+  // The task budget stays on a Codex run too (S.3): the Codex adapter cannot enforce it, and says so with a
+  // `worker_compat_warning` instead of dropping the operator's setting without a trace.
+  if (p.taskBudgetTokens && d.taskBudgetTokens === undefined) d.taskBudgetTokens = p.taskBudgetTokens;
   // The operator's standing out-of-folder write approval is own work only (ADR-0012): ingress runs
   // customer-driven briefs, so it keeps the fence.
   if (path !== "ingress" && cfg.governor && d.outOfFolderWrites === undefined) {

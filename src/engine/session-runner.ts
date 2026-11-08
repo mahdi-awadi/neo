@@ -1825,6 +1825,29 @@ function startClaudeOrder(
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
   const toolCalls = createToolCalls();
   let shells = createShellFolderLog(); // one per query(): a restart starts a new one
+  // K.3: the first `idle` comes right after the turn that started a background shell task, before the task's
+  // notification wakes the session. Settle only when no backgrounded call is live; the woken turn's idle settles.
+  // A task that never ends is bounded by the worker shell's background wait ceiling (`bgWaitCeilingMs`, 0 = no bound).
+  let bgWait: ReturnType<typeof setTimeout> | undefined;
+  const clearBgWait = () => {
+    if (bgWait) clearTimeout(bgWait);
+    bgWait = undefined;
+  };
+  const settleUnlessBackground = () => {
+    clearBgWait();
+    if (toolCalls.liveBackground().length === 0) {
+      handlers.onSettled?.();
+      return;
+    }
+    const ceiling = deps.workerShell?.bgWaitCeilingMs ?? 0;
+    if (ceiling > 0) {
+      bgWait = setTimeout(() => {
+        bgWait = undefined;
+        handlers.onSettled?.();
+      }, Math.min(ceiling, 2_147_483_647));
+      bgWait.unref?.();
+    }
+  };
   const tracked: RunHandlers = {
     ...handlers,
     onToolUse: (id, name, input) => {
@@ -1845,7 +1868,7 @@ function startClaudeOrder(
       handlers.onTurnComplete?.(result);
       if (!stateEvents) {
         observe(() => handlers.onTurnEnd?.());
-        handlers.onSettled?.();
+        settleUnlessBackground();
       }
     },
     onSessionState: (state) => {
@@ -1854,8 +1877,9 @@ function startClaudeOrder(
       if (state === "idle") {
         inTurn = false;
         observe(() => handlers.onTurnEnd?.());
-        handlers.onSettled?.();
+        settleUnlessBackground();
       } else {
+        clearBgWait(); // a woken turn: the task's notification arrived
         inTurn = true; // running, or requires_action (mid-turn, waiting on a permission)
       }
     },
@@ -1895,6 +1919,7 @@ function startClaudeOrder(
     return open({ ...deps, resume: undefined });
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
+    clearBgWait();
     ended = true;
     observe(() => handlers.onTurnEnd?.());
   });
