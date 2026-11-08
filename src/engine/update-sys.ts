@@ -51,19 +51,23 @@ async function probeMcp(launch: McpLaunch, timeoutMs: number): Promise<{ ok: boo
   } catch (e) {
     return { ok: false, tools: 0, error: `could not start: ${e instanceof Error ? e.message : String(e)}` };
   }
-  const stdin = proc.stdin as import("bun").FileSink;
-  const send = (msg: unknown) => {
-    stdin.write(`${JSON.stringify(msg)}\n`);
-    stdin.flush();
-  };
-  const result = new Promise<{ ok: boolean; tools: number; error?: string }>((resolve) => {
-    const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    const pump = async (): Promise<void> => {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const stdin = proc.stdin as import("bun").FileSink;
+    const send = async (msg: unknown): Promise<void> => {
+      stdin.write(`${JSON.stringify(msg)}\n`);
+      await stdin.flush(); // Bun can return a promise: its rejection is a transport failure too.
+    };
+    reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+    const output = reader;
+    const exchange = async (): Promise<{ ok: boolean; tools: number; error?: string }> => {
+      await send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "neo-updater", version: "1" } } });
+      const decoder = new TextDecoder();
+      let buf = "";
       for (;;) {
-        const { value, done } = await reader.read();
-        if (done) return resolve({ ok: false, tools: 0, error: "the server exited before listing its tools" });
+        const { value, done } = await output.read();
+        if (done) return { ok: false, tools: 0, error: "the server exited before listing its tools" };
         buf += decoder.decode(value, { stream: true });
         let nl: number;
         while ((nl = buf.indexOf("\n")) >= 0) {
@@ -77,32 +81,40 @@ async function probeMcp(launch: McpLaunch, timeoutMs: number): Promise<{ ok: boo
             continue; // a log line on stdout
           }
           if (msg.id === 1) {
-            if (msg.error) return resolve({ ok: false, tools: 0, error: `initialize: ${msg.error.message ?? "error"}` });
-            send({ jsonrpc: "2.0", method: "notifications/initialized" });
-            send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+            if (msg.error) return { ok: false, tools: 0, error: `initialize: ${msg.error.message ?? "error"}` };
+            await send({ jsonrpc: "2.0", method: "notifications/initialized" });
+            await send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
           } else if (msg.id === 2) {
-            if (msg.error) return resolve({ ok: false, tools: 0, error: `tools/list: ${msg.error.message ?? "error"}` });
-            const tools = msg.result?.tools?.length ?? 0;
-            return resolve({ ok: true, tools });
+            if (msg.error) return { ok: false, tools: 0, error: `tools/list: ${msg.error.message ?? "error"}` };
+            return { ok: true, tools: msg.result?.tools?.length ?? 0 };
           }
         }
       }
     };
-    void pump().catch((e) => resolve({ ok: false, tools: 0, error: String(e) }));
-  });
-  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MCP_PROTOCOL, capabilities: {}, clientInfo: { name: "neo-updater", version: "1" } } });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<{ ok: boolean; tools: number; error: string }>((resolve) => {
-    timer = setTimeout(() => resolve({ ok: false, tools: 0, error: `no tools/list reply within ${timeoutMs}ms` }), timeoutMs);
-  });
-  const r = await Promise.race([result, timeout]);
-  clearTimeout(timer);
-  try {
-    proc.kill();
-  } catch {
-    // already gone
+    const timeout = new Promise<{ ok: boolean; tools: number; error: string }>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, tools: 0, error: `no tools/list reply within ${timeoutMs}ms` }), timeoutMs);
+    });
+    return await Promise.race([exchange(), timeout]);
+  } catch (e) {
+    return { ok: false, tools: 0, error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+    try {
+      proc.kill();
+    } catch {
+      // already gone; cleanup must not replace the probe result
+    }
+    try {
+      void reader?.cancel().catch(() => {}); // do not let an unresponsive stream delay the result
+    } catch {
+      // the output stream may already have failed
+    }
+    try {
+      reader?.releaseLock();
+    } catch {
+      // a pending read or a failed stream must not replace the probe result
+    }
   }
-  return r;
 }
 
 export function realUpdateSys(): UpdateSys {

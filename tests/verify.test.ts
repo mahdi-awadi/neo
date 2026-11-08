@@ -163,17 +163,23 @@ describe("verify: clean checkout (AC 1.4.1, 1.4.2, 1.4.3, 1.4.5)", () => {
     expect(v.reason).toContain("hang timed out");
     expect(worktrees(r.dir)).toBe(1);
   });
-  test("env: CI=1, NEO_VERIFY=1, node_modules/.bin first on PATH; output over the cap is marked", async () => {
-    const r = mkRepo([run("env", 'echo "$CI $NEO_VERIFY"; echo "$PATH"; echo "${ANTHROPIC_API_KEY:-nokey}"; head -c 3000 /dev/zero | tr "\\0" x')]);
-    const h = harness({ maxOutputChars: 500, excerptChars: 4000 });
-    const v = await verify(input(r, h), h.deps);
-    const ev = v.evidence[0]!;
-    expect(ev.excerpt).toContain("1 1\n");
-    expect(ev.excerpt!.split("\n")[1]!.endsWith("/node_modules/.bin") || ev.excerpt!.split("\n")[1]!.includes("/node_modules/.bin:")).toBe(true);
-    expect(ev.excerpt).toContain("nokey");
-    expect(ev.truncated).toBe(true);
-    expect(ev.excerpt).toContain("[output truncated");
-  });
+  for (const extraPath of ["", `:${"/long-fixture-path".repeat(100)}`]) {
+    test(`env: CI=1, NEO_VERIFY=1, node_modules/.bin first on PATH; output over the cap is marked${extraPath ? " (long PATH)" : ""}`, async () => {
+      // Emit the first PATH component, which is the fact being checked. The entire inherited PATH
+      // can exceed the capture cap before the secret-isolation marker is printed.
+      const r = mkRepo([run("env", 'echo "$CI $NEO_VERIFY"; echo "${PATH%%:*}"; echo "${ANTHROPIC_API_KEY:-nokey}"; head -c 3000 /dev/zero | tr "\\0" x')]);
+      const h = harness({ maxOutputChars: 500, excerptChars: 4000 }, {
+        run: (cmd, opts) => runCommand(cmd, { ...opts, env: { ...opts.env, PATH: `${opts.env!.PATH}${extraPath}` } }),
+      });
+      const v = await verify(input(r, h), h.deps);
+      const ev = v.evidence[0]!;
+      expect(ev.excerpt).toContain("1 1\n");
+      expect(ev.excerpt!.split("\n")[1]!.endsWith("/node_modules/.bin")).toBe(true);
+      expect(ev.excerpt).toContain("nokey");
+      expect(ev.truncated).toBe(true);
+      expect(ev.excerpt).toContain("[output truncated");
+    });
+  }
   test("a failing setup stops there: fail 'setup failed: install', no check runs", async () => {
     const r = mkRepo([run("t", "exit 0")], { setup: [run("install", "exit 3")] });
     const h = harness();

@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { describe, test, expect, spyOn } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -50,4 +50,125 @@ test("writeFile is atomic and readFile/listDir/sha256 see the result", () => {
   expect(sys.sha256(join(dir, "a.json"))).toBe("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a");
   expect(sys.listDir(dir)).toEqual([]);
   expect(sys.readFile(join(dir, "missing"))).toBeUndefined();
+});
+
+
+// The OS transport is the fault seam: exercise the real probe lifecycle without depending on
+// whether this executor permits child stdio. A failure must return a result and release its child.
+function probeTransport(opts: { failAt?: number; failure?: "write" | "flush" | "async flush"; readError?: boolean; close?: boolean; mute?: boolean; killError?: boolean; cancelPending?: boolean; releaseError?: boolean; protocolError?: number } = {}) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let cancelled = false;
+  let killed = 0;
+  let current: { id?: number; method?: string };
+  const sent: Array<{ id?: number; method?: string }> = [];
+  const encoder = new TextEncoder();
+  const stdout = new ReadableStream<Uint8Array>({
+    start(c) { controller = c; },
+    cancel() { cancelled = true; if (opts.cancelPending) return new Promise<void>(() => {}); },
+  });
+  const proc = {
+    stdout: { getReader() {
+      const reader = stdout.getReader();
+      return {
+        read: () => reader.read(),
+        cancel: () => reader.cancel(),
+        releaseLock() { reader.releaseLock(); if (opts.releaseError) throw new Error("release denied"); },
+      };
+    } },
+    stdin: {
+      write(text: string) {
+        if (opts.failure === "write" && sent.length + 1 === opts.failAt) throw new Error("write denied");
+        current = JSON.parse(text);
+        sent.push(current);
+        return text.length;
+      },
+      flush() {
+        if (sent.length === opts.failAt) {
+          if (opts.failure === "flush") throw new Error("flush denied");
+          if (opts.failure === "async flush") return Promise.reject(new Error("async flush denied"));
+        }
+        if (opts.readError) controller.error(new Error("read denied"));
+        else if (opts.close) controller.close();
+        else if (!opts.mute && current.id) controller.enqueue(encoder.encode(JSON.stringify(
+          opts.protocolError === current.id ? { id: current.id, error: { message: "protocol denied" } }
+            : { id: current.id, result: current.id === 2 ? { tools: [{ name: "one" }, { name: "two" }] } : {} },
+        ) + "\n"));
+        return 0;
+      },
+    },
+    kill() { killed++; if (opts.killError) throw new Error("already gone"); },
+  };
+  return { proc, sent, killed: () => killed, cancelled: () => cancelled };
+}
+
+async function controlledProbe(opts: Parameters<typeof probeTransport>[0], timeoutMs = 100) {
+  const transport = probeTransport(opts);
+  const spawn = spyOn(Bun, "spawn").mockImplementation((() => transport.proc) as unknown as typeof Bun.spawn);
+  try {
+    return { result: await realUpdateSys().probeMcp({ command: "controlled-mcp", args: [] }, timeoutMs), transport };
+  } finally {
+    spawn.mockRestore();
+  }
+}
+
+describe("probeMcp lifecycle", () => {
+  for (const failure of ["write", "flush", "async flush"] as const) {
+    for (const failAt of [1, 2, 3]) {
+      test(`contains ${failure} failure at protocol message ${failAt} and cleans up`, async () => {
+        const { result, transport } = await controlledProbe({ failure, failAt });
+        expect(result).toEqual({ ok: false, tools: 0, error: expect.stringContaining(`${failure} denied`) });
+        expect(transport.killed()).toBe(1);
+        expect(transport.cancelled()).toBe(true);
+      });
+    }
+  }
+  test("successful exchange lists tools and releases the child and reader", async () => {
+    const { result, transport } = await controlledProbe({});
+    expect(result).toEqual({ ok: true, tools: 2 });
+    expect(transport.sent.map(m => m.method)).toEqual(["initialize", "notifications/initialized", "tools/list"]);
+    expect(transport.killed()).toBe(1);
+    expect(transport.cancelled()).toBe(true);
+  });
+  for (const protocolError of [1, 2]) {
+    test(`reports protocol error for response ${protocolError} and cleans up`, async () => {
+      const { result, transport } = await controlledProbe({ protocolError });
+      expect(result).toEqual({ ok: false, tools: 0, error: expect.stringContaining("protocol denied") });
+      expect(transport.killed()).toBe(1);
+      expect(transport.cancelled()).toBe(true);
+    });
+  }
+  test("contains stdout read failure", async () => {
+    const { result, transport } = await controlledProbe({ readError: true });
+    expect(result).toEqual({ ok: false, tools: 0, error: expect.stringContaining("read denied") });
+    expect(transport.killed()).toBe(1);
+  });
+  test("reports early exit", async () => {
+    const { result, transport } = await controlledProbe({ close: true });
+    expect(result).toEqual({ ok: false, tools: 0, error: expect.stringContaining("server exited") });
+    expect(transport.killed()).toBe(1);
+  });
+  test("a timeout releases the child and pending reader", async () => {
+    const { result, transport } = await controlledProbe({ mute: true }, 5);
+    expect(result).toEqual({ ok: false, tools: 0, error: "no tools/list reply within 5ms" });
+    expect(transport.killed()).toBe(1);
+    expect(transport.cancelled()).toBe(true);
+  });
+  test("reader release errors preserve a successful probe result", async () => {
+    const { result, transport } = await controlledProbe({ releaseError: true });
+    expect(result).toEqual({ ok: true, tools: 2 });
+    expect(transport.killed()).toBe(1);
+    expect(transport.cancelled()).toBe(true);
+  });
+  test("pending cancellation cannot prevent a timeout result", async () => {
+    const { result, transport } = await controlledProbe({ mute: true, cancelPending: true }, 5);
+    expect(result).toEqual({ ok: false, tools: 0, error: "no tools/list reply within 5ms" });
+    expect(transport.killed()).toBe(1);
+    expect(transport.cancelled()).toBe(true);
+  });
+  test("cleanup errors preserve the useful transport failure", async () => {
+    const { result, transport } = await controlledProbe({ failure: "write", failAt: 1, killError: true });
+    expect(result).toEqual({ ok: false, tools: 0, error: expect.stringContaining("write denied") });
+    expect(transport.killed()).toBe(1);
+    expect(transport.cancelled()).toBe(true);
+  });
 });
