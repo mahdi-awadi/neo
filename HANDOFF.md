@@ -6,6 +6,14 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-08: the world-class roadmap is built on `dev`, not live
+
+W7, W4, W5, W6, console card actions and W2 T31/T32 are committed locally, ledger code v27. The console now has every
+Telegram card button on one action path (`src/engine/card-actions.ts`); the first answer wins. A change-set approval
+needs the operator's tap: the worker `decision` tool refuses engine cards. After the reload open console tabs need a
+fresh page load (the existing session stays valid; a new login sets the `__Host-` cookie on https). Boot closes old open
+approvals (2 from October in the live ledger). Not pushed, not restarted. See `WIP.md` for what waits on the operator.
+
 # HANDOFF — 2026-11-06: plan edits coalesce into one card (ADR-0088, `74163d7`, on dev, restart-gated)
 
 A running worker's plan edits no longer post a Telegram file per save (eticket-v3 reached v36). Mid-run: sent once

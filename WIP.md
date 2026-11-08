@@ -51,5 +51,10 @@ for test runs with high CPU or long elapsed time.
   T5, T8. Next G (T12-T16), W (T17-T22), D (T23-T25). Ownership: spec §17.
 - Then: console card actions (ADR-0102 plan), any remaining unticked roadmap code step, final report.
 
+## Roadmap build finished on `dev` (2026-11-08) — built, not live; nothing pushed
+W7, W4, W5 (T1-T33), W6 (T1-T25), console card actions (Tasks 1-11, ADR-0102), W2 T31/T32 (ADR-0087). Ledger code at **v27**; the
+live ledger migrates only at the operator's reload. Waiting on the operator: the reload; `bubblewrap` + `socat`;
+`bun tools/security/install.ts`; any push; the observability stack, which is off by default (`prodTelemetry` stays `never`).
+
 ## Customer email gateway plan (2026-06-20) — operator: KEEP IT WAITING (decision #d26e6934, 2026-11-07)
 - All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Parked until the operator reopens it (Phase 3b later; reload and sandbox tools first). Do not act on it.
