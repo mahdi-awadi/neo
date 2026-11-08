@@ -87,7 +87,7 @@ const isHttp = (u: string): boolean => {
 };
 
 /** At most `max` bytes of a body as text, or undefined past it (the stream is cancelled then). */
-async function boundedText(res: Response, max: number): Promise<string | undefined> {
+export async function boundedText(res: Response, max: number): Promise<string | undefined> {
   if (!res.body) return "";
   const reader = res.body.getReader();
   const parts: Uint8Array[] = [];

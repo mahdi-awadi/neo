@@ -1433,8 +1433,8 @@ not started before it.
 **Checkpoint W:** tsc + tests green, commit
 
 - [x] T30 (DEC-4) `ask_operator` for loop workers — files: `src/engine/loops.ts`, `src/engine/loop-fire.ts`, `src/engine/dispatch.ts` (`neoMcpServers` loop profile); tests: `tests/loops.test.ts` (2.0.7.2) — **waits on decision 4**
-- [ ] T31 (DEC-5) Telemetry tools and the chosen stack's adapter — files: `src/engine/telemetry.ts` (new), its adapter (new), `src/engine/diagnose-cfg.ts`, `src/engine/worker-env.ts` (scrub names), `src/engine/dispatch.ts`, `docs/CONFIG.md`, ADR-0087 status; tests: `tests/telemetry.test.ts` (2.6.2, 2.7.3) — **waits on decision 5**
-- [ ] T32 (DEC-5) The tracker incident source — files: `src/engine/incident-sources.ts`, `src/engine/diagnose-cfg.ts`; tests: `tests/incident-sources.test.ts` (tracker cases) — **waits on decision 5**
+- [x] T31 (DEC-5) Telemetry tools and the chosen stack's adapter — files: `src/engine/telemetry.ts` (new), its adapter (new), `src/engine/diagnose-cfg.ts`, `src/engine/worker-env.ts` (scrub names), `src/engine/dispatch.ts`, `docs/CONFIG.md`, ADR-0087 status; tests: `tests/telemetry.test.ts` (2.6.2, 2.7.3) — **waits on decision 5**
+- [x] T32 (DEC-5) The tracker incident source — files: `src/engine/incident-sources.ts`, `src/engine/diagnose-cfg.ts`; tests: `tests/incident-sources.test.ts` (tracker cases) — **waits on decision 5**
 
 **Checkpoint DEC:** each decision-gated task ends with tsc + tests green and its own commit
 

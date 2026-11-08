@@ -37,6 +37,11 @@ import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
 import { CAUSE_ARGS, CAUSE_DESCRIPTION, CAUSE_TOOL, causeReply, fsCauseCheck, normalizeCause } from "./cause-tool";
 import { deployTools, type DeployToolDeps } from "./deploy-tools";
+import {
+  TELEMETRY_COUNT_ARGS, TELEMETRY_COUNT_DESCRIPTION, TELEMETRY_COUNT_TOOL, TELEMETRY_LOGS_ARGS, TELEMETRY_LOGS_DESCRIPTION, TELEMETRY_LOGS_TOOL,
+  TELEMETRY_TRACE_ARGS, TELEMETRY_TRACE_DESCRIPTION, TELEMETRY_TRACE_TOOL, createTelemetrySession, type TelemetryAdapter,
+} from "./telemetry";
+import type { ObservabilityCfg } from "./diagnose-cfg";
 import { WHAT_CHANGED_ARGS, WHAT_CHANGED_DEPENDENCIES_ARG, WHAT_CHANGED_DESCRIPTION, WHAT_CHANGED_TOOL, renderWhatChanged, whatChanged } from "./what-changed";
 import type { WhatChangedCfg } from "./diagnose-cfg";
 import type { CauseGateCtx, CauseRow } from "./cause";
@@ -250,6 +255,10 @@ export interface DispatchDeps {
   /** Config `whatChanged` (WCCA W2, spec §6.1): with `enabled`, the `what_changed` tool on operator paths. Absent or off →
    *  no tool. The ingress path strips it (customer firewall). */
   whatChanged?: WhatChangedCfg;
+  /** The telemetry tools (WCCA W2 T31, ADR-0087): config `observability` and the backend adapter. Its PRESENCE and `cfg().enabled`
+   *  gate `telemetry_count`, `telemetry_logs` and `telemetry_trace`, and only for a project with a profile. The daemon wires it on
+   *  operator surfaces; ingress and a replay strip it; never on a consult, a customer chat or a tainted run. */
+  telemetry?: { cfg: () => ObservabilityCfg; adapter: () => TelemetryAdapter | undefined };
   /** The worker deploy tools (W5 T25, ADR-0095). Its PRESENCE (and `cfg().enabled`) gates `deploy_status`, `deploy_health`,
    *  `deploy_logs` and `deploy_propose`: the daemon wires it on operator surfaces only, and ingress and a replay strip it. */
   deploy?: DeployToolDeps;
@@ -2892,6 +2901,23 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         },
       ),
     );
+  }
+  // The telemetry tools (W2 T31, ADR-0087): read-only logs and traces through the engine's own adapter, on operator paths only,
+  // for a project that has a profile in `observability.projects`. The session closure holds the count-first state.
+  const tel = deps.telemetry;
+  const telProject = opts.projectName ?? basename(opts.folder);
+  if (!consult && tel && replyChat !== CUSTOMER_CHAT && replyChat !== REPLAY_CHAT && tel.cfg().enabled && tel.cfg().projects[telProject]) {
+    const session = createTelemetrySession({
+      cfg: tel.cfg, adapter: tel.adapter, now: () => Date.now(),
+      record: (data) => deps.ledger.recordEvent("telemetry_query", { ...(opts.orderId ? { orderId: opts.orderId } : {}), folder: opts.folder, data }),
+    }, telProject);
+    const reply = (r: { text: string; isError?: true }) => ({ ...(r.isError ? { isError: true } : {}), content: [{ type: "text" as const, text: r.text }] });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    tools.push(tool(TELEMETRY_COUNT_TOOL, TELEMETRY_COUNT_DESCRIPTION, TELEMETRY_COUNT_ARGS, async (args: any) => reply(await session.count(args))));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    tools.push(tool(TELEMETRY_LOGS_TOOL, TELEMETRY_LOGS_DESCRIPTION, TELEMETRY_LOGS_ARGS, async (args: any) => reply(await session.logs(args))));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    tools.push(tool(TELEMETRY_TRACE_TOOL, TELEMETRY_TRACE_DESCRIPTION, TELEMETRY_TRACE_ARGS, async (args: any) => reply(await session.trace(args))));
   }
   // `change_set` (W6 T17, spec §9.1): the company on an operator path only. `deps.changesets` is wired there and stripped by
   // ingress and a replay; never on a consult run, a customer chat, a replay chat or a project session. Off unless `changesets.enabled`.

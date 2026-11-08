@@ -9,7 +9,7 @@ import { faults } from "./fault";
 import { git as defaultGit, isAncestor, type GitRunner } from "./git-read";
 import { resolveProject } from "./project-folder";
 import { advanceIncident, incidentDrafts, OPEN_INCIDENT_TODO, type IncidentFacts, type IncidentRow } from "./incidents";
-import { readCommandSource, readEngineFaults, sourceAllowed, type SourceRead } from "./incident-sources";
+import { readCommandSource, readEngineFaults, readTrackerSource, sourceAllowed, type SourceRead, type TrackerFetch } from "./incident-sources";
 import { DEFAULT_INCIDENTS_CFG, DEFAULT_OBSERVABILITY_CFG, DEFAULT_SOURCE_MAX_ITEMS, DEFAULT_SOURCE_TIMEOUT_MS, type IncidentSourceCfg } from "./diagnose-cfg";
 import { raise } from "./attention";
 import { dayKey } from "./local-day";
@@ -33,6 +33,10 @@ export interface IncidentTickDeps {
   git?: GitRunner;
   /** The cross-project ticket (§7.3). */
   notes?: Pick<ProjectNotes, "send">;
+  /** The engine's own environment, where a tracker source's token variable lives (default: `process.env`). */
+  env?: Record<string, string | undefined>;
+  /** The tracker HTTP seam (default: global `fetch`). */
+  fetch?: TrackerFetch;
 }
 
 const DAY_MS = 86_400_000;
@@ -58,7 +62,7 @@ export function fixContained(folder: string, fixSha: string, deployedSha: string
 /** The ledger meta key of one source's read state. The id is a hash of what makes the source that source (kind,
  *  env, command), so two sources of one project and kind never share a `lastOkAt` (edge 14). */
 export function incidentSourceMetaKey(project: string, s: IncidentSourceCfg): string {
-  const id = createHash("sha256").update(JSON.stringify([s.kind, s.env, s.command ?? null])).digest("hex").slice(0, 12);
+  const id = createHash("sha256").update(JSON.stringify(s.kind === "tracker" ? [s.kind, s.env, s.command ?? null, s.url ?? null, s.org ?? null, s.trackerProject ?? null] : [s.kind, s.env, s.command ?? null])).digest("hex").slice(0, 12);
   return `incident-source:${project}:${s.kind}:${id}`;
 }
 
@@ -105,6 +109,13 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
       });
     }
     if (!folder) return { ok: false, error: `no project folder for ${project}` };
+    if (s.kind === "tracker") {
+      return readTrackerSource(s, {
+        ...(d.fetch ? { fetch: d.fetch } : {}), timeoutMs: s.timeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS, maxItems: s.maxItems ?? DEFAULT_SOURCE_MAX_ITEMS,
+        maxBodyBytes: (cfg.observability?.adapter ?? DEFAULT_OBSERVABILITY_CFG.adapter).maxBodyBytes,
+        token: s.tokenEnv ? (d.env ?? process.env)[s.tokenEnv] : undefined,
+      });
+    }
     return readCommandSource(s, {
       run: d.run, folder, timeoutMs: s.timeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS, maxOutputChars: DEFAULT_RUN_COMMAND_CFG.maxOutputChars, maxItems: s.maxItems ?? DEFAULT_SOURCE_MAX_ITEMS,
     });

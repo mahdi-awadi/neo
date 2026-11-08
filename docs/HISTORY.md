@@ -1671,3 +1671,14 @@ route `POST /api/card-action` needs the admin session and a session-bound CSRF t
 session changed". Every action is written to the action journal. Config: `cards` in `docs/CONFIG.md`. Real-browser
 check in EN and AR at 390 px: `tests/console-card-actions.e2e.test.ts`. Built on dev, not live; going live is the
 operator's reload, and open console tabs need one fresh page load.
+
+## WCCA W2 T31 and T32: telemetry tools and the tracker source (ADR-0087, decision 5)
+
+Built on dev, not live. Three read-only tools on operator sessions of a project that has a profile: `telemetry_count`,
+`telemetry_logs`, `telemetry_trace`, over Grafana Loki and Tempo through an engine-held token (the variable name is scrubbed from
+workers). The engine composes the selector; count comes before logs; every call records a `telemetry_query` event. A production
+project answers structured fields only (error type, route, status, counts, stack frames of file/function/line): free text and
+exception messages are dropped, not redacted. The GlitchTip tracker is an incident source with the same rule (the title is the
+error type and route). Off by default: `observability.enabled` false, `prodTelemetry` `never`. Config: `observability` and the
+tracker fields of `incidents.sources` in `docs/CONFIG.md`; tool card `docs/tools/telemetry.md`. Only tested against a fake HTTP
+server, not a real Grafana or GlitchTip.

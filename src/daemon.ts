@@ -332,7 +332,7 @@ async function main(): Promise<void> {
   // are listed by name in `report` mode (the default) and removed only in `strip` mode.
   {
     const wcfg = (cfg.tools ?? DEFAULT_TOOLS_CFG).workerEnv;
-    const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys: alwaysStripped({ relayKeys, deploy: cfg.deploy }), inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
+    const scrub: EnvScrubOptions = { engineKeys: new Set(loadedDotEnvKeys()), relayKeys: alwaysStripped({ relayKeys, deploy: cfg.deploy, observability: cfg.observability, incidents: cfg.incidents }), inherit: new Set(wcfg.inherit), mode: wcfg.engineSecrets };
     setDefaultEnvScrub(scrub);
     setRunCommandScrub(scrub);
     setRunCommandCfg(cfg.runCommand ?? DEFAULT_RUN_COMMAND_CFG);

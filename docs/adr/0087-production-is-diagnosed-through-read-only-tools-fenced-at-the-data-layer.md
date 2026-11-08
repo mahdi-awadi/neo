@@ -1,7 +1,9 @@
 # Production is diagnosed through read-only tools fenced at the data layer
 
-**Status:** proposed — waits for operator decision 5 (world-class plan W2, todo #1181). Only Decision 1 (the data
-policy gate, default `never`) is built in W2; the rest is designed here and built after the decision.
+**Status:** accepted (operator decision 5, accepted 2026-11-06: recommendation D4(a)) — built on `dev`, not live. The tools
+(`telemetry_count`, `telemetry_logs`, `telemetry_trace`), the Grafana adapter (Loki, Tempo) and the GlitchTip tracker source are
+built; `observability.enabled` is false and `prodTelemetry` stays `never` until the operator flips them. Not verified against a
+real Grafana or GlitchTip: the adapters are tested against a local fake HTTP server only.
 Spec: `docs/superpowers/specs/2026-11-06-wcca-w2-find-the-bug.md` §6.2 · Plan: `docs/superpowers/plans/2026-11-06-wcca-w2.md` (T31, T32).
 Related: ADR-0024 (security kit), ADR-0030/0039 (secret guard), ADR-0062 (MCP secrets by env reference), ADR-0067
 (history firewall), ADR-0070 (the prod-ops SSH identity exception), ADR-0084 D3 (workers run as the engine's user),
@@ -26,7 +28,7 @@ Decision 5 has two parts the operator owns: the stack (Grafana with Loki and Tem
 self-hosted Sentry for error grouping), and the data policy (may redacted production telemetry reach a subscription
 worker at all).
 
-## Decision (proposed)
+## Decision
 
 1. **The data policy is code.** `observability.prodTelemetry` is `"never"` (default) or `"redacted"`. With `never`, no
    production telemetry reaches any worker: production incident sources are refused (ADR-0086), and the telemetry
@@ -54,7 +56,24 @@ worker at all).
    never on a consult, never on a loop. A missing backend tells the worker "observability unavailable", never an empty
    result.
 
-## Rejected (proposed)
+## Decision 5: the stack and the stricter rule (accepted 2026-11-06)
+
+- **Stack:** Grafana with Loki (logs) and Tempo (traces); GlitchTip for error grouping; one stack per project.
+- **Structured fields only (stricter than item 5).** The condition of the decision is that customer input never reaches Claude, so
+  redaction alone is not enough. For a `prod` environment `telemetry_logs`, `telemetry_trace` and the tracker source return an
+  allow-list of structured fields: level, error type, route, status, counts, service, span ids and timing, and stack frames
+  reduced to file, function and line. Message bodies, free-text attributes, span names that are not route-shaped, span events and
+  exception messages are dropped, not redacted. A field whose value does not have the strict shape of its type, or looks like an
+  email or a phone number, is dropped too. `contains` is refused on `prod`. A tracker issue's title and exception value are never
+  read on `prod`: the incident title is built from the error type and the culprit route. A log line that is not a JSON object
+  is dropped whole. The `dev` path keeps item 5 (secret check plus `piiPatterns`).
+- **Rejected stacks:** SigNoz (one product, a ClickHouse store to run; no gain over the Loki and Tempo split we can fence per
+  tenant) and Sentry (self-hosted Sentry is a heavy multi-service install; GlitchTip implements the issue API the adapter needs).
+- **Built:** `src/engine/telemetry.ts` (query model, selector, count-first, caps, event), `telemetry-structured.ts` (the filter),
+  `telemetry-grafana.ts` (the adapter), `incident-sources.ts` (`readTrackerSource`). The credential variable names (`adapter.tokenEnv`
+  and each tracker `tokenEnv`) go into `alwaysStripped` (`worker-env.ts`).
+
+## Rejected
 
 - **The vendor's MCP server per worker** (for example Grafana's, with `--disable-write` and enforced matchers). Its
   token would sit in the worker's process tree. With workers running as the engine's user, the flags would be the
@@ -76,3 +95,5 @@ worker at all).
   (GlitchTip implements much of Sentry's issue API; the adapter must be tested against the chosen one).
 - The operator's decision must also name the scoping mechanism of the credential (item 4 of this ADR's Decision) and
   the redaction transform in the pipeline.
+
+**Known limit (2026-11-08):** the filter checks the shape of a route, not its origin. A service that logs a raw URL path in `route` instead of the route template can pass one ASCII path segment, such as a user name. Before `prodTelemetry: "redacted"` is turned on for a project, check that its logs carry templates.

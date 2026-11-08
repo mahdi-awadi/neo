@@ -91,6 +91,8 @@ export function ingressToolDeps(deps: IngressDeps): DispatchDeps {
     verify: undefined,
     // Nor the `what_changed` tool (W2): commits, configs and events of a project are the operator's to read.
     whatChanged: undefined,
+    // Nor the telemetry tools (W2 T31, ADR-0087): logs and traces are the operator's to read.
+    telemetry: undefined,
     // Nor the deploy tools (W5, ADR-0095): hosts are the operator's; a customer run reaches none.
     deploy: undefined,
     // Nor the `change_set` tool (W6, ADR-0103) or the project graph behind `what_changed`: change-sets are the operator's.

@@ -43,9 +43,15 @@ export function scrubWorkerEnv(env: Record<string, string>, o: EnvScrubOptions):
 export function alwaysStripped(cfg: {
   relayKeys: Iterable<string>;
   deploy?: { imageAuth?: Record<string, { usernameEnv: string; tokenEnv: string }> };
+  /** The telemetry backend variable name and the tracker variable names of the incident sources (ADR-0087). */
+  observability?: { adapter?: { tokenEnv?: string } };
+  incidents?: { sources?: Array<{ tokenEnv?: string }> };
 }): Set<string> {
   const out = new Set<string>(cfg.relayKeys);
   for (const a of Object.values(cfg.deploy?.imageAuth ?? {})) { out.add(a.usernameEnv); out.add(a.tokenEnv); }
+  const obs = cfg.observability?.adapter?.tokenEnv;
+  if (obs) out.add(obs);
+  for (const s of cfg.incidents?.sources ?? []) if (s.tokenEnv) out.add(s.tokenEnv);
   return out;
 }
 

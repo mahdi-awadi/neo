@@ -871,7 +871,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     loops: readLoopsCfg(fileCfg.loops),
     whatChanged: readWhatChangedCfg(fileCfg.whatChanged),
     incidents: readIncidentsCfg(fileCfg.incidents, (m) => console.warn(m)),
-    observability: readObservabilityCfg(fileCfg.observability),
+    observability: readObservabilityCfg(fileCfg.observability, (m) => console.warn(m)),
     bisect: readBisectCfg(fileCfg.bisect),
     github: readGithubCfg(fileCfg.github),
     projects: readProjectsCfg(fileCfg.projects, (m) => console.warn(m)),

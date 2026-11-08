@@ -59,7 +59,8 @@ test("incidents: sweep and per-project sweep merge field by field", () => {
 });
 
 test("observability: prodTelemetry defaults to never; only never/redacted accepted", () => {
-  expect(readObservabilityCfg(undefined)).toEqual({ prodTelemetry: "never" });
+  expect(readObservabilityCfg(undefined)).toEqual(DEFAULT_OBSERVABILITY_CFG);
+  expect(DEFAULT_OBSERVABILITY_CFG.enabled).toBe(false);
   expect(DEFAULT_OBSERVABILITY_CFG.prodTelemetry).toBe("never");
   expect(readObservabilityCfg({ prodTelemetry: "always" }).prodTelemetry).toBe("never");
   expect(readObservabilityCfg({ prodTelemetry: true }).prodTelemetry).toBe("never");
@@ -78,4 +79,13 @@ test("whatChanged: diff, manifest and label limits are config (W2 T16 review)", 
   const bad = readWhatChangedCfg({ maxDiffLines: -1, maxManifestReads: "x", maxLabels: 0, maxLabelChars: 1.5 });
   expect([bad.maxDiffLines, bad.maxManifestReads, bad.maxLabels, bad.maxLabelChars]).toEqual([20_000, 40, 3, 60]);
   expect(readWhatChangedCfg({ maxLabels: 5 }).maxLabels).toBe(5);
+});
+
+test("incidents: a tracker source needs url, org, trackerProject and tokenEnv; bad ones are dropped", () => {
+  const warns: string[] = [];
+  const ok = { project: "a", kind: "tracker", env: "dev", url: "https://trk.example.org/", org: "acme", trackerProject: "shop", tokenEnv: "TRK_READ_VAR" };
+  const c = readIncidentsCfg({ sources: [ok, { ...ok, url: "ftp://x" }, { ...ok, org: "a/b" }, { ...ok, trackerProject: undefined }, { ...ok, tokenEnv: "bad name" }] }, (m) => warns.push(m));
+  expect(c.sources).toHaveLength(1);
+  expect(c.sources[0]).toMatchObject({ kind: "tracker", url: "https://trk.example.org", org: "acme", trackerProject: "shop", tokenEnv: "TRK_READ_VAR" });
+  expect(warns).toHaveLength(4);
 });

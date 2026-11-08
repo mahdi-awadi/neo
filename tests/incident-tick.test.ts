@@ -85,12 +85,12 @@ const workRoot = join(root, "work");
 mkdirSync(join(workRoot, "p"), { recursive: true });
 mkdirSync(join(root, "neo"), { recursive: true });
 
-function make(opts: { led?: Ledger; cfg?: NeoConfig; run?: (cmd: string[]) => Promise<RunCommandResult>; now: { t: number }; notes?: { send: (...a: any[]) => any } }) {
+function make(opts: { env?: Record<string, string>; fetch?: never; led?: Ledger; cfg?: NeoConfig; run?: (cmd: string[]) => Promise<RunCommandResult>; now: { t: number }; notes?: { send: (...a: any[]) => any } }) {
   const led = opts.led ?? mem();
   const run = opts.run ?? (async () => ok(""));
   const tick = createIncidentTick({
     ledger: led, cfg: () => opts.cfg ?? cfgOf(), run: run as never, neoFolder: join(root, "neo"), workRoot,
-    now: () => opts.now.t, git, ...(opts.notes ? { notes: opts.notes as never } : {}),
+    now: () => opts.now.t, git, ...(opts.env ? { env: opts.env } : {}), ...(opts.fetch ? { fetch: opts.fetch } : {}), ...(opts.notes ? { notes: opts.notes as never } : {}),
   });
   return { led, tick };
 }
@@ -488,4 +488,42 @@ test("never throws: a broken ledger read is contained", async () => {
   const broken = { ...led, listIncidents: () => { throw new Error("db gone"); } } as unknown as Ledger;
   const { tick } = make({ led: broken, now });
   await expect(tick()).resolves.toBeUndefined();
+});
+
+describe("the tracker source (T32, ADR-0087)", () => {
+  const trk = (over: Partial<IncidentSourceCfg> = {}): IncidentSourceCfg =>
+    ({ project: "p", kind: "tracker", env: "dev", url: "http://127.0.0.1:9", org: "acme", trackerProject: "shop", tokenEnv: "TRK_READ_VAR", timeoutMs: 1000, maxItems: 50, ...over });
+  const list = [{ id: "7", shortId: "S-7", title: "Boom", culprit: "GET /x", count: "4", userCount: 2, firstSeen: T0 - H, lastSeen: T0 - 1000, metadata: { type: "Error" } }];
+  const fetcher = (calls: string[]) => (async (url: string, init: { headers: Record<string, string> }) => {
+    calls.push(`${url} ${init.headers.Authorization}`);
+    return new Response(JSON.stringify(list));
+  }) as never;
+
+  test("an issue becomes an incident row; the token comes from the named env variable", async () => {
+    const tokenValue = `t-${crypto.randomUUID()}`;
+    const calls: string[] = [];
+    const now = { t: T0 };
+    const { led, tick } = make({ now, cfg: cfgOf({ sources: [trk()] }), env: { TRK_READ_VAR: tokenValue }, fetch: fetcher(calls) });
+    await tick();
+    expect(led.listIncidents({ limit: 10 })).toMatchObject([{ project: "p", source: "tracker", env: "dev", events: 4, title: "Boom" }]);
+    expect(calls[0]).toContain(`Bearer ${tokenValue}`);
+    expect(JSON.stringify(led.listEvents({ kind: "incident_opened" }))).not.toContain(tokenValue);
+  });
+  test("prod under never is refused with no request; under redacted the title is structured", async () => {
+    const calls: string[] = [];
+    const now = { t: T0 };
+    const refused = make({ now, cfg: cfgOf({ sources: [trk({ env: "prod" })] }), env: { TRK_READ_VAR: "x" }, fetch: fetcher(calls) });
+    await refused.tick();
+    expect(calls).toEqual([]);
+    expect(refused.led.listEvents({ kind: "incident_source_refused" })).toHaveLength(1);
+    const ok2 = make({ now, cfg: cfgOf({ sources: [trk({ env: "prod" })] }, "redacted"), env: { TRK_READ_VAR: "x" }, fetch: fetcher(calls) });
+    await ok2.tick();
+    expect(ok2.led.listIncidents({ limit: 10 })[0]!.title).toBe("Error in GET /x");
+  });
+  test("a missing token is a source error, once a day", async () => {
+    const now = { t: T0 };
+    const { led, tick } = make({ now, cfg: cfgOf({ sources: [trk()] }), env: {}, fetch: fetcher([]) });
+    await tick();
+    expect(led.listEvents({ kind: "incident_source_error" })).toHaveLength(1);
+  });
 });

@@ -64,6 +64,7 @@ import { createPlanWatch } from "./plan-watch";
 import { DEFAULT_PLANS_CFG, headSha, onRunEndPlans, planDepsFrom, type EditPlanCard, type PostPlan } from "./plans";
 import type { ApiWaits } from "./api-wait";
 import { sendProjectMessage } from "./project-message";
+import { grafanaTelemetry } from "./telemetry-grafana";
 import {
   apiExhaustionWarning,
   apiFailureNotice,
@@ -721,6 +722,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     changesets: deps.changesets, // W6 T17 (ADR-0103): the company's `change_set` tool; absent/off = no tool
     whatChangedGraph: deps.whatChangedGraph, // W6 T16: the dependencies section of `what_changed`
     whatChanged: deps.cfg.whatChanged, // W2 (ADR-0086): the `what_changed` tool on operator paths; absent/off = no tool
+    telemetry: deps.cfg.observability?.enabled ? grafanaTelemetry(deps.cfg) : undefined, // W2 T31 (ADR-0087): off unless `observability.enabled`
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
