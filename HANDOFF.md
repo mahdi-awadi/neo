@@ -13,6 +13,8 @@ Telegram card button on one action path (`src/engine/card-actions.ts`); the firs
 needs the operator's tap: the worker `decision` tool refuses engine cards. After the reload open console tabs need a
 fresh page load (the existing session stays valid; a new login sets the `__Host-` cookie on https). Boot closes old open
 approvals (2 from October in the live ledger). Not pushed, not restarted. See `WIP.md` for what waits on the operator.
+Final gate on `d51dda1`: 7,635 pass, 0 fail, harness 5/5. A push is blocked until the operator decides on 9 false-positive
+high findings in a gitignored third-party clone (`WIP.md`).
 
 # HANDOFF — 2026-11-06: plan edits coalesce into one card (ADR-0088, `74163d7`, on dev, restart-gated)
 

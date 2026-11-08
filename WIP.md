@@ -55,6 +55,9 @@ for test runs with high CPU or long elapsed time.
 W7, W4, W5 (T1-T33), W6 (T1-T25), console card actions (Tasks 1-11, ADR-0102), W2 T31/T32 (ADR-0087). Ledger code at **v27**; the
 live ledger migrates only at the operator's reload. Waiting on the operator: the reload; `bubblewrap` + `socat`;
 `bun tools/security/install.ts`; any push; the observability stack, which is off by default (`prodTelemetry` stays `never`).
+Final gate on `d51dda1`: tsc clean, 7,635 pass, 0 fail, harness 5/5. The push scan exits 1 on 9 high DS-0002 findings in the
+gitignored clone `agent/desks/research/_ext/cf-computer/` (trivy scans the whole folder, not only tracked files): not branch
+code, operator decides, and the pre-push scan blocks until then. Before `prodTelemetry: "redacted"`: read the ADR-0087 limit.
 
 ## Customer email gateway plan (2026-06-20) — operator: KEEP IT WAITING (decision #d26e6934, 2026-11-07)
 - All build steps are ticked (33). Left: Worker deploy + route, container behind Traefik + Neo restart, live email e2e — all publication/deploy, need fresh operator OK. Parked until the operator reopens it (Phase 3b later; reload and sandbox tools first). Do not act on it.

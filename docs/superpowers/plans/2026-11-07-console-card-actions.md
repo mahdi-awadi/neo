@@ -730,8 +730,11 @@ Covers AC9.1 and AC7.3; confirms the whole spec.
   - "the plan sheet's Changes with a text answers the plan's review decision".
 - [x] **Step 3: Run** `NEO_SHOTS_DIR=/home/neo/agent/outbox/console-card-actions bun test tests/console-card-actions.e2e.test.ts`. Expected: PASS. Open the four screenshots and check the buttons, the directions and that nothing overlaps.
 - [x] **Step 4: Run `bunx tsc --noEmit` and the full `bun test`.** Expected: PASS.
-- [ ] **Step 5: Run `/security-scan` on the branch** (this change touches auth and input handling) and fix every new
-  high or critical finding.
+- [x] **Step 5: Run `/security-scan` on the branch** (this change touches auth and input handling) and fix every new
+  high or critical finding. Result 2026-11-08 (`push-20261108-124607.json`): 0 critical, 9 high, all rule DS-0002 on
+  Dockerfiles in the gitignored third-party clone `agent/desks/research/_ext/cf-computer/`. They are not branch code, so
+  nothing was fixed here; the false positive and the push it blocks wait on the operator. `/security-review` on
+  `875d0e8..HEAD`: no finding at its bar; the ADR-0087 limit was corrected.
 - [x] **Step 6: Send the four screenshots to Neo with `send_file`**, with one line per screenshot.
 - [x] **Step 7: Commit:** `test(console): real-browser check of the card actions in EN and AR (ADR-0102)`.
 
