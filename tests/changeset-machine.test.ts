@@ -247,3 +247,12 @@ describe("the guard turns a refused move into a wait", () => {
     expect(a).toEqual([]);
   });
 });
+
+describe("review: a regression holds its dependents the same tick", () => {
+  test("a live leg that regresses does not let a held dependent be queued in the same action list", () => {
+    const legs = [leg("expand", 1, "expand", [], "live"), leg("consumer:web", 2, "consumer", ["expand"], "held")];
+    const acts = nextActions(cs({ envs: ["prod"] }), legs, fx({ expand: { live: [live("prod", "not_live")] } }), cfg, 1);
+    expect(acts.some((a) => a.do === "queue")).toBe(false);
+    expect(acts).toContainEqual(expect.objectContaining({ do: "leg", leg: "expand", to: "ready" }));
+  });
+});

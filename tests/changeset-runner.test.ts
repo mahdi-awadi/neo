@@ -28,6 +28,7 @@ const T0 = 1_800_000_000_000;
 const TASK = "Change the price field to amount in every place it is used, then update the tests.";
 const API = { name: "shop-api", type: "openapi", lifecycle: "production", contract: "openapi.yaml" } as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const HOUR = 3_600_000;
 
 function git(cwd: string, ...args: string[]): string {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
@@ -57,7 +58,7 @@ interface World {
   said: Array<{ text: string; priority?: string }>; submits: LegSubmit[]; cells: Array<{ consumer: string; env: string; sha: string }>;
   cellResult: Record<string, CellResult["result"]>; clock: { t: number }; cfg: ChangesetsCfg; contracts: ContractsCfg;
   folders: Record<string, string>; targets: Record<string, Partial<DeployTarget>>; proposals: Array<{ p: ProposeInput; c: Caller }>;
-  proposeReply: { ok: boolean }; gitCalls: string[][]; gitHook?: (args: string[]) => Promise<boolean>; replies: string[]; handoffIo: HandoffIo; accepted: AcceptedCatalog[]; policyContract: Array<{ side?: "provider" | "consumer" }>;
+  proposeReply: { ok: boolean }; gitCalls: string[][]; gitHook?: (args: string[], folder: string) => Promise<boolean>; replies: string[]; handoffIo: HandoffIo; accepted: AcceptedCatalog[]; policyContract: Array<{ side?: "provider" | "consumer" }>;
 }
 let w: World;
 
@@ -85,7 +86,7 @@ function build(over: { cfg?: Partial<ChangesetsCfg>; contracts?: Partial<Contrac
   const gitCalls: string[][] = [];
   const replies: string[] = [];
   const realGit = createGitRead({ timeoutMs: 10_000 });
-  const git2: GitRead = { git: async (f, a) => { gitCalls.push(a); const hook = world.gitHook; if (hook && (await hook(a))) world.gitHook = undefined; return realGit.git(f, a); }, gh: async (f, a) => { gitCalls.push(["gh", ...a]); return realGit.gh(f, a); } };
+  const git2: GitRead = { git: async (f, a) => { gitCalls.push(a); const hook = world.gitHook; if (hook && (await hook(a, f))) world.gitHook = undefined; return realGit.git(f, a); }, gh: async (f, a) => { gitCalls.push(["gh", ...a]); return realGit.gh(f, a); } };
   const liveGit = createLiveGit({ timeoutMs: 10_000 });
   const live: LiveDeps = {
     ledger, mergeShaOf: () => undefined, confirmation: () => undefined,
@@ -122,6 +123,7 @@ function build(over: { cfg?: Partial<ChangesetsCfg>; contracts?: Partial<Contrac
       async verifyCell(i) {
         cells.push({ consumer: i.consumer, env: i.env, sha: i.sha });
         const result = cellResult[i.consumer] ?? "pass";
+        if ((result as string) === "throw") throw new Error("the hub is down");
         return { result, reason: result === "pass" ? "ok" : `${result} for test`, cached: false };
       },
     },
@@ -1120,5 +1122,194 @@ describe("review: Keep both forms names the removal commit that stays", () => {
     const items = w.ledger.attentionRows("shop", "changeset").filter((r) => r.kind === "changeset_removal_kept" && r.resolvedAt === undefined);
     expect(items.length).toBe(1);
     expect(attentionClass("changeset_removal_kept")).toBe("needs_you");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// W6 review, second round (findings 9, 11, 14, 15, 17, 19, 22)
+
+describe("review: a Retry that lands during fact gathering", () => {
+  test("the stale todo fact does not undo it: the leg stays queued", async () => {
+    const id = await createAndApprove({ title: "add a field", kind: "additive", apis: ["shop-api"], envs: ["prod"], legs: [leg("shop", "provider"), leg("shop-web", "consumer"), leg("shop-app", "consumer")] });
+    await liveLeg("provider", "shop", id);
+    await ticks(2);
+    endLeg("consumer:shop-app", { id, verdict: "failed" });
+    endLeg("consumer:shop-web", { id });
+    await ticks(4);
+    expect(state("consumer:shop-app", id)).toBe("failed");
+    // The failed leg's facts are read first; the retry lands while the next leg's facts are read.
+    w.gitHook = async (_a, f) => {
+      if (!f.endsWith("shop-web")) return false;
+      expect((await w.runner.retryLeg(id, "consumer:shop-app", "web:1")).ok).toBe(true);
+      return true;
+    };
+    await ticks(1);
+    expect(state("consumer:shop-app", id)).toBe("queued");
+    expect(w.ledger.todoById(L("consumer:shop-app", id).todoId!)!.status).toBe("queued");
+  });
+});
+
+describe("review: Keep going on an additive split", () => {
+  test("no leg is paused, yet one tap is remembered and the card stays closed", async () => {
+    const id = await createAndApprove({ title: "add a field", kind: "additive", apis: ["shop-api"], envs: ["prod"], legs: [leg("shop", "provider"), leg("shop-web", "consumer"), leg("shop-app", "consumer")] });
+    await liveLeg("provider", "shop", id);
+    await ticks(2);
+    const shared = join(w.root, "shared-dir");
+    mkdirSync(shared);
+    writeFileSync(join(shared, "file.txt"), "0");
+    const webBase = git(w.folders["shop-web"]!, "rev-parse", "HEAD");
+    const appBase = git(w.folders["shop-app"]!, "rev-parse", "HEAD");
+    symlinkSync(join(shared, "file.txt"), join(w.folders["shop-web"]!, "a.txt"));
+    symlinkSync(join(shared, "file.txt"), join(w.folders["shop-app"]!, "b.txt"));
+    const webHead = commitAll(w.folders["shop-web"]!);
+    const appHead = commitAll(w.folders["shop-app"]!);
+    endLegWith("consumer:shop-web", webBase, webHead);
+    endLegWith("consumer:shop-app", appBase, appHead);
+    await ticks(4);
+    const open = () => w.ledger.listOpenDecisions().filter((d) => d.orderId?.includes(":split"));
+    expect(open().length).toBe(1);
+    expect(legs(id).some((l) => l.state === "paused")).toBe(false);
+    const ref = open()[0]!.orderId!.replace("engine:changeset-leg:", "");
+    await answer("changeset-leg", ref, "continue");
+    await ticks(3);
+    expect(open().length).toBe(0);
+    await ticks(3);
+    expect(open().length).toBe(0);
+  });
+});
+
+describe("review: Wait on a coverage card", () => {
+  test("the gate runs again when the wait ends, and a fixed check makes the leg ready", async () => {
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-app");
+    setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));
+    const id = await createAndApprove(breakingWeb());
+    await liveLeg("expand", "shop", id);
+    await liveLeg("consumer:shop-web", "shop-web", id);
+    await ticks(2);
+    w.cellResult["shop-web"] = "unavailable";
+    endLeg("contract", { id });
+    await ticks(6);
+    const ref = legDecisionRef(id, "contract", "coverage");
+    expect(state("contract", id)).toBe("checking");
+    expect(openEngineDecision(w.ledger, "changeset-leg", ref)).toBeDefined();
+    await answer("changeset-leg", ref, "keep");
+    w.cellResult["shop-web"] = "pass";
+    const before = w.cells.length;
+    w.clock.t += 49 * HOUR;
+    await ticks(4);
+    expect(w.cells.length).toBeGreaterThan(before);
+    expect(state("contract", id)).toBe("ready");
+  });
+});
+
+describe("review: a throwing hub never passes a leg gate", () => {
+  test("the gate is left unset and tried again next tick; the leg reaches ready only when the hub answers", async () => {
+    setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));
+    w.cellResult["shop-web"] = "throw" as never;
+    await createAndApprove();
+    await ticks(2);
+    endLeg("expand");
+    await ticks(8);
+    expect(state("expand")).toBe("checking");
+    expect(L("expand").gate).toBeFalsy();
+    w.cellResult["shop-web"] = "pass";
+    await ticks(4);
+    expect(state("expand")).toBe("ready");
+  });
+});
+
+describe("review: a cancel does not lose the result of a running leg", () => {
+  test("a running leg records its head after the todo ends", async () => {
+    await createAndApprove();
+    await liveLeg("expand", "shop");
+    await ticks(2);
+    w.ledger.updateTodo(L("consumer:shop-web").todoId!, { status: "running" });
+    await ticks();
+    expect(state("consumer:shop-web")).toBe("running");
+    w.runner.cancel(1, "neo");
+    const head = endLeg("consumer:shop-web");
+    await ticks(3);
+    expect(L("consumer:shop-web").headSha).toBe(head);
+    expect(state("consumer:shop-web")).toBe("ready");
+    expect(cs().state).toBe("cancelled");
+    expect(state("contract")).toBe("cancelled");
+  });
+  test("a checking leg of a cancelled change-set finishes its gate and leaves checking", async () => {
+    setLive("shop-web", commit(w.folders["shop-web"]!, "w.txt", "w"));
+    await createAndApprove();
+    await ticks(2);
+    endLeg("expand");
+    await ticks(2);
+    expect(state("expand")).toBe("checking");
+    w.runner.cancel(1, "neo");
+    await ticks(6);
+    expect(state("expand")).toBe("ready");
+  });
+});
+
+describe("review: a crash after the submit keeps the handoff record", () => {
+  test("a throw on the move to queued still records the path and the text; a cancel then removes the file", async () => {
+    await createAndApprove();
+    const orig = w.ledger.transitionLeg;
+    const webId = L("consumer:shop-web").id;
+    let crashed = false;
+    (w.ledger as { transitionLeg: unknown }).transitionLeg = (lid: number, from: string[], to: string, p: object, at: number) => {
+      if (!crashed && lid === webId && to === "queued") { crashed = true; throw new Error("crash"); }
+      return (orig as never as (...a: unknown[]) => boolean)(lid, from, to, p, at);
+    };
+    await liveLeg("expand", "shop");
+    await ticks(2);
+    (w.ledger as { transitionLeg: unknown }).transitionLeg = orig;
+    await ticks(2);
+    expect(crashed).toBe(true);
+    const l = L("consumer:shop-web");
+    expect(l.state).toBe("queued");
+    expect(l.handoffPath).toBeTruthy();
+    expect(l.handoff).toBeTruthy();
+    expect(existsSync(join(l.folder, l.handoffPath!))).toBe(true);
+    w.runner.cancel(1, "neo");
+    expect(existsSync(join(l.folder, l.handoffPath!))).toBe(false);
+  });
+});
+
+describe("review: confirm a ready leg by command", () => {
+  test("a confirm-source leg turns live although Not yet hid its card for good", async () => {
+    w.cfg = { ...w.cfg, notLiveNoticeHours: 0 };
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-web");
+    const id = await createAndApprove({ ...breaking(), envs: ["prod"], legs: [leg("shop", "expand"), leg("shop-app", "consumer"), leg("shop", "contract")] });
+    await liveLeg("expand", "shop", id);
+    await ticks(2);
+    endLeg("consumer:shop-app", { id });
+    await ticks(3);
+    const ref = legDecisionRef(id, "consumer:shop-app", "confirm", "prod");
+    await answer("changeset-leg", ref, "keep");
+    w.clock.t += 365 * 24 * HOUR;
+    await ticks(3);
+    expect(openEngineDecision(w.ledger, "changeset-leg", ref)).toBeUndefined();
+    const r = await w.runner.confirmLeg(id, "consumer:shop-app", "prod", "web:1");
+    expect(r.ok).toBe(true);
+    await ticks(3);
+    expect(state("consumer:shop-app", id)).toBe("live");
+  });
+  test("a probe-source leg that shows nothing live is confirmed by the operator and stays live", async () => {
+    w.accepted = w.accepted.filter((a) => a.project !== "shop-app");
+    const id = await createAndApprove({ ...breakingWeb(), envs: ["prod"] });
+    await liveLeg("expand", "shop", id);
+    await ticks(2);
+    endLeg("consumer:shop-web", { id });
+    await ticks(4);
+    expect(state("consumer:shop-web", id)).toBe("ready");
+    const r = await w.runner.confirmLeg(id, "consumer:shop-web", "prod", "web:1");
+    expect(r.ok).toBe(true);
+    await ticks(3);
+    expect(state("consumer:shop-web", id)).toBe("live");
+  });
+  test("it refuses a leg that is not ready, an unknown environment and a change-set that ended", async () => {
+    const id = await createAndApprove();
+    expect((await w.runner.confirmLeg(id, "contract", "prod", "x")).ok).toBe(false);
+    expect((await w.runner.confirmLeg(id, "expand", "dev", "x")).ok).toBe(false);
+    expect((await w.runner.confirmLeg(id, "nope", "prod", "x")).ok).toBe(false);
+    w.runner.cancel(id, "neo");
+    expect((await w.runner.confirmLeg(id, "expand", "prod", "x")).ok).toBe(false);
   });
 });

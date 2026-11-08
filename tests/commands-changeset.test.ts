@@ -37,6 +37,7 @@ function deps(over: Record<string, unknown> = {}): any {
       status: (id?: number) => (id === undefined ? { list: [facts] } : id === 12 ? { list: [facts], sheet: facts, legs: [{ key: "provider", handoff: "Handoff text for provider" }, { key: "app" }] } : { list: [] }),
       cancel: (id: number, by: string) => { calls.push(`cancel ${id} ${by}`); return { ok: true, text: `Change-set ${id} is cancelled.` }; },
       async retryLeg(id: number, key: string, by: string) { calls.push(`retry ${id} ${key} ${by}`); return { ok: true, text: "retried" }; },
+      confirmLeg: (id: number, key: string, env: string, by: string) => { calls.push(`confirm ${id} ${key} ${env} ${by}`); return { ok: true, text: "confirmed" }; },
     },
     graph: () => graph,
     compat: { async check(api: string, env: string | undefined, by: string) { calls.push(`check ${api} ${env} ${by}`); return { text: "checked" }; } },
@@ -90,6 +91,18 @@ describe("/changeset", () => {
     expect(calls).toEqual(["cancel 12 chat:1", "retry 12 app chat:1"]);
     expect(await run("/changeset retry 12")).toContain("Usage");
     expect(await run("/changeset cancel")).toContain("Usage");
+  });
+  test("confirm calls the seam with the leg, the environment and the chat as actor; a bad shape gets the usage", async () => {
+    expect(await run("/changeset confirm 12 app prod")).toBe("confirmed");
+    expect(calls).toEqual(["confirm 12 app prod chat:1"]);
+    for (const bad of ["/changeset confirm 12 app", "/changeset confirm 12 app mars", "/changeset confirm x app prod", "/changeset confirm 12 app prod extra"]) {
+      expect(await run(bad)).toContain("Usage");
+    }
+    expect(calls.length).toBe(1);
+  });
+  test("confirm is refused for a non-admin and calls nothing", async () => {
+    expect(await run("/changeset confirm 12 app prod", 999)).toContain("Admin only");
+    expect(calls).toEqual([]);
   });
   test("a retry that throws is reported, not thrown", async () => {
     const d = deps();

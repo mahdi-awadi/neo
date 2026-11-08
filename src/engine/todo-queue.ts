@@ -471,6 +471,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.recordEvent("todo_launch_refused", { folder: t.folder, data: { project: t.project, id: t.id, reason: "launcher_origin" }, cause: t.cause });
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
+    // A change-set leg is never delivered into an open session: a delivered brief ends `done` with no verdict Neo can
+    // check (W6 review). It stays queued until the session is gone and a fresh run can take it.
+    if (t.changesetLegId !== undefined && registry.findByFolder(t.folder)?.status === "running") {
+      ledger.recordEvent("todo_launch_refused", { folder: t.folder, data: { project: t.project, id: t.id, reason: "leg_session_open" }, cause: t.cause });
+      return { kind: "refused", reason: "leg_session_open", text: "Not started: a session is open in this project, and a change-set step is never delivered into one. It waits." };
+    }
     // A main-queue PR round runs in the project folder, which must be on the PR's branch NOW: the operator may have
     // switched it while the round waited (ADR-0097). Else the round is taken back (events new, round released) and
     // the todo fails with the branches named; nothing runs on the wrong branch.
@@ -1271,6 +1277,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (r.reason === "guard_mismatch") {
           ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position: describePosition(t), paused: false, why: "guard_mismatch" }, cause: p.cause });
           return `queued as #${t.id} for ${project} — a session with a different instruction-file guard is open, so this brief waits and starts by itself once it has ended. Do NOT forward it again.`;
+        }
+        // A change-set step is never delivered into an open session: kept queued until the session has ended.
+        if (r.reason === "leg_session_open") {
+          return `queued as #${t.id} for ${project} — a session is open there, and a change-set step is never delivered into one, so it waits and starts by itself once that session has ended. Do NOT forward it again.`;
         }
         // A main-queue PR round found the folder on another branch: `launch` failed the todo and took the round back.
         if (r.reason === "pr_branch") {

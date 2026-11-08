@@ -263,3 +263,33 @@ describe("compatibility cells (6.4.6)", () => {
     expect((await h.hub.verifyCell(cellOf(r))).result).toBe("unavailable");
   });
 });
+
+describe("review: a timed-out cell is unavailable, not a fail for good", () => {
+  test("the cell is stored unavailable and runs again once the retry window has passed", async () => {
+    const r = mkRepo([CONSUMER]);
+    const neo = tmp("neo-folder-");
+    const cfg: VerifyCfg = { ...DEFAULT_VERIFY_CFG, worktreeRoot: tmp("neo-vcwt-"), evidenceDir: join(neo, "ev"), heldOut: { root: join(neo, "held") }, mode: "enforce", review: { ...DEFAULT_VERIFY_CFG.review, enabled: false } };
+    const ledger = openLedger(":memory:");
+    let hang = true;
+    const clock = { t: Date.now() };
+    const calls: string[][] = [];
+    const hub = createVerifyHub({
+      ledger, cfg: () => ({ verify: cfg } as unknown as NeoConfig),
+      run: async (argv) => { calls.push(argv); return argv[0] === "pact-tool" && hang ? { ...okRun, exit: null, timedOut: true } : okRun; },
+      review: (async () => ({ called: true, deficiencies: [], costUsd: 0 })) as never, runOrder: (async () => { throw new Error("x"); }) as never,
+      neoFolder: neo, now: () => clock.t, contracts: { deps: ctxDeps, primaryEnv: () => undefined },
+    });
+    const f = hub.freeze(r.dir, r.head, "proj") as { resolvedHash: string }; ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const text: ContractText = { api: "auth-api", type: "openapi", project: "auth", sha: SHA, path: "spec.json", text: "spec", hash: "h1" };
+    const cell = { consumer: "proj", folder: r.dir, sha: r.head, api: "auth-api", env: "prod" as const, contract: text };
+    const a = await hub.verifyCell(cell);
+    expect(a.result).toBe("unavailable");
+    expect(ledger.cellsForApi("auth-api").map((c) => c.result)).toEqual(["unavailable"]);
+    hang = false;
+    clock.t += cfg.contracts.matrix.unavailableRetryMs + 1;
+    const n = calls.filter((c) => c[0] === "pact-tool").length;
+    const b = await hub.verifyCell(cell);
+    expect(b).toMatchObject({ result: "pass", cached: false });
+    expect(calls.filter((c) => c[0] === "pact-tool").length).toBe(n + 1);
+  });
+});

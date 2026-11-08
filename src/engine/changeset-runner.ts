@@ -24,7 +24,7 @@ import type { AcceptanceItem } from "./acceptance";
 import { raise } from "./attention";
 import { CATALOG_NAME_RE } from "./catalog";
 import type { ChangesetsCfg } from "./changeset-cfg";
-import { canMoveLeg, downstreamOf, nextActions, cancelActions, type CsAction, type LegFacts } from "./changeset-machine";
+import { canMoveLeg, downstreamOf, nextActions, cancelActions, recordActions, type CsAction, type LegFacts } from "./changeset-machine";
 import { planChangeset, unordered, type CreateRequest, type PlanCtx } from "./changeset-plan";
 import { csCardView, csResultLine, csThreadLine, type CsFacts, type CsLegFacts, type CsLine, type CsMove } from "./changeset-text";
 import {
@@ -73,6 +73,8 @@ export interface ChangesetRunner {
   /** Operator or company cancel. The tool restricts the company to a `proposed` one. */
   cancel(id: number, by: string): { ok: boolean; text: string };
   retryLeg(id: number, key: string, by: string): Promise<{ ok: boolean; text: string }>;
+  /** The operator says a ready leg is live in an environment (any source; `/changeset confirm`, W6 edge 16). */
+  confirmLeg(id: number, key: string, env: string, by: string): { ok: boolean; text: string };
   /** Resolves when no background gate is running (tests, shutdown). */
   idle(): Promise<void>;
 }
@@ -488,6 +490,13 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     return hours <= 0 || d.now() - at < hours * HOUR_MS;
   }
 
+  /** True when the operator chose "Wait" on this leg's coverage card and `notLiveNoticeHours` have passed since. */
+  function coverageWaitOver(cs: ChangesetRow, leg: LegRow): boolean {
+    const at = (ledger.getMeta(laterKey(cs, leg, legDecisionRef(cs.id, leg.key, "coverage")))?.value as { at?: number } | undefined)?.at;
+    const hours = d.cfg().notLiveNoticeHours;
+    return at !== undefined && hours > 0 && d.now() - at >= hours * HOUR_MS;
+  }
+
   // ---- diffs for the run-time split ----
   async function changedPaths(leg: LegRow): Promise<string[] | undefined> {
     if (!leg.baseSha || !leg.headSha || !SHA_RE.test(leg.baseSha) || !SHA_RE.test(leg.headSha)) return undefined;
@@ -521,7 +530,14 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         ...(o.verificationId !== undefined ? { verificationId: o.verificationId } : {}),
       };
     }
-    if (leg.gate) f.gate = evaluateGate(leg.role, leg.gate);
+    let gate = leg.gate;
+    // "Wait" on a coverage card: when the wait is over the stored gate is dropped, so the cells run again (a check may be fixed by now).
+    if (gate && leg.state === "checking" && leg.role === "contract" && evaluateGate(leg.role, gate).state === "coverage" && coverageWaitOver(cs, leg)) {
+      ledger.patchLeg(leg.id, leg.state, { gate: null as never }, d.now());
+      ledger.deleteMeta(laterKey(cs, leg, legDecisionRef(cs.id, leg.key, "coverage"))); // the wait is used up; a gap that stays asks again
+      gate = undefined;
+    }
+    if (gate) f.gate = evaluateGate(leg.role, gate);
     else if (gates.has(leg.id)) f.gate = { state: "pending" };
     if (HAS_LIVE.has(leg.state) && !leg.noChange) f.live = await computeLive(cs, leg, all);
     const ch = ["ready", "checking", "live"].includes(leg.state) && !leg.noChange ? await changedPaths(leg) : undefined;
@@ -537,7 +553,10 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     for (const e of cs.envs) {
       if (!head) { facts.push({ env: e, source: "confirm", state: "unknown" }); continue; }
       const source = await sourceFor(env, leg.project, leg.folder, e);
-      facts.push(await legLive({ legId: leg.id, project: leg.project, folder: leg.folder, head, ...(leg.orderId ? { orderId: leg.orderId } : {}), env: e, source, ...(base ? { base } : {}) }, deps));
+      const seen = await legLive({ legId: leg.id, project: leg.project, folder: leg.folder, head, ...(leg.orderId ? { orderId: leg.orderId } : {}), env: e, source, ...(base ? { base } : {}) }, deps);
+      // The operator's confirmation counts for any source: a probe or a remote read that shows nothing yet does not undo it.
+      const said = leg.live?.find((x) => x.env === e && x.source === "confirm" && x.state === "live" && x.by);
+      facts.push(said && seen.state !== "live" && seen.state !== "not_applicable" ? said : seen);
     }
     if (JSON.stringify(facts) !== JSON.stringify(leg.live ?? [])) ledger.patchLeg(leg.id, leg.state, { live: facts }, d.now());
     return facts;
@@ -570,7 +589,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     if (lf) say(csThreadLine(f, lf, move), cs);
   }
 
-  async function apply(cs: ChangesetRow, legs: LegRow[], a: CsAction, wanted: Set<string>): Promise<void> {
+  async function apply(cs: ChangesetRow, legs: LegRow[], a: CsAction, wanted: Set<string>, quiet = false): Promise<void> {
     const leg = "leg" in a ? legs.find((l) => l.key === a.leg) : undefined;
     switch (a.do) {
       case "wait": return;
@@ -586,7 +605,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         }
         if (a.to === "queued") extra.gate = null as never; // a retried leg's old gate is stale
         if (!moveLeg(cs, leg, a.to, a.reason, { ...legPatch(a.patch, a.to, now), ...extra })) return;
-        const regression = leg.state === "live" && a.to === "ready"; // the regression card says it
+        const regression = (leg.state === "live" && a.to === "ready") || quiet; // the regression card says it; a cancelled set only records
         if (!regression && (a.to === "ready" || a.to === "live" || a.to === "failed" || a.to === "skipped" || a.to === "paused")) {
           threadLine(cs, ledger.legsOf(cs.id), { ...leg, state: a.to }, a.to);
         }
@@ -660,6 +679,17 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
     return engineText(EN_CATALOGUE, "cs.reply.keptWithCommit", { sha, project: leg.project });
   }
 
+  /** Record that the operator confirmed a leg live in an environment, and close that environment's confirm card. One path for
+   *  the card's "It is live" and the `/changeset confirm` command. */
+  function recordConfirm(cs: ChangesetRow, leg: LegRow, e: Environment, by: string, ref: string): void {
+    const now = d.now();
+    const prior = (leg.live ?? []).filter((f) => f.env !== e);
+    const fact: LiveFact = { env: e, source: "confirm", state: "live", by, ref, at: now };
+    ledger.patchLeg(leg.id, leg.state, { live: [...prior, fact] }, now);
+    event("changeset_live_confirmed", { id: cs.id, leg: leg.key, env: e, by, ref }, cs);
+    try { const open = openEngineDecision(ledger, "changeset-leg", legDecisionRef(cs.id, leg.key, "confirm", e)); if (open) closeEngineDecision(ledger, open.id, `confirmed live in ${e}`); } catch { /* best effort */ }
+  }
+
   // ---- notices (housekeeping items) ----
   const noticeKey = (cs: ChangesetRow, leg: LegRow, e: Environment): string => `cs${cs.id}:${leg.key}:${e}`;
   function raiseNotice(cs: ChangesetRow, leg: LegRow, e: Environment): void {
@@ -710,12 +740,16 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         engineSize: pl.size, workKind: pl.workKind, acceptance: pl.acceptance, changesetLegId: leg.id,
       });
       todo = ledger.openTodoForLeg(leg.id);
+    } else if (leg.after.length > 0 && !leg.handoffPath && !leg.handoff) {
+      // A crash after the submit lost the handoff record. The text is built from the rows, so building it again gives the same file.
+      handoffMeta = await buildHandoff(cs, leg, pl, legs);
     }
     if (!todo) { event("changeset_submit_missed", { id: cs.id, leg: leg.key }, cs); return; } // not recorded: the next tick tries again
     const fresh = ledger.legsOf(cs.id).find((l) => l.id === leg.id);
     if (!fresh || fresh.state !== leg.state || ledger.changesetById(cs.id)?.state !== "running") {
       // The leg moved (a cancel) between the submit and this write: the todo has no leg to run for.
       try { d.queue.cancel(todo.id); } catch { /* the todo may be gone */ }
+      if (handoffMeta.path) { try { removeHandoff(leg.folder, handoffMeta.path, d.handoff); } catch { /* best effort */ } }
       return;
     }
     const ok = moveLeg(cs, leg, "queued", `step ${leg.seq} started (todo #${todo.id})`, {
@@ -804,8 +838,9 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       try {
         rec = await computeGate(cs, leg);
       } catch (e) {
+        // The gate could not run: it is left unset and the next tick starts it again. A stand-in record would pass an expand or provider leg.
         faults.report("changeset.gate", e, { changeset: cs.id });
-        rec = { cells: [{ consumer: "(gate)", env: cs.envs[0]!, result: "unavailable", reason: "the gate could not run" }], confirmed: [] };
+        return;
       }
       try { ledger.patchLeg(leg.id, "checking", { gate: rec }, d.now()); } catch (e) { faults.report("changeset.gate.save", e, { changeset: cs.id }); }
     })().finally(() => { gates.delete(leg.id); });
@@ -875,6 +910,25 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   }
 
   // ---- the tick ----
+  /** What a tick's facts depend on in a leg row: a change here means the facts read earlier are stale. */
+  const legSig = (l: LegRow): string => `${l.state}|${l.attempts}|${l.todoId ?? ""}|${l.orderId ?? ""}|${l.headSha ?? ""}`;
+  /** A cancelled change-set only records what its running and checking legs finish with (no new work, no cards). */
+  async function tickCancelled(id: number): Promise<void> {
+    const cs = ledger.changesetById(id);
+    if (!cs || cs.state !== "cancelled") return;
+    const all = ledger.legsOf(id);
+    const open = all.filter((l) => l.state === "running" || l.state === "checking");
+    const facts = new Map<string, LegFacts>();
+    for (const l of open) facts.set(l.key, await legFacts(cs, l, all));
+    const fresh = ledger.legsOf(id);
+    const readAs = new Map(open.map((l) => [l.key, legSig(l)]));
+    const moved = new Set(fresh.filter((l) => readAs.has(l.key) && readAs.get(l.key) !== legSig(l)).map((l) => l.key));
+    for (const a of recordActions(cs, fresh, facts, d.cfg(), d.now())) {
+      if ("leg" in a && a.leg !== undefined && moved.has(a.leg)) continue;
+      try { await apply(cs, fresh, a, new Set(), true); } catch (e) { faults.report("changeset.apply", e, { changeset: id, action: a.do }); }
+    }
+  }
+
   async function tickOne(id: number): Promise<void> {
     let cs = ledger.changesetById(id);
     if (!cs || FINAL_CHANGESET_STATES.includes(cs.state)) return;
@@ -887,13 +941,18 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       return;
     }
     const facts = new Map<string, LegFacts>();
+    const readAs = new Map(legs.map((l) => [l.key, legSig(l)]));
     for (const l of legs) facts.set(l.key, await legFacts(cs, l, legs));
     legs = ledger.legsOf(id);
+    // A leg whose row moved while the facts were read (a Retry, a cancel, a tap) gets no action from the old facts.
+    const moved = new Set(legs.filter((l) => readAs.get(l.key) !== legSig(l)).map((l) => l.key));
     legs = await splitWatch(cs, legs, facts);
     // A leg paused by an unanswered split stays paused: the machine would unpause it (no failed leg is upstream).
     const splitHeld = new Set(legs.filter((l) => l.state === "paused" && l.reason?.startsWith("split:") && !splitAcknowledged(cs!, l)).map((l) => l.key));
     const wanted = new Set<string>();
-    const actions = nextActions(cs, legs, facts, cfg, d.now()).filter((a) => !(a.do === "leg" && a.to === "held" && splitHeld.has(a.leg)));
+    const actions = nextActions(cs, legs, facts, cfg, d.now())
+      .filter((a) => !(a.do === "leg" && a.to === "held" && splitHeld.has(a.leg)))
+      .filter((a) => !("leg" in a && a.leg !== undefined && moved.has(a.leg)));
     for (const a of actions) {
       try { await apply(cs, legs, a, wanted); } catch (e) { faults.report("changeset.apply", e, { changeset: id, action: a.do }); }
     }
@@ -1063,10 +1122,7 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       case "live": {
         if (p.why !== "confirm" || !p.env) return "Nothing to confirm.";
         const e = p.env;
-        const prior = (leg.live ?? []).filter((f) => f.env !== e);
-        const fact: LiveFact = { env: e, source: "confirm", state: "live", by: "operator", ref: ctx.decisionId, at: now };
-        ledger.patchLeg(leg.id, leg.state, { live: [...prior, fact] }, now);
-        event("changeset_live_confirmed", { id: cs.id, leg: leg.key, env: e, by: "operator", ref: ctx.decisionId }, cs);
+        recordConfirm(cs, leg, e, "operator", ctx.decisionId);
         record();
         return `Recorded: step ${leg.seq} is live in ${e}.`;
       }
@@ -1083,6 +1139,11 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
         if (p.why !== "split") return "Nothing to continue.";
         const paused = legs.filter((l) => l.state === "paused" && l.reason?.startsWith("split:"));
         const pairs = new Set(paused.map((l) => l.reason!.slice("split:".length)));
+        // An additive split pauses nothing: the card's own leg and each unordered leg with a commit make the pair (same key order as splitWatch).
+        for (const o of legs) {
+          if (o.id === leg.id || !o.headSha || !leg.headSha || !unordered(o.key, leg.key, cs.plan)) continue;
+          pairs.add(o.key < leg.key ? `${o.key}|${leg.key}` : `${leg.key}|${o.key}`);
+        }
         for (const pair of pairs) ledger.setMeta(`${SPLIT_OK_PREFIX}${cs.id}:${pair}`, { at: now, by: "operator" }, now);
         record();
         void api.tick();
@@ -1103,6 +1164,9 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
           if (!d.cfg().enabled) return;
           for (const cs of ledger.changesetsInStates(["proposed", "running", "needs_operator"])) {
             try { await tickOne(cs.id); } catch (e) { faults.report("changeset.tick", e, { changeset: cs.id }); }
+          }
+          for (const cs of ledger.cancelledWithLegsIn(["running", "checking"])) {
+            try { await tickCancelled(cs.id); } catch (e) { faults.report("changeset.tick", e, { changeset: cs.id }); }
           }
         } catch (e) {
           faults.report("changeset.tick", e);
@@ -1140,6 +1204,17 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
       finish(cur, "changeset_cancelled");
       event("changeset_cancelled", { id, by }, cs);
       return { ok: true, text: csResultLine({ id, title: cs.title, state: "cancelled", outcome: "Steps already live stay as they are; every running version keeps working." }) };
+    },
+    confirmLeg(id, key, envName, by) {
+      const cs = ledger.changesetById(id);
+      if (!cs || FINAL_CHANGESET_STATES.includes(cs.state)) return { ok: false, text: cs ? `Change-set ${id} is already ${cs.state}.` : `There is no change-set ${id}.` };
+      const leg = ledger.legsOf(id).find((l) => l.key === key);
+      if (!leg) return { ok: false, text: `Change-set ${id} has no step ${key}.` };
+      if (!isEnv(envName) || !cs.envs.includes(envName)) return { ok: false, text: `Change-set ${id} does not target "${envName.slice(0, 40)}".` };
+      if (leg.state !== "ready") return { ok: false, text: `Step ${key} is ${leg.state}, not ready: only a ready step can be confirmed live.` };
+      recordConfirm(cs, leg, envName, by, `command:${by}`);
+      void api.tick();
+      return { ok: true, text: `Recorded: step ${leg.seq} is live in ${envName}.` };
     },
     async retryLeg(id, key, by) {
       const cs = ledger.changesetById(id);

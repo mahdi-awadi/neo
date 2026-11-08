@@ -367,7 +367,11 @@ export function createVerifyHub(d: {
         workKind: "chore", size: "standard", brief: "", baseSha: c.sha, endHead: c.sha, endClean: true,
         frozen, acceptance: [], trigger: "compat", cell: c, contract: ctx,
       });
-      const result = v.result === "pass" ? "pass" : v.result === "fail" ? "fail" : "unavailable";
+      // A check that timed out proved nothing about the consumer: unavailable (retried after the window), never a fail for good.
+      // A real failure beside it still fails; an item skipped or unavailable because of the timeout does not count as one.
+      const engineSide = (e: { note?: string }): boolean => e.note?.startsWith("unavailable:") === true || e.note?.startsWith("skipped:") === true;
+      const timedOut = v.evidence.some((e) => e.timedOut === true) && !v.evidence.some((e) => !e.ok && e.timedOut !== true && !engineSide(e));
+      const result = v.result === "pass" ? "pass" : v.result === "fail" && !timedOut ? "fail" : "unavailable";
       const reason = v.reason;
       d.ledger.cellPut({
         ...key, provider: c.contract.project, providerSha: c.contract.sha, result, reason,

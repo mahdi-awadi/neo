@@ -144,7 +144,7 @@ export interface CommandDeps {
   /** The deploy runner and the hosts heartbeat (`/deploy`, `/hosts`, spec §10.2). Absent → they say so. */
   deploy?: { runner: DeployRunner; heartbeat?: HostHeartbeat };
   /** The change-set runner's operator seams (`/changeset`, W6 §10.2). Absent → it says it is unavailable. */
-  changesets?: Pick<ChangesetRunner, "status" | "cancel" | "retryLeg">;
+  changesets?: Pick<ChangesetRunner, "status" | "cancel" | "retryLeg" | "confirmLeg">;
   /** The accepted project graph (`/catalog`, `/blast`, `/compat`). Absent → they say they are unavailable. */
   graph?: () => ProjectGraph;
   /** Runs the missing live x live compatibility cells in the background (`/compat <api> check`). Absent → `check` says so. */
@@ -457,7 +457,7 @@ const COMMANDS: Command[] = [
   },
   {
     name: "changeset",
-    usage: "/changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg>",
+    usage: "/changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg> · /changeset confirm <id> <leg> <env>",
     summary: "cross-project change-sets: open list, one sheet, a leg handoff, cancel, retry a leg (admin)",
     run: ({ deps, args, chatId }) => changesetCommand(args.trim(), chatId, deps),
   },
@@ -1705,7 +1705,7 @@ export function policyRuleAdder(d: { ledger: Ledger; workRoot: string; now: () =
 const CS_ADMIN_ONLY = "Admin only — this command shows cross-project change-sets and the catalogue.";
 const CS_UNAVAILABLE = "Change-sets are unavailable here (no change-set runner is wired).";
 const GRAPH_UNAVAILABLE = "The project catalogue is unavailable here (no project graph is wired).";
-const CS_USAGE = "Usage: /changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg>";
+const CS_USAGE = "Usage: /changeset · /changeset <id> [leg] · /changeset cancel <id> · /changeset retry <id> <leg> · /changeset confirm <id> <leg> <env>";
 const CATALOG_USAGE = "Usage: /catalog · /catalog <project> · /catalog accept|reject <project> <hash12>";
 const COMPAT_USAGE = "Usage: /compat <api> [env] [check]";
 const CS_ID = /^(?:cs-)?#?(\d{1,15})$/;
@@ -1738,6 +1738,12 @@ function changesetCommand(args: string, chatId: number, deps: CommandDeps): Comm
     const id = csId(b);
     if (id === undefined || !c || extra.length || !NAME_RE.test(c)) return { text: CS_USAGE };
     return later(runner.retryLeg(id, c, by), "retry");
+  }
+  if (a === "confirm") {
+    const id = csId(b);
+    const [leg, env, ...more] = [c, ...extra];
+    if (id === undefined || !leg || !env || more.length || !NAME_RE.test(leg) || !isEnv(env)) return { text: CS_USAGE };
+    return { text: runner.confirmLeg(id, leg, env, by).text };
   }
   const id = csId(a);
   if (id === undefined || c !== undefined) return { text: CS_USAGE };

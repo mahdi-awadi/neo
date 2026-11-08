@@ -133,6 +133,15 @@ function factFor(f: LegFacts, env: Environment): LiveFact | undefined {
   return f.live.find((x) => x.env === env);
 }
 
+/** The environment a `live` leg now regresses in (a commit without it is shown there), else undefined. A confirmation never regresses. */
+function regressedEnv(cs: MachineChangeset, l: MachineLeg, f: LegFacts): Environment | undefined {
+  if (l.state !== "live" || l.noChange) return undefined;
+  return cs.envs.find((e) => {
+    const fact = factFor(f, e);
+    return fact?.state === "not_live" && fact.source !== "confirm";
+  });
+}
+
 /** What a leg does on this tick (never more than one table step). `held` is handled by the caller. */
 function legStep(cs: MachineChangeset, l: MachineLeg, f: LegFacts, cfg: MachineCfg, now: number): CsAction[] {
   const t = f.todo;
@@ -193,11 +202,7 @@ function legStep(cs: MachineChangeset, l: MachineLeg, f: LegFacts, cfg: MachineC
       return out;
     }
     case "live": {
-      if (l.noChange) return [];
-      const bad = cs.envs.find((e) => {
-        const fact = factFor(f, e);
-        return fact?.state === "not_live" && fact.source !== "confirm";
-      });
+      const bad = regressedEnv(cs, l, f);
       if (bad === undefined) return [];
       return [
         legMove(l, "ready", `a regression in ${bad}`),
@@ -231,6 +236,9 @@ export function nextActions(cs: MachineChangeset, legs: readonly MachineLeg[], f
   const down = downstreamOf(ordered, failed);
   const out: CsAction[] = [];
   let regress = false;
+  // A leg that regresses on this tick is no longer satisfied for the legs it holds (§5.12), even though its row still says `live`.
+  const regressed = new Set(ordered.filter((l) => regressedEnv(cs, l, facts.get(l.key) ?? NO_FACTS) !== undefined).map((l) => l.key));
+  const done = (l: MachineLeg): boolean => satisfied(l) && !regressed.has(l.key);
 
   for (const l of ordered) {
     const f = facts.get(l.key) ?? NO_FACTS;
@@ -238,7 +246,7 @@ export function nextActions(cs: MachineChangeset, legs: readonly MachineLeg[], f
       if (down.has(l.key)) { out.push(legMove(l, "paused", "a leg it depends on failed")); continue; }
       const upstream = l.after.map((k) => byKey.get(k));
       const before = ordered.filter((o) => o.seq < l.seq);
-      if (upstream.every((u) => !!u && satisfied(u)) && before.every(satisfied)) out.push({ do: "queue", leg: l.key });
+      if (upstream.every((u) => !!u && done(u)) && before.every(done)) out.push({ do: "queue", leg: l.key });
       continue;
     }
     if (l.state === "paused") {
@@ -257,6 +265,22 @@ export function nextActions(cs: MachineChangeset, legs: readonly MachineLeg[], f
     out.push(setMove(cs, "needs_operator", "a leg decision is open"));
   } else if (cs.state === "needs_operator" && !openDecision) {
     out.push(setMove(cs, "running", "no leg decision is open"));
+  }
+  return out;
+}
+
+/**
+ * A cancelled change-set starts nothing, yet a leg that was `running` or `checking` at the cancel still ends (§5.13): its
+ * result is recorded (the order's head, the gate), and only that. The leg moves and the gate run; no queue, no decision,
+ * no proposal, no notice and no change-set move.
+ */
+export function recordActions(cs: MachineChangeset, legs: readonly MachineLeg[], facts: ReadonlyMap<string, LegFacts>,
+  cfg: MachineCfg, now: number): CsAction[] {
+  if (cs.state !== "cancelled") return [];
+  const out: CsAction[] = [];
+  for (const l of [...legs].sort((a, b) => a.seq - b.seq || a.key.localeCompare(b.key))) {
+    if (l.state !== "running" && l.state !== "checking") continue;
+    out.push(...legStep(cs, l, facts.get(l.key) ?? NO_FACTS, cfg, now).filter((a) => a.do === "leg" || a.do === "gate"));
   }
   return out;
 }

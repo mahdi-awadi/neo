@@ -1235,6 +1235,8 @@ export interface Ledger {
   transitionLeg(id: number, from: LegState[], to: LegState, patch: LegPatch, at: number): boolean;
   /** Patch a leg only while it is in `state` (state unchanged). True when one row changed. */
   patchLeg(id: number, state: LegState, patch: LegPatch, at: number): boolean;
+  /** Cancelled change-sets that still have a leg in one of `legStates` (a leg that was running at the cancel still ends). */
+  cancelledWithLegsIn(legStates: LegState[]): ChangesetRow[];
   /** The leg a todo carries: by the leg's `todo_id`, or by the todo's `changeset_leg_id` (a crash between the two writes). */
   legByTodo(todoId: number): LegRow | undefined;
   /** The leg's open todo (queued, running, retry, waiting, awaiting-acceptance), if any. */
@@ -4234,6 +4236,14 @@ export function openLedger(
       const { cols, vals } = colAssignments(LEG_COLS, patch);
       const sets = ["updated_at = ?", ...cols.map((c) => `${c} = ?`)];
       return db.query(`UPDATE changeset_legs SET ${sets.join(", ")} WHERE id = ? AND state = ?`).run(at, ...vals, id, state).changes === 1;
+    },
+    cancelledWithLegsIn(legStates) {
+      if (legStates.length === 0) return [];
+      return (
+        db
+          .query(`SELECT * FROM changesets WHERE state = 'cancelled' AND EXISTS (SELECT 1 FROM changeset_legs WHERE changeset_id = changesets.id AND state IN (${legStates.map(() => "?").join(", ")})) ORDER BY id`)
+          .all(...legStates) as Array<Record<string, unknown>>
+      ).map(mapChangeset);
     },
     legsOfProject(project, limit = 50) {
       return (db.query(`SELECT * FROM changeset_legs WHERE project = ? ORDER BY id DESC LIMIT ?`).all(project, clampPage(limit)) as Array<Record<string, unknown>>).map(mapLeg);
