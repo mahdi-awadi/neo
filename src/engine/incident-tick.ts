@@ -19,8 +19,8 @@ import { quoteData, type ProjectNotes } from "./project-notes";
 import { ENGINE_CHAT_ID } from "./trace";
 import type { Ledger, TodoStatus } from "./ledger";
 import type { NeoConfig } from "../config";
-import type { DeployMeta } from "./producers/probe";
-import { ENVIRONMENTS, type Environment } from "./deploy-types";
+import { deployedVersion } from "./live-facts";
+import type { Environment } from "./deploy-types";
 
 export interface IncidentTickDeps {
   ledger: Ledger;
@@ -166,16 +166,6 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
     }
   }
 
-  /** The deployed-version row for the incident's environment. A project that has per-environment rows is judged only
-   *  by its own environment's row (a dev deploy never marks a prod incident deployed); one without them keeps the
-   *  old `deploy:<project>` key exactly as before. */
-  function deployMetaFor(project: string, env: Environment): DeployMeta | undefined {
-    const own = d.ledger.getMeta(`deploy:${project}:${env}`)?.value as DeployMeta | undefined;
-    if (own) return own;
-    if (ENVIRONMENTS.some((e) => d.ledger.getMeta(`deploy:${project}:${e}`))) return undefined;
-    return d.ledger.getMeta(`deploy:${project}`)?.value as DeployMeta | undefined;
-  }
-
   function factsFor(row: IncidentRow, cfg: NeoConfig, contained: Map<string, boolean>): IncidentFacts & { linkedTodos: number } {
     const todos = d.ledger.todosForIncident(row.id);
     const facts: IncidentFacts & { linkedTodos: number } = {
@@ -194,8 +184,8 @@ export function createIncidentTick(d: IncidentTickDeps): () => Promise<void> {
       }
     }
     if (row.state === "fix_verified" && row.fixSha) {
-      const m = deployMetaFor(row.project, row.env);
-      if (m && typeof m.sha === "string" && !m.error) {
+      const m = deployedVersion(d.ledger, row.project, row.env);
+      if (m) {
         const key = `${row.folder}\0${row.fixSha}\0${m.sha}\0${row.testPath ?? ""}`;
         let has = contained.get(key);
         if (has === undefined) {

@@ -7,6 +7,7 @@ import { z, type ZodRawShape } from "zod";
 import type { Ledger, WindowOrder } from "./ledger";
 import { DEPLOY_SEEN } from "./ledger";
 import type { Environment } from "./deploy-types";
+import { deployedVersion } from "./live-facts";
 import type { CommitLine, GitRead, GitResult } from "./git-read";
 import type { WhatChangedCfg } from "./diagnose-cfg";
 import { matchesAny } from "./verify-profile";
@@ -238,12 +239,11 @@ export async function whatChanged(i: WhatChangedInput, d: WhatChangedDeps): Prom
 
   const deployed = (env?: Environment): { sha: string; at: number } | undefined => {
     const hist = d.ledger.deployHistory(i.project, 1, env)[0];
-    const meta = d.ledger.getMeta(env ? `deploy:${i.project}:${env}` : `deploy:${i.project}`)?.value;
-    const m = isRec(meta) ? meta : {};
-    const sha = typeof m.sha === "string" && m.sha ? m.sha : hist?.to;
+    const live = deployedVersion(d.ledger, i.project, env);
+    const sha = live?.sha ?? hist?.to;
     if (!sha) return undefined;
     const seen = d.ledger.deployHistory(i.project, 50, env).find((h) => h.to === sha);
-    const at = seen?.at ?? (typeof m.at === "number" ? m.at : undefined);
+    const at = seen?.at ?? live?.at;
     return at === undefined ? undefined : { sha, at };
   };
   const noDeploy = `no deploy recorded for ${i.project}${sinceEnv ? ` in ${sinceEnv}` : ""}`;
