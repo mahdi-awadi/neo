@@ -7,8 +7,8 @@
  * row becomes `approved`: the admin, the current hash, the `proposed` state, no active deploy, and for break-glass a
  * second tap within `breakGlassConfirmMs`. Fail closed: a missing fact, a thrown error or a timeout is a refusal.
  *
- * The steps after `approved` (preflight, pull, up, windows, rollback, boot reconcile) belong to the stepper (T21);
- * `tick` here does nothing, so an approved row waits (and expires) rather than starting by accident.
+ * The steps after `approved` (preflight, pull, up, windows, rollback, boot reconcile) belong to the stepper
+ * (deploy-stepper.ts, T21); `tick` runs one pass of it and arms the runner's own timer while a deploy is active.
  */
 import type { DeployCfg } from "./deploy-cfg";
 import { autoRollbackAllowed, compatFor, migrationFiles, type CompatClaim } from "./deploy-compat";
@@ -16,9 +16,10 @@ import { findEvidence } from "./deploy-evidence";
 import { manifestHash, proposalKey } from "./deploy-manifest";
 import { IMAGE_RE } from "./deploy-protocol";
 import { HOST_ATTENTION_PROJECT } from "./host-heartbeat";
-import type { DeployKind, DeployManifest, DeployState, Environment, MigrationCompat } from "./deploy-types";
+import { ACTIVE_STATES, type DeployKind, type DeployManifest, type DeployState, type DeployTarget, type Environment, type MigrationCompat } from "./deploy-types";
 import type { HostTransport } from "./host-transport";
-import type { DeployRow, Ledger, NewDeploy } from "./ledger";
+import type { AttentionDraft, DeployRow, Ledger, NewDeploy } from "./ledger";
+import { OPERATOR_ACTIONS, operatorAnswer, reconcileAtBoot, stepAll } from "./deploy-stepper";
 import type { ResolvedImage } from "./oci-client";
 import type { ProjectRegistry } from "./project-registry";
 import type { VerifyHub } from "./verify-hub";
@@ -51,7 +52,7 @@ export interface DeployRunner {
   adopt(project: string, env: Environment, by: string): string;
 }
 /** The runner plus `idle()`: resolves when every background revision check has finished (tests, shutdown). */
-export type DeployRunnerWithIdle = DeployRunner & { idle(): Promise<void> };
+export type DeployRunnerWithIdle = DeployRunner & { idle(): Promise<void>; reconcileAtBoot(): Promise<void> };
 
 export interface LiveBelief { sha: string; digests: Record<string, string>; deployId?: number; at: number }
 export interface CardContextLite { armed?: boolean }
@@ -88,6 +89,14 @@ export interface DeployRunnerDeps {
   projects?: () => string[];
   now: () => number;
   trace?: (event: string, data: Record<string, unknown>) => void;
+  /** Raises a deploy item (deploy_stuck, deploy_slow_step, version_unconfirmed, deploy_rollback_failed). */
+  raise?: (draft: AttentionDraft) => void;
+  /** One GET of the environment's public health URL, from the engine (spec §8.5). */
+  probePublic?: (url: string) => Promise<{ ok: boolean; status?: number }>;
+  /** The sha the environment's version URL shows now; undefined = unreadable. */
+  fetchVersion?: (target: DeployTarget) => Promise<string | undefined>;
+  /** The runner's own timer while a deploy is active. Off when absent (the daemon wires it). Returns a cancel. */
+  timer?: (fn: () => void, ms: number) => () => void;
 }
 
 /** Named facts (not tunables): how far "ready" looks back, the meta keys, the event kinds. */
@@ -439,6 +448,20 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     } catch { /* no card: the row is still in the console's needs-you list */ }
   }
 
+  let cancelTimer: (() => void) | undefined;
+  /** The runner's own timer: set only while a deploy is active, so an idle engine holds none (spec §8.8). */
+  function arm(): void {
+    if (!d.timer || cancelTimer) return;
+    let active = false;
+    try { active = d.ledger.deploysInStates(ACTIVE_STATES).length > 0; } catch { active = false; }
+    if (!active) return;
+    const cfg = d.cfg();
+    cancelTimer = d.timer(() => {
+      cancelTimer = undefined;
+      void stepAll(d).catch(() => {}).finally(arm);
+    }, Math.max(1, Math.min(cfg.verify.sampleMs, cfg.jobPollMs)));
+  }
+
   function track(p: Promise<void>): void {
     const t = p.catch(() => {}).finally(() => { background.delete(t); });
     background.add(t);
@@ -476,7 +499,8 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     const no = (text: string) => ({ ok: false, text });
     const row = ledger.deployById(id);
     if (!row) return no(`There is no deploy #${id}.`);
-    if (!["approve", "confirm", "reject", "cancel"].includes(a.action)) return no("That action is handled by the deploy stepper.");
+    const resolution = (OPERATOR_ACTIONS as readonly string[]).includes(a.action);
+    if (!resolution && !["approve", "confirm", "reject", "cancel"].includes(a.action)) return no("That action is not a deploy card action.");
     if (!d.isAdmin(a)) return no("Only the admin can answer a deploy card.");
     const by = `${a.surface}:${a.by}`;
     if (a.action !== "cancel") {
@@ -484,6 +508,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
         return no(`This card for deploy #${id} is out of date. Use the newest card.`);
       }
     }
+    if (resolution) return operatorAnswer(d, row, a, armed);
     const now = d.now();
     if (a.action === "cancel") {
       const from = (["checking", "proposed", "approved"] as const).filter((s) => s === row.state);
@@ -541,12 +566,21 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     },
     async answer(id, a) {
       try {
-        return await doAnswer(id, a);
+        const out = await doAnswer(id, a);
+        arm();
+        return out;
       } catch {
         return { ok: false, text: "The answer failed inside the engine. Nothing changed." };
       }
     },
-    async tick() { /* the stepper (T21) advances approved and later states */ },
+    async tick() {
+      await stepAll(d);
+      arm();
+    },
+    async reconcileAtBoot() {
+      await reconcileAtBoot(d);
+      arm();
+    },
     status(project, env) {
       const targets: DeployStatusView["targets"] = [];
       for (const t of project ? [project] : (d.projects?.() ?? [])) {
