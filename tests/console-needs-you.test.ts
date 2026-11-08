@@ -82,7 +82,8 @@ test("a decision: the full question, its card, one button per option and a reply
   expect(d).toContain('dec.closedBy === "approval"');
   expect(d).toContain('tx("item.approvalHint")');
   const a = fn("answerDecision");
-  expect(a).toContain('"/api/decision/answer"');
+  expect(a).toContain("cardAct(");
+  expect(a).toContain('kind: "decision"');
   expect(a).toContain("loadPins()");
 });
 

@@ -3,9 +3,9 @@
 // worker output + escalations as events an HTTP/SSE layer can fan out, and resolves
 // Allow/Deny approvals out-of-band (the web equivalent of Telegram's inline buttons).
 // All logic lives here (tested); frontends/web.ts is just Bun.serve glue over it.
-import { DEFAULT_TOOL_CONTROL_CFG, type ToolAction, type ToolControlResult, type ToolOutcome } from "./tool-control";
+import { DEFAULT_TOOL_CONTROL_CFG } from "./tool-control";
 import type { RunningBuild } from "./producers/restart";
-import { attentionDepsFrom, type AttentionAction, type AttentionActionResult, type PrWiring } from "./attention-actions";
+import { attentionDepsFrom, type PrWiring } from "./attention-actions";
 import { DEFAULT_ATTENTION_CFG } from "./producers/engine";
 import { rmSync } from "node:fs";
 import { basename } from "node:path";
@@ -46,12 +46,10 @@ import { createEscalationDesk, type EscalationDesk } from "./escalation";
 import { createWorkerSdkSelection, type WorkerSdkState } from "./sdk-choice";
 import type { Cause, ThreadChange, ThreadCloseResult } from "./trace";
 import { faults } from "./fault";
-import { planActions, planDepsFrom, planState, type PlanAction, type PlanActionResult, type PlanState } from "./plans";
+import { planActions, planDepsFrom, planState, type PlanAction, type PlanState } from "./plans";
 import { routeThreadMessage } from "./reply-routing";
-import { createCardActions, type ActionResult, type CardActions, type CardInboxDeps, type DecisionAnswer } from "./card-actions";
-import { resultLine, resultText, translator } from "./card-text";
+import { createCardActions, currentAttentionStamp, type CardActions, type CardInboxDeps } from "./card-actions";
 import { WEB_CHAT } from "./chats";
-import EN from "../frontends/web/locales/en/console.json";
 import { projectDeps, projectSummaries, projectView, type ProjectSummary, type ProjectView } from "./project-view";
 import { PAGE_MAX, type MessageRow, type PlanRow, type SearchHit, type ThreadArtifacts, type ThreadFilter, type ThreadListRow, type ThreadRow } from "./ledger";
 import { waitingWork, type WaitingItem } from "./waiting-work";
@@ -81,7 +79,7 @@ export type WebEvent =
   | { type: "sdk"; sdk: WorkerSdkState }
   | { type: "file"; name: string; url: string; project?: string }
   // What needs the operator (ADR-0018, /attention): the list and its one-tap items.
-  | { type: "attention"; text: string; items: NonNullable<CommandResult["attention"]>; snoozeHours: number }
+  | { type: "attention"; text: string; items: Array<NonNullable<CommandResult["attention"]>[number] & { stamp: string }>; snoozeHours: number }
   // `/forget` typed here (ADR-0067): the entry (safe HTML, feedLine) and its ref; the console links the History
   // tab, whose Forget button asks for the reason and confirms. Nothing is removed by the command itself.
   | { type: "history_forget"; text: string; ref: string }
@@ -133,8 +131,6 @@ export interface WebChannel {
    *  event carries an increasing id. With `after` (a resume point), only later events replay. A
    *  pending escalation older than the window is replayed too (ADR-0014). */
   subscribe(listener: (e: WebEvent, id: number) => void, opts?: { after?: number }): () => void;
-  /** Resolve a pending escalation (POST /approve). Returns false if the id is unknown. */
-  resolveApproval(id: string, decision: "allow" | "deny", operatorId?: number): Promise<boolean>;
   /** Make a project active from a clicked /list chip (the shared engine selectProject). */
   selectProject(id: string): void;
   /** Kill a project from a clicked ✕ (the shared engine killProject), refreshing the list. */
@@ -160,8 +156,6 @@ export interface WebChannel {
   /** A Queue-tab action (`cancel 12`, `up 12`, `pause eticket-v3`, `resume eticket-v3`, or "" to
    *  list) — runs the shared /todo command, so the console and Telegram share one set of rules. */
   todo(args: string): { ok: boolean; text: string };
-  /** Stop or background one running tool call (ADR-0058), as the operator in the console. */
-  toolControl(sessionId: string, toolUseId: string, action: ToolAction): Promise<Pick<ToolControlResult, "ok" | "outcome" | "text">>;
   /** The thread list (ADR-0017): newest-updated first, filtered, keyset-paged; each row has its ref. */
   threads(f: ThreadFilter, page: { before?: string; limit: number }): { rows: Array<ThreadListRow & { ref?: string; waiting?: WaitingItem[] }>; next?: string };
   /** One thread: a page of its messages (newest first) and what it produced. Undefined: no such thread. */
@@ -170,12 +164,8 @@ export interface WebChannel {
   threadProjects(): Array<{ project: string; threads: number }>;
   /** FTS5 search over every message, newest first, keyset-paged by id. `snippet` is safe HTML. */
   search(q: string, f: { project?: string; before?: number; limit: number }): { rows: Array<SearchHit & { ref?: string; threadRef?: string }>; next?: number };
-  /** A plan card action (ADR-0019) — the same engine rules as a Telegram tap (`cards.apply`). "changes" needs `text`. */
-  planAction(id: number, action: PlanAction, version?: number, text?: string): Promise<PlanActionResult>;
   /** The operator closes a thread (ADR-0038). Undefined: no such thread (or no tracing). */
   closeThread(id: number): (ThreadCloseResult & { ok: true }) | undefined;
-  /** An attention item's one-tap action (ADR-0018) — the same engine rules as a Telegram tap. */
-  attentionAction(id: number, action: AttentionAction, stamp?: string): Promise<AttentionActionResult>;
   /** The project list (P6, spec §9): one summary per known project, health first, at most PAGE_MAX. */
   projects(): { rows: ProjectSummary[]; total: number };
   /** ADR-0065: everything that needs the operator (the pinned strip). */
@@ -186,8 +176,6 @@ export interface WebChannel {
   todoDetail(id: number): TodoDetail | undefined;
   /** ADR-0071: the item a pin names, with what is needed to act on it; undefined for a bad or gone ref. */
   item(ref: string): (ItemDetail & { snoozeHours: number }) | undefined;
-  /** ADR-0071: answer (or acknowledge) a decision from the console — the same path as a Telegram answer. */
-  answerDecision(id: string, input: { answer?: string; acknowledge?: boolean; picks?: number[][] }, operatorId?: number): Promise<{ ok: boolean; text: string }>;
   /** One project's dashboard, with the snooze hours its attention buttons name. Undefined: no such project. */
   project(name: string): Promise<(ProjectView & { snoozeHours: number }) | undefined>;
   /** Push a line into the operator feed (used to surface customer-driven company work). */
@@ -344,9 +332,6 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
 
   // The one action path (ADR-0102): the daemon's, else (a channel built without it) a local one. The console runs a
   // resumed project on its own chat.
-  const tEn = translator(EN);
-  /** A result as one line: the module's own words when it has them, else the catalogue's (a lost race names who won). */
-  const lineOf = (r: ActionResult): string => resultLine(r, tEn);
   const cards: CardActions =
     opts.cards ??
     createCardActions({
@@ -424,7 +409,9 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         }
         if (command.sdk) emit({ type: "sdk", sdk: command.sdk });
         if (command.attention?.length) {
-          emit({ type: "attention", text: command.text, items: command.attention, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours });
+          const at = Date.now();
+          const items = command.attention.map((i) => ({ ...i, stamp: currentAttentionStamp(opts.engine.ledger, i.id, at) ?? "" }));
+          emit({ type: "attention", text: command.text, items, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours });
         } else if (command.select?.length) {
           emit({ type: "projects", text: command.text, items: command.select });
         } else {
@@ -494,9 +481,6 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       }
       listeners.add(listener);
       return () => void listeners.delete(listener);
-    },
-    async resolveApproval(id, decision, operatorId = 0) {
-      return (await cards.apply({ kind: "escalation", id, verdict: decision }, { surface: "web", operatorId, chatId: opts.chatId })).ok;
     },
     selectProject(id) {
       const result = engineSelectProject(id, opts.chatId, {
@@ -637,19 +621,6 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       if (!trace || !ledger.threadById(id)) return undefined;
       return { ok: true as const, ...trace.close(id) };
     },
-    async planAction(id, action, version, text) {
-      const plan = opts.engine.ledger.planById(id);
-      const r = await cards.apply({ kind: "plan", id, version: version ?? plan?.version ?? 0, action, ...(text !== undefined ? { text } : {}) }, { surface: "web", operatorId: 0, chatId: opts.chatId });
-      const line = lineOf(r);
-      opts.bus?.mirror("web", { kind: "notice", text: `plan #${id}: ${line} (web console)` });
-      return { ok: r.ok, text: line, ...(r.offer ? { offer: r.offer } : {}) };
-    },
-    async attentionAction(id, action, stamp) {
-      const r = await cards.apply({ kind: "attention", id, action, ...(stamp ? { stamp } : {}) }, { surface: "web", operatorId: 0, chatId: opts.chatId });
-      const line = lineOf(r);
-      opts.bus?.mirror("web", { kind: "notice", text: `attention #${id}: ${line} (web console)` });
-      return { ok: r.ok, text: line, ...(r.drop ? { drop: true } : {}) };
-    },
     needsYou() {
       const { ledger, cfg } = opts.engine;
       return needsYou({ ledger, keepPatterns: cfg.decisionSettle?.keepPatterns ?? DEFAULT_KEEP_PATTERNS }, Date.now());
@@ -661,15 +632,9 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       return todoDetail(opts.engine.ledger, id);
     },
     item(ref) {
-      const d = itemDetail({ ledger: opts.engine.ledger }, ref, Date.now());
+      const d = itemDetail({ ledger: opts.engine.ledger, isLive: (id) => desk.isLive(id) }, ref, Date.now());
       // An attention item's snooze button names the configured hours, as on the project page.
       return d ? { ...d, snoozeHours: (opts.engine.cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
-    },
-    async answerDecision(id, input, operatorId = 0) {
-      const { ledger } = opts.engine;
-      const answer: DecisionAnswer = input.acknowledge ? { acknowledge: true } : input.picks !== undefined ? { picks: input.picks } : { text: input.answer ?? "" };
-      const r = await cards.apply({ kind: "decision", id, answer }, { surface: "web", operatorId, chatId: opts.chatId });
-      return { ok: r.ok, text: resultText(r, tEn) };
     },
     projects() {
       const { ledger, registry, cfg } = opts.engine;
@@ -679,11 +644,6 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       const { ledger, registry, cfg } = opts.engine;
       const v = await projectView(projectDeps({ ledger, registry, cfg, neoFolder: opts.neoFolder, ...(opts.deployFront?.targets ? { deployTargets: opts.deployFront.targets } : {}) }), name, Date.now());
       return v ? { ...v, snoozeHours: (cfg.attention ?? DEFAULT_ATTENTION_CFG).snoozeHours } : undefined;
-    },
-    async toolControl(sessionId, toolUseId, action) {
-      const r = await cards.apply({ kind: "tool", sessionId, toolUseId, action }, { surface: "web", operatorId: 0, chatId: opts.chatId });
-      const outcome: ToolOutcome = r.ok ? (action === "stop" ? "stopped" : "backgrounded") : r.outcome === "gone" ? "not_running" : "refused";
-      return { ok: r.ok, outcome, text: lineOf(r) };
     },
     todo(args) {
       const r = handleCommand(`/todo ${args}`.trim(), opts.chatId, {

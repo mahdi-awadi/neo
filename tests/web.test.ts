@@ -12,6 +12,7 @@ import { openAdminStore } from "../src/engine/admin";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { createSessionStore } from "../src/engine/web-session";
+import { consoleHeaders, csrfOf } from "./helpers/console-headers";
 import { openTrustStore } from "../src/engine/trust";
 import { createTrace } from "../src/engine/trace";
 import type { NeoConfig } from "../src/config";
@@ -100,13 +101,23 @@ function fakeStart(onStart?: (h: RunHandlers) => void) {
   return start;
 }
 
+/** The card action an old-style decision body ({ id, answer | acknowledge | picks }) means. */
+const decisionBody = (b: { id?: unknown; answer?: unknown; acknowledge?: boolean; picks?: unknown }) => ({
+  kind: "decision", id: b.id,
+  answer: b.picks !== undefined ? { picks: b.picks } : b.acknowledge ? { acknowledge: true } : b.answer !== undefined ? { text: b.answer } : undefined,
+});
+
 function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnType<typeof fakeStart>; traced?: boolean; inbox?: ReturnType<typeof openInbox> } = {}) {
   const registry = createRegistry();
   const admin = over.admin ?? openAdminStore(":memory:");
   const config = cfg();
   const ledger = openLedger(":memory:");
   const trace = over.traced ? createTrace({ ledger, registry }) : undefined;
+  const sessions = createSessionStore({ secret: "websecret", ttlSec: 100000 });
   return {
+    /** Headers for a console state change on this app's session store: cookie, CSRF token, JSON. */
+    h: (cookie: string, extra: Record<string, string> = {}) => consoleHeaders(cookie, csrfOf(sessions, cookie), extra),
+    sessions,
     registry,
     admin,
     ledger,
@@ -117,7 +128,7 @@ function app(over: { admin?: ReturnType<typeof openAdminStore>; start?: ReturnTy
       ...(over.inbox ? { inbox: over.inbox } : {}),
       botToken: TOKEN,
       botUsername: "neo_bot",
-      sessions: createSessionStore({ secret: "websecret", ttlSec: 100000 }),
+      sessions,
       admin,
       now: () => 1000,
     }),
@@ -159,7 +170,7 @@ test("POST /msg with a valid session drives the pipeline", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const res = await a.instance.fetch(
-    new Request("http://neo.test/msg", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ text: `/open ${dir} do it` }) }),
+    new Request("http://neo.test/msg", { method: "POST", headers: a.h(cookie), body: JSON.stringify({ text: `/open ${dir} do it` }) }),
   );
   expect(res.status).toBe(200);
   expect(a.registry.list().length).toBe(1); // a live session was started
@@ -177,7 +188,7 @@ test("POST /api/loop/create with a session creates a custom loop", async () => {
   const res = await a.instance.fetch(
     new Request("http://neo.test/api/loop/create", {
       method: "POST",
-      headers: { cookie, "content-type": "application/json" },
+      headers: a.h(cookie),
       body: JSON.stringify({
         name: "tidy",
         summary: "tidy up",
@@ -200,7 +211,7 @@ test("POST /api/loop/create rejects invalid input with ok:false", async () => {
   const res = await a.instance.fetch(
     new Request("http://neo.test/api/loop/create", {
       method: "POST",
-      headers: { cookie, "content-type": "application/json" },
+      headers: a.h(cookie),
       body: JSON.stringify({ name: "", folder: "/nope", goalKind: "command", triggerKind: "manual", maxIterations: 1 }),
     }),
   );
@@ -215,7 +226,7 @@ test("POST /api/sdk with a session switches the worker SDK", async () => {
   const res = await a.instance.fetch(
     new Request("http://neo.test/api/sdk", {
       method: "POST",
-      headers: { cookie, "content-type": "application/json" },
+      headers: a.h(cookie),
       body: JSON.stringify({ provider: "codex" }),
     }),
   );
@@ -277,7 +288,7 @@ test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", as
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const msg = (text: string) =>
-    a.instance.fetch(new Request("http://neo.test/msg", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ text }) }));
+    a.instance.fetch(new Request("http://neo.test/msg", { method: "POST", headers: a.h(cookie), body: JSON.stringify({ text }) }));
   await msg("/help");
   await msg("/help");
 
@@ -297,34 +308,36 @@ test("GET /stream sends an SSE id per event and resumes after Last-Event-ID", as
 });
 
 // ADR-0019: the plan card's actions on the web console go through the same engine rules as a tap.
-test("POST /api/plan applies a plan action; a bad body is a 400", async () => {
+test("POST /api/card-action applies a plan action through the one path; a bad body is a 400", async () => {
   const a = app();
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const plan = a.ledger.upsertPlan({ project: "gold", folder: "/home/gold", path: "plans/a.md", title: "A", sha256: "s", status: "sent", stepsTotal: 0, stepsDone: 0, version: 1 });
   const post = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/plan", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
-  expect(await (await post({ id: plan.id, action: "approve", version: 2 })).json()).toEqual({ ok: false, text: "this card is v2 — the newest is v1; use that card" });
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
+  const stale = await (await post({ kind: "plan", id: plan.id, action: "approve", version: 2 })).json();
+  expect(stale).toMatchObject({ ok: false, detail: "this card is v2 — the newest is v1; use that card" });
   // Approve & build with no held worker is an Execute (ADR-0036): it needs the todo queue.
-  expect(await (await post({ id: plan.id, action: "approve", version: 1 })).json()).toEqual({ ok: false, text: "the todo queue is unavailable — Execute needs it" });
-  const ok = await post({ id: plan.id, action: "drop", version: 1 });
-  expect(await ok.json()).toEqual({ ok: true, text: "Dropped" });
+  expect(await (await post({ kind: "plan", id: plan.id, action: "approve", version: 1 })).json()).toMatchObject({ ok: false, detail: "the todo queue is unavailable — Execute needs it" });
+  const ok = await post({ kind: "plan", id: plan.id, action: "drop", version: 1 });
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toMatchObject({ ok: true, outcome: "applied", detail: "Dropped" });
   expect(a.ledger.planById(plan.id)!.status).toBe("abandoned");
-  expect((await post({ id: plan.id, action: "explode" })).status).toBe(400);
-  expect((await post({ action: "drop" })).status).toBe(400);
+  expect((await post({ kind: "plan", id: plan.id, action: "explode", version: 1 })).status).toBe(400);
+  expect((await post({ kind: "plan", action: "drop", version: 1 })).status).toBe(400);
   // "Changes" needs the operator's text (ADR-0102): without it, refused, not guessed.
-  expect(await (await post({ id: plan.id, action: "changes" })).json()).toEqual({ ok: false, text: "Changes needs your text" });
+  expect(await (await post({ kind: "plan", id: plan.id, action: "changes", version: 1 })).json()).toMatchObject({ ok: false, detail: "Changes needs your text" });
 });
 
 // ADR-0018: an attention item's one-tap actions on the web console use the same engine rules as a tap.
-test("POST /api/attention applies an attention action; a bad body is a 400", async () => {
+test("POST /api/card-action applies an attention action; a bad body is a 400", async () => {
   const a = app();
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const [id] = reconcile(a.ledger, "engine", "gold", [{ project: "gold", folder: "/home/gold", source: "engine", kind: "queue_paused", key: "/home/gold", title: "paused", severity: "normal" }], 100).opened;
   const post = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/attention", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
-  expect(await (await post({ id, action: "snooze" })).json()).toMatchObject({ ok: true });
-  expect((await post({ id, action: "explode" })).status).toBe(400);
-  expect((await post({ action: "dismiss" })).status).toBe(400);
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
+  expect(await (await post({ kind: "attention", id, action: "snooze" })).json()).toMatchObject({ ok: true });
+  expect((await post({ kind: "attention", id, action: "explode" })).status).toBe(400);
+  expect((await post({ kind: "attention", action: "dismiss" })).status).toBe(400);
 });
 
 // P6 Task 6.2: the project dashboard on the web — the list and one project's view.
@@ -373,13 +386,13 @@ test("POST /upload stages the file and sends nothing; /msg with its token is ONE
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (path: string, body: unknown) =>
-    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   await post("/msg", { text: `/open ${dir} do it` });
   await opened(a);
   const rowsBefore = a.ledger.conversation(0, 50).length;
   const fd = new FormData();
   fd.append("file", new File([new Uint8Array([1, 2, 3, 4])], "shot.png", { type: "image/png" }));
-  const up = await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie }, body: fd }));
+  const up = await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie, "x-neo-csrf": csrfOf(a.sessions, cookie) }, body: fd }));
   expect(up.status).toBe(200);
   const staged = (await up.json()) as { ok: boolean; token: string; name: string; size: number };
   expect(staged).toMatchObject({ ok: true, name: "shot.png", size: 4 });
@@ -398,13 +411,13 @@ test("POST /msg with files and no text still sends; /upload/discard deletes a st
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (path: string, body: unknown) =>
-    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   await post("/msg", { text: `/open ${dir} do it` });
   await opened(a);
   const stage = async (name: string) => {
     const fd = new FormData();
     fd.append("file", new File([new Uint8Array([1])], name));
-    return ((await (await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie }, body: fd }))).json()) as { token: string }).token;
+    return ((await (await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie, "x-neo-csrf": csrfOf(a.sessions, cookie) }, body: fd }))).json()) as { token: string }).token;
   };
   const keep = await stage("keep.txt");
   const drop = await stage("drop.txt");
@@ -429,7 +442,7 @@ test("POST /upload with no active project is refused (409)", async () => {
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const fd = new FormData();
   fd.append("file", new File([new Uint8Array([1])], "a.txt"));
-  const res = await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie }, body: fd }));
+  const res = await a.instance.fetch(new Request("http://neo.test/upload", { method: "POST", headers: { cookie, "x-neo-csrf": csrfOf(a.sessions, cookie) }, body: fd }));
   expect(res.status).toBe(409);
 });
 
@@ -438,7 +451,7 @@ test("POST /api/todo accepts retry; an unknown action is a 400", async () => {
   const a = app();
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/todo", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/todo", { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   const r = await post({ action: "retry", id: 999 });
   expect(r.status).toBe(200);
   expect(((await r.json()) as { text: string }).text).not.toContain("required");
@@ -452,7 +465,7 @@ test("POST /api/thread/close closes the thread; no session 401, a bad id 400, an
   const d = a.ledger.openDecision({ kind: "decision", question: "Which bank?", cause: root }, 500);
   a.trace!.refreshThread(root.threadId);
   const req = (body: unknown, cookie?: string) =>
-    a.instance.fetch(new Request("http://neo.test/api/thread/close", { method: "POST", headers: { ...(cookie ? { cookie } : {}), "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/thread/close", { method: "POST", headers: cookie ? a.h(cookie) : { "content-type": "application/json" }, body: JSON.stringify(body) }));
   expect((await req({ id: root.threadId })).status).toBe(401);
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   expect((await req({ id: "x" }, cookie)).status).toBe(400);
@@ -540,7 +553,7 @@ test("a non-ASCII .md name gets an ASCII filename and an RFC 5987 filename*", as
 
 // ADR-0058: the console's "Running now" strip — the state carries the running calls, and the admin
 // session can stop or background one.
-test("the state carries running tool calls; POST /api/tool/stop|background acts through the seam (admin only)", async () => {
+test("the state carries running tool calls; a tool card action acts through the seam (admin only)", async () => {
   const a = app();
   const s = a.registry.add({ id: "w", source: "neo", folder: "/home/eticket-v3", task: "t", chatId: 1, createdAt: 0 }, 0);
   const calls: string[] = [];
@@ -550,15 +563,16 @@ test("the state carries running tool calls; POST /api/tool/stop|background acts 
     tools: { provider: "claude", running: () => [{ toolUseId: "toolu_A", tool: "Bash", summary: "git push origin dev", since: 500 }], background: async (id: string) => (calls.push(`bg ${id}`), { ok: true }), stop: async () => ({ ok: true }) },
   } as never);
   const post = (path: string, body: unknown, cookie?: string) =>
-    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) }));
-  expect((await post("/api/tool/background", { session: s.id, toolUseId: "toolu_A" })).status).not.toBe(200); // no session
+    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: cookie ? a.h(cookie) : { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  const bg = { kind: "tool", sessionId: s.id, toolUseId: "toolu_A", action: "background" };
+  expect((await post("/api/card-action", bg)).status).toBe(401); // no session
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const state = await (await a.instance.fetch(new Request("http://neo.test/api/state", { headers: { cookie } }))).json();
   expect(state.running).toEqual([{ session: s.id, name: "eticket-v3", project: "eticket-v3", toolUseId: "toolu_A", tool: "Bash", summary: "git push origin dev", since: 500, provider: "claude" }]);
-  expect((await post("/api/tool/background", { session: s.id }, cookie)).status).toBe(400); // toolUseId required
-  expect((await post("/api/tool/explode", { session: s.id, toolUseId: "toolu_A" }, cookie)).status).toBe(404);
-  const r = await (await post("/api/tool/background", { session: s.id, toolUseId: "toolu_A" }, cookie)).json();
-  expect(r).toMatchObject({ ok: true, outcome: "backgrounded" });
+  expect((await post("/api/card-action", { kind: "tool", sessionId: s.id, action: "background" }, cookie)).status).toBe(400); // toolUseId required
+  expect((await post("/api/card-action", { ...bg, action: "explode" }, cookie)).status).toBe(400);
+  const r = await (await post("/api/card-action", bg, cookie)).json();
+  expect(r).toMatchObject({ ok: true, outcome: "applied" });
   expect(calls).toEqual(["bg toolu_A"]);
   expect(a.ledger.listEvents({ kind: "tool_control" })[0]!.data).toMatchObject({ by: "operator:web" });
 });
@@ -569,7 +583,7 @@ test("GET /api/needs-you lists what needs the operator; POST /api/pin pins and r
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const get = (path: string) => a.instance.fetch(new Request(`http://neo.test${path}`, { headers: { cookie } }));
   const pin = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/pin", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/pin", { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   expect((await a.instance.fetch(new Request("http://neo.test/api/needs-you"))).status).toBe(401);
   const [failed] = reconcile(a.ledger, "engine", "gold", [{ project: "gold", folder: "/home/gold", source: "engine", kind: "thread_failed", key: "t1", title: "run failed", severity: "normal" }], 100).opened;
   const [pr] = reconcile(a.ledger, "github", "gold", [{ project: "gold", folder: "/home/gold", source: "github", kind: "pr_open", key: "31", title: "PR #31: refunds", severity: "normal" }], 100).opened;
@@ -644,11 +658,11 @@ test("GET /api/item returns the item a pin names; a bad ref is 400 and a gone on
   expect((await get(`dec:${dec}`, "")).status).toBe(401);
 });
 
-test("POST /api/decision/answer answers an open decision through the shared path; refusals are explained", async () => {
+test("POST /api/card-action answers an open decision through the shared path; refusals are explained", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (body: unknown, c: string | undefined = cookie) =>
-    a.instance.fetch(new Request("http://neo.test/api/decision/answer", { method: "POST", headers: { ...(c ? { cookie: c } : {}), "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: c ? a.h(c) : { "content-type": "application/json" }, body: JSON.stringify(decisionBody(body as never)) }));
   const dec = a.ledger.openDecision({ kind: "decision", question: "Should I write a plan?", folder: scratch(), project: "neo", orderId: "o1" }, 1);
   expect((await post({ id: dec, answer: "yes" }, "")).status).toBe(401);
   expect((await post({ id: dec })).status).toBe(400);
@@ -658,7 +672,7 @@ test("POST /api/decision/answer answers an open decision through the shared path
   const ok = await post({ id: dec, answer: "  yes, write it  " });
   expect(await ok.json()).toMatchObject({ ok: true });
   expect(a.ledger.decisionById(dec)).toMatchObject({ status: "answered", answer: "yes, write it" });
-  expect(await (await post({ id: dec, answer: "again" })).json()).toMatchObject({ ok: false, text: expect.stringContaining("Already answered: yes, write it") });
+  expect(await (await post({ id: dec, answer: "again" })).json()).toMatchObject({ ok: false, outcome: "already", answer: { text: "yes, write it", via: "web" } });
   expect(await (await post({ id: "nope", answer: "x" })).json()).toMatchObject({ ok: false });
   // A plan card follows its plan (ADR-0102): a typed text is the plan's change request.
   const card = a.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/p.md — P", folder: "/home/p", project: "p" }, 2);
@@ -676,11 +690,11 @@ test("POST /api/decision/answer answers an open decision through the shared path
   expect(a.ledger.decisionById(approval)!.status).toBe("open");
 });
 
-test("POST /api/decision/answer takes picks for a structured card: complete picks become the answer text", async () => {
+test("POST /api/card-action takes picks for a structured card: complete picks become the answer text", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/decision/answer", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify(decisionBody(body as never)) }));
   const spec = { questions: [{ question: "Which providers?", header: "Providers", options: ["Qi", "Zain", "Asia"], multiSelect: true }, { question: "When?", header: "When", options: ["Now", "Later"] }] };
   const dec = a.ledger.openDecision({ kind: "decision", question: "Refunds", spec, folder: scratch(), project: "eticket-v3", orderId: "o1" } as never, 1);
   expect(await (await post({ id: dec, picks: [[0, 2]] })).json()).toMatchObject({ ok: false }); // the second question is unanswered
@@ -697,7 +711,7 @@ test("a non-GET request whose Sec-Fetch-Site is not same-origin is refused (403)
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const dec = a.ledger.openDecision({ kind: "decision", question: "Q?", folder: scratch(), project: "neo", orderId: "o1" }, 1);
   const post = (site?: string) =>
-    a.instance.fetch(new Request("http://neo.test/api/decision/answer", { method: "POST", headers: { cookie, "content-type": "application/json", ...(site ? { "sec-fetch-site": site } : {}) }, body: JSON.stringify({ id: dec, answer: "yes" }) }));
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie, site ? { "sec-fetch-site": site } : {}), body: JSON.stringify(decisionBody({ id: dec, answer: "yes" })) }));
   expect((await post("cross-site")).status).toBe(403);
   expect((await post("same-site")).status).toBe(403);
   expect(a.ledger.decisionById(dec)!.status).toBe("open");
@@ -729,11 +743,11 @@ test("GET /md-file?view=html: a file over the render cap is 413 (download it ins
   expect(hidden.status).toBe(403);
 });
 
-test("POST /api/decision/answer: picks are validated (single-select one pick, no duplicates, integers, bounded) and an answer resumes the project", async () => {
+test("POST /api/card-action: picks are validated (single-select one pick, no duplicates, integers, bounded) and an answer resumes the project", async () => {
   const a = app({ start: fakeStart() });
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (body: unknown) =>
-    a.instance.fetch(new Request("http://neo.test/api/decision/answer", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify(decisionBody(body as never)) }));
   const spec = { questions: [{ question: "Which providers?", header: "Providers", options: ["Qi", "Zain", "Asia"], multiSelect: true }, { question: "When?", header: "When", options: ["Now", "Later"] }] };
   const folder = scratch();
   const dec = a.ledger.openDecision({ kind: "decision", question: "Refunds", spec, folder, project: "eticket-v3", orderId: "o1" } as never, 1);
@@ -742,7 +756,7 @@ test("POST /api/decision/answer: picks are validated (single-select one pick, no
   expect(await (await post({ id: dec, picks: [[0.5], [1]] })).json()).toMatchObject({ ok: false }); // not an integer
   expect((await post({ id: dec, picks: Array.from({ length: 30 }, () => [0]) })).status).toBe(400); // over the bound
   expect(a.ledger.decisionById(dec)!.status).toBe("open");
-  expect(await (await post({ id: dec, picks: [[2, 0], [0]] })).json()).toMatchObject({ ok: true, text: "Answered — resuming eticket-v3" });
+  expect(await (await post({ id: dec, picks: [[2, 0], [0]] })).json()).toMatchObject({ ok: true, outcome: "applied", code: "resuming" });
   expect(a.ledger.decisionById(dec)!.answer).toBe("Providers: Asia, Qi | When: Now");
   // The resumed project runs: a session was started in its folder.
   await Bun.sleep(20);
@@ -755,9 +769,9 @@ test("the inbox explains that customer drafting is unavailable on Codex", async 
   const item = inbox.record({ from: "a@x.com", subject: "Question", text: "Hello" });
   const a = app({ inbox }); a.cfg.providers.ownWork = "codex";
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
-  const response = await a.instance.fetch(new Request("http://neo.test/api/inbox/draft", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ id: item.id }) }));
+  const response = await a.instance.fetch(new Request("http://neo.test/api/card-action", { method: "POST", headers: a.h(cookie), body: JSON.stringify({ kind: "inbox", id: item.id, action: "draft" }) }));
   expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining("zero-tool") });
+  expect(await response.json()).toMatchObject({ ok: false, detail: expect.stringContaining("zero-tool") });
   expect(inbox.get(item.id)?.status).toBe("new");
 });
 
@@ -768,7 +782,7 @@ test("T28: POST /api/loop/observe is admin-gated and flips the observe override"
   expect(denied.status).toBe(401);
   const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
   const post = (path: string, body: unknown) =>
-    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    a.instance.fetch(new Request(`http://neo.test${path}`, { method: "POST", headers: a.h(cookie), body: JSON.stringify(body) }));
   await post("/api/loop/create", { name: "tidy", summary: "t", folder: "/home/neo", prompt: "p", goalKind: "command", goalCommand: "true", triggerKind: "manual", maxIterations: 1 });
   expect(await (await post("/api/loop/observe", { name: "tidy", on: false })).json()).toMatchObject({ ok: true });
   expect(a.ledger.getObserve("tidy")).toBe(false);

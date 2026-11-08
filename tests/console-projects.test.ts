@@ -30,7 +30,7 @@ test("the shell has a Projects tab and its view; the module loads the list and o
 });
 
 test("attention buttons: one shared helper — the feed's /attention list and the project pane both use it", () => {
-  expect(APP.match(/act\(b, "\/api\/attention"/g)!.length).toBe(1);
+  expect(APP.match(/cardAct\(b, \{ kind: "attention"/g)!.length).toBe(1);
   expect(fn("attentionButtons")).toContain(".drop");
   expect(fn("renderAttention")).toContain("attentionButtons(");
   expect(fn("renderProjectPane")).toContain("attentionButtons(");

@@ -18,6 +18,7 @@ import { DEFAULT_DEPLOY_CFG } from "../src/engine/deploy-cfg";
 import { createDeployCards, handleDeployTap, type CardApi } from "../src/engine/deploy-taps";
 import { textAnswerRefusal } from "../src/engine/decision-settle";
 import type { DeployManifest } from "../src/engine/deploy-types";
+import { csrfOf } from "./helpers/console-headers";
 
 const ADMIN = 42;
 const HASH = "ab12cd34ef56".repeat(5).slice(0, 64);
@@ -236,10 +237,11 @@ function webRig(over: { answer?: DeployRunner["answer"] } = {}) {
     status: () => ({ frozen: false, targets: [] }),
   };
   const admin = openAdminStore(":memory:");
+  const sessions = createSessionStore({ secret: "s", ttlSec: 100000 });
   const acked: string[] = [];
   const app = createWebApp({
     engine: { cfg, ledger, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:") },
-    botToken: TOKEN, botUsername: "neo_bot", sessions: createSessionStore({ secret: "s", ttlSec: 100000 }), admin, now: () => 1000,
+    botToken: TOKEN, botUsername: "neo_bot", sessions, admin, now: () => 1000,
     deploy: { runner, hosts: { acknowledge: (n, by) => { acked.push(`${n}:${by}`); return "acked"; } } },
   });
   let cookie: string | undefined;
@@ -254,7 +256,10 @@ function webRig(over: { answer?: DeployRunner["answer"] } = {}) {
     const { session = true, ...rest } = init;
     cookie ??= await login();
     const headers = new Headers(rest.headers);
-    if (session) headers.set("cookie", cookie);
+    if (session) {
+      headers.set("cookie", cookie);
+      if (!headers.has("x-neo-csrf")) headers.set("x-neo-csrf", csrfOf(sessions, cookie));
+    }
     return app.fetch(new Request(`http://neo.test${path}`, { ...rest, headers }));
   };
   const post = (path: string, body: unknown, o: { session?: boolean; headers?: Record<string, string> } = {}) =>

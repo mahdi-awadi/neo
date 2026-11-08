@@ -547,7 +547,7 @@ csrf(token: string): string;                              // HMAC-SHA256(secret,
 csrfOk(token: string, header: string | null): boolean;    // constant-time compare
 ```
 
-- [ ] **Step 1: Write the failing tests in `tests/web-csrf.test.ts`.** The route table in full:
+- [x] **Step 1: Write the failing tests in `tests/web-csrf.test.ts`.** The route table in full:
 
 ```ts
 const NON_GET: Array<[string, string, unknown]> = [
@@ -578,13 +578,13 @@ test.each(NON_GET)("%s %s without the CSRF header is 403 csrf and changes nothin
   - "the console page carries the token of its session; a new login gives a new token".
   - "GET routes and /stream need no token; /agent/ingress and /inbox keep their bearer checks and ignore cookies".
   - "one web_action_refused event per refusal, without the token or the body" (AC5.5).
-- [ ] **Step 2: Run `bun test tests/web-csrf.test.ts`.** Expected: FAIL.
-- [ ] **Step 3: Write `csrf` and `csrfOk`.**
-- [ ] **Step 4: Write the checks in `web.ts`** in the order of spec §7, and the page slot.
-- [ ] **Step 5: Send the header from the console's `post()` and its upload.**
-- [ ] **Step 6: Move the existing web tests to `consoleHeaders`.**
-- [ ] **Step 7: Run** `bun test tests/web-csrf.test.ts tests/web.test.ts tests/web-channel.test.ts tests/web-session.test.ts tests/console-pins-mobile.e2e.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
-- [ ] **Step 8: Commit:** `feat(web): an admin session and a CSRF token on every console state change (ADR-0102)`.
+- [x] **Step 2: Run `bun test tests/web-csrf.test.ts`.** Expected: FAIL.
+- [x] **Step 3: Write `csrf` and `csrfOk`.**
+- [x] **Step 4: Write the checks in `web.ts`** in the order of spec §7, and the page slot.
+- [x] **Step 5: Send the header from the console's `post()` and its upload.**
+- [x] **Step 6: Move the existing web tests to `consoleHeaders`.**
+- [x] **Step 7: Run** `bun test tests/web-csrf.test.ts tests/web.test.ts tests/web-channel.test.ts tests/web-session.test.ts tests/console-pins-mobile.e2e.test.ts` and `bunx tsc --noEmit`. Expected: PASS.
+- [x] **Step 8: Commit:** `feat(web): an admin session and a CSRF token on every console state change (ADR-0102)`.
 
 ---
 
@@ -617,7 +617,7 @@ export function splitPublicationReason(reason: string): { sentence: string; comm
 // DecisionView gains live?: boolean; html?: string; answeredVia?: AnswerVia; answeredAt?: number
 ```
 
-- [ ] **Step 1: Write the failing tests**, by name and assertion:
+- [x] **Step 1: Write the failing tests**, by name and assertion:
   - "POST /api/card-action maps each kind to apply with the web actor and the session user" — a fake `cards` records
     its calls.
   - "a malformed body is 400 invalid and names the field; an unknown kind is 400".
@@ -630,15 +630,15 @@ export function splitPublicationReason(reason: string): { sentence: string; comm
   - "static: no file under src/frontends and not web-channel.ts imports resolveEscalationDecision, applyPlanAction,
     applyAttentionAction, controlTool, sendInboxReply, draftInboxReply or claimDecision, or keeps a Map of resolvers"
     (AC1.1).
-- [ ] **Step 2: Run the new tests.** Expected: FAIL.
-- [ ] **Step 3: Write `parseCardAction`** (spec §3.1 shapes; the bounds of spec §3.3 step 1).
-- [ ] **Step 4: Add the route; remove the per-kind routes and the web channel's per-kind methods.**
-- [ ] **Step 5: Add the view fields** in `needs-you.ts`, `needs-you-detail.ts`, `project-view.ts` and the web
+- [x] **Step 2: Run the new tests.** Expected: FAIL.
+- [x] **Step 3: Write `parseCardAction`** (spec §3.1 shapes; the bounds of spec §3.3 step 1).
+- [x] **Step 4: Add the route; remove the per-kind routes and the web channel's per-kind methods.**
+- [x] **Step 5: Add the view fields** in `needs-you.ts`, `needs-you-detail.ts`, `project-view.ts` and the web
   channel.
-- [ ] **Step 6: Write `publicationReason` and `splitPublicationReason`;** `governor.ts` builds its reason with the
+- [x] **Step 6: Write `publicationReason` and `splitPublicationReason`;** `governor.ts` builds its reason with the
   first; `reasonHtml` uses the second.
-- [ ] **Step 7: Run the full `bun test` and `bunx tsc --noEmit`.** Expected: PASS.
-- [ ] **Step 8: Commit:** `feat(web): one console route for card actions; views carry stamps and who answered (ADR-0102)`.
+- [x] **Step 7: Run the full `bun test` and `bunx tsc --noEmit`.** Expected: PASS.
+- [x] **Step 8: Commit:** `feat(web): one console route for card actions; views carry stamps and who answered (ADR-0102)`.
 
 ---
 

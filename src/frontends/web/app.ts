@@ -19,6 +19,7 @@ import { buildLabel } from "./build-label";
 import { bindJumpButton, createStickyScroll } from "./sticky-scroll";
 import { dismissSplash } from "./splash";
 import { runAct, type ActResult } from "./act";
+import { resultLine } from "../../engine/card-text";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
 import { spendCardsHtml } from "./usage-render";
@@ -76,8 +77,24 @@ const FMT: Fmt = { esc, ltr, iso, t, tx, date: numericDate };
 const catalogue = (): Record<string, unknown> => i18n.getResourceBundle(i18n.language, "console") as Record<string, unknown>;
 /** A decision's question: an engine card's title in the operator's language, else the stored text. */
 const questionHtml = (d: Any): string => engineTitleHtml(d.spec, catalogue(), FMT) ?? iso(d.question);
+/** The CSRF token of this console session (ADR-0102): the server writes it into the page; read once, sent on every state change. */
+const CSRF = document.querySelector('meta[name="neo-csrf"]')?.getAttribute("content") ?? "";
 function post(p: string, b: unknown): Promise<Response> {
-  return fetch(p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+  return fetch(p, { method: "POST", headers: { "content-type": "application/json", "x-neo-csrf": CSRF }, body: JSON.stringify(b) });
+}
+/** One card button (ADR-0102): the action goes to the one route, `POST /api/card-action`, and the reply is worded from
+ *  the result: the engine module's own line when it has one, else the catalogue's words for its code. */
+function cardAct(btn: Element | null, action: Record<string, unknown>, okText?: string): Promise<ActResult> {
+  return runAct(btn as HTMLButtonElement | null, async () => {
+    const res = await post("/api/card-action", action);
+    const data: unknown = await res.json().catch(() => null);
+    const r = data !== null && typeof data === "object" ? (data as Any) : undefined;
+    const text = r && typeof r.code === "string" ? resultLine(r as Parameters<typeof resultLine>[0], tx) : undefined;
+    return new Response(JSON.stringify(r ? { ...r, ...(text ? { text } : {}) } : data), { status: res.status });
+  }, {
+    toast: (text, ok) => toast(ok && okText ? okText : text, ok),
+    fallback: (ok) => tx(ok ? "toast.done" : "toast.failed"),
+  });
 }
 /** A toast (ADR-0065): one short line in the polite live region, gone after a few seconds. The text is
  *  set as text, never HTML; `dir="auto"` keeps ids and numbers in their own direction. */
@@ -333,7 +350,7 @@ function renderRunning(): void {
     row.className = "runrow";
     row.innerHTML = `<span class="rp">${iso(c.name)} · ${esc(c.tool)} · ${ltr(age(now - c.since))}</span><span class="rc" title="${esc(c.summary)}">${esc(c.summary)}</span>`;
     const control = (action: "stop" | "background", btn: Element) => {
-      void act(btn, `/api/tool/${action}`, { session: c.session, toolUseId: c.toolUseId }).then((r) => {
+      void cardAct(btn, { kind: "tool", sessionId: c.session, toolUseId: c.toolUseId, action }).then((r) => {
         if (r.text) feedMsg("⋯ " + esc(r.text), "me", null);
         void loadState();
       });
@@ -762,19 +779,19 @@ function dim(id: string, o: string): void {
 function inboxDraft(id: string, field: "instr" | "notes", btn: Element | null): void {
   const el = document.getElementById(`${field}-${id}`) as HTMLTextAreaElement | null;
   dim(id, "0.55");
-  void act(btn, "/api/inbox/draft", { id, instructions: el ? el.value : "" }).then(loadInbox);
+  void cardAct(btn, { kind: "inbox", id, action: "draft", ...(el?.value.trim() ? { text: el.value.trim() } : {}) }).then(loadInbox);
   setTimeout(loadInbox, 800);
 }
 function sendReply(id: string, btn: Element | null): void {
   const el = document.getElementById("draft-" + id) as HTMLTextAreaElement | null;
   const reply = el ? el.value : "";
   if (!reply.trim() || !confirm(tx("inbox.confirmSend"))) return;
-  void act(btn, "/api/inbox/send", { id, reply }).then(() => void loadInbox());
+  void cardAct(btn, { kind: "inbox", id, action: "send", text: reply.trim() }).then(() => void loadInbox());
 }
 function deleteInbox(id: string): void {
   if (!confirm(tx("inbox.confirmDelete"))) return;
   dim(id, "0.4");
-  void fetch("/api/inbox/" + encodeURIComponent(id), { method: "DELETE" }).then(loadInbox).catch(loadInbox);
+  void cardAct(null, { kind: "inbox", id, action: "delete" }).then(loadInbox);
 }
 
 // ── Phone and tablet layout (spec 2026-10-07, AC2–AC5) ──────────────────────────────────────────
@@ -1009,6 +1026,7 @@ function attachComposer(o: { form: string; box: string; note: string; input: str
     const x = new XMLHttpRequest();
     uploads.set(id, x);
     x.open("POST", "/upload");
+    x.setRequestHeader("x-neo-csrf", CSRF);
     x.responseType = "json";
     x.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
@@ -1393,7 +1411,7 @@ function onThreadEvent(e: Any): void {
   if (TH.open === e.id && stateChanged) openThread(e.id);
 }
 /** One attention item's buttons (ADR-0018) — remove, → todo, snooze, dismiss — through the one engine
- *  path, POST /api/attention. The feed's `/attention` list and the project dashboard both use it.
+ *  path, POST /api/card-action. The feed's `/attention` list and the project dashboard both use it.
  *  `answer` shows the engine's reply; a snoozed, dismissed or removed item's `row` goes (`drop`), and
  *  `dropped` runs after; a refusal keeps the row (its answer may point at → todo). */
 function attentionButtons(it: Any, snoozeHours: number, box: HTMLElement, row: HTMLElement, answer: (text: string) => void, dropped?: () => void): void {
@@ -1403,7 +1421,7 @@ function attentionButtons(it: Any, snoozeHours: number, box: HTMLElement, row: H
     b.textContent = tx(`attention.${action}`, { id: it.id, hours: snoozeHours });
     b.onclick = () => {
       // The toast carries the reply ("→ todo #912", or why it was refused); the row keeps it too.
-      void act(b, "/api/attention", { id: it.id, action }).then((r) => {
+      void cardAct(b, { kind: "attention", id: it.id, action, ...(typeof it.stamp === "string" && it.stamp ? { stamp: it.stamp } : {}) }).then((r) => {
         answer(r.text);
         if ((r.data as Any)?.drop) {
           row.remove();
@@ -1845,7 +1863,7 @@ function closeThread(id: number, btn: Element | null): void {
 }
 /** A plan card action; resolves to whether the engine took it. */
 function planAction(id: number, action: string, version: number, btn: Element | null): Promise<boolean> {
-  return act(btn, "/api/plan", { id, action, version }).then((r) => {
+  return cardAct(btn, { kind: "plan", id, action, version }).then((r) => {
       const d = (r.data ?? {}) as Any;
       const row = feedMsg("⋯ " + linesHtml(r.text), "me", null);
       // A done or busy plan (ADR-0034): the reply says why nothing started and offers Run anyway / Run after it.
@@ -2075,7 +2093,8 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
 }
 /** Answer (or acknowledge) a decision: the engine's one answer path, then the strip reloads. */
 function answerDecision(id: string, body: { answer?: string; acknowledge?: boolean; picks?: number[][] }, btn: Element | null, done: () => void): void {
-  void act(btn, "/api/decision/answer", { id, ...body }, tx("item.answered")).then((r) => {
+  const answer = body.picks ? { picks: body.picks } : body.acknowledge ? { acknowledge: true } : { text: body.answer ?? "" };
+  void cardAct(btn, { kind: "decision", id, answer }, tx("item.answered")).then((r) => {
     if (r.ok) done();
     else loadPins();
   });
@@ -2471,7 +2490,7 @@ es.onmessage = (ev) => {
       b.className = "chip " + (dec === "allow" ? "ok" : "no");
       b.textContent = tx(`feed.${dec}`);
       b.onclick = () =>
-        void act(b, "/approve", { id: e.id, decision: dec }).then((r) => {
+        void cardAct(b, { kind: "escalation", id: e.id, verdict: dec }).then((r) => {
           // No reply (offline): the card stays for another tap. A reply — decided, or already gone — removes it.
           if (r.data === undefined) return;
           c.remove();

@@ -9,13 +9,39 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
-import { publicationAction } from "./github-actions-policy";
+import { publicationAction, type PublicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionVerdict, type InstructionFilesCfg, type InstructionGuard } from "./instruction-files";
 import { laneVerdict, type SessionLane } from "./lanes";
 import { policyHit, type CompiledPolicy, type PolicyHit } from "./policy";
 import { matchesAny } from "./verify-profile";
 import { writeItemsOf } from "./write-paths";
+
+/** Every publication action: a compile error here when `PublicationAction` gains a member, so the split below stays whole. */
+const PUBLICATION_ACTIONS: Record<PublicationAction, true> = {
+  "git push": true, "git merge": true, "remote merge": true, "GitHub Actions launch/rerun": true, "image/artifact publication": true,
+  "deployment/CI-CD": true, "remote release configuration": true, "GitHub write": true,
+};
+
+/** The sentence of a publication escalation (ADR-0081): what the operator reads before the command. */
+function publicationSentence(action: PublicationAction): string {
+  return `${action} needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed.${action === "GitHub write" ? " Opening, updating or commenting on a PR or issue can start GitHub workflows." : ""}`;
+}
+
+/** The reason of a publication escalation: the sentence, a space, the command. The ONE builder (ADR-0102). */
+export function publicationReason(action: PublicationAction, command: string): string {
+  return `${publicationSentence(action)} ${command}`;
+}
+
+/** Splits a reason built by `publicationReason` back into its sentence and its command; undefined for any other reason.
+ *  The console shows the command as a code block beside the sentence. */
+export function splitPublicationReason(reason: string): { sentence: string; command: string } | undefined {
+  for (const action of Object.keys(PUBLICATION_ACTIONS) as PublicationAction[]) {
+    const sentence = publicationSentence(action);
+    if (reason.startsWith(`${sentence} `) && reason.length > sentence.length + 1) return { sentence, command: reason.slice(sentence.length + 1) };
+  }
+  return undefined;
+}
 
 /** `governor.outOfFolderWrites`: the operator's standing answer to an out-of-folder file write
  *  (ADR-0012). "allow" = no escalation; "ask" = a fence escalation (ADR-0011). */
@@ -534,7 +560,7 @@ function decideRest(tool: string, input: Record<string, unknown>, ctx: GovernorC
     // ADR-0081: prior standing permissions and project trust cannot approve publication.
     const publication = publicationAction(command, startOf(ctx));
     if (publication) return {
-      escalate: `${publication} needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed.${publication === "GitHub write" ? " Opening, updating or commenting on a PR or issue can start GitHub workflows." : ""} ${command}`,
+      escalate: publicationReason(publication, command),
       fenced: true,
     };
     if (RISKY_BASH.test(command)) return { escalate: `risky shell command: ${command}` };

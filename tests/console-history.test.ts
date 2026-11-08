@@ -19,6 +19,7 @@ import { createSessionStore } from "../src/engine/web-session";
 import { openTrustStore } from "../src/engine/trust";
 import { SNIPPET_CLOSE, SNIPPET_OPEN } from "../src/engine/format";
 import type { ForgetResult, HistoryQuery, HistoryResult, RememberInput, RememberResult, TaskHistory } from "../src/engine/history/index";
+import { consoleHeaders, csrfOf } from "./helpers/console-headers";
 
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
@@ -65,9 +66,10 @@ function fakeHistory(): Fake {
 }
 
 async function rig(history: TaskHistory | undefined = fakeHistory()) {
+  const sessions = createSessionStore({ secret: "s", ttlSec: 100000 });
   const app = createWebApp({
     engine: { cfg: { ...loadConfig(mkdtempSync(join(tmpdir(), "neo-hist-"))), telegramToken: TOKEN }, ledger: openLedger(":memory:"), registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"), ...(history ? { history } : {}) },
-    botToken: TOKEN, botUsername: "neo_bot", sessions: createSessionStore({ secret: "s", ttlSec: 100000 }), admin: openAdminStore(":memory:"), now: () => 1000,
+    botToken: TOKEN, botUsername: "neo_bot", sessions, admin: openAdminStore(":memory:"), now: () => 1000,
   });
   const data: Record<string, string> = { id: "555", auth_date: "1000" };
   const dcs = Object.keys(data).sort().map((k) => `${k}=${data[k]}`).join("\n");
@@ -75,7 +77,7 @@ async function rig(history: TaskHistory | undefined = fakeHistory()) {
   const cookie = (await app.fetch(new Request(`http://neo.test/auth/telegram?${new URLSearchParams(data)}`))).headers.get("set-cookie")!.split(";")[0]!;
   const get = (qs: string, c = cookie) => app.fetch(new Request(`http://neo.test/api/history?${qs}`, { headers: { cookie: c } }));
   const post = (path: string, body: unknown, c = cookie) =>
-    app.fetch(new Request(`http://neo.test/api/history/${path}`, { method: "POST", headers: { cookie: c, "content-type": "application/json" }, body: JSON.stringify(body) }));
+    app.fetch(new Request(`http://neo.test/api/history/${path}`, { method: "POST", headers: consoleHeaders(c, csrfOf(sessions, c)), body: JSON.stringify(body) }));
   return { get, post };
 }
 

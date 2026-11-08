@@ -6,7 +6,10 @@
 import { bearerOk } from "../engine/bearer";
 import type { RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
-import { isAttentionAction, type PrWiring } from "../engine/attention-actions";
+import type { PrWiring } from "../engine/attention-actions";
+import { inboxStamp, parseCardAction, type Outcome } from "../engine/card-actions";
+import { resultText, translator } from "../engine/card-text";
+import EN from "./web/locales/en/console.json";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
 import { cardView } from "../engine/deploy-card";
@@ -32,7 +35,6 @@ import type { Inbox } from "../engine/inbox";
 import type { OperatorBus } from "../engine/operator-bus";
 import { faults } from "../engine/fault";
 import { DEFAULT_WEB_FEED_WINDOW } from "../config";
-import { isPlanAction } from "../engine/plans";
 import { readMdFilesCfg, resolveMdFile } from "../engine/md-file";
 import { mdToHtml, snippetHtml } from "../engine/format";
 import { HISTORY_DEFAULTS } from "../engine/history/defaults";
@@ -47,6 +49,10 @@ import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
 
 const COOKIE = "neo_session";
+/** The HTTP status of an action result: the outcome says what happened, the status says it for a client that reads only that. */
+const CARD_STATUS: Record<Outcome, 200 | 400 | 404 | 409 | 503> = { applied: 200, already: 409, busy: 409, changed: 409, refused: 409, gone: 404, invalid: 400, unavailable: 503 };
+/** The English words of a result, for the replies the change-set routes give (the console draws its own from the catalogue). */
+const EN_TEXT = translator(EN);
 
 export interface WebAppDeps {
   /** The daemon's one escalation desk (ADR-0102); absent → the channel keeps its own, for the console only. */
@@ -203,6 +209,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
   const deployView = (r: DeployRow) => ({ id: r.id, project: r.project, env: r.env, state: r.state, hash: r.manifestHash, card: cardView(r, Date.now(), r.state === "needs_operator" ? { armed: true } : undefined) });
 
+  /** A refused state change: one event with the path, the reason and Sec-Fetch-Site. Never the token or the body. */
+  function refuse(req: Request, path: string, status: number, reason: string): Response {
+    deps.engine.ledger.recordEvent("web_action_refused", { data: { path: path.slice(0, 200), reason, site: req.headers.get("sec-fetch-site") ?? "", method: req.method } });
+    return Response.json({ ok: false, error: reason }, { status, headers: { "cache-control": "no-store" } });
+  }
+
   // The web request is a unit of work (ADR-0010): a throw in any route is reported and answered with
   // a 500 — it never reaches Bun.serve's error page or the process.
   async function fetch(req: Request): Promise<Response> {
@@ -241,7 +253,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
         ? loginPage(deps.botUsername, lang)
-        : consolePage({ feedWindow: deps.engine.cfg.webFeedWindow, lang, appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
+        : consolePage({ feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
@@ -319,13 +331,23 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json({ ok: true, id: item.id }, { headers: { "cache-control": "no-store" } });
     }
 
-    // --- everything below requires a valid session ---
-    if (sessionUser(req) === undefined) return new Response("unauthorized", { status: 401 });
-    // CSRF (ADR-0071): the session cookie is SameSite=Lax, which a sibling subdomain on this public host
-    // still gets. A state-changing request must come from the console itself. Browsers that send
-    // Sec-Fetch-Site say so; one that does not send it keeps the SameSite protection.
-    const site = req.headers.get("sec-fetch-site");
-    if (req.method !== "GET" && req.method !== "HEAD" && site !== null && site !== "same-origin") return new Response("cross-site request refused", { status: 403 });
+    // --- everything below requires a valid session of the admin, and a state change must prove it came from the
+    //     console itself (ADR-0102, spec §7). The checks have no switch. ---
+    const token = sessionToken(req);
+    const uid0 = token === undefined ? undefined : deps.sessions.verify(token, now());
+    if (token === undefined || uid0 === undefined) return new Response("unauthorized", { status: 401 });
+    if (!deps.admin.isAdmin(uid0)) return refuse(req, path, 403, "not_admin");
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      // The session cookie is SameSite=Lax, which a sibling subdomain on this public host still gets (ADR-0071).
+      const site = req.headers.get("sec-fetch-site");
+      if (site !== null && site !== "same-origin") return refuse(req, path, 403, "cross_site");
+      if (!deps.sessions.csrfOk(token, req.headers.get("x-neo-csrf"))) return refuse(req, path, 403, "csrf");
+      if (req.method !== "DELETE") {
+        const type = (req.headers.get("content-type") ?? "").toLowerCase();
+        const want = path === "/upload" ? "multipart/form-data" : "application/json";
+        if (!type.startsWith(want) || (type.length > want.length && !/^\s*;/.test(type.slice(want.length)))) return refuse(req, path, 415, "content_type");
+      }
+    }
 
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
@@ -337,39 +359,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     // Inbox list for the dashboard (operator-only).
     if (req.method === "GET" && path === "/api/inbox") {
-      return Response.json({ items: deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? [] }, { headers: { "cache-control": "no-store" } });
-    }
-
-    // The inbox actions are thin steps to the one action path (ADR-0102): the engine owns the rules, the Allow/Deny
-    // card a Send waits for, and the detached drafting. Task 8 replaces these routes with the one card route.
-    const inboxActor = (req: Request) => ({ surface: "web" as const, operatorId: sessionUser(req) ?? 0, chatId: WEB_CHAT });
-    const inboxStatus = (r: { outcome: string }): number => (r.outcome === "gone" ? 404 : r.outcome === "invalid" ? 400 : r.outcome === "applied" ? 200 : 409);
-
-    // Operator sends an inbox item to the agent → the COMPANY drafts a reply (stored as a draft, never sent).
-    // `instructions` (optional) steers it; on a re-draft it carries the revision notes.
-    if (req.method === "POST" && path === "/api/inbox/draft") {
-      const b = (await req.json().catch(() => ({}))) as { id?: unknown; instructions?: unknown };
-      if (typeof b.id !== "string") return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
-      const instr = typeof b.instructions === "string" ? b.instructions.trim() : "";
-      const r = await channel.cards.apply({ kind: "inbox", id: b.id, action: "draft", ...(instr ? { text: instr } : {}) }, inboxActor(req));
-      return Response.json({ ok: r.ok, ...(r.ok ? {} : { error: r.detail ?? r.code }) }, { status: inboxStatus(r), headers: { "cache-control": "no-store" } });
-    }
-
-    // Operator approves & sends the (possibly edited) reply to the customer: Allow/Deny first, then the gateway.
-    if (req.method === "POST" && path === "/api/inbox/send") {
-      const b = (await req.json().catch(() => ({}))) as { id?: unknown; reply?: unknown };
-      const reply = typeof b.reply === "string" ? b.reply.trim() : "";
-      if (typeof b.id !== "string" || !reply) return Response.json({ ok: false }, { status: 400, headers: { "cache-control": "no-store" } });
-      const r = await channel.cards.apply({ kind: "inbox", id: b.id, action: "send", text: reply }, inboxActor(req));
-      return Response.json({ ok: r.ok, ...(r.ok ? { asked: true } : { error: r.detail ?? r.code }) }, { status: r.outcome === "applied" ? 200 : r.outcome === "unavailable" || r.outcome === "invalid" ? 400 : inboxStatus(r), headers: { "cache-control": "no-store" } });
-    }
-
-    // Operator deletes (dismisses) a customer inbox item. Local-only data change — no external send.
-    if (req.method === "DELETE" && path.startsWith("/api/inbox/")) {
-      const id = decodeURIComponent(path.slice("/api/inbox/".length));
-      if (!id) return Response.json({ ok: false }, { status: 404, headers: { "cache-control": "no-store" } });
-      const r = await channel.cards.apply({ kind: "inbox", id, action: "delete" }, inboxActor(req));
-      return Response.json({ ok: r.ok }, { status: r.outcome === "gone" || r.outcome === "unavailable" ? 404 : 200, headers: { "cache-control": "no-store" } });
+      return Response.json({ items: (deps.inbox?.list(deps.engine.cfg.inboxListDefault) ?? []).map((i) => ({ ...i, stamp: inboxStamp(i) })) }, { headers: { "cache-control": "no-store" } });
     }
 
     // Console history (ADR-0017): paged JSON from the ledger, never a replay of the live feed.
@@ -430,16 +420,13 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const d = channel.item(ref);
       return d ? Response.json(d, NO_STORE) : Response.json({ ok: false, error: "no such item" }, { status: 404, ...NO_STORE });
     }
-    if (req.method === "POST" && path === "/api/decision/answer") {
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; answer?: unknown; acknowledge?: unknown; picks?: unknown };
-      const picks = Array.isArray(body.picks) && body.picks.length <= 20 && body.picks.every((q) => Array.isArray(q) && q.length <= 50 && q.every((o) => typeof o === "number")) ? (body.picks as number[][]) : undefined;
-      if (typeof body.id !== "string" || (typeof body.answer !== "string" && body.acknowledge !== true && !picks)) {
-        return Response.json({ ok: false, error: "id + answer, picks or acknowledge: true required" }, { status: 400, ...NO_STORE });
-      }
-      return Response.json(
-        await channel.answerDecision(body.id, { ...(typeof body.answer === "string" ? { answer: body.answer } : {}), ...(body.acknowledge === true ? { acknowledge: true } : {}), ...(picks ? { picks } : {}) }, sessionUser(req) ?? 0),
-        NO_STORE,
-      );
+    // The one route for every card button (ADR-0102): the body is a `CardAction`, the engine's `apply` holds every rule,
+    // and the answer is its `ActionResult`. The session, the admin and the CSRF token were checked above.
+    if (req.method === "POST" && path === "/api/card-action") {
+      const parsed = parseCardAction(await req.json().catch(() => undefined));
+      if ("error" in parsed) return Response.json({ ok: false, outcome: "invalid", code: "invalid", error: parsed.error }, { status: 400, ...NO_STORE });
+      const r = await channel.cards.apply(parsed, { surface: "web", operatorId: uid0, chatId: WEB_CHAT });
+      return Response.json(r, { status: CARD_STATUS[r.outcome], ...NO_STORE });
     }
     // --- Deploys (W5 §10.1): the admin session + CSRF fence above; the same DeployRunner.answer the Telegram tap calls. ---
     if (path === "/api/deploys" || path.startsWith("/api/deploys/") || path === "/api/deploy/answer" || path === "/api/hosts" || path === "/api/hosts/acknowledge") {
@@ -450,7 +437,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const uid = adminOf(req);
       if (uid === undefined) return new Response("forbidden", { status: 403 });
       if (!deps.changesets) return Response.json({ ok: false, error: "change-sets are not enabled" }, { status: 503, ...NO_STORE });
-      return changesetRoute(req, url, uid, { cs: deps.changesets, ledger: deps.engine.ledger, answerDecision: (id, input) => channel.answerDecision(id, input), now: () => Date.now() });
+      return changesetRoute(req, url, uid, { cs: deps.changesets, ledger: deps.engine.ledger, answerDecision: async (id, input) => {
+        const r = await channel.cards.apply({ kind: "decision", id, answer: { picks: input.picks } }, { surface: "web", operatorId: uid, chatId: WEB_CHAT });
+        return { ok: r.ok, text: resultText(r, EN_TEXT) };
+      }, now: () => Date.now() });
     }
     if (req.method === "GET" && path.startsWith("/api/todo/")) {
       const raw = path.slice("/api/todo/".length);
@@ -555,14 +545,6 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       });
     }
 
-    if (req.method === "POST" && path === "/approve") {
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown };
-      const ok =
-        typeof body.id === "string" &&
-        (await channel.resolveApproval(body.id, body.decision === "allow" ? "allow" : "deny", sessionUser(req) ?? 0));
-      return Response.json({ ok });
-    }
-
     if (req.method === "POST" && path === "/select") {
       const body = (await req.json().catch(() => ({}))) as { id?: unknown };
       if (typeof body.id === "string") channel.selectProject(body.id);
@@ -622,18 +604,6 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json(channel.deleteLoop(body.name));
     }
 
-    // ADR-0058: stop or background ONE running tool call — { session, toolUseId } → the shared seam.
-    const toolAct = /^\/api\/tool\/(stop|background)$/.exec(path);
-    if (req.method === "POST" && path.startsWith("/api/tool/")) {
-      if (!toolAct) return Response.json({ ok: false, error: "unknown action" }, { status: 404 });
-      const body = (await req.json().catch(() => ({}))) as { session?: unknown; toolUseId?: unknown };
-      if (typeof body.session !== "string" || typeof body.toolUseId !== "string" || !body.session || !body.toolUseId) {
-        return Response.json({ ok: false, error: "session + toolUseId required" }, { status: 400 });
-      }
-      const r = await channel.toolControl(body.session, body.toolUseId, toolAct[1] as "stop" | "background");
-      return Response.json(r, { headers: { "cache-control": "no-store" } });
-    }
-
     if (req.method === "POST" && path === "/api/todo") {
       // Queue-tab actions: { action: "cancel"|"up"|"retry"|"pause"|"resume", id?, project? } → the shared /todo command.
       const body = (await req.json().catch(() => ({}))) as { action?: unknown; id?: unknown; project?: unknown };
@@ -641,16 +611,6 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const arg = typeof body.id === "number" ? String(body.id) : typeof body.project === "string" ? body.project.trim() : "";
       if (!action || !arg) return Response.json({ ok: false, error: "action + id/project required" }, { status: 400 });
       return Response.json(channel.todo(`${action} ${arg}`), { headers: { "cache-control": "no-store" } });
-    }
-
-    if (req.method === "POST" && path === "/api/plan") {
-      // A plan card action (ADR-0019): { id, action } → the shared engine rules.
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; version?: unknown; text?: unknown };
-      if (typeof body.id !== "number" || typeof body.action !== "string" || !isPlanAction(body.action)) {
-        return Response.json({ ok: false, error: "id + action (approve|changes|execute|anyway|after|done|drop) required" }, { status: 400 });
-      }
-      const version = typeof body.version === "number" ? body.version : undefined;
-      return Response.json(await channel.planAction(body.id, body.action, version, typeof body.text === "string" ? body.text : undefined), { headers: { "cache-control": "no-store" } });
     }
 
     if (req.method === "POST" && path === "/api/thread/close") {
@@ -662,15 +622,6 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const r = channel.closeThread(body.id);
       if (!r) return Response.json({ ok: false, error: "no such thread" }, { status: 404, headers: { "cache-control": "no-store" } });
       return Response.json(r, { headers: { "cache-control": "no-store" } });
-    }
-
-    if (req.method === "POST" && path === "/api/attention") {
-      // An attention item's one-tap action (ADR-0018): { id, action } → the shared engine rules.
-      const body = (await req.json().catch(() => ({}))) as { id?: unknown; action?: unknown; stamp?: unknown };
-      if (typeof body.id !== "number" || typeof body.action !== "string" || !isAttentionAction(body.action)) {
-        return Response.json({ ok: false, error: "id + action (remove|todo|snooze|dismiss) required" }, { status: 400 });
-      }
-      return Response.json(await channel.attentionAction(body.id, body.action, typeof body.stamp === "string" ? body.stamp : undefined), { headers: { "cache-control": "no-store" } });
     }
 
     if (req.method === "POST" && path === "/api/loop/enable") {
@@ -906,9 +857,9 @@ export function loginPage(botUsername: string, lang: Lang = "en"): string {
   return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), BOT: escHtml(botUsername) });
 }
 
-export function consolePage(opts: { feedWindow?: number; lang?: Lang; appJs?: string } = {}): string {
+export function consolePage(opts: { feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
   const lang = opts.lang ?? "en";
-  return fill(CONSOLE_HTML, { ...THEME_SLOTS, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js") });
+  return fill(CONSOLE_HTML, { ...THEME_SLOTS, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? "") });
 }
 
 /** The offline page the service worker shows when a navigation fails (localized, public). */

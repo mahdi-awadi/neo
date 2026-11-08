@@ -21,6 +21,7 @@ import { describeSession, stateOf } from "./session-status";
 import { listOpen } from "./attention";
 import { attentionActions, type AttentionAction } from "./attention-actions";
 import { msgRef } from "./trace";
+import { attentionStamp } from "./card-actions";
 import { faults } from "./fault";
 import { noteKindOf, noteState } from "./project-notes";
 import { createGitRead } from "./git-read";
@@ -62,7 +63,7 @@ export interface ThreadSummary {
 }
 
 /** One attention item as the console shows it (the project page and an opened pin, ADR-0071). */
-export function attentionView(r: AttentionRow, now: number, pinned: boolean): AttentionItemView {
+export function attentionView(r: AttentionRow, now: number, pinned: boolean, stamp?: string): AttentionItemView {
   const e = explainAttention(r);
   return {
     id: r.id,
@@ -86,11 +87,14 @@ export function attentionView(r: AttentionRow, now: number, pinned: boolean): At
     ...(e.brief ? { brief: e.brief } : {}),
     cls: attentionClass(r.kind),
     pinned,
+    ...(stamp !== undefined ? { stamp } : {}),
   };
 }
 
 export interface AttentionItemView {
   id: number;
+  /** The card stamp the buttons carry (ADR-0102): checked on press, so a stale button is refused. */
+  stamp?: string;
   source: AttentionSource;
   kind: string;
   severity: AttentionSeverity;
@@ -485,7 +489,7 @@ export async function projectView(d: ProjectViewDeps, name: string, now: number)
     [],
   );
 
-  const attention = part("attentionView", name, () => c.open.map((r) => attentionView(r, now, c.needs.some((i) => i.ref === `att:${r.id}` && i.pinned))), []);
+  const attention = part("attentionView", name, () => c.open.map((r) => attentionView(r, now, c.needs.some((i) => i.ref === `att:${r.id}` && i.pinned), attentionStamp(r, d.ledger.lastAppliedCardAction(`att:${r.id}`)?.id ?? 0, now))), []);
 
   const isNeo = resolve(folder) === resolve(d.neoFolder);
   const restartGated = isNeo

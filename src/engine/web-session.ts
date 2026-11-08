@@ -8,6 +8,10 @@ export interface SessionStore {
   issue(userId: number, now?: number): string;
   /** Return the userId if the token is authentic and unexpired, else undefined. */
   verify(token: string, now?: number): number | undefined;
+  /** The CSRF token of one session: HMAC-SHA256(secret, "csrf:" + session token), hex (ADR-0102). */
+  csrf(token: string): string;
+  /** True only when `header` is the CSRF token of `token`; constant-time. A missing header is false. */
+  csrfOk(token: string, header: string | null): boolean;
 }
 
 function sign(payload: string, secret: string): string {
@@ -28,7 +32,13 @@ function nowSec(): number {
 export function createSessionStore(opts: { secret: string; ttlSec?: number }): SessionStore {
   const ttlSec = opts.ttlSec ?? 7 * 24 * 3600; // 1 week
 
+  const csrf = (token: string): string => sign(`csrf:${token}`, opts.secret);
+
   return {
+    csrf,
+    csrfOk(token, header) {
+      return typeof token === "string" && typeof header === "string" && safeEqualHex(csrf(token), header);
+    },
     issue(userId, now = nowSec()) {
       const payload = `${userId}.${now + ttlSec}`;
       return `${payload}.${sign(payload, opts.secret)}`;

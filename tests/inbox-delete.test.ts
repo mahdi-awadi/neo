@@ -19,14 +19,14 @@ test("delete(id) on an unknown id is a no-op", () => {
   expect(ib.list().map((i) => i.id)).toEqual([a.id]);
 });
 
-test("web frontend exposes DELETE /api/inbox/:id wired to inbox.delete (source check)", async () => {
-  const src = await Bun.file(new URL("../src/frontends/web.ts", import.meta.url)).text();
-  // a delete route that calls inbox.delete
-  expect(src).toMatch(/DELETE/);
-  expect(src).toMatch(/\/api\/inbox\//);
-  expect(src).toMatch(/\.delete\(/);
+test("the console deletes an inbox item through the one card route, which reaches the inbox seam (source check)", async () => {
+  const route = await Bun.file(new URL("../src/frontends/web.ts", import.meta.url)).text();
+  expect(route).toContain('"/api/card-action"');
+  expect(route).not.toMatch(/method === "DELETE" && path\.startsWith\("\/api\/inbox\//);
+  const seam = await Bun.file(new URL("../src/engine/card-inbox.ts", import.meta.url)).text();
+  expect(seam).toContain("inbox.delete(id)");
   // a delete button affordance on inbox rows in the console's client module
   const app = await Bun.file(new URL("../src/frontends/web/app.ts", import.meta.url)).text();
   expect(app).toMatch(/function deleteInbox/);
-  expect(app).toContain("/api/inbox/");
+  expect(app).toContain('kind: "inbox", id, action: "delete"');
 });

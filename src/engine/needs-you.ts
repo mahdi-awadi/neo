@@ -8,6 +8,7 @@ import type { AttentionRow, Ledger, PinState, TodoRow } from "./ledger";
 import { waitingWork } from "./waiting-work";
 import { explainAttention } from "./attention-explain";
 import { todoLabel } from "./todo-title";
+import { attentionStamp, planStamp } from "./card-actions";
 
 export type AttentionClass = "needs_you" | "housekeeping";
 
@@ -122,10 +123,11 @@ export function attentionClass(kind: string): AttentionClass {
   return CLASS[kind] ?? "needs_you";
 }
 
-export type NeedsYouKind = "plan" | "decision" | "alert" | "todo" | "attention";
+export type NeedsYouKind = "plan" | "decision" | "alert" | "escalation" | "todo" | "attention";
 /** The strip's button: review a plan (read it, then approve or drop — never a blind one-tap approve,
  *  ADR-0071), answer a decision, acknowledge an alert, retry a failed todo, or open the item. Every one but
- *  retry opens the item itself, where its full text and its actions are. */
+ *  retry opens the item itself, where its full text and its actions are. A governor escalation (a waiting tool call)
+ *  is its own kind and opens its card too (ADR-0102). */
 export type NeedsYouAction = "review" | "answer" | "acknowledge" | "retry" | "open";
 
 export interface NeedsYouItem {
@@ -144,13 +146,15 @@ export interface NeedsYouItem {
   plan?: { id: number; version: number };
   todoId?: number;
   attentionId?: number;
+  /** The card stamp of a plan or attention item (ADR-0102): the console's buttons carry it, so a stale press is refused. */
+  stamp?: string;
   /** The open decision Open answers: the item's own (a decision or plan card), or the one a
    *  `decision_stale` reminder is about (ADR-0071). */
   decisionId?: string;
 }
 
 export interface NeedsYouDeps {
-  ledger: Pick<Ledger, "listOpenDecisions" | "planCardIds" | "planByCard" | "listTodos" | "todoById" | "getMeta" | "allOpenAttention" | "attentionById" | "listPins" | "decisionById">;
+  ledger: Pick<Ledger, "listOpenDecisions" | "planCardIds" | "planByCard" | "listTodos" | "todoById" | "getMeta" | "allOpenAttention" | "attentionById" | "listPins" | "decisionById" | "lastAppliedCardAction">;
   /** cfg.decisionSettle.keepPatterns. */
   keepPatterns: readonly string[];
 }
@@ -163,7 +167,7 @@ export function staleDecisionOf(r: Pick<AttentionRow, "kind" | "key">, ledger: P
   return ledger.decisionById(r.key)?.status === "open" ? r.key : undefined;
 }
 
-function attentionItem(r: AttentionRow, pinned: boolean, ledger: Pick<Ledger, "decisionById">): NeedsYouItem {
+function attentionItem(r: AttentionRow, pinned: boolean, ledger: Pick<Ledger, "decisionById" | "lastAppliedCardAction">, now: number): NeedsYouItem {
   const decisionId = staleDecisionOf(r, ledger);
   return {
     ref: `att:${r.id}`,
@@ -175,6 +179,7 @@ function attentionItem(r: AttentionRow, pinned: boolean, ledger: Pick<Ledger, "d
     since: r.firstSeen,
     pinned,
     attentionId: r.id,
+    stamp: attentionStamp(r, ledger.lastAppliedCardAction(`att:${r.id}`)?.id ?? 0, now),
   };
 }
 
@@ -210,19 +215,19 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   // still close it on evidence); a parked todo moves by itself and is not theirs.
   for (const w of waitingWork(d.ledger, { keepPatterns: d.keepPatterns })) {
     if (w.kind === "parked_todo") continue;
-    const kind: NeedsYouKind = w.kind === "plan" ? "plan" : w.next === "acknowledge" ? "alert" : "decision";
+    const kind: NeedsYouKind = w.kind === "plan" ? "plan" : w.next === "acknowledge" ? "alert" : w.next === "allow" ? "escalation" : "decision";
     const plan = kind === "plan" ? d.ledger.planByCard(w.id) : undefined;
     add({
       ref: `dec:${w.id}`,
       kind,
-      action: kind === "plan" ? "review" : kind === "alert" ? "acknowledge" : "answer",
+      action: kind === "plan" ? "review" : kind === "alert" ? "acknowledge" : kind === "escalation" ? "open" : "answer",
       decisionId: w.id,
       ...(w.project ? { project: w.project } : {}),
       why: w.ask ?? "",
       since: w.since,
       pinned: pins.get(`dec:${w.id}`) === "pinned",
       ...(w.threadId !== undefined ? { threadId: w.threadId } : {}),
-      ...(plan ? { plan: { id: plan.id, version: plan.version } } : {}),
+      ...(plan ? { plan: { id: plan.id, version: plan.version }, stamp: planStamp(plan) } : {}),
     });
   }
   for (const t of d.ledger.listTodos({ statuses: ["failed"] })) add(todoItem(t, pins.get(`todo:${t.id}`) === "pinned"));
@@ -230,14 +235,14 @@ export function needsYou(d: NeedsYouDeps, now: number): NeedsYouItem[] {
   // already listed (the operator hid it); beside its decision, or once it is answered, it is moot (ADR-0071).
   const moot = (r: AttentionRow): boolean => r.kind === "decision_stale" && (seen.has(`dec:${r.key}`) || !staleDecisionOf(r, d.ledger));
   for (const r of d.ledger.allOpenAttention(now)) {
-    if (attentionClass(r.kind) === "needs_you" && visibleRow(r) && !moot(r)) add(attentionItem(r, pins.get(`att:${r.id}`) === "pinned", d.ledger));
+    if (attentionClass(r.kind) === "needs_you" && visibleRow(r) && !moot(r)) add(attentionItem(r, pins.get(`att:${r.id}`) === "pinned", d.ledger, now));
   }
   for (const [ref, state] of pins) {
     if (state !== "pinned" || seen.has(ref)) continue;
     const target = parseRef(ref);
     if (target?.type === "att") {
       const r = d.ledger.attentionById(target.id);
-      if (r && r.resolvedAt === undefined && (r.snoozedUntil === undefined || r.snoozedUntil <= now) && !moot(r)) add(attentionItem(r, true, d.ledger));
+      if (r && r.resolvedAt === undefined && (r.snoozedUntil === undefined || r.snoozedUntil <= now) && !moot(r)) add(attentionItem(r, true, d.ledger, now));
     } else if (target?.type === "todo") {
       const t = d.ledger.todoById(target.id);
       if (t && ACTIVE_TODO.has(t.status)) add(todoItem(t, true));

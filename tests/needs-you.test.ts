@@ -50,8 +50,9 @@ test("a plan card, a decision, an alert, a failed todo and an unknown-kind item 
   const led = openLedger(":memory:");
   const card = led.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/p.md — P", folder: "/home/p", project: "p" }, 1);
   const plan = led.upsertPlan({ project: "p", folder: "/home/p", path: "docs/p.md", title: "P", sha256: "x", stepsTotal: 1, stepsDone: 0, status: "sent", gate: "approval", decisionId: card } as never);
-  const dec = led.openDecision({ kind: "decision", question: "Which bank?", folder: "/home/q", project: "q" }, 2);
-  const alert = led.openDecision({ kind: "alert", question: "Disk 95% full", project: "ops" }, 3);
+  const dec = led.openDecision({ kind: "decision", question: "Which bank?", folder: "/home/q", project: "q", orderId: "o1" }, 2);
+  const esc = led.openDecision({ kind: "decision", question: "risky shell command: git push", project: "q" }, 3);
+  const alert = led.openDecision({ kind: "alert", question: "Disk 95% full", project: "ops" }, 4);
   const t = led.addTodo({ project: "p", folder: "/home/p", brief: "Fix the wallet refund", workClass: "interactive", createdBy: "operator" }, 4);
   led.updateTodo(t.id, { status: "failed", endedAt: 5 });
   const att = led.insertAttention(item({ kind: "brand_new_kind", key: "k", title: "something new" }), 6);
@@ -59,12 +60,16 @@ test("a plan card, a decision, an alert, a failed todo and an unknown-kind item 
   expect(got.map((i) => [i.ref, i.kind, i.action])).toEqual([
     [`dec:${card}`, "plan", "review"], // ADR-0071: read the plan first, never a blind approve
     [`dec:${dec}`, "decision", "answer"],
+    [`dec:${esc}`, "escalation", "open"], // ADR-0102: a waiting tool call is its own kind and opens its card
     [`dec:${alert}`, "alert", "acknowledge"],
     [`todo:${t.id}`, "todo", "retry"],
     [`att:${att}`, "attention", "open"],
   ]);
   expect(got[0]).toMatchObject({ project: "p", plan: { id: plan.id, version: plan.version }, why: "Plan waiting for your approval: docs/p.md — P" });
-  expect(got[3]).toMatchObject({ project: "p", why: "Fix the wallet refund", todoId: t.id });
+  expect(got[0]!.stamp).toBe("awaiting"); // the plan card's stamp: where the plan is
+  expect(got[1]!.stamp).toBeUndefined();
+  expect(got[4]).toMatchObject({ project: "p", why: "Fix the wallet refund", todoId: t.id });
+  expect(got[5]!.stamp).toBe("o.0"); // an attention item's stamp: open, no card action yet
   expect(got.every((i) => i.pinned === false)).toBe(true);
 });
 

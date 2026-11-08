@@ -26,6 +26,7 @@ import { AUTO_MEMORY_DEFAULTS } from "../src/engine/learn-cfg";
 import { MEMORY_TIDY_REQUEST_KEY } from "../src/engine/producers/engine";
 import { memoryHealth, nodeNoteFs } from "../src/engine/memory-dir";
 import { memoryPanelView, memoryViewDepsOf, MEMORY_PANEL_NEWEST } from "../src/engine/project-view";
+import { csrfOf } from "./helpers/console-headers";
 
 const TOKEN = "123456:TESTTOKEN";
 const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -54,11 +55,12 @@ function rig(repos: Array<{ project: string; dir: string | undefined }>, o: { me
   const ledger = openLedger(":memory:");
   const state = { fires: 0 };
   const cfg = { ...loadConfig(mkdtempSync(join(tmpdir(), "neo-cfg-"))), telegramToken: TOKEN, autoMemory: { ...AUTO_MEMORY_DEFAULTS, trashDir: trash } };
+  const sessions = createSessionStore({ secret: "s", ttlSec: 100000 });
   const app = createWebApp({
     engine: { cfg, ledger, registry: createRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:") },
     botToken: TOKEN,
     botUsername: "neo_bot",
-    sessions: createSessionStore({ secret: "s", ttlSec: 100000 }),
+    sessions,
     admin: openAdminStore(":memory:"),
     now: () => 1000,
     neoFolder,
@@ -80,7 +82,10 @@ function rig(repos: Array<{ project: string; dir: string | undefined }>, o: { me
       cookie ??= await login();
       const { cookie: withCookie = true, ...rest } = init;
       const headers = new Headers(rest.headers);
-      if (withCookie) headers.set("cookie", cookie);
+      if (withCookie) {
+        headers.set("cookie", cookie);
+        if (!headers.has("x-neo-csrf")) headers.set("x-neo-csrf", csrfOf(sessions, cookie));
+      }
       return app.fetch(new Request(`http://neo.test${path}`, { ...rest, headers }));
     },
   };

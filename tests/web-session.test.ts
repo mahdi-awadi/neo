@@ -32,3 +32,27 @@ test("rejects malformed tokens", () => {
   expect(s.verify("garbage", 1500)).toBeUndefined();
   expect(s.verify("a.b", 1500)).toBeUndefined();
 });
+
+test("csrf: one stable token per session, different per session and per secret", () => {
+  const s = store();
+  const a = s.issue(555, 1000);
+  const b = s.issue(555, 1001);
+  expect(s.csrf(a)).toMatch(/^[0-9a-f]{64}$/);
+  expect(s.csrf(a)).toBe(s.csrf(a));
+  expect(s.csrf(a)).not.toBe(s.csrf(b));
+  expect(s.csrf(a)).not.toBe(a.split(".")[2]); // not the session signature
+  expect(createSessionStore({ secret: "other", ttlSec: 1000 }).csrf(a)).not.toBe(s.csrf(a));
+});
+
+test("csrfOk: only the session's own token passes; missing, short, long and non-hex are false", () => {
+  const s = store();
+  const a = s.issue(555, 1000);
+  const b = s.issue(555, 1001);
+  expect(s.csrfOk(a, s.csrf(a))).toBe(true);
+  expect(s.csrfOk(a, s.csrf(b))).toBe(false);
+  expect(s.csrfOk(a, null)).toBe(false);
+  expect(s.csrfOk(a, "")).toBe(false);
+  expect(s.csrfOk(a, s.csrf(a).slice(1))).toBe(false);
+  expect(s.csrfOk(a, s.csrf(a) + "00")).toBe(false);
+  expect(s.csrfOk(a, "z".repeat(64))).toBe(false);
+});

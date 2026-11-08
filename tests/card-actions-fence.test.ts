@@ -1,6 +1,8 @@
 // ADR-0102 §10: the customer fence and the governor are unchanged by the card path, and the callback data of every
 // new button fits Telegram's 64 bytes.
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { createCardActions } from "../src/engine/card-actions";
 import { createEscalationDesk } from "../src/engine/escalation";
 import { openLedger } from "../src/engine/ledger";
@@ -62,5 +64,31 @@ describe("callback data stays within 64 bytes", () => {
     const buttons = [...all(inboxItemKeyboard(uuid, "new", 999_999_999) as never), ...all(inboxItemKeyboard(uuid, "drafted", 999_999_999) as never)];
     expect(buttons).toHaveLength(4);
     for (const data of buttons) expect(bytes(data)).toBeLessThanOrEqual(64);
+  });
+});
+
+describe("one action path (AC1.1)", () => {
+  const files = (dir: string): string[] =>
+    readdirSync(dir).flatMap((n) => {
+      const p = join(dir, n);
+      return statSync(p).isDirectory() ? (n === "locales" || n === "icons" ? [] : files(p)) : p.endsWith(".ts") ? [p] : [];
+    });
+  const root = join(import.meta.dir, "..", "src");
+  const surfaces = [...files(join(root, "frontends")), join(root, "engine", "web-channel.ts")];
+  const RULES = ["resolveEscalationDecision", "applyPlanAction", "applyAttentionAction", "controlTool", "sendInboxReply", "draftInboxReply", "claimDecision"];
+
+  test("no frontend and not the web channel imports a rule of the engine or keeps a map of resolvers", () => {
+    expect(surfaces.length).toBeGreaterThan(10);
+    for (const f of surfaces) {
+      const src = readFileSync(f, "utf8");
+      const imports = [...src.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from/g)].flatMap((m) => m[1]!.split(",").map((x) => x.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!));
+      for (const rule of RULES) expect({ f, rule, imported: imports.includes(rule) }).toMatchObject({ imported: false });
+      expect({ f, resolvers: /new Map<[^>]*resolve/i.test(src) }).toMatchObject({ resolvers: false });
+    }
+  });
+
+  test("the web channel has no per-kind card methods", () => {
+    const src = readFileSync(join(root, "engine", "web-channel.ts"), "utf8");
+    for (const m of ["resolveApproval", "planAction", "attentionAction", "answerDecision", "toolControl"]) expect(src).not.toMatch(new RegExp(`\\b${m}\\(`));
   });
 });

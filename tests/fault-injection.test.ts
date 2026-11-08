@@ -23,6 +23,7 @@ import { handleMessage } from "../src/engine/pipeline";
 import { launchLoop, type LoopDef } from "../src/engine/loops";
 import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import { consoleHeaders, csrfOf } from "./helpers/console-headers";
 
 const TOKEN = "123456:TESTTOKEN";
 const ADMIN = 42;
@@ -132,11 +133,12 @@ const brokenRegistry = (): Registry =>
 
 test("web: a route that throws answers 500 and is reported; a failed background send is reported, not thrown", async () => {
   const config = cfg();
+  const sessions = createSessionStore({ secret: "s", ttlSec: 100000 });
   const app = createWebApp({
     engine: { cfg: config, ledger: openLedger(":memory:"), registry: brokenRegistry(), meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:") },
     botToken: TOKEN,
     botUsername: "neo_bot",
-    sessions: createSessionStore({ secret: "s", ttlSec: 100000 }),
+    sessions,
     admin: openAdminStore(":memory:"),
     now: () => 1000,
   });
@@ -147,7 +149,7 @@ test("web: a route that throws answers 500 and is reported; a failed background 
   expect(state.status).toBe(500);
   expect(reported("web.request")[0]?.path).toBe("/api/state");
 
-  const msg = await app.fetch(new Request("http://neo.test/msg", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ text: "hello" }) }));
+  const msg = await app.fetch(new Request("http://neo.test/msg", { method: "POST", headers: consoleHeaders(cookie, csrfOf(sessions, cookie)), body: JSON.stringify({ text: "hello" }) }));
   expect(msg.status).toBe(200);
   await tick();
   expect(reported("web.send").length).toBe(1);

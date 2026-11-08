@@ -4,6 +4,7 @@
 // `# comment` is not a heading). Every other line is worker Markdown, rendered for the web target and
 // toned by its leading priority accent (priority.ts) or marker. Deterministic: no AI, no I/O.
 import { codeBlock, mdToHtml } from "./format";
+import { splitPublicationReason } from "./governor";
 
 export type LineTone = "tool" | "result" | "error" | "warn" | "done" | "approval" | "info" | "";
 
@@ -42,6 +43,8 @@ function outputLang(s: string): string {
 /** A governor reason (auto-approval note or escalation card): a shell command as a bash block, a
  *  path as inline code, anything else as escaped text. */
 export function reasonHtml(reason: string): string {
+  const publication = splitPublicationReason(reason);
+  if (publication) return `${esc(publication.sentence)}${codeBlock(publication.command, "bash")}`;
   const shell = /^(risky shell command): ([\s\S]+)$/.exec(reason);
   if (shell) return `${esc(shell[1]!)}${codeBlock(shell[2]!, "bash")}`;
   const write = /^(file write outside the project folder): ([\s\S]+)$/.exec(reason);

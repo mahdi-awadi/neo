@@ -187,3 +187,23 @@ test("worker prose that starts with 🔧 or ↳ is not mistaken for a step line"
   expect(feedLine("🔧 send_file: report.md").tone).toBe("tool");
   expect(feedLine("🔧 Bash: cat > x <<EOF\n# c\nEOF").tone).toBe("tool"); // a shell command may span lines
 });
+
+test("reasonHtml shows the command of a reason built by publicationReason as a bash block", async () => {
+  const { publicationReason, splitPublicationReason } = await import("../src/engine/governor");
+  const { reasonHtml } = await import("../src/engine/feed-line");
+  const reason = publicationReason("git push", "git push origin dev && echo <done>");
+  expect(splitPublicationReason(reason)).toMatchObject({ command: "git push origin dev && echo <done>" });
+  expect(reason).toBe("git push needs fresh explicit operator approval for this action and downstream CI/CD effects; the 2026-11-03 policy supersedes prior standing publication/deploy permissions. Local edits/tests/commits remain allowed. git push origin dev && echo <done>");
+  const html = reasonHtml(reason);
+  expect(html).toContain("git push needs fresh explicit operator approval");
+  expect(html).toContain('data-lang="bash"');
+  expect(html).toContain("echo &lt;done&gt;");
+  expect(html).not.toContain("<done>");
+  // The sentence of a GitHub write names the workflows it can start; the split still finds its command.
+  const write = publicationReason("GitHub write", "gh pr comment 4 --body hi");
+  expect(splitPublicationReason(write)).toEqual({ sentence: expect.stringContaining("can start GitHub workflows."), command: "gh pr comment 4 --body hi" });
+  // Any other reason is untouched.
+  expect(splitPublicationReason("risky shell command: rm -rf x")).toBeUndefined();
+  expect(splitPublicationReason(publicationReason("git push", "").trimEnd())).toBeUndefined();
+  expect(reasonHtml("risky shell command: ls")).toContain("risky shell command");
+});

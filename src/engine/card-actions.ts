@@ -165,6 +165,9 @@ function actionName(a: CardAction): string {
 }
 
 const ANSWER_FACT_CHARS = 200;
+/** The most questions and options per question a picks answer may name (a structured ask is far smaller). */
+const MAX_PICK_QUESTIONS = 20;
+const MAX_PICK_OPTIONS = 50;
 
 const fail = (outcome: Outcome, code: ResultCode, detail?: string): HandlerResult => ({ outcome, code, ...(detail ? { detail } : {}) });
 const isId = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 128;
@@ -186,7 +189,7 @@ function fieldProblem(a: CardAction): string | undefined {
         return !t || t.length > TELEGRAM_MAX ? `an answer is 1–${TELEGRAM_MAX} characters` : undefined;
       }
       if ("option" in x) return Number.isInteger(x.option) && (x.option as number) >= 0 ? undefined : "option";
-      if ("picks" in x) return Array.isArray(x.picks) && x.picks.every((q) => Array.isArray(q) && q.every((o) => Number.isInteger(o))) ? undefined : "picks";
+      if ("picks" in x) return Array.isArray(x.picks) && x.picks.length <= MAX_PICK_QUESTIONS && x.picks.every((q) => Array.isArray(q) && q.length <= MAX_PICK_OPTIONS && q.every((o) => Number.isInteger(o))) ? undefined : "picks";
       return x.acknowledge === true ? undefined : "acknowledge";
     }
     case "plan": {
@@ -203,6 +206,60 @@ function fieldProblem(a: CardAction): string | undefined {
     }
     default: return "kind";
   }
+}
+
+/** The console's request body as a `CardAction`, or the field that is wrong. Only the known fields are copied (an
+ *  extra key is dropped); the bounds are the ones `apply` checks, so a surface and the engine never disagree. */
+export function parseCardAction(body: unknown): CardAction | { error: string } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return { error: "body" };
+  const b = body as Record<string, unknown>;
+  const has = (...keys: string[]): string | undefined => keys.find((k) => b[k] === undefined);
+  let built: CardAction;
+  switch (b.kind) {
+    case "escalation": {
+      const missing = has("id", "verdict");
+      if (missing) return { error: missing };
+      built = { kind: "escalation", id: b.id as string, verdict: b.verdict as "allow" | "deny" };
+      break;
+    }
+    case "decision": {
+      if (b.id === undefined) return { error: "id" };
+      const x = b.answer;
+      if (typeof x !== "object" || x === null || Array.isArray(x)) return { error: "answer" };
+      const a = x as Record<string, unknown>;
+      const picked: Record<string, unknown> = {};
+      for (const k of ["text", "option", "picks", "acknowledge"]) if (k in a) picked[k] = a[k];
+      built = { kind: "decision", id: b.id as string, answer: picked as DecisionAnswer };
+      break;
+    }
+    case "plan": {
+      const missing = has("id", "version", "action");
+      if (missing) return { error: missing };
+      built = { kind: "plan", id: b.id as number, version: b.version as number, action: b.action as PlanAction, ...(b.stamp !== undefined ? { stamp: b.stamp as string } : {}), ...(b.text !== undefined ? { text: b.text as string } : {}) };
+      break;
+    }
+    case "attention": {
+      const missing = has("id", "action");
+      if (missing) return { error: missing };
+      built = { kind: "attention", id: b.id as number, action: b.action as AttentionAction, ...(b.stamp !== undefined ? { stamp: b.stamp as string } : {}) };
+      break;
+    }
+    case "tool": {
+      const missing = has("sessionId", "toolUseId", "action");
+      if (missing) return { error: missing };
+      built = { kind: "tool", sessionId: b.sessionId as string, toolUseId: b.toolUseId as string, action: b.action as "stop" | "background" };
+      break;
+    }
+    case "inbox": {
+      const missing = has("id", "action");
+      if (missing) return { error: missing };
+      built = { kind: "inbox", id: b.id as string, action: b.action as "draft" | "edit" | "send" | "delete", ...(b.stamp !== undefined ? { stamp: b.stamp as string } : {}), ...(b.text !== undefined ? { text: b.text as string } : {}) };
+      break;
+    }
+    default: return { error: "kind" };
+  }
+  const problem = fieldProblem(built);
+  return problem ? { error: `${built.kind}: ${problem}` } : built;
 }
 
 export function createCardActions(deps: CardActionsDeps): CardActions {

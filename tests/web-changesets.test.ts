@@ -21,6 +21,7 @@ import type { CsFacts } from "../src/engine/changeset-text";
 import type { ChangesetPlan } from "../src/engine/changeset-types";
 import type { CatalogEntry } from "../src/engine/catalog";
 import type { ChangesetsWeb } from "../src/frontends/web-changesets";
+import { csrfOf } from "./helpers/console-headers";
 
 const TOKEN = "123456:TEST";
 const HASH_A = "a".repeat(64);
@@ -82,7 +83,10 @@ function rig(o: { graph?: boolean; compat?: boolean } = {}) {
     const { session = true, ...rest } = init;
     cookie ??= await login();
     const headers = new Headers(rest.headers);
-    if (session) headers.set("cookie", cookie);
+    if (session) {
+      headers.set("cookie", cookie);
+      if (!headers.has("x-neo-csrf")) headers.set("x-neo-csrf", csrfOf(sessions, cookie));
+    }
     return app.fetch(new Request(`http://neo.test${path}`, { ...rest, headers }));
   };
   const post = (path: string, body: unknown, o: { session?: boolean; headers?: Record<string, string> } = {}) =>

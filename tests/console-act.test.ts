@@ -67,9 +67,9 @@ test("runAct: a network error or an empty reply still toasts (the fallback words
 test("the console sends every action through act(): no bare post() handler is left, and the shell has the toast region", () => {
   // Each POST of a button goes through the one helper; reads (loadState, threads) stay plain fetches.
   // Exempt: the composer's own send and attachment discard (it shows its own progress), and a project row's
-  // select, a navigation tap whose feedback is the view it opens.
-  const exempt = /"\/msg"|out\.body\)|"\/upload\/discard"|"\/select"/;
-  const bare = APP.split("\n").filter((l) => /\bpost\(/.test(l) && !/function post\(/.test(l) && !/act\(|runAct\(/.test(l) && !exempt.test(l));
+  // select, a navigation tap whose feedback is the view it opens, and cardAct's own request (the one card route).
+  const exempt = /"\/msg"|"\/api\/card-action"|out\.body\)|"\/upload\/discard"|"\/select"/;
+  const bare = APP.split("\n").filter((l) => /\bpost\(/.test(l) && !/function post\(/.test(l) && !/[aA]ct\(|runAct\(/.test(l) && !exempt.test(l));
   expect(bare).toEqual([]);
   expect(SHELL).toContain('id="toasts"');
   expect(SHELL).toMatch(/id="toasts"[^>]*aria-live="polite"/);

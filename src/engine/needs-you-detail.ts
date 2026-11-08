@@ -9,6 +9,10 @@ import { answerable, textAnswerRefusal } from "./decision-settle";
 import { parseRef, staleDecisionOf } from "./needs-you";
 import { planActions, planState, type PlanAction, type PlanState } from "./plans";
 import { attentionView, type AttentionItemView } from "./project-view";
+import { attentionStamp, planStamp } from "./card-actions";
+import { isEscalationRow } from "./decision-settle";
+import { reasonHtml } from "./feed-line";
+import type { AnswerVia } from "./ledger";
 
 export interface DecisionView {
   id: string;
@@ -26,6 +30,13 @@ export interface DecisionView {
   threadId?: number;
   createdAt: number;
   answer?: string;
+  /** A governor escalation (ADR-0102): true while a tool call waits on it; false for one a restart left behind. */
+  live?: boolean;
+  /** A governor escalation's reason as safe HTML (a command is a code block). */
+  html?: string;
+  /** Who closed it and when: shown as the card's last line (ADR-0102). */
+  answeredVia?: AnswerVia;
+  answeredAt?: number;
 }
 
 export interface PlanCardView {
@@ -38,6 +49,8 @@ export interface PlanCardView {
   /** The plan file as the worker wrote it (relative to the project), and its absolute path for /md-file. */
   path: string;
   file: string;
+  /** The card stamp the buttons carry (ADR-0102). */
+  stamp: string;
 }
 
 export type ItemDetail =
@@ -46,11 +59,15 @@ export type ItemDetail =
   | { type: "attention"; attention: AttentionItemView; linked?: Exclude<ItemDetail, { type: "attention" }> };
 
 export interface ItemDetailDeps {
-  ledger: Pick<Ledger, "decisionById" | "planByCard" | "attentionById" | "listPins" | "decisionSettleFactsByIds">;
+  ledger: Pick<Ledger, "decisionById" | "planByCard" | "attentionById" | "listPins" | "decisionSettleFactsByIds" | "openEscalationForSession" | "lastAppliedCardAction">;
+  /** True while the escalation desk holds a waiting tool call for the decision (absent: none is live). */
+  isLive?: (decisionId: string) => boolean;
 }
 
-function decisionView(d: DecisionRow, ledger: ItemDetailDeps["ledger"]): DecisionView {
+function decisionView(d: DecisionRow, deps: ItemDetailDeps): DecisionView {
+  const ledger = deps.ledger;
   const refusal = textAnswerRefusal(d, ledger);
+  const escalation = isEscalationRow(d, ledger);
   return {
     id: d.id,
     kind: d.kind,
@@ -64,6 +81,9 @@ function decisionView(d: DecisionRow, ledger: ItemDetailDeps["ledger"]): Decisio
     ...(d.cause?.threadId !== undefined ? { threadId: d.cause.threadId } : {}),
     createdAt: d.createdAt,
     ...(d.answer !== undefined ? { answer: d.answer } : {}),
+    ...(escalation ? { live: d.status === "open" && (deps.isLive?.(d.id) ?? false), html: reasonHtml(d.question) } : {}),
+    ...(d.answeredVia ? { answeredVia: d.answeredVia } : {}),
+    ...(d.answeredAt !== undefined ? { answeredAt: d.answeredAt } : {}),
   };
 }
 
@@ -71,13 +91,13 @@ function decisionDetail(deps: ItemDetailDeps, id: string): Exclude<ItemDetail, {
   const d = deps.ledger.decisionById(id);
   if (!d) return undefined;
   const p = deps.ledger.planByCard(d.id);
-  if (!p) return { type: "decision", decision: decisionView(d, deps.ledger) };
+  if (!p) return { type: "decision", decision: decisionView(d, deps) };
   return {
     type: "plan",
     decisionId: d.id,
     answerable: answerable(d),
     question: d.question,
-    plan: { id: p.id, version: p.version, title: p.title, project: p.project, state: planState(p), actions: planActions(p), path: p.path, file: join(p.folder, p.path) },
+    plan: { id: p.id, version: p.version, title: p.title, project: p.project, state: planState(p), actions: planActions(p), path: p.path, file: join(p.folder, p.path), stamp: planStamp(p) },
   };
 }
 
@@ -91,6 +111,9 @@ export function itemDetail(deps: ItemDetailDeps, ref: string, now: number): Item
   if (!r) return undefined;
   const pinned = deps.ledger.listPins().some((p) => p.ref === ref && p.state === "pinned");
   const stale = staleDecisionOf(r, deps.ledger);
-  const linked = stale ? decisionDetail(deps, stale) : undefined;
-  return { type: "attention", attention: attentionView(r, now, pinned), ...(linked ? { linked } : {}) };
+  // A stuck approval opens the escalation its session waits on (the open one, if the session asked more than once).
+  const stuck = r.kind === "approval_stuck" ? deps.ledger.openEscalationForSession(r.key)?.id : undefined;
+  const linkTo = stale ?? stuck;
+  const linked = linkTo ? decisionDetail(deps, linkTo) : undefined;
+  return { type: "attention", attention: attentionView(r, now, pinned, attentionStamp(r, deps.ledger.lastAppliedCardAction(`att:${r.id}`)?.id ?? 0, now)), ...(linked ? { linked } : {}) };
 }
