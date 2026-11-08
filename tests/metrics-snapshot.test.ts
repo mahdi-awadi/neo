@@ -411,3 +411,106 @@ test("A.14 the snapshot's verified numbers take an order's tokens from the journ
   expect(v.totalTokens).toBe(100 + 10); // j1 from the journal, j2 from its outcome
   expect(v.uncorrected).toBe(1);
 });
+
+// ── W5 T30 (S.6): deploy metrics ─────────────────────────────────────────────────────────────────────────────
+import type { DeployManifest } from "../src/engine/deploy-types";
+
+const MIN = 60_000;
+function deployFixture() {
+  const { ledger, db } = fixture();
+  let n = 0;
+  const m = { images: {} } as unknown as DeployManifest;
+  // Seeds a row at `at`, approved at `appr`, then moves it through `path`, the last step at `end`.
+  const seed = (
+    at: number,
+    path: Array<[string, Record<string, unknown>?]>,
+    o: { kind?: "deploy" | "rollback"; appr?: number; end?: number } = {},
+  ) => {
+    const ins = ledger.insertProposal(
+      { project: `shop${n}`, folder: "/f", env: "prod", host: "h", kind: o.kind ?? "deploy", state: "proposed", manifest: m, manifestHash: "h", proposalKey: `k${n++}`, sha: "s", digests: {}, migrationCompat: "expand" as never, breakGlass: false, proposedBy: "neo" },
+      at,
+    );
+    const row = "row" in ins ? ins.row : ins.existing;
+    let from = "proposed";
+    for (const [to, patch] of path) {
+      expect(ledger.transitionDeploy(row.id, [from as never], to as never, { ...(to === "approved" ? { approvedAt: o.appr ?? at } : {}), ...(patch as object) }, o.end ?? at)).toBe(true);
+      from = to;
+    }
+    return row.id;
+  };
+  const state = (id: number, from: string, to: string, at: number) => ledger.recordEvent("deploy_state", { at, data: { id, from, to } });
+  return { ledger, db, seed, state };
+}
+const WEEK1 = Date.UTC(2026, 9, 26); // Monday 2026-10-26
+const WEEK2 = Date.UTC(2026, 10, 2); // Monday 2026-11-02
+
+test("S.6 a ledger with no deploy rows has no deploy block and the text is unchanged", () => {
+  const { db } = deployFixture();
+  const s = metricsSnapshot(db, WEEK1, NOW);
+  expect("deploy" in s).toBe(false);
+  expect(renderText(s)).not.toContain("deploys");
+});
+
+test("S.6 deploys per week by state, change failure rate, minutes to live", () => {
+  const { db, seed } = deployFixture();
+  const a = ["approved"] as [string];
+  seed(WEEK1 + 1000, [a, ["deploying", { step: "up" }], ["verifying", { step: "window2" }], ["live", { endedAt: WEEK1 + 40 * MIN }]], { appr: WEEK1 + 10 * MIN, end: WEEK1 + 40 * MIN }); // 30 min
+  seed(WEEK1 + 2000, [a, ["deploying", { step: "up" }], ["verifying", { step: "window1" }], ["live"]], { appr: WEEK1 + 100 * MIN, end: WEEK1 + 120 * MIN }); // 20 min
+  seed(WEEK2 + 1000, [a, ["deploying", { step: "up" }], ["verifying", { step: "window1" }], ["rolling_back"], ["rolled_back"]]); // failed, reached up
+  seed(WEEK2 + 2000, [a, ["deploying", { step: "migrate" }], ["needs_operator"]]); // never reached up: not counted
+  seed(WEEK2 + 3000, [a, ["deploying", { step: "up" }], ["failed"]]); // failed after up started
+  seed(WEEK2 + 4000, [["rejected"]]);
+  seed(WEEK2 + 5000, [a, ["deploying", { step: "up" }], ["verifying", { step: "window1" }], ["live"]], { kind: "rollback" }); // a rollback row: not a change
+  const d = metricsSnapshot(db, WEEK1, NOW).deploy!;
+  expect(d.weeks.map((w) => w.week)).toEqual(["2026-10-26", "2026-11-02"]);
+  expect(d.weeks[0]!.byState).toEqual({ live: 2 });
+  expect(d.weeks[1]!.byState).toEqual({ failed: 1, needs_operator: 1, rejected: 1, rolled_back: 1 }); // the rollback row is not a deploy
+  expect(d.total.byState.live).toBe(2);
+  expect(d.reachedUp).toBe(4); // live, live, rolled_back, failed-at-up
+  expect(d.failedAfterUp).toBe(2);
+  expect(d.changeFailureRate).toBe(0.5);
+  expect(d.medianMinutesToLive).toBe(25); // 30 and 20
+  expect(d.rollbackRows).toBe(1);
+});
+
+test("S.6 no deploy reached up: the rate is null, not 0", () => {
+  const { db, seed } = deployFixture();
+  seed(WEEK1 + 1000, [["rejected"]]);
+  const d = metricsSnapshot(db, WEEK1, NOW).deploy!;
+  expect(d.changeFailureRate).toBeNull();
+  expect(d.medianMinutesToLive).toBeNull();
+  expect(d.meanMinutesNeedsOperatorToResolved).toBeNull();
+});
+
+test("S.6 needs_operator to resolved, automatic rollbacks and refusals come from the events", () => {
+  const { ledger, db, seed, state } = deployFixture();
+  const id1 = seed(WEEK1 + 1000, [["approved"]]);
+  const id2 = seed(WEEK1 + 2000, [["approved"]]);
+  state(id1, "verifying", "needs_operator", WEEK1 + 10 * MIN);
+  state(id1, "needs_operator", "live", WEEK1 + 40 * MIN); // 30
+  state(id2, "deploying", "needs_operator", WEEK1 + 100 * MIN);
+  state(id2, "needs_operator", "rolling_back", WEEK1 + 110 * MIN); // 10
+  state(id1, "verifying", "rolling_back", WEEK1 + 200 * MIN); // automatic
+  state(id2, "needs_operator", "rolling_back", WEEK1 + 300 * MIN); // by the operator: not automatic
+  state(id2, "deploying", "needs_operator", WEEK1 + 400 * MIN); // still open: not in the mean
+  ledger.recordEvent("deploy_refused", { at: WEEK1 + 5, data: { reason: "A deploy is already open." } });
+  ledger.recordEvent("deploy_refused", { at: WEEK1 + 6, data: { reason: "A deploy is already open." } });
+  ledger.recordEvent("deploy_refused", { at: WEEK1 + 7, data: { reason: "The host is frozen." } });
+  ledger.recordEvent("deploy_refused", { at: WEEK1 - 7, data: { reason: "before the window" } });
+  const d = metricsSnapshot(db, WEEK1, NOW).deploy!;
+  expect(d.meanMinutesNeedsOperatorToResolved).toBe(20);
+  expect(d.automaticRollbacks).toBe(1);
+  expect(d.refusedByReason).toEqual({ "A deploy is already open.": 2, "The host is frozen.": 1 });
+});
+
+test("S.6 the text carries the deploy lines and --json is the same data", () => {
+  const { db, seed } = deployFixture();
+  seed(WEEK1 + 1000, [["approved"], ["deploying", { step: "up" }], ["verifying", { step: "window1" }], ["live"]], { appr: WEEK1, end: WEEK1 + 12 * MIN });
+  const s = metricsSnapshot(db, WEEK1, NOW);
+  const text = renderText(s);
+  expect(text).toContain("deploys per week");
+  expect(text).toContain("2026-10-26");
+  expect(text).toContain("change failure rate 0%");
+  expect(text).toContain("12.0 min approved to live");
+  expect(JSON.parse(JSON.stringify(s)).deploy).toEqual(s.deploy);
+});

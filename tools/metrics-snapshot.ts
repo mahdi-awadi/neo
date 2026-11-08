@@ -68,7 +68,30 @@ export interface Snapshot {
   why: WhyMetrics | null;
   /** The spend journal's numbers (W4, spec 11.5); absent on a ledger with no `spend` table or no rows. */
   spend?: SpendMetrics;
+  /** The deploy numbers (W5, spec 10.5); absent on a ledger with no `deploys` table or no deploy rows in the window. */
+  deploy?: DeployMetrics;
   note?: string;
+}
+export interface DeployMetrics {
+  /** Deploys (kind `deploy`) created in the window, per UTC week (the Monday's date), by their state now. */
+  weeks: Array<{ week: string; byState: Record<string, number> }>;
+  total: { deploys: number; byState: Record<string, number> };
+  /** Deploys decided after `up` started: `live`, or one of the failure states below. */
+  reachedUp: number;
+  /** `rolled_back`, `rollback_failed`, `needs_operator` and `failed`, among those that reached `up`. */
+  failedAfterUp: number;
+  /** failedAfterUp / reachedUp; null with none reached `up`. */
+  changeFailureRate: number | null;
+  /** Median minutes from approval to `live`; null with none live. */
+  medianMinutesToLive: number | null;
+  /** Mean minutes from entering `needs_operator` to leaving it (events in the window); null with none left. */
+  meanMinutesNeedsOperatorToResolved: number | null;
+  /** Rollbacks the engine started itself (a deploy went `deploying`/`verifying` to `rolling_back`). */
+  automaticRollbacks: number;
+  /** Rows of kind `rollback` (not counted as deploys above). */
+  rollbackRows: number;
+  /** Refused proposals (`deploy_refused` events) by the plain-words reason. */
+  refusedByReason: Record<string, number>;
 }
 export interface SpendStats {
   /** Journal tokens (input + output + cache read + cache write); with `--corrected`, plus the old `dispatch_end` tokens booked again. */
@@ -334,6 +357,81 @@ function spendOf(db: Database, since: number, until: number, corrected: boolean)
   };
 }
 
+/** Steps at or after `up` started; a deploy that stopped earlier never changed the running services. */
+const UP_STEPS = new Set(["up", "window1", "window2", "rb_up", "rb_window"]);
+const FAILED_STATES = new Set(["rolled_back", "rollback_failed", "needs_operator", "failed"]);
+const middle = (xs: number[]): number => {
+  const a = [...xs].sort((x, y) => x - y);
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2;
+};
+/** The Monday (UTC) of a time, as YYYY-MM-DD. */
+const weekOf = (at: number): string => dayOf(at - ((new Date(at).getUTCDay() + 6) % 7) * DAY_MS);
+
+/** The W5 numbers (spec 10.5) over a read-only handle; the same rows `ledger.deployMetrics` reads. A deploy
+ *  "reached up" when it is `live` or failed at/after the `up` step; one still running is not decided yet. */
+function deployOf(db: Database, since: number, until: number): DeployMetrics | undefined {
+  if (!hasTable(db, "deploys")) return undefined;
+  const rows = db
+    .query(`SELECT kind, state, step, created_at AS createdAt, approved_at AS approvedAt, ended_at AS endedAt, updated_at AS updatedAt FROM deploys WHERE created_at >= ? AND created_at <= ? ORDER BY id`)
+    .all(since, until) as Array<{ kind: string; state: string; step: string | null; createdAt: number; approvedAt: number | null; endedAt: number | null; updatedAt: number }>;
+  if (rows.length === 0) return undefined;
+  const weeks = new Map<string, Record<string, number>>();
+  const total: Record<string, number> = {};
+  let deploys = 0, rollbackRows = 0, reachedUp = 0, failedAfterUp = 0;
+  const toLive: number[] = [];
+  for (const r of rows) {
+    if (r.kind !== "deploy") {
+      rollbackRows++;
+      continue;
+    }
+    deploys++;
+    const w = weeks.get(weekOf(r.createdAt)) ?? {};
+    weeks.set(weekOf(r.createdAt), w);
+    w[r.state] = (w[r.state] ?? 0) + 1;
+    total[r.state] = (total[r.state] ?? 0) + 1;
+    if (r.state === "live") {
+      reachedUp++;
+      if (r.approvedAt !== null) toLive.push(((r.endedAt ?? r.updatedAt) - r.approvedAt) / MINUTE_MS);
+    } else if (FAILED_STATES.has(r.state) && (r.state === "rolled_back" || r.state === "rollback_failed" || (r.step !== null && UP_STEPS.has(r.step)))) {
+      reachedUp++;
+      failedAfterUp++;
+    }
+  }
+  const sortObj = (o: Record<string, number>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
+
+  const open = new Map<number, number>();
+  const resolved: number[] = [];
+  const auto = new Set<number>();
+  for (const e of db.query(`SELECT at, data FROM events WHERE kind = 'deploy_state' AND at >= ? AND at <= ? ORDER BY at, rowid`).all(since, until) as Array<{ at: number; data: string | null }>) {
+    const d = parse(e.data);
+    if (typeof d.id !== "number") continue;
+    if (d.to === "needs_operator" && !open.has(d.id)) open.set(d.id, e.at);
+    else if (d.from === "needs_operator" && open.has(d.id)) {
+      resolved.push((e.at - open.get(d.id)!) / MINUTE_MS);
+      open.delete(d.id);
+    }
+    if (d.to === "rolling_back" && (d.from === "deploying" || d.from === "verifying")) auto.add(d.id);
+  }
+  const refusedByReason: Record<string, number> = {};
+  for (const e of db.query(`SELECT data FROM events WHERE kind = 'deploy_refused' AND at >= ? AND at <= ? ORDER BY rowid`).all(since, until) as Array<{ data: string | null }>) {
+    const reason = typeof parse(e.data).reason === "string" ? (parse(e.data).reason as string) : "unknown";
+    refusedByReason[reason] = (refusedByReason[reason] ?? 0) + 1;
+  }
+  return {
+    weeks: [...weeks].sort(([a], [b]) => a.localeCompare(b)).map(([week, byState]) => ({ week, byState: sortObj(byState) })),
+    total: { deploys, byState: sortObj(total) },
+    reachedUp,
+    failedAfterUp,
+    changeFailureRate: reachedUp ? failedAfterUp / reachedUp : null,
+    medianMinutesToLive: toLive.length ? middle(toLive) : null,
+    meanMinutesNeedsOperatorToResolved: resolved.length ? resolved.reduce((a, b) => a + b, 0) / resolved.length : null,
+    automaticRollbacks: auto.size,
+    rollbackRows,
+    refusedByReason: sortObj(refusedByReason),
+  };
+}
+
 /** The W7 numbers over a read-only handle. The ledger's own methods bind a writable handle (and migrate), so the
  *  tool reads the same tables here. */
 function whyOf(db: Database, since: number, until: number, x: WhyExtras): WhyMetrics | null {
@@ -445,6 +543,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
       return undefined; // a ledger older than v23, or a table the tool cannot read: no spend block
     }
   })();
+  const deploy = deployOf(db, sinceMs, nowMs);
   return {
     since: dayOf(sinceMs),
     until: dayOf(nowMs),
@@ -462,6 +561,7 @@ export function metricsSnapshot(db: Database, sinceMs: number, nowMs: number, ex
     depOldestDays: pr.depOldestDays ?? null,
     why: whyOf(db, sinceMs, nowMs, extras),
     ...(spend ? { spend } : {}),
+    ...(deploy ? { deploy } : {}),
     ...(pr.available ? {} : { note: NOTE }),
   };
 }
@@ -503,7 +603,20 @@ export function renderText(s: Snapshot): string {
   }
   if (s.why) lines.push(...renderWhy(s.why));
   if (s.spend) lines.push(...renderSpend(s.spend));
+  if (s.deploy) lines.push(...renderDeploy(s.deploy));
   return lines.join("\n");
+}
+
+function renderDeploy(m: DeployMetrics): string[] {
+  const states = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k}=${v}`).join(" ") || "-";
+  const refused = Object.entries(m.refusedByReason);
+  return [
+    "deploys per week (by state now):",
+    ...m.weeks.map((w) => `  ${w.week}: ${states(w.byState)}`),
+    `  TOTAL: ${m.total.deploys} deploys, ${states(m.total.byState)}${m.rollbackRows ? ` (+${m.rollbackRows} rollback rows)` : ""}`,
+    `  change failure rate ${pct(m.changeFailureRate)} (${m.failedAfterUp}/${m.reachedUp} reached up) · ${f(m.medianMinutesToLive, 1)} min approved to live (median) · ${f(m.meanMinutesNeedsOperatorToResolved, 1)} min needs_operator to resolved (mean) · ${m.automaticRollbacks} automatic rollbacks`,
+    ...(refused.length ? [`  refused proposals: ${refused.map(([r, n]) => `${n}x ${r}`).join("; ")}`] : []),
+  ];
 }
 
 function renderSpend(m: SpendMetrics): string[] {

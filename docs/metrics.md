@@ -54,6 +54,23 @@ so they are not added again). An order with no journal rows keeps the outcome's 
 the window mixes both, `verified.uncorrected` counts the second kind and `verifiedLine` ends with
 "N uncorrected"; a window with only one kind has no such field.
 
+**Deploy numbers** (WCCA W5, ADR-0096, spec 10.5). From the `deploys` table and the `deploy_state` and `deploy_refused`
+events, read-only, in the snapshot's `deploy` object (also a text block). The block is absent when the window has no
+deploy rows. Only rows of kind `deploy` count as deploys; `rollback` rows are counted apart (`rollbackRows`).
+
+- `weeks`, `total`: deploys created in the window per UTC week (the Monday's date), by the state they are in now.
+- `reachedUp`: deploys that are `live`, or that failed after `up` started. A deploy that stopped at `preflight`,
+  `pull`, `backup` or `migrate` never changed the running services, so it is not counted. A deploy still running is
+  not counted yet.
+- `failedAfterUp`: of those, the ones in `rolled_back`, `rollback_failed`, `needs_operator` or `failed`.
+- `changeFailureRate`: `failedAfterUp` divided by `reachedUp`; `null` when none reached `up`.
+- `medianMinutesToLive`: median of (end of the deploy minus its approval time) over the `live` deploys.
+- `meanMinutesNeedsOperatorToResolved`: mean time from the `deploy_state` event that entered `needs_operator` to the
+  next event that left it. A deploy still waiting is not in the mean.
+- `automaticRollbacks`: deploys that went from `deploying` or `verifying` to `rolling_back` (the engine's own
+  decision). A rollback the operator chose from `needs_operator` is not counted.
+- `refusedByReason`: `deploy_refused` events by their reason text.
+
 **Replay cohorts** (spec 10, 11.3). `bun tools/replay.ts cohort add|list|remove` and `report <cohort> [--batch <id>]
 [--json]` work on the ledger (`--ledger <path>`); `report` is read-only and prints the same data as `/replay report`.
 A batch never starts from the tool: `/replay run <cohort> [label]` is admin only, needs `replay.enabled`, and spends tokens.
