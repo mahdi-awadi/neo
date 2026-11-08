@@ -151,7 +151,7 @@ describe("daemon wiring (source)", () => {
     // Both frontends answer through the one action path, which owns the engine-decision call (ADR-0102).
     expect(readFileSync(new URL("../src/engine/card-actions.ts", import.meta.url), "utf8")).toContain("answerEngineDecision(");
     expect(telegram).toContain("cards.apply(");
-    expect(webChannel).toContain("cards.apply(");
+    expect(web).toContain("cards.apply(");
   });
   test("boot: resendClaimed and the pending-round submit run through bootPrReconcile, contained", () => {
     expect(daemon.match(/bootPrReconcile\(/g)?.length).toBe(1);
