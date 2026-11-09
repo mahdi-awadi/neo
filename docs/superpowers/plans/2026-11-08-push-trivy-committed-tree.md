@@ -1,5 +1,7 @@
 # Push Trivy Committed-Tree Implementation Plan
 
+> **Permission update (2026-11-09):** Publication authorization statements below are historical and superseded. This docs audit permits local edits, tests and commits only. Git push/merge/pull, workflow launches/retries, image or artifact publication, deployment and remote CI configuration changes require fresh explicit operator approval.
+
 > **For agentic workers:** Use superpowers:subagent-driven-development or superpowers:executing-plans task by task. The lead reviews, verifies and commits.
 
 **Goal:** Bind push-layer Trivy findings to every complete committed tree being published and resolve #1289's proven scan-scope defect without weakening any gate.

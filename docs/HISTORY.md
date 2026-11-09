@@ -1682,3 +1682,37 @@ exception messages are dropped, not redacted. The GlitchTip tracker is an incide
 error type and route). Off by default: `observability.enabled` false, `prodTelemetry` `never`. Config: `observability` and the
 tracker fields of `incidents.sources` in `docs/CONFIG.md`; tool card `docs/tools/telemetry.md`. Only tested against a fake HTTP
 server, not a real Grafana or GlitchTip.
+
+
+## 2026-11-08 — Worker internet, recovery, console space and publication scan scope
+
+The following changes are committed locally; activation in the running daemon and publication are unverified.
+
+- **Own-work internet:** new own-work workers default to public networking independently of their filesystem
+  policy. Malformed configuration disables networking; customer/ingress restrictions survive fresh-order handoffs.
+  Codex uses its managed public proxy with private/local destinations disabled; Docker access remains an explicit,
+  separate privilege. ADR-0106 supersedes ADR-0105's project-only network opt-in. The governed-Claude fallback for
+  public read-only requests is additional uncommitted work, not part of this committed implementation.
+  See [ADR-0106](adr/0106-own-work-workers-have-public-internet-with-independent-filesystem-policy.md) and
+  [worker internet policy](CONFIG.md#worker-internet-policy).
+- **Console space:** Pinned and Running now each collapse independently to a thin title/count row. Each choice
+  persists in local storage across reloads; updates preserve header focus and list scroll position. EN and AR
+  browser coverage is in `tests/console-panels.e2e.test.ts`.
+- **Dispatch recovery and loop alerts:** identical tool input with changing output counts as polling; bounded
+  Bash waits skip the repeated-tool counter, while changing wait output resets the digest fingerprint. Alerts
+  distinguish repeated tools from no new commit/note. Fresh operator dispatches carry fixed recovery guidance
+  after a failed/stalled run or an explicit unreported/stale verdict; the guidance grants no new permissions.
+  See [recovery spec](superpowers/specs/2026-11-08-dispatch-recovery-notice.md) and
+  [dispatch settings](CONFIG.md).
+- **Command completion:** timeout/abort retains captured output and settles readers after the direct child exits,
+  even if descendants retain inherited pipes. Process-group cleanup remains; ordinary successful output still
+  drains. Pre-aborted commands spawn no child and do not fabricate a timeout. See `runCommand` in
+  [configuration](CONFIG.md) and `tests/run-command.test.ts`.
+- **Updater transport:** MCP probe write/flush/read failures return a failed probe and clean up without an
+  unhandled rejection or waiting on stream cancellation. See `src/engine/update-sys.ts` and
+  `tests/update-sys.test.ts`.
+- **Publication scanning:** push Trivy scans complete committed trees for all positive revisions, using Git
+  object bytes rather than working files, ignore/export rules or checkout filters. Snapshot failures block the
+  push; other scan layers retain their existing scope. Installed-kit activation remains a separate requirement.
+  See [ADR-0104](adr/0104-push-trivy-scans-the-complete-committed-trees-being-published.md) and
+  [security checks](security-checks.md).

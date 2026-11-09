@@ -1,5 +1,7 @@
 # Preserve CCR's abnormal-run recovery notice
 
+> **Permission update (2026-11-09):** Publication authorization statements below are historical and superseded. This docs audit permits local edits, tests and commits only. Git push/merge/pull, workflow launches/retries, image or artifact publication, deployment and remote CI configuration changes require fresh explicit operator approval.
+
 The authorized branch consolidation must retain the distinct recovery behavior in CCR commit `aa18f751cb31c975361b0c8515d2de3fbc8d73e7` without restoring its obsolete brief assembly, ledger schema, or fixed 2,000-character verbatim limit. Execution is covered by the operator's branch-consolidation order.
 
 ## Existing seam and decision

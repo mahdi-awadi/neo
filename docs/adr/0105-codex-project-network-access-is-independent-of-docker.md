@@ -1,6 +1,6 @@
 # ADR-0105: Codex project network access is independent of Docker
 
-Status: accepted for the authorized local #1290 repair, 2026-11-08; activation and publication gates remain outstanding.
+Status: superseded by ADR-0106 for the project-only opt-in/default-deny policy, 2026-11-08. Originally accepted for the local #1290 repair; activation and publication gates remain outstanding.
 
 Amendment: [ADR-0106](0106-own-work-workers-have-public-internet-with-independent-filesystem-policy.md) supersedes the project-only opt-in/default-deny policy under the operator's later explicit all-own-work-internet order. The literal serialization, Docker independence and activation-evidence reasoning remain relevant.
 

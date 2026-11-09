@@ -1,16 +1,14 @@
 # Neo
 
-Neo is a personal work **engine**. You give it an order ("open this project and do X"); it opens
-the project as a headless coding-agent worker (Claude Agent SDK by default, OpenAI Codex SDK
-optionally), governs the work deterministically, and streams progress back over a channel (Telegram
-first). No `cd`, no terminal, no tmux.
+Neo is a personal work **engine**: an order opens a headless coding-agent worker (Claude Agent SDK
+by default, OpenAI Codex SDK optionally). It governs work deterministically and streams progress
+over a channel (Telegram first). No `cd`, no terminal, no tmux.
 
 **Core principle:** AI *decides*, anywhere it helps (operator, 2026-10-28): a worker, the chief of staff
 picking a lane, a judge (Claude, Jev or ScaleDown; provider in config). The engine *acts, governs and
 enforces* every decision deterministically, failing closed. Customer-tainted input never reaches Claude.
 
-Neo is the clean successor to **operant** (at `/home/operant`). Same goals, rebuilt on the Agent
-SDK so the old tmux/socket/scraper spine is gone.
+Neo succeeds **operant** (`/home/operant`) on the Agent SDK, dropping the tmux/socket/scraper spine.
 
 ## Architecture (three layers)
 
@@ -68,18 +66,15 @@ Phase 4 (finance/board). Keep building **phase by phase, TDD**, per `MVP-PLAN.md
 - **Follow `MVP-PLAN.md`** in order. Write the failing test first, then the minimal code (TDD).
   `bunx tsc --noEmit` + `bun test` must be green before any task is "done." Commit per logical piece.
 - **Port the proven code from `/home/operant`** — don't rebuild it: `store.ts` → `ledger.ts`,
-  `finance.ts`, `frontends/telegram.ts`, the `config.ts` precedence pattern, the risk keywords from
+  `finance.ts`, `/home/operant/frontends/telegram.ts`, the `config.ts` precedence pattern, risk keywords from
   `autopilot-risk.ts`. **Do NOT port** `screen-manager.ts`, `shim.ts`, `socket-server.ts`,
   `autopilot.ts`, `autopilot-parser.ts` — they exist only to puppet the interactive CLI and are
   deleted by design.
-- **Verified Agent SDK surface** (https://code.claude.com/docs/en/agent-sdk/typescript): package
-  `@anthropic-ai/claude-agent-sdk`; entry `query({ prompt, options })`; key options `cwd`,
-  `settingSources: ["user","project"]` (`user` loads `~/.claude` plugins/skills, `project` loads the
-  folder's CLAUDE.md/.mcp.json/settings), `skills: "all"` (the one switch that turns skills on),
-  `systemPrompt: { type:"preset", preset:"claude_code" }`, `permissionMode`, `canUseTool`,
-  `mcpServers`, `resume`. The async generator yields `{ type: "assistant" | "result" | "system" |
-  ... }`. The full shape is documented in `src/engine/session-runner.ts` (SDK findings:
-  `docs/sdk-notes.md`).
+- **Verified Agent SDK surface:** `@anthropic-ai/claude-agent-sdk`, `query({ prompt, options })`.
+  Load user/project settings and all skills; use the Claude Code system preset, `canUseTool`,
+  MCP servers and resume. User settings load `~/.claude` plugins/skills; project settings load its
+  CLAUDE.md/.mcp.json/settings. Full options and event shapes: `src/engine/session-runner.ts` and
+  `docs/sdk-notes.md`; upstream: https://code.claude.com/docs/en/agent-sdk/typescript.
 
 ## Engineering baseline (operator hard rule, 2026-09-18 — every project, every dispatch brief)
 
@@ -96,9 +91,8 @@ Code that is not industry-standard is a **failure / no-go**, even when it works:
 6. **Production-grade, tested code; the best technology** (not the quickest hack), the choice in an ADR. Plus:
    plan by order size (ADR-0072: big = rich plans + `planner`) and finish non-stop — ADR-0063, `standing-rules.ts`.
 
-Every dispatched worker gets this automatically: the dispatch preamble (`briefWithProjectDocs` in
-`src/engine/dispatch.ts`) carries it, because a worker sent into another folder loads *that*
-project's CLAUDE.md, never this one. Don't re-type it into briefs.
+The dispatch preamble (`briefWithProjectDocs` in `src/engine/dispatch.ts`) carries this baseline:
+workers in other folders load that project's CLAUDE.md. Don't re-type the baseline into briefs.
 
 ## Publication and CI/CD permission (operator, 2026-11-03)
 
@@ -150,39 +144,25 @@ runs in a digest-pinned Docker image; a missing Docker only warns.
 - Commits and PRs carry no AI attribution lines (operator, 2026-11-06); the global settings key
   `attribution` (`~/.claude/settings.json`) enforces it.
 
-## Workflow patterns (field notes — only what fits Neo)
+## Workflow patterns
 
-Distilled from how expert agent-coders work. The tool-specific bits (Cursor/Codex cloud agents,
-Greptile) are noted but not adopted; these principles are:
-
-- **Skillify anything done more than once.** A recurring task (review pass, release check, a port)
-  becomes a skill/command, not a re-typed prompt. Keep leaning on `superpowers` skills.
-- **Loops & automations ARE Neo's product model.** An *automation* = `trigger → prompt`; a *loop* =
-  `trigger → repeated action → goal` (stops when the goal is met). That is exactly the company-engine
-  autonomy: a department is *triggered* (cron / board event) → *acts* (works a board task via an SDK
-  worker) → until a *goal* (task done / board drained). Design the scheduler around this
-  trigger/action/goal shape. Loops worth stealing: nightly **docs-sweep** (sync docs to the day's
-  diff), nightly **error-sweep** (scan logs → fix → record), a **coverage** loop (write tests until
-  green).
-- **Quality flywheel: tests + docs + logs, always green.** TDD covers tests. Also keep docs synced to
-  the code (don't let them drift) and log enough that an agent can diagnose any failure from logs
-  alone. Cheap, compounding.
-- **Be concise.** Short, plain-English summaries of what changed — never essays (Neo's progress too).
-- **Parallelism needs isolation.** Many agents on one repo conflict → git worktrees per agent (Neo's
-  concurrent sessions already isolate by folder). Agent-scale merge/deploy is genuinely unsolved —
-  batch and be patient. **Worktree folders are temporary** (operator, 2026-10-05): make one only when
-  it is needed or clearly the best option, and `git worktree remove` it as soon as the task is done.
-  The branch stays; the folder goes. `/home/neo` is the only permanent Neo folder.
+- **Skillify recurring work.** Turn repeated reviews, release checks and ports into skills/commands;
+  use the existing `superpowers` skills.
+- **Loops are the product model.** Automation: `trigger → prompt`; loop: `trigger → action → goal`.
+  Schedule departments by that shape. Docs-sweep syncs the day's diff; error-sweep diagnoses logs;
+  coverage loops write tests until green. Keep tests, docs and diagnostic logs current.
+- **Be concise.** Use short, plain-English summaries, including progress reports.
+- **Isolate parallel work in worktrees.** Batch merges/deploys carefully. Create a worktree only
+  when needed or clearly best; remove its folder with `git worktree remove` as soon as work is done
+  (operator, 2026-10-05). Keep the branch; `/home/neo` is the only permanent Neo folder.
 
 ## Why these decisions (so you don't relitigate them)
 
-- **New project, not an evolution of operant:** operant's spine (socket-server + shim + tmux +
-  Ink-scraper) inverts under the SDK model. Building clean and porting only the proven, model-
-  agnostic modules avoids carrying dead abstractions ("add the good" beats "subtract the bad").
+- **New project:** build clean on the SDK and port only proven, model-agnostic operant modules;
+  its socket-server/shim/tmux/scraper spine would carry dead abstractions.
 - **Agent SDK, not Managed Agents:** the SDK runs on *your* server against *your* `/home` folders,
   on *your* subscription. Managed Agents runs in a remote sandbox that can't see your files.
-- **Gemini for customers:** the Claude subscription is personal-use; customer-facing usage must not
-  draw on it.
+- **Gemini for customers:** customer-facing usage must not draw on the personal Claude subscription.
 - **Subscription use is confirmed compliant — DO NOT re-litigate (Anthropic support, 2026-06-20):**
   a personal, single-user, self-hosted Agent-SDK daemon — *including* scheduled/autonomous automation
   and client-*motivated* work (you own the output) — is "ordinary individual usage" covered by the Max
@@ -194,24 +174,21 @@ Greptile) are noted but not adopted; these principles are:
 
 ## Map
 
-- `MVP-PLAN.md` — the phased build plan. Phase 0 (scaffold) done; Phase 1 is the walking skeleton.
+- `MVP-PLAN.md` — the phased build plan; Phases 0–3 and the loop runtime are complete.
 - `src/` — engine modules; each file header states its responsibility + its Phase 1 TODO.
 - `/home/operant` — the predecessor. Mine it for proven code to port.
-- `docs/loops.md` — loops & automations reference (trigger → action → goal); the autonomy model for
-  the company-engine scheduler.
+- `docs/loops.md` — loops & automations (trigger → action → goal); the scheduler autonomy model.
 - `tools/create-loop.ts` — author or edit a loop from the CLI through the engine's own validated path
   (the web CRUD is admin-session-gated, so an agent in this repo cannot use it). Never write
   `loop_defs` by hand. Checked-in definitions live in `docs/loops/`.
 - `docs/HISTORY.md` — the phase-by-phase build narrative (moved out of this file to stay lean).
 - `docs/CONFIG.md` — full config reference (env vars + `config.json` knobs).
-- `tools/security/` + `docs/security-checks.md` — the shift-left security kit (ADR-0024): scan layers,
-  install/init, the nightly `security-sweep` loop.
+- `tools/security/` + `docs/security-checks.md` — scan layers, install/init, nightly sweep (ADR-0024).
 - `tools/browser/` + `docs/browser.md` — the shared, memory-capped browser workers attach to (ADR-0032).
 - `src/engine/project-notes.ts` — project notes (ADR-0043): send/list/show/ack/resolve/withdraw, the
   notes block a fresh session starts with, resolution from facts; the `project_notes` worker tool.
   Questions + consult runs: `src/engine/consult.ts` (ADR-0050); tool cards + recipes: `docs/tools/`, `tools_for`,
   usage ranking, skillify items, `tools/catalogue/misses.ts` for the `tools-enrich` loop (ADR-0044).
-- `tools/threads/sweep.ts` + `src/engine/waiting-sweep.ts` — the hourly waiting sweep (ADR-0045): closes
-  decisions only on checked evidence and reminds the operator once per change (loop `waiting-sweep`).
-- `tools/disk/` — the disk-cleanup kit the `disk-cleanup` loop runs: Tier A automatic, Tier B only on
-  approved ids (ADR-0040, ADR-0041, `docs/loops.md`).
+- `tools/threads/sweep.ts` + `src/engine/waiting-sweep.ts` — hourly checked-evidence closure and
+  one reminder per change (ADR-0045, loop `waiting-sweep`).
+- `tools/disk/` — disk-cleanup: Tier A automatic, Tier B approved ids (ADR-0040/0041, `docs/loops.md`).

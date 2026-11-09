@@ -1,5 +1,7 @@
 # Neo branch consolidation and publication
 
+> **Permission update (2026-11-09):** Publication authorization statements below are historical and superseded. This docs audit permits local edits, tests and commits only. Git push/merge/pull, workflow launches/retries, image or artifact publication, deployment and remote CI configuration changes require fresh explicit operator approval.
+
 Execution is explicitly authorized by the operator's 2026-11-08 order: incorporate all project branches into `dev`, publish `dev`, then merge tested `dev` into `main` and publish `main`, including existing downstream CI/release effects. No additional plan or publication approval is required for this sequence. No force push, branch deletion or unrelated-project changes are included.
 
 This is repository integration, not a new product design. Reuse CONTEXT.md's Verification, Evidence, Scan layer and Finding terms and the existing #1289 repair specs and ADR-0104; no new glossary entry or ADR is warranted.
