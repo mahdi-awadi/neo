@@ -3,17 +3,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import input from "../docs/loops/disk-cleanup-script.example.json";
-import { validateLoopInput } from "../src/engine/loop-validate";
-import { createLoop, updateLoop, matchLoop, isScriptOnly, listLoops, type LoopDefStore } from "../src/engine/loops";
+import { validateLoopInput, type LoopInput } from "../src/engine/loop-validate";
+import { createLoop, updateLoop, matchLoop, isScriptOnly, listLoops } from "../src/engine/loops";
+import { openLedger } from "../src/engine/ledger";
 
 test("supported update replaces an enabled AI cleanup definition with the script-only gate", () => {
-  const definitions = new Map<string, string>();
-  const store = {
-    listLoopDefs: () => [...definitions].map(([name, json]) => ({ name, json })),
-    saveLoopDef: (name: string, json: string) => void definitions.set(name, json),
-    deleteLoopDef: (name: string) => void definitions.delete(name),
-    isEnabled: () => undefined,
-  } as LoopDefStore;
+  const store = openLedger(":memory:");
   const old = createLoop({
     name: input.name, summary: "Old AI cleanup", folder: input.folder,
     prompt: "Execute the cleanup tool and report its result", goalKind: "command", goalCommand: "true",
@@ -24,7 +19,9 @@ test("supported update replaces an enabled AI cleanup definition with the script
   // CRUD forbids observe:false input; omission preserves the stored setting.
   // The disabled source template is made enabled only in this isolated host-copy fixture.
   const { observe: _observe, ...replacement } = input;
-  const updated = updateLoop(input.name, { ...replacement, enabledByDefault: true }, store);
+  const hostInput: LoopInput = { ...replacement, triggerKind: "interval", enabledByDefault: true };
+  expect(input.triggerKind).toBe(hostInput.triggerKind);
+  const updated = updateLoop(input.name, hostInput, store);
   expect(updated.ok).toBe(true);
   const stored = matchLoop(input.name, store)!;
   expect(stored.prompt).toBe("");
