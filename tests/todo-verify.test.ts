@@ -10,6 +10,7 @@ import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import type { DispatchDeps, TodoEnd } from "../src/engine/dispatch";
 import type { RunResult } from "../src/engine/session-runner";
+import type { Order } from "../src/types";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import type { AcceptanceItem } from "../src/engine/acceptance";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
@@ -33,10 +34,13 @@ function setup() {
     workRoot: root,
   };
   const runs: Array<(r: RunResult) => void> = [];
-  const start = () => {
+  const launchWaiters: Array<(order: Order) => void> = [];
+  const nextLaunch = () => new Promise<Order>((resolve) => launchWaiters.push(resolve));
+  const start = (order: Order) => {
     let finish!: (r: RunResult) => void;
     const done = new Promise<RunResult>((res) => (finish = res));
     runs.push(finish);
+    launchWaiters.shift()?.(order);
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
   const doneTodos: number[] = [];
@@ -63,7 +67,7 @@ function setup() {
     return ledger.todoById(t.id)!;
   };
   const items = (kind?: string) => ledger.attentionRows("alpha", "verify").filter((r) => !kind || r.kind === kind);
-  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps };
+  return { ledger, registry, queue, folder, replies, add, end, items, doneTodos, runs, deps, nextLaunch };
 }
 
 const ready: TodoVerdictEnd = { verdict: "ready", reason: "3 checks passed at abc1234", claim: "ready" };
@@ -391,9 +395,13 @@ test("review finding 3: enforce, ends with an open decision and no verdict -> wa
   const r = await s.end(t, {});
   expect(r).toMatchObject({ status: "waiting", waitingOn: dec });
   expect(s.doneTodos).toEqual([]);
-  // the answer resumes it
+  // The answer pumps the queue asynchronously; observe the actual resumed launch.
+  const resumed = s.nextLaunch();
   s.queue.decisionAnswered(dec, "Which one?", "A");
+  const resumedOrder = await resumed;
   expect(s.ledger.todoById(t.id)!.status).toBe("running"); // resumed with the answer
+  expect(resumedOrder.task).toContain("Which one?");
+  expect(resumedOrder.task).toContain("A");
 });
 
 test("review finding 3: off/observe keeps today's rule for the same end", async () => {
