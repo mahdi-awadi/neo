@@ -71,6 +71,8 @@ export interface RunCommandOpts {
   timeoutMs?: number;
   maxOutputChars?: number;
   env?: Record<string, string>;
+  /** Engine-only exact environment for trusted executor clients; default retains scrubbed merging. */
+  replaceEnv?: boolean;
   signal?: AbortSignal;
 }
 
@@ -133,7 +135,7 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
   try {
     proc = Bun.spawn(cmd, {
       cwd: opts.cwd,
-      env: { ...runCommandBaseEnv(), ...(opts.env ?? {}) },
+      env: opts.replaceEnv === true ? { ...(opts.env ?? {}) } : { ...runCommandBaseEnv(), ...(opts.env ?? {}) },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",

@@ -199,3 +199,30 @@ for (const cancellation of ["reject", "pending"] as const) {
     }
   });
 }
+
+test("engine-only replacement environment excludes all ambient names and bypasses merge defaults", async () => {
+  const originalSpawn = Bun.spawn;
+  const environments: Record<string, string | undefined>[] = [];
+  const ambientName = "NEO_TEST_RUN_COMMAND_REPLACE_AMBIENT";
+  process.env[ambientName] = "synthetic-ambient";
+  setRunCommandScrub({ mode: "strip", inherit: new Set(), engineKeys: new Set(), relayKeys: new Set() });
+  const spawn = spyOn(Bun, "spawn").mockImplementation(((command: string[], options: { env?: Record<string, string | undefined> }) => {
+    environments.push({ ...options.env });
+    return originalSpawn(command, options);
+  }) as unknown as typeof Bun.spawn);
+  try {
+    const explicit = { NEO_EXPLICIT_ONLY: "synthetic-explicit" };
+    expect((await runCommand(["/bin/true"], { cwd, env: explicit, replaceEnv: true })).exit).toBe(0);
+    expect(Object.keys(environments[0]!).sort()).toEqual(Object.keys(explicit).sort());
+    expect(environments[0]!.NEO_EXPLICIT_ONLY).toBe("synthetic-explicit");
+    expect((await runCommand(["/bin/true"], { cwd, replaceEnv: true })).exit).toBe(0);
+    expect(Object.keys(environments[1]!)).toEqual([]);
+    expect((await runCommand(["/bin/true"], { cwd, env: explicit })).exit).toBe(0);
+    expect(Object.keys(environments[2]!).sort()).toEqual(Object.keys({ ...runCommandBaseEnv(), ...explicit }).sort());
+    expect(environments[2]![ambientName]).toBe("synthetic-ambient");
+    expect(explicit).toEqual({ NEO_EXPLICIT_ONLY: "synthetic-explicit" });
+  } finally {
+    spawn.mockRestore();
+    delete process.env[ambientName];
+  }
+});
