@@ -86,11 +86,9 @@ export const READ_ONLY_DENY_TOOLS = ["Write", "Edit", "NotebookEdit", "Bash"] as
  *  says the same thing — "it names a different model depending on the release and settings. Name
  *  the model instead, for example claude-opus-5-5".
  *
- *  `[1m]` on the opus pin is the 1M-context tag (the SDK strips it from the reported model id). It
- *  keeps the context size workers already run on; the cheap tiers stay plain, where 1M is cost with
- *  no benefit. Verified against the live API on 2026-10-01 with SDK 0.3.286. */
+ *  Context capability is selected per query, independently of these model pins. */
 export const CLAUDE_TIER_MODELS = {
-  opus: "claude-opus-5-5[1m]",
+  opus: "claude-opus-5-5",
   sonnet: "claude-sonnet-5-5",
   haiku: "claude-haiku-4-5",
   fable: "claude-fable-5-1",

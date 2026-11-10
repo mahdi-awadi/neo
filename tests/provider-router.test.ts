@@ -62,6 +62,7 @@ function cfg(over: Partial<{ ownWork: Provider; customerWork: Provider }> = {}):
     health: DEFAULT_HEALTH,
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: { effort: "low" }, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: { effort: "low" }, handoff: {}, secretary: {}, consult: {}, review: {} },
+    workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
     workerEnv: {},
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,

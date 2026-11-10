@@ -67,6 +67,23 @@ export const TODO_RETRY_BACKOFF_MS_DEFAULT: readonly number[] = [15 * 60_000, 60
 /** Reasoning-effort levels accepted by the SDK. */
 export type WorkerEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/** Per-query Claude capability and bounded helper targets (ADR-0108). */
+export interface WorkerContextCfg {
+  defaultTokens: 200000;
+  bigTokens: 200000 | 1000000;
+  plannerTokens: 200000 | 1000000;
+}
+export const DEFAULT_WORKER_CONTEXT: WorkerContextCfg = { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 };
+/** Invalid explicit capability values fail closed to 200k. Ordinary work can never opt into 1M. */
+export function readWorkerContextCfg(raw: unknown): WorkerContextCfg {
+  if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+    return { defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 };
+  }
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const capability = (v: unknown, fallback: 200000 | 1000000): 200000 | 1000000 => v === undefined ? fallback : v === 1000000 ? 1000000 : 200000;
+  return { defaultTokens: 200000, bigTokens: capability(r.bigTokens, DEFAULT_WORKER_CONTEXT.bigTokens), plannerTokens: capability(r.plannerTokens, DEFAULT_WORKER_CONTEXT.plannerTokens) };
+}
+
 /** Per-path worker launch profile. Unset fields inherit the CLI/SDK default (today's behavior).
  *  Fields are applied through the SDK compatibility table; Codex ignores Claude-only controls such
  *  as `skills` and `maxTurns`. */
@@ -464,6 +481,8 @@ export interface NeoConfig {
    *  design spec. Per-path objects REPLACE the default for that path when set in config.json.
    *  A path that names no `model` takes `models.default`. */
   workers: Record<WorkerPathName, WorkerProfile>;
+  /** Per-query Claude context capability, ordinary 200k with explicit big exceptions. */
+  workerContext: WorkerContextCfg;
   /** Extra env vars for every spawned worker, merged over process.env after provider filtering.
    *  Claude Code knobs (e.g. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, MAX_MCP_OUTPUT_TOKENS,
    *  CLAUDE_CODE_SUBAGENT_MODEL) are applied only on the Claude adapter. */
@@ -669,6 +688,7 @@ const DEFAULTS = {
     // The verification review pass (W1 spec §10); empty keeps the pinned model.
     review: {},
   } satisfies Record<WorkerPathName, WorkerProfile>,
+  workerContext: { ...DEFAULT_WORKER_CONTEXT },
   workerEnv: {} as Record<string, string>,
 };
 
@@ -906,6 +926,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       },
     },
     workers: workersFrom(fileCfg.workers),
+    workerContext: readWorkerContextCfg(fileCfg.workerContext),
     workerEnv: fileCfg.workerEnv ?? DEFAULTS.workerEnv,
     updates: {
       ...DEFAULT_UPDATES,

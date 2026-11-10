@@ -58,6 +58,7 @@ import { efficiencyEnv, mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScr
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
+  sdkProvider,
   governedClaudeModel,
   DEFAULT_MODELS,
   READ_ONLY_DENY_TOOLS,
@@ -168,7 +169,7 @@ export interface RunHandlers {
   onHeartbeat?: () => void;
   /** Reports the context window the SDK gives for each model at a result (ADR-0013), keyed by the
    *  canonical model id — the id the transcript names. The engine wires it to the ledger. */
-  onContextWindow?: (model: string, tokens: number) => void;
+  onContextWindow?: (model: string, tokens: number, sessionId?: string) => void;
   /** Fires at each SDK "result" message (turn boundary) with that turn's result. A single-brief
    *  caller (dispatch) uses this to detect completion — the stream itself stays open. */
   onTurnComplete?: (result: RunResult) => void;
@@ -229,6 +230,10 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Trusted explicit/classified size, never the workflow's legacy fallback to big. */
+  orderSize?: "quick" | "standard" | "big";
+  /** Claude capability selected by worker policy; only an explicit big order may use 1M. */
+  contextTokens?: 200000 | 1000000;
   /** Claude authentication captured for this run; absent uses the engine's selected mode. */
   claudeAuth?: ClaudeAuthCfg;
   /** Worker SDK/provider to use. Default "subscription" = Claude Agent SDK; "codex" = Codex SDK. */
@@ -1033,6 +1038,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
   // summing"), like total_cost_usd. Each result is booked as a delta (ADR-0090); the run's own spend is the sum.
   const spend = createSpendRun("claude", deps, handlers);
   let permissionDenials: Array<{ tool: string }> | undefined;
+  let launchReported = false;
 
   try {
     for await (const msg of queryObj) {
@@ -1041,6 +1047,11 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
       // no completed turn) or a long tool execution never reads as silence (BUG 1).
       handlers.onHeartbeat?.();
       if (typeof msg.session_id === "string") sessionId = msg.session_id;
+      if (sessionId && !launchReported) {
+        launchReported = true;
+        const big = deps.orderSize === "big" && deps.contextTokens === 1000000;
+        handlers.onEvent?.("worker_context_launch", { sdkSessionId: sessionId, orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 });
+      }
 
       if (msg.type === "system" && msg.subtype === "init" && deps.claudeAuth && typeof msg.apiKeySource === "string") {
         try { assertClaudeAuthSource(deps.claudeAuth.mode, msg.apiKeySource); }
@@ -1152,7 +1163,10 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             : undefined;
         costUsd = typeof msg.total_cost_usd === "number" ? msg.total_cost_usd : 0;
         handlers.onCost?.(costUsd);
-        reportContextWindows(msg.modelUsage, handlers.onContextWindow);
+        reportContextWindows(msg.modelUsage, (model, tokens) => {
+          handlers.onContextWindow?.(model, tokens, sessionId);
+          handlers.onEvent?.("worker_context_window", { sdkSessionId: sessionId, model, tokens });
+        });
         spend.result(sessionId, modelUsageReading(msg.modelUsage, msg.total_cost_usd));
         permissionDenials = deniedTools(msg.permission_denials) ?? permissionDenials;
         // Turn boundary: the worker is waiting for the next input, not mid-turn — the
@@ -1679,6 +1693,17 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     const auth = prepareClaudeAuth((c.env ?? mergedSdkEnv(provider, {}, deps.envScrub)) as Record<string, string>, deps.claudeAuth ?? currentClaudeAuth());
     c.env = auth.env;
     c.settings = auth.settings;
+  }
+  if (sdkProvider(provider) === "subscription") {
+    const big = deps.orderSize === "big" && deps.contextTokens === 1000000;
+    // Last writer after ambient env, scrub, workspace and billing: this controls the actual CLI.
+    c.env = { ...((c.env ?? mergedSdkEnv(provider, {}, deps.envScrub)) as Record<string, string>), CLAUDE_CODE_DISABLE_1M_CONTEXT: big ? "0" : "1" };
+    if (!big && typeof c.model === "string") c.model = c.model.replace(/\[1m\]$/i, "");
+    if (deps.agents) c.agents = Object.fromEntries(Object.entries(deps.agents).map(([name, agent]) => [name, {
+      ...agent,
+      ...(!big && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}),
+      autoCompactWindow: Math.min(agent.autoCompactWindow ?? 200000, big && name !== "implementer" ? 1000000 : 200000),
+    }]));
   }
   return c;
 }

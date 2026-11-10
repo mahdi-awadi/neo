@@ -292,9 +292,9 @@ test("models: the default is PINNED to a real id — never an inherited SDK defa
   const m = loadConfig(dir()).models;
   // The defect this fixes: no model key anywhere meant every worker took whatever the
   // subscription happened to default to, with no config change and no record (ADR-0005).
-  expect(m.default).toBe("claude-opus-5-5[1m]");
+  expect(m.default).toBe("claude-opus-5-5");
   expect(m.aliases).toEqual({
-    opus: "claude-opus-5-5[1m]",
+    opus: "claude-opus-5-5",
     sonnet: "claude-sonnet-5-5",
     haiku: "claude-haiku-4-5",
     fable: "claude-fable-5-1",
@@ -793,4 +793,26 @@ test("W5 sections: values are read, a bad key keeps its default and warns, envir
   expect(c.projects?.shop?.healthUrl).toBeUndefined();
   expect(seen.some((m) => m.includes("healthUrl"))).toBe(true);
   expect(seen.filter((m) => m.includes("deploy.jobPollMs")).length).toBe(1);
+});
+
+
+test("workerContext validates capability choices and keeps ordinary work at 200k", () => {
+  expect(loadConfig(dir()).workerContext).toEqual({ defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 });
+  for (const invalid of [0, -1, 200001, "1000000", null, false]) {
+    const d = dir();
+    writeFileSync(join(d, "config.json"), JSON.stringify({ workerContext: { defaultTokens: 1000000, bigTokens: invalid, plannerTokens: invalid } }));
+    expect(loadConfig(d).workerContext).toEqual({ defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 });
+  }
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workerContext: { bigTokens: 200000, plannerTokens: 1000000 } }));
+  expect(loadConfig(d).workerContext).toEqual({ defaultTokens: 200000, bigTokens: 200000, plannerTokens: 1000000 });
+});
+
+test("malformed provided workerContext shapes fail closed while absence keeps shipped big capability", () => {
+  for (const workerContext of [null, "invalid", true, false, [], [1000000], 1000000]) {
+    const d = dir();
+    writeFileSync(join(d, "config.json"), JSON.stringify({ workerContext }));
+    expect(loadConfig(d).workerContext).toEqual({ defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 });
+  }
+  expect(loadConfig(dir()).workerContext.bigTokens).toBe(1000000);
 });

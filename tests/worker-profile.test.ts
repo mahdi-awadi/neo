@@ -32,7 +32,7 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
 
 test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
-  expect(Object.keys(d)).toEqual(["workerPath", "instructionFiles", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
+  expect(Object.keys(d)).toEqual(["workerPath", "instructionFiles", "contextTokens", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
   expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
@@ -208,11 +208,11 @@ test("IF.11 the guard takes its set from governor.instructionFiles; enabled:fals
 // ---- T16: helper-agent caps and the profile pass-through (AC S.1, S.4) ----
 import { implementerPrompt, plannerPrompt, RETURN_CONTRACT } from "../src/engine/standing-rules";
 
-test("T16: no subagent caps set → the planner and implementer definitions carry no caps", () => {
+test("T16: absent subagent caps use policy context targets without turn caps", () => {
   const d = profileDeps(cfg, "dispatch");
   for (const n of ["planner", "implementer"] as const) {
     expect("maxTurns" in d.agents![n]).toBe(false);
-    expect("autoCompactWindow" in d.agents![n]).toBe(false);
+    expect(d.agents![n].autoCompactWindow).toBe(200000);
   }
 });
 
@@ -225,7 +225,7 @@ test("T16: subagents caps > 0 land on the planner and implementer definitions", 
   expect(d.agents!.planner.maxTurns).toBe(12);
   expect(d.agents!.planner.autoCompactWindow).toBe(120000);
   expect(d.agents!.implementer.maxTurns).toBe(40);
-  expect("autoCompactWindow" in d.agents!.implementer).toBe(false);
+  expect(d.agents!.implementer.autoCompactWindow).toBe(200000);
 });
 
 test("T16: the engine-shipped planner and implementer prompts end with the return contract exactly once", () => {
@@ -337,4 +337,18 @@ test("restricted ingress and disabled read-only work keep Codex and compatible r
       provider: "codex", resume: "codex-offline", forkSession: true,
     });
   } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
+});
+
+test("context policy selects explicit big capability and bounds helper windows by their parent", () => {
+  const contextCfg = { ...cfg, workerContext: { defaultTokens: 200_000 as const, bigTokens: 1_000_000 as const, plannerTokens: 1_000_000 as const } };
+  const ordinary = profileDeps(contextCfg, "dispatch");
+  expect(ordinary.contextTokens).toBe(200_000);
+  expect(ordinary.agents?.planner?.autoCompactWindow).toBe(200_000);
+  const big = profileDeps(contextCfg, "dispatch", { orderSize: "big" });
+  expect(big.contextTokens).toBe(1_000_000);
+  expect(big.agents?.planner?.autoCompactWindow).toBe(1_000_000);
+  expect(big.agents?.implementer?.autoCompactWindow).toBe(200_000);
+  for (const orderSize of [undefined, "quick", "standard"] as const) {
+    expect(profileDeps(contextCfg, "dispatch", { orderSize }).contextTokens).toBe(200_000);
+  }
 });

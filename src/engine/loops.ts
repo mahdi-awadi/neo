@@ -26,7 +26,7 @@ import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
-import { sessionContext, contextWindows, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
+import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
 import { faults } from "./fault";
@@ -849,11 +849,19 @@ function loopRunExtras(
     ...(arch && archiveOn && gcAllowed(arch.cfg(), "loop") ? { transcriptGc: true } : {}),
     ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
-    ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) }); } } : {}),
+    ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => {
+      if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data);
+      if (kind === "worker_context_window" && typeof data?.sdkSessionId === "string" && typeof data.model === "string" && typeof data.tokens === "number") {
+        recordSessionWindow(ledger, data.sdkSessionId, data.model, data.tokens);
+      }
+      if (kind === "instruction_files_changed" || kind === "worker_context_window" || kind === "worker_context_launch") {
+        ledger.recordEvent(kind, { folder: loop.folder, ...(data ? { data } : {}) });
+      }
+    } } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
       ? async (id: string) => {
-          const windowTokensByModel = deps.store ? contextWindows(deps.store, cfg.contextPolicy.windowTokensByModel) : cfg.contextPolicy.windowTokensByModel;
+          const windowTokensByModel = deps.store ? contextWindows(deps.store, cfg.contextPolicy.windowTokensByModel, id) : cfg.contextPolicy.windowTokensByModel;
           const book = deps.spendBook;
           const ctx = measureContext(loop.folder, id, { windowTokensByModel, ...(book ? { facts: (sid: string) => book.sessionFacts(sid) } : {}) });
           const obs = deps.store?.listCacheObservations(cfg.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW) ?? [];

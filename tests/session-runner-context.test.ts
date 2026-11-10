@@ -1,7 +1,7 @@
 import { test, expect, afterEach } from "bun:test";
 import {
   runOrder, startOrder, takeRateLimitSample, resetRateLimitSamples, setRateLimitSampleEveryMs, getRateLimitSampleEveryMs,
-  mergedSdkEnv, setDefaultEnvScrub, WORKER_SETTINGS, type RunHandlers, type RunDeps,
+  runConfig, mergedSdkEnv, setDefaultEnvScrub, WORKER_SETTINGS, type RunHandlers, type RunDeps,
 } from "../src/engine/session-runner";
 import { efficiencyEnv, EFFICIENCY_ENV_NAMES } from "../src/engine/worker-env";
 import { MAX_COUNT, setEngineTimeouts, engineTimeouts } from "../src/engine/limits";
@@ -288,4 +288,36 @@ test("A.11 the stream records a rate_limit_sample on a status change", async () 
   const ev = (status: string) => ({ type: "rate_limit_event", rate_limit_info: { rateLimitType: "five_hour", status, resetsAt: 9 } });
   await optionsOf({}, { onEvent: (kind, data) => void events.push({ kind, data }) }, [ev("allowed"), ev("allowed"), ev("allowed_warning"), okResult()]);
   expect(events.filter((e) => e.kind === "rate_limit_sample").map((e) => e.data?.status)).toEqual(["allowed", "allowed_warning"]);
+});
+
+test("Claude context capability overrides ambient and caller env at the actual query boundary", async () => {
+  const saved = process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT;
+  process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = "0";
+  try {
+    const ordinary = await optionsOf({ model: "claude-opus-5-5[1m]", env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "false" } });
+    expect((ordinary.opts.env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
+    expect(ordinary.opts.model).toBe("claude-opus-5-5");
+    const big = await optionsOf({ orderSize: "big", contextTokens: 1_000_000, env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } });
+    expect((big.opts.env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("0");
+    expect((await envOf({ contextTokens: 1_000_000 })).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT;
+    else process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = saved;
+  }
+});
+
+
+test("actual query emits separate trusted launch provenance and reported session window facts", async () => {
+  const events: Array<[string, unknown]> = [];
+  const windows: unknown[] = [];
+  await optionsOf({ orderSize: "big", contextTokens: 1000000 }, { onEvent: (kind, data) => { events.push([kind, data]); }, onContextWindow: (...args) => { windows.push(args); } }, [okResult({ session_id: "big-session", modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } })]);
+  expect(events).toContainEqual(["worker_context_launch", { sdkSessionId: "big-session", orderSize: "big", contextTokens: 1000000 }]);
+  expect(windows).toEqual([["claude-opus-5-5", 1000000, "big-session"]]);
+  expect(runConfig({ provider: "codex", orderSize: "big", contextTokens: 1000000 }).env).toBeUndefined();
+});
+
+test("governed Claude fallback applies the Claude context policy at the actual query boundary", async () => {
+  const { opts } = await optionsOf({ provider: "subscription", requestedProvider: "codex", lane: { kind: "read-only", projectFolder: "/tmp" }, env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "0" } });
+  expect((opts.env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
+  expect(opts.settingSources).toEqual([]);
 });

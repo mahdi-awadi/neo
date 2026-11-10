@@ -34,6 +34,8 @@ export interface CheckpointWatchOpts {
   /** The known context window per model (contextWindows) — read live, so a window the SDK reports
    *  mid-session counts at once. */
   windows: () => Record<string, number>;
+  /** Proven query launch budget, separate from SDK model facts; observed windows win. */
+  launchWindowTokens?: number;
   now?: () => number;
   /** Test seam (default: git). undefined = not a git repo → a mid-task handoff is never safe. */
   uncommitted?: (folder: string) => string[] | undefined;
@@ -105,7 +107,7 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
     onUsage(model, usage, mainThread) {
       if (mainThread === false) return;
       const windows = o.windows();
-      const window = (model !== undefined ? windows[model] : undefined) ?? windows.default;
+      const window = (model !== undefined ? windows[model] : undefined) ?? windows.default ?? o.launchWindowTokens;
       if (!window) return; // a guessed window never drives a checkpoint (ADR-0013)
       occ = ((usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)) / window;
     },

@@ -32,7 +32,7 @@ ones in `.env` (`chmod 600`).
 | `GATEWAY_SEND_URL` | env or `config.json` | *(empty)* | Customer-reply gateway `/send` endpoint. Off when empty. |
 | `MEETING_LINK` | env or `config.json` | *(empty)* | Booking link for the customer-reply CTA. |
 | `BUSINESS_NAME` | env or `config.json` | *(empty)* | Name customer replies sign off as (never "Neo"). |
-| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `claude-opus-5-5[1m]` | The model id every worker runs unless its path profile names one. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
+| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `claude-opus-5-5` | The model id every worker runs unless its path profile names one. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
 | `CODEBASE_MEMORY_BIN` | env or `config.json` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
 | `WORK_ROOT` | env or `config.json` | `/home` | Root holding your project repos (picker / dispatch / loop fence). |
 | `COMPANY_FOLDER` | env or `config.json` | `<repo>/agent` | The always-on "company" workspace folder. |
@@ -181,7 +181,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `longTurnAlertMs` | `1200000` (20m) | Watchdog: an FYI when one activity label has run this long **while still pulsing** — explicitly not a "stuck" claim. |
 | `alertRepeatMs` | `900000` (15m) | Re-alert about the same session only after this long. |
 | `contextPolicy` | `{ sweetSpotPct: 0.4, checkpointPct: 0.6, emergencyPct: 0.9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 100, maxAgeMs: 604800000, handoffTimeoutMs: 180000, staleResumePct: 0.35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5, cacheObsWindow: 50 }` | Session context lifecycle. `maxTurns` is 100 since ADR-0090: the policy now counts responses, where before it counted transcript lines (about two per response), so the rule fires at about the same point; an explicit value wins. `handoffTimeoutMs` (engine guard, default `180000`) bounds the handoff turn, so a stuck handoff cannot hold the folder: `0` starts no interrupt timer, and the "folder is handing off" hold is then unbounded too (it is 2x a positive value). A bad value is `180000`. See "Context sweet spot" below for the band and the handoff knobs, and "Context policy: learned cache TTL + per-model window" for `staleResumePct`/`cacheTtlFallbackMs`/`cacheTtlMinObservations`/`cacheObsWindow`/`windowTokensByModel`. |
-| `models` | `{ default: "claude-opus-5-5[1m]", aliases: { opus: "claude-opus-5-5[1m]", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` applies to every launch path that does not name one itself; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
+| `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` applies to every launch path that does not name one itself; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
 | `workers` | `{ company: {effort:"low"}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {effort:"low"}, handoff: {}, secretary: {}, consult: {} }` | Per-launch-path worker profiles. See "Worker profiles" below. A path that names no `model` takes `models.default`. |
 | `workerNetwork` | `{ ownWork: "public" }` | Network policy for every own-work coding-agent launch, including company/project sessions, read-only side lanes, resumed turns, loops, judges, reviews, consults, summaries, handoffs and native helpers. `"public"` enables public internet independently of filesystem permissions. `"disabled"` denies networking, or refuses a provider launch when denial cannot be enforced. A supplied malformed value resolves to disabled with a warning. Customer/ingress/tainted lineage remains restricted; read-only own-work sessions keep their filesystem/tool restrictions while receiving internet. See "Worker internet policy" below. |
 | `workerEnv` | `{}` | Extra env vars merged over `process.env` for every spawned worker after SDK-specific filtering. Claude Code env knobs such as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `MAX_MCP_OUTPUT_TOKENS`, and `CLAUDE_CODE_SUBAGENT_MODEL` apply only on the Claude adapter. |
@@ -206,9 +206,9 @@ requires fresh operator restart permission; this configuration does not authoriz
 
 ```json
 "models": {
-  "default": "claude-opus-5-5[1m]",
+  "default": "claude-opus-5-5",
   "aliases": {
-    "opus": "claude-opus-5-5[1m]",
+    "opus": "claude-opus-5-5",
     "sonnet": "claude-sonnet-5-5",
     "haiku": "claude-haiku-4-5",
     "fable": "claude-fable-5-1"
@@ -218,7 +218,7 @@ requires fresh operator restart permission; this configuration does not authoriz
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `models.default` | `claude-opus-5-5[1m]` | The model id every launch path gets unless its `workers.<path>` profile names one. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
+| `models.default` | `claude-opus-5-5` | The model id every launch path gets unless its `workers.<path>` profile names one. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
 | `models.aliases` | the four tiers above | Tier word → pinned model id. Entries **merge** over the built-in pins, so overriding one tier leaves the others alone. |
 
 **Pin ids, not tier aliases.** A bare tier alias (`opus`, `sonnet`, `haiku`, `fable`) means "whatever
@@ -227,7 +227,7 @@ says the same: *"it names a different model depending on the release and setting
 instead, for example `claude-opus-5-5`."* Tier aliases stay supported as a **spelling** — a profile or
 a brief may write `opus`, or `opus[1m]` for the 1M form — and the engine expands them to a pinned id
 before the SDK sees it, so no bare **tier** alias reaches a worker. The `[1m]` tag is carried onto the
-pinned id, so `sonnet[1m]` becomes `claude-sonnet-5-5[1m]` and the requested context size survives.
+pinned id, so `sonnet[1m]` becomes `claude-sonnet-5-5[1m]` on a permitted big query. The 200k launch policy strips this tag on ordinary queries.
 
 Two Claude names are **not** tiers and are deliberately left alone: `best` (pick the best model
 available) and `opusplan` (switch model by phase). They depend on the release *and* the settings, so
@@ -263,6 +263,41 @@ compatibility table maps a Claude tier to a reasoning effort — see the Codex t
 **Upgrading a tier** is a `config.json` edit plus a daemon reload. That is the point: before this
 existed, no key set a model anywhere, so every worker silently took whatever the subscription
 defaulted to — a cost and capability change with no config edit and no record (ADR-0005).
+
+## Worker context (`workerContext`)
+
+Claude queries use `{ "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 }`.
+`defaultTokens` is always 200,000. `bigTokens` and `plannerTokens` accept 200,000 or
+1,000,000; invalid explicit values or malformed section shapes fall back to 200,000. Only a trusted explicit big order
+may use `bigTokens`; an unknown size or a workflow's legacy fallback to big stays at 200k.
+Set `bigTokens` to 200,000 to restrict every query. This policy also applies to a governed
+Claude fallback from Codex; native Codex context and reasoning policy are unchanged.
+
+The actual query environment sets `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` for ordinary work and
+`0` for authorized 1M work, after ambient/profile environment and authentication merging.
+It overrides `workerEnv` for this key; global Claude settings are never edited. The plain
+Opus pin no longer carries a default `[1m]` suffix. Explicit tagged models are retained on
+permitted 1M runs and stripped on 200k runs. Native Opus/Sonnet 5.5 need the environment
+control even without the suffix.
+
+Planner `autoCompactWindow` defaults to 200k and is bounded by the containing query's
+capability. A configured 1M planner inside an ordinary query receives 200k. Implementers
+receive a 200k target even inside a big query. Existing smaller helper caps still win.
+Helpers have no independent environment capable of lifting a parent restriction.
+
+Actual SDK-reported windows are persisted per SDK session in existing ledger metadata.
+Context readers never borrow another session's model-global window, even when canonical
+model IDs match. Explicit `contextPolicy.windowTokensByModel` overrides retain precedence;
+an unreported session window stays unknown rather than becoming a fabricated SDK fact.
+The first-turn checkpoint may use the applied query's launch budget until an observed SDK
+window arrives. Trusted launch provenance is stored separately from SDK facts. A warm handoff
+in that same SDK session inherits an authorized big capability so it can save a note from
+contexts above 200k; an unknown provenance never grants 1M. Fresh ordinary work returns to
+200k. Existing sessions created before this policy have no trusted provenance; save their warm
+notes using the previous build before any separately approved rollout. No restart is authorized
+by this configuration documentation. Rollout also requires the size-transition guard in
+Step 3: a big session already above 200k must save its warm note before an ordinary query
+reduces its capability, even if the earlier ratio gate would keep that session.
 
 ## Worker profiles (`workers`)
 
@@ -387,7 +422,7 @@ Worker profile `model` values are resolved at the SDK boundary. Provider-native 
 through unchanged, but a Claude tier does not leak into Codex: `haiku` maps to Codex default model +
 `low` effort, `sonnet` and `fable` to default model + `medium` effort, and `opus` to default model +
 `high` effort. The tier is matched as a substring, so the pinned ids behave identically to the bare
-aliases (`claude-sonnet-5-5` → `medium`, `claude-opus-5-5[1m]` → `high`). A Claude id with no tier
+aliases (`claude-sonnet-5-5` → `medium`, `claude-opus-5-5` → `high`). A Claude id with no tier
 word in it is dropped with no effort set, because no effort can be inferred from it. An explicit
 `effort` in the worker profile wins over the tier-derived effort.
 

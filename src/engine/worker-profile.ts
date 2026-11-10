@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { DEFAULT_MODELS, filterSdkEnv, governedClaudeModel, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
-import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg } from "../config";
+import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg, readWorkerContextCfg } from "../config";
 import { implementerPrompt, plannerPrompt } from "./standing-rules";
 import { agentCaps } from "./agent-teams";
 import { effectiveWorkerProvider } from "./worker-network";
@@ -20,7 +20,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
+  Partial<Pick<NeoConfig, "workerContext" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
   };
@@ -131,6 +131,10 @@ export function profileDeps(
   if ((path === "dispatch" || path === "loop" || path === "consult") && cfg.workRoot && d.projectFence === undefined) {
     d.projectFence = { root: cfg.workRoot, allow: cfg.handoffNotesDir ? [resolve(cfg.handoffNotesDir)] : [] };
   }
+  const context = readWorkerContextCfg(cfg.workerContext);
+  // Keep policy for a governed Claude fallback too; native Codex never receives Claude options.
+  d.contextTokens = d.orderSize === "big" ? context.bigTokens : context.defaultTokens;
+  const parentWindow = d.contextTokens;
   // The planner subagent (ADR-0063): the DESIGN phase and the final review run on the planning model at the
   // planning effort, from config; the main run keeps its own model. A caller's own agent of the same name wins.
   if (PLANNER_PATHS.has(path) && supportsRunConfigField(d.provider, "agents")) {
@@ -141,10 +145,17 @@ export function profileDeps(
     const impl = readImplementerCfg(cfg.implementer);
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
-      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model, effort: planner.effort, ...agentCaps(cfg.subagents?.planner) },
-      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel, effort: impl.effort, ...agentCaps(cfg.subagents?.implementer) },
+      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
+      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
       ...(d.agents ?? {}),
     };
+  }
+  if (sdkProvider(d.provider) === "subscription" && d.agents) {
+    d.agents = { ...d.agents };
+    for (const [name, agent] of Object.entries(d.agents)) {
+      const target = name === "planner" ? Math.min(context.plannerTokens, parentWindow) : name === "implementer" ? 200000 : parentWindow;
+      d.agents[name] = { ...agent, ...(parentWindow === 200000 && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}), autoCompactWindow: Math.min(agent.autoCompactWindow ?? target, target) };
+    }
   }
   if (PLANNER_PATHS.has(path) && sdkProvider(d.provider) === "codex" && !d.codexPlanner) {
     const model = cfg.workerEnv.NEO_CODEX_PLANNER_MODEL?.trim();

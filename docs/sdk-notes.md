@@ -430,3 +430,34 @@ The probe `tests/sdk-live/neo-env.probe.test.ts` asks one question: does an `exp
 call of the same session? It was written but **not run live**, so the answer is not recorded here. Run it once with
 `NEO_SDK_LIVE=1 bun test tests/sdk-live/neo-env.probe.test.ts`, then write the result in this section. Until then, do not
 assume that a shell variable persists between Bash calls.
+
+
+## Per-query Claude context capability (2026-11-10, ADR-0108)
+
+[Official model configuration](https://code.claude.com/docs/en/model-config#turn-off-1m-context)
+confirms `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` restricts native 1M models to a 200k window;
+removing `[1m]` alone does not. SDK 0.3.316's installed `sdk.mjs` declares the flag via
+`u.bool()` (`DSe`), whose `i7` parser calls `Oe`; its true allowlist is `1`, `true`, `yes`,
+`on` after trimming/lowercasing. Both `0` and `false` parse false. Neo sends `0` for an
+explicit big 1M launch, overriding an ambient disabling value. Installed CLI 2.1.319 also
+contains the flag. No credential-bearing settings were inspected for this verification.
+
+The final `runConfig` environment applies this flag after environment filtering and billing
+preparation. Injected-query tests capture the actual `query({ options })` environment and
+model, including ambient conflicts. This is SDK adapter evidence, not a live model request
+or measured token saving; no live API/subscription probe was made.
+
+Installed `AgentDefinition.autoCompactWindow` documentation says it only lowers the window
+a helper inherits and has no effect on the main agent. Neo bounds planner targets by the
+parent and implementer targets at 200k. SDK `modelUsage.contextWindow` facts retain their
+canonical model ID and SDK session ID in existing ledger metadata, separately from configured
+launch capability. A same-model 200k session cannot redefine a 1M session's denominator.
+
+
+The runner emits `worker_context_launch` at the first known SDK session ID. Engine-owned
+handlers persist `{orderSize, contextTokens}` under `worker-context-launch:<sdkSessionId>`;
+reported facts stay under `sdk-context-window:<sdkSessionId>`. Only same-session warm handoffs
+inherit the former's explicit big authorization, including after reopening the ledger. Tests
+capture actual handoff query environments at settled/resume boundaries and prove that an
+observed 1M window alone cannot grant 1M launch authority. The first-turn checkpoint receives
+a separate applied launch budget; observed session windows and explicit overrides win over it.

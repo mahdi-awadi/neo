@@ -20,19 +20,52 @@ import { humanAge } from "./liveness";
 // The first sentence every continuation brief starts with (the leaf todo-title.ts defines it, ADR-0059).
 import { CONTINUATION_MARK } from "./todo-title";
 
-/** Context-window size is a FACT about the model, not a tuning knob. The SDK reports it on every
- *  result and the ledger keeps it per model (ADR-0013) — see contextWindows. This table holds only
- *  the fallback for a model the SDK has not reported yet. */
+/** Context-window size is a reported session fact, separate from the applied launch budget.
+ * Native models can have different capabilities under the same canonical ID. This table holds
+ * only the unknown-window fallback, which never becomes a known SDK fact. */
 const MODEL_WINDOW_TOKENS: Record<string, number> = { default: 200_000 };
 
-/** The known window per model for a measurement (ADR-0013): the SDK-reported windows from the
- *  ledger, with the operator's `contextPolicy.windowTokensByModel` overrides on top. Pass the result
- *  as `windowTokensByModel` to sessionContext / windowTokensFor. */
+/** Actual SDK windows for one session take precedence over historical model-wide facts.
+ * When a session is supplied, never borrow another session's window: native model IDs can
+ * represent both 200k and 1M queries. Explicit operator overrides retain their precedence. */
 export function contextWindows(
-  ledger: Pick<Ledger, "modelWindows">,
+  ledger: Pick<Ledger, "modelWindows"> & Partial<Pick<Ledger, "getMeta">>,
   overrides?: Record<string, number>,
+  sessionId?: string,
 ): Record<string, number> {
-  return { ...ledger.modelWindows(), ...overrides };
+  let windows: Record<string, number> = {};
+  if (sessionId !== undefined) {
+    const raw = ledger.getMeta?.(`sdk-context-window:${sessionId}`)?.value;
+    if (raw && typeof raw === "object") {
+      for (const [model, tokens] of Object.entries(raw)) {
+        if (typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0) windows[model] = tokens;
+      }
+    }
+  } else windows = ledger.modelWindows();
+  return { ...windows, ...overrides };
+}
+
+/** Store only reported SDK facts in the existing metadata table, with no model-global mutation. */
+export function recordSessionWindow(ledger: Pick<Ledger, "getMeta" | "setMeta">, sessionId: string, model: string, tokens: number): void {
+  if (!sessionId || !model || !Number.isFinite(tokens) || tokens <= 0) return;
+  const key = `sdk-context-window:${sessionId}`;
+  const prior = ledger.getMeta(key)?.value;
+  ledger.setMeta(key, { ...(prior && typeof prior === "object" ? prior : {}), [model]: tokens }, Date.now());
+}
+
+/** Trusted launch provenance is separate from SDK-reported capacity. Never infer authority
+ * from a large transcript or a reported 1M model window. */
+export function recordSessionContextLaunch(ledger: Pick<Ledger, "setMeta">, data: Record<string, unknown>): void {
+  if (typeof data.sdkSessionId !== "string" || !data.sdkSessionId) return;
+  const big = data.orderSize === "big" && data.contextTokens === 1000000;
+  ledger.setMeta(`worker-context-launch:${data.sdkSessionId}`, { orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 }, Date.now());
+}
+
+/** Only a warm note in this SAME SDK session may inherit its previously authorized big launch. */
+export function handoffContextDeps(ledger: Pick<Ledger, "getMeta">, sessionId: string): Pick<RunDeps, "orderSize" | "contextTokens"> {
+  const value = ledger.getMeta(`worker-context-launch:${sessionId}`)?.value as Record<string, unknown> | undefined;
+  return value?.orderSize === "big" && value.contextTokens === 1000000
+    ? { orderSize: "big", contextTokens: 1000000 } : { orderSize: undefined, contextTokens: 200000 };
 }
 
 /** The context-window size (tokens) for `model`, from the facts map, with `overrides` (config)
@@ -858,7 +891,7 @@ export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, de
 
 async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
   const now = deps.now ?? (() => Date.now());
-  const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel), now });
+  const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel, session.sdkSessionId), now });
   const before = noteStamp(session.order.folder);
   const order: Order = {
     id: crypto.randomUUID(),
@@ -882,6 +915,7 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
         // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
         spend: { labels: { source: "handoff", workClass: deps.workClass ?? "interactive", folder: order.folder, ...(session.order.id ? { orderId: session.order.id } : {}) } },
         ...deps.runDeps,
+        ...handoffContextDeps(deps.ledger, session.sdkSessionId),
         restrictedWorkerNetwork: deps.runDeps?.restrictedWorkerNetwork === true || session.customerDriven === true || session.lane?.customer === true || session.order.source === "customer",
       },
     );

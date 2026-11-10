@@ -207,13 +207,12 @@ async function main(): Promise<void> {
     instructionItemHours: cfg.governor?.instructionFiles?.check.itemHours,
   };
   /** One engine-producer pass: the same context measure the gates and the console use, over the
-   *  SDK-reported windows (ADR-0013), read once per tick. */
+   *  session-specific SDK-reported windows (ADR-0013, ADR-0108). */
   const attentionEngineTick = (): void => {
-    const windowTokensByModel = contextWindows(ledger, cfg.contextPolicy.windowTokensByModel);
     runEngineProducer(
       {
         ...engineProducerDeps,
-        measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel, facts: (id) => spend.book.sessionFacts(id) }),
+        measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel, s.sdkSessionId), facts: (id) => spend.book.sessionFacts(id) }),
         // ADR-0067: Neo's own items — the task history's service states (newest pass) and the backup state.
         neoFolder,
         ...(historyRuntime.available ? { history: { cfg: historyCfg, services: () => servicesOf(historyRuntime.latest()) } } : {}),
@@ -527,7 +526,7 @@ async function main(): Promise<void> {
       get worker() { return cfg.providers.ownWork; },
       lastSessionFor: (folder) => ledger.lastSessionRow(folder, SUB_CHAT),
       occupancyPct: (folder, sid) => {
-        const sig = measureContext(folder, sid, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel), facts: (id) => spend.book.sessionFacts(id) });
+        const sig = measureContext(folder, sid, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel, sid), facts: (id) => spend.book.sessionFacts(id) });
         return sig.turns > 0 ? Math.round(sig.occupancy * 100) : undefined; // nothing measured → never forked
       },
     }),

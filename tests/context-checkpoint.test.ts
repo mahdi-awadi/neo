@@ -161,3 +161,16 @@ test("C.4 the watch ignores a helper agent's frame: occupancy is unchanged", () 
   w.onUsage(OPUS, usage(400_000)); // unmarked frames still count
   expect(w.occupancy()).toBeCloseTo(0.4, 6);
 });
+
+
+test("launch budget enables the first-turn checkpoint and observed session capacity takes precedence", () => {
+  const make = (windows: Record<string, number>) => createCheckpointWatch({ folder: FOLDER, cfg: CFG, windows: () => windows, launchWindowTokens: 1000000, uncommitted: () => [] });
+  const first = make({});
+  first.onUsage(OPUS, usage(650000));
+  commit(first, "c1");
+  expect(first.armed()?.occupancy).toBe(0.65);
+  const observed = make({ [OPUS]: 200000 });
+  observed.onUsage(OPUS, usage(130000));
+  commit(observed, "c2");
+  expect(observed.armed()?.occupancy).toBe(0.65);
+});

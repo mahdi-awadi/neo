@@ -51,11 +51,11 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 **Interfaces:** validated `workerContext` from spec; optional `RunDeps.orderSize`; existing SDK `env` and agent `autoCompactWindow`. Add optional run/session capability metadata at the existing context-reading seam rather than inventing model facts.
 
-- [ ] Write failing cases: untagged native model ordinary query gets disable-1M=1; big query uses configured capability; invalid values use 200k safety default; planner cannot lift a 200k parent; helpers within big parent target 200k; same canonical model has distinct session window facts; Codex fields unchanged.
-- [ ] Run the focused profile/runner/context tests and confirm the new assertions fail for the intended missing policy.
-- [ ] Implement config validation and per-query environment after existing environment merging; keep alias pinning and auth/network routing. Remove gratuitous default `[1m]` pin. Forward explicit order size at dispatch's existing effective-size boundary.
-- [ ] Verify the documented false value for the 1M-disable variable and capture SDK capability evidence. Do not substitute a hand-edited model-window map for a real launch setting.
-- [ ] Document configured/actual capability and the planner process limitation; run focused tests and typecheck, then commit `feat: default Claude workers to 200k context`.
+- [x] Write failing cases: untagged native model ordinary query gets disable-1M=1; big query uses configured capability; invalid values use 200k safety default; planner cannot lift a 200k parent; helpers within big parent target 200k; same canonical model has distinct session window facts; Codex fields unchanged.
+- [x] Run the focused profile/runner/context tests and confirm the new assertions fail for the intended missing policy.
+- [x] Implement config validation and per-query environment after existing environment merging; keep alias pinning and auth/network routing. Remove gratuitous default `[1m]` pin. Forward explicit order size at dispatch's existing effective-size boundary.
+- [x] Verify the documented false value for the 1M-disable variable and capture SDK capability evidence. Do not substitute a hand-edited model-window map for a real launch setting.
+- [x] Document configured/actual capability and the planner process limitation; run focused tests and typecheck, then commit `feat: default Claude workers to 200k context`.
 
 ### Step 3 — Sonnet small/standard leads and explicit effort
 
@@ -120,9 +120,61 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 The design cannot establish the available host config writer, eligible replay cohort, live ledger schema, SDK runtime probe access or effective preload from source alone. Resolve these through supported controls; if unavailable, report the precise pending activation/evidence and finish authorized independent code. Never equate unit parity with actual paired replay or force a prohibited restart to satisfy a rollout checklist.
 
+## Step 3 transition detail — mandatory before rollout
+
+Step 2 is a local checkpoint, not an independently deployable transition for existing large sessions. Its same-session handoff authorization solves opening a warm note, but the next order must not resume an oversized conversation under a smaller capability merely because the old window's ratio remains healthy.
+
+**Keep one resolver.** `profileDeps` resolves explicit caller fields, configured `bySize`, configured path fields, shipped size defaults, then shipped path/model defaults, in that order. Keep shipped size model/effort in a separate immutable table used only during resolution. Do not insert shipped `high` into a path object and later treat it as an explicit override of quick `medium`. No WeakMap, symbols or object-identity provenance. Profile merging for unrelated W4 fields can remain ordinary field merging; tests must distinguish model-only, effort-only, size-only and empty overrides. Codex remains outside Claude defaults.
+
+**Expose measured tokens now.** Add `contextTokens?: number` to `ContextSignals`. The journal supplies `ContextFacts.contextTokens`, the transcript supplies its already measured `lastInputSide`, and live context supplies `totalTokens`. Missing or invalid measurement is absent, not zero and not `occupancy × guessedWindow`. Step 4 consumes this same field.
+
+**Pure transition decision, in the existing context-policy module:**
+
+```ts
+type WorkerSelection = {
+  provider: Provider;
+  model?: string;
+  effort?: EffortLevel;
+  contextTokens: 200000 | 1000000;
+};
+type WorkerTransition =
+  | { kind: "keep" }
+  | { kind: "handoff"; reason: "context-downgrade" | "model-change" }
+  | { kind: "wait"; reason: "active" | "unsafe" | "legacy-context" };
+function decideWorkerTransition(input: {
+  previous?: WorkerSelection;
+  target: WorkerSelection;
+  measuredContextTokens?: number;
+  active: boolean;
+  safe: boolean;
+  canResumeOldForHandoff: boolean;
+}): WorkerTransition;
+```
+
+`previous` is engine-recorded launch selection, never inferred from task prose or a model-wide window. Extend the existing session launch metadata/event with resolved model/effort; keep it separate from observed SDK facts. Resolve `target` once and use that exact selection for both this decision and the eventual query.
+
+- A measured context at or above the target limit requires a handoff even if the old 1M window says healthy. A recorded 1M-to-200k downgrade with unavailable measurement also requires a safe handoff rather than guessing it fits.
+- A genuine model change for a newly sized order requires the existing safe continuation; an effort-only change on an already settled query does not create an extra mandatory handoff. Equivalent pinned model IDs compare equal after normalization.
+- The decision waits while active or unsafe. For an oversized legacy session without an authorized resumable capability and no valid continuity note, wait for the documented old-build transition; do not mint a big grant or clear its ID.
+- A handoff uses existing `runHandoff` and `handoffContextDeps`, preserving the old session's trusted big authority. Once the handoff finishes, reread the current resume ID and existing note state. The new order starts fresh with its target selection. Failure to obtain valid continuity for a required policy transition returns wait rather than treating a generic fallback as verified success.
+
+**Call-site ownership:**
+
+1. `dispatch.ts`: run the transition preflight before `onLaunched(...,"run")` and before delivering a new order into an existing live control. An unsafe transition calls existing `onRefused("worker_transition")`; `todo-queue.release` already leaves that same todo queued on a nonterminal refusal. Do not consume a retry or mark the todo running/done. Existing asynchronous ratio housekeeping may remain, but it cannot override a required transition with fail-open resume.
+2. `pipeline.ts`: resolve project/company target before `applyContextPolicy` in both new `/open` and `resumeSession`; extend its result with an explicit held variant. On held, preserve the original registry SDK ID, focus and inbound cause. Route a genuinely new project order through existing `todo.submit` with `lane:"queue"`, original cause and size when available; if that queue is unavailable, explicitly refuse delivery without claiming queued/started work. Do not use a fake completed SessionRun. A company message that cannot be delivered remains with the existing inbound/dispatcher owner; never redirect company work into a project todo.
+3. `deliverToSession` and dispatch's `wasRunning` branch: distinguish a correction/status steer from an explicitly sized new order. Existing corrections keep the active query. A new order requiring another model/capability stays in the existing todo queue, and the current control uses its existing drain-at-settle path. Do not send that order into the old worker and later call it a successful model switch.
+4. `dispatch.ts` size guard `onUp`: retain existing size event and todo-size update, mark a policy transition pending, and reuse checkpoint/settled continuation. The old worker may finish its owned safe step and note; it must not begin the newly escalated implementation under Sonnet. A small extension to the existing checkpoint watch may request a handoff independent of occupancy; it must still require its existing clean boundary. `continuationOf` carries the actual upgraded size and existing acceptance/thread links. No hard interrupt, new queue, duplicated continuation or forced reset.
+5. `loops.ts` / `loop-runner.ts`: loop profiles currently have no explicit big size and stay 200k. Keep their existing standing-brief fresh-iteration path for clean completed iterations, but never shrink a resumed oversized/unfinished iteration blindly. An explicit held resume outcome must stop/hold that iteration through existing loop status, not turn into `undefined` (which means start fresh). No new scheduler.
+
+**Size intent is not workflow fallback.** `todo-queue` always passes `t.size`, while `resolveSize` records default/fallback big as engine-sized. Therefore `opts.size !== undefined` alone is insufficient authorization for queued 1M work. Preserve actual supplied/operator/classified size using existing `todo_size_set` facts (include engine/why) or existing metadata, and copy it through known continuations; no schema migration is needed. Legacy missing provenance remains ordinary 200k. A real size-guard upgrade supplies new trusted size intent. Preserve the broad big workflow for safety when legacy code forces it; do not confuse that with a 1M grant.
+
+**Required red/green cases:** 250k warm big session → small order below old 40% ratio; same with dirty tree; same with missing count; legacy oversized session without provenance; queued order remains identical/unstarted on hold; primary resume retains ID/focus/cause; native Codex unaffected; live quick → big queues/continues exactly once on Opus after a safe boundary; helper frames cannot trigger a transition; default-big todo has 200k while explicit-big todo may have 1M; unchanged selection does not create extra handoffs; guard/setup exceptions cannot fall through to an incompatible launch.
+
 
 ## Execution evidence
 
 Preparation checkpoint `4ca66c9` preserves the reviewed pre-existing auth and governed-network work separately. Step 1 audit/cleanup fixtures: 8 pass, 0 fail, `/tmp/neo-efficiency-step1-focused.log`. Requested audit completed exit 0, `/tmp/neo-efficiency-baseline-audit.json`; durable aggregate evidence is `docs/claude-efficiency-baseline-2026-11-10.json`. The full baseline test command was interrupted by sandbox localhost denial; no completed full-suite total is claimed. Safe stored observe config and script-only enabled cleanup were applied without restart. Replay has two eligible entries but no available admin execution route; carrier remains `brief`. Runtime evidence/details and rollback values are recorded in `docs/claude-efficiency.md`. Operator research input `a.txt` remains untouched/untracked.
 
 Step 1 final carrier/audit/cleanup fixtures: 31 pass, 0 fail, 1,357 assertions, `/tmp/neo-efficiency-step1-final.log`. These establish fixture behavior and rule-carrier contracts, not paired live replay equivalence.
+
+Step 2 local context checkpoint: focused 200/200, runner-context 27/27, authentication 10/10, checkpoint integration 7/7 and warm big handoff 1/1; completed typecheck exit 0. Logs `/tmp/neo-efficiency-step2-{focused,fallback,auth,checkpoint-integration,handoff,typecheck}.log` include actual SDK-option captures; these are not a live model probe. Installed CLI 2.1.319/SDK 0.3.316 boolean handling confirms `1` disables 1M and `0` does not. Session-reported facts and trusted same-session launch authorization use separate existing metadata keys; no schema migration. Fresh dispatches now see observed SDK windows during their turns. This checkpoint MUST NOT be activated until step 3 implements the tracked capability/model transition guards; existing oversized legacy sessions require verified warm notes before a later controlled reload.

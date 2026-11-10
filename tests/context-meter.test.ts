@@ -1,3 +1,5 @@
+import { openLedger } from "../src/engine/ledger";
+import { contextWindows, recordSessionWindow, recordSessionContextLaunch, handoffContextDeps } from "../src/engine/context-policy";
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,4 +96,22 @@ test("measureLive with no reader, an empty or unusable answer gives the fallback
 test("timeoutMs 0 means no timer", async () => {
   const m = await measureLive(() => new Promise((res) => setTimeout(() => res(reading), 30)), base, 0);
   expect(m.source).toBe("live");
+});
+
+test("session-specific SDK windows survive reopening and isolate identical canonical models", () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "neo-window-facts-")), "ledger.db");
+  const ledger = openLedger(dbPath);
+  ledger.recordModelWindow("claude-opus-5-5", 1000000);
+  recordSessionWindow(ledger, "small", "claude-opus-5-5", 200000);
+  recordSessionWindow(ledger, "large", "claude-opus-5-5", 1000000);
+  recordSessionContextLaunch(ledger, { sdkSessionId: "large", orderSize: "big", contextTokens: 1000000 });
+  const reopened = openLedger(dbPath);
+  expect(handoffContextDeps(reopened, "large")).toEqual({ orderSize: "big", contextTokens: 1000000 });
+  expect(handoffContextDeps(reopened, "small").contextTokens).toBe(200000);
+  expect(handoffContextDeps(reopened, "unknown").contextTokens).toBe(200000);
+  const facts = () => ({ contextTokens: 100000, model: "claude-opus-5-5", responses: 1, firstAt: 1, lastAt: 1 });
+  expect(measureContext("/tmp", "small", { facts, windowTokensByModel: contextWindows(reopened, undefined, "small") }).occupancy).toBe(0.5);
+  expect(measureContext("/tmp", "large", { facts, windowTokensByModel: contextWindows(reopened, undefined, "large") }).occupancy).toBe(0.1);
+  expect(measureContext("/tmp", "unknown", { facts, windowTokensByModel: contextWindows(reopened, undefined, "unknown") }).windowKnown).toBe(false);
+  expect(contextWindows(reopened, { "claude-opus-5-5": 300000 }, "small")["claude-opus-5-5"]).toBe(300000);
 });

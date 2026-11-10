@@ -10,6 +10,8 @@ import {
   encodeCwd,
   windowTokensFor,
   contextWindows,
+  recordSessionContextLaunch,
+  recordSessionWindow,
   runHandoff,
   handoffPrompt,
   FACTS_LINE,
@@ -34,6 +36,7 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import type { Order, SessionInfo } from "../src/types";
 import type { ContextSignals } from "../src/engine/context-policy";
+import { runOrder, runConfig } from "../src/engine/session-runner";
 import type { RunHandlers } from "../src/engine/session-runner";
 
 const CFG = {
@@ -667,5 +670,34 @@ test("handoff preserves restricted network provenance after minting a Neo source
     });
     expect(captured?.restrictedWorkerNetwork).toBe(true);
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("warm handoff preserves only the same session's authorized 1M launch, including after reopening", async () => {
+  const dbPath = join(mkdtempSync(join(tmpdir(), "neo-handoff-capability-")), "ledger.db");
+  const original = openLedger(dbPath);
+  recordSessionContextLaunch(original, { sdkSessionId: "authorized-big", orderSize: "big", contextTokens: 1000000 });
+  // A measured large window alone is not launch authorization.
+  recordSessionWindow(original, "unknown-big-window", "claude-opus-5-5", 1000000);
+  const ledger = openLedger(dbPath);
+  const reading = { input: 300000, output: 1, cacheRead: 0, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+  for (const sdkSessionId of ["authorized-big", "unknown-big-window"]) {
+    ledger.bookSpend({ at: Date.now(), provider: "claude", sdkSessionId, runKey: sdkSessionId, seq: 1, rule: "turn", source: "dispatch", workClass: "background", streamed: false, apiCalls: 1, subagentCalls: 0, spent: reading, booked: reading, contextTokens: 300000, model: "claude-opus-5-5" });
+  }
+  expect(ledger.sessionFacts("authorized-big")?.contextTokens).toBe(300000);
+  for (const boundary of ["settled", "resume"] as const) {
+    for (const sdkId of ["authorized-big", "unknown-big-window"] as const) {
+      const registry = createRegistry();
+      const folder = mkdtempSync(join(tmpdir(), "neo-handoff-parent-"));
+      const s = registry.add({ id: `${sdkId}-${boundary}`, source: "neo", folder, task: "unfinished big work", chatId: 1, createdAt: 0 }, 0);
+      registry.setSdkSessionId(s.id, sdkId);
+      let env: Record<string, string> = {};
+      await runHandoff(s, CFG, { registry, ledger, boundary, runDeps: { contextTokens: 200000 }, run: (async (o, handlers, deps) => runOrder(o, handlers, { ...deps, query: ((args: { options: { env: Record<string, string> } }) => {
+        env = args.options.env;
+        return (async function* () { yield { type: "result", subtype: "success", result: "note saved", session_id: sdkId, total_cost_usd: 0 }; })();
+      }) as never })) as typeof runOrder });
+      expect(env.CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe(sdkId === "authorized-big" ? "0" : "1");
+      expect((runConfig({}).env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
+    }
   }
 });

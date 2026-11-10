@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { neoNotePath } from "../src/engine/context-policy";
+import { neoNotePath, recordSessionWindow, contextWindows } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
@@ -82,6 +82,7 @@ function cfg(): NeoConfig {
     health: DEFAULT_HEALTH,
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: { effort: "low" }, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: { effort: "low" }, handoff: {}, secretary: {}, consult: {}, review: {} },
+    workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
     workerEnv: {},
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,
@@ -793,7 +794,7 @@ test("pre-resume gate: the SDK-reported window in the ledger keeps a 1M-window s
   try {
     const f = fakeStart();
     const h = harness({ start: f.start });
-    h.ledger.recordModelWindow("claude-opus-5-5", 1_000_000);
+    recordSessionWindow(h.ledger, sdkId, "claude-opus-5-5", 1_000_000);
     h.ledger.recordOrder({ id: "d1", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
     h.ledger.recordSession("d1", sdkId);
     await handleMessage(`/open ${dir} continue`, 9, h.base);
@@ -805,10 +806,11 @@ test("pre-resume gate: the SDK-reported window in the ledger keeps a 1M-window s
 });
 
 test("a session's SDK-reported context window is recorded in the ledger", async () => {
-  const f = fakeStart({ onStart: (hd) => hd.onContextWindow?.("claude-opus-5-5", 1_000_000) });
+  const f = fakeStart({ onStart: (hd) => hd.onContextWindow?.("claude-opus-5-5", 1_000_000, "fact-session") });
   const h = harness({ start: f.start });
   await handleMessage(`/open ${scratch()} go`, 9, h.base);
-  expect(h.ledger.modelWindows()).toEqual({ "claude-opus-5-5": 1_000_000 });
+  expect(contextWindows(h.ledger, undefined, "fact-session")).toEqual({ "claude-opus-5-5": 1_000_000 });
+  expect(h.ledger.modelWindows()).toEqual({});
 });
 
 test("fresh start reads HANDOFF.md when it exists", async () => {
@@ -1303,6 +1305,7 @@ type HandoffCall = { folder: string; reason?: string; boundary?: string };
 function sweetHarness(occupancy: number) {
   const f = liveFake();
   const h = harness({ start: f.start });
+  h.base.cfg.contextPolicy.windowTokensByModel = { "claude-opus-5-5": 1000000 }; // explicit window for the checkpoint scenarios
   const handoffs: HandoffCall[] = [];
   const base = {
     ...h.base,

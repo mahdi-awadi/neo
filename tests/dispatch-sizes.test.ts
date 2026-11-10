@@ -58,8 +58,9 @@ function makeDeps(over: Partial<DispatchDeps> = {}) {
 }
 
 function drivenStart() {
-  const ctl: { h?: RunHandlers; order?: Order; resolve?: (r: RunResult) => void } = {};
-  const start = (o: Order, h: RunHandlers) => {
+  const ctl: { deps?: import("../src/engine/session-runner").RunDeps; h?: RunHandlers; order?: Order; resolve?: (r: RunResult) => void } = {};
+  const start = (o: Order, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
+    ctl.deps = deps;
     ctl.order = o;
     ctl.h = h;
     return {
@@ -493,4 +494,17 @@ test("a quick dispatch passes the call's id and shell folder to its guard (ADR-0
   expect(typeof why).toBe("string");
   expect(() => ctl.h!.onToolUse?.("t1", "Bash", input, join(dir, "ui"))).not.toThrow();
   expect(ctl.h!.contextSteer?.("Bash", input, { id: "t1", shellFolder: join(dir, "ui") })).toBeUndefined(); // no second move
+});
+
+
+test("only an explicitly sized big dispatch grants the 1M context capability", async () => {
+  const { root } = project();
+  for (const size of [undefined, "quick", "standard", "big"] as const) {
+    const { d } = makeDeps();
+    const f = drivenStart();
+    await dispatchToProject("proj", "bounded task", d, 1, { start: f.start as never, root, ...(size ? { size } : {}) });
+    await settle();
+    expect(f.ctl.deps?.orderSize).toBe(size);
+    expect(f.ctl.deps?.contextTokens).toBe(size === "big" ? 1000000 : 200000);
+  }
 });

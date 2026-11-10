@@ -163,6 +163,7 @@ test("recovery notice: a customer dispatch receives no operator-project recovery
 });
 
 const TEST_CONTEXT_POLICY: ContextPolicyCfg = {
+  windowTokensByModel: { "claude-opus-5-5": 1000000 },
   sweetSpotPct: 0.65, checkpointPct: 0.8, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70,
   emergencyPct: 0.85,
   maxTurns: 200,
@@ -2533,4 +2534,20 @@ test("ADR-0094 item 17: a handoff after an interactive dispatch has no guard; af
     await tick();
     expect(seen).toBe(expected);
   }
+});
+
+test("a fresh dispatch checkpoint uses its observed SDK session window on the next usage", async () => {
+  const { root } = gitProject();
+  const { d } = makeDeps();
+  const fakeStart = (_o: Order, handlers: RunHandlers) => {
+    handlers.onContextWindow?.("claude-opus-5-5", 1000000, "fresh-observed-sdk-id");
+    handlers.onUsage?.("claude-opus-5-5", { input_tokens: 820000 });
+    handlers.onToolUse?.("commit-observed", "Bash", { command: "git commit -m 'bounded phase'" });
+    handlers.onToolResult?.("commit-observed", false);
+    return { followUp() {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
+  };
+  await dispatchToProject("eticket-v3", "bounded phase", { ...d, contextPolicy: { ...TEST_CONTEXT_POLICY, windowTokensByModel: {} } }, 1, { start: fakeStart as never, root, hooks: { onEnd() {} } });
+  await tick();
+  expect(d.ledger.listEvents({ kind: "context_checkpoint_armed" })[0]?.data?.occupancy).toBe(0.82);
+  expect(d.ledger.modelWindows()).toEqual({});
 });

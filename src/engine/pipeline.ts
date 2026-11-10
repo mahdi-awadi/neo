@@ -25,6 +25,8 @@ import {
   sessionContext,
   journalFacts,
   contextWindows,
+  recordSessionWindow,
+  recordSessionContextLaunch,
   decideContext,
   runHandoff,
   completeHandoff,
@@ -359,7 +361,7 @@ function measureSession(deps: PipelineDeps, folder: string, sessionId: string, n
   return measureContext(folder, sessionId, {
     facts: journalFacts(deps.ledger),
     ...(deps.signals ? { transcript: deps.signals } : {}),
-    windowTokensByModel: contextWindows(deps.ledger, deps.cfg.contextPolicy.windowTokensByModel),
+    windowTokensByModel: contextWindows(deps.ledger, deps.cfg.contextPolicy.windowTokensByModel, sessionId),
     now,
   });
 }
@@ -755,6 +757,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     models: deps.cfg.models,
     providers: deps.cfg.providers,
     governor: deps.cfg.governor,
+    workerContext: deps.cfg.workerContext,
     workerEnv: deps.cfg.workerEnv,
     workerShell: deps.cfg.workerShell,
     companyFolder: deps.cfg.companyFolder,
@@ -874,7 +877,8 @@ function startSession(
       : createCheckpointWatch({
           folder,
           cfg: policy,
-          windows: () => contextWindows(ledger, policy.windowTokensByModel),
+          windows: () => contextWindows(ledger, policy.windowTokensByModel, lastSessionId),
+          launchWindowTokens: runDeps.orderSize === "big" && runDeps.contextTokens === 1000000 ? 1000000 : 200000,
           now,
           onArm: (a) => {
             noteAtArm = noteStamp(folder);
@@ -1037,8 +1041,8 @@ function startSession(
       // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
       askOperator: !!deps.postDecision,
       onRateLimit: (info) => deps.usage?.noteRateLimit(info),
-      onEvent: (kind, data) => ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data }),
-      onContextWindow: (model, tokens) => ledger.recordModelWindow(model, tokens),
+      onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data); ledger.recordEvent(kind, { orderId: order.id, folder: order.folder, data }); },
+      onContextWindow: (model, tokens, sid) => { if (sid) recordSessionWindow(ledger, sid, model, tokens); },
       autoApprove: () => deps.trust.isTrusted(order.folder),
       onAutoApprove: (reason) => {
         ledger.recordAutoApproval(order.id, reason);

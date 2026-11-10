@@ -92,6 +92,8 @@ import {
   decideContext,
   sessionContext,
   contextWindows,
+  recordSessionWindow,
+  recordSessionContextLaunch,
   runHandoff,
   completeHandoff,
   effectiveCacheTtlMs,
@@ -359,6 +361,7 @@ export interface DispatchDeps {
    *  clamp. Absent = DEFAULT_SIZES_CFG. */
   sizes?: SizesCfg;
   /** Extra env vars merged into every spawned worker (see NeoConfig.workerEnv). */
+  workerContext?: NeoConfig["workerContext"];
   workerEnv?: Record<string, string>;
   /** Graceful-reload gate: while draining, dispatch refuses new sub-runs (see engine/reload.ts). */
   lifecycle?: { draining(): boolean };
@@ -703,8 +706,9 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
     ...workerCfg,
+    workerContext: deps.workerContext,
     providers: deps.providers ? { ...deps.providers } : undefined,
     models: deps.models,
     governor: deps.governor,
@@ -1149,7 +1153,7 @@ export async function dispatchToProject(
     /** The gate's reading (ADR-0090): the journal's facts first, then the transcript (the test seam `opts.signals`). */
     const measureGate = (sid: string, p: ContextPolicyCfg) =>
       measureContext(folder, sid, {
-        windowTokensByModel: contextWindows(deps.ledger, p.windowTokensByModel),
+        windowTokensByModel: contextWindows(deps.ledger, p.windowTokensByModel, sid),
         ...(deps.spendBook ? { facts: (id: string) => deps.spendBook!.sessionFacts(id) } : {}),
         ...(opts.signals ? { transcript: opts.signals } : {}),
       });
@@ -1268,6 +1272,7 @@ export async function dispatchToProject(
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
       }
     }
+    let lastSessionId = gatedResume ?? "";
     // Safe checkpoints (ADR-0021) need somewhere to continue: only a todo-queue dispatch has one
     // (onEnd), and only a Claude worker can be steered (the PreToolUse hook).
     let noteAtArm: string | undefined;
@@ -1276,7 +1281,8 @@ export async function dispatchToProject(
         ? createCheckpointWatch({
             folder,
             cfg: policy,
-            windows: () => contextWindows(deps.ledger, policy.windowTokensByModel),
+            windows: () => contextWindows(deps.ledger, policy.windowTokensByModel, lastSessionId),
+            launchWindowTokens: opts.size === "big" && profileDeps(providerCfg, "dispatch", { orderSize: opts.size }).contextTokens === 1000000 ? 1000000 : 200000,
             now,
             onArm: (a) => {
               noteAtArm = noteStamp(folder);
@@ -1305,7 +1311,6 @@ export async function dispatchToProject(
             stream: () => (guard?.size() ?? "big") === "big",
           })
         : undefined;
-    let lastSessionId = gatedResume ?? "";
 
     if (indexingPrefix) {
       const availableIndex = worker === "codex" ? codebaseMemoryLine({}) : indexingPrefix;
@@ -1845,8 +1850,8 @@ export async function dispatchToProject(
         onRateLimit: (info) => deps.usage?.noteRateLimit(info),
         // ask_operator is attached exactly when postDecision is wired; the native ask is redirected to it (ADR-0049).
         askOperator: !!deps.postDecision || (replay !== undefined && !!deps.replayHooks),
-        onEvent: (kind, data) => event(kind, { orderId: order.id, folder, data }),
-        onContextWindow: (model, tokens) => deps.ledger.recordModelWindow(model, tokens),
+        onEvent: (kind, data) => { if (kind === "worker_context_launch" && data) recordSessionContextLaunch(deps.ledger, data); event(kind, { orderId: order.id, folder, data }); },
+        onContextWindow: (model, tokens, sid) => { if (sid) { lastSessionId = sid; recordSessionWindow(deps.ledger, sid, model, tokens); } },
         autoApprove: () => deps.trust.isTrusted(folder),
         onAutoApprove: (reason) => {
           deps.ledger.recordAutoApproval(order.id, reason);
@@ -2012,6 +2017,7 @@ export async function dispatchToProject(
         },
       },
       profileDeps(providerCfg, "dispatch", {
+        ...(opts.size ? { orderSize: opts.size } : {}),
         ...(requestedOwnWork === "codex" && worker === "subscription" ? { requestedProvider: requestedOwnWork } : {}),
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },

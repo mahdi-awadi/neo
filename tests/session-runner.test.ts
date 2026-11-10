@@ -703,8 +703,9 @@ test("runConfig forwards model/skills/maxTurns and merges env over process.env",
   expect(env.PATH).toBeDefined(); // process.env preserved underneath
 });
 
-test("runConfig still omits every unset key", () => {
-  expect(Object.keys(runConfig({}))).toEqual([]);
+test("runConfig omits optional unset keys and always enforces ordinary Claude context", () => {
+  expect(Object.keys(runConfig({}))).toEqual(["env"]);
+  expect((runConfig({}).env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
 });
 
 test("runConfig lets an explicit skills allowlist override the sdkOptions default", () => {
