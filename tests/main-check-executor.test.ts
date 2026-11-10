@@ -1024,3 +1024,20 @@ test('consumer executor requires active frozen ledger revision before running a 
   await expect(executor.runOperation(check)).rejects.toThrow('active consumer revision required');expect(calls).toBe(0);
  }
 });
+
+test('consumer checkout explicitly permits only frozen revision and proved baseline',async()=>{
+ const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');
+ const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ for(const revision of [SHA,'e'.repeat(40)]) for(const kind of ['check','prepareTree']){
+  const h=await consumerHarness('checkout');
+  const operation: MainContainerOperation=kind==='check'?{...check,revision}:{kind:'git',request:{kind:'prepareTree',revision,key:'baseline'}};
+  await makeConsumerContainerController({...h.options,baselineRevision:'e'.repeat(40)},h.deps).create(operation,consumerContainerIdentity(consumerToken,'op'));
+  expect(h.calls.length).toBeGreaterThan(0);
+ }
+ for(const revision of ['f'.repeat(40)]){
+  const h=await consumerHarness('checkout');
+  await expect(makeConsumerContainerController({...h.options,baselineRevision:'e'.repeat(40)},h.deps).create({...check,revision},consumerContainerIdentity(consumerToken,'op'))).rejects.toThrow();expect(h.calls).toHaveLength(0);
+ }
+ for(const baselineRevision of ['HEAD','--all']){ const h=await consumerHarness('checkout'); expect(()=>makeConsumerContainerController({...h.options,baselineRevision},h.deps)).toThrow();expect(h.calls).toHaveLength(0); }
+ const h=await consumerHarness();expect(()=>makeConsumerContainerController({...h.options,baselineRevision:'e'.repeat(40)},h.deps)).toThrow();expect(h.calls).toHaveLength(0);
+});

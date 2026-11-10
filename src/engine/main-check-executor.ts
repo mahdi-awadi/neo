@@ -18,9 +18,11 @@ import { consumerContainerIdentity, consumerContainerLabels, sameConsumerToken, 
 export type ConsumerExecutorPurpose = { kind: "source-read"; sourcePath: string } | { kind: "checkout"; checkoutPath: string };
 export interface ConsumerCheckExecutorOptions extends Omit<MainCheckExecutorOptions, "attempt" | "checkout" | "commitIdentity"> {
   consumer: WorkspaceConsumerToken;
+  /** Engine-proved original baseline, available only to checkout consumers. */
+  baselineRevision?: string;
   purpose: ConsumerExecutorPurpose;
 }
-type ExecutorOwner = { kind: "workspace"; attempt: WorkspaceResourceAttempt } | { kind: "consumer"; token: WorkspaceConsumerToken; purpose: ConsumerExecutorPurpose };
+type ExecutorOwner = { kind: "workspace"; attempt: WorkspaceResourceAttempt } | { kind: "consumer"; token: WorkspaceConsumerToken; purpose: ConsumerExecutorPurpose; baselineRevision?: string };
 type InternalExecutorOptions = Omit<MainCheckExecutorOptions, "attempt"> & { owner: ExecutorOwner };
 type ExecutorContainerIdentity = WorkspaceContainerIdentity | ConsumerContainerIdentity;
 const ownerRoot = (owner: ExecutorOwner) => owner.kind === "workspace" ? owner.attempt.rootTodoId : owner.token.rootTodoId;
@@ -257,24 +259,25 @@ export async function validateLocalDockerEndpoint(
   return { uri: `unix://${observed.realPath}`, socket: observed.realPath, [endpointBrand]: true };
 }
 
-function validateConsumerOperation(purpose: ConsumerExecutorPurpose, revision: string, operation: MainContainerOperation): void {
+function validateConsumerOperation(purpose: ConsumerExecutorPurpose, revision: string, operation: MainContainerOperation, baselineRevision?: string): void {
   if (!operation || typeof operation !== "object") throw new Error("invalid consumer operation");
   const sourceRead = purpose.kind === "source-read";
+  const allowedRevision = (value: string) => value === revision || (!sourceRead && value === baselineRevision);
   if (operation.kind === "commit" || (!sourceRead && operation.kind === "export")) throw new Error("consumer publication refused");
   if (sourceRead && !(operation.kind === "export" || (operation.kind === "git" && operation.request
     && !["prepareTree", "removeTree", "applyPatch", "stageIntent"].includes(operation.request.kind)
     && (!("treeKey" in operation.request) || operation.request.treeKey === undefined)))) throw new Error("source reader operation refused");
-  if (operation.kind === "check" && operation.revision !== revision) throw new Error("consumer check revision changed");
+  if (operation.kind === "check" && !allowedRevision(operation.revision)) throw new Error("consumer check revision changed");
   if (operation.kind === "bootstrap" && operation.baseSha !== revision) throw new Error("consumer bootstrap revision changed");
   if (operation.kind === "export" && operation.expectedSha !== revision) throw new Error("consumer export revision changed");
-  if (operation.kind === "git" && operation.request.kind === "prepareTree" && operation.request.revision !== revision) throw new Error("consumer tree revision changed");
+  if (operation.kind === "git" && operation.request.kind === "prepareTree" && !allowedRevision(operation.request.revision)) throw new Error("consumer tree revision changed");
   if (operation.kind === "git" && operation.request.kind === "stageIntent") throw new Error("consumer staging refused");
 }
 interface PreparedCommand { argv: string[]; timeoutMs?: number; signal?: AbortSignal; maxOutputChars?: number }
 function internalOptionsSnapshot(input: InternalExecutorOptions): InternalExecutorOptions {
   if (input.hookPlan && freezeWorkspaceHookPlan(input.hookPlan).digest !== input.hookPlan.digest) throw new Error("frozen hook plan identity changed");
   const owner: ExecutorOwner = input.owner.kind === "workspace" ? { kind: "workspace", attempt: { ...input.owner.attempt } }
-    : { kind: "consumer", token: { ...input.owner.token }, purpose: { ...input.owner.purpose } };
+    : { kind: "consumer", token: { ...input.owner.token }, purpose: { ...input.owner.purpose }, baselineRevision: input.owner.baselineRevision };
   const sourceRead = owner.kind === "consumer" && owner.purpose.kind === "source-read";
   const o = { ...input, owner, resources: { ...input.resources }, ports: [...input.ports], checkEnvNames: new Set(input.checkEnvNames),
     ...(input.commitIdentity ? { commitIdentity: { ...input.commitIdentity } } : {}),
@@ -313,10 +316,11 @@ function optionsSnapshot(input: MainCheckExecutorOptions): MainCheckExecutorOpti
 }
 function consumerOptionsSnapshot(input: ConsumerCheckExecutorOptions): InternalExecutorOptions {
   if (!input.purpose || (input.purpose.kind !== "source-read" && input.purpose.kind !== "checkout")) throw new Error("invalid consumer purpose");
+  if (input.baselineRevision !== undefined && (input.purpose.kind !== "checkout" || !sha(input.baselineRevision))) throw new Error("invalid consumer baseline revision");
   exactKeys(input.purpose, input.purpose.kind === "source-read" ? ["kind", "sourcePath"] : ["kind", "checkoutPath"]);
   if ("attempt" in input || "checkout" in input || "commitIdentity" in input) throw new Error("invalid consumer owner options");
   return internalOptionsSnapshot({ ...input, checkout: input.purpose.kind === "source-read" ? input.purpose.sourcePath : input.purpose.checkoutPath,
-    owner: { kind: "consumer", token: input.consumer, purpose: input.purpose } });
+    owner: { kind: "consumer", token: input.consumer, purpose: input.purpose, baselineRevision: input.baselineRevision } });
 }
 export function makeMainContainerController(options: MainCheckExecutorOptions, deps: MainContainerDeps): WorkspaceContainerController<MainContainerOperation, ContainerResult> {
   return makeOwnedContainerController({ ...options, owner: { kind: "workspace", attempt: options.attempt } }, deps);
@@ -510,7 +514,7 @@ function makeOwnedContainerController<Identity extends ExecutorContainerIdentity
   const shell = (script: string, args: string[]): string[] => ["-eu", "-c", readGit + filterGuard + (script.includes('neo_git_stage_paths "$@"') ? indexGuard + stagePaths : "") + script, "neo-workspace", ...args];
   async function prepare(operation: MainContainerOperation): Promise<PreparedCommand> {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("invalid workspace operation");
-    if (o.owner.kind === "consumer") validateConsumerOperation(o.owner.purpose, o.revision, operation);
+    if (o.owner.kind === "consumer") validateConsumerOperation(o.owner.purpose, o.revision, operation, o.owner.kind === "consumer" ? o.owner.baselineRevision : undefined);
     switch (operation.kind) {
       case "bootstrap": {
         exactKeys(operation, ["kind", "sourceBundle", "baseSha", "branch"]);
@@ -751,7 +755,7 @@ export function makeConsumerCheckExecutor(options: ConsumerCheckExecutorOptions,
     const controller = makeConsumerContainerController(frozenOptions, { ...deps, controlFor });
     return async (operation, lease) => {
       // Apply the same closed purpose gate before even a test lifetime can admit the operation.
-      validateConsumerOperation(frozenOptions.purpose, o.revision, operation);
+      validateConsumerOperation(frozenOptions.purpose, o.revision, operation, o.owner.kind === "consumer" ? o.owner.baselineRevision : undefined);
       if (operation.kind === "check" && deps.resourceDeps) {
         const current = deps.resourceDeps.ledger.workspaceConsumer(frozenOptions.consumer.id);
         if (!current || !sameConsumerToken(current, frozenOptions.consumer) || current.state !== "active" || current.revision !== o.revision) {
