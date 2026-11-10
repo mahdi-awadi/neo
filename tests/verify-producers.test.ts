@@ -10,8 +10,11 @@ import type { AcceptanceItem } from "../src/engine/acceptance";
 import type { ReviewInput, ReviewResult, SecuritySignals } from "../src/engine/review";
 import type { RunCommandResult } from "../src/engine/run-command";
 import type { Claim, Verification, WorkKind } from "../src/engine/verdict";
-import { clearVerifyCache, createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyGit, type VerifyInput } from "../src/engine/verify";
+import { clearVerifyCache, createVerifySlots, realVerifyGit, verify, type VerifyDeps, type VerifyGit, type VerifyInput, type ProducerCtx } from "../src/engine/verify";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "../src/engine/verify-cfg";
+import { createEvidenceStore } from "../src/engine/verify-hub";
+import { fileKind } from "../src/engine/file-kind";
+import type { VerifyFiles, CaptureFile } from "../src/engine/verify-files";
 import { makeProducers, type HeldOutSuite } from "../src/engine/verify-producers";
 import { realPolicyGit, resolvePolicy, type Frozen } from "../src/engine/verify-policy";
 
@@ -205,6 +208,82 @@ describe("captures (AC 1.5.3, 1.5.7)", () => {
   }
   const ui = (r: Repo, g: Rig, evidenceInbox?: string) => input(r, g, { workKind: "ui", size: "quick", ...(evidenceInbox ? { evidenceInbox } : {}) });
   const policy = { paths: { tests: ["tests/**"], docs: ["docs/**"], ui: ["src/**"] }, ui: { locales: ["ar", "en"] } };
+
+  function privateCapture(o: { manifest?: string; capture?: CaptureFile; maxBytes?: number; failStore?: boolean } = {}) {
+    const root = tmp("neo-private-capture-");
+    if (o.failStore) writeFileSync(join(root, "unusable"), "not a directory");
+    const concrete = createEvidenceStore(() => o.failStore ? join(root, "unusable") : root);
+    const caps = [cap("home", "after", "ar", { new: true }), cap("home", "after", "en", { new: true })];
+    const forbidden = (): never => { throw new Error("unexpected canonical operation"); };
+    let removed = false;
+    let pathPuts = 0;
+    const files: VerifyFiles = {
+      restoreFrozenFiles: forbidden, writeContract: forbidden, overlayHeldOut: forbidden,
+      removeJunit: forbidden, readJunit: forbidden, existingFiles: forbidden, captureFingerprint: forbidden,
+      captureManifest: () => ({ text: o.manifest ?? JSON.stringify({ captures: caps }) }),
+      captureFile: (_inbox, name) => o.capture ?? {
+        bytes: name.endsWith("ar.png") ? PNG : JPG,
+        sha256: createHash("sha256").update(name.endsWith("ar.png") ? PNG : JPG).digest("hex"),
+        // An inaccessible private path must never be opened by the concrete store.
+        canonicalPath: "/private-worker/capture-that-does-not-exist.png",
+      },
+      removeInbox: () => { removed = true; },
+    };
+    const producer = makeProducers({ files, git: realVerifyGit(DEFAULT_VERIFY_CFG), evidenceStore: {
+      put: () => { pathPuts++; throw new Error("path put must never be called"); },
+      putBytes: concrete.putBytes,
+    } }).captures!;
+    const ctx: ProducerCtx = {
+      input: { orderId: "ord-private", project: "private", folder: "/private-worker", repoFolder: "/private-worker",
+        workKind: "ui", size: "quick", brief: "capture", frozen: { kind: "none", why: "invalid", detail: "private capture unit context" },
+        acceptance: [], trigger: "settle", evidenceInbox: "/private-worker/inbox" },
+      cfg: { ...DEFAULT_VERIFY_CFG, ...(o.maxBytes === undefined ? {} : { captures: { ...DEFAULT_VERIFY_CFG.captures, maxBytes: o.maxBytes } }) },
+      head: "head", baseSha: "base", touched: [], diff: "", findings: [], evidence: [],
+      exec: forbidden, execOut: forbidden, prepare: forbidden, release: forbidden,
+    };
+    return { root, producer, ctx, removed: () => removed, pathPuts: () => pathPuts };
+  }
+
+  test("private captures persist through the REAL byte store without opening private paths", async () => {
+    const g = privateCapture();
+    const out = await g.producer(g.ctx);
+    expect(out.blocked).toBeUndefined();
+    expect(out.unavailable).toBeUndefined();
+    expect(out.evidence).toHaveLength(2);
+    for (const [i, bytes, ext, mime] of [[0, PNG, "png", "image/png"], [1, JPG, "jpg", "image/jpeg"]] as const) {
+      const ev = out.evidence[i]!;
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      expect(ev.sha256).toBe(sha);
+      expect(ev.ref).toBe(join(g.root, "ord-private", `${sha}.${ext}`));
+      expect(readFileSync(ev.ref!)).toEqual(bytes);
+      expect(fileKind(ev.ref!, readFileSync(ev.ref!)).mime).toBe(mime);
+    }
+    expect(g.pathPuts()).toBe(0);
+    expect(g.removed()).toBe(false);
+    await out.cleanup!();
+    expect(g.removed()).toBe(true);
+  });
+
+  test("private captures keep malformed, missing, oversize, image, and snapshot hash checks", async () => {
+    for (const options of [
+      { manifest: "{bad json" },
+      { capture: { problem: "missing capture" } },
+      { maxBytes: 1 },
+      { capture: { bytes: Buffer.from("not an image"), sha256: "wrong" } },
+    ]) {
+      const g = privateCapture(options);
+      const out = await g.producer(g.ctx);
+      expect(out.blocked).toStartWith("missing evidence: captures");
+      expect(readdirSync(g.root)).toEqual([]);
+      expect(g.pathPuts()).toBe(0);
+    }
+    const badHash = privateCapture({ capture: { bytes: PNG, sha256: "wrong" } });
+    expect((await badHash.producer(badHash.ctx)).unavailable).toContain("snapshot hash mismatch");
+    const failed = privateCapture({ failStore: true });
+    expect((await failed.producer(failed.ctx)).unavailable).toContain("cannot store capture");
+    expect(readdirSync(failed.root)).toEqual(["unusable"]);
+    expect(readFileSync(join(failed.root, "unusable"), "utf8")).toBe("not a directory");
+  });
 
   test("complete valid captures pass: copied to the store with sha256, inbox deleted", async () => {
     const r = mkRepo(policy);

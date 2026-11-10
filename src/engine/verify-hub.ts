@@ -11,9 +11,10 @@
 import { readSecuritySignals, UNAVAILABLE_SECURITY_SIGNALS } from "./security-signals";
 import { ltrIsolate } from "./bidi";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { fileKind } from "./file-kind";
 import { liveDrafts, reconcile } from "./attention";
 import type { CauseRow } from "./cause";
 import type { AttentionDraft, CauseRef, Ledger, NewCause } from "./ledger";
@@ -164,20 +165,91 @@ const safeName = (s: string): boolean => SAFE_NAME.test(s) && !s.includes("..");
 
 /** `<evidenceDir>/<orderId>/<file>`, with the sha256 of the content. A name clash with other content gets a sha prefix. */
 export function createEvidenceStore(dir: () => string): EvidenceStore {
+  type Result = { ref: string; sha256: string } | { error: string };
+  const persist = (orderId: string, bytes: Uint8Array, originalName?: string): Result => {
+    if (!safeName(orderId)) return { error: `unsafe order id ${JSON.stringify(orderId)}` };
+    const descriptors: number[] = [];
+    let temporary: string | undefined;
+    try {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const root = dir();
+      const folder = resolve(root, orderId);
+      // Open every directory without following aliases. Keep the descriptors alive through publication,
+      // so replacing a parent path cannot redirect reads or writes into another directory.
+      let fd = openSync("/", constants.O_RDONLY | constants.O_DIRECTORY);
+      descriptors.push(fd);
+      for (const part of folder.split("/").filter(Boolean)) {
+        const child = `/proc/self/fd/${fd}/${part}`;
+        try { mkdirSync(child); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+        fd = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        descriptors.push(fd);
+      }
+      const anchored = `/proc/self/fd/${fd}`;
+      const verifyFolder = (): void => {
+        if (realpathSync(anchored) !== folder) throw new Error("evidence directory changed");
+        // Also reject aliases introduced in an ancestor after it was opened.
+        let current = "";
+        for (const part of folder.split("/").filter(Boolean)) {
+          current += `/${part}`;
+          if (!lstatSync(current).isDirectory()) throw new Error("unsafe evidence directory");
+        }
+        const named = lstatSync(folder);
+        const held = fstatSync(fd);
+        if (named.dev !== held.dev || named.ino !== held.ino) throw new Error("evidence directory changed");
+      };
+      const same = (name: string): boolean | undefined => {
+        let existing: number;
+        try { existing = openSync(`${anchored}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
+        try {
+          const st = fstatSync(existing);
+          if (!st.isFile() || st.nlink !== 1) throw new Error("unsafe evidence destination");
+          const content = readFileSync(existing);
+          const named = lstatSync(`${anchored}/${name}`);
+          if (!named.isFile() || named.nlink !== 1 || named.dev !== st.dev || named.ino !== st.ino) throw new Error("evidence destination changed");
+          return content.equals(Buffer.from(bytes));
+        } finally { closeSync(existing); }
+      };
+      const ext = fileKind("capture.png", bytes).mime === "image/png" ? "png"
+        : fileKind("capture.jpg", bytes).mime === "image/jpeg" ? "jpg" : "bin";
+      let name = originalName ?? `${sha256}.${ext}`;
+      let equal = same(name);
+      if (equal === false && originalName) {
+        name = `${sha256.slice(0, 8)}-${originalName}`;
+        equal = same(name);
+      }
+      if (equal === false) throw new Error("evidence destination content mismatch");
+      if (equal === undefined) {
+        temporary = mkdtempSync(`${anchored}/.pending-`);
+        const tempFile = `${temporary}/bytes`;
+        const output = openSync(tempFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        try { writeFileSync(output, bytes); fsyncSync(output); } finally { closeSync(output); }
+        verifyFolder();
+        try { linkSync(tempFile, `${anchored}/${name}`); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+        unlinkSync(tempFile);
+        rmSync(temporary, { recursive: true });
+        temporary = undefined;
+        if (same(name) !== true) throw new Error("evidence destination content mismatch");
+      }
+      verifyFolder();
+      return { ref: join(root, orderId, name), sha256 };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      if (temporary) { try { rmSync(temporary, { recursive: true }); } catch { /* best effort */ } }
+      for (const fd of descriptors.reverse()) closeSync(fd);
+    }
+  };
   return {
     put(orderId, file) {
       if (!safeName(orderId)) return { error: `unsafe order id ${JSON.stringify(orderId)}` };
-      try {
-        const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
-        const folder = join(dir(), orderId);
-        mkdirSync(folder, { recursive: true });
-        let to = join(folder, basename(file));
-        if (existsSync(to) && createHash("sha256").update(readFileSync(to)).digest("hex") !== sha256) to = join(folder, `${sha256.slice(0, 8)}-${basename(file)}`);
-        copyFileSync(file, to);
-        return { ref: to, sha256 };
-      } catch (e) {
-        return { error: e instanceof Error ? e.message : String(e) };
-      }
+      try { return persist(orderId, readFileSync(file), basename(file)); }
+      catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+    },
+    putBytes(orderId, bytes) {
+      // Copy before any asynchronous boundary or filesystem operation can expose caller mutation.
+      return persist(orderId, Uint8Array.from(bytes));
     },
   };
 }

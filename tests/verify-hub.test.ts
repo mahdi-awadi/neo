@@ -2,7 +2,7 @@
 // a fake `run` (commands), a fake `review` and a fake meter.
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -344,6 +344,74 @@ describe("held-out suites, roots and programs", () => {
 });
 
 describe("the evidence store and its prune cadence", () => {
+  test("putBytes snapshots bytes, derives image names and MIME, and reuses identical content", async () => {
+    const { createEvidenceStore } = await import("../src/engine/verify-hub");
+    const { fileKind } = await import("../src/engine/file-kind");
+    const root = tmp("neo-bytes-");
+    const store = createEvidenceStore(() => root);
+    for (const [bytes, ext, mime] of [
+      [Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 42]), "png", "image/png"],
+      [Buffer.from([255, 216, 255, 224, 42]), "jpg", "image/jpeg"],
+      [Buffer.from("ordinary bytes"), "bin", "application/octet-stream"],
+    ] as const) {
+      const snapshot = Buffer.from(bytes);
+      const hash = createHash("sha256").update(snapshot).digest("hex");
+      const pending = store.putBytes!("ord-byte", bytes);
+      bytes.fill(0);
+      const out = await pending;
+      expect(out).toEqual({ ref: join(root, "ord-byte", `${hash}.${ext}`), sha256: hash });
+      if ("error" in out) throw new Error(out.error);
+      expect(readFileSync(out.ref)).toEqual(snapshot);
+      expect(fileKind(out.ref, readFileSync(out.ref)).mime).toBe(mime);
+      expect(await store.putBytes!("ord-byte", snapshot)).toEqual(out);
+    }
+    expect(readdirSync(join(root, "ord-byte"))).toHaveLength(3);
+    expect("error" in await store.putBytes!("../escape", Buffer.from("x"))).toBe(true);
+  });
+
+  test("store refuses directory aliases, symlinks, hardlinks, and mismatched hash destinations", async () => {
+    const { createEvidenceStore } = await import("../src/engine/verify-hub");
+    const root = tmp("neo-byte-alias-");
+    const outside = tmp("neo-outside-");
+    const store = createEvidenceStore(() => root);
+    const bytes = Buffer.from("content");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    symlinkSync(outside, join(root, "ord-alias"));
+    expect("error" in await store.putBytes!("ord-alias", bytes)).toBe(true);
+    expect(readdirSync(outside)).toEqual([]);
+    for (const kind of ["symlink", "hardlink", "directory", "mismatch"]) {
+      const folder = join(root, kind);
+      mkdirSync(folder);
+      const target = join(folder, `${hash}.bin`);
+      const foreign = join(outside, kind);
+      writeFileSync(foreign, bytes);
+      if (kind === "symlink") symlinkSync(foreign, target);
+      else if (kind === "hardlink") linkSync(foreign, target);
+      else if (kind === "directory") mkdirSync(target);
+      else writeFileSync(target, "different");
+      expect("error" in await store.putBytes!(kind, bytes)).toBe(true);
+      expect(readFileSync(foreign)).toEqual(bytes);
+    }
+  });
+
+  test("canonical put preserves its basename collision rule without overwriting a second collision", async () => {
+    const { createEvidenceStore } = await import("../src/engine/verify-hub");
+    const root = tmp("neo-collision-");
+    const store = createEvidenceStore(() => root);
+    const src = join(tmp("neo-source-"), "shot.png");
+    writeFileSync(src, "first");
+    const first = store.put("ord", src);
+    writeFileSync(src, "second");
+    const hash = createHash("sha256").update("second").digest("hex");
+    const second = store.put("ord", src);
+    expect(second).toEqual({ ref: join(root, "ord", `${hash.slice(0, 8)}-shot.png`), sha256: hash });
+    expect(store.put("ord", src)).toEqual(second);
+    if ("error" in first || "error" in second) throw new Error("store failed");
+    expect(readFileSync(first.ref, "utf8")).toBe("first");
+    writeFileSync(second.ref, "tampered");
+    expect("error" in store.put("ord", src)).toBe(true);
+    expect(readFileSync(second.ref, "utf8")).toBe("tampered");
+  });
   test("put copies under <evidenceDir>/<orderId>/<file> with the sha256", async () => {
     const h = rig();
     const src = join(tmp("neo-cap-"), "shot.png");
