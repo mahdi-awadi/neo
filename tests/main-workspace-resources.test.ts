@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   createWorkspaceOperationLock,
+  runUnderLease,
+  sealLease,
+  type WorkspaceOperationLease,
   reconcileWorkspaceContainer,
   withWorkspaceContainer,
   workspaceContainerEnv,
@@ -310,4 +313,212 @@ test("recovery removes owned exited or dead containers without starting them", a
     expect(f.calls).toContain("remove:finished-container");
     expect(f.calls.some((call) => call.startsWith("start:"))).toBe(false);
   }
+});
+
+
+test("leased container operations run sequentially without reacquiring the root queue", async () => {
+  const f = fixture();
+  let sequence = 0;
+  f.deps.operationId = () => `operation-${++sequence}`;
+  const result = await f.deps.lock.withLease(attempt.rootTodoId, async (lease) => {
+    expect(await withWorkspaceContainer(attempt, { kind: "check" }, f.deps, lease)).toEqual({ ok: true, value: "checked" });
+    expect(await withWorkspaceContainer(attempt, { kind: "check" }, f.deps, lease)).toEqual({ ok: true, value: "checked" });
+    return "owner-complete";
+  });
+  expect(result).toBe("owner-complete");
+  expect(f.calls.filter((call) => call === "clear")).toHaveLength(2);
+});
+
+test("leased owner blocks ordinary same-root operations until it finishes", async () => {
+  const lock = createWorkspaceOperationLock();
+  const entered = deferred();
+  const finish = deferred();
+  let ordinaryRan = false;
+  const owner = lock.withLease(11, async (lease) => {
+    await runUnderLease(lock, 11, lease, async () => "read");
+    entered.resolve();
+    await finish.promise;
+  });
+  await entered.promise;
+  const ordinary = lock.run(11, async () => { ordinaryRan = true; });
+  await lock.run(22, async () => { expect(ordinaryRan).toBe(false); });
+  finish.resolve();
+  await owner;
+  await ordinary;
+  expect(ordinaryRan).toBe(true);
+});
+
+test("lease rejects forgery, serialization, foreign lock and wrong root before work", async () => {
+  const lock = createWorkspaceOperationLock();
+  const foreign = createWorkspaceOperationLock();
+  let calls = 0;
+  const work = async () => { calls++; };
+  await lock.withLease(11, async (lease) => {
+    await expect(runUnderLease(lock, 11, {} as WorkspaceOperationLease, work)).rejects.toThrow("lease");
+    await expect(runUnderLease(lock, 11, JSON.parse(JSON.stringify(lease)) as WorkspaceOperationLease, work)).rejects.toThrow("lease");
+    await expect(runUnderLease(foreign, 11, lease, work)).rejects.toThrow("lease");
+    await expect(runUnderLease(lock, 22, lease, work)).rejects.toThrow("lease");
+    await expect(sealLease(foreign, 11, lease)).rejects.toThrow("lease");
+    await expect(sealLease(lock, 22, lease)).rejects.toThrow("lease");
+  });
+  expect(calls).toBe(0);
+});
+
+test("lease expires when its owner returns", async () => {
+  const lock = createWorkspaceOperationLock();
+  let expired!: WorkspaceOperationLease;
+  await lock.withLease(11, async (lease) => { expired = lease; });
+  await expect(runUnderLease(lock, 11, expired, async () => "late")).rejects.toThrow("lease");
+  await expect(sealLease(lock, 11, expired)).rejects.toThrow("lease");
+});
+
+test("nested work registers before invocation and refuses concurrent lease use", async () => {
+  const lock = createWorkspaceOperationLock();
+  const entered = deferred();
+  const finish = deferred();
+  await lock.withLease(11, async (lease) => {
+    const first = runUnderLease(lock, 11, lease, async () => {
+      await expect(runUnderLease(lock, 11, lease, async () => "nested")).rejects.toThrow("lease");
+      entered.resolve();
+      await finish.promise;
+      return "first";
+    });
+    await entered.promise;
+    await expect(runUnderLease(lock, 11, lease, async () => "concurrent")).rejects.toThrow("lease");
+    finish.resolve();
+    expect(await first).toBe("first");
+    expect(await runUnderLease(lock, 11, lease, async () => "next")).toBe("next");
+  });
+});
+
+test("terminal seal refuses late calls while draining registered work", async () => {
+  const lock = createWorkspaceOperationLock();
+  const finish = deferred();
+  await lock.withLease(11, async (lease) => {
+    const operation = runUnderLease(lock, 11, lease, async () => { await finish.promise; });
+    let sealed = false;
+    const sealing = sealLease(lock, 11, lease).then(() => { sealed = true; });
+    await expect(runUnderLease(lock, 11, lease, async () => "late")).rejects.toThrow("lease");
+    expect(sealed).toBe(false);
+    finish.resolve();
+    await operation;
+    await sealing;
+    expect(sealed).toBe(true);
+    await sealLease(lock, 11, lease);
+    await expect(runUnderLease(lock, 11, lease, async () => "later")).rejects.toThrow("lease");
+  });
+});
+
+test("owner early return drains unawaited container cleanup before root unlock", async () => {
+  const f = fixture();
+  const operationEntered = deferred();
+  const operationFinish = deferred();
+  const cleanupEntered = deferred();
+  const cleanupFinish = deferred();
+  f.deps.controller.wait = async () => { operationEntered.resolve(); await operationFinish.promise; return "checked"; };
+  f.deps.controller.remove = async () => { cleanupEntered.resolve(); await cleanupFinish.promise; f.observed = { kind: "absent" }; };
+  let child!: ReturnType<typeof withWorkspaceContainer<{ kind: "check" }, string>>;
+  let ownerFinished = false;
+  const owner = f.deps.lock.withLease(11, async (lease) => {
+    child = withWorkspaceContainer(attempt, { kind: "check" }, f.deps, lease);
+    await operationEntered.promise;
+    return "returned";
+  }).then((result) => { ownerFinished = true; return result; });
+  await operationEntered.promise;
+  let ordinaryRan = false;
+  const ordinary = f.deps.lock.run(11, async () => { ordinaryRan = true; });
+  operationFinish.resolve();
+  await cleanupEntered.promise;
+  expect(ownerFinished).toBe(false);
+  expect(ordinaryRan).toBe(false);
+  expect(f.workspace.container).toBeDefined();
+  cleanupFinish.resolve();
+  expect(await owner).toBe("returned");
+  expect(await child).toEqual({ ok: true, value: "checked" });
+  await ordinary;
+  expect(f.workspace.container).toBeUndefined();
+  expect(ordinaryRan).toBe(true);
+});
+
+test("owner throw drains unawaited operation before propagating and releasing queue", async () => {
+  const lock = createWorkspaceOperationLock();
+  const entered = deferred();
+  const finish = deferred();
+  let operationFinished = false;
+  let child!: Promise<void>;
+  const owner = lock.withLease(11, async (lease) => {
+    child = runUnderLease(lock, 11, lease, async () => {
+      entered.resolve();
+      await finish.promise;
+      operationFinished = true;
+    });
+    await entered.promise;
+    throw new Error("owner failed");
+  }).then(() => "unexpected success", (error: Error) => error.message);
+  await entered.promise;
+  let ordinaryRan = false;
+  const ordinary = lock.run(11, async () => { ordinaryRan = true; expect(operationFinished).toBe(true); });
+  await lock.run(22, async () => { expect(ordinaryRan).toBe(false); });
+  finish.resolve();
+  expect(await owner).toBe("owner failed");
+  await child;
+  await ordinary;
+  expect(ordinaryRan).toBe(true);
+});
+
+test("reconciliation accepts a validated lease without reacquiring its root", async () => {
+  const f = fixture();
+  const identity: WorkspaceContainerIdentity = { ...attempt, opId: "crashed", name: "neo-main-11-3-crashed" };
+  f.workspace.container = { opId: identity.opId, name: identity.name, state: "reserved", generation: 3, todoId: 12, expectedOrderId: "order-a" };
+  f.observed = { kind: "present", id: "crashed", name: identity.name, labels: workspaceContainerLabels(identity), state: "exited" };
+  await f.deps.lock.withLease(11, async (lease) => {
+    expect(await reconcileWorkspaceContainer(attempt, f.deps, lease)).toBe("clear");
+    await sealLease(f.deps.lock, 11, lease);
+  });
+  expect(f.workspace.container).toBeUndefined();
+});
+
+test("failed child poisons its lease even when failure settled before sealing", async () => {
+  const lock = createWorkspaceOperationLock();
+  const failure = new Error("child failed");
+  const owner = lock.withLease(11, async (lease) => {
+    await expect(runUnderLease(lock, 11, lease, async () => { throw failure; })).rejects.toBe(failure);
+    await expect(runUnderLease(lock, 11, lease, async () => "later")).rejects.toThrow("lease");
+    await expect(sealLease(lock, 11, lease)).rejects.toBe(failure);
+    return "must not succeed";
+  });
+  await expect(owner).rejects.toBe(failure);
+  expect(await lock.withLease(11, async (lease) => runUnderLease(lock, 11, lease, async () => "fresh retry"))).toBe("fresh retry");
+});
+
+test("owner and child failures both survive cleanup drain", async () => {
+  const lock = createWorkspaceOperationLock();
+  const entered = deferred();
+  const finish = deferred();
+  const ownerError = new Error("owner failed");
+  const childError = new Error("child failed");
+  let child!: Promise<void>;
+  const owner = lock.withLease(11, async (lease) => {
+    child = runUnderLease(lock, 11, lease, async () => {
+      entered.resolve();
+      await finish.promise;
+      throw childError;
+    });
+    await entered.promise;
+    throw ownerError;
+  }).then(() => undefined, (error: unknown) => error);
+  await entered.promise;
+  finish.resolve();
+  const error = await owner;
+  expect(error).toBeInstanceOf(AggregateError);
+  expect((error as AggregateError).errors).toEqual([ownerError, childError]);
+  await expect(child).rejects.toBe(childError);
+  expect(await lock.run(11, async () => "released after drain")).toBe("released after drain");
+});
+
+test("awaited child failure is propagated once instead of being duplicated", async () => {
+  const lock = createWorkspaceOperationLock();
+  const failure = new Error("one failure");
+  await expect(lock.withLease(11, async (lease) => runUnderLease(lock, 11, lease, async () => { throw failure; })))
+    .rejects.toBe(failure);
 });

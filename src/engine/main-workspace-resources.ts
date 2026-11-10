@@ -35,10 +35,16 @@ export interface WorkspaceResourceLedger {
     patch: { state?: WorkspaceState; updatedAt: number },
   ): boolean;
 }
+declare const workspaceLeaseBrand: unique symbol;
+/** An engine-only capability. Copies/serialized objects cannot acquire its private identity. */
+export interface WorkspaceOperationLease { readonly [workspaceLeaseBrand]: true }
+
 export interface WorkspaceOperationLock {
   /** File mutations and code operations use this same lock. Never await a helper while holding it:
    * the helper's own individual file/check calls acquire the lock independently. */
   run<T>(rootTodoId: number, work: () => Promise<T>): Promise<T>;
+  /** Retain this same root lock across several explicitly leased operations and final settlement. */
+  withLease<T>(rootTodoId: number, work: (lease: WorkspaceOperationLease) => Promise<T>): Promise<T>;
 }
 export interface MainWorkspaceResourceDeps<Operation, Result> {
   ledger: WorkspaceResourceLedger;
@@ -52,10 +58,71 @@ export type ResourceReason = "stale_attempt" | "operation_busy" | "operation_fai
   | "cleanup_unavailable" | "container_identity_mismatch" | "invalid_operation_identity";
 export type WorkspaceContainerRun<Result> = { ok: true; value: Result } | { ok: false; reason: ResourceReason };
 
+interface LeaseState {
+  lock: WorkspaceOperationLock;
+  rootTodoId: number;
+  active: boolean;
+  sealed: boolean;
+  pending?: Promise<unknown>;
+  failure?: { error: unknown };
+}
+const leaseStates = new WeakMap<WorkspaceOperationLease, LeaseState>();
+
+function validLease(lock: WorkspaceOperationLock, rootTodoId: number, lease: WorkspaceOperationLease): LeaseState {
+  const state = leaseStates.get(lease);
+  if (!state || !state.active || state.lock !== lock || state.rootTodoId !== rootTodoId) {
+    throw new Error("invalid or expired workspace operation lease");
+  }
+  return state;
+}
+
+/** Run one explicitly leased operation without reacquiring the root queue. Registration precedes
+ * callback invocation, including synchronous/nested callers; no implicit reentrancy is granted. */
+export function runUnderLease<T>(
+  lock: WorkspaceOperationLock,
+  rootTodoId: number,
+  lease: WorkspaceOperationLease,
+  work: () => Promise<T>,
+): Promise<T> {
+  let state: LeaseState;
+  try {
+    state = validLease(lock, rootTodoId, lease);
+    if (state.sealed) throw new Error("workspace operation lease is sealed");
+    if (state.pending) throw new Error("workspace operation lease is already in use");
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  // Promise scheduling ensures pending is assigned before work can invoke any nested call.
+  const operation = Promise.resolve().then(work);
+  const registered = operation.then(
+    (value) => { if (state.pending === registered) state.pending = undefined; return value; },
+    (error: unknown) => {
+      if (state.pending === registered) state.pending = undefined;
+      state.failure ??= { error };
+      state.sealed = true;
+      throw error;
+    },
+  );
+  state.pending = registered;
+  // An owner may return early and rely on finally's drain. Keep the original rejection available
+  // to that drain/caller without producing an unhandled-rejection event in the meantime.
+  void registered.catch(() => {});
+  return registered;
+}
+
+/** Terminally stop new calls, then drain the already registered operation including its cleanup.
+ * Call from the lease owner, never from inside an operation which this seal must itself await. */
+export async function sealLease(lock: WorkspaceOperationLock, rootTodoId: number, lease: WorkspaceOperationLease): Promise<void> {
+  const state = validLease(lock, rootTodoId, lease);
+  state.sealed = true;
+  try { await state.pending; } catch { /* first failure remains attached to this lease */ }
+  if (state.failure) throw state.failure.error;
+}
+
 /** The ledger's root todo id is globally unique. Rejected work cannot poison subsequent callers. */
 export function createWorkspaceOperationLock(): WorkspaceOperationLock {
   const tails = new Map<number, Promise<void>>();
-  return {
+  const lock: WorkspaceOperationLock = {
     async run(rootTodoId, work) {
       const previous = tails.get(rootTodoId) ?? Promise.resolve();
       let release!: () => void;
@@ -70,7 +137,37 @@ export function createWorkspaceOperationLock(): WorkspaceOperationLock {
         if (tails.get(rootTodoId) === tail) tails.delete(rootTodoId);
       }
     },
+    withLease<T>(rootTodoId: number, work: (lease: WorkspaceOperationLease) => Promise<T>): Promise<T> {
+      return lock.run(rootTodoId, async () => {
+        const lease = Object.freeze(Object.create(null)) as WorkspaceOperationLease;
+        const state: LeaseState = { lock, rootTodoId, active: true, sealed: false };
+        leaseStates.set(lease, state);
+        let result: { value: T } | undefined;
+        let ownerFailure: { error: unknown } | undefined;
+        let operationFailure: { error: unknown } | undefined;
+        try {
+          result = { value: await work(lease) };
+        } catch (error) {
+          ownerFailure = { error };
+        } finally {
+          try {
+            await sealLease(lock, rootTodoId, lease);
+          } catch (error) {
+            operationFailure = { error };
+          } finally {
+            state.active = false;
+          }
+        }
+        if (ownerFailure && operationFailure && ownerFailure.error !== operationFailure.error) {
+          throw new AggregateError([ownerFailure.error, operationFailure.error], "workspace lease owner and operation failed");
+        }
+        if (ownerFailure) throw ownerFailure.error;
+        if (operationFailure) throw operationFailure.error;
+        return result!.value;
+      });
+    },
   };
+  return lock;
 }
 
 export function workspaceContainerLabels(identity: WorkspaceContainerIdentity): Record<string, string> {
@@ -191,8 +288,12 @@ export async function withWorkspaceContainer<Operation, Result>(
   attempt: WorkspaceResourceAttempt,
   operation: Operation,
   deps: MainWorkspaceResourceDeps<Operation, Result>,
+  lease?: WorkspaceOperationLease,
 ): Promise<WorkspaceContainerRun<Result>> {
-  return deps.lock.run(attempt.rootTodoId, async () => {
+  const run = <T>(work: () => Promise<T>) => lease === undefined
+    ? deps.lock.run(attempt.rootTodoId, work)
+    : runUnderLease(deps.lock, attempt.rootTodoId, lease, work);
+  return run(async () => {
     const workspace = current(deps.ledger, attempt);
     if (!workspace) return { ok: false, reason: "stale_attempt" };
     if (workspace.container) return { ok: false, reason: "operation_busy" };
@@ -230,8 +331,12 @@ export async function withWorkspaceContainer<Operation, Result>(
 export async function reconcileWorkspaceContainer<Operation, Result>(
   attempt: WorkspaceResourceAttempt,
   deps: MainWorkspaceResourceDeps<Operation, Result>,
+  lease?: WorkspaceOperationLease,
 ): Promise<"clear" | "quarantined"> {
-  return deps.lock.run(attempt.rootTodoId, async () => {
+  const run = <T>(work: () => Promise<T>) => lease === undefined
+    ? deps.lock.run(attempt.rootTodoId, work)
+    : runUnderLease(deps.lock, attempt.rootTodoId, lease, work);
+  return run(async () => {
     const workspace = current(deps.ledger, attempt);
     if (!workspace) return "quarantined";
     if (!workspace.container) return "clear";
