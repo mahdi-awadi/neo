@@ -7,6 +7,7 @@ import { basename } from "node:path";
 import type { Cause } from "./ledger";
 import type { BlockedOn, Order, Provider, SessionControl, SessionInfo } from "../types";
 import type { SessionLane } from "./lanes";
+import type { MainWorkspaceExecution } from "./main-workspace-types";
 import { customerSessionName } from "./customer-session";
 
 /** Statuses for a session that is still live (followable / killable). */
@@ -20,7 +21,7 @@ export type FocusMode = "once" | "pinned";
 export interface Registry {
   /** Register a freshly-started session. Returns the created entry (name may be uniquified). A side
    *  lane (ADR-0057) is named `<project>-side-<kind>` and never counts as the folder's main session. */
-  add(order: Order, now?: number, opts?: { lane?: SessionLane }): SessionInfo;
+  add(order: Order, now?: number, opts?: { lane?: SessionLane; mainWorkspace?: MainWorkspaceExecution }): SessionInfo;
   get(id: string): SessionInfo | undefined;
   list(): SessionInfo[];
   remove(id: string): void;
@@ -132,11 +133,19 @@ export function createRegistry(): Registry {
   return {
     add(order, now = Date.now(), opts) {
       const lane = opts?.lane;
+      const workspace = opts?.mainWorkspace;
+      if (workspace && (lane || order.source !== "neo" || order.folder !== workspace.path)) {
+        throw new Error("Main workspace sessions cannot be customer or side-lane sessions");
+      }
       const session: SessionInfo = {
         id: order.id,
         name: uniqueName(
-          lane?.customer ? customerSessionName(basename(lane.projectFolder)) : lane ? `${basename(lane.projectFolder)}-side-${lane.kind}` : basename(order.folder),
+          workspace ? `${basename(workspace.projectFolder)}-todo-${workspace.rootTodoId}` : lane?.customer ? customerSessionName(basename(lane.projectFolder)) : lane ? `${basename(lane.projectFolder)}-side-${lane.kind}` : basename(order.folder),
         ),
+        ...(workspace ? { mainWorkspace: {
+          rootTodoId: workspace.rootTodoId, currentTodoId: workspace.currentTodoId, generation: workspace.generation,
+          projectFolder: workspace.projectFolder, path: workspace.path, branch: workspace.branch,
+        } } : {}),
         ...(lane ? { lane } : {}),
         ...(lane?.customer ? { customerDriven: true as const } : {}),
         sdkSessionId: "",
@@ -196,7 +205,10 @@ export function createRegistry(): Registry {
     },
     detachControl: (id) => void controls.delete(id),
     getControl: (id) => controls.get(id),
-    setDefault: (id) => void (defaultId = id),
+    setDefault(id) {
+      if (sessions.get(id)?.mainWorkspace) throw new Error("A main workspace cannot be the canonical default session");
+      defaultId = id;
+    },
     getDefault: () => (defaultId ? sessions.get(defaultId) : undefined),
     findByChat: (chatId) => resolveFocus(chatId)?.session,
     setFocus: (chatId, id, mode) => void focus.set(chatId, { id, mode }),
@@ -205,7 +217,7 @@ export function createRegistry(): Registry {
     findByName: (name) => [...sessions.values()].find((s) => s.name === name),
     findByFolder: (folder) =>
       [...sessions.values()]
-        .filter((s) => s.order.folder === folder && !s.lane && OPEN.has(s.status))
+        .filter((s) => s.order.folder === folder && !s.lane && !s.mainWorkspace && OPEN.has(s.status))
         .sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0],
     sideLanes: (projectFolder) => [...sessions.values()].filter((s) => s.lane && OPEN.has(s.status) && (!projectFolder || s.lane.projectFolder === projectFolder)),
     setStatus(id, status) {
@@ -239,6 +251,7 @@ export function createRegistry(): Registry {
     },
     markCustomerDriven(id) {
       const s = sessions.get(id);
+      if (s?.mainWorkspace) throw new Error("A main workspace cannot receive customer-driven work");
       if (s) s.customerDriven = true;
     },
     noteBlocked(id, blockedOn) {

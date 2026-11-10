@@ -7,6 +7,7 @@
 import { closeSync, constants, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
+import { workspaceToolAllowed, type MainWorkspaceRunBinding } from "./main-workspace-profile";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
 import { publicationAction, type PublicationAction } from "./github-actions-policy";
@@ -79,6 +80,8 @@ export interface ProjectFence {
 
 /** Per-session context the governor judges against (the worker's project folder = SDK cwd). */
 export interface GovernorCtx {
+  /** A sealed main profile; no unknown/native/foreign tool may escalate out of it. */
+  mainWorkspace?: MainWorkspaceRunBinding;
   folder: string;
   /** Absent or anything but "allow" = "ask" (fails closed). */
   outOfFolderWrites?: OutOfFolderWrites;
@@ -459,6 +462,11 @@ export function decide(tool: string, input: Record<string, unknown>, ctx: Govern
 }
 
 function decideChecked(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
+  if (ctx.mainWorkspace) {
+    return workspaceToolAllowed(tool, ctx.mainWorkspace, ctx.mcpSource)
+      ? { allow: true }
+      : { deny: "This main workspace exposes only its engine-owned tools; native and foreign tools are unavailable" };
+  }
   // The SDK's structured-question tool can't be serviced headlessly: its options never reach
   // the operator's channel and there's no path to feed an answer back. Deny it and steer the
   // worker to ask in plain text — the channel surfaces that and the reply returns as a follow-up.

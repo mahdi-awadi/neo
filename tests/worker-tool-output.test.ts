@@ -1,11 +1,11 @@
 import { uncommittedIn } from "../src/engine/dispatch-report";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, readdirSync, unlinkSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { compactToolOutput, createWorkerToolOutputHook, DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, prepareTestCommand, writeToolOutputArtifact } from "../src/engine/worker-tool-output";
+import { compactToolOutput, createWorkerToolOutputHook, DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, prepareTestCommand, writeToolOutputArtifact, createWorkspaceOutputArtifacts } from "../src/engine/worker-tool-output";
 
 const cfg = { ...DEFAULT_WORKER_TOOL_OUTPUT, maxChars: 4000 };
 const roots: string[] = [];
@@ -332,3 +332,42 @@ test("concurrent processes retain distinct local excludes and keep both artifact
   gitFixture(cwd, "add", "-A");
   expect(gitFixture(cwd, "diff", "--cached", "--name-only")).toBe("");
 }, 15000);
+
+
+describe("sealed workspace output registry", () => {
+  function registry() {
+    const parent = root(); const cwd = join(parent, "session"); mkdirSync(cwd, { mode: 0o700 });
+    return { parent, cwd, artifacts: createWorkspaceOutputArtifacts(cwd, cfg) };
+  }
+  test("only registered launch-local handles provide capped read-only original pages", async () => {
+    const a = registry(), b = registry();
+    const original = "🙂x".repeat(5000);
+    const receipt = await a.artifacts.write(original);
+    expect(receipt.reference).toMatch(/^neo-output:[a-f0-9-]{36}$/);
+    expect(receipt.path.startsWith(a.parent + "/tool-results/")).toBe(true);
+    expect(readdirSync(a.cwd)).toEqual([]);
+    for (const ref of [receipt.reference!, receipt.path, "../secret", "neo-output:00000000-0000-0000-0000-000000000000"]) {
+      expect(await b.artifacts.read(ref, { offset: 0, limit: 100 })).toEqual({ ok: false, reason: "unknown_ref" });
+    }
+    const page = await a.artifacts.read(receipt.reference!, { offset: 0, limit: 100000 });
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    expect(page.text.length).toBeLessThanOrEqual(cfg.maxChars);
+    expect(page.text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+    expect(await a.artifacts.read(receipt.reference!, { offset: 1, limit: 100 })).toEqual({ ok: false, reason: "invalid_range" });
+    expect(await a.artifacts.read(receipt.reference!, { offset: -1, limit: 100 })).toEqual({ ok: false, reason: "invalid_range" });
+  });
+  test("corruption symlinks and hardlink aliases never clear the registered hash", async () => {
+    for (const mutate of ["corrupt", "symlink", "hardlink"] as const) {
+      const { parent, artifacts } = registry();
+      const receipt = await artifacts.write("known original");
+      if (mutate === "corrupt") writeFileSync(receipt.path, "other original"); // same byte count
+      if (mutate === "symlink") {
+        const target = join(parent, "synthetic-target"); writeFileSync(target, "known original");
+        unlinkSync(receipt.path); symlinkSync(target, receipt.path);
+      }
+      if (mutate === "hardlink") linkSync(receipt.path, join(parent, "synthetic-alias"));
+      expect(await artifacts.read(receipt.reference!, { offset: 0, limit: 100 })).toEqual({ ok: false, reason: "unavailable" });
+    }
+  });
+});

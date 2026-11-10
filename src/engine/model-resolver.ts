@@ -14,7 +14,10 @@ export type RunConfigField =
   | "agents"
   | "env"
   | "forkSession"
-  | "settingSources";
+  | "settingSources"
+  | "tools"
+  | "plugins"
+  | "strictMcpConfig";
 
 export interface ModelSelection {
   model?: string;
@@ -31,6 +34,9 @@ export interface SdkRunSelection extends ModelSelection {
   agents?: unknown;
   env?: Record<string, string>;
   forkSession?: boolean;
+  tools?: unknown;
+  plugins?: unknown;
+  strictMcpConfig?: boolean;
 }
 
 export interface ResolvedModelSelection extends ModelSelection {
@@ -157,6 +163,9 @@ export const SDK_COMPATIBILITY = {
       "env",
       "forkSession",
       "settingSources",
+      "tools",
+      "plugins",
+      "strictMcpConfig",
     ],
     unsupportedFields: [],
     env: { denyKeys: [], denyPrefixes: [] },
@@ -191,6 +200,9 @@ export const SDK_COMPATIBILITY = {
       { field: "skills", present: (deps) => deps.skills !== undefined },
       { field: "maxTurns", present: (deps) => !!deps.maxTurns },
       { field: "agents", present: (deps) => deps.agents !== undefined },
+      { field: "tools", present: (deps) => deps.tools !== undefined },
+      { field: "plugins", present: (deps) => deps.plugins !== undefined },
+      { field: "strictMcpConfig", present: (deps) => deps.strictMcpConfig !== undefined },
       { field: "forkSession", present: (deps) => !!deps.forkSession },
       {
         field: "disallowedTools",

@@ -1,5 +1,6 @@
 // Shared types for the Neo engine.
 import type { SessionLane } from "./engine/lanes";
+import type { MainWorkspaceExecution } from "./engine/main-workspace-types";
 import type { BlockedOn } from "./engine/liveness";
 import type { Cause } from "./engine/ledger";
 
@@ -113,6 +114,8 @@ export interface ToolCalls {
 
 /** A live worker session the engine is driving (an in-process SDK handle). */
 export interface SessionInfo {
+  /** Owned main todo; excluded from canonical folder reuse, addressable by its stable name. */
+  mainWorkspace?: Pick<MainWorkspaceExecution, "rootTodoId" | "currentTodoId" | "generation" | "projectFolder" | "path" | "branch">;
   /** A side-lane session (ADR-0057): never the folder's main session. Absent = the main lane. */
   lane?: SessionLane;
   /** A customer-driven run (an ingress brief's dispatch) used this session (ADR-0061): it stays fenced,

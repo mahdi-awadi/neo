@@ -37,10 +37,11 @@ import type { SessionLane } from "./lanes";
 import { basename, resolve } from "node:path";
 import { homedir } from "node:os";
 import { autoMemoryDir } from "./memory-dir";
+import { assertMainWorkspaceLaunch, mainWorkspaceOutputOptions, sealMainWorkspaceDeps, workspaceSdkEnv, type MainWorkspaceRunContext } from "./main-workspace-profile";
 import { repoOf } from "./plan-execute";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
 import { instructionChanges, instructionTargets, realSnapshotFs, snapshotInstructions, type InstructionGuard, type SnapshotFs } from "./instruction-files";
-import { query as realQuery, type AgentDefinition, type HookInput } from "@anthropic-ai/claude-agent-sdk";
+import { query as realQuery, type AgentDefinition, type HookInput, type SdkPluginConfig } from "@anthropic-ai/claude-agent-sdk";
 import {
   Codex,
   type ApprovalMode as CodexApprovalMode,
@@ -231,6 +232,14 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Engine-owned sealed execution binding; never read from model tool arguments. */
+  mainWorkspace?: MainWorkspaceRunContext;
+  /** SDK native tool selection; the sealed main profile forces an empty list. Claude only. */
+  tools?: string[];
+  plugins?: SdkPluginConfig[];
+  strictMcpConfig?: boolean;
+  /** Confined instruction snapshots supply their memory location without private-repository Git. */
+  instructionMemoryDir?: string | false;
   /** Trusted explicit/classified size, never the workflow's legacy fallback to big. */
   orderSize?: "quick" | "standard" | "big";
   /** Claude capability selected by worker policy; only an explicit big order may use 1M. */
@@ -589,9 +598,10 @@ export const NATIVE_ASK_STEER =
   "Not sent: AskUserQuestion cannot carry what the operator needs to decide. Raise this decision with the ask_operator tool instead, written for a non-technical reader: a plain title, a context (what is happening and why a choice is needed), 2–5 options each with a short label and an explanation of what happens if it is picked, and the recommended option with a one-line reason. One decision per call; then check-point and STOP.";
 
 /** The one place a governor context is built, so the hook and canUseTool judge alike. Undefined fields are omitted. */
-export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string; instructionFiles?: InstructionGuard }): GovernorCtx {
+export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string; instructionFiles?: InstructionGuard; mainWorkspace?: MainWorkspaceRunContext }): GovernorCtx {
   return {
     folder: o.folder,
+    ...(o.mainWorkspace ? { mainWorkspace: o.mainWorkspace } : {}),
     outOfFolderWrites: o.outOfFolderWrites,
     ...(o.projectFence ? { projectFence: o.projectFence } : {}),
     ...(o.lane ? { lane: o.lane } : {}),
@@ -604,6 +614,7 @@ export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFold
 
 /** Per-query call facts the hook and canUseTool share (ADR-0092): where each call's shell stood. */
 export interface CallGovernance {
+  mainWorkspace?: MainWorkspaceRunContext;
   shells?: ShellFolderLog;
   /** A customer run (ADR-0093): the CLI refuses writes outside the working folder. */
   blockOutsideWrites?: boolean;
@@ -668,7 +679,7 @@ export function buildCanUseTool(
         unknownReported = true;
         handlers.onEvent?.("shell_folder_unknown", { tool });
       }
-      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles }));
+      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace }));
       if ("allow" in verdict) {
         report("allow");
         return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
@@ -756,22 +767,27 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     let reason: string;
     try {
       const mcpSource = (input as { mcp_server?: { source?: string } }).mcp_server?.source;
-      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles }));
+      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
       if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput) ?? {};
+      if (more?.mainWorkspace && "deny" in verdict) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: verdict.deny } };
+      }
       reason = "deny" in verdict ? verdict.deny : verdict.escalate;
     } catch (err) {
       reason = `governor error: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (more?.mainWorkspace) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
     const marked = markedBash(input.tool_name, input.tool_input, toolUseId)?.hookSpecificOutput.updatedInput;
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason, ...(marked ? { updatedInput: marked } : {}) } };
   };
 }
 
 /** The W4 per-run facts `sdkOptions` needs from the deps. */
-function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput"> {
+function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput" | "mainWorkspace"> {
   return {
+    ...(d.mainWorkspace ? { mainWorkspace: d.mainWorkspace } : {}),
     ...(d.systemPrompt ? { systemPrompt: d.systemPrompt } : {}),
     ...(d.workerToolOutput ? { workerToolOutput: d.workerToolOutput } : {}),
     ...(d.subagentCacheTtl ? { subagentCacheTtl: d.subagentCacheTtl } : {}),
@@ -858,7 +874,7 @@ function sdkOptions(
   const output = parseWorkerToolOutputCfg(more?.workerToolOutput);
   const governance = { ...more, workerToolOutput: output };
   return {
-    cwd: order.folder,
+    cwd: more?.mainWorkspace?.sdkCwd ?? order.folder,
     // "user" loads ~/.claude enabledPlugins (superpowers + workflow skills); "project" loads the folder's CLAUDE.md/.claude/.mcp.
     settingSources: ["user", "project"],
     // Explicitly enable every discovered skill. Omitting this leaves skills to ambient CLI
@@ -885,7 +901,7 @@ function sdkOptions(
     // project fence (ADR-0031) holds for a worker's helper agents too.
     hooks: {
       PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, governance)] }],
-      ...(output.enabled ? { PostToolUse: [{ matcher: "^(Bash|PowerShell|mcp__[^_].*__.+)$", hooks: [createWorkerToolOutputHook(output, { cwd: order.folder })] }] } : {}),
+      ...(output.enabled ? { PostToolUse: [{ matcher: "^(Bash|PowerShell|mcp__[^_].*__.+)$", hooks: [createWorkerToolOutputHook(output, more?.mainWorkspace ? mainWorkspaceOutputOptions(more.mainWorkspace) : { cwd: order.folder })] }] } : {}),
       ...(handlers.onPreCompact ? { PreCompact: [{ hooks: [buildPreCompactHook(handlers.onPreCompact)], timeout: hookTimeoutS(engineTimeouts().archiveHookMs) }] } : {}),
       ...(handlers.onSessionStartCompact ? { SessionStart: [{ hooks: [buildSessionStartHook(handlers.onSessionStartCompact)] }] } : {}),
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
@@ -1694,6 +1710,9 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     // A fork needs a session to fork from: never sent without `resume`.
     forkSession: deps.forkSession && deps.resume ? true : undefined,
     settingSources: deps.settingSources,
+    tools: deps.tools,
+    plugins: deps.plugins,
+    strictMcpConfig: deps.strictMcpConfig,
   };
   for (const field of supportedRunConfigFields(provider)) {
     const value = values[field];
@@ -1722,6 +1741,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
       }];
     }));
   }
+  if (deps.mainWorkspace && c.env) c.env = workspaceSdkEnv(c.env as Record<string, string>, deps.mainWorkspace);
   return c;
 }
 
@@ -1744,7 +1764,8 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
   const runEnv = { ...process.env, ...deps.env };
   let memoryDir: string | false = false;
   try {
-    memoryDir = autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }) ?? false;
+    memoryDir = deps.instructionMemoryDir !== undefined ? deps.instructionMemoryDir
+      : autoMemoryDir(order.folder, { env: runEnv, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }) ?? false;
   } catch { /* an observer: the memory folder is then not looked at */ }
   let before: ReturnType<typeof snapshotInstructions> | undefined;
   try {
@@ -1844,7 +1865,8 @@ export async function runOrder(
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): Promise<RunResult> {
-  deps = governedRunDeps(order, deps, handlers);
+  assertMainWorkspaceLaunch(order, deps);
+  deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
   const provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const check = beginInstructionCheck(order, handlers, deps);
@@ -1924,7 +1946,8 @@ export function startOrder(
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): SessionRun {
-  deps = governedRunDeps(order, deps, handlers);
+  assertMainWorkspaceLaunch(order, deps);
+  deps = sealMainWorkspaceDeps(governedRunDeps(order, deps, handlers));
   const provider: Provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const tracked = { ...handlers, onTurnComplete: (result: RunResult) => handlers.onTurnComplete?.({ ...result, provider }) };

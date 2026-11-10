@@ -1,7 +1,7 @@
 /** Model-facing textual output bounds; execution, tool permissions and SDK wiring remain with the runner. */
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from "node:fs";
+import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { git } from "./git-read";
 import { ensureLocalExclude } from "./git-local-exclude";
@@ -183,12 +183,32 @@ function ensureArtifactExcluded(root: string): void {
   if (git(repo, ["check-ignore", "--no-index", "-q", "--", `${rel}/.neo-artifact-check`]) === undefined) throw new Error("Artifact directory is not ignored");
 }
 
-export interface ToolOutputArtifact { path: string; sha256: string }
+export interface ToolOutputArtifact { path: string; sha256: string; reference?: string }
+/** Model-facing recovery handles resolve only through their bound launch registry, never a root/path supplied by a tool. */
+export type WorkspaceOutputRead = { ok: true; reference: string; sha256: string; text: string; offset: number; nextOffset?: number; totalChars: number }
+  | { ok: false; reason: "unknown_ref" | "invalid_range" | "unavailable" };
+export interface WorkspaceOutputArtifacts {
+  write(original: string): Promise<ToolOutputArtifact>;
+  has(reference: string): boolean;
+  read(reference: string, range?: { offset?: number; limit?: number }): Promise<WorkspaceOutputRead>;
+}
+const workspaceOutputScopes = new WeakMap<object, string>();
+export function isWorkspaceOutputArtifacts(value: unknown, sdkCwd: string): value is WorkspaceOutputArtifacts {
+  return value !== null && typeof value === "object" && workspaceOutputScopes.get(value) === sdkCwd;
+}
+
 /** Linux descriptor-anchored traversal prevents a swapped parent symlink redirecting artifact writes.
  * No tool-supplied identifier enters a filename; O_EXCL/O_NOFOLLOW prevents overwrite. */
 export async function writeToolOutputArtifact(root: string, original: string): Promise<ToolOutputArtifact> {
   if (!isAbsolute(root) || !safePath(root)) throw new Error("Unsafe tool artifact root");
   ensureArtifactExcluded(root);
+  return writeToolOutputArtifactFile(root, original);
+}
+
+/** Shared descriptor-anchored writer. Only the bound workspace registry bypasses repository
+ * exclusion: its sibling root is engine-owned and intentionally outside project/SDK cwd. */
+async function writeToolOutputArtifactFile(root: string, original: string): Promise<ToolOutputArtifact> {
+  if (!isAbsolute(root) || !safePath(root)) throw new Error("Unsafe tool artifact root");
   const descriptors: number[] = [];
   let file: number | undefined;
   try {
@@ -227,25 +247,98 @@ export async function writeToolOutputArtifact(root: string, original: string): P
   }
 }
 
-export function createWorkerToolOutputHook(config: WorkerToolOutputCfg, options: {
+/** Pure per-launch registry construction. No filesystem/Git inspection occurs before its first
+ * write. The SDK launch validates its neutral cwd/parent; tools receive only the opaque read side. */
+export function createWorkspaceOutputArtifacts(sdkCwd: string, config: WorkerToolOutputCfg = DEFAULT_WORKER_TOOL_OUTPUT): WorkspaceOutputArtifacts {
+  const cfg = parseWorkerToolOutputCfg(config);
+  const root = resolve(dirname(sdkCwd), "tool-results", basename(sdkCwd));
+  const entries = new Map<string, { path: string; sha256: string; bytes: number; chars: number; dev: number; ino: number }>();
+  const registry: WorkspaceOutputArtifacts = Object.freeze({
+    async write(original: string): Promise<ToolOutputArtifact> {
+      if (!isAbsolute(sdkCwd) || !safePath(sdkCwd)) throw new Error("Unsafe workspace output scope");
+      const artifact = await writeToolOutputArtifactFile(root, original);
+      const stat = lstatSync(artifact.path);
+      const reference = `neo-output:${randomUUID()}`;
+      entries.set(reference, { ...artifact, bytes: Buffer.byteLength(original), chars: original.length, dev: stat.dev, ino: stat.ino });
+      return { ...artifact, reference };
+    },
+    has(reference: string): boolean { return entries.has(reference); },
+    async read(reference: string, range: { offset?: number; limit?: number } = {}): Promise<WorkspaceOutputRead> {
+      const entry = entries.get(reference);
+      if (!entry) return { ok: false, reason: "unknown_ref" };
+      const offset = range.offset ?? 0, limit = range.limit ?? cfg.maxChars;
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > entry.chars || !Number.isSafeInteger(limit) || limit <= 0) {
+        return { ok: false, reason: "invalid_range" };
+      }
+      const descriptors: number[] = [];
+      let file: number | undefined;
+      try {
+        let dir = openSync(sep, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        descriptors.push(dir);
+        for (const component of root.split(sep).filter(Boolean)) {
+          dir = openSync(`/proc/self/fd/${dir}/${component}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+          descriptors.push(dir);
+          const stat = fstatSync(dir);
+          if ((stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) throw new Error("Unsafe artifact ancestor");
+        }
+        const directory = fstatSync(dir);
+        if ((directory.mode & 0o777) !== 0o700 || (process.getuid && directory.uid !== process.getuid())) throw new Error("Unsafe artifact owner");
+        file = openSync(`/proc/self/fd/${dir}/${basename(entry.path)}`, constants.O_RDONLY | constants.O_NOFOLLOW);
+        const stat = fstatSync(file);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== entry.dev || stat.ino !== entry.ino || stat.size !== entry.bytes
+          || (stat.mode & 0o777) !== 0o600 || (process.getuid && stat.uid !== process.getuid())) throw new Error("Artifact identity changed");
+        const text = readFileSync(file, "utf8");
+        if (createHash("sha256").update(text).digest("hex") !== entry.sha256 || text.length !== entry.chars) throw new Error("Artifact content changed");
+        const current = lstatSync(root);
+        if (!current.isDirectory() || current.dev !== directory.dev || current.ino !== directory.ino || realpathSync(root) !== root) throw new Error("Artifact root changed");
+        if (/[\uDC00-\uDFFF]/.test(text[offset] ?? "") && /[\uD800-\uDBFF]/.test(text[offset - 1] ?? "")) return { ok: false, reason: "invalid_range" };
+        let end = Math.min(text.length, offset + Math.min(limit, cfg.maxChars));
+        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? "") && /[\uDC00-\uDFFF]/.test(text[end] ?? "")) end--;
+        if (end === offset && offset < text.length) return { ok: false, reason: "invalid_range" };
+        return { ok: true, reference, sha256: entry.sha256, text: text.slice(offset, end), offset,
+          ...(end < text.length ? { nextOffset: end } : {}), totalChars: text.length };
+      } catch { return { ok: false, reason: "unavailable" }; }
+      finally {
+        if (file !== undefined) closeSync(file);
+        for (const descriptor of descriptors.reverse()) closeSync(descriptor);
+      }
+    },
+  });
+  workspaceOutputScopes.set(registry, sdkCwd);
+  return registry;
+}
+
+export interface WorkerToolOutputHookOptions {
   cwd: string;
   writeArtifact?: (root: string, original: string) => Promise<ToolOutputArtifact>;
-}): HookCallback {
+  isArtifactRead?: (toolName: string, input: unknown) => boolean;
+}
+
+export function createWorkerToolOutputHook(config: WorkerToolOutputCfg, options: WorkerToolOutputHookOptions): HookCallback {
   const cfg = parseWorkerToolOutputCfg(config);
   const root = resolve(options.cwd, cfg.artifactDir);
   const writer = options.writeArtifact ?? writeToolOutputArtifact;
   return async (input, _id, { signal }) => {
     if (input.hook_event_name !== "PostToolUse" || signal.aborted) return {};
-    // Decline custom external roots instead of weakening an existing project read fence.
+    // Ordinary profiles decline external roots. A registered engine writer selects its own
+    // protected location and cannot be redirected by artifactDir or model input.
     const cwd = resolve(options.cwd);
-    if (root === cwd || !root.startsWith(cwd + sep)) return {};
+    if (!(options.isArtifactRead && options.writeArtifact) && (root === cwd || !root.startsWith(cwd + sep))) return {};
     try {
-      if (artifactRead(input.tool_name, input.tool_input, cfg, root, options.cwd)) return {};
-      const candidate = compactToolOutput(input.tool_name, input.tool_input, input.tool_response, cfg);
+      // A sealed registry is authoritative: arbitrary caller text resembling an artifact path
+      // cannot bypass bounds. Ordinary profiles retain their existing path-based recovery rule.
+      const recoveryRead = options.isArtifactRead
+        ? options.isArtifactRead(input.tool_name, input.tool_input)
+        : artifactRead(input.tool_name, input.tool_input, cfg, root, options.cwd);
+      if (recoveryRead) return {};
+      const candidate = options.isArtifactRead
+        ? compact(input.tool_name, input.tool_response, cfg, "\n[Output excerpt; full original retained in artifact]\n")
+        : compactToolOutput(input.tool_name, input.tool_input, input.tool_response, cfg);
       if (!candidate.changed) return {};
       const artifact = await writer(root, candidate.original);
       if (signal.aborted || !isAbsolute(artifact.path) || !safePath(artifact.path) || !/^[a-f0-9]{64}$/.test(artifact.sha256)) return {};
-      const result = compact(input.tool_name, input.tool_response, cfg, `\n[Output excerpt. Full output: ${artifact.path} (sha256: ${artifact.sha256})]\n`);
+      if (artifact.reference !== undefined && !/^neo-output:[a-f0-9-]{36}$/.test(artifact.reference)) return {};
+      const result = compact(input.tool_name, input.tool_response, cfg, `\n[Output excerpt. Full output: ${artifact.reference ?? artifact.path} (sha256: ${artifact.sha256})]\n`);
       if (!result.changed) return {};
       return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: result.output } };
     } catch { return {}; } // Lost artifact means no lossy rewrite; original SDK response remains authoritative.
