@@ -11,7 +11,7 @@ import { faults } from "./fault";
 import type { Trace } from "./trace";
 import type { TodoQueue } from "./todo-queue";
 import type { Registry } from "./registry";
-import { finishedUnit, isSpec, judgeExecute, planProgress, planSteps, specRefs, verdictText, type Progress } from "./plan-execute";
+import { finishedUnit, isSpec, judgeExecute, planProgress, planSteps, specRefs, verdictText, type Progress, readPlanText, type PlanFileFacts } from "./plan-execute";
 import { classifyPlan } from "./plan-gate";
 import { reviewQuestion } from "./plan-review";
 import { translator } from "./card-text";
@@ -323,6 +323,8 @@ export interface PlanDeps {
   cfg: PlansCfg;
   /** Engine-confined text reader; absence preserves canonical filesystem behavior. */
   readPlan?: (folder: string, path: string, maxBytes: number) => string | undefined;
+  /** Trusted metadata for Execute selection/recent ticks; never host-fallback on failure. */
+  planFileFacts?: PlanFileFacts;
   /** Absent (the customer path, a test) → plans are registered, never sent. */
   postPlan?: PostPlan;
   /** Absent → cards are not redrawn (the console still reads the ledger). */
@@ -336,8 +338,8 @@ export interface PlanDeps {
 }
 
 /** The plan deps of a run's deps (pipeline or dispatch): one place, so both build them alike. */
-export function planDepsFrom(d: { ledger: Ledger; postPlan?: PostPlan; editPlan?: EditPlanCard; trace?: Trace; todo?: TodoQueue; registry?: Registry; readPlan?: PlanDeps["readPlan"] }, cfg: PlansCfg | undefined): PlanDeps {
-  return { ledger: d.ledger, cfg: cfg ?? DEFAULT_PLANS_CFG, postPlan: d.postPlan, editPlan: d.editPlan, trace: d.trace, todo: d.todo, registry: d.registry, readPlan: d.readPlan };
+export function planDepsFrom(d: { ledger: Ledger; postPlan?: PostPlan; editPlan?: EditPlanCard; trace?: Trace; todo?: TodoQueue; registry?: Registry; git?: GitRunner; readPlan?: PlanDeps["readPlan"]; planFileFacts?: PlanFileFacts }, cfg: PlansCfg | undefined): PlanDeps {
+  return { ledger: d.ledger, cfg: cfg ?? DEFAULT_PLANS_CFG, postPlan: d.postPlan, editPlan: d.editPlan, trace: d.trace, todo: d.todo, registry: d.registry, git: d.git, readPlan: d.readPlan, planFileFacts: d.planFileFacts };
 }
 
 /** One run: where it ran, the HEAD it started from, the operator message it answers. */
@@ -425,7 +427,7 @@ function register(deps: PlanDeps, run: PlanRun, path: string, content: string): 
   // Revised into a small plan: nobody waits on it any more.
   if (plan.heldAt !== undefined && plan.gate === "info") plan = ledger.upsertPlan({ ...plan, heldAt: undefined });
   const unsentDraft = plan.status === "draft" && plan.version === 0;
-  const finished = plan.status === "abandoned" || (plan.status === "done" && !seenDone(plan)) ? undefined : finishedUnit(deps.cfg, run.folder, path, content, deps.git);
+  const finished = plan.status === "abandoned" || (plan.status === "done" && !seenDone(plan)) ? undefined : finishedUnit(deps.cfg, run.folder, path, content, deps.git, deps.readPlan);
   if (unsentDraft || seenDone(plan)) {
     if (!finished) return { plan: plan.status === "done" ? ledger.upsertPlan({ ...plan, status: "draft" }) : plan };
     if (!unsentDraft) return { plan, finished };
@@ -501,7 +503,7 @@ function stateLine(deps: PlanDeps, plan: PlanRow, by?: AnswerBy): string {
   const on = onSurface(by);
   switch (planState(plan)) {
     case "awaiting": {
-      const content = (deps.readPlan ?? readPlan)(plan.folder, plan.path, deps.cfg.maxBytes);
+      const content = readPlanText(plan.folder, plan.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
       const why = content ? classifyPlan(content, deps.cfg).reasons.join("; ") : "";
       return `⏸ waiting for your approval${why ? ` — ${why}` : ""}`;
     }
@@ -625,7 +627,7 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun, opts: { paths?
   const ownRows = new Set<number>();
   for (const path of [...own, ...found]) {
     try {
-      const content = (deps.readPlan ?? readPlan)(run.folder, path, deps.cfg.maxBytes);
+      const content = readPlanText(run.folder, path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
       if (content === undefined) continue;
       let { plan, changed } = register(deps, run, path, content);
       // The run is over, so nobody builds an unfinished plan now: it waits for Approve & build.
@@ -685,7 +687,7 @@ export function notePlanWritten(
   path: string,
   opts: { stream?: boolean; mayHold?: boolean; now?: number } = {},
 ): { plan: PlanRow; sent: Promise<boolean> } | undefined {
-  const content = (deps.readPlan ?? readPlan)(run.folder, path, deps.cfg.maxBytes);
+  const content = readPlanText(run.folder, path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
   if (content === undefined) return undefined;
   const before = deps.ledger.planByPath(run.folder, path);
   const registered = register(deps, run, path, content);
@@ -752,7 +754,7 @@ export function midRunSend(plan: PlanRow, cfg: PlansCfg, o: { stream: boolean; m
 export async function offerPlanFile(deps: PlanDeps, p: PlanRun & { path: string }): Promise<{ handled: false } | { handled: true; text: string }> {
   if (!deps.postPlan || !deps.cfg.send) return { handled: false };
   if (!deps.cfg.paths.some((g) => new Bun.Glob(g).match(p.path))) return { handled: false };
-  const content = (deps.readPlan ?? readPlan)(p.folder, p.path, deps.cfg.maxBytes);
+  const content = readPlanText(p.folder, p.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
   if (content === undefined) return { handled: false };
   const { plan, finished, changed } = register(deps, p, p.path, content);
   // Recorded done from its file (ADR-0035): no card and no plain file either.
@@ -837,9 +839,21 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       return { ok: true, text: "Reply to the plan with your changes — they go to the worker that wrote it." };
     case "done": {
       // Never done while a step is left that a worker may do (a build that ended early leaves them open).
-      const content = (deps.readPlan ?? readPlan)(plan.folder, plan.path, deps.cfg.maxBytes);
-      const p = content === undefined ? undefined : planProgress(plan.folder, content, deps.cfg);
+      let unavailable = false;
+      const reader = deps.readPlan ? (folder: string, path: string, maxBytes: number) => {
+        try {
+          const text = deps.readPlan!(folder, path, maxBytes);
+          if ((text === undefined && path !== plan.path) || (text !== undefined && Buffer.byteLength(text, "utf8") > maxBytes)) unavailable = true;
+          return text;
+        } catch { unavailable = true; return undefined; }
+      } : undefined;
+      const content = readPlanText(plan.folder, plan.path, deps.cfg.maxBytes, reader ?? readPlan);
+      const p = content === undefined ? undefined : planProgress(plan.folder, content, deps.cfg, reader);
+      if (unavailable) return { ok: false, text: "Plan files are unavailable — it cannot be marked done until its progress can be read." };
       const open = p ? p.total - p.done - p.gated : 0;
+      if (reader && content !== undefined && specRefs(content).some(isSpec) && !p?.finished && open === 0) {
+        return { ok: false, text: "Referenced plan progress is incomplete — it cannot be marked done until every referenced unit is finished." };
+      }
       if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or Drop the plan.` };
       return settle(deps, plan, "done", action, "Marked done", opts.by);
     }
@@ -890,7 +904,7 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   }
   let target = plan;
   if (verdict.folder !== plan.folder || verdict.path !== plan.path) {
-    const content = (deps.readPlan ?? readPlan)(verdict.folder, verdict.path, deps.cfg.maxBytes);
+    const content = readPlanText(verdict.folder, verdict.path, deps.cfg.maxBytes, deps.readPlan ?? readPlan);
     if (content === undefined) return { ok: false, text: `cannot read ${join(verdict.folder, verdict.path)} — nothing started` };
     const known = ledger.planByPath(verdict.folder, verdict.path);
     target = registerPlan(ledger, { project: known?.project ?? deps.registry?.findByFolder(verdict.folder)?.name ?? basename(verdict.folder), folder: verdict.folder, path: verdict.path, content }).plan;

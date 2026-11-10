@@ -67,7 +67,23 @@ export function specRefs(md: string): string[] {
 function readText(path: string, maxBytes: number): string | undefined {
   try {
     const st = statSync(path);
-    return st.isFile() && st.size <= maxBytes ? readFileSync(path, "utf8") : undefined;
+    if (!st.isFile() || st.size > maxBytes) return undefined;
+    const text = readFileSync(path, "utf8");
+    return Buffer.byteLength(text, "utf8") <= maxBytes ? text : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Trusted bounded reader. A supplied reader is authoritative, including failure/absence. */
+export type PlanReader = (folder: string, path: string, maxBytes: number) => string | undefined;
+/** Known absence is { exists: false }; undefined or a throw means metadata is unavailable. */
+export type PlanFileFacts = (folder: string, path: string, maxBytes: number) => { exists: boolean; mtimeMs?: number } | undefined;
+
+export function readPlanText(folder: string, path: string, maxBytes: number, reader?: PlanReader): string | undefined {
+  try {
+    const text = reader ? reader(folder, path, maxBytes) : readText(join(folder, path), maxBytes);
+    return typeof text === "string" && Buffer.byteLength(text, "utf8") <= maxBytes ? text : undefined;
   } catch {
     return undefined;
   }
@@ -91,13 +107,13 @@ function progressOf(md: string, cfg: PlansCfg): Progress {
 /** A plan file's progress. A file with boxes counts its own. One with no boxes (the W1/W2 plans: "progress
  *  is ticked in the spec's §N") takes the progress of the specs it names that have boxes; with none, it
  *  has no progress and is never finished. `folder` is where the spec paths resolve. */
-export function planProgress(folder: string, md: string, cfg: PlansCfg): Progress {
+export function planProgress(folder: string, md: string, cfg: PlansCfg, readPlan?: PlanReader): Progress {
   const own = progressOf(md, cfg);
   if (own.total > 0) return own;
   const specs = specRefs(md)
     .filter(isSpec)
-    .map((ref) => progressOf(readText(join(folder, ref), cfg.maxBytes) ?? "", cfg))
-    .filter((p) => p.total > 0);
+    .map((ref) => progressOf(readPlanText(folder, ref, cfg.maxBytes, readPlan) ?? "", cfg))
+    .filter((p) => readPlan !== undefined || p.total > 0);
   return specs.length ? sumProgress(specs) : own;
 }
 
@@ -109,23 +125,27 @@ function sumProgress(plans: Progress[]): Progress {
 /** The design unit's progress when it is finished on disk, else undefined (ADR-0034 rules 1 and 4;
  *  the plan registry's first sight, ADR-0035). A plan is judged by its own steps (`content`); a spec
  *  by the plans that name it, when it has at least one and every one is finished. */
-export function finishedUnit(cfg: PlansCfg, folder: string, path: string, content: string, git: GitRunner = defaultGit): Progress | undefined {
+export function finishedUnit(cfg: PlansCfg, folder: string, path: string, content: string, git: GitRunner = defaultGit, readPlan?: PlanReader): Progress | undefined {
   if (!isSpec(path)) {
-    const p = planProgress(folder, content, cfg);
+    const p = planProgress(folder, content, cfg, readPlan);
     return p.finished ? p : undefined;
   }
-  const plans = plansOfSpec(folder, path, cfg, git).map((p) => planProgress(folder, readText(join(folder, p), cfg.maxBytes) ?? "", cfg));
+  const plans = plansOfSpec(folder, path, cfg, git, readPlan).map((p) => planProgress(folder, readPlanText(folder, p, cfg.maxBytes, readPlan) ?? "", cfg, readPlan));
   const sum = sumProgress(plans);
   return plans.length > 0 && sum.finished ? sum : undefined;
 }
 
 /** The plan files in `folder` (tracked or untracked, not ignored) whose text names `spec`. */
-function plansOfSpec(folder: string, spec: string, cfg: PlansCfg, git: GitRunner): string[] {
+function plansOfSpec(folder: string, spec: string, cfg: PlansCfg, git: GitRunner, readPlan?: PlanReader): string[] {
   const out = git(folder, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...cfg.paths.map((g) => `:(glob)${g}`)]);
   const matchers = cfg.paths.map((g) => new Bun.Glob(g));
   return [...new Set((out ?? "").split("\0"))]
     .filter((p) => p && !isSpec(p) && matchers.some((m) => m.match(p)))
-    .filter((p) => readText(join(folder, p), cfg.maxBytes)?.includes(spec))
+    .filter((p) => {
+      const text = readPlanText(folder, p, cfg.maxBytes, readPlan);
+      // An unreadable private candidate cannot prove that a spec is finished.
+      return text?.includes(spec) || (readPlan !== undefined && text === undefined);
+    })
     .sort();
 }
 
@@ -134,9 +154,12 @@ export interface JudgeDeps {
   cfg: PlansCfg;
   registry?: Registry;
   git?: GitRunner;
+  readPlan?: PlanReader;
+  planFileFacts?: PlanFileFacts;
 }
 
 export type ExecuteVerdict =
+  | { kind: "unavailable"; reason: string }
   | { kind: "run"; path: string; folder: string; notes: string[] }
   | { kind: "done"; path: string; progress: Progress }
   | { kind: "busy"; path: string; where: string }
@@ -148,8 +171,35 @@ const TODO_STATE: Record<string, string> = { queued: "queued", running: "running
 /** Decide one Execute (ADR-0034). `anyway`: the operator's Run anyway, which skips only the done check.
  *  `after`: the operator's Run after it, which skips only the busy check (the queue runs it behind). */
 export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: boolean; after?: boolean; now?: number } = {}): ExecuteVerdict {
+  let unavailable = false;
+  const readPlan: PlanReader | undefined = deps.readPlan ? (folder, path, maxBytes) => {
+    try {
+      const text = deps.readPlan!(folder, path, maxBytes);
+      if (text !== undefined && Buffer.byteLength(text, "utf8") > maxBytes) { unavailable = true; return undefined; }
+      return text;
+    } catch { unavailable = true; return undefined; }
+  } : undefined;
+  const planFileFacts: PlanFileFacts | undefined = deps.planFileFacts ? (folder, path, maxBytes) => {
+    try {
+      const facts = deps.planFileFacts!(folder, path, maxBytes);
+      if (!facts) unavailable = true;
+      return facts;
+    } catch { unavailable = true; return undefined; }
+  } : undefined;
+  const verdict = judgeAvailable({ ...deps, readPlan, planFileFacts }, plan, opts);
+  return unavailable ? { kind: "unavailable", reason: "Plan files or metadata are unavailable — nothing started. Try Execute again when the workspace is readable." } : verdict;
+}
+
+function judgeAvailable(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: boolean; after?: boolean; now?: number }): ExecuteVerdict {
   const git = deps.git ?? defaultGit;
-  const { cfg, ledger } = deps;
+  const { cfg, ledger, readPlan } = deps;
+  const facts = (folder: string, path: string) => {
+    if (deps.planFileFacts) {
+      try { return deps.planFileFacts(folder, path, cfg.maxBytes); } catch { return undefined; }
+    }
+    if (readPlan) return { exists: readPlanText(folder, path, cfg.maxBytes, readPlan) !== undefined };
+    return undefined;
+  };
   const now = opts.now ?? Date.now();
   const repos = new Map<string, RepoId>();
   const repo = (folder: string) => {
@@ -161,7 +211,7 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
   const notes: string[] = [];
 
   // Where it runs: the main checkout when the file is there, else the worktree that has it (rule 3).
-  const folder = home.main !== plan.folder && existsSync(join(home.main, plan.path)) ? home.main : plan.folder;
+  const folder = home.main !== plan.folder && (readPlan || deps.planFileFacts ? facts(home.main, plan.path)?.exists : existsSync(join(home.main, plan.path))) ? home.main : plan.folder;
   if (folder !== plan.folder) notes.push(`in ${folder}, the main checkout of this repository`);
   else if (home.main !== plan.folder) notes.push(`in ${folder}: the plan exists only on this worktree's branch`);
 
@@ -169,7 +219,7 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
   let target = plan.path;
   let unit: string[];
   if (isSpec(plan.path)) {
-    const plans = plansOfSpec(folder, plan.path, cfg, git).map((path) => ({ path, progress: planProgress(folder, readText(join(folder, path), cfg.maxBytes) ?? "", cfg) }));
+    const plans = plansOfSpec(folder, plan.path, cfg, git, readPlan).map((path) => ({ path, progress: planProgress(folder, readPlanText(folder, path, cfg.maxBytes, readPlan) ?? "", cfg, readPlan) }));
     unit = [plan.path, ...plans.map((p) => p.path)];
     const candidates = opts.anyway ? plans : plans.filter((p) => !p.progress.finished);
     if (candidates.length > 1) return { kind: "choose", spec: plan.path, plans: candidates };
@@ -180,12 +230,12 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
       return { kind: "done", path: plan.path, progress: sumProgress(plans.map((p) => p.progress)) };
     }
   } else {
-    unit = [plan.path, ...specRefs(readText(join(folder, plan.path), cfg.maxBytes) ?? "")];
+    unit = [plan.path, ...specRefs(readPlanText(folder, plan.path, cfg.maxBytes, readPlan) ?? "")];
   }
 
   // The file is the truth (rule 1): read it now, not the row's last count.
   if (!opts.anyway) {
-    const progress = planProgress(folder, readText(join(folder, target), cfg.maxBytes) ?? "", cfg);
+    const progress = planProgress(folder, readPlanText(folder, target, cfg.maxBytes, readPlan) ?? "", cfg, readPlan);
     if (progress.finished) return { kind: "done", path: target, progress };
   }
 
@@ -213,7 +263,11 @@ export function judgeExecute(deps: JudgeDeps, plan: PlanRow, opts: { anyway?: bo
     if (texts.some((x) => !!x && names.some((n) => x.includes(n)))) return { kind: "busy", path: target, where: `session ${s.name} (${s.order.folder}) is executing it` };
     // The file's own mtime, not the ledger row's updatedAt: the engine writes rows too (a card
     // send, a refused tap), but only work on the plan changes the file.
-    const ticked = planPaths.map((p) => tickedAt(join(s.order.folder, p), cfg.maxBytes)).find((at) => at !== undefined && now - at <= windowMs);
+    const ticked = planPaths.map((path) => {
+      if (!readPlan && !deps.planFileFacts) return tickedAt(join(s.order.folder, path), cfg.maxBytes);
+      const text = readPlanText(s.order.folder, path, cfg.maxBytes, readPlan);
+      return text && planSteps(text).some((step) => step.done) ? facts(s.order.folder, path)?.mtimeMs : undefined;
+    }).find((at) => at !== undefined && now - at <= windowMs);
     if (ticked !== undefined) return { kind: "busy", path: target, where: `session ${s.name} (${s.order.folder}) ticked it ${Math.max(1, Math.round((now - ticked) / 60_000))}m ago` };
   }
   return { kind: "run", path: target, folder, notes };
@@ -237,6 +291,8 @@ function todoWhere(t: TodoRow): string {
 /** The operator's reply for a verdict that starts nothing. */
 export function verdictText(v: Exclude<ExecuteVerdict, { kind: "run" }>): string {
   switch (v.kind) {
+    case "unavailable":
+      return v.reason;
     case "done": {
       const p = v.progress;
       const gated = p.gated ? `; ${p.gated} operator-gated step${p.gated === 1 ? "" : "s"} left for you` : "";

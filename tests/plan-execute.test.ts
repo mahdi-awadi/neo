@@ -1,6 +1,7 @@
 // ADR-0034: an Execute is judged against the plan file, the repository and the design unit, so it
 // never starts duplicate work.
-import { test, expect } from "bun:test";
+import * as fs from "node:fs";
+import { test, expect, spyOn } from "bun:test";
 import { mkdtempSync, mkdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -415,5 +416,201 @@ test("step 5 / 4: Run after it does not skip the done check", async () => {
   const r = await applyPlanAction(deps, row(ledger, dir, PLAN).id, "after");
   expect(r.ok).toBe(false);
   expect(r.text).toContain("already done");
+  expect(submitted).toHaveLength(0);
+});
+
+// Confined readers are authoritative for the entire design unit, including referenced specs.
+test("private referenced specs govern first registration, completion, and changed/missing content", async () => {
+  const { notePlanWritten } = await import("../src/engine/plans");
+  const { finishedUnit } = await import("../src/engine/plan-execute");
+  const { deps, ledger } = rig();
+  const folder = "/synthetic-private-no-host-plan";
+  const content = `# Plan\nProgress is in ${SPEC}`;
+  const files = new Map([[PLAN, content], [SPEC, "- [x] complete\n"]]);
+  deps.readPlan = (f, p, max) => { expect(f).toBe(folder); expect(max).toBe(deps.cfg.maxBytes); return files.get(p); };
+  deps.git = (_f, args) => args[0] === "ls-files" ? `${PLAN}\0${SPEC}\0` : undefined;
+  expect(finishedUnit(deps.cfg, folder, PLAN, content, deps.git, deps.readPlan)?.finished).toBe(true);
+  const written = notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN)!;
+  await written.sent;
+  expect(written.plan.status).toBe("done");
+  files.set(SPEC, "- [ ] reopened\n");
+  await onRunEndPlans(deps, { project: "neo", folder, chatId: 42 }, { paths: [PLAN] });
+  expect(ledger.planByPath(folder, PLAN)?.status).toBe("sent");
+  files.delete(SPEC);
+  expect(finishedUnit(deps.cfg, folder, PLAN, content, deps.git, deps.readPlan)).toBeUndefined();
+  deps.readPlan = () => { throw new Error("confined unavailable"); };
+  expect(finishedUnit(deps.cfg, folder, PLAN, content, deps.git, deps.readPlan)).toBeUndefined();
+});
+
+test("private spec discovery, Execute choices, busy and after preserve the complete design unit", async () => {
+  const { finishedUnit } = await import("../src/engine/plan-execute");
+  const { registerPlan } = await import("../src/engine/plans");
+  const { deps, ledger } = rig();
+  const folder = "/synthetic-private-execute";
+  const other = "docs/superpowers/plans/other.md";
+  const files = new Map([[SPEC, SPEC_BODY], [PLAN, OPEN], [other, OPEN]]);
+  deps.readPlan = (_f, path) => files.get(path);
+  deps.git = (_f, args) => args[0] === "ls-files" ? `${PLAN}\0${other}\0` : undefined;
+  const spec = registerPlan(ledger, { project: "neo", folder, path: SPEC, content: SPEC_BODY }).plan;
+  const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content: OPEN }).plan;
+  expect(judgeExecute(deps, spec)).toMatchObject({ kind: "choose", plans: [{ path: PLAN }, { path: other }] });
+  files.set(other, DONE);
+  expect(judgeExecute(deps, spec)).toMatchObject({ kind: "run", path: PLAN, folder });
+  ledger.addTodo({ project: "neo", folder, brief: `Build ${SPEC}`, workClass: "interactive", createdBy: "operator" });
+  expect(judgeExecute(deps, plan).kind).toBe("busy");
+  expect(judgeExecute(deps, plan, { after: true }).kind).toBe("run");
+  files.set(PLAN, DONE);
+  expect(judgeExecute(deps, plan, { after: true }).kind).toBe("done");
+  expect(finishedUnit(deps.cfg, folder, SPEC, SPEC_BODY, deps.git, deps.readPlan)?.finished).toBe(true);
+  files.delete(other);
+  expect(finishedUnit(deps.cfg, folder, SPEC, SPEC_BODY, deps.git, deps.readPlan)).toBeUndefined();
+  files.set(other, OPEN);
+  expect(judgeExecute(deps, spec)).toMatchObject({ kind: "busy", path: other });
+});
+
+test("private reads never touch host text or metadata; trusted metadata preserves selection and recent-tick busy", async () => {
+  const { registerPlan } = require("../src/engine/plans");
+  const { deps, ledger, registry } = rig();
+  const folder = "/synthetic-private-metadata";
+  const main = "/synthetic-private-main";
+  const originalRead = fs.readFileSync;
+  const originalStat = fs.statSync;
+  const attempts: string[] = [];
+  const guard = (path: unknown) => {
+    if (String(path).startsWith("/synthetic-private")) {
+      attempts.push(String(path));
+      throw new Error("host-private access forbidden");
+    }
+  };
+  const read = spyOn(fs, "readFileSync").mockImplementation(((path: unknown, ...args: unknown[]) => { guard(path); return (originalRead as any)(path, ...args); }) as any);
+  const stat = spyOn(fs, "statSync").mockImplementation(((path: unknown, ...args: unknown[]) => { guard(path); return (originalStat as any)(path, ...args); }) as any);
+  try {
+    deps.readPlan = (_f, path) => path === PLAN ? OPEN : undefined;
+    deps.git = (_f, args) => args[0] === "rev-parse" ? "/trusted-common" : args[0] === "worktree" ? `worktree ${main}\n` : undefined;
+    const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content: OPEN }).plan;
+    // Bounded text establishes presence; missing metadata never invents a recent tick.
+    const session = registry.add({ id: "private-session", source: "neo", folder, task: "Implement the feature", chatId: 42, createdAt: 0 }, 0);
+    registry.setStatus(session.id, "running");
+    expect(judgeExecute(deps, plan)).toMatchObject({ kind: "run", folder: main });
+    deps.planFileFacts = () => ({ exists: true, mtimeMs: 1000 });
+    expect(judgeExecute(deps, plan, { now: 1001 }).kind).toBe("busy");
+    deps.planFileFacts = () => { throw new Error("metadata unavailable"); };
+    expect(judgeExecute(deps, plan).kind).toBe("unavailable");
+    const { notePlanWritten } = await import("../src/engine/plans");
+    deps.readPlan = (_f, path) => path === PLAN ? `Progress in ${SPEC}` : path === SPEC ? "- [x] complete" : undefined;
+    const written = notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, PLAN)!;
+    await written.sent;
+    await onRunEndPlans(deps, { project: "neo", folder, chatId: 42 }, { paths: [PLAN] });
+    expect(ledger.planByPath(folder, PLAN)?.status).toBe("done");
+    expect(attempts).toEqual([]);
+  } finally { read.mockRestore(); stat.mockRestore(); }
+});
+
+test("private reader consumer bounds reject oversized UTF-8 and incomplete referenced units", () => {
+  const { planProgress, readPlanText } = require("../src/engine/plan-execute");
+  const cfg = { ...DEFAULT_PLANS_CFG, maxBytes: 30 };
+  expect(readPlanText("/private", PLAN, cfg.maxBytes, () => "é".repeat(20))).toBeUndefined();
+  const content = `Progress in ${SPEC} and specs/missing.md`;
+  expect(planProgress("/private", content, DEFAULT_PLANS_CFG, (_f: string, p: string) => p === SPEC ? "- [x] finished" : undefined).finished).toBe(false);
+});
+
+test("private Execute refuses unavailable reader before status or queue changes, while known missing keeps existing semantics", async () => {
+  const { registerPlan } = await import("../src/engine/plans");
+  const { deps, ledger, submitted } = rig();
+  const folder = "/synthetic-private-unavailable";
+  const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content: OPEN }).plan;
+  deps.git = () => undefined;
+  deps.readPlan = () => { throw new Error("private secret detail"); };
+  const result = await applyPlanAction(deps, plan.id, "execute");
+  expect(result.ok).toBe(false);
+  expect(result.text).toContain("unavailable");
+  expect(result.text).not.toContain("secret detail");
+  expect(submitted).toHaveLength(0);
+  expect(ledger.planById(plan.id)?.status).toBe(plan.status);
+  deps.readPlan = (_folder, path) => {
+    if (path === PLAN) return `Progress in ${SPEC}`;
+    throw new Error("referenced spec unavailable");
+  };
+  expect((await applyPlanAction(deps, plan.id, "after")).ok).toBe(false);
+  expect(submitted).toHaveLength(0);
+  expect(ledger.planById(plan.id)?.status).toBe(plan.status);
+  deps.readPlan = () => undefined;
+  expect(judgeExecute(deps, plan).kind).toBe("run");
+  deps.cfg = { ...deps.cfg, maxBytes: 10 };
+  deps.readPlan = () => "é".repeat(6);
+  expect(judgeExecute(deps, plan).kind).toBe("unavailable");
+});
+
+test("private Done cannot settle unknown referenced progress and private registration enforces consumer byte bounds", async () => {
+  const { notePlanWritten, registerPlan } = await import("../src/engine/plans");
+  const { deps, ledger } = rig();
+  const folder = "/synthetic-private-done";
+  const content = `Progress in ${SPEC}`;
+  const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content }).plan;
+  ledger.upsertPlan({ ...plan, status: "executing" });
+  deps.readPlan = (_f, path) => path === PLAN ? content : undefined;
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(false);
+  expect(ledger.planById(plan.id)?.status).toBe("executing");
+  deps.readPlan = () => { throw new Error("private secret detail"); };
+  const unknown = await applyPlanAction(deps, plan.id, "done");
+  expect(unknown.ok).toBe(false);
+  expect(unknown.text).not.toContain("secret detail");
+  expect(ledger.planById(plan.id)?.status).toBe("executing");
+  deps.readPlan = (_f, path) => path === PLAN ? content : "- [x] done";
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
+  ledger.upsertPlan({ ...ledger.planById(plan.id)!, status: "executing" });
+  deps.readPlan = () => undefined;
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
+  deps.cfg = { ...deps.cfg, maxBytes: 10 };
+  deps.readPlan = () => "é".repeat(6);
+  expect(notePlanWritten(deps, { project: "neo", folder, chatId: 42 }, "plans/oversized.md")).toBeUndefined();
+  expect(ledger.planByPath(folder, "plans/oversized.md")).toBeUndefined();
+});
+
+test("planDepsFrom preserves supplied confined Git, text and metadata dependencies", async () => {
+  const { planDepsFrom } = await import("../src/engine/plans");
+  const { finishedUnit } = await import("../src/engine/plan-execute");
+  const { ledger } = rig();
+  const folder = "/synthetic-private-factory";
+  const git: NonNullable<PlanDeps["git"]> = (f, args) => {
+    expect(f).toBe(folder);
+    expect(args[0]).toBe("ls-files");
+    return `${PLAN}\0`;
+  };
+  const readPlan: NonNullable<PlanDeps["readPlan"]> = (f, p, maxBytes) => {
+    expect(f).toBe(folder);
+    expect(maxBytes).toBe(DEFAULT_PLANS_CFG.maxBytes);
+    if (p !== PLAN) throw new Error("unexpected private read");
+    return DONE;
+  };
+  const planFileFacts: NonNullable<PlanDeps["planFileFacts"]> = () => ({ exists: true });
+  const deps = planDepsFrom({ ledger, git, readPlan, planFileFacts }, undefined);
+  expect(deps.git).toBe(git);
+  expect(deps.readPlan).toBe(readPlan);
+  expect(deps.planFileFacts).toBe(planFileFacts);
+  expect(finishedUnit(deps.cfg, folder, SPEC, SPEC_BODY, deps.git, deps.readPlan)?.finished).toBe(true);
+});
+
+test("private Done requires complete referenced progress including readable zero-step specs", async () => {
+  const { registerPlan } = await import("../src/engine/plans");
+  const { deps, ledger, submitted } = rig();
+  const folder = "/synthetic-private-incomplete-progress";
+  const incomplete = "docs/superpowers/specs/incomplete.md";
+  const content = `Progress in ${SPEC} and ${incomplete}`;
+  const plan = registerPlan(ledger, { project: "neo", folder, path: PLAN, content }).plan;
+  ledger.upsertPlan({ ...plan, status: "executing" });
+  const files = new Map([[PLAN, content], [SPEC, "- [x] complete"], [incomplete, "# Readable spec with no steps yet"]]);
+  deps.readPlan = (_folder, path) => files.get(path);
+  const refused = await applyPlanAction(deps, plan.id, "done");
+  expect(refused.ok).toBe(false);
+  expect(ledger.planById(plan.id)?.status).toBe("executing");
+  expect(submitted).toHaveLength(0);
+  files.set(SPEC, "# Also incomplete");
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(false);
+  expect(ledger.planById(plan.id)?.status).toBe("executing");
+  files.set(SPEC, "- [x] complete");
+  files.set(incomplete, "- [x] complete");
+  expect((await applyPlanAction(deps, plan.id, "done")).ok).toBe(true);
+  expect(ledger.planById(plan.id)?.status).toBe("done");
   expect(submitted).toHaveLength(0);
 });
