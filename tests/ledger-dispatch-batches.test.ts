@@ -424,3 +424,17 @@ test("retention preserves finalized order foreign keys without blocking normal s
   }
   expect(l.todoById(kept.id)).toBeDefined();
 });
+test("batch cancellation is caller-bound and atomic, leaves retries and running children untouched", () => {
+  const l = openLedger(":memory:");
+  const todo = { project: "p", folder: "/p", brief: "work", workClass: "background" as const, createdBy: "company" as const };
+  const b = l.admitDispatchBatch({ caller: { parentOrderId: "parent", source: "neo", company: true, workClass: "background" }, requestKey: "cancel", requestHash: "h", children: [todo, todo, todo], synthesis: todo }, 1);
+  if (!b.ok) throw Error(b.reason);
+  l.updateTodo(b.children[0]!, { status: "running" }); l.updateTodo(b.children[1]!, { status: "retry" });
+  expect(l.cancelDispatchBatch(b.id, "foreign", 2).ok).toBe(false);
+  expect(l.todoById(b.synthesis)!.status).toBe("queued"); expect(l.todoById(b.children[2]!)!.status).toBe("queued");
+  expect(l.cancelDispatchBatch(b.id, "parent", 3)).toMatchObject({ ok: true, runningChildren: [b.children[0]!] });
+  expect(l.todoById(b.children[0]!)!.status).toBe("running"); expect(l.todoById(b.children[1]!)!.status).toBe("retry");
+  expect(l.todoById(b.children[2]!)!.status).toBe("cancelled"); expect(l.todoById(b.synthesis)!.status).toBe("cancelled");
+  expect(l.cancelDispatchBatch(b.id, "parent", 4)).toMatchObject({ ok: true, reused: true });
+  expect(l.releaseDispatchBatch(b.id, [], "cannot release", 5)).toBe(false);
+});

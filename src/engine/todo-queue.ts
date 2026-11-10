@@ -17,6 +17,7 @@ import type { Registry } from "./registry";
 import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { normalizeTodoSubmission } from "./todo-admission";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
@@ -1176,7 +1177,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       // A PR round never runs under Codex, in a lane or in the folder: no governor hook holds its one push (ADR-0097).
       if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
-      const folder = resolveProject(p.project, deps.workRoot ?? q.dispatchOpts?.root, q.dispatchOpts?.desks ?? DESKS_DIR);
+      const normalized = normalizeTodoSubmission(p, { ...deps, workRoot: deps.workRoot ?? q.dispatchOpts?.root, desks: q.dispatchOpts?.desks }, replyChat === CUSTOMER_CHAT);
+      const { folder } = normalized;
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
       const traced = { cause: p.cause, parentOrderId: p.parentOrderId };
       if (!folder) return dispatchToProject(p.project, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced });
@@ -1184,23 +1186,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (replyChat === CUSTOMER_CHAT) return submitCustomer(p, folder, project, deps);
       const paused = ledger.todoPaused(folder);
       const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
-      // The order's size (ADR-0072), decided once, here. Big when a smaller size cannot be guarded or is
-      // not allowed: a customer-driven run, a Codex worker (no governor hook), a team order.
-      const sideKind = p.lane === "side" && p.kind ? p.kind : undefined;
-      // Codex read-only side work is constrained by its native sandbox rather than a size guard.
-      const forced = replyChat === CUSTOMER_CHAT ? "customer" : deps.providers?.ownWork === "codex" && sideKind !== "read-only" ? "codex" : p.team ? "team" : undefined;
-      const sized = resolveSize(
-        { chosen: p.size, override: p.operatorSize, engine: p.engineSize, ...(sideKind ? { side: sideKind } : {}), ...(forced ? { forced } : {}) },
-        deps.sizes ?? DEFAULT_SIZES_CFG,
-      );
-      const sizeFields = { size: sized.size, sizeBy: sized.by };
-      const verifyFields = {
-        ...(p.workKind ? { workKind: p.workKind } : {}),
-        ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}),
-        ...(p.incidentId !== undefined ? { incidentId: p.incidentId } : {}),
-        ...(p.prLinkId !== undefined && p.prRound !== undefined ? { prLinkId: p.prLinkId, prRound: p.prRound } : {}),
-        ...(p.changesetLegId !== undefined ? { changesetLegId: p.changesetLegId } : {}),
-      };
+      const { sideKind, forced, sized, sizeFields, verifyFields } = normalized;
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;

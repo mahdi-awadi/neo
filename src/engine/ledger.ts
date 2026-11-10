@@ -1084,7 +1084,9 @@ export interface Ledger {
   listPendingTodoFinalizations(limit: number): PendingTodoFinalization[];
   releaseDispatchBatch(id: number, outcomes: ChildOutcome[], brief: string, at: number): boolean;
   dispatchBatchForTodo(todoId: number): DispatchBatch | undefined;
-  listWaitingDispatchBatches(): DispatchBatch[];
+  dispatchBatchById(id: number): DispatchBatch | undefined;
+  cancelDispatchBatch(id: number, parentOrderId: string, at: number, queuedChildren?: boolean): BatchResult;
+  listWaitingDispatchBatches(limit?: number, afterId?: number): DispatchBatch[];
   dependencyHeldSynthesisIds(limit: number): number[];
   todoById(id: number): TodoRow | undefined;
   /** The todo a dispatch order belongs to (its run's end releases the queue). */
@@ -2627,9 +2629,22 @@ export function openLedger(
       } | null;
       return r ? batchById(r.id) : undefined;
     },
-    listWaitingDispatchBatches() { return (db.query(`SELECT id FROM dispatch_batches WHERE state='waiting' ORDER BY id`).all() as Array<{
-      id: number;
-    }>).map(r => batchById(r.id)!); },
+    dispatchBatchById: batchById,
+    cancelDispatchBatch(id, parentOrderId, at, queuedChildren = true) {
+      return db.transaction(() => {
+        const b = batchById(id);
+        if (!b || b.caller.parentOrderId !== parentOrderId) return { ok: false as const, reason: "batch unavailable for this caller" };
+        const synthesis = todoById(b.synthesisTodoId);
+        if (b.state !== "cancelled" && (b.state !== "waiting" && b.state !== "released" || synthesis?.status !== "queued" && synthesis?.status !== "cancelled"))
+          return { ok: false as const, reason: "synthesis is no longer queued" };
+        const runningChildren = b.members.filter(m => todoById(m.currentTodoId)?.status === "running").map(m => m.currentTodoId);
+        db.query(`UPDATE project_todos SET status='cancelled',ended_at=? WHERE id=? AND status='queued'`).run(at, b.synthesisTodoId);
+        if (queuedChildren) for (const m of b.members) db.query(`UPDATE project_todos SET status='cancelled',ended_at=? WHERE id=? AND status='queued'`).run(at, m.currentTodoId);
+        db.query(`UPDATE dispatch_batches SET state='cancelled' WHERE id=? AND state IN ('waiting','released')`).run(id);
+        return { ok: true as const, id, children: b.members.map(m => m.rootTodoId), synthesis: b.synthesisTodoId, reused: b.state === "cancelled", runningChildren };
+      })();
+    },
+    listWaitingDispatchBatches(limit, afterId = 0) { return (db.query(`SELECT id FROM dispatch_batches WHERE state='waiting' AND id>? ORDER BY id LIMIT ?`).all(afterId, limit === undefined ? -1 : Math.max(0, Math.floor(limit))) as Array<{ id: number }>).map(r => batchById(r.id)!); },
     dependencyHeldSynthesisIds(limit) { return (db.query(`SELECT synthesis_todo_id AS id FROM dispatch_batches WHERE state='waiting' ORDER BY id LIMIT ?`).all(Math.max(0, Math.floor(limit))) as Array<{
       id: number;
     }>).map(r => r.id); },

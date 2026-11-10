@@ -46,6 +46,10 @@ export interface ParallelCfg {
   checkResources: CheckResourcesCfg;
 }
 export interface DispatchManyCfg {
+  reconcileBatchesPerPass: number;
+  maxContinuationDepth: number;
+  maxEvidenceRefsPerChild: number;
+  maxChildEvidenceChars: number;
   enabled: boolean;
   maxChildren: number;
   requestKeyMaxChars: number;
@@ -59,6 +63,7 @@ export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
+  reconcileBatchesPerPass: 100, maxContinuationDepth: 1000, maxEvidenceRefsPerChild: 20, maxChildEvidenceChars: 2000,
   enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000,
 };
 
@@ -180,6 +185,10 @@ export function readParallelSlots(raw: unknown, cfg: ParallelCfg, warn: Warn): R
 export function readDispatchManyCfg(raw: unknown, warn: Warn): DispatchManyCfg {
   const r = object(raw, "dispatchMany", warn), d = DEFAULT_DISPATCH_MANY_CFG;
   return {
+    reconcileBatchesPerPass: pick(r, "reconcileBatchesPerPass", "dispatchMany", d.reconcileBatchesPerPass, isInt1, INTEGER, warn),
+    maxContinuationDepth: pick(r, "maxContinuationDepth", "dispatchMany", d.maxContinuationDepth, isInt1, INTEGER, warn),
+    maxEvidenceRefsPerChild: pick(r, "maxEvidenceRefsPerChild", "dispatchMany", d.maxEvidenceRefsPerChild, isInt1, INTEGER, warn),
+    maxChildEvidenceChars: pick(r, "maxChildEvidenceChars", "dispatchMany", d.maxChildEvidenceChars, isInt1, INTEGER, warn),
     enabled: pick(r, "enabled", "dispatchMany", d.enabled, (v): v is boolean => typeof v === "boolean", "must be true or false", warn),
     maxChildren: pick(r, "maxChildren", "dispatchMany", d.maxChildren, isInt1, INTEGER, warn),
     requestKeyMaxChars: pick(r, "requestKeyMaxChars", "dispatchMany", d.requestKeyMaxChars, isInt1, INTEGER, warn),

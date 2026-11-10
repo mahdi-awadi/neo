@@ -8,7 +8,8 @@ const parallelDefaults: ParallelCfg = {
   tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
-const batchDefaults = { enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
+const batchBounds = { reconcileBatchesPerPass: 100, maxContinuationDepth: 1000, maxEvidenceRefsPerChild: 20, maxChildEvidenceChars: 2000 };
+const batchDefaults = { ...batchBounds, enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
 const image = `ghcr.io/neo/checks@sha256:${"a".repeat(64)}`;
 
 test("defaults preserve one slot and no batch capability", () => {
@@ -31,7 +32,7 @@ test("valid explicit config preserves independent fields and slots including one
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
   expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
-    .toEqual({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 });
+    .toEqual({ ...batchBounds, enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 });
   expect(warnings).toEqual([]);
 });
 
@@ -44,7 +45,7 @@ test("invalid values never enable concurrency: counts default per field with one
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(`parallel.${field}`);
     }
-    for (const field of ["maxChildren", "requestKeyMaxChars", "maxBriefChars", "maxEvidenceChars"] as const) {
+    for (const field of ["maxChildren", "requestKeyMaxChars", "maxBriefChars", "maxEvidenceChars", "reconcileBatchesPerPass", "maxContinuationDepth", "maxEvidenceRefsPerChild", "maxChildEvidenceChars"] as const) {
       const { warnings, warn } = collect();
       expect(readDispatchManyCfg({ [field]: value }, warn)).toEqual(batchDefaults);
       expect(warnings).toHaveLength(1);

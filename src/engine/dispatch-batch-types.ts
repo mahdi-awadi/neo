@@ -18,7 +18,7 @@ export interface BatchCaller {
   parentOrderId: string; source: "neo"; company: true;
   workClass: WorkClass; cause?: Cause;
 }
-export type BatchResult = { ok: true; id: number; children: number[]; synthesis: number; reused: boolean }
+export type BatchResult = { ok: true; id: number; children: number[]; synthesis: number; reused: boolean; runningChildren?: number[] }
   | { ok: false; reason: string };
 export interface ChildOutcome {
   ordinal: number; rootTodoId: number; currentTodoId: number;
@@ -26,4 +26,5 @@ export interface ChildOutcome {
   orderId?: string; branch?: string; headSha?: string;
   verdict?: string; reason?: string; summary: string;
   evidenceRefs: string[]; retainedWorkspace: boolean;
+  omittedEvidenceRefs?: number; omittedEvidenceSections?: number;
 }
