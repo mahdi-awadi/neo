@@ -36,6 +36,8 @@ export type WorkspaceGitRequest =
   | { kind: "branch"; treeKey?: string }
   | { kind: "diff"; base: string; head: string; paths?: string[]; full?: boolean; treeKey?: string }
   | { kind: "ancestor"; base: string; head: string; treeKey?: string }
+  | { kind: "treeEntries"; revision: string; treeKey?: string }
+  | { kind: "blob"; revision: string; path: string; treeKey?: string }
   | { kind: "show"; revision: string; path: string; treeKey?: string }
   | { kind: "prepareTree"; revision: string; key: string }
   | { kind: "removeTree"; key: string }
@@ -154,7 +156,7 @@ function exactKeys(value: object, allowed: readonly string[]): void {
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error("unsupported workspace operation field");
 }
 function ownedPath(path: unknown): path is string {
-  if (typeof path !== "string" || !path || path.startsWith("/") || /[\0\r\n\\:]/.test(path)) return false;
+  if (typeof path !== "string" || !path || path.startsWith("/") || /[\0\r\n\\]/.test(path)) return false;
   return path.split("/").every(part => part !== "" && part !== "." && part !== ".." && part !== ".git");
 }
 function hookRelativePath(path: unknown): path is string {
@@ -420,7 +422,37 @@ export function makeMainContainerController(
       return 1
     fi
   }; `;
-  const shell = (script: string, args: string[]): string[] => ["-eu", "-c", readGit + filterGuard + script, "neo-workspace", ...args];
+  // Compare complete index endpoints against literal requested names. Disabling rename
+  // folding includes both source and destination; NUL records preserve every Git filename.
+  // The fixed executor image must supply sort/comm with NUL support; absence fails closed.
+  const indexGuard = String.raw`neo_git_index_guard() (
+    guard_dir="$(mktemp -d /tmp/neo-index-intent.XXXXXXXX)" || exit 1
+    trap 'rm -rf -- "$guard_dir"' EXIT HUP INT TERM
+    neo_git_read -C /workspace diff --cached --name-only --no-renames --no-ext-diff --no-textconv --ignore-submodules=none -z > "$guard_dir/index" || exit 1
+    printf '%s\0' "$@" > "$guard_dir/requested" || exit 1
+    LC_ALL=C sort -z -u "$guard_dir/index" > "$guard_dir/index-sorted" || exit 1
+    LC_ALL=C sort -z -u "$guard_dir/requested" > "$guard_dir/requested-sorted" || exit 1
+    LC_ALL=C comm -z -23 "$guard_dir/index-sorted" "$guard_dir/requested-sorted" > "$guard_dir/extra" || exit 1
+    if test -s "$guard_dir/extra"; then
+      printf '%s\n' 'workspace_unrequested_index_changes' >&2
+      exit 1
+    fi
+  ); `;
+  // Deleted index entries have already been staged and cannot be passed back to `git add`.
+  // Prove such an absent endpoint belonged to HEAD; truly missing requests still refuse.
+  const stagePaths = String.raw`neo_git_stage_paths() {
+    for path do
+      if ! test -e "/workspace/$path" && ! test -L "/workspace/$path"; then
+        entry="$(neo_git_read --literal-pathspecs -C /workspace ls-files --stage -- "$path")" || return 1
+        if test -z "$entry"; then
+          neo_git_read -C /workspace cat-file -e "HEAD:$path" || return 1
+          continue
+        fi
+      fi
+      git --literal-pathspecs -C /workspace add -- "$path" || return 1
+    done
+  }; `;
+  const shell = (script: string, args: string[]): string[] => ["-eu", "-c", readGit + filterGuard + (script.includes('neo_git_stage_paths "$@"') ? indexGuard + stagePaths : "") + script, "neo-workspace", ...args];
   async function prepare(operation: MainContainerOperation): Promise<PreparedCommand> {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("invalid workspace operation");
     switch (operation.kind) {
@@ -459,7 +491,7 @@ export function makeMainContainerController(
             || typeof finding.text !== "string" || ["HIGH", "CRITICAL"].includes(finding.severity.trim().toUpperCase()))) {
           throw new Error("required workspace commit gates unavailable");
         }
-        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git --literal-pathspecs -C /workspace add -- "$@"; test "$(git -C /workspace write-tree)" = "$expected"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(neo_git_read -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${o.attempt.rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
+        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; test "$(git -C /workspace write-tree)" = "$expected"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(neo_git_read -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${o.attempt.rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
       }
       case "export": {
         exactKeys(operation, ["kind", "branch", "expectedSha", "outputBundle"]);
@@ -481,7 +513,7 @@ export function makeMainContainerController(
     const git = (args: string[]) => shell('cd "$1"; shift; neo_git_filter_guard; neo_git_read "$@"', [cwd, ...args]);
     switch (request.kind) {
       case "head": exactKeys(request, ["kind", "treeKey"]); return git(["rev-parse", "--verify", "HEAD"]);
-      case "dirty": exactKeys(request, ["kind", "treeKey"]); return git(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+      case "dirty": exactKeys(request, ["kind", "treeKey"]); return git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
       case "branch": exactKeys(request, ["kind", "treeKey"]); return git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
       case "ancestor":
         exactKeys(request, ["kind", "base", "head", "treeKey"]);
@@ -493,6 +525,16 @@ export function makeMainContainerController(
           || (request.paths !== undefined && (!Array.isArray(request.paths) || request.paths.some(path => typeof path !== "string" || path.includes("\0") || path.startsWith("/") || path.split("/").includes(".."))))) throw new Error("invalid private diff");
         return git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...(request.full ? [] : ["-U0"]), "--binary", ...(request.full ? [request.base, request.head] : [`${request.base}...${request.head}`]), "--", ...(request.paths ?? [])]);
       }
+      case "treeEntries":
+        exactKeys(request, ["kind", "revision", "treeKey"]);
+        if (!sha(request.revision)) throw new Error("invalid private tree revision");
+        return git(["ls-tree", "-r", "-z", "--full-tree", request.revision]);
+      case "blob":
+        exactKeys(request, ["kind", "revision", "path", "treeKey"]);
+        if (!sha(request.revision) || !ownedPath(request.path)) throw new Error("invalid private blob");
+        // ls-tree must succeed before an empty result means absent. A failed/truncated read
+        // never supplies absence evidence; callers additionally reject truncated results.
+        return shell('cd "$1"; neo_git_filter_guard; blob_dir="$(mktemp -d /tmp/neo-blob.XXXXXXXX)"; trap \'rm -rf -- "$blob_dir"\' EXIT HUP INT TERM; neo_git_read --literal-pathspecs ls-tree -z "$2" -- "$3" > "$blob_dir/entry"; if ! test -s "$blob_dir/entry"; then printf "absent\\0"; exit 0; fi; test "$(neo_git_read cat-file -t "$2:$3")" = blob; printf "present\\0"; neo_git_read cat-file blob "$2:$3"', [cwd, request.revision, request.path]);
       case "show":
         exactKeys(request, ["kind", "revision", "path", "treeKey"]);
         if (!sha(request.revision) || !ownedPath(request.path)) throw new Error("invalid private show");
@@ -514,13 +556,13 @@ export function makeMainContainerController(
       case "stageIntent":
         exactKeys(request, ["kind", "paths"]);
         if (!Array.isArray(request.paths) || request.paths.length === 0 || request.paths.some(path => !ownedPath(path))) throw new Error("invalid staged paths");
-        return shell('branch="$1"; shift; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git --literal-pathspecs -C /workspace add -- "$@"; git -C /workspace write-tree', [`neo/todo-${o.attempt.rootTodoId}`, ...request.paths]);
+        return shell('branch="$1"; shift; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; git -C /workspace write-tree', [`neo/todo-${o.attempt.rootTodoId}`, ...request.paths]);
       case "facts":
         exactKeys(request, ["kind", "treeKey", "paths"]);
         if (request.paths !== undefined && (!Array.isArray(request.paths) || request.paths.some(path => !ownedPath(path)))) throw new Error("invalid fact paths");
         // Framing is NUL-delimited, never inferred from prose. Fingerprints are Git object hashes
         // over explicit paths; callers refresh them after every mutation, not lazy host reads.
-        return shell('cd "$1"; shift; neo_git_filter_guard; root="$(neo_git_read rev-parse --show-toplevel)"; head="$(neo_git_read rev-parse HEAD)"; subject="$(neo_git_read log --no-show-signature -1 --format=\'%h %s\')"; printf "%s\\0" "$root" "$head" "$subject"; neo_git_read status --porcelain=v1 -z --untracked-files=all; printf "\\0"; ignored=0; neo_git_read check-ignore -q . || ignored="$?"; test "$ignored" -le 1; printf "%s\\0" "$ignored"; for path do printf "%s\\0" "$path"; if test -f "$path"; then hash="$(neo_git_read hash-object --no-filters -- "$path")"; printf "%s\\0" "$hash"; else printf "missing\\0"; fi; done', [cwd, ...(request.paths ?? [])]);
+        return shell('cd "$1"; shift; neo_git_filter_guard; root="$(neo_git_read rev-parse --show-toplevel)"; head="$(neo_git_read rev-parse HEAD)"; subject="$(neo_git_read log --no-show-signature -1 --format=\'%h %s\')"; printf "%s\\0" "$root" "$head" "$subject"; neo_git_read status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none; printf "\\0"; ignored=0; neo_git_read check-ignore -q . || ignored="$?"; test "$ignored" -le 1; printf "%s\\0" "$ignored"; for path do printf "%s\\0" "$path"; if test -f "$path"; then hash="$(neo_git_read hash-object --no-filters -- "$path")"; printf "%s\\0" "$hash"; else printf "missing\\0"; fi; done', [cwd, ...[...new Set(request.paths ?? [])].sort()]);
       default: throw new Error("unsupported workspace Git request");
     }
   }

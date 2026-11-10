@@ -771,3 +771,151 @@ for (const intent of ["stageIntent", "commit"] as const) {
     } finally { f.close(); }
   });
 }
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  for (const extra of ["modified", "deleted", "renamed"] as const) {
+    test(`${intent} refuses unrequested staged ${extra} without changing index or requested work`, async () => {
+      const f = readOnlyGitFixture();
+      try {
+        writeFileSync(join(f.repo, "extra.txt"), "extra\n"); f.git(["add", "extra.txt"]); f.git(["commit", "-qm", "extra base"]);
+        writeFileSync(join(f.repo, "a.txt"), "requested\n");
+        if (extra === "modified") { writeFileSync(join(f.repo, "extra.txt"), "changed\n"); f.git(["add", "extra.txt"]); }
+        if (extra === "deleted") f.git(["rm", "extra.txt"]);
+        if (extra === "renamed") f.git(["mv", "extra.txt", "destination.txt"]);
+        const paths = extra === "renamed" ? ["a.txt", "destination.txt"] : ["a.txt"];
+        const tree = f.git(["write-tree"]).trim(), head = f.git(["rev-parse", "HEAD"]), index = readFileSync(join(f.repo, ".git/index"));
+        const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths } }
+          : { kind: "commit", message: "refuse extras", paths, expectedTree: tree });
+        expect(executed.status).not.toBe(0);
+        expect(readFileSync(join(f.repo, ".git/index"))).toEqual(index);
+        expect(f.git(["rev-parse", "HEAD"])).toBe(head);
+        expect(readFileSync(join(f.repo, "a.txt"), "utf8")).toBe("requested\n");
+      } finally { f.close(); }
+    });
+  }
+}
+
+test("structured tree and blob producers preserve literal names and distinguish absent blobs", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    const path = ":(glob)a[*].txt"; writeFileSync(join(f.repo, path), "literal\0bytes\n");
+    f.git(["--literal-pathspecs", "add", "--", path]); f.git(["commit", "-qm", "literal"]);
+    const revision = f.git(["rev-parse", "HEAD"]).trim();
+    const inventory = await f.execute({ kind: "treeEntries", revision } as WorkspaceGitRequest);
+    expect(inventory.status).toBe(0); expect(inventory.stdout).toContain(`\t${path}\0`);
+    const blob = await f.execute({ kind: "blob", revision, path } as WorkspaceGitRequest);
+    expect(blob.status).toBe(0); expect(blob.stdout).toBe("present\0literal\0bytes\n");
+    const absent = await f.execute({ kind: "blob", revision, path: "missing" } as WorkspaceGitRequest);
+    expect(absent.status).toBe(0); expect(absent.stdout).toBe("absent\0");
+    const failed = await f.execute({ kind: "blob", revision: SHA, path: "missing" } as WorkspaceGitRequest);
+    expect(failed.status).not.toBe(0); expect(failed.stdout).not.toBe("absent\0");
+  } finally { f.close(); }
+});
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  test(`${intent} allows requested existing stage and literal colon/metachar paths while preserving hooks`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      const paths = [":(glob)a[*].txt", "a.txt"];
+      writeFileSync(join(f.repo, paths[0]!), "literal\n"); writeFileSync(join(f.repo, "a.txt"), "requested\n");
+      f.git(["--literal-pathspecs", "add", "--", ...paths]);
+      const tree = f.git(["write-tree"]).trim();
+      mkdirSync(join(f.root, "hooks/.git/hooks"), { recursive: true });
+      const hook = join(f.root, "hooks/.git/hooks/pre-commit"), marker = join(f.root, "hook-ran");
+      writeFileSync(hook, `#!/bin/sh\nprintf ran > '${marker}'\n`); chmodSync(hook, 0o700);
+      const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths } }
+        : { kind: "commit", message: "requested stage", paths, expectedTree: tree });
+      expect(executed.status).toBe(0);
+      expect(f.git(["write-tree"]).trim()).toBe(tree);
+      if (intent === "commit") { expect(existsSync(marker)).toBe(true); expect(f.git(["rev-parse", "HEAD^{tree}"]).trim()).toBe(tree); }
+    } finally { f.close(); }
+  });
+  test(`${intent} rejects staged descendants of a requested directory as nonliteral members`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      mkdirSync(join(f.repo, "dir")); writeFileSync(join(f.repo, "dir/file"), "extra\n"); f.git(["add", "dir/file"]);
+      const tree = f.git(["write-tree"]).trim(), index = readFileSync(join(f.repo, ".git/index"));
+      const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths: ["dir"] } }
+        : { kind: "commit", message: "refuse directory expansion", paths: ["dir"], expectedTree: tree });
+      expect(executed.status).not.toBe(0); expect(readFileSync(join(f.repo, ".git/index"))).toEqual(index);
+    } finally { f.close(); }
+  });
+}
+
+test("facts fingerprint enumeration is deduplicated and stable across requested path order", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    writeFileSync(join(f.repo, "z.txt"), "z\n");
+    const a = await f.execute({ kind: "facts", paths: ["z.txt", "a.txt", "z.txt"] });
+    const b = await f.execute({ kind: "facts", paths: ["a.txt", "z.txt"] });
+    expect(a.status).toBe(0); expect(b.status).toBe(0); expect(a.stdout).toBe(b.stdout);
+  } finally { f.close(); }
+});
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  test(`${intent} allows fully requested already staged rename and deletion endpoints`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      writeFileSync(join(f.repo, "deleted"), "base\n"); f.git(["add", "deleted"]); f.git(["commit", "-qm", "base deletion"]);
+      f.git(["mv", "a.txt", "renamed"]); f.git(["rm", "deleted"]);
+      const paths = ["a.txt", "renamed", "deleted"], tree = f.git(["write-tree"]).trim();
+      const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths } }
+        : { kind: "commit", message: "requested endpoints", paths, expectedTree: tree });
+      expect(executed.status).toBe(0); expect(f.git(["write-tree"]).trim()).toBe(tree);
+    } finally { f.close(); }
+  });
+}
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  for (const hiddenBy of ["diff.ignoreSubmodules", "submodule.fixture.ignore"] as const) {
+    test(`${intent} refuses staged gitlinks hidden by ${hiddenBy} before changing the index`, async () => {
+      const f = readOnlyGitFixture();
+      try {
+        writeFileSync(join(f.repo, ".gitmodules"), '[submodule "fixture"]\n\tpath = link\n\turl = ./unused\n');
+        f.git(["add", ".gitmodules"]);
+        f.git(["update-index", "--add", "--cacheinfo", `160000,${f.initial},link`]);
+        f.git(["commit", "-qm", "gitlink base"]);
+        const next = f.git(["rev-parse", "HEAD"]).trim();
+        f.git(["update-index", "--cacheinfo", `160000,${next},link`]);
+        f.git(["config", hiddenBy, "all"]);
+        expect(f.git(["diff", "--cached", "--name-only", "-z"])).toBe("");
+        expect(f.git(["diff", "--cached", "--name-only", "--ignore-submodules=none", "-z"])).toBe("link\0");
+        writeFileSync(join(f.repo, "a.txt"), "requested work remains unstaged\n");
+        const tree = f.git(["write-tree"]).trim(), index = readFileSync(join(f.repo, ".git/index"));
+        const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths: ["a.txt"] } }
+          : { kind: "commit", message: "refuse hidden gitlink", paths: ["a.txt"], expectedTree: tree });
+        expect(executed.status).not.toBe(0);
+        expect(readFileSync(join(f.repo, ".git/index"))).toEqual(index);
+        expect(f.git(["rev-parse", "HEAD"]).trim()).toBe(next);
+        expect(readFileSync(join(f.repo, "a.txt"), "utf8")).toBe("requested work remains unstaged\n");
+      } finally { f.close(); }
+    });
+  }
+}
+
+for (const kind of ["dirty", "facts"] as const) {
+  for (const hiddenBy of ["diff.ignoreSubmodules", "submodule.fixture.ignore"] as const) {
+    test(`${kind} reports dirty submodule content despite ${hiddenBy}`, async () => {
+      const f = readOnlyGitFixture();
+      try {
+        const subrepo = join(f.repo, "link"); mkdirSync(subrepo);
+        const subgit = (args: string[]) => {
+          const out = spawnSync("/usr/bin/git", ["-C", subrepo, ...args], { env: f.environment, encoding: "utf8" });
+          if (out.status !== 0) throw new Error("trusted submodule fixture setup failed");
+          return out.stdout;
+        };
+        subgit(["init", "-q"]); writeFileSync(join(subrepo, "content"), "base\n"); subgit(["add", "content"]);
+        subgit(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base"]);
+        writeFileSync(join(f.repo, ".gitmodules"), '[submodule "fixture"]\n\tpath = link\n\turl = ./unused\n');
+        f.git(["add", ".gitmodules"]); f.git(["update-index", "--add", "--cacheinfo", `160000,${subgit(["rev-parse", "HEAD"]).trim()},link`]);
+        f.git(["commit", "-qm", "gitlink base"]); f.git(["config", hiddenBy, "all"]);
+        writeFileSync(join(subrepo, "content"), "dirty submodule\n");
+        expect(f.git(["status", "--porcelain=v1", "-z"])).toBe("");
+        const index = readFileSync(join(f.repo, ".git/index"));
+        const executed = await f.execute({ kind });
+        expect(executed.status).toBe(0); expect(executed.stdout).toContain(" link\0");
+        expect(readFileSync(join(f.repo, ".git/index"))).toEqual(index);
+      } finally { f.close(); }
+    });
+  }
+}
