@@ -3599,3 +3599,20 @@ answer and are counted, and nothing leaves the host. _Avoid_: rerun, retry (that
 **Return contract**: The shape of the final report every helper agent Neo ships must give: findings or changes as
 `path:line` items, the commands run and their result, what is open, and no pasted files. _Avoid_: summary format,
 output spec.
+
+### Parallel main work and batches
+
+**Main slot**: Capacity for one main todo's active work in a project. A slot is not a permanent worker or a side lane.
+_Avoid_: worker pool member, side slot.
+
+**Main worktree**: The separate checkout owned by one logical main todo across its retries and continuations.
+_Avoid_: code side lane, shared checkout.
+
+**Logical child**: One member of a dispatch batch, including every retry and continuation needed to reach its final
+outcome. Ending one attempt does not necessarily finish the child. _Avoid_: child attempt, subtask session.
+
+**Dispatch batch**: Related child todos and one synthesis todo admitted together, with their dependency on the
+children's final outcomes kept by the engine. _Avoid_: parallel session group, second queue.
+
+**Synthesis todo**: Ordinary governed work that reports a dispatch batch's final outcomes after all logical children
+finish. It does not merge their branches or change their verdicts. _Avoid_: automatic merge, batch success.

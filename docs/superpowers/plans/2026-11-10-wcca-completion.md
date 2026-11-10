@@ -57,7 +57,7 @@ Owner: separately assigned small brief after the phase audit; do not overlap con
 - [x] Reconcile stale correction-check wording with the accepted safer behavior: proposed commands are never executed before the operator's Apply action. Preserve tests proving that restriction. The two existing affected files passed 34 tests/184 assertions; planner review approved checkpoint `4576bfe18ff80d855a0768cfc8f51f8a2d201fca`.
 - [x] Determine whether the existing supported browser route can produce the specified catalogue/history/memory RTL captures without secret access, service changes or sandbox bypass. The installed sandboxed Chrome probe exited 1: root execution requires disabling the browser sandbox, which was not done. No pages/captures were created; Chrome exited. `/tmp/neo-wcca-rtl-capability.log` preserves the exact failure.
 - [ ] Obtain the specified RTL captures through a supported sandboxed/non-root or managed browser executor; visual acceptance remains partial.
-- [ ] Review documented safe default-on settings against code and available nonsecret state. Repair any real default mismatch test-first; preserve explicit off defaults, prerequisites and unknown machine overrides.
+- [x] Review documented safe default-on settings against code and available nonsecret state. No safe-default-on source mismatch was demonstrated; the five pure reader suites passed 55 tests/347 assertions (`/tmp/neo-wcca-switch-default-tests.log`). Existing W7 read/record defaults remain on, while explicit off defaults, parent prerequisites and unknown machine overrides are preserved. The unavailable redacted configuration route (#996) still prevents certifying effective process settings.
 
 ## Task 4: W8 dormant queue and batch support; company product proposal
 
