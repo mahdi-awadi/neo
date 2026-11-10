@@ -7,11 +7,10 @@
  *  into a small plan). Deterministic: file, ledger and config only.
  *  Order sizes (ADR-0072): `mayHold` false (a quick run) registers and sends a plan but never holds;
  *  `plans()` and `approvedHeld()` tell the size guard whether a plan waits and when plan first ends. */
-import { readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import type { PlanRow } from "./ledger";
 import { classifyPlan } from "./plan-gate";
-import { notePlanWritten, planState, type PlanDeps, type PlanRun } from "./plans";
+import { notePlanWritten, planState, readPlan, type PlanDeps, type PlanRun } from "./plans";
 import { faults } from "./fault";
 
 /** Tools that write a file, and the input field naming it. */
@@ -21,6 +20,9 @@ export const WRITE_TOOLS: Record<string, string> = { Write: "file_path", Edit: "
 export const READ_TOOLS = new Set(["Read", "Glob", "Grep", "NotebookRead", "ListMcpResources", "ReadMcpResource", "TodoWrite", "WebSearch"]);
 
 export interface PlanWatch {
+  /** Engine-only successful plan edit, relative to the run folder. */
+  written(path: string): void;
+  steerAction(access: "read" | "plan" | "control" | "work"): string | undefined;
   onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void;
   onToolResult(id: string | undefined, isError: boolean): void;
   /** The STOP reason while the worker is held, else undefined (no opinion). */
@@ -108,7 +110,21 @@ export function createPlanWatch(
     return undefined;
   };
 
+  const steerAction = (access: "read" | "plan" | "control" | "work"): string | undefined => {
+    const plan = holding();
+    return plan && access === "work" ? stopReason(deps, plan) : undefined;
+  };
+
   return {
+    written(path) {
+      faults.guard("planWatch.written", () => {
+        const own = planPath(path);
+        if (own) written(own);
+      });
+    },
+    steerAction(access) {
+      return faults.guard("planWatch.steer", () => steerAction(access));
+    },
     onToolUse(id, tool, input, shellFolder) {
       if (id && hooked.has(id)) return; // the hook already read this call from its own shell folder: that reading wins
       const path = writtenPath(tool, input, shellFolder);
@@ -132,10 +148,7 @@ export function createPlanWatch(
           if (own) pending.set(call.id, own);
           else pending.delete(call.id);
         }
-        const plan = holding();
-        if (!plan) return undefined;
-        if (READ_TOOLS.has(tool) || tool.startsWith("mcp__neo__") || writtenPath(tool, input, call?.shellFolder)) return undefined;
-        return stopReason(deps, plan);
+        return steerAction(READ_TOOLS.has(tool) ? "read" : tool.startsWith("mcp__neo__") ? "control" : writtenPath(tool, input, call?.shellFolder) ? "plan" : "work");
       });
     },
     held() {
@@ -165,7 +178,7 @@ export function createPlanWatch(
 function stopReason(deps: PlanDeps, plan: PlanRow): string {
   let why = "";
   try {
-    why = classifyPlan(readFileSync(join(plan.folder, plan.path), "utf8"), deps.cfg).reasons.join("; ");
+    why = classifyPlan((deps.readPlan ?? readPlan)(plan.folder, plan.path, deps.cfg.maxBytes) ?? "", deps.cfg).reasons.join("; ");
   } catch {
     why = "";
   }

@@ -285,3 +285,36 @@ test("terminal helper notification before its receipt cannot resurrect pending w
   commit(w, "after");
   expect(w.armed()?.decision.reason).toBe("absolute-checkpoint");
 });
+
+test("trusted successful safe boundaries reuse checkpoint and productive action transitions", () => {
+  const native = watch();
+  const trusted = watch();
+  native.w.onUsage(OPUS, usage(650_000));
+  trusted.w.onUsage(OPUS, usage(650_000));
+  commit(native.w, "commit");
+  trusted.w.onSafeBoundary();
+  expect(trusted.w.armed()).toEqual(native.w.armed());
+  const reports: unknown[] = [];
+  const probe = createResumeProbe((r) => reports.push(r));
+  probe.onUsage();
+  probe.onProductive();
+  probe.onProductive();
+  expect(reports).toEqual([{ productive: true, steps: 1 }]);
+});
+
+test("trusted boundary retains dirty tree, unreadable tree and pending helper holds", () => {
+  for (const dirty of [["src/unfinished.ts"], undefined]) {
+    const r = watch({ uncommitted: dirty });
+    r.w.onUsage(OPUS, usage(650_000));
+    r.w.onSafeBoundary();
+    expect(r.w.armed()).toBeUndefined();
+  }
+  const r = watch();
+  r.w.onUsage(OPUS, usage(650_000));
+  r.w.onToolUse("helper", "Agent", {});
+  r.w.onSafeBoundary();
+  expect(r.w.armed()).toBeUndefined();
+  r.w.onToolResult("helper", false);
+  r.w.onSafeBoundary();
+  expect(r.w.armed()).toBeDefined();
+});

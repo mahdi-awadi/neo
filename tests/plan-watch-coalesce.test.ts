@@ -1,5 +1,6 @@
 // ADR-0088: a plan a running worker keeps editing is not re-sent per save.
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
+import * as hostFs from "node:fs";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -206,4 +207,51 @@ test("fix6: a revision sent after the interval does not first redraw the old car
   expect(r.posts).toHaveLength(2);
   expect(r.edits).toHaveLength(1);
   expect(r.edits[0]).toContain("superseded");
+});
+
+test("trusted writes register precomputed plan versions and preserve approval holds", async () => {
+  const r = rig({ git: false });
+  let content = BIG;
+  const reads: string[] = [];
+  r.deps.readPlan = (folder, path, max) => {
+    expect(folder).toBe(r.dir);
+    expect(max).toBe(DEFAULT_PLANS_CFG.maxBytes);
+    reads.push(path);
+    return content;
+  };
+  r.watch.written(PLAN);
+  await r.watch.settled();
+  expect(r.watch.held()).toBe(PLAN);
+  expect(r.watch.steerAction("work")).toContain("STOP");
+  for (const access of ["read", "plan", "control"] as const) expect(r.watch.steerAction(access)).toBeUndefined();
+  const first = r.ledger.planByPath(r.dir, PLAN)!;
+  content += "\nrevise the migration\n";
+  r.watch.written(PLAN);
+  await r.watch.settled();
+  expect(r.ledger.planByPath(r.dir, PLAN)!.sha256).not.toBe(first.sha256);
+  expect(r.watch.held()).toBe(PLAN);
+  expect(reads.length).toBeGreaterThan(2);
+});
+
+
+test("confined plan reader never falls back to throwing host filesystem", async () => {
+  const r = rig({ git: false });
+  r.deps.readPlan = () => BIG;
+  const stat = spyOn(hostFs, "statSync").mockImplementation(() => { throw new Error("private host stat forbidden"); });
+  const read = spyOn(hostFs, "readFileSync").mockImplementation(() => { throw new Error("private host read forbidden"); });
+  try {
+    r.watch.written(PLAN);
+    await r.watch.settled();
+    expect(r.watch.held()).toBe(PLAN);
+    expect(r.watch.steerAction("work")).toContain("migration");
+    expect(stat).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    r.deps.readPlan = () => undefined;
+    r.watch.written(PLAN);
+    expect(stat).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    stat.mockRestore();
+    read.mockRestore();
+  }
 });

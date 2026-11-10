@@ -18,6 +18,8 @@ export interface Armed {
 }
 
 export interface CheckpointWatch {
+  /** Engine-proven successful commit boundary. Rechecks cleanliness and pending work. */
+  onSafeBoundary(): void;
   /** `mainThread === false` is a helper agent's frame: it reports the helper's own context, so it is ignored. */
   onUsage(model: string | undefined, usage: Record<string, number>, mainThread?: boolean): void;
   onToolUse(id: string | undefined, name: string, input: unknown, mainThread?: boolean): void;
@@ -124,6 +126,7 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
   };
 
   return {
+    onSafeBoundary: checkpoint,
     requestHandoff() { requested = true; checkpoint(); },
     onUsage(model, usage, mainThread) {
       if (mainThread === false) return;
@@ -194,6 +197,8 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
 }
 
 export interface ResumeProbe {
+  /** Engine-proven successful productive action. */
+  onProductive(): void;
   onUsage(): void;
   onToolUse(id: string | undefined, name: string, input: unknown): void;
   /** Model calls so far, up to and including the first productive one. */
@@ -205,14 +210,19 @@ export interface ResumeProbe {
 export function createResumeProbe(onProductive?: (r: { productive: true; steps: number }) => void): ResumeProbe {
   let steps = 0;
   let productive = false;
+  const markProductive = (): void => {
+    if (productive) return;
+    productive = true;
+    onProductive?.({ productive: true, steps });
+  };
   return {
+    onProductive: markProductive,
     onUsage() {
       if (!productive) steps++;
     },
     onToolUse(_id, name, input) {
       if (productive || !(PRODUCTIVE_TOOLS.has(name) || isCommit(name, input))) return;
-      productive = true;
-      onProductive?.({ productive: true, steps });
+      markProductive();
     },
     report: () => ({ productive, steps }),
   };

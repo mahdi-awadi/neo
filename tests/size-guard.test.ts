@@ -516,3 +516,55 @@ test("SF.16 (size-guard half) a relative Write from a shell sub-folder is counte
   expect(typeof sg.steer("Write", input, { id: "w1", shellFolder: abs("ui") })).toBe("string");
   expect(ups).toEqual([expect.objectContaining({ to: "standard", rule: "deps", path: "ui/package.json" })]);
 });
+
+test("trusted touches use the native judge and only recorded successful effects accumulate", () => {
+  const native = guard("quick");
+  const trusted = guard("quick");
+  for (let i = 0; i < 12; i++) {
+    const input = write(`src/e${i}.ts`);
+    const touch = touchOf("Write", input, { folder: FOLDER, files: trusted.files });
+    const denied = native.sg.steer("Write", input);
+    expect(trusted.sg.steerTouch(touch, "work")).toBe(denied);
+    if (denied) break;
+    const id = `native-${i}`;
+    native.sg.onToolUse(id, "Write", input);
+    native.sg.onToolResult(id, false);
+    trusted.sg.recordTouch(touch);
+  }
+  expect(trusted.ups).toEqual(native.ups);
+});
+
+test("an unavailable trusted measurement denies commit without host Git fallback", () => {
+  const r = guard("quick", { baseline: undefined, measure: () => undefined, git: () => { throw new Error("host Git forbidden"); } });
+  expect(r.sg.steerTouch({ paths: [], commands: [], planner: false, commit: true }, "work")).toBe(measureFailedText("git could not be read", "quick"));
+  expect(r.sg.end({ planAwaiting: false }).measured).toBeUndefined();
+});
+
+test("trusted denied and failed effects are not counted; plan first and side stops retain their gates", () => {
+  const r = guard("quick");
+  const touch = touchOf("Write", write("src/file.ts", "x\n"), { folder: FOLDER, files: r.files });
+  for (let i = 0; i < 20; i++) expect(r.sg.steerTouch(touch, "work")).toBeUndefined();
+  expect(r.sg.size()).toBe("quick"); // an authorized but failed action was never recorded
+  const sensitive = { paths: [{ path: "src/auth.ts", lines: 1, created: false }], commands: [], commit: false, planner: false };
+  expect(r.sg.steerTouch(sensitive, "work")).toBeDefined();
+  expect(r.sg.planFirst()).toBe(true);
+  expect(r.sg.steerTouch(touch, "work")).toContain("plan");
+  for (const access of ["read", "plan", "control"] as const) expect(r.sg.steerTouch({ ...touch, paths: [] }, access)).toBeUndefined();
+  r.approve();
+  expect(r.sg.steerTouch(touch, "work")).toBeUndefined();
+  const side = guard("quick", { side: "code" });
+  expect(side.sg.steerTouch(sensitive, "work")).toBeDefined();
+  expect(side.sg.steerTouch({ ...touch, paths: [] }, "control")).toBeDefined();
+  expect(side.sg.steerTouch({ ...touch, paths: [] }, "read")).toBeUndefined();
+});
+
+test("trusted measurement uses the same commit transition and final measurement", () => {
+  const native = guard("quick");
+  native.git.diff = numstat(6);
+  const measured = { files: new Map(Array.from({ length: 6 }, (_, i) => [`src/m${i}.ts`, 1])), created: new Set<string>(), services: new Set<string>(), lines: 6, ignored: new Set<string>() };
+  const trusted = guard("quick", { measure: () => measured, git: () => { throw new Error("host Git forbidden"); } });
+  const touch = { paths: [], commands: ["git commit -m checkpoint"], commit: true, planner: false };
+  expect(trusted.sg.steerTouch(touch, "work")).toBe(native.sg.steer("Bash", { command: "git commit -m checkpoint" }));
+  expect(trusted.ups).toEqual(native.ups);
+  expect(trusted.sg.end({ planAwaiting: false }).measured).toBe(measured);
+});

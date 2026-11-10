@@ -182,7 +182,7 @@ const COMMIT_POINT = /^(commit|merge|cherry-pick|revert|am|rebase)$/;
 const linesOf = (t: string): string[] => (t ? t.replace(/\n$/, "").split("\n") : []);
 
 /** The multiset line difference of two texts: the lines added plus the lines removed (as numstat counts). */
-function lineDiff(before: string, after: string): number {
+export function lineDiff(before: string, after: string): number {
   const left = new Map<string, number>();
   for (const l of linesOf(before)) left.set(l, (left.get(l) ?? 0) + 1);
   let added = 0;
@@ -341,6 +341,8 @@ export interface SizeGuardOpts {
   now?: () => number;
   git?: GitRunner;
   files?: GuardFiles;
+  /** Engine-supplied confined measurement. Unavailable never falls back to host Git. */
+  measure?: () => ChangeMeasure | undefined;
 }
 
 /** What the run's end says (spec §5.3 "At the run's end"). */
@@ -358,6 +360,10 @@ export interface SizeEnd {
 
 export interface SizeGuard {
   size(): OrderSize;
+  /** Engine-only facts; access must be classified by the trusted caller. */
+  steerTouch(touch: Touch, access: "read" | "plan" | "control" | "work"): string | undefined;
+  /** Record only a successful mutation. */
+  recordTouch(touch: Touch): void;
   /** The steer: a deny reason or undefined (no opinion). It never throws and never allows. */
   steer(tool: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined;
   onToolUse(id: string | undefined, tool: string, input: unknown, shellFolder?: string): void;
@@ -407,7 +413,7 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
     return t;
   };
   const measure = (): ChangeMeasure | undefined =>
-    o.baseline ? measureRunChange({ folder: o.folder, startSha: o.startSha, baseline: o.baseline, rules, git: o.git, files }) : undefined;
+    o.measure ? o.measure() : o.baseline ? measureRunChange({ folder: o.folder, startSha: o.startSha, baseline: o.baseline, rules, git: o.git, files }) : undefined;
   /** The measured change as one touch for the judge. The no-new-files paths are left out: those are the
    *  steer's to deny at the call, never a size. */
   const measuredPaths = (m: ChangeMeasure): Touch["paths"] => [
@@ -458,8 +464,12 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
       if (pending.has(call.id)) pending.set(call.id, touch);
     }
 
+    return judgeTouchEffect(touch);
+  };
+
+  const judgeTouchEffect = (touch: Touch): string | undefined => {
     let judged;
-    if (touch.commit && o.baseline) {
+    if (touch.commit && (o.baseline || o.measure)) {
       // A commit point: the exact measure replaces the estimate. Never let through without one.
       const m = measure();
       if (!m) return measureFailedText("git could not be read", size);
@@ -481,8 +491,39 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
     return upSteer(up, o.cfg);
   };
 
+  /** Supplied paths are facts; service classification still comes from the engine's file inventory. */
+  const classifyTouch = (touch: Touch): Touch => ({
+    ...touch,
+    paths: touch.paths.map((p) => ({ ...p, service: serviceOf(p.path, rules, hasFile) })),
+  });
+  const record = (touch: Touch): void => {
+    for (const p of touch.paths) {
+      if (ignored(p.path)) continue;
+      sofar.files.set(p.path, (sofar.files.get(p.path) ?? 0) + p.lines);
+      if (p.service) sofar.services.add(p.service);
+    }
+  };
+
   return {
     size: () => size,
+    steerTouch(touch, access) {
+      try {
+        if (sideStop) return access === "read" ? undefined : sideStopSteer(last!);
+        if (planFirst) {
+          if (!o.planApproved()) return access !== "work" ? undefined : planFirstSteer(last!);
+          planFirst = false;
+        }
+        return size === "big" ? undefined : judgeTouchEffect(classifyTouch(touch));
+      } catch (err) {
+        faults.report("sizeGuard", err, ctx);
+        return GUARD_ERROR_TEXT;
+      }
+    },
+    recordTouch(touch) {
+      faults.guard("sizeGuard.recordTouch", () => {
+        if (size !== "big") record(classifyTouch(touch));
+      }, ctx);
+    },
     steer(tool, input, call) {
       // Closed on error, unlike the hook's open path for a throwing steer (spec §5.4).
       try {
@@ -505,11 +546,7 @@ export function createSizeGuard(o: SizeGuardOpts): SizeGuard {
       if (!touch) return;
       pending.delete(id!);
       if (isError) return; // a failed call changed nothing
-      for (const p of touch.paths) {
-        if (ignored(p.path)) continue;
-        sofar.files.set(p.path, (sofar.files.get(p.path) ?? 0) + p.lines);
-        if (p.service) sofar.services.add(p.service);
-      }
+      record(touch);
     },
     raise(to, facts) {
       faults.guard("sizeGuard.raise", () => {
