@@ -63,9 +63,9 @@ Owner: separately assigned small brief after the phase audit; do not overlap con
 
 Owner: planner prepares the concrete W8 spec, decision and implementation plan; scoped implementers own its individual build steps.
 
-- [ ] Resolve the queue/worktree, durable ownership, recovery, cancellation, resource isolation and exactly-once synthesis design through existing engine interfaces. Defaults remain one main slot and batch dispatch off.
+- [x] Resolve the queue/worktree, durable ownership, recovery, cancellation, resource isolation and exactly-once synthesis design through existing engine interfaces. Revised ADR-0109/spec/plan committed 7447ee3 after fresh scoped planner approval; sealed tools, private clones and explicit-local execution replace the disproved SDK isolation premise. Defaults remain one main slot and batch dispatch off.
 - [ ] Build W8.1/W8.2 against that concrete design with failing-first tests and independently reviewed local checkpoints. Do not turn on parallel operation or publish changes.
-- [ ] Prepare the W8.3 company-layer product proposal using existing board/todos/profiles/loops/evidence and current tokens/window-share semantics. Preserve its explicit operator product-review gate; do not invent approval/budget semantics in code.
+- [x] Prepare the W8.3 company-layer product proposal using existing board/todos/profiles/loops/evidence and current tokens/window-share semantics. Preserve its explicit operator product-review gate; do not invent approval/budget semantics in code.
 - [ ] Record all unfulfilled product/runtime decisions accurately; parked work is not a dropped task.
 
 ## Task 5: Final verification, review and local delivery
