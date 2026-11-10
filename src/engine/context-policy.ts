@@ -564,10 +564,10 @@ const NOTE_SHAPE = HANDOFF_SECTIONS.map((h) => `## ${h} — ${SECTION_GUIDE[h]}`
 
 /** The handoff turn's brief: write Neo's note — at its own path, outside the repo (ADR-0029). The
  *  project's own HANDOFF.md, if it has one, is the project's and is left alone. */
-export function handoffPrompt(folder: string): string {
+export function handoffPrompt(folder: string, destination = `${neoNotePath(folder)} (Neo's note, outside the repo — replace that file)`): string {
   return (
     "Write the state-of-work handoff for the fresh session that takes over from you. Write it to " +
-    `${neoNotePath(folder)} (Neo's note, outside the repo — replace that file) with exactly these sections:\n` +
+    `${destination} with exactly these sections:\n` +
     NOTE_SHAPE +
     "\nKeep it short and factual. Do not touch the project's own HANDOFF.md. If you cannot write that file, " +
     "reply with the note itself as your final message instead. Then stop — do not continue other work."
@@ -638,6 +638,29 @@ export function engineFactsBlock(f: HandoffFacts): string {
   ].join("\n");
 }
 
+/** Shared canonical/scoped formatting. Worker-supplied engine facts never survive. */
+export function handoffNoteBody(body: string): string {
+  const cut = body.indexOf(FACTS_HEAD);
+  return (cut >= 0 ? body.slice(0, cut) : body).trimEnd();
+}
+export function finalizedHandoffText(body: string, facts: HandoffFacts): string {
+  return `${handoffNoteBody(body)}\n\n${engineFactsBlock(facts)}\n`;
+}
+
+/** Engine-owned scoped storage: implementations acknowledge only a durable publication.
+ * No default path or private-repository reader is permitted. */
+export interface ScopedHandoffNoteStore {
+  read(scope: string): Promise<string | undefined>;
+  persistDurable(scope: string, note: string): Promise<void>;
+}
+
+/** Required handoff persistence before the caller may clear its exact continuity owner. */
+export async function finalizeScopedHandoffNote(store: ScopedHandoffNoteStore, scope: string, body: string, facts: HandoffFacts): Promise<boolean> {
+  if (missingSections(handoffNoteBody(body)).length) return false;
+  await store.persistDurable(scope, finalizedHandoffText(body, facts));
+  return true;
+}
+
 /** The note's identity right now (mtime + size), or undefined when there is none. Taken BEFORE a
  *  handoff turn and compared after it: comparing the mtime with the wall clock is wrong, because file
  *  times come from a coarse kernel clock that can lag `Date.now()` by milliseconds. */
@@ -663,9 +686,8 @@ export function finalizeHandoffNote(
     const now = noteStamp(folder);
     const written = now !== undefined && now !== opts.before;
     const body = written ? readFileSync(path, "utf8") : opts.fallback();
-    const cut = body.indexOf(FACTS_HEAD);
-    const note = (cut >= 0 ? body.slice(0, cut) : body).trimEnd();
-    writeNeoNote(folder, `${note}\n\n${engineFactsBlock(facts)}\n`);
+    const note = handoffNoteBody(body);
+    writeNeoNote(folder, finalizedHandoffText(note, facts));
     return { written, missing: missingSections(note), note };
   } catch {
     return { written: false, missing: [...HANDOFF_SECTIONS] };
@@ -688,19 +710,35 @@ export function handoffPreamble(
     const path = neoNotePath(folder);
     let note = existsSync(path) ? readFileSync(path, "utf8").trim() : "(the handoff note is missing — check the git log)";
     if (note.length > cfg.handoffNoteMaxChars) note = `${note.slice(0, cfg.handoffNoteMaxChars)}\n\n(note truncated — read ${path} for the rest)`;
-    const own = existsSync(join(folder, "HANDOFF.md"))
-      ? "\n\nThe project also has its own HANDOFF.md. It belongs to the project, not to Neo: read it too, and keep it up to date as the project's rules say."
-      : "";
+    const own = existsSync(join(folder, "HANDOFF.md"));
     const eventId = ledger.recordContextEvent(folder, "resumed", 0, now, { reason: pending.reason, boundary: "resume", detail: { handoffId: pending.id } });
-    const why = `${pending.reason ?? "context policy"}, ${Math.round(pending.occupancy * 100)}%`;
-    const text =
-      `This session continues earlier work: Neo handed the previous session off (${why}). Its handoff note ` +
-      "follows. It is your starting point — do not redo what it lists as done.\n\n" +
-      `--- Neo's handoff note ---\n${note}\n--- end of handoff note ---${own}`;
+    const text = handoffPreambleText(note, pending, own);
     return { text, eventId };
   } catch {
     return undefined;
   }
+}
+
+/** Shared continuity wording; private callers supply the project HANDOFF fact explicitly. */
+function handoffPreambleText(note: string, pending: {reason?: string; occupancy: number}, projectHandoffExists: boolean): string {
+  const own = projectHandoffExists
+    ? "\n\nThe project also has its own HANDOFF.md. It belongs to the project, not to Neo: read it too, and keep it up to date as the project's rules say."
+    : "";
+  const why = `${pending.reason ?? "context policy"}, ${Math.round(pending.occupancy * 100)}%`;
+  return `This session continues earlier work: Neo handed the previous session off (${why}). Its handoff note ` +
+    "follows. It is your starting point — do not redo what it lists as done.\n\n" +
+    `--- Neo's handoff note ---\n${note}\n--- end of handoff note ---${own}`;
+}
+
+/** No canonical ledger or filesystem fallback: a retry reads only its logical-root note. */
+export async function scopedHandoffPreamble(store: ScopedHandoffNoteStore, scope: string, input: {
+  maxChars: number; projectHandoffExists: boolean; reason?: string; occupancy: number;
+}): Promise<string | undefined> {
+  const body = await store.read(scope);
+  if (body === undefined) return undefined;
+  let note = body.trim();
+  if (note.length > input.maxChars) note = `${note.slice(0, input.maxChars)}\n\n(note truncated)`;
+  return handoffPreambleText(note, input, input.projectHandoffExists);
 }
 
 /** The longest a folder is held as "handing off": the handoff turn's own bound, twice. */
