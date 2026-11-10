@@ -1,6 +1,7 @@
 // Fold a config worker profile into RunDeps for a launch path. Pure + deterministic: the ONLY
 // place path→model/effort/skills/env routing happens, so no launch site hardcodes cost choices.
 import { resolve } from "node:path";
+import { parseWorkerToolOutputCfg } from "./worker-tool-output";
 import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { DEFAULT_MODELS, filterSdkEnv, governedClaudeModel, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
@@ -20,7 +21,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "workerContext" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
+  Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
   };
@@ -150,6 +151,8 @@ export function profileDeps(
   if ((path === "dispatch" || path === "loop" || path === "consult") && cfg.workRoot && d.projectFence === undefined) {
     d.projectFence = { root: cfg.workRoot, allow: cfg.handoffNotesDir ? [resolve(cfg.handoffNotesDir)] : [] };
   }
+  if (sdkProvider(d.provider) === "subscription") d.workerToolOutput = parseWorkerToolOutputCfg(base.workerToolOutput ?? cfg.workerToolOutput);
+  else delete d.workerToolOutput;
   const context = readWorkerContextCfg(cfg.workerContext);
   // Keep policy for a governed Claude fallback too; native Codex never receives Claude options.
   // A workflow may require big planning without authorizing a larger query. Callers may lower
@@ -174,8 +177,9 @@ export function profileDeps(
   if (sdkProvider(d.provider) === "subscription" && d.agents) {
     d.agents = { ...d.agents };
     for (const [name, agent] of Object.entries(d.agents)) {
-      const target = name === "planner" ? Math.min(context.plannerTokens, parentWindow) : name === "implementer" ? 200000 : parentWindow;
-      d.agents[name] = { ...agent, ...(parentWindow === 200000 && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}), autoCompactWindow: Math.min(agent.autoCompactWindow ?? target, target) };
+      const target = name === "planner" ? Math.min(context.plannerTokens, parentWindow) : 200000;
+      const configured = typeof agent.autoCompactWindow === "number" && Number.isInteger(agent.autoCompactWindow) && agent.autoCompactWindow > 0 ? agent.autoCompactWindow : target;
+      d.agents[name] = { ...agent, effort: agent.effort ?? (name === "planner" ? "max" : "high"), ...((parentWindow === 200000 || name !== "planner") && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}), autoCompactWindow: Math.min(configured, target) };
     }
   }
   if (PLANNER_PATHS.has(path) && sdkProvider(d.provider) === "codex" && !d.codexPlanner) {

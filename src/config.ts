@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Provider } from "./types";
+import { DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, type WorkerToolOutputCfg } from "./engine/worker-tool-output";
 import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./engine/liveness";
@@ -484,6 +485,8 @@ export interface NeoConfig {
   workers: Record<WorkerPathName, WorkerProfile>;
   /** Per-query Claude context capability, ordinary 200k with explicit big exceptions. */
   workerContext: WorkerContextCfg;
+  /** Model-facing Claude tool results, with recoverable private artifacts. */
+  workerToolOutput: WorkerToolOutputCfg;
   /** Extra env vars for every spawned worker, merged over process.env after provider filtering.
    *  Claude Code knobs (e.g. CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, MAX_MCP_OUTPUT_TOKENS,
    *  CLAUDE_CODE_SUBAGENT_MODEL) are applied only on the Claude adapter. */
@@ -688,6 +691,7 @@ const DEFAULTS = {
     review: {},
   } satisfies Record<WorkerPathName, WorkerProfile>,
   workerContext: { ...DEFAULT_WORKER_CONTEXT },
+  workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },
   workerEnv: {} as Record<string, string>,
 };
 
@@ -941,6 +945,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     },
     workers: workersFrom(fileCfg.workers),
     workerContext: readWorkerContextCfg(fileCfg.workerContext),
+    workerToolOutput: parseWorkerToolOutputCfg(fileCfg.workerToolOutput),
     workerEnv: fileCfg.workerEnv ?? DEFAULTS.workerEnv,
     updates: {
       ...DEFAULT_UPDATES,

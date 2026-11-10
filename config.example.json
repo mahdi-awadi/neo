@@ -84,6 +84,7 @@
 
   "// workerEnv": "Claude Code env knobs apply only with providers.ownWork=\"subscription\". When ownWork=\"codex\", CLAUDE_*, ANTHROPIC_*, and MAX_MCP_OUTPUT_TOKENS are filtered before launch.",
   "workerContext": { "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 },
+  "workerToolOutput": { "enabled": true, "maxChars": 8000, "testSuccessLines": false, "artifactDir": ".neo/scratch/tool-results" },
   "workerEnv": {
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70",
     "MAX_MCP_OUTPUT_TOKENS": "12000"

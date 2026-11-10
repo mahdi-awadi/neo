@@ -7,14 +7,14 @@
  * Every path is fenced to the project folder's real path; a symlink that leaves it is refused. Any failure returns
  * `{ error }` and writes nothing: the caller puts the text inline in the brief. Reads git only through git-read.ts.
  */
-import { chmodSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import type { HandoffCfg } from "./changeset-cfg";
 import type { ChangesetKind, LegRole, LiveFact, PlannedLeg } from "./changeset-types";
 import type { Environment } from "./deploy-types";
-import { git, type GitRunner } from "./git-read";
+import type { GitRunner } from "./git-read";
+import { ensureLocalExclude, nodeLocalExcludeIo, type LocalExcludeIo } from "./git-local-exclude";
 import { fencedDir } from "./path-fence";
-import { nodeNoteFs, type NoteFs } from "./memory-dir";
+import type { NoteFs } from "./memory-dir";
 import { quoteData } from "./project-notes";
 import { findSecret } from "./secret-patterns";
 import type { Claim } from "./verdict";
@@ -23,8 +23,8 @@ export const HANDOFF_FILE_MODE = 0o644;
 export const HANDOFF_DIR_MODE = 0o755;
 
 /** The seam: the file operations (memory-dir's) plus `chmod`, and the one git reader. */
-export interface HandoffIo { fs: NoteFs & { chmod(path: string, mode: number): void }; git: GitRunner }
-export const nodeHandoffIo: HandoffIo = { fs: { ...nodeNoteFs, chmod: (p, m) => chmodSync(p, m) }, git };
+export interface HandoffIo { fs: NoteFs & Pick<LocalExcludeIo["fs"], "append"> & { chmod(path: string, mode: number): void }; git: GitRunner }
+export const nodeHandoffIo: HandoffIo = nodeLocalExcludeIo;
 
 export interface HandoffInput {
   changeset: { id: number; title: string; kind: ChangesetKind; apis: string[]; envs: Environment[] };
@@ -115,28 +115,6 @@ function cleanRel(rel: string): string | undefined {
   return n === "." || n === ".." || n.startsWith(".." + sep) || isAbsolute(n) ? undefined : n;
 }
 
-// The exclude line for a handoff folder, in the repository's local exclude file; idempotent. Never `.gitignore`.
-// It starts with two stars and a slash: a pattern with a middle slash is anchored to the exclude file's root, so only
-// with that prefix does it match for a project inside a parent repository.
-function ensureExclude(folder: string, line: string, d: HandoffIo): { error: string } | undefined {
-  const raw = d.git(folder, ["rev-parse", "--git-path", "info/exclude"])?.trim();
-  if (!raw) return { error: "not a git repository: cannot write the local exclude" };
-  const path = isAbsolute(raw) ? raw : join(folder, raw);
-  const st = d.fs.stat(path);
-  if (st && (!st.file || st.symlink)) return { error: "exclude file is not a regular file" };
-  try {
-    const cur = st ? d.fs.read(path) : "";
-    if (cur === undefined) return { error: "exclude file unreadable" };
-    if (cur.split("\n").some((l) => l.trim() === line)) return undefined;
-    if (!st) d.fs.mkdirp(dirname(path), HANDOFF_DIR_MODE);
-    d.fs.writeAtomic(path, `${cur}${cur === "" || cur.endsWith("\n") ? "" : "\n"}${line}\n`);
-    d.fs.chmod(path, HANDOFF_FILE_MODE);
-    return undefined;
-  } catch (e) {
-    return { error: `exclude not written: ${(e as Error).message}` };
-  }
-}
-
 /** Write one handoff file under the project folder. Fails closed: `{ error }` and no file. */
 export function writeHandoff(folder: string, rel: string, text: string, d: HandoffIo = nodeHandoffIo): { path: string } | { error: string } {
   const clean = cleanRel(rel);
@@ -145,7 +123,7 @@ export function writeHandoff(folder: string, rel: string, text: string, d: Hando
     const dirRel = dirname(clean);
     if (dirRel === ".") return { error: "handoff path needs a folder" };
     // The exclude comes first: no file is written unless the line is in place.
-    const ex = ensureExclude(folder, `**/${dirRel.split(sep).join("/")}/`, d);
+    const ex = ensureLocalExclude(folder, `**/${dirRel.split(sep).join("/")}/`, d);
     if (ex) return ex;
     const dir = fencedDir(folder, dirRel, d.fs, HANDOFF_DIR_MODE, true);
     if (typeof dir !== "string") return dir;

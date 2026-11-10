@@ -814,6 +814,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     providers: deps.cfg.providers,
     governor: deps.cfg.governor,
     workerContext: deps.cfg.workerContext,
+    workerToolOutput: deps.cfg.workerToolOutput,
     workerEnv: deps.cfg.workerEnv,
     workerShell: deps.cfg.workerShell,
     companyFolder: deps.cfg.companyFolder,

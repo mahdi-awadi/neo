@@ -23,7 +23,7 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
-import type { RunResult } from "../src/engine/session-runner";
+import type { RunResult, RunHandlers, RunDeps } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { routeAnswer } from "../src/engine/reply-routing";
 /** What every answer gesture does since ADR-0102: `claimDecision` closes the row (card-actions), `routeAnswer` routes. */
@@ -119,6 +119,11 @@ test("the handoff prompt, the checkpoint steer and the governor allowance all po
 
 // --- dispatch + the todo queue ---------------------------------------------------------------------
 
+// The fake SDK records the same launch selection as a real query before exposing its completed ID.
+function launchFact(handlers: RunHandlers, selected: RunDeps, result: RunResult): void {
+  if (result.sessionId) handlers.onEvent?.("worker_context_launch", { sdkSessionId: result.sessionId, provider: selected.provider ?? "subscription", model: selected.model, effort: selected.effort, orderSize: selected.orderSize, contextTokens: selected.contextTokens });
+}
+
 function rig() {
   const root = mkdtempSync(join(tmpdir(), "neo-hn-"));
   const folder = join(root, "eticket-v3");
@@ -142,9 +147,9 @@ function rig() {
     contextPolicy: { sweetSpotPct: 0.4, checkpointPct: 0.6, emergencyPct: 0.9, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1_000, staleResumePct: 0.35, cacheTtlFallbackMs: 3_600_000, cacheTtlMinObservations: 5 },
   };
   const runs: Array<{ task: string; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string }) => {
+  const start = (order: { task: string }, handlers: RunHandlers, selected: RunDeps = {}) => {
     let finish!: (r: RunResult) => void;
-    const done = new Promise<RunResult>((res) => (finish = res));
+    const done = new Promise<RunResult>((res) => (finish = (result) => { launchFact(handlers, selected, result); res(result); }));
     runs.push({ task: order.task, finish });
     return { followUp: () => {}, queued: () => 0, active: () => false, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
@@ -293,9 +298,9 @@ test("an answer that arrives while the handoff is still writing its note joins t
     onFailure: () => "continue",
     retryBackoffMs: () => [],
     dispatchOpts: {
-      start: ((o: { task: string }) => {
+      start: ((o: { task: string }, handlers: RunHandlers, selected: RunDeps = {}) => {
         let finish!: (r: RunResult) => void;
-        const d = new Promise<RunResult>((res) => (finish = res));
+        const d = new Promise<RunResult>((res) => (finish = (result) => { launchFact(handlers, selected, result); res(result); }));
         runs.push({ task: o.task, finish });
         return { followUp: () => {}, queued: () => 0, active: () => false, closed: () => false, close: () => {}, interrupt: async () => {}, done: d };
       }) as never,

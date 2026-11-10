@@ -1,3 +1,4 @@
+import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { tickScheduler, folderBusy, type SchedulableLoop, type LoopStateStore } from "../src/engine/scheduler";
 import { createRegistry } from "../src/engine/registry";
@@ -269,6 +270,7 @@ function fakeNeoConfig(companyFolder: string): NeoConfig {
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: {}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {} },
     workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
+    workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },
     workerEnv: {},
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,

@@ -33,7 +33,7 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
 
 test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
-  expect(Object.keys(d)).toEqual(["workerPath", "effort", "instructionFiles", "contextTokens", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
+  expect(Object.keys(d)).toEqual(["workerPath", "effort", "instructionFiles", "workerToolOutput", "contextTokens", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
   expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
@@ -448,4 +448,33 @@ test("standard, big and unsized worker profiles retain mandatory step delegation
     expect(deps.agents?.planner?.model?.replace(/\[1m\]$/i, "")).toBe(pinned.models.aliases.opus.replace(/\[1m\]$/i, ""));
     expect(deps.agents?.planner?.effort).toBe("max");
   }
+});
+
+test("profileDeps carries configured output bounds to Claude and its governed fallback, while native Codex stays untouched", () => {
+  const workerToolOutput = { enabled: false, maxChars: 12000, testSuccessLines: true, artifactDir: ".neo/scratch/output" };
+  for (const path of ["dispatch", "project", "loop", "company", "handoff"] as const) {
+    expect(profileDeps({ ...cfg, workerToolOutput }, path).workerToolOutput).toEqual(workerToolOutput);
+  }
+  const codex = { ...cfg, workerToolOutput, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } };
+  // Public own-work consult is routed through the existing governed Claude fallback.
+  expect(profileDeps(codex, "consult").workerToolOutput).toEqual(workerToolOutput);
+  configureWorkerNetwork({ ownWork: "disabled" });
+  try {
+    expect(profileDeps(codex, "dispatch").workerToolOutput).toBeUndefined();
+  } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
+  expect(profileDeps({ ...cfg, workerToolOutput }, "dispatch", { workerToolOutput: { ...workerToolOutput, enabled: true } }).workerToolOutput?.enabled).toBe(true);
+});
+
+test("big profile helpers preserve lower targets but cannot inherit the parent's 1M or ambient effort", () => {
+  const deps = profileDeps({ ...pinned, workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 1000000 } }, "dispatch", {
+    orderSize: "big", agents: {
+      custom: { description: "custom", prompt: "work" },
+      frontend: { description: "frontend", prompt: "work", autoCompactWindow: 900000 },
+      backend: { description: "backend", prompt: "work", autoCompactWindow: 100000, effort: "medium" },
+    },
+  });
+  expect(deps.agents?.planner).toMatchObject({ autoCompactWindow: 1000000, effort: "max" });
+  expect(deps.agents?.custom).toMatchObject({ autoCompactWindow: 200000, effort: "high" });
+  expect(deps.agents?.frontend).toMatchObject({ autoCompactWindow: 200000, effort: "high" });
+  expect(deps.agents?.backend).toMatchObject({ autoCompactWindow: 100000, effort: "medium" });
 });

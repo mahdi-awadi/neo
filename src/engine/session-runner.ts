@@ -32,6 +32,7 @@ import { createCodexPlannerRole } from "./codex-planner";
 import { isCodexWriterConflict } from "./codex-session-conflict";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { createToolCalls, markCommand } from "./tool-calls";
+import { createWorkerToolOutputHook, parseWorkerToolOutputCfg, prepareTestCommand, type WorkerToolOutputCfg } from "./worker-tool-output";
 import type { SessionLane } from "./lanes";
 import { basename, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -295,6 +296,8 @@ export interface RunDeps {
   envScrub?: EnvScrubOptions;
   /** Worker shell timeouts (config `workerShell`), ms; 0 = no limit. Absent = no limit. */
   workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number; bgWaitCeilingMs?: number };
+  /** Model-facing tool output policy; preserves full private artifacts before bounded replacement. */
+  workerToolOutput?: WorkerToolOutputCfg;
   /** `governor.outOfFolderWrites` for this run (ADR-0012). Engine-side only — never sent to the
    *  SDK. Absent = "ask"; a customer-sourced order is always "ask". */
   outOfFolderWrites?: OutOfFolderWrites;
@@ -614,6 +617,7 @@ export interface CallGovernance {
   systemPrompt?: RunDeps["systemPrompt"];
   subagentCacheTtl?: RunDeps["subagentCacheTtl"];
   taskBudgetTokens?: number;
+  workerToolOutput?: WorkerToolOutputCfg;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -713,10 +717,11 @@ type GovernorHookOutput = Record<string, never> | {
 };
 
 /** The hook output that marks a Bash call with its tool-use id (ADR-0058), else undefined. */
-function markedBash(tool: string, input: unknown, toolUseId: string | undefined): { hookSpecificOutput: { hookEventName: "PreToolUse"; updatedInput: Record<string, unknown> } } | undefined {
+function markedBash(tool: string, input: unknown, toolUseId: string | undefined, output?: WorkerToolOutputCfg): { hookSpecificOutput: { hookEventName: "PreToolUse"; updatedInput: Record<string, unknown> } } | undefined {
   const i = input as Record<string, unknown> | undefined;
-  if (tool !== "Bash" || !toolUseId || typeof i?.command !== "string") return undefined;
-  const command = markCommand(toolUseId, i.command);
+  if (tool !== "Bash" || typeof i?.command !== "string") return undefined;
+  const prepared = output ? prepareTestCommand(i.command, output) : i.command;
+  const command = toolUseId ? markCommand(toolUseId, prepared) : prepared;
   return command === i.command ? undefined : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...i, command } } };
 }
 
@@ -754,7 +759,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
       const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
-      if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId) ?? {};
+      if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput) ?? {};
       reason = "deny" in verdict ? verdict.deny : verdict.escalate;
     } catch (err) {
       reason = `governor error: ${err instanceof Error ? err.message : String(err)}`;
@@ -765,9 +770,10 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
 }
 
 /** The W4 per-run facts `sdkOptions` needs from the deps. */
-function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens"> {
+function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput"> {
   return {
     ...(d.systemPrompt ? { systemPrompt: d.systemPrompt } : {}),
+    ...(d.workerToolOutput ? { workerToolOutput: d.workerToolOutput } : {}),
     ...(d.subagentCacheTtl ? { subagentCacheTtl: d.subagentCacheTtl } : {}),
     ...(typeof d.taskBudgetTokens === "number" && d.taskBudgetTokens > 0 ? { taskBudgetTokens: d.taskBudgetTokens } : {}),
   };
@@ -848,6 +854,9 @@ function sdkOptions(
 ): Record<string, unknown> {
   // The hook and canUseTool must judge alike, so the customer rule is applied once, here too.
   const writes: OutOfFolderWrites = order.source === "customer" ? "ask" : outOfFolderWrites;
+  // Validate once per query. Keep this engine policy outside the SDK option object.
+  const output = parseWorkerToolOutputCfg(more?.workerToolOutput);
+  const governance = { ...more, workerToolOutput: output };
   return {
     cwd: order.folder,
     // "user" loads ~/.claude enabledPlugins (superpowers + workflow skills); "project" loads the folder's CLAUDE.md/.claude/.mcp.
@@ -868,14 +877,15 @@ function sdkOptions(
     // 0.3.286 an unset mode can start the session in auto mode, which skips canUseTool.
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
-    settings: { ...workerSettings(more?.blockOutsideWrites === true, more?.subagentCacheTtl), ...(extra.settings as Record<string, unknown> | undefined) },
+    settings: { ...workerSettings(more?.blockOutsideWrites === true, more?.subagentCacheTtl), ...(extra.settings as Record<string, unknown> | undefined), ...(output.enabled ? { bashOutputMaxChars: output.maxChars } : {}) },
     ...(typeof more?.taskBudgetTokens === "number" && more.taskBudgetTokens > 0 ? { taskBudget: { total: more.taskBudgetTokens } } : {}),
     ...(more?.sandbox ? { sandbox: more.sandbox } : {}),
-    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, more),
+    canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, governance),
     // No matcher: the hook sees every tool, including subagent (team) and MCP tool calls — so the
     // project fence (ADR-0031) holds for a worker's helper agents too.
     hooks: {
-      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, more)] }],
+      PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, governance)] }],
+      ...(output.enabled ? { PostToolUse: [{ matcher: "^(Bash|PowerShell|mcp__[^_].*__.+)$", hooks: [createWorkerToolOutputHook(output, { cwd: order.folder })] }] } : {}),
       ...(handlers.onPreCompact ? { PreCompact: [{ hooks: [buildPreCompactHook(handlers.onPreCompact)], timeout: hookTimeoutS(engineTimeouts().archiveHookMs) }] } : {}),
       ...(handlers.onSessionStartCompact ? { SessionStart: [{ hooks: [buildSessionStartHook(handlers.onSessionStartCompact)] }] } : {}),
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
@@ -1699,11 +1709,18 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     // Last writer after ambient env, scrub, workspace and billing: this controls the actual CLI.
     c.env = { ...((c.env ?? mergedSdkEnv(provider, {}, deps.envScrub)) as Record<string, string>), CLAUDE_CODE_DISABLE_1M_CONTEXT: big ? "0" : "1" };
     if (!big && typeof c.model === "string") c.model = c.model.replace(/\[1m\]$/i, "");
-    if (deps.agents) c.agents = Object.fromEntries(Object.entries(deps.agents).map(([name, agent]) => [name, {
-      ...agent,
-      ...(!big && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}),
-      autoCompactWindow: Math.min(agent.autoCompactWindow ?? 200000, big && name !== "implementer" ? 1000000 : 200000),
-    }]));
+    if (deps.agents) c.agents = Object.fromEntries(Object.entries(deps.agents).map(([name, agent]) => {
+      // A big parent grants the planner exception only; team/custom helpers keep the ordinary
+      // target. This also protects direct callers that bypass profileDeps.
+      const target = big && name === "planner" ? 1000000 : 200000;
+      const configured = typeof agent.autoCompactWindow === "number" && Number.isInteger(agent.autoCompactWindow) && agent.autoCompactWindow > 0 ? agent.autoCompactWindow : 200000;
+      return [name, {
+        ...agent,
+        effort: agent.effort ?? (name === "planner" ? "max" : "high"),
+        ...((!big || name !== "planner") && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}),
+        autoCompactWindow: Math.min(configured, target),
+      }];
+    }));
   }
   return c;
 }

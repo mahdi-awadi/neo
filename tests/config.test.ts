@@ -850,3 +850,19 @@ test("absolute context checkpoint defaults safely, validates integers, and accep
   expect(withCfg({ contextPolicy: { checkpointTokens: 300000 } }).contextPolicy.checkpointTokens).toBe(300000);
   expect(withCfg({ contextPolicy: { checkpointTokens: 0 } }).contextPolicy.checkpointPct).toBe(.6);
 });
+
+test("workerToolOutput has safe defaults and loads configurable limits and opt-out", () => {
+  expect(loadConfig(dir()).workerToolOutput).toEqual({ enabled: true, maxChars: 8000, testSuccessLines: false, artifactDir: ".neo/scratch/tool-results" });
+  const d = dir();
+  const workerToolOutput = { enabled: false, maxChars: 12000, testSuccessLines: true, artifactDir: ".neo/scratch/test-output" };
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workerToolOutput }));
+  expect(loadConfig(d).workerToolOutput).toEqual(workerToolOutput);
+});
+
+test("workerToolOutput refuses malformed policy instead of silently weakening output or artifact controls", () => {
+  for (const workerToolOutput of [null, [], false, { maxChars: 3999 }, { maxChars: 128001 }, { maxChars: 4000.5 }, { enabled: "false" }, { testSuccessLines: 0 }, { artifactDir: "../outside" }]) {
+    const d = dir();
+    writeFileSync(join(d, "config.json"), JSON.stringify({ workerToolOutput }));
+    expect(() => loadConfig(d)).toThrow("workerToolOutput");
+  }
+});

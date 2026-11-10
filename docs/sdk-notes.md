@@ -449,7 +449,8 @@ or measured token saving; no live API/subscription probe was made.
 
 Installed `AgentDefinition.autoCompactWindow` documentation says it only lowers the window
 a helper inherits and has no effect on the main agent. Neo bounds planner targets by the
-parent and implementer targets at 200k. SDK `modelUsage.contextWindow` facts retain their
+parent and all non-planner helper targets at 200k, including custom/team helpers. Explicit
+lower targets remain; a direct planner defaults to 200k/max unless configured otherwise. SDK `modelUsage.contextWindow` facts retain their
 canonical model ID and SDK session ID in existing ledger metadata, separately from configured
 launch capability. A same-model 200k session cannot redefine a 1M session's denominator.
 
@@ -461,3 +462,40 @@ inherit the former's explicit big authorization, including after reopening the l
 capture actual handoff query environments at settled/resume boundaries and prove that an
 observed 1M window alone cannot grant 1M launch authority. The first-turn checkpoint receives
 a separate applied launch budget; observed session windows and explicit overrides win over it.
+
+
+## Model-facing output controls (2026-11-10, ADR-0108)
+
+Installed SDK 0.3.316 exposes `settings.bashOutputMaxChars` (4,000–128,000) and
+`PostToolUse.hookSpecificOutput.updatedToolOutput`. Neo uses the native setting for successful
+shell overflow and returns actual replacement output from an awaited `PostToolUse` callback,
+with explicit Bash/PowerShell/MCP matchers. It does not claim that UI previews or additional
+context reduce the original tool result. Read tools are excluded; saved-artifact reads remain
+recoverable without recursive truncation.
+
+The governor decides first. Only an allowed, positively identified native Bun test command
+gets `--only-failures`; process marking follows the rewrite. Escalations still ask through the
+existing permission flow, armed checkpoints still deny, and no SDK allow decision is introduced.
+Other input fields, tool status, attachments and result metadata remain intact. Both `runOrder`
+and `startOrder` retain their governance, Stop, PreCompact and SessionStart hooks, auth preparation,
+settings sources and sandbox configuration. Disabling output controls omits the cap and hook.
+
+Before lossy replacement, full output goes into a worker-readable private artifact inside its
+project/worktree. The configured artifact directory gets a narrow local Git exclusion; no tracked
+ignore or global checkpoint safety rule changes. The existing handoff exclude writer is shared,
+uses Git's common metadata for worktrees, and appends each pattern in one descriptor-checked write
+so concurrent processes retain each other's patterns. Unknown Git metadata declines replacement.
+The writer's descriptor-anchored traversal,
+0700 directory/0600 file ownership checks and durable write precede the model response. If any
+step fails, the original result remains authoritative. Native SDK output-file receipts are reused
+unchanged rather than replaced by a second excerpt. Retain artifacts during the run and review;
+no cleanup policy is added here.
+
+The installed `PostToolUseFailure` output type has no `updatedToolOutput`. Consequently a failed
+Bash tool delivered solely as a failure event may retain its full output. Fake-query tests invoke
+the actual configured callback and verify bounded returned text, full readable artifact, unchanged
+failure status and no lost background handles; they do not establish which callback the CLI emits
+for every failed/background/helper case. No live subscription/API probe was run for this work.
+A controlled runtime probe remains required before claiming complete event coverage or measured
+subscription savings. New query settings/hooks take effect after the operator's `/reload`; active
+queries need relaunch and are not silently changed.

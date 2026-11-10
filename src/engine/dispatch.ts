@@ -365,6 +365,7 @@ export interface DispatchDeps {
   sizes?: SizesCfg;
   /** Extra env vars merged into every spawned worker (see NeoConfig.workerEnv). */
   workerContext?: NeoConfig["workerContext"];
+  workerToolOutput?: NeoConfig["workerToolOutput"];
   workerEnv?: Record<string, string>;
   /** Graceful-reload gate: while draining, dispatch refuses new sub-runs (see engine/reload.ts). */
   lifecycle?: { draining(): boolean };
@@ -715,9 +716,10 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
+    workerToolOutput: deps.workerToolOutput,
     providers: deps.providers ? { ...deps.providers } : undefined,
     models: deps.models,
     governor: deps.governor,

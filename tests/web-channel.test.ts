@@ -1,3 +1,4 @@
+import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -78,6 +79,7 @@ function cfg(): NeoConfig {
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: { effort: "low" }, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: { effort: "low" }, handoff: {}, secretary: {}, consult: {}, review: {} },
     workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
+    workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },
     workerEnv: {},
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,

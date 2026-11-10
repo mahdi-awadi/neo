@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -174,4 +174,13 @@ describe("removeHandoff", () => {
     expect(existsSync(join(out, "hf/cs-1-x.md"))).toBe(true);
     expect(removeHandoff(d, "../x")).toBe(false);
   });
+});
+
+
+test("local exclude append preserves existing content and restrictive permissions", () => {
+  const folder = repo(); const path = join(folder, ".git/info/exclude");
+  writeFileSync(path, "*.existing"); chmodSync(path, 0o600);
+  expect("path" in writeHandoff(folder, handoffRel(71, "private", cfg), "note")).toBe(true);
+  expect(readFileSync(path, "utf8")).toBe("*.existing\n**/.neo/handoffs/\n");
+  expect(statSync(path).mode & 0o777).toBe(0o600);
 });

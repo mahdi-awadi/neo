@@ -182,7 +182,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `alertRepeatMs` | `900000` (15m) | Re-alert about the same session only after this long. |
 | `contextPolicy` | `{ sweetSpotPct: 0.4, checkpointPct: 0.6, checkpointTokens: 200000, emergencyPct: 0.9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 100, maxAgeMs: 604800000, handoffTimeoutMs: 180000, staleResumePct: 0.35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5, cacheObsWindow: 50 }` | Session context lifecycle. `maxTurns` is 100 since ADR-0090: the policy now counts responses, where before it counted transcript lines (about two per response), so the rule fires at about the same point; an explicit value wins. `handoffTimeoutMs` (engine guard, default `180000`) bounds the handoff turn, so a stuck handoff cannot hold the folder: `0` starts no interrupt timer, and the "folder is handing off" hold is then unbounded too (it is 2x a positive value). A bad value is `180000`. See "Context sweet spot" below for the band and the handoff knobs, and "Context policy: learned cache TTL + per-model window" for `staleResumePct`/`cacheTtlFallbackMs`/`cacheTtlMinObservations`/`cacheObsWindow`/`windowTokensByModel`. |
 | `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` is the unsized fallback after size/role choices; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
-| `workers` | `{ company: {effort:"low"}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {effort:"low"}, handoff: {}, secretary: {}, consult: {} }` | Per-launch-path worker profiles. See "Worker profiles" below. A path that names no `model` takes `models.default`. |
+| `workers` | `{ company: {}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {} }` | Configured per-launch-path overrides start empty. Role/size defaults are resolved separately: company/ingress effort is `low`, sized quick/standard leads use Sonnet, big leads and review use Opus; an unsized model fallback uses `models.default`. See "Worker profiles" below for precedence. |
 | `workerNetwork` | `{ ownWork: "public" }` | Network policy for every own-work coding-agent launch, including company/project sessions, read-only side lanes, resumed turns, loops, judges, reviews, consults, summaries, handoffs and native helpers. `"public"` enables public internet independently of filesystem permissions. `"disabled"` denies networking, or refuses a provider launch when denial cannot be enforced. A supplied malformed value resolves to disabled with a warning. Customer/ingress/tainted lineage remains restricted; read-only own-work sessions keep their filesystem/tool restrictions while receiving internet. See "Worker internet policy" below. |
 | `workerEnv` | `{}` | Extra env vars merged over `process.env` for every spawned worker after SDK-specific filtering. Claude Code env knobs such as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `MAX_MCP_OUTPUT_TOKENS`, and `CLAUDE_CODE_SUBAGENT_MODEL` apply only on the Claude adapter. |
 | `memory` | `{ scopes: [], snapshotMaxPct: 0.004, userMaxPct: 0.0025, dreamMaxMutations: 3, dreamMaxAdds: 1, dreamMaxNetChars: 250, dreamLookbackDays: 14 }` | Per-project long-term memory (store/inject/recall). `scopes: []` = off. See "Memory system" below. |
@@ -264,6 +264,39 @@ compatibility table maps a Claude tier to a reasoning effort — see the Codex t
 existed, no key set a model anywhere, so every worker silently took whatever the subscription
 defaulted to — a cost and capability change with no config edit and no record (ADR-0005).
 
+## Worker tool output (`workerToolOutput`)
+
+Default: `{ "enabled": true, "maxChars": 8000, "testSuccessLines": false, "artifactDir": ".neo/scratch/tool-results" }`.
+`maxChars` must be an integer from 4,000 to 128,000. Malformed flags, limits or traversal paths
+are rejected at configuration load. Relative artifact paths resolve inside each worker's actual
+working directory, including a side/replay worktree; an external root does not authorize writing
+or reading beyond the existing project fence.
+
+Enabled Claude queries receive native `settings.bashOutputMaxChars` and a `PostToolUse` adapter
+for Bash, PowerShell and MCP text results. Before returning a bounded excerpt to the model, the
+adapter saves the complete result with its metadata as a private local JSON artifact and adds
+its path and SHA-256. Directories are 0700 and files 0600; artifacts are retained, not automatically
+deleted. The exact artifact directory is locally excluded from Git so private output does not
+become product changes, block clean checkpoints, or enter a normal `git add -A`. Existing excludes
+are preserved. This local exclusion is distinct from changing a tracked `.gitignore` or a safety
+filter. A failed safe artifact write leaves the original SDK output intact. Reads of the saved
+artifact and native SDK file-backed receipts remain intact.
+
+For unambiguous governor-approved `bun test` commands, `testSuccessLines: false` adds Bun's native
+`--only-failures`, preserving summaries, failures, exit status, other arguments and process markers.
+Ambiguous shell code and permission escalation decisions retain their original command. Set
+`testSuccessLines: true` to keep normal Bun reporting, or `enabled: false` to omit both the native
+cap and replacement hook and restore original reporting. Existing SDK defaults can still apply.
+Policy reaches project, company, loop, dispatch and governed Claude fallback queries; native Codex
+is unchanged. An explicit per-call policy overrides the loaded configuration.
+
+The native cap covers successful shell output. `PostToolUseFailure` has no replacement-output
+field in the installed SDK; failed-tool events that reach only that hook cannot be claimed as
+trimmed. Callback tests prove replacement when an SDK `PostToolUse` result is delivered, including
+failure metadata, helper calls and background receipts. A live failed/background/helper SDK probe
+has not been run. Activation requires the operator's later `/reload`; existing sessions retain
+their installed query settings/hooks until relaunched. No token savings are measured by these tests.
+
 ## Worker context (`workerContext`)
 
 Claude queries use `{ "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 }`.
@@ -281,8 +314,10 @@ permitted 1M runs and stripped on 200k runs. Native Opus/Sonnet 5.5 need the env
 control even without the suffix.
 
 Planner `autoCompactWindow` defaults to 200k and is bounded by the containing query's
-capability. A configured 1M planner inside an ordinary query receives 200k. Implementers
-receive a 200k target even inside a big query. Existing smaller helper caps still win.
+capability. A configured 1M planner inside an ordinary query receives 200k. All other helpers,
+including implementers, custom agents and frontend/backend teams, receive at most a 200k
+target even inside a big query. Existing smaller positive helper caps still win. Missing helper
+effort is explicit `high` (`max` for a directly supplied planner); configured effort takes precedence.
 Helpers have no independent environment capable of lifting a parent restriction.
 
 Actual SDK-reported windows are persisted per SDK session in existing ledger metadata.

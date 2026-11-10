@@ -1,3 +1,4 @@
+import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
 import { route } from "../src/engine/provider-router";
 import type { NeoConfig } from "../src/config";
@@ -63,6 +64,7 @@ function cfg(over: Partial<{ ownWork: Provider; customerWork: Provider }> = {}):
     sqliteBusyTimeoutMs: 5_000,
     workers: { company: { effort: "low" }, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: { effort: "low" }, handoff: {}, secretary: {}, consult: {}, review: {} },
     workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
+    workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },
     workerEnv: {},
     telegramToolSteps: false,
     telegramFloodMaxWaitMs: 30_000,
