@@ -72,3 +72,23 @@ An older binary does not understand a queued synthesis's dependency hold. W5 may
 Use one engine-owned curl adapter through the existing bounded command runner, with Node `isIP`/`BlockList` classification and a numeric `--connect-to` target for every approved hop. Preserve original Host/SNI/certificate verification, configured proxy/NO_PROXY policy and CA trust; proxy refusal has no direct fallback. Curl is an explicit trusted runtime dependency, not a native worker tool. Each redirect repeats canonical WebFetch approval, destination policy and all-address validation. No cookies, caller headers, credentials or arbitrary command arguments cross the façade.
 
 Rejected: unpinned hostname fetch (DNS rebinding), presumed Node custom Agent under Bun1.3.11 (pinned implementation has no socket seam), numeric-URL Bun fetch with incompatible original-host NO_PROXY policy, a hostname-resolving proxy, handwritten HTTP/IP parsing, another SDK client or a broker. The dedicated `2026-11-10-wcca-w8-workspace-fetch.md` plan records primary-source evidence and required transport acceptance; fake transport contracts do not prove actual network policy enforcement.
+
+### Dispatch integration refinements
+
+A strict workspace scanner accepts only the explicitly negotiated current report protocol with validated findings and completeness. New findings code must not stamp this protocol on an older scanner invocation. Legacy canonical report consumers retain compatibility. Rejected: treating an arbitrary nonempty kitIdentity or a plain successful exit as supported completeness evidence.
+
+Sealed continuity uses an armed, attempt/session/logical-root-bound opaque handoff write handle. Ask the existing warm SessionRun for the note before closing it; persist and validate the note before clearing continuity. Rejected: resuming a sealed session, reconstructing an old context in an empty new session, arbitrary host note paths, and one shared note that parallel siblings can overwrite.
+
+Preserve durable execution origin across retries and continuations. A previously canonical dirty attempt remains canonical when slots increase; retained private work remains private when slots decrease. Unknown origin holds. Rejected: silently cloning committed HEAD for a canonical retry and dropping its uncommitted work. The dedicated dispatch-integration plan records complete dependency injection and interlock acceptance.
+
+### Complete regular-file operations and installed-library compatibility
+
+Extend the existing descriptor-anchored file service for nested creation, exact-hash deletion and guarded regular-file rename through workspace_edit. Keep the replacement input compatible and reject unknown fields. Rename publishes an absent destination, scans it and only then deletes the unchanged source; partial failure preserves the source and reports the new destination. Rejected: claiming renameSync is atomic no-replace, native syscall machinery before required, recursive directory operations, a raw shell escape, or replacement-only tools that cannot implement ordinary module creation/removal.
+
+Use a separate installed-library routing capability handshake before any engine-requested Docker invocation. Clear inherited capability state, validate/capture explicit local authority, install the wrapper and require the supported capability. Reject old mixed libraries. Rejected: assuming report protocol proves routing or adding a whole-kit artifact-manifest lifecycle for this narrow compatibility gap. Batch cancellation distinguishes cancelling a synthesis todo alone from explicit batch cancellation of synthesis plus queued children; running work is never stopped implicitly.
+
+### Durable readers after SDK-attempt retirement
+
+Use one durable workspace_consumer record for reverify and retired private-plan source reads. It owns its scratch/container lifetime and holds source identity until cleanup plus atomic verdict/continuation application. Parameterize the existing container lifecycle behind a typed store; preserve existing workspace wrappers. Append migration29 rather than rewriting committed28, protecting both committed source and any locally created28 database. Runtime remains27 until an explicitly authorized activation.
+
+Rejected: reopening one-shot order finalization, changing released work back to running, in-memory-only holds, fabricated workspace/todo rows, a duplicate container algorithm, host project-code execution or a second queue. Private source and canonical queue identities stay separate; canonical HEAD is never substituted for the requested owned revision. The owned-consumers spec records exact transactions, recovery and tests.
