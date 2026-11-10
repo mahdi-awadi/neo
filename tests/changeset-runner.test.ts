@@ -1187,15 +1187,26 @@ describe("review: a Retry that lands during fact gathering", () => {
     endLeg("consumer:shop-web", { id });
     await ticks(4);
     expect(state("consumer:shop-app", id)).toBe("failed");
-    // The failed leg's facts are read first; the retry lands while the next leg's facts are read.
-    w.gitHook = async (_a, f) => {
-      if (!f.endsWith("shop-web")) return false;
-      expect((await w.runner.retryLeg(id, "consumer:shop-app", "web:1")).ok).toBe(true);
-      return true;
+    // The failed leg's facts are read first; retry while the next leg reads its actual probe fact.
+    // Explicit probes no longer need an unrelated Git remote/branch discovery query.
+    const readMeta = w.ledger.getMeta.bind(w.ledger);
+    let fired = false;
+    let retried: ReturnType<ChangesetRunnerWithIdle["retryLeg"]> | undefined;
+    w.ledger.getMeta = (key) => {
+      const fact = readMeta(key);
+      if (!fired && key === "deploy:shop-web:prod") {
+        fired = true;
+        retried = w.runner.retryLeg(id, "consumer:shop-app", "web:1");
+      }
+      return fact;
     };
-    await ticks(1);
-    expect(state("consumer:shop-app", id)).toBe("queued");
-    expect(w.ledger.todoById(L("consumer:shop-app", id).todoId!)!.status).toBe("queued");
+    try {
+      await ticks(1);
+      expect(fired).toBe(true);
+      expect(await retried).toMatchObject({ ok: true });
+      expect(state("consumer:shop-app", id)).toBe("queued");
+      expect(w.ledger.todoById(L("consumer:shop-app", id).todoId!)!.status).toBe("queued");
+    } finally { w.ledger.getMeta = readMeta; }
   });
 });
 
@@ -1362,4 +1373,103 @@ describe("review: confirm a ready leg by command", () => {
     w.runner.cancel(id, "neo");
     expect((await w.runner.confirmLeg(id, "expand", "prod", "x")).ok).toBe(false);
   });
+});
+
+describe("live source discovery reads only facts needed by the selected source", () => {
+  test("explicit and non-remote sources do not inspect remotes or branches", async () => {
+    const project = "source-fixture";
+    const folder = w.folders.shop!;
+    const cases = [
+      { type: "service", target: { owner: "neo" }, expected: "unknown" },
+      { type: "website", target: { owner: "external", deployedVersionUrl: "https://fixture.invalid/version" }, expected: "unknown" },
+      { type: "service", target: { owner: "external" }, expected: "unknown" },
+      { type: "app", expected: "unknown" },
+      { type: "library", expected: "unknown" },
+      { type: "service", elsewhere: true, expected: "na" },
+      { type: "service", legacyProbe: true, expected: "unknown" },
+    ] as const;
+    for (const fixture of cases) {
+      const calls: string[][] = [];
+      const registry = {
+        graph: () => ({ entry: () => ({ entry: { type: fixture.type } }) }),
+        target: (_project: string, env: Environment) => "target" in fixture && env === "prod" ? fixture.target : undefined,
+        targets: () => "elsewhere" in fixture ? [{ owner: "external" }] : [],
+      };
+      if ("legacyProbe" in fixture) w.ledger.setMeta(`deploy:${project}`, { source: "legacy" }, T0);
+      const read: GitRead = { git: async (_folder, args) => { calls.push(args); return { ok: true, out: "origin\n" }; }, gh: async () => ({ ok: false, out: "" }) };
+      expect(await liveShaOf({ ledger: w.ledger, registry: registry as never, git: read }, project, folder, "prod")).toBe(fixture.expected);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("remote fallback discovers and validates the base branch afresh on every read", async () => {
+    const head = git(w.folders.shop!, "rev-parse", "HEAD");
+    let remote = false;
+    const calls: string[][] = [];
+    const registry = { graph: () => ({ entry: () => ({ entry: { type: "service" } }) }), target: () => undefined, targets: () => [] };
+    const read: GitRead = { git: async (_folder, args) => {
+      calls.push(args);
+      if (args[0] === "remote") return { ok: true, out: remote ? "origin\n" : "" };
+      if (args[0] === "symbolic-ref") return { ok: true, out: "origin/main\n" };
+      if (args.join(" ") === "rev-parse --verify --quiet refs/remotes/origin/main^{commit}") return { ok: true, out: head };
+      return { ok: false, out: "" };
+    }, gh: async () => ({ ok: false, out: "" }) };
+    const env = { ledger: w.ledger, registry: registry as never, git: read };
+    expect(await liveShaOf(env, "source-fixture", w.folders.shop!, "prod")).toBe("unknown");
+    expect(calls).toEqual([["remote"]]);
+    remote = true; calls.length = 0;
+    expect(await liveShaOf(env, "source-fixture", w.folders.shop!, "prod")).toEqual({ sha: head });
+    expect(calls).toEqual([["remote"], ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]]);
+  });
+
+  test("ready and live probe legs avoid unused branch discovery on each tick", async () => {
+    for (const target of Object.values(w.targets)) delete target.fromBranch;
+    await createAndApprove();
+    await liveLeg("expand", "shop");
+    w.gitCalls.length = 0;
+    await ticks(2);
+    expect(w.gitCalls.filter((args) => args[0] === "remote")).toEqual([]);
+    expect(w.gitCalls.filter((args) => args[0] === "symbolic-ref" || (args[0] === "rev-parse" && (args.includes("--abbrev-ref") || args.some((arg) => arg.startsWith("refs/remotes/origin/")))))).toEqual([]);
+  });
+});
+
+test("per-environment probe containment remains authoritative with distinct configured branches", async () => {
+  w.targets["shop:staging"]!.fromBranch = "staging-base";
+  w.targets["shop:prod"]!.fromBranch = "prod-base";
+  await createAndApprove(); await ticks(2);
+  const before = git(w.folders.shop!, "rev-parse", "HEAD");
+  const head = endLeg("expand"); await ticks(4);
+  setLive("shop", head, ["staging"]); setLive("shop", before, ["prod"]);
+  w.gitCalls.length = 0; await ticks(2);
+  const facts = L("expand").live!;
+  expect(facts.find((fact) => fact.env === "staging")).toMatchObject({ source: "probe", state: "live", sha: head });
+  expect(facts.find((fact) => fact.env === "prod")).toMatchObject({ source: "probe", state: "not_live", sha: before });
+  expect(state("expand")).not.toBe("live");
+  expect(w.gitCalls.filter((args) => args[0] === "merge-base").length).toBeGreaterThan(0);
+  expect(w.gitCalls.filter((args) => args[0] === "remote" || args[0] === "symbolic-ref")).toEqual([]);
+  // A fresh tick must see the new probe rather than caching the previous not-live fact.
+  setLive("shop", head, ["prod"]); await ticks(2);
+  expect(state("expand")).toBe("live");
+});
+
+for (const update of ["target", "legacy-probe"] as const) test(`remote discovery honors a ${update} change before its awaited result returns`, async () => {
+  const project = "source-race"; const head = git(w.folders.shop!, "rev-parse", "HEAD");
+  let target: { owner: string; deployedVersionUrl: string } | undefined;
+  const calls: string[][] = []; let release!: () => void;
+  const discovery = new Promise<void>((resolve) => { release = resolve; });
+  const registry = { graph: () => ({ entry: () => ({ entry: { type: "service" } }) }), target: () => target, targets: () => target ? [target] : [] };
+  const read: GitRead = { git: async (_folder, args) => {
+    calls.push(args);
+    if (args[0] === "remote") { await discovery; return { ok: true, out: "origin\n" }; }
+    return { ok: true, out: args[0] === "symbolic-ref" ? "origin/main\n" : "0".repeat(40) };
+  }, gh: async () => ({ ok: false, out: "" }) };
+  const pending = liveShaOf({ ledger: w.ledger, registry: registry as never, git: read }, project, w.folders.shop!, "prod");
+  expect(calls).toEqual([["remote"]]);
+  if (update === "target") {
+    target = { owner: "external", deployedVersionUrl: "https://fixture.invalid/version" };
+    w.ledger.setMeta(`deploy:${project}:prod`, { sha: head, at: T0 }, T0);
+  } else w.ledger.setMeta(`deploy:${project}`, { sha: head, at: T0 }, T0);
+  release();
+  expect(await pending).toEqual({ sha: head });
+  expect(calls).toEqual([["remote"]]); // the newly selected probe never reads the stale remote branch
 });

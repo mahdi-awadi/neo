@@ -204,10 +204,19 @@ async function baseBranchOf(g: GitRead, folder: string, fromBranch?: string): Pr
   return currentBranch(g, folder);
 }
 async function sourceFor(e: LiveEnv, project: string, folder: string, env: Environment) {
-  return liveSourceFor(project, env, {
+  const facts = () => ({
     registry: e.registry, type: e.registry.graph().entry(project)?.entry.type,
-    hasRemote: await hasRemote(e.git, folder), legacyProbe: e.ledger.getMeta(`deploy:${project}`) !== undefined,
+    legacyProbe: e.ledger.getMeta(`deploy:${project}`) !== undefined,
   });
+  // The pure precedence rule tells us whether remote discovery can affect the result.
+  // Explicit sources need no Git process; fallback discovery remains fresh on every read.
+  const current = facts();
+  const withoutRemote = liveSourceFor(project, env, { ...current, hasRemote: false });
+  const withRemote = liveSourceFor(project, env, { ...current, hasRemote: true });
+  if (withoutRemote === withRemote) return withoutRemote;
+  const remote = await hasRemote(e.git, folder);
+  // A target, component type or probe can change while Git is being read.
+  return liveSourceFor(project, env, { ...facts(), hasRemote: remote });
 }
 /** The commit a project runs in an environment, when Neo can see it. `na`: it does not run there. As a `provider` (the contract it
  *  serves is the baseline of a leg or a cell), a library is live at its newest release tag and a project Neo cannot probe at the
@@ -550,11 +559,11 @@ export function createChangesetRunner(d: ChangesetRunnerDeps): ChangesetRunnerWi
   async function computeLive(cs: ChangesetRow, leg: LegRow, all: readonly LegRow[]): Promise<LiveFact[]> {
     const head = leg.headSha;
     const deps = liveDeps(all);
-    const base = await baseBranchOf(d.git, leg.folder, d.registry.target(leg.project, cs.envs[0]!)?.fromBranch);
     const facts: LiveFact[] = [];
     for (const e of cs.envs) {
       if (!head) { facts.push({ env: e, source: "confirm", state: "unknown" }); continue; }
       const source = await sourceFor(env, leg.project, leg.folder, e);
+      const base = source === "remote" ? await baseBranchOf(d.git, leg.folder, d.registry.target(leg.project, e)?.fromBranch) : undefined;
       const seen = await legLive({ legId: leg.id, project: leg.project, folder: leg.folder, head, ...(leg.orderId ? { orderId: leg.orderId } : {}), env: e, source, ...(base ? { base } : {}) }, deps);
       // The operator's confirmation counts for any source: a probe or a remote read that shows nothing yet does not undo it.
       const said = leg.live?.find((x) => x.env === e && x.source === "confirm" && x.state === "live" && x.by);
