@@ -4,7 +4,10 @@ export interface WorkspaceAttempt { rootTodoId: number; currentTodoId: number; g
 /** Canonical attempts are order-bound; worktree attempts additionally compare durable generation. */
 export type ContainerState = "reserved" | "created" | "running" | "removed" | "unknown";
 export interface WorkspaceResourceAttempt extends WorkspaceAttempt { expectedOrderId: string | null }
-export interface WorkspaceContainer {
+export interface GenericOwnedContainerRecord {
+  opId: string; name: string; containerId?: string; state: ContainerState;
+}
+export interface WorkspaceContainer extends GenericOwnedContainerRecord {
   opId: string; name: string; containerId?: string; state: ContainerState;
   generation: number; todoId: number; expectedOrderId: string | null;
 }
