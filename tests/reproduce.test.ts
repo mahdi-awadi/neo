@@ -484,3 +484,30 @@ test("reproduction awaits async control facts and release before returning evide
   expect(h.calls.map((call) => call.name)).toEqual(["control", "base-1", "base-2", "head-1", "head-2"]);
   expect(h.released).toEqual(["/wt-base"]);
 });
+
+test("private junit reproduction awaits confined removal and report reads", async () => {
+  const h = harness({runs: [FAIL, FAIL, PASS, PASS], policy: {reproduce: {...SPEC, junit: "report.xml"}}});
+  const events: string[] = [];
+  let n = 0;
+  h.ctx.files = {
+    removeJunit: async (file: string) => { await Promise.resolve(); events.push(`remove:${file}`); },
+    readJunit: async (file: string) => { await Promise.resolve(); events.push(`read:${file}`); return {tests: 1, failures: ++n <= 2 ? 1 : 0, errors: 0, skipped: 0}; },
+  } as unknown as import("../src/engine/verify-files").VerifyFiles;
+  const original = h.ctx.execOut;
+  h.ctx.execOut = async (...args) => { expect(events.at(-1)).toBe(`remove:${args[3]}/report.xml`); return original(...args); };
+  const out = await reproduce(h.ctx);
+  expect(out.unavailable).toBeUndefined();
+  expect(out.blocked).toBeUndefined();
+  expect(out.evidence.at(-1)?.name).toBe("reproduced");
+  expect(events).toHaveLength(8);
+  expect(h.released).toEqual(["/wt-base"]);
+});
+
+test("private junit file service failure is unavailable and releases reproduction tree", async () => {
+  const h = harness({policy: {reproduce: {...SPEC, junit: "report.xml"}}});
+  h.ctx.files = {removeJunit: async () => {throw new Error("confined read unavailable");}} as unknown as import("../src/engine/verify-files").VerifyFiles;
+  const out = await reproduce(h.ctx);
+  expect(out.unavailable).toContain("confined read unavailable");
+  expect(h.calls).toHaveLength(0);
+  expect(h.released).toEqual(["/wt-base"]);
+});

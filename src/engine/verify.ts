@@ -11,10 +11,10 @@
  * (fail closed). A producer runs engine commands through `ctx.exec`, which applies the same cwd, env, timeout,
  * output cap, time budget and abort signal as a check.
  */
+import { realVerifyFiles, type VerifyFiles } from "./verify-files";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { AcceptanceItem } from "./acceptance";
 import type { CauseRow } from "./cause";
@@ -127,6 +127,7 @@ export type EvidenceProducer = (ctx: ProducerCtx) => Promise<ProducerOut>;
 export type ProducerKind = Exclude<RequiredKind, "checks">;
 
 export interface VerifyDeps {
+  files?: VerifyFiles;
   cfg: VerifyCfg;
   run: typeof runCommand;
   git: VerifyGit;
@@ -312,10 +313,11 @@ export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
 
 export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutcome> {
   const startedAt = d.now();
-  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: inputSigOf(i), cleanups: [], extraWts: new Set() };
+  const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: "", cleanups: [], extraWts: new Set() };
   let out: Outcome;
   let release: (() => void) | undefined;
   try {
+    s.inputSig = inputSigOf(i, await (d.files ?? realVerifyFiles).captureFingerprint(i.evidenceInbox));
     d.onStep?.("verifying: waiting for a slot");
     release = await d.slot(i.repoFolder);
     out = await core(i, d, s);
@@ -360,26 +362,8 @@ function baseEnvId(): string {
 const cacheKey = (i: VerifyInput, s: State): string =>
   [i.orderId, s.head, s.policyHash ?? "", s.envId, s.required.join(","), s.inputSig].join("|");
 
-/** Names, sizes and mtimes of every file under `dir` (empty when absent). */
-function manifestOf(dir: string | undefined): string {
-  if (!dir) return "";
-  const out: string[] = [];
-  const walk = (d: string, rel: string): void => {
-    let names: string[];
-    try { names = readdirSync(d).sort(); } catch { return; }
-    for (const n of names) {
-      try {
-        const st = statSync(join(d, n));
-        if (st.isDirectory()) walk(join(d, n), `${rel}${n}/`);
-        else out.push(`${rel}${n}:${st.size}:${Math.floor(st.mtimeMs)}`);
-      } catch { /* vanished */ }
-    }
-  };
-  walk(dir, "");
-  return out.join(",");
-}
 /** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
-function inputSigOf(i: VerifyInput): string {
+function inputSigOf(i: VerifyInput, fingerprint: string): string {
   // W2: the bug flag and the cause (id and revision) join the signature only when set, so W1 inputs hash as before.
   const bug = i.bug === true ? "\0bug" : "";
   const cause = i.cause ? `\0cause:${i.cause.id}:${i.cause.revision}` : "";
@@ -390,7 +374,7 @@ function inputSigOf(i: VerifyInput): string {
   // W6: a leg needs more evidence; its contract context decides sided checks (env, base and contract hashes).
   const leg = i.leg ? "\0leg" : "";
   const contract = i.contract ? `\0contract:${sha256(JSON.stringify(i.contract))}` : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + manifestOf(i.evidenceInbox) + bug + cause + trailers + revision + leg + contract).slice(0, 24);
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + fingerprint + bug + cause + trailers + revision + leg + contract).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -466,7 +450,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     wt = made.path;
     s.wt = wt;
     if (policy) {
-      const restored = restoreFrozenFiles(wt, policy, cfg.policyFiles);
+      const restored = await (d.files ?? realVerifyFiles).restoreFrozenFiles(wt, policy, cfg.policyFiles);
       if (typeof restored === "string") return unavailable(restored);
       if (restored.length > 0) s.evidence.push({ kind: "setup", name: "frozen-files", source: "engine", ok: true, note: `frozen policy files written over the worktree: ${restored.join(", ")}` });
     }
@@ -508,7 +492,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
       return { ok: false, reason, evidence };
     };
     if (policy) {
-      const restored = restoreFrozenFiles(path, policy, cfg.policyFiles);
+      const restored = await (d.files ?? realVerifyFiles).restoreFrozenFiles(path, policy, cfg.policyFiles);
       if (typeof restored === "string") return fail(restored);
       if (restored.length > 0) evidence.push({ kind: "setup", name: "frozen-files", source: "engine", ok: true, note: `frozen policy files written over the worktree: ${restored.join(", ")}` });
       for (const c of policy.setup) {
@@ -631,40 +615,6 @@ function failReason(bad: Evidence): string {
 /** An engine-side failure: a spawn error, an abort or a skipped item (the verification could not be completed). */
 function isEngineSide(e: Evidence): boolean {
   return !e.ok && (e.note?.startsWith("unavailable:") === true || e.note?.startsWith("skipped:") === true);
-}
-
-/** Write the frozen contents of every policy file over the worktree's copy. Returns the paths that differed, or an error text. */
-function restoreFrozenFiles(wt: string, policy: ResolvedPolicy, policyGlobs: readonly string[]): string[] | string {
-  const root = resolve(wt);
-  const changed: string[] = [];
-  // A test config the run ADDED (any folder) must not steer the frozen checks: remove every match that is not frozen.
-  const frozen = new Set(policy.files.map((f) => f.path));
-  for (const g of policyGlobs) {
-    try {
-      for (const rel of new Bun.Glob(`**/${g}`).scanSync({ cwd: root, dot: true, onlyFiles: true })) {
-        if (frozen.has(rel) || rel.startsWith(".git/") || rel.includes("node_modules/")) continue;
-        unlinkSync(resolve(root, rel));
-        changed.push(`-${rel}`);
-      }
-    } catch (e) {
-      return `cannot remove an unfrozen policy file (${g}): ${e instanceof Error ? e.message : String(e)}`;
-    }
-  }
-  for (const f of policy.files) {
-    const target = resolve(root, f.path);
-    if (target !== root && !target.startsWith(root + sep)) return `policy file ${f.path} is outside the worktree`;
-    try {
-      const had = existsSync(target) ? readFileSync(target, "utf8") : undefined;
-      if (had !== f.content) {
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, f.content);
-        changed.push(f.path);
-      }
-    } catch (e) {
-      return `cannot write policy file ${f.path}: ${e instanceof Error ? e.message : String(e)}`;
-    }
-  }
-  return changed;
 }
 
 // ---------------------------------------------------------------------------------------------------------

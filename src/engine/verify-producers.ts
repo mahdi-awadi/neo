@@ -8,9 +8,10 @@
  *
  * Engine commands run through `ctx.exec`, the same path as a check (worktree, env, timeout, cap, budget, abort).
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { contractExitResult, contractFilePath, fillArgv, writeContractFile, type ContractCtx, type ContractText, type Missing } from "./contracts";
+import { createHash } from "node:crypto";
+import { realVerifyFiles, type VerifyFiles, type CaptureFile } from "./verify-files";
+import { join } from "node:path";
+import { contractExitResult, contractFilePath, fillArgv, type ContractCtx, type ContractText, type Missing } from "./contracts";
 import type { Environment } from "./deploy-types";
 import type { ResolvedCommand } from "./verify-policy";
 import { reproduce } from "./reproduce";
@@ -23,10 +24,12 @@ import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGi
 export interface HeldOutSuite { overlayDir?: string; run: string[][]; timeoutMs?: number }
 
 export interface EvidenceStore {
+  putBytes?(orderId: string, bytes: Uint8Array): import("./verify").Awaitable<{ ref: string; sha256: string } | { error: string }>;
   put(orderId: string, file: string): { ref: string; sha256: string } | { error: string };
 }
 
 export interface ProducerDeps {
+  files?: VerifyFiles;
   git: VerifyGit;
   evidenceStore?: EvidenceStore;
   heldOut?: (project: string) => HeldOutSuite | undefined;
@@ -100,7 +103,7 @@ function classifyContract(ev: Evidence, unavailableExits: readonly number[]): Ev
 /** Does the check run for this API? An absent `apis` means every API of its side. */
 const covers = (c: Pick<ResolvedCommand, "apis">, api: string): boolean => c.apis === undefined || c.apis.includes(api);
 
-const contractProducer: EvidenceProducer = async (ctx) => {
+const contractProducer = (d: ProducerDeps): EvidenceProducer => async (ctx) => {
   const commands = ctx.policy?.groups.contract ?? [];
   const cell = ctx.input.cell;
   // No sided check and no cell: exactly the W1 group.
@@ -122,7 +125,7 @@ const contractProducer: EvidenceProducer = async (ctx) => {
     const key = [label, api, text.hash, ...argv].join("\0");
     if (seen.has(key)) return;
     seen.add(key);
-    try { writeContractFile(ctx.worktree, rel, text.text); } catch (e) { evidence.push(contractEv(name, false, `unavailable: cannot write the contract file: ${msg(e)}`)); return; }
+    try { await (d.files ?? realVerifyFiles).writeContract(ctx.worktree, rel, text.text); } catch (e) { evidence.push(contractEv(name, false, `unavailable: cannot write the contract file: ${msg(e)}`)); return; }
     evidence.push(classifyContract(await ctx.exec("contract", name, argv, c.timeoutMs), exits));
   };
 
@@ -180,7 +183,7 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
       if (patch !== "" && !await d.git.apply(made.path, patch)) return unavailable("held-out: the code-only patch does not apply at the base commit");
       if (suite.overlayDir) {
         try {
-          cpSync(suite.overlayDir, made.path, { recursive: true, force: true });
+          await (d.files ?? realVerifyFiles).overlayHeldOut(suite.overlayDir, made.path);
         } catch (e) {
           return unavailable(`held-out: cannot copy the suite overlay: ${msg(e)}`);
         }
@@ -246,44 +249,31 @@ function parseManifest(text: string): Capture[] | string {
   return out;
 }
 
-/** The absolute path of `file` when it is a regular file inside `inbox` (symlinks resolved); else a problem text. */
-function inboxFile(inbox: string, file: string): { path: string } | { problem: string } {
-  if (isAbsolute(file)) return { problem: `${file} is outside the inbox` };
-  const root = realpathSync(inbox);
-  const path = resolve(root, file);
-  if (path !== root && !path.startsWith(root + sep)) return { problem: `${file} is outside the inbox` };
-  if (!existsSync(path)) return { problem: `${file} does not exist` };
-  const real = realpathSync(path);
-  if (relative(root, real).startsWith("..") || isAbsolute(relative(root, real))) return { problem: `${file} is outside the inbox` };
-  if (!lstatSync(real).isFile()) return { problem: `${file} is not a file` };
-  return { path: real };
-}
-
 function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): EvidenceProducer {
   return async (ctx) => {
     const { cfg } = ctx;
     const none = (why: string): ProducerOut => blocked(`missing evidence: captures: ${why}`);
     const inbox = ctx.input.evidenceInbox;
-    if (!inbox || !existsSync(inbox)) return none("no evidence folder");
-    const manifestPath = join(inbox, MANIFEST);
-    if (!existsSync(manifestPath)) return none(`${MANIFEST} is missing`);
-    let text: string;
-    try { text = readFileSync(manifestPath, "utf8"); } catch (e) { return none(`${MANIFEST} cannot be read: ${msg(e)}`); }
+    if (!inbox) return none("no evidence folder");
+    const files = d.files ?? realVerifyFiles;
+    const manifest = await files.captureManifest(inbox, cfg.gitMaxBytes);
+    if ("problem" in manifest) return none(manifest.problem);
+    const text = manifest.text;
+    if (Buffer.byteLength(text) > cfg.gitMaxBytes) return none(`${MANIFEST} is over the limit of ${cfg.gitMaxBytes} bytes`);
     const caps = parseManifest(text);
     if (typeof caps === "string") return none(caps);
     if (caps.length > cfg.captures.maxFiles) return none(`at most ${cfg.captures.maxFiles} files, got ${caps.length}`);
 
     const problems: string[] = [];
-    const paths = new Map<Capture, string>();
+    const snapshots = new Map<Capture, Exclude<CaptureFile, { problem: string }>>();
     for (const c of caps) {
-      let f: ReturnType<typeof inboxFile>;
-      try { f = inboxFile(inbox, c.file); } catch (e) { f = { problem: `${c.file} cannot be read: ${msg(e)}` }; }
+      const f = await files.captureFile(inbox, c.file, cfg.captures.maxBytes);
       if ("problem" in f) { problems.push(f.problem); continue; }
-      const size = statSync(f.path).size;
-      if (size > cfg.captures.maxBytes) { problems.push(`${c.file} is ${size} bytes, over the limit of ${cfg.captures.maxBytes} bytes`); continue; }
-      const head = new Uint8Array(await Bun.file(f.path).slice(0, PNG_MAGIC.length).arrayBuffer());
-      if (!hasMagic(head, PNG_MAGIC) && !hasMagic(head, JPEG_MAGIC)) { problems.push(`${c.file} is not a PNG or JPEG image`); continue; }
-      paths.set(c, f.path);
+      const bytes = Uint8Array.from(f.bytes);
+      if (bytes.length > cfg.captures.maxBytes) { problems.push(`${c.file} is ${bytes.length} bytes, over the limit of ${cfg.captures.maxBytes} bytes`); continue; }
+      if (!hasMagic(bytes, PNG_MAGIC) && !hasMagic(bytes, JPEG_MAGIC)) { problems.push(`${c.file} is not a PNG or JPEG image`); continue; }
+      if (createHash("sha256").update(bytes).digest("hex") !== f.sha256) return unavailable(`capture ${c.file}: snapshot hash mismatch`);
+      snapshots.set(c, { ...f, bytes });
     }
     const locales = ctx.policy && ctx.policy.locales.length > 0 ? ctx.policy.locales : cfg.captureLocales;
     const screens = [...new Set(caps.map((c) => c.screen))];
@@ -302,9 +292,13 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
     // Compare after with before: the change must not add console errors or failed requests.
     const evidence: Evidence[] = [];
     for (const c of caps) {
-      const abs = paths.get(c)!;
-      const put = d.evidenceStore.put(ctx.input.orderId, abs);
+      const snapshot = snapshots.get(c)!;
+      if (d.files && !d.evidenceStore.putBytes) return unavailable("cannot store private captures: evidence store putBytes unavailable", evidence);
+      const put = d.files
+        ? await d.evidenceStore.putBytes!(ctx.input.orderId, snapshot.bytes)
+        : d.evidenceStore.put(ctx.input.orderId, snapshot.canonicalPath!);
       if ("error" in put) return unavailable(`cannot store capture ${c.file}: ${put.error}`, evidence);
+      if (d.files && put.sha256 !== snapshot.sha256) return unavailable(`cannot store capture ${c.file}: stored hash mismatch`, evidence);
       const ev: Evidence = { kind: "capture", name: `${c.screen} ${c.locale} ${c.phase}`, source: "worker", ok: true, ref: put.ref, sha256: put.sha256, note: `console errors ${c.consoleErrors}, failed requests ${c.failedRequests}` };
       if (c.phase === "after") {
         const before = caps.filter((b) => b.screen === c.screen && b.phase === "before");
@@ -319,7 +313,7 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
       evidence.push(ev);
     }
     // The inbox is deleted by verify() only after an OVERALL pass: a failed run keeps it for the retry.
-    return { evidence, cleanup: () => { try { rmSync(inbox, { recursive: true, force: true }); } catch { /* scratchGlobs keep a leftover out of the dirty check */ } } };
+    return { evidence, cleanup: () => files.removeInbox(inbox) };
   };
 }
 
@@ -333,7 +327,7 @@ async function signalsOf(d: ProducerDeps, ctx: ProducerCtx, worktree: string): P
   let signals = NO_SIGNALS;
   if (d.securityScan) {
     try {
-      const files = ctx.touched.filter((f) => existsSync(join(worktree, f)));
+      const files = await (d.files ?? realVerifyFiles).existingFiles(worktree, ctx.touched);
       signals = await d.securityScan(worktree, files);
     } catch {
       signals = NO_SIGNALS;
@@ -397,7 +391,7 @@ function reproductionProducer(d: ProducerDeps): EvidenceProducer {
     const testGlobs = ctx.policy.paths.tests.length > 0 ? ctx.policy.paths.tests : ctx.cfg.bug.testGlobs;
     return reproduce({
       input: ctx.input, cfg: ctx.cfg, head: ctx.head, baseSha: ctx.baseSha, worktree: ctx.worktree, policy: ctx.policy,
-      testGlobs, git: d.git,
+      testGlobs, git: d.git, files: d.files,
       execOut: (name, argv, timeoutMs, cwd) => ctx.execOut("reproduction", name, argv, timeoutMs, cwd),
       prepare: ctx.prepare, release: ctx.release,
     });
@@ -409,7 +403,7 @@ function reproductionProducer(d: ProducerDeps): EvidenceProducer {
 /** The producers `verify()` takes as `deps.producers`. A producer is present only when its dependencies are. */
 export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, EvidenceProducer>> {
   const out: Partial<Record<ProducerKind, EvidenceProducer>> = {
-    acceptance, trailers, migration: group("migration"), contract: contractProducer, reproduction: reproductionProducer(d),
+    acceptance, trailers, migration: group("migration"), contract: contractProducer(d), reproduction: reproductionProducer(d),
   };
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore });

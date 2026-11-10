@@ -7,7 +7,8 @@
  * (which is `runCommand` under the verification's env, cap, budget and abort). The pure parts (the classifier,
  * the JUnit counts, the argv expansion, the test-only change) are exported and tested alone.
  */
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { realVerifyFiles, type VerifyFiles } from "./verify-files";
+import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { causeLine } from "./cause";
 import { parseDiff } from "./diff-lint";
@@ -133,6 +134,7 @@ export function expandRun(run: string[], files: string[]): string[] {
 // The producer
 
 export interface ReproduceCtx {
+  files?: VerifyFiles;
   input: VerifyInput; cfg: VerifyCfg; head: string; baseSha: string; worktree: string; policy: ResolvedPolicy;
   testGlobs: string[]; git: VerifyGit;
   /** One engine command like a check (env, cap, budget, abort), returning the kept output too. */
@@ -200,13 +202,13 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
     const runOnce = async (name: string, cwd: string, runFiles: string[], expected: RunClass): Promise<{ cls: RunClass; output: string }> => {
       const junitFile = spec.junit ? safeJoin(cwd, spec.junit) : undefined;
       if (spec.junit && !junitFile) throw new Stop({ unavailable: "reproduction: the junit path leaves the worktree" });
-      if (junitFile) rmSync(junitFile, { force: true });
+      if (junitFile) await (ctx.files ?? realVerifyFiles).removeJunit(junitFile);
       const { ev, output } = await ctx.execOut(name, expandRun(spec.run, runFiles), spec.timeoutMs, cwd);
       if (ev.note && /^(unavailable|skipped):/.test(ev.note)) {
         evidence.push({ ...ev, kind: "reproduction", name, ok: false });
         throw new Stop({ unavailable: `reproduction: ${ev.note}` });
       }
-      const junit = junitFile ? readJunit(junitFile, ctx.cfg.bug.junitMaxBytes) : undefined;
+      const junit = junitFile ? await (ctx.files ?? realVerifyFiles).readJunit(junitFile, ctx.cfg.bug.junitMaxBytes) : undefined;
       const cls = classifyRun({ exit: ev.exit ?? null, timedOut: ev.timedOut === true, output }, classifier, junit);
       evidence.push({ ...ev, kind: "reproduction", name, ok: cls === expected, note: cls });
       return { cls, output };
