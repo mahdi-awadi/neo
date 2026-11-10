@@ -77,12 +77,13 @@ export interface RunCommandOpts {
 }
 
 /** Drain ordinary output; a stopped child's inherited pipes cannot hold the result open. */
-function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void; drain: (deadline: number) => void } {
+function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void; armStopDeadline: (deadline: number, expire: () => void) => void; drain: () => void } {
   const dec = new TextDecoder();
   let text = "";
   let truncated = false;
   let finished = false;
-  let drainDeadline: number | undefined;
+  let stopDeadline: number | undefined;
+  let expireStop: (() => void) | undefined;
   let drainTurn: ReturnType<typeof setImmediate> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let resolve!: (result: { text: string; truncated: boolean }) => void;
@@ -107,8 +108,8 @@ function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): {
       while (!finished) {
         const { value, done } = await reader.read();
         if (done || finished) return;
-        // During post-exit drain, a continuously readable pipe must not starve cancellation.
-        if (drainDeadline !== undefined && Date.now() >= drainDeadline) { cancel(); return; }
+        // Once stop fires, readable pipes must not starve SIGKILL even before parent exit.
+        if (stopDeadline !== undefined && Date.now() >= stopDeadline) { expireStop?.(); return; }
         if (truncated) continue;
         text += dec.decode(value, { stream: true });
         if (text.length > max) {
@@ -124,9 +125,11 @@ function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): {
     }
   };
   void pump();
-  return { result, cancel, drain(deadline) {
-    if (finished || drainDeadline !== undefined) return;
-    drainDeadline = deadline;
+  return { result, cancel, armStopDeadline(deadline, expire) {
+    stopDeadline = deadline;
+    expireStop = expire;
+  }, drain() {
+    if (finished || drainTurn) return;
     // Give pending reads and the I/O poll phase a chance to deliver produced bytes.
     // The check phase then closes inherited pipes without waiting for escaped EOF.
     drainTurn = setImmediate(cancel);
@@ -172,23 +175,29 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const stdout = capture(proc.stdout, max);
   const stderr = capture(proc.stderr, max);
+  let stopExpired = false;
+  const expireStop = (): void => {
+    if (stopExpired) return;
+    stopExpired = true;
+    signalGroup("SIGKILL");
+    stdout.cancel();
+    stderr.cancel();
+  };
   const finishStoppedOutput = (): void => {
     if (!stopped || !parentExited) return;
     // Preserve final group cleanup even when pipe cancellation lets us clear the grace timer early.
     signalGroup("SIGKILL");
-    stdout.drain(stopDeadline);
-    stderr.drain(stopDeadline);
+    stdout.drain();
+    stderr.drain();
   };
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    signalGroup("SIGTERM");
     stopDeadline = Date.now() + cfgDefault.killGraceMs;
-    killTimer = setTimeout(() => {
-      signalGroup("SIGKILL");
-      stdout.cancel();
-      stderr.cancel();
-    }, Math.max(0, stopDeadline - Date.now()));
+    stdout.armStopDeadline(stopDeadline, expireStop);
+    stderr.armStopDeadline(stopDeadline, expireStop);
+    signalGroup("SIGTERM");
+    killTimer = setTimeout(expireStop, Math.max(0, stopDeadline - Date.now()));
     finishStoppedOutput();
   };
   const exit = proc.exited.then(code => {

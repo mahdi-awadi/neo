@@ -247,6 +247,62 @@ test("continuously readable post-exit pipes cannot starve the configured stop de
   }
 });
 
+for (const chattyPipe of ["stdout", "stderr"] as const) {
+  test(`a readable ${chattyPipe} cannot starve SIGKILL before the stopped parent exits`, async () => {
+    setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, killGraceMs: 25 });
+    let resolveExit!: (code: number) => void;
+    const exited = new Promise<number>(resolve => { resolveExit = resolve; });
+    let clock = 1000;
+    let stoppedClock = false;
+    let pulls = 0;
+    let fallback = false;
+    const kills: { signal: string; beforeFallback: boolean }[] = [];
+    const chatty = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (stoppedClock) clock += 5;
+        if (++pulls === 100) {
+          // A broken implementation must terminate too, so its post-exit kill cannot
+          // masquerade as the SIGKILL that should have stopped this living parent.
+          fallback = true;
+          controller.close();
+          resolveExit(0);
+          return;
+        }
+        controller.enqueue(new TextEncoder().encode("chatty"));
+      },
+      cancel() { return new Promise<void>(() => {}); },
+    });
+    const peer = new ReadableStream<Uint8Array>({ cancel() { return new Promise<void>(() => {}); } });
+    const fake = { pid: 0, stdout: chattyPipe === "stdout" ? chatty : peer, stderr: chattyPipe === "stderr" ? chatty : peer, exited, kill: () => {} };
+    const spawn = spyOn(Bun, "spawn").mockImplementation((() => fake) as unknown as typeof Bun.spawn);
+    const kill = spyOn(process, "kill").mockImplementation(((_pid: number, signal: string) => {
+      kills.push({ signal, beforeFallback: !fallback });
+      if (signal === "SIGKILL") resolveExit(0); // SIGTERM deliberately leaves the parent alive.
+      return true;
+    }) as typeof process.kill);
+    const now = spyOn(Date, "now").mockImplementation(() => clock);
+    const ac = new AbortController();
+    try {
+      const pending = runCommand(["controlled-term-resistant-child"], { cwd, signal: ac.signal, maxOutputChars: 4 });
+      ac.abort();
+      stoppedClock = true;
+      const result = await pending;
+      expect(kills).toContainEqual({ signal: "SIGTERM", beforeFallback: true });
+      expect(kills).toContainEqual({ signal: "SIGKILL", beforeFallback: true });
+      expect(fallback).toBe(false);
+      expect(result).toMatchObject({ exit: null, timedOut: false, truncated: true });
+      expect(result[chattyPipe]).toBe("chat\n[output truncated at 4 chars]");
+      expect(result[chattyPipe === "stdout" ? "stderr" : "stdout"]).toBe("");
+      expect(chatty.locked).toBe(false);
+      expect(peer.locked).toBe(false);
+    } finally {
+      spawn.mockRestore();
+      kill.mockRestore();
+      now.mockRestore();
+    }
+  });
+}
+
 for (const cancellation of ["reject", "pending"] as const) {
   test(`stopped capture returns with preserved capped output when cancellation is ${cancellation}`, async () => {
     let resolveExit!: (code: number) => void;
