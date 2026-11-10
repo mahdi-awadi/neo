@@ -614,3 +614,9 @@ test("private Done requires complete referenced progress including readable zero
   expect(ledger.planById(plan.id)?.status).toBe("done");
   expect(submitted).toHaveLength(0);
 });
+test('finished spec uses semantic inventory and no synchronous Git escape',async()=>{
+ const {finishedUnit}=await import('../src/engine/plan-execute');const {DEFAULT_PLANS_CFG}=await import('../src/engine/plans');
+ const spec='specs/semantic.md',plan='plans/semantic.md';let lists=0;
+ const progress=finishedUnit(DEFAULT_PLANS_CFG,'/private',spec,'# Spec',()=>{throw Error('host Git forbidden');},(_folder,path)=>path===plan?`# Plan\n${spec}\n- [x] complete`:undefined,(_folder,globs)=>{lists++;expect(globs).toEqual(DEFAULT_PLANS_CFG.paths);return [plan];});
+ expect(progress?.finished).toBe(true);expect(lists).toBe(1);
+});

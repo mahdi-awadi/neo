@@ -1055,3 +1055,10 @@ test('fixed commit log uses confined readonly Git guards and rejects arbitrary f
  await makeConsumerContainerController(consumer.options,consumer.deps).create({kind:'git',request},consumerContainerIdentity(consumerToken,'op'));
  const readArgv=consumer.calls.find(call=>call.argv.includes('create'))!.argv;expect(readArgv).toContain('type=bind,src=/retained/checkout,dst=/workspace,readonly');
 });
+test('fixed changed paths has only a SHA base, bounded readonly guard and no caller pathspec',async()=>{
+ const h=await harness();await makeMainContainerController(h.options,h.deps).create({kind:'git',request:{kind:'changedPaths',base:SHA}},identity);
+ const argv=h.calls.find(call=>call.argv.includes('create'))!.argv;
+ for(const arg of ['diff','--name-only','-z','--relative','--diff-filter=d',`${SHA}..HEAD`])expect(argv).toContain(arg);
+ expect(argv.join(' ')).toContain('neo_git_filter_guard');expect(argv.join(' ')).toContain('GIT_NO_LAZY_FETCH=1');
+ for(const request of [{kind:'changedPaths',base:'HEAD'},{kind:'changedPaths',base:SHA,paths:['plans/**']},{kind:'changedPaths',base:SHA,argv:['--all']},{kind:'changedPaths',base:SHA,treeKey:'foreign'}]){const x=await harness();await expect(makeMainContainerController(x.options,x.deps).create({kind:'git',request} as any,identity)).rejects.toThrow();expect(x.calls).toHaveLength(0);}
+});

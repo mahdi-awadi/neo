@@ -49,6 +49,7 @@ export interface ExecutorPathFacts {
 export type ExecutorPathReader = (path: string) => Promise<ExecutorPathFacts | undefined>;
 export type WorkspaceGitRequest =
   | { kind: "head"; treeKey?: string }
+  | { kind: "changedPaths"; base: string }
   | { kind: "commitLog"; start: string; end: string; notPushed?: boolean }
   | { kind: "dirty"; treeKey?: string }
   | { kind: "branch"; treeKey?: string }
@@ -575,6 +576,10 @@ function makeOwnedContainerController<Identity extends ExecutorContainerIdentity
     const git = (args: string[]) => shell('cd "$1"; shift; neo_git_filter_guard; neo_git_read "$@"', [cwd, ...args]);
     switch (request.kind) {
       case "head": exactKeys(request, ["kind", "treeKey"]); return git(["rev-parse", "--verify", "HEAD"]);
+      case "changedPaths":
+        exactKeys(request, ["kind", "base"]);
+        if (!sha(request.base)) throw new Error("invalid changed paths revision");
+        return git(["diff", "--name-only", "-z", "--relative", "--diff-filter=d", `${request.base}..HEAD`]);
       case "commitLog":
         exactKeys(request, ["kind", "start", "end", "notPushed"]);
         if (!sha(request.start) || !sha(request.end) || (request.notPushed !== undefined && typeof request.notPushed !== "boolean")) throw new Error("invalid commit log range");

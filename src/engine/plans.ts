@@ -318,7 +318,15 @@ export type PostPlan = (
  *  buttons. True when the message was edited. */
 export type EditPlanCard = (at: { chatId: number; messageId: number }, card: PlanCard) => Promise<boolean>;
 
+/** Semantic discovery for an engine-confined repository; supplied facts never fall back to host Git. */
+export interface PlanChangeFacts {
+  head(folder: string): string | undefined;
+  list(folder: string, globs: readonly string[]): readonly string[];
+  changed(folder: string, sinceSha: string | undefined, globs: readonly string[]): Promise<readonly string[]>;
+}
+
 export interface PlanDeps {
+  changeFacts?: PlanChangeFacts;
   ledger: Ledger;
   cfg: PlansCfg;
   /** Engine-confined text reader; absence preserves canonical filesystem behavior. */
@@ -338,8 +346,8 @@ export interface PlanDeps {
 }
 
 /** The plan deps of a run's deps (pipeline or dispatch): one place, so both build them alike. */
-export function planDepsFrom(d: { ledger: Ledger; postPlan?: PostPlan; editPlan?: EditPlanCard; trace?: Trace; todo?: TodoQueue; registry?: Registry; git?: GitRunner; readPlan?: PlanDeps["readPlan"]; planFileFacts?: PlanFileFacts }, cfg: PlansCfg | undefined): PlanDeps {
-  return { ledger: d.ledger, cfg: cfg ?? DEFAULT_PLANS_CFG, postPlan: d.postPlan, editPlan: d.editPlan, trace: d.trace, todo: d.todo, registry: d.registry, git: d.git, readPlan: d.readPlan, planFileFacts: d.planFileFacts };
+export function planDepsFrom(d: { ledger: Ledger; postPlan?: PostPlan; editPlan?: EditPlanCard; trace?: Trace; todo?: TodoQueue; registry?: Registry; git?: GitRunner; readPlan?: PlanDeps["readPlan"]; planFileFacts?: PlanFileFacts; changeFacts?: PlanChangeFacts }, cfg: PlansCfg | undefined): PlanDeps {
+  return { ledger: d.ledger, cfg: cfg ?? DEFAULT_PLANS_CFG, postPlan: d.postPlan, editPlan: d.editPlan, trace: d.trace, todo: d.todo, registry: d.registry, git: d.git, readPlan: d.readPlan, planFileFacts: d.planFileFacts, changeFacts: d.changeFacts };
 }
 
 /** One run: where it ran, the HEAD it started from, the operator message it answers. */
@@ -427,7 +435,7 @@ function register(deps: PlanDeps, run: PlanRun, path: string, content: string): 
   // Revised into a small plan: nobody waits on it any more.
   if (plan.heldAt !== undefined && plan.gate === "info") plan = ledger.upsertPlan({ ...plan, heldAt: undefined });
   const unsentDraft = plan.status === "draft" && plan.version === 0;
-  const finished = plan.status === "abandoned" || (plan.status === "done" && !seenDone(plan)) ? undefined : finishedUnit(deps.cfg, run.folder, path, content, deps.git, deps.readPlan);
+  const finished = plan.status === "abandoned" || (plan.status === "done" && !seenDone(plan)) ? undefined : finishedUnit(deps.cfg, run.folder, path, content, deps.git, deps.readPlan, deps.changeFacts ? (folder, globs) => deps.changeFacts!.list(folder, globs) : undefined);
   if (unsentDraft || seenDone(plan)) {
     if (!finished) return { plan: plan.status === "done" ? ledger.upsertPlan({ ...plan, status: "draft" }) : plan };
     if (!unsentDraft) return { plan, finished };
@@ -437,7 +445,7 @@ function register(deps: PlanDeps, run: PlanRun, path: string, content: string): 
     return { plan: ledger.upsertPlan({ ...plan, status: "done" }), finished };
   }
   if (!finished || plan.status === "done") return { plan };
-  const doneSha = headSha(run.folder, deps.git)?.slice(0, 7);
+  const doneSha = (deps.changeFacts ? deps.changeFacts.head(run.folder) : headSha(run.folder, deps.git))?.slice(0, 7);
   const done = ledger.upsertPlan({ ...plan, status: "done", ...(doneSha ? { doneSha } : {}) });
   ledger.recordEvent("plan_done", { folder: run.folder, orderId: run.orderId, cause: run.cause, data: { project: plan.project, planId: plan.id, path, commit: doneSha } });
   answerCard(deps, done, "done");
@@ -623,7 +631,14 @@ export async function onRunEndPlans(deps: PlanDeps, run: PlanRun, opts: { paths?
   // The run's own plan watch knows plans git cannot see (not a repo, gitignored): they come first.
   const own = [...new Set(opts.paths ?? [])];
   const ownSet = new Set(own);
-  const found = changedPlanFiles(run.folder, run.startSha, deps.cfg.paths, deps.git).filter((p) => !ownSet.has(p));
+  let found: readonly string[];
+  try {
+    const changed = deps.changeFacts ? await deps.changeFacts.changed(run.folder, run.startSha, deps.cfg.paths) : changedPlanFiles(run.folder, run.startSha, deps.cfg.paths, deps.git);
+    found = changed.filter((p) => !ownSet.has(p));
+  } catch (error) {
+    faults.report("plans.discoveryUnavailable", error, { project: run.project, folder: run.folder });
+    return;
+  }
   const ownRows = new Set<number>();
   for (const path of [...own, ...found]) {
     try {

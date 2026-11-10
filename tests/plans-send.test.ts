@@ -697,3 +697,18 @@ test("send_file of a plan first seen finished: not sent, the worker is told it i
   expect(ledger.planByPath(dir, PLAN)!.status).toBe("done");
   expect(ledger.listEvents({ kind: "plan_seen_done" })).toHaveLength(1);
 });
+test('run-end awaits semantic changed facts and never invokes canonical Git',async()=>{
+ let release!:(p:readonly string[])=>void;const pending=new Promise<readonly string[]>(r=>release=r);let complete=false;
+ const {deps,ledger}=rig({git:()=>{throw Error('host Git forbidden');},readPlan:()=>BODY,changeFacts:{head:()=> 'b'.repeat(40),list:()=>[],changed:()=>pending}});
+ const run=onRunEndPlans(deps,{project:'gold',folder:'/private',chatId:42}).then(()=>{complete=true;});await Promise.resolve();expect(complete).toBe(false);release([PLAN]);await run;expect(ledger.planByPath('/private',PLAN)).toBeDefined();
+});
+test('semantic discovery failure is reported and never falls back to canonical Git',async()=>{
+ let hostCalls=0;const warn=spyOn(console,'error').mockImplementation(()=>{});
+ const {deps,ledger}=rig({git:()=>{hostCalls++;return '';},changeFacts:{head:()=>undefined,list:()=>[],changed:async()=>{throw Error('discovery unavailable');}}});
+ try{await onRunEndPlans(deps,{project:'gold',folder:'/private',chatId:42});expect(hostCalls).toBe(0);expect(ledger.planByPath('/private',PLAN)).toBeUndefined();}finally{warn.mockRestore();}
+});
+test('semantic head stamps completion and planDepsFrom retains exact facts provider',async()=>{
+ const {planDepsFrom}=await import('../src/engine/plans');let content=BODY;const facts={head:()=> 'd'.repeat(40),list:()=>[PLAN],changed:async()=>[PLAN]};
+ const {deps,ledger}=rig({git:()=>{throw Error('host Git forbidden');},readPlan:()=>content,changeFacts:facts});expect(planDepsFrom(deps,deps.cfg).changeFacts).toBe(facts);
+ const run={project:'gold',folder:'/private',chatId:42};await onRunEndPlans(deps,run);content=BODY.replaceAll('[ ]','[x]');await onRunEndPlans(deps,run);expect(ledger.planByPath('/private',PLAN)?.doneSha).toBe('ddddddd');
+});

@@ -24,7 +24,9 @@ import type { VerifyCfg } from './verify-cfg';
 import type { SizeRules } from './order-size';
 import type { RunDeps } from './session-runner';
 import type { InstructionGuard } from './instruction-files';
-import type { PlanDeps } from './plans';
+import type { PlanDeps, PlanChangeFacts } from './plans';
+import { createMainWorkspaceProvenance } from './main-workspace-provenance';
+import { createMainWorkspacePlanFacts } from './main-workspace-plan-facts';
 
 type GitBundle = ReturnType<typeof createMainWorkspaceGit>;
 type FilesBundle = ReturnType<typeof createMainWorkspaceFiles>;
@@ -41,6 +43,8 @@ export interface MainWorkspaceWatchContext {
   readonly guardFiles: FilesBundle['guardFiles'];
   readonly readPlan: NonNullable<PlanDeps['readPlan']>;
   readonly planFileFacts: NonNullable<PlanDeps['planFileFacts']>;
+  readonly changeFacts: PlanChangeFacts;
+  readonly provenance: ReturnType<typeof createMainWorkspaceProvenance>;
   measure(): WorkspaceGovernanceFacts['measure'];
 }
 export interface MainWorkspaceWatches extends Pick<MainWorkspaceGovernanceDeps,'sizeGuard'|'planWatch'|'checkpoint'|'resume'> {
@@ -125,6 +129,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
     assertOwner();const accepted=clearance;clearance=undefined;
     return accepted?.key===clearanceKey(request)?{ok:true,clearance:accepted.proof}:{ok:false,reason:'Missing exact staged clearance'};
   }});
+  const provenance=freeze(createMainWorkspaceProvenance({owner:attempt,path:owner.path,canonicalRepoKey:input.canonicalRepoKey,maxOutputBytes:verifyCfg.gitMaxBytes,isCurrent:()=>{try{assertOwner();return true;}catch{return false;}},runOperation:executor.runOperation}));
   const git=createMainWorkspaceGit({attempt,path:owner.path,scratchRoot:input.scratchRoot,canonicalRepoKey:input.canonicalRepoKey,cfg:verifyCfg,
     lock:deps.lock,isCurrent:()=>{try{assertOwner();return true;}catch{return false;}},runOperation:executor.runOperation,writePatch:deps.writePatch});
   const files=createMainWorkspaceFiles({attempt,path:owner.path,scratchRoot:input.scratchRoot,lock:deps.lock,isCurrent:()=>{try{assertOwner();return true;}catch{return false;}},git,
@@ -175,8 +180,9 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       read:(path,max)=>{requireFacts();return files.snapshotFs.read(path,max);},stat:path=>{requireFacts();return files.snapshotFs.stat(path);},
       list:(path,depth,max)=>{requireFacts();return files.snapshotFs.list(path,depth,max);}};
     const guardFiles:typeof files.guardFiles={exists:path=>{requireFacts();return files.guardFiles.exists(path);},read:(path,max)=>{requireFacts();return files.guardFiles.read(path,max);}};
+    const changeFacts=createMainWorkspacePlanFacts({path:owner.path,rootTodoId:owner.rootTodoId,lock:deps.lock,maxOutputBytes:verifyCfg.gitMaxBytes,assertCurrent:()=>{requireFacts();},refresh,head:()=>git.commitFinishGit.head(owner.path),inventory:()=>files.snapshotFs.gitFiles(owner.path),dirtyPaths:()=>git.commitFinishGit.status(owner.path),existingFiles:(paths,lease)=>files.files.existingFiles(owner.path,[...paths],lease),runOperation:executor.runOperation});
     const context=Object.freeze({binding,canonicalFolder:owner.projectFolder,executionFolder:owner.path,startSha,baseline:publishedBaseline,frozen,git:git.git,
-      commitFinishGit,snapshotFs,guardFiles,readPlan,planFileFacts,measure:()=>requireFacts().measure});
+      commitFinishGit,snapshotFs,guardFiles,readPlan,planFileFacts,changeFacts,provenance,measure:()=>requireFacts().measure});
     const watches=deps.makeWatches(context);
     if(!watches || typeof (watches as {then?:unknown}).then==='function')throw Error('makeWatches must synchronously construct watches');
     const approvedInstructions=new Set<string>(), sharedBlockedEdits=new Set<string>();
@@ -229,7 +235,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       try{return await executor.run(argv,options);}finally{await refresh();}
     };
     return Object.freeze({binding,owner,startSha,baseline:publishedBaseline,frozen,runDeps,git:git.git,commitFinishGit,files:files.files,
-      policyAtHead:git.policyAtHead,run,readPlan,planFileFacts,handoff,refresh,drain,
+      policyAtHead:git.policyAtHead,run,readPlan,planFileFacts,changeFacts,provenance,handoff,refresh,drain,
       dispose:()=>disposing??=(async()=>{await drain('abort');disposed=true;facts=undefined;files.invalidate();})()});
   }catch(error){await facade?.abortAndDrain();handoff?.revoke();await handoff?.drain();files.invalidate();disposed=true;throw error;}
 }

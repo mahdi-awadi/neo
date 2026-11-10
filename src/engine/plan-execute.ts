@@ -125,21 +125,21 @@ function sumProgress(plans: Progress[]): Progress {
 /** The design unit's progress when it is finished on disk, else undefined (ADR-0034 rules 1 and 4;
  *  the plan registry's first sight, ADR-0035). A plan is judged by its own steps (`content`); a spec
  *  by the plans that name it, when it has at least one and every one is finished. */
-export function finishedUnit(cfg: PlansCfg, folder: string, path: string, content: string, git: GitRunner = defaultGit, readPlan?: PlanReader): Progress | undefined {
+export function finishedUnit(cfg: PlansCfg, folder: string, path: string, content: string, git: GitRunner = defaultGit, readPlan?: PlanReader, listPlans?: (folder: string, globs: readonly string[]) => readonly string[]): Progress | undefined {
   if (!isSpec(path)) {
     const p = planProgress(folder, content, cfg, readPlan);
     return p.finished ? p : undefined;
   }
-  const plans = plansOfSpec(folder, path, cfg, git, readPlan).map((p) => planProgress(folder, readPlanText(folder, p, cfg.maxBytes, readPlan) ?? "", cfg, readPlan));
+  const plans = plansOfSpec(folder, path, cfg, git, readPlan, listPlans).map((p) => planProgress(folder, readPlanText(folder, p, cfg.maxBytes, readPlan) ?? "", cfg, readPlan));
   const sum = sumProgress(plans);
   return plans.length > 0 && sum.finished ? sum : undefined;
 }
 
 /** The plan files in `folder` (tracked or untracked, not ignored) whose text names `spec`. */
-function plansOfSpec(folder: string, spec: string, cfg: PlansCfg, git: GitRunner, readPlan?: PlanReader): string[] {
-  const out = git(folder, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...cfg.paths.map((g) => `:(glob)${g}`)]);
+function plansOfSpec(folder: string, spec: string, cfg: PlansCfg, git: GitRunner, readPlan?: PlanReader, listPlans?: (folder: string, globs: readonly string[]) => readonly string[]): string[] {
+  const candidates = listPlans ? listPlans(folder, cfg.paths) : (git(folder, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...cfg.paths.map((g) => `:(glob)${g}`)]) ?? "").split("\0");
   const matchers = cfg.paths.map((g) => new Bun.Glob(g));
-  return [...new Set((out ?? "").split("\0"))]
+  return [...new Set(candidates)]
     .filter((p) => p && !isSpec(p) && matchers.some((m) => m.match(p)))
     .filter((p) => {
       const text = readPlanText(folder, p, cfg.maxBytes, readPlan);
