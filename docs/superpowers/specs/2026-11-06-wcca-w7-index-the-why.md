@@ -831,8 +831,8 @@ rejected`, item resolved, `proposal_rejected`. A tap on a resolved item or a sta
 ### 10.6 Why each kind is safe
 
 A learned governor rule can only ask or deny (stricter; the plan's global constraint). A rule line is text a later
-session loads, written by a todo the operator caused, through the protected-file route. A check passes at HEAD before
-it is offered, and the verification policy still needs its own Accept. Nothing is applied without a tap.
+session loads, written by a todo the operator caused, through the protected-file route. A proposed check is not run before Apply; the operator-caused todo
+proves it at HEAD when verification is requested, and the policy still needs its own Accept. Nothing is applied without a tap.
 
 ## 11. Operator surfaces
 
@@ -1177,7 +1177,7 @@ Retired: every `memory.*` key (§9.1).
   rejected group in its cooldown is skipped unless `minRepeats` newer rows exist; a normal end marks the listed rows
   reviewed, a gate error marks none.
 - C.5 `propose_rule` refuses each case of §10.3 with its reason and raises nothing; a valid one raises one `proposal`
-  item with the exact body and hash and links its evidence; a failing check command is refused with the sha.
+  item with the exact body and hash and links its evidence; a proposed check is text only and runs no command before Apply.
 - C.6 Apply: `policy_rule` writes one rule row (`created_by` set); `rule_line` and `check` queue one operator-caused
   quick todo with the exact text; the item resolves, the rows are `applied`, a remembered entry exists; a stale hash
   or a resolved item refuses.
