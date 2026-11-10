@@ -127,7 +127,8 @@ export class WorkspaceFiles {
     } finally {anchor.close();}
   }
   async rename(path: string, expectedSha256: string, to: string,
-    scan: (created: {path:string;sha256:string;content:string})=>Promise<boolean>) {
+    scan: (created: {path:string;sha256:string;content:string})=>Promise<boolean>,
+    beforeSourceDelete?: () => void) {
     if (path === to) throw new Error('Rename endpoints must differ');
     const source = this.anchor(path);
     let destination: ReturnType<WorkspaceFiles['anchor']> | undefined;
@@ -144,6 +145,7 @@ export class WorkspaceFiles {
         if (!await scan({...created,content:before.text})) return partial('Destination security scan did not complete cleanly; source preserved');
         source.verify(); destination.verify();
         if (this.fingerprint(to) !== created.sha256) throw new Error('Destination changed');
+        beforeSourceDelete?.();
         const removed = this.delete(path,expectedSha256);
         return {path,to,sha256:expectedSha256,created,deleted:true,partial:false,warning:removed.warning};
       } catch (error) {return partial(error instanceof Error ? error.message : 'Rename incomplete; source preserved');}

@@ -520,3 +520,59 @@ test('hash-bound secret repairs and deletion remain authorized without exposing 
     expect(JSON.stringify(events)).not.toContain('oldContent');expect(trustedOldSeen).toBe(true);
   } finally {await facade.abortAndDrain();f.cleanup();}
 });
+
+test('shared security blocks permit only truthful normalized unsuccessful reports and helper repairs',async()=>{
+ const f=fixture(); const shared=new Set<string>();f.deps.sharedBlockedEdits=shared;
+ f.deps.handlers.report={schema:z.object({status:z.string(),summary:z.string(),handback:z.object({reason:z.string()}).optional(),evidence:z.array(z.object({kind:z.string(),ref:z.string()})).optional()}),handler:async input=>input};
+ const actions:unknown[]=[];f.deps.beforeAction=async(_b,action)=>{actions.push(action);};
+ const parent=makeMainWorkspaceTools(f.binding,f.deps);
+ const helper=makeMainWorkspaceTools({...f.binding,role:'implementer',ownedPaths:['owned.ts']},f.deps);
+ try {
+  shared.add('owned.ts');
+  for(const status of ['blocked','failed','dropped','handback']) {
+   const result=await parent.invoke('report',{status:' '+status+' ',summary:' truth ',...(status==='handback'?{handback:{reason:'repair required'}}:{})});
+   expect(result.isError).not.toBe(true);expect(JSON.parse(result.content[0]!.text).status).toBe(status);
+  }
+  for(const raw of [{status:'ready',summary:'done'},{status:'no_change_needed',summary:'none',evidence:[{kind:'file',ref:'x'}]},{status:'blocked',summary:''}]) expect((await parent.invoke('report',raw)).isError).toBe(true);
+  expect(shared.has('owned.ts')).toBe(true);
+  expect((await helper.invoke('workspace_edit',{path:'owned.ts',content:'repair',expectedSha256:null})).isError).not.toBe(true);
+  expect(shared.size).toBe(0);
+  expect((await parent.invoke('workspace_check',{checkId:'test'})).isError).not.toBe(true);
+  expect(actions).toContainEqual({kind:'check',checkId:'test'});
+ }finally{await parent.abortAndDrain();await helper.abortAndDrain();f.cleanup();}
+});
+
+test('facade forwards frozen parsed actions and marks only positive successful commit boundaries',async()=>{
+ const f=fixture();const actions:unknown[]=[];let boundaries=0;
+ f.deps.beforeAction=async(_b,action,lease)=>{actions.push(action);if(action.kind==='check'||action.kind==='commit') expect(lease).toBeDefined();};
+ f.deps.afterCommit=async(_b,lease)=>{expect(lease).toBeDefined();boundaries++;};
+ const facade=makeMainWorkspaceTools(f.binding,f.deps);
+ try {
+  expect((await facade.invoke('workspace_check',{checkId:'absent'})).isError).toBe(true);expect(actions).toEqual([]);
+  await facade.invoke('workspace_commit',{message:'valid',paths:['a.ts']});expect(boundaries).toBe(1);
+  f.deps.commit=async()=>({ok:false});await facade.invoke('workspace_commit',{message:'failed',paths:['a.ts']});expect(boundaries).toBe(1);
+  f.deps.commit=async()=>undefined;await facade.invoke('workspace_commit',{message:'unknown',paths:['a.ts']});expect(boundaries).toBe(1);
+  expect(actions[0]).toEqual({kind:'commit',paths:['a.ts']});
+  f.deps.commit=async()=>({headSha:'c'.repeat(64)});await facade.invoke('workspace_commit',{message:'sha256 commit',paths:['a.ts']});expect(boundaries).toBe(2);
+ }finally{await facade.abortAndDrain();f.cleanup();}
+});
+
+test('mutation fences recheck policy after approval and after rename scan without waiting under the final fence',async()=>{
+ const f=fixture();let held=false,approvals=0,fences=0;
+ f.deps.authorizeEdit=async()=>{approvals++;held=true;};
+ f.deps.prepareMutationFence=async(_b,_intent,lease)=>{expect(lease).toBeDefined();return ()=>{fences++;if(held) throw new Error('plan held');};};
+ const facade=makeMainWorkspaceTools(f.binding,f.deps);
+ try {
+  expect((await facade.invoke('workspace_edit',{path:'a.ts',expectedSha256:null,content:'x'})).isError).toBe(true);
+  expect((await facade.invoke('workspace_read',{path:'a.ts'})).isError).toBe(true);expect(approvals).toBe(1);
+  held=false;f.deps.authorizeEdit=async()=>{approvals++;};
+  const source=await facade.invoke('workspace_edit',{path:'old.ts',expectedSha256:null,content:'before'});
+  const sha=JSON.parse(source.content[0]!.text).sha256;
+  f.deps.scanEdit=async(_b,input)=>{held=true;return {...input,status:'complete',blocking:false,findings:[],missingParts:[]};};
+  const renamed=JSON.parse((await facade.invoke('workspace_edit',{operation:'rename',path:'old.ts',to:'new.ts',expectedSha256:sha,expectedDestinationSha256:null})).content[0]!.text);
+  expect(renamed.partial).toBe(true);expect(renamed.deleted).toBe(false);
+  expect((await facade.invoke('workspace_read',{path:'old.ts'})).isError).not.toBe(true);
+  expect((await facade.invoke('workspace_read',{path:'new.ts'})).isError).not.toBe(true);
+  expect(approvals).toBe(4);expect(fences).toBe(4);
+ }finally{await facade.abortAndDrain();f.cleanup();}
+});

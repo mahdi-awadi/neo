@@ -114,9 +114,13 @@ export function instructionGuardFor(launch: Launch, cfg: InstructionFilesCfg): I
  *  The path as written and its real path are both judged, so a symlink into `~/.claude` is protected. A protected
  *  directory is itself protected (`mv memory /tmp`), and so is a write into it. `home` expands `~/` in `files`. */
 export function instructionFileOf(abs: string, projectFolder: string, cfg: InstructionFilesCfg, home: string = homedir()): string | undefined {
-  const folders = [resolve(projectFolder), realish(resolve(projectFolder))];
+  return instructionFileOfPaths([resolve(abs), realish(resolve(abs))], [resolve(projectFolder), realish(resolve(projectFolder))], cfg, home);
+}
+
+/** Pure classification for already-confined paths: performs no host filesystem lookups. */
+export function instructionFileOfPaths(paths: readonly string[], folders: readonly string[], cfg: InstructionFilesCfg, home: string = homedir()): string | undefined {
   const files = cfg.files.map((f) => (f.startsWith("~/") ? join(home, f.slice(2)) : f));
-  for (const cand of [resolve(abs), realish(resolve(abs))]) {
+  for (const cand of paths) {
     const name = basename(cand);
     if (cfg.names.includes(name)) return name;
     const seg = cand.split(sep).find((s) => cfg.dirs.includes(s));
@@ -265,6 +269,12 @@ const named = (paths: string[]): string => (paths.length > SHOWN_PATHS ? `${path
 export function instructionVerdict(tool: string, input: Record<string, unknown>, at: { folder: string; start: string }, g: InstructionGuard): Verdict | undefined {
   const paths = instructionTargets(tool, input, at, g.cfg);
   if (paths.length === 0) return undefined;
+  return instructionPathsVerdict(paths, tool, input, g);
+}
+
+/** Reuse the same verdict and preview for engine-proven confined instruction targets. */
+export function instructionPathsVerdict(paths: string[], tool: string, input: Record<string, unknown>, g: InstructionGuard): Verdict | undefined {
+  if (!paths.length) return undefined;
   if (g.mode === "deny") {
     return {
       deny: `Instruction file: ${named(paths)}. On this unattended run Neo does not let a worker change CLAUDE.md, AGENTS.md, MEMORY.md, memory files, .mcp.json, .claude/ or .codex/. Finish the rest of the task, and put the change you propose for this file in your final result; the operator decides.`,

@@ -109,3 +109,13 @@ test('rename detects ancestor swaps while scan is awaited and closes retained de
     expect(()=>files.edit('alias/x/y',null,'unsafe')).toThrow();
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('rename final synchronous source guard preserves both files when policy changes during scan',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'workspace-rename-fence-'));
+ try {
+  const files=new WorkspaceFiles(root,64),source=files.edit('source.ts',null,'original');let hold=false;
+  const renamed=await files.rename('source.ts',source.sha256,'dest.ts',async()=>{hold=true;return true;},()=>{if(hold) throw new Error('policy held');});
+  expect(renamed.partial).toBe(true);expect(renamed.deleted).toBe(false);expect(renamed.warning).toBe('policy held');
+  expect(files.read('source.ts').text).toBe('original');expect(files.read('dest.ts').text).toBe('original');
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

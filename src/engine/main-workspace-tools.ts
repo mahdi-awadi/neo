@@ -7,6 +7,8 @@ import { MAIN_WORKSPACE_SERVER, workspaceToolNames, type MainWorkspaceRunBinding
 import type { MainWorkspace } from './main-workspace-types';
 import type { WorkspaceOperationLease, WorkspaceOperationLock } from './main-workspace-resources';
 import { WorkspaceFiles, workspaceRelativePath, descriptorExhaustion } from './main-workspace-file-access';
+import type { WorkspaceGovernanceAction } from './main-workspace-governance';
+import { normalizeClaim } from './report-tool';
 import { runCommand } from './run-command';
 import { findSecret } from './secret-patterns';
 import { readWorkspaceToolsCfg, type WorkspaceToolsCfg } from './parallel-cfg';
@@ -54,6 +56,13 @@ export interface MainWorkspaceToolsDeps {
   /** Uses existing instruction/protected-file/plan/size authorization and approval tracking.
    * Called with canonical policy identity and the private relative path, before every write. */
   authorizeEdit(binding: WorkspaceToolBinding, input: WorkspaceEditAuthorization, signal: AbortSignal): Promise<void>;
+  /** Required at the composition root; optional for legacy facade tests/callers. */
+  beforeAction?(binding: WorkspaceToolBinding, action: WorkspaceGovernanceAction, lease?: WorkspaceOperationLease): Promise<void>;
+  /** Refresh under the supplied lease, returning a synchronous final policy fence. Never asks approval. */
+  prepareMutationFence?(binding: WorkspaceToolBinding, intent: WorkspaceMutationIntent, lease: WorkspaceOperationLease): Promise<() => void>;
+  afterCommit?(binding: WorkspaceToolBinding, lease?: WorkspaceOperationLease): Promise<void>;
+  /** Same attempt shares security repair state with sealed helpers. */
+  sharedBlockedEdits?: Set<string>;
   /** Successful byte effects only, including published destinations of partial renames.
    * Delete effects invalidate prior scan evidence; they never constitute a clean scan.
    * Trusted ephemeral governance input: never persist/log content or include it in tool replies. */
@@ -128,7 +137,7 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
   if (binding.role === 'implementer' && !binding.ownedPaths?.length) throw new Error('Implementer requires explicit owned files');
   const pending = new Set<Promise<unknown>>();
   const calls = new Set<Promise<unknown>>();
-  const blockedEdits = new Set<string>();
+  const blockedEdits = deps.sharedBlockedEdits ?? new Set<string>();
   const ownership = new Set<string>();
   const cancellation = new AbortController();
   let closed = false;
@@ -256,7 +265,10 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
     if (bytes.length > maxFileBytes || bytes.toString('utf8') !== edit.content || edit.content.includes('\0')) throw new Error('Unsupported content or maxFileBytes exceeded');
     return {operation:'replace',partial:false,effects:[effect(edit.path,before?.text ?? null,edit.content,edit.expectedSha256)]};
   }
-  async function mutate(edit: Edit, authorized: WorkspaceMutationIntent) {
+  async function mutate(edit: Edit, authorized: WorkspaceMutationIntent, lease: WorkspaceOperationLease) {
+    const prepareFence = async () => currentAfter(deps.prepareMutationFence?.(binding,authorized,lease) ?? Promise.resolve(()=>{}));
+    const initialFence = await prepareFence();
+    const fence = () => {assertCurrent();mutationPaths(edit).forEach(path=>guardPath(path,true));initialFence();};
     const actual = prepareMutation(edit);
     if (JSON.stringify(actual) !== JSON.stringify(authorized)) throw new Error('Mutation changed during approval');
     const notify = async (intent:WorkspaceMutationIntent) => {
@@ -264,26 +276,34 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       catch (error) {return `Mutation observer incomplete: ${error instanceof Error ? error.message : 'unavailable'}`;}
     };
     if ('operation' in edit && edit.operation === 'delete') {
+      fence();
       const changed = files.delete(edit.path,edit.expectedSha256);
       blockedEdits.delete(edit.path);
       return {...changed,mutation:mutationMetadata(actual),warning:[changed.warning,await notify(actual)].filter(Boolean).join('; ') || undefined};
     }
     if ('operation' in edit) {
       let security: WorkspaceEditScan | undefined;
+      let sourceFence = initialFence;
+      fence();
       const changed = await files.rename(edit.path,edit.expectedSha256,edit.to,async created=>{
         blockedEdits.add(edit.to);
         security = scanMetadata(await currentAfter(deps.scanEdit(binding,created)));
         mutationPaths(edit).forEach(path=>guardPath(path,true));
         if (security.path !== created.path || security.sha256 !== created.sha256 || files.fingerprint(edit.to) !== created.sha256) throw new Error('Edit security result does not match current bytes');
         if (!security.blocking) blockedEdits.delete(edit.to);
-        return security.status === 'complete' && !security.blocking;
-      });
+        if (security.status === 'complete' && !security.blocking) {
+          sourceFence = await prepareFence();
+          return true;
+        }
+        return false;
+      },()=>{assertCurrent();mutationPaths(edit).forEach(path=>guardPath(path,true));sourceFence();});
       if (changed.deleted) blockedEdits.delete(edit.path);
       const mutation = {...actual,partial:changed.partial,effects:changed.deleted ? actual.effects : actual.effects.filter(effect=>effect.path === edit.to)};
       const observerWarning = await notify(mutation);
       return {...changed,mutation:mutationMetadata(mutation),security,blocked:security?.blocking ?? false,ok:!changed.partial,
         warning:[changed.warning,observerWarning].filter(Boolean).join('; ') || undefined};
     }
+    fence();
     const changed = files.edit(edit.path,edit.expectedSha256,edit.content);
     blockedEdits.add(edit.path);
     const observerWarning = await notify(actual);
@@ -299,9 +319,21 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
     if (!allowed.has(name)) throw new Error('Tool not permitted for this workspace role');
     const schema = name in shapes ? shapes[name as keyof typeof shapes] : deps.handlers[name as keyof typeof deps.handlers]?.schema.strict();
     if (!schema) throw new Error('Unknown workspace tool');
-    const parsed = schema.parse(raw);
+    let parsed: unknown = schema.parse(raw);
+    let reportAction: WorkspaceGovernanceAction | undefined;
+    if (name === 'report' && (blockedEdits.size || deps.beforeAction)) {
+      const normalized = normalizeClaim(parsed);
+      if (!normalized.ok) throw new Error('Malformed report: ' + normalized.problems.join('; '));
+      if (blockedEdits.size && !['blocked','failed','dropped','handback'].includes(normalized.claim.status)) throw new Error('Repair blocked security findings before reporting progress');
+      parsed = normalized.claim;
+      reportAction = {kind:'report',claim:normalized.claim};
+    }
+    const before = async(action:WorkspaceGovernanceAction,lease?:WorkspaceOperationLease) => {
+      await currentAfter(deps.beforeAction?.(binding,action,lease) ?? Promise.resolve());
+    };
     if (name === 'workspace_consult') {
       const request = parsed as WorkspaceConsultInput;
+      await before({kind:'consult',role:request.role});
       request.paths?.forEach(p=>guardPath(p,true));
       if (request.paths && new Set(request.paths).size !== request.paths.length) throw new Error('Duplicate helper ownership');
       request.paths?.forEach(p=>ownership.add(p));
@@ -311,9 +343,12 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       try { return await currentAfter(helper); }
       finally {pending.delete(helper);request.paths?.forEach(p=>ownership.delete(p));}
     }
-    if (name === 'workspace_fetch') return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));
-    if (name === 'report' && blockedEdits.size) throw new Error('Repair blocked security findings before reporting progress');
-    if (name in deps.handlers) return currentAfter(deps.handlers[name as keyof typeof deps.handlers].handler(parsed));
+    if (name === 'workspace_fetch') {await before({kind:'fetch'});return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));}
+    if (name in deps.handlers) {
+      if (reportAction) await before(reportAction);
+      else if (name !== 'report') await before({kind:name as 'cause'|'ask_operator'|'plan'});
+      return currentAfter(deps.handlers[name as keyof typeof deps.handlers].handler(parsed));
+    }
     let authorized: WorkspaceMutationIntent | undefined;
     if (name === 'workspace_edit') {
       authorized = await deps.lock.withLease(binding.rootTodoId,async()=>{assertCurrent();return prepareMutation(parsed as Edit);});
@@ -326,6 +361,7 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       assertCurrent();
       switch(name) {
         case 'workspace_read': {
+          await before({kind:'read'},lease);
           const {path,offset,limit} = parsed as z.infer<typeof shapes.workspace_read>;
           if (path.startsWith('neo-output:')) {
             if (!/^neo-output:[0-9a-f-]{36}$/.test(path) || !binding.outputArtifacts?.has(path)) throw new Error('Unknown output reference');
@@ -334,14 +370,15 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
           }
           guardPath(path); return files.read(path,offset,limit);
         }
-        case 'workspace_search': return search(parsed as z.infer<typeof shapes.workspace_search>);
+        case 'workspace_search': await before({kind:'search'},lease);return search(parsed as z.infer<typeof shapes.workspace_search>);
         case 'workspace_edit': {
-          return mutate(parsed as Edit,authorized!);
+          return mutate(parsed as Edit,authorized!,lease);
         }
         case 'workspace_check': {
           if (blockedEdits.size) throw new Error('Repair blocked security findings before checks or progress');
           const {checkId} = parsed as z.infer<typeof shapes.workspace_check>;
           if (!checkIds.has(checkId)) throw new Error('Check is absent from frozen policy');
+          await before({kind:'check',checkId},lease);
           return {provisional:true,result:await currentAfter(deps.runCheck(binding,checkId,lease))};
         }
         case 'workspace_commit': {
@@ -349,7 +386,18 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
           const commit = parsed as z.infer<typeof shapes.workspace_commit>;
           commit.paths.forEach(p=>{if (p.startsWith('-')) throw new Error('Commit paths cannot be flags');guardPath(p,true);files.validateCommitPath(p);});
           if (new Set(commit.paths).size !== commit.paths.length || findSecret(commit.message)) throw new Error('Invalid commit input');
-          return currentAfter(deps.commit(binding,commit,lease));
+          await before({kind:'commit',paths:commit.paths},lease);
+          const result = await currentAfter(deps.commit(binding,commit,lease));
+          // Only positive engine commit evidence establishes a boundary. An unavailable or
+          // unsuccessful result must not mark a context checkpoint or resumed work productive.
+          if (result && typeof result === 'object' && !('refused' in result)
+            && !('ok' in result && result.ok === false) && !('committed' in result && result.committed === false)
+            && (('committed' in result && result.committed === true)
+              || ['sha','headSha','commitSha'].some(key => key in result && typeof (result as Record<string,unknown>)[key] === 'string'
+                && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test((result as Record<string,string>)[key]!)))) {
+            await currentAfter(deps.afterCommit?.(binding,lease) ?? Promise.resolve());
+          }
+          return result;
         }
         default: throw new Error('Unknown workspace operation');
       }
