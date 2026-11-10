@@ -4,6 +4,8 @@ type Raw = Record<string, unknown>;
 type Warn = (message: string) => void;
 
 export interface CheckResourcesCfg { memoryMb: number; cpus: number; pids: number; tmpMb: number }
+/** Namespace ids; an explicit rootless mapping must still produce the engine's host ownership. */
+export interface ContainerIdentityCfg { uid: number; gid: number }
 export interface ParallelCfg {
   maxSlotsPerProject: number;
   portRange: [number, number];
@@ -12,6 +14,8 @@ export interface ParallelCfg {
   recoveryFinalizationsPerPass: number;
   /** Explicit local socket authority; unset disables executor, with no ambient fallback. */
   localDockerHost?: string;
+  /** Absent uses the actual engine uid/gid, never the image USER. */
+  containerIdentity?: ContainerIdentityCfg;
   maxBundleBytes: number;
   tools: { maxFileBytes: number; maxSearchHits: number };
   /** Project names are resolved later; a missing image means isolated checks are unavailable. */
@@ -71,11 +75,16 @@ function isCheckImage(v: unknown): v is string {
 
 /** Deliberately do not URL-normalize: path aliases, encoding and authority must not be accepted.
  * Runtime validation separately proves the socket is local, owned and outside project control. */
-function isLocalDockerHost(v: unknown): v is string {
+export function isLocalDockerHost(v: unknown): v is string {
   if (typeof v !== "string") return false;
   const match = /^unix:\/\/\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.exec(v);
   return match?.[0] === v
     && !v.slice("unix:///".length).split("/").some((part) => part === "." || part === "..");
+}
+
+export function isContainerIdentity(v: unknown): v is ContainerIdentityCfg {
+  const id = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 0xffffffff;
+  return isObj(v) && Object.keys(v).length === 2 && Object.hasOwn(v, "uid") && Object.hasOwn(v, "gid") && id(v.uid) && id(v.gid);
 }
 
 export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
@@ -84,6 +93,8 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
   const toolLimits = object(r.tools, "parallel.tools", warn);
   const localDockerHost = pick(r, "localDockerHost", "parallel", undefined as string | undefined,
     isLocalDockerHost, "must be an explicit local unix:///absolute/socket URI", warn);
+  const containerIdentity = pick(r, "containerIdentity", "parallel", undefined as ContainerIdentityCfg | undefined,
+    isContainerIdentity, "must contain uid and gid as nonnegative UInt32 ids excluding the reserved sentinel", warn);
   const images = object(r.checkImages, "parallel.checkImages", warn);
   const checkImages = Object.fromEntries(Object.entries(images).filter(([, value]) => {
     if (isCheckImage(value)) return true;
@@ -98,6 +109,7 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
     portsPerSlot: pick(r, "portsPerSlot", "parallel", d.portsPerSlot, isInt1, INTEGER, warn),
     recoveryFinalizationsPerPass: pick(r, "recoveryFinalizationsPerPass", "parallel", d.recoveryFinalizationsPerPass, isInt1, INTEGER, warn),
     ...(localDockerHost === undefined ? {} : { localDockerHost }),
+    ...(containerIdentity === undefined ? {} : { containerIdentity: { ...containerIdentity } }),
     maxBundleBytes: pick(r, "maxBundleBytes", "parallel", d.maxBundleBytes, isInt1, INTEGER, warn),
     tools: {
       maxFileBytes: pick(toolLimits, "maxFileBytes", "parallel.tools", d.tools.maxFileBytes, isInt1, INTEGER, warn),

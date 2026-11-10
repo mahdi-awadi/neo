@@ -220,3 +220,28 @@ test("bundle and tool limits remain bounded independently and never echo invalid
     expect(invalid.warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
   }
 });
+
+test("container identity defaults to the engine and permits only explicit validated rootless mappings", () => {
+  const absent = collect();
+  expect(readParallelCfg(undefined, absent.warn).containerIdentity).toBeUndefined();
+  expect(absent.warnings).toEqual([]);
+  for (const identity of [{ uid: 1000, gid: 1000 }, { uid: 0, gid: 0 }, { uid: 4294967294, gid: 4294967294 }]) {
+    const { warnings, warn } = collect();
+    const parsed = readParallelCfg({ containerIdentity: identity }, warn).containerIdentity;
+    expect(parsed).toEqual(identity);
+    expect(parsed).not.toBe(identity);
+    expect(warnings).toEqual([]);
+  }
+});
+
+test("invalid container identities stay unset with one sanitized warning", () => {
+  for (const invalid of [null, true, false, [], "PRIVATE_CREDENTIAL", {}, { uid: 0 }, { gid: 0 },
+    { uid: 0, gid: 0, userns: "host" }, ...[-1, 1.5, NaN, Infinity, 4294967295, "0", null, true].flatMap(value => [{ uid: value, gid: 1000 }, { uid: 1000, gid: value }])]) {
+    const { warnings, warn } = collect();
+    expect(readParallelCfg({ containerIdentity: invalid }, warn)).toEqual(parallelDefaults);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("parallel.containerIdentity");
+    expect(warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
+    expect(warnings[0]).not.toContain("userns");
+  }
+});
