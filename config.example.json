@@ -85,5 +85,6 @@
   "workerEnv": {
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70",
     "MAX_MCP_OUTPUT_TOKENS": "12000"
-  }
+  },
+  "spend": { "windowGuard": "observe" }
 }

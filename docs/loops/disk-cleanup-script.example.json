@@ -1,0 +1,11 @@
+{
+  "name": "disk-cleanup",
+  "summary": "Hourly disk check; runs the installed deterministic Tier A cleanup only when needed, lists Tier B, no AI worker",
+  "folder": "/home/neo",
+  "triggerKind": "interval",
+  "intervalMinutes": 60,
+  "gateCommand": "bun \"$HOME/.local/share/neo/disk/cleanup.ts\" check >/dev/null; neo_disk_check=$?; case \"$neo_disk_check\" in 0) exit 0 ;; 1) printf 'Full Tier B list: %s/.local/share/neo/disk/state/candidates.json\\n' \"$HOME\"; bun \"$HOME/.local/share/neo/disk/cleanup.ts\" run ;; *) exit \"$neo_disk_check\" ;; esac",
+  "gateTimeoutMs": 0,
+  "enabledByDefault": false,
+  "observe": false
+}

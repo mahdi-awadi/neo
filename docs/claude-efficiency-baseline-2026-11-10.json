@@ -1,0 +1,119 @@
+{
+  "kind": "Claude input-traffic baseline; aggregate evidence only",
+  "capturedAtCommit": "679efd73ca69023302e2f2e4019068e8860af3eb",
+  "workingTree": "Pre-existing staged and unstaged authentication/network/console changes; not a clean commit experiment.",
+  "coverage": {
+    "command": "bun tools/claude-token-audit.ts --since 2026-11-06T00:00:00Z --json",
+    "exitCode": 0,
+    "stderrBytes": 0,
+    "since": "2026-11-06T00:00:00.000Z",
+    "until": "2026-11-10T12:21:38.485Z",
+    "filesRead": 2259,
+    "malformedLines": 0,
+    "invalidTimestamps": 0,
+    "scope": "Known ~/.claude/projects layouts */*.jsonl and */*/subagents/*.jsonl; all locally present readable files; input/cache counters only; output excluded; deduplicated by model and response ID. Current successful local scan does not establish deleted/remote/unrecognized-layout completeness or subscription allowance. No network needed, no network/auth/config changes made.",
+    "executedCommand": "bun --no-env-file tools/claude-token-audit.ts --since 2026-11-06T00:00:00Z --json"
+  },
+  "statistics": [
+    {
+      "label": "total",
+      "responses": 28146,
+      "input": 58958,
+      "cacheRead": 6112216396,
+      "cacheWrite": 151165515,
+      "write1h": 27606011,
+      "write5m": 123559504,
+      "inputSide": 6263440869,
+      "cacheReadShare": 0.9758560069197006,
+      "contextP50": 150393,
+      "contextP90": 498915,
+      "contextMax": 966780,
+      "responsesOver200k": 10514,
+      "inputShareOver200k": 0.6937163707420322,
+      "trafficSharePct": 100.0,
+      "responsesSharePct": 100.0
+    },
+    {
+      "label": "main",
+      "responses": 8944,
+      "input": 20557,
+      "cacheRead": 2964114473,
+      "cacheWrite": 47826752,
+      "write1h": 27606011,
+      "write5m": 20220741,
+      "inputSide": 3011961782,
+      "cacheReadShare": 0.9841142376752774,
+      "contextP50": 256738,
+      "contextP90": 734492,
+      "contextMax": 966780,
+      "responsesOver200k": 5207,
+      "inputShareOver200k": 0.8554984881942967,
+      "trafficSharePct": 48.08797344774614,
+      "responsesSharePct": 31.777161941306048
+    },
+    {
+      "label": "helper",
+      "responses": 19202,
+      "input": 38401,
+      "cacheRead": 3148101923,
+      "cacheWrite": 103338763,
+      "write1h": 0,
+      "write5m": 103338763,
+      "inputSide": 3251479087,
+      "cacheReadShare": 0.9682061113622658,
+      "contextP50": 129881,
+      "contextP90": 350764,
+      "contextMax": 894303,
+      "responsesOver200k": 5307,
+      "inputShareOver200k": 0.54385178858141,
+      "trafficSharePct": 51.91202655225386,
+      "responsesSharePct": 68.22283805869395
+    }
+  ],
+  "preloadMetadata": {
+    "note": "Metadata only; skill body bytes do not establish actual startup tokens or enabled/loaded skill status. Inventory roots are agent-known/user/project skill locations; no credential/config files read.",
+    "manifestEntries": 202,
+    "manifestBodyBytes": 1672815,
+    "existingRoots": 6,
+    "rootsConsidered": 8,
+    "limitations": "Manifest entry/body byte counts can include multiple cached plugin versions. They are not deduplicated enabled skills, skill-description preload tokens, actual SDK prompt usage or a savings estimate. No settings or skill selection changed."
+  },
+  "comparison": {
+    "matchedBeforeAfter": "unavailable",
+    "verifiedOrders": "unavailable",
+    "qualityParity": "unavailable",
+    "subscriptionAllowanceSavings": "unavailable"
+  },
+  "runtimeEvidenceAtSourceReview": {
+    "spendWindowGuardObserve": "pending parent-owned host verification",
+    "scriptOnlyCleanupActivation": "pending parent-owned supported CLI update",
+    "pairedBriefSystemReplay": "not run; carrier activation requires eligible paired evidence"
+  },
+  "safeControls": {
+    "windowGuard": {
+      "stored": "observe",
+      "effective": "requires operator reload; no restart performed",
+      "rollback": "off"
+    },
+    "diskCleanup": {
+      "appliedWith": "tools/create-loop.ts --update",
+      "scriptOnly": true,
+      "enabled": true,
+      "gateTimeoutMs": 0,
+      "intervalMs": 3600000,
+      "ledgerSchema": 27,
+      "installedToolMatchesSource": true,
+      "actualCleanupForced": false
+    },
+    "carrier": {
+      "stored": "brief",
+      "replayEnabled": false,
+      "candidateTodosChecked": 30,
+      "eligibleEntries": 2,
+      "skippedNoVerdict": 23,
+      "skippedNoPolicy": 5,
+      "pairedComparison": "not run; supported admin runner unavailable",
+      "systemActivated": false
+    }
+  }
+}

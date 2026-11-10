@@ -1,0 +1,128 @@
+# Claude Token Efficiency Implementation Plan
+
+> **For agentic workers:** Implement the seven authorized steps sequentially with TDD using the existing execution workflow. Do not add a new approval round for local implementation. Any delegated worker owns only assigned files and must preserve all other agents' edits.
+
+**Goal:** Reduce Claude subscription tokens per verified solved order while retaining verification quality.
+
+**Architecture:** Extend existing worker-profile, context-policy and SDK output boundaries. Reuse W4 spend/replay, script-only loops and warm handoffs. Runtime activation uses only existing supported controls.
+
+**Tech Stack:** Bun, TypeScript, pinned Claude Agent SDK 0.3.316, existing SQLite ledger; no new service or dependency expected.
+
+**Spec:** `docs/superpowers/specs/2026-11-10-claude-token-efficiency-design.md`.
+
+## Global constraints
+
+- Seven logical local commits on `dev`; no push, merge, CI launch/retry, restart or deployment.
+- No `.env`, secret or credential-bearing live-config reads; no other-project writes or indexing.
+- Preserve all existing authentication/network/console WIP; parent reviews staged hunks before each commit.
+- Do not weaken tests, verification, publication permissions, source fences or safe handoff rules.
+- Final `bunx tsc --noEmit` and `bun test` must pass. Execute in an isolated local verification snapshot if shared-tree tests would conflict; suppress Bun dotenv autoload.
+- Skill sets and MEMORY changes are proposals only.
+
+## Review focus
+
+1. Native 1M models still use 1M after removing a tag: assert effective per-run environment and window handling (step 2).
+2. Model-only existing profiles erase newly explicit effort: test merge and override precedence (step 3).
+3. Unknown capacity or dirty work at 200k: handoff safely or defer, never discard work (step 4).
+4. Failed, interrupted or huge output loses decisive evidence: preserve status and full readable artifact; test actual SDK hook response (step 6).
+5. Empty replay cohorts or cumulative audit deltas masquerade as quality/savings proof: reject unavailable verdicts and mark estimates (steps 1 and 7).
+
+## Ownership and sequencing
+
+Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine/dispatch.ts`, `src/engine/session-runner.ts`, `src/engine/worker-profile.ts` integration. A focused worker can own the new output leaf/tests or preload inventory/tests, but edits to shared files return as a patch for parent integration. Design documents and ADR-0108 are this planner's only edits. Do not commit the existing staged index wholesale.
+
+### Step 1 — Baseline, safe controls and carrier evidence
+
+**Files:** existing `tools/claude-token-audit.ts`, `tests/claude-token-audit.test.ts`, `docs/loops/disk-cleanup-script.example.json`, `tests/disk-cleanup-script.test.ts`, `tools/create-loop.ts`, `tools/replay.ts`; document results in `docs/claude-efficiency.md`. Include this spec/plan/ADR in the first logical commit.
+
+**Interfaces:** existing loop `--update`; replay cohort/report CLI and admin batch surface. No direct ledger SQL. Prefer an existing config writer; if absent, the parent’s authorized opaque atomic targeted patch must preserve every unrelated field and never emit contents.
+
+- [x] Capture `git status --short`, staged/unstaged diff inventories and base SHA. Identify unrelated WIP and record the parent-owned staging strategy.
+- [ ] Run requested baseline audit from 2026-11-06 with JSON output, dotenv autoload disabled; preserve a timestamped local artifact. Run baseline typecheck and full suite once, saving diagnostics to distinguish existing failures.
+- [x] Run audit and cleanup fixtures; add a failing regression only if an uncovered boundary is discovered. Required fixture assertions: skip clean; run Tier A on check exit 1; check fault never runs cleanup; propagate cleanup failure; print Tier B artifact first.
+- [x] Resolve supported secret-safe config access and live ledger/build compatibility without opening forbidden files. Set observe only when supported; otherwise record exact pending access.
+- [x] Apply an enabled host copy of cleanup input with `tools/create-loop.ts --update`; verify the effective definition and lack of an AI prompt. Do not execute arbitrary cleanup as a test.
+- [ ] Prepare representative eligible replay entries and run paired brief/system batches through supported controls. Preserve outcomes and compare per-order verdict/tokens/interventions/time before enabling system. If unavailable, leave carrier unchanged and record evidence; do not block independent build steps.
+- [x] Amend evidence/docs with actual completed actions, unresolved runtime prerequisites and rollback values; run focused tests and commit only reviewed step-1 hunks as `chore: establish Claude efficiency baseline and safe controls`.
+
+### Step 2 — Default 200k capability, explicit big/planner exceptions
+
+**Files:** `src/config.ts`, `src/engine/model-resolver.ts`, `src/engine/worker-profile.ts`, `src/engine/session-runner.ts`, `src/engine/context-meter.ts` and call sites needed for session capability; `config.example.json`, `docs/CONFIG.md`, `docs/sdk-notes.md`; existing profile/runner/context-meter tests.
+
+**Interfaces:** validated `workerContext` from spec; optional `RunDeps.orderSize`; existing SDK `env` and agent `autoCompactWindow`. Add optional run/session capability metadata at the existing context-reading seam rather than inventing model facts.
+
+- [ ] Write failing cases: untagged native model ordinary query gets disable-1M=1; big query uses configured capability; invalid values use 200k safety default; planner cannot lift a 200k parent; helpers within big parent target 200k; same canonical model has distinct session window facts; Codex fields unchanged.
+- [ ] Run the focused profile/runner/context tests and confirm the new assertions fail for the intended missing policy.
+- [ ] Implement config validation and per-query environment after existing environment merging; keep alias pinning and auth/network routing. Remove gratuitous default `[1m]` pin. Forward explicit order size at dispatch's existing effective-size boundary.
+- [ ] Verify the documented false value for the 1M-disable variable and capture SDK capability evidence. Do not substitute a hand-edited model-window map for a real launch setting.
+- [ ] Document configured/actual capability and the planner process limitation; run focused tests and typecheck, then commit `feat: default Claude workers to 200k context`.
+
+### Step 3 — Sonnet small/standard leads and explicit effort
+
+**Files:** `src/config.ts`, `src/engine/worker-profile.ts`, `src/engine/dispatch.ts` and size-bearing project/loop call sites; `config.example.json`, `docs/CONFIG.md`; `tests/worker-profile.test.ts`, `tests/dispatch.test.ts`, existing config and runner tests.
+
+**Interfaces:** `WorkerProfile.bySize?: Partial<Record<OrderSize, { model?: string; effort?: EffortLevel }>>`; `RunDeps.orderSize` from step 2. `profileDeps` remains the single policy resolver.
+
+- [ ] Write table tests for quick=Sonnet/medium, standard=Sonnet/high, big=Opus/high, planner=Opus/max and review=Opus/high, plus explicit call/path/size overrides and unsized 200k behavior.
+- [ ] Add failures for a model-only config retaining explicit effort, invalid effort, customer firewall, native Codex behavior and governed fallback preserving authentication/environment.
+- [ ] Run focused tests red; implement precedence from spec without leaking shipped defaults into the explicit-override tier. Preserve profile skills, bounds and W4 controls when merging.
+- [ ] Add escalation tests: missing-size/wasRunning fallback alone does not authorize 1M; genuine quick/standard-to-big escalation requests an existing safe continuation and relaunches on Opus; dirty work defers safely. Confirm SDK receives effective model/effort and no live query is switched mid-run.
+- [ ] Run focused tests and typecheck; commit `feat: select Claude lead model and effort by order size`.
+
+### Step 4 — Absolute 200k checkpoint with existing continuity
+
+**Files:** `src/engine/context-policy.ts`, `src/engine/context-meter.ts`, `src/config.ts`, existing checkpoint watch/call sites; `tests/context-policy.test.ts`, existing context-meter/session-runner-context/dispatch tests; `docs/CONFIG.md`, `config.example.json`.
+
+**Interfaces:** `ContextPolicyCfg.checkpointTokens`; `ContextSignals.contextTokens?`; `ContextReason` includes `absolute-checkpoint`; `decideContext` keeps its API.
+
+- [ ] Write boundary tests for 199999/200000 tokens on a 1M session, earlier ratio checkpoints on 200k, zero disable, invalid input, known count with unknown capacity, and missing count fail-open.
+- [ ] Add continuity tests for dirty tree, pending helpers, note-write failure/recovery and exactly one continuation. Assert no new hard abort or discard occurs.
+- [ ] Run tests red; thread measured count through all three readers and add the absolute handoff reason to the existing decision function. Preserve emergency and stale-resume behavior.
+- [ ] Run context and relevant dispatch integration tests; document interaction with ratios and rollback via zero; commit `feat: checkpoint large Claude contexts at safe 200k boundaries`.
+
+### Step 5 — Quick orders may implement inline
+
+**Files:** `src/engine/standing-rules.ts`, `src/engine/worker-profile.ts`, `docs/adr/0083-opus-lead-sonnet-implementer.md`; `tests/standing-rules.test.ts`, `tests/size-briefs.test.ts`, `tests/brief-carrier.test.ts`, `tests/brief-ceilings.test.ts`, `tests/worker-profile.test.ts`.
+
+**Interfaces:** existing quick workflow and SDK agent description. No new agent framework.
+
+- [ ] Write a failing test that a quick launch has no unconditional mandatory-implementer instruction in either carrier or the helper description; standard/big ownership and review requirements remain.
+- [ ] Run tests red; amend instruction text and ADR-0083 with the newer operator decision. Preserve helper availability and all security/publication text.
+- [ ] Run all brief/rule/profile focused tests including ceilings; commit `perf: allow quick Claude orders to implement inline`.
+
+### Step 6 — Compact output before it reaches Claude
+
+**Files:** create `src/engine/worker-tool-output.ts`, `tests/worker-tool-output.test.ts`; modify parent-owned `src/config.ts`, `src/engine/worker-profile.ts`, `src/engine/session-runner.ts` and runner tests; update `docs/CONFIG.md`, `docs/sdk-notes.md`, `config.example.json`.
+
+**Interfaces:** `WorkerToolOutputCfg` from spec; pure `compactToolOutput(toolName: string, toolInput: unknown, toolResponse: unknown, cfg: WorkerToolOutputCfg): { changed: false } | { changed: true; output: unknown; original: string }`; an async artifact writer plus synchronous-in-SDK-flow hook awaits writing before returning `updatedToolOutput`.
+
+- [ ] Write tests for native `bun test --only-failures` flag insertion, duplicate flag avoidance, preserved shell arguments/pipes/redirections/quoting/tool-use markers, ambiguous command passthrough, totals/failure diagnostics retained, huge failure excerpt with full artifact, unknown shapes preserved, exit/interruption fields unchanged, Unicode boundaries, duplicate tool IDs, traversal/symlink refusal, write failure passthrough and artifact reads not recursively compacted.
+- [ ] Add runner tests calling installed SDK PostToolUse callback directly and assert bounded **returned model output**, complete readable artifact and all existing governance/stop/compact hooks still installed. Add native `bashOutputMaxChars` option assertion.
+- [ ] Run new tests red; implement the leaf and safe artifact adapter. Keep execution and permissions intact; add only the native reporter flag through the existing AST/PreToolUse composition for recognized Bun test commands. Apply only validated shape-preserving rewrites and explicit tool matchers.
+- [ ] Wire config through `profileDeps` to SDK settings/hooks; preserve existing W4 settings and helpers. Account for already file-backed SDK output instead of overwriting its evidence.
+- [ ] Run a bounded synthetic SDK probe where authorized to validate successful/failed shell, helper and background result behavior; record limitations separately from unit proof. If runtime access is unavailable, label adapter evidence accurately and avoid claiming live token savings.
+- [ ] Run focused output/runner/governor tests and typecheck; commit `perf: bound Claude tool results with recoverable full artifacts`.
+
+### Step 7 — Preload inventory, proposed skill sets and final evidence
+
+**Files:** create `tools/claude-preload-audit.ts`, `tests/claude-preload-audit.test.ts`; update `docs/claude-efficiency.md` with inventory, proposal, per-size estimates and final audit/gate results. Reuse `src/engine/memory-dir.ts` and auto-memory load-prefix rules when safe to import.
+
+**Interfaces:** explicit input roots, metadata-only JSON output, no config loader; token estimate clearly separate from measured bytes and actual SDK prompt usage.
+
+- [ ] Write tests for duplicate/symlink files, description-only vs full skill content accounting, MEMORY loaded-prefix sizing, unreadable files and refusal to ingest secret/settings paths.
+- [ ] Run tests red; implement read-only inventory. Measure available project/global instruction and skill metadata without dumping content or changing configuration.
+- [ ] Propose concrete per-project skill sets from installed names; retain security/design/TDD/review and explain on-demand discovery. Apply nothing.
+- [ ] Repeat the exact requested transcript audit window with dotenv autoload disabled, save local JSON and compare only valid metrics. Produce per-size before/after or explicitly estimated/unavailable values, including helpers/recovery/retries/review and quality outcomes.
+- [ ] Run `bunx tsc --noEmit` and `bun test` on the complete final local state. Reproduce and fix genuine failures using existing code without weakening checks; parent reviews any prerequisite WIP repair before staging. Reuse passing checks unless subsequent edits invalidate them.
+- [ ] Self-review all seven requirements and inspect the staged diff; commit `docs: report Claude preload and verified-order efficiency evidence`. Final report includes seven commit IDs, commands/results, actual runtime activations and unresolved host prerequisites. State built-on-dev status and no publication/restart.
+
+## Open execution facts, not permission gates
+
+The design cannot establish the available host config writer, eligible replay cohort, live ledger schema, SDK runtime probe access or effective preload from source alone. Resolve these through supported controls; if unavailable, report the precise pending activation/evidence and finish authorized independent code. Never equate unit parity with actual paired replay or force a prohibited restart to satisfy a rollout checklist.
+
+
+## Execution evidence
+
+Preparation checkpoint `4ca66c9` preserves the reviewed pre-existing auth and governed-network work separately. Step 1 audit/cleanup fixtures: 8 pass, 0 fail, `/tmp/neo-efficiency-step1-focused.log`. Requested audit completed exit 0, `/tmp/neo-efficiency-baseline-audit.json`; durable aggregate evidence is `docs/claude-efficiency-baseline-2026-11-10.json`. The full baseline test command was interrupted by sandbox localhost denial; no completed full-suite total is claimed. Safe stored observe config and script-only enabled cleanup were applied without restart. Replay has two eligible entries but no available admin execution route; carrier remains `brief`. Runtime evidence/details and rollback values are recorded in `docs/claude-efficiency.md`. Operator research input `a.txt` remains untouched/untracked.
+
+Step 1 final carrier/audit/cleanup fixtures: 31 pass, 0 fail, 1,357 assertions, `/tmp/neo-efficiency-step1-final.log`. These establish fixture behavior and rule-carrier contracts, not paired live replay equivalence.
