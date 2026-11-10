@@ -53,6 +53,19 @@ test("each bad value keeps its default with one warning", () => {
   expect(w.some((m) => m.includes("deploy.startWithinMs"))).toBe(true);
 });
 
+test("startWithinMs 0 disables the approved-row expiry without a warning", () => {
+  const { w, warn } = collect();
+  expect(readDeployCfg({ startWithinMs: 0 }, warn).startWithinMs).toBe(0);
+  expect(w).toEqual([]);
+});
+
+test.each([-1, 1.5, NaN, Infinity, "0", null])("invalid startWithinMs %p keeps the default with one field warning", (startWithinMs) => {
+  const { w, warn } = collect();
+  expect(readDeployCfg({ startWithinMs }, warn).startWithinMs).toBe(1_800_000);
+  expect(w).toHaveLength(1);
+  expect(w[0]).toContain("deploy.startWithinMs");
+});
+
 test("policy: unknown enum and non-array list keep defaults with one warning each", () => {
   const { w, warn } = collect();
   const p = readPolicyCfg({ prodRules: "maybe", prodShellFolders: "/srv", browserTools: [1], observeEventEveryMs: -1 }, warn);

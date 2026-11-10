@@ -37,6 +37,11 @@ describe("cardText worker text", () => {
 });
 
 describe("cardText", () => {
+  test("zero start deadline says approval has no automatic start deadline on Telegram", () => {
+    const text = cardText(row(), NOW, { ...ctx, startWithinMs: 0 });
+    expect(text).toContain("Approval has no automatic start deadline.");
+    expect(text).not.toContain("or it expires");
+  });
   test("normal card has every §8.3 line with isolates", () => {
     const t = cardText(row(), NOW, ctx).split("\n");
     expect(t).toEqual([
@@ -132,12 +137,18 @@ describe("cardButtons and callbacks", () => {
 });
 
 describe("cardView", () => {
+  test("zero start deadline uses the no-deadline catalogue key on the web", () => {
+    const lines = cardView(row(), NOW, { ...ctx, startWithinMs: 0 }).lines;
+    expect(lines).toContainEqual({ key: "deploy.card.noStartDeadline", params: {} });
+    expect(lines.some((line) => line.key === "deploy.card.startBy")).toBe(false);
+  });
   test("keys and params only, no isolates, buttons as keys", () => {
     const v = cardView(row(), NOW, ctx);
     expect(v.lines.every((l) => l.key.startsWith("deploy.card."))).toBe(true);
     expect(JSON.stringify(v)).not.toContain("⁦");
     expect(v.buttons).toEqual([{ action: "approve", key: "deploy.card.button.approve" }, { action: "reject", key: "deploy.card.button.reject" }]);
     expect(v.hash).toBe(row().manifestHash.slice(0, 12));
+    expect(v.lines).toContainEqual({ key: "deploy.card.startBy", params: { minutes: 30 } });
     expect(v.lines.find((l) => l.key === "deploy.card.fromTo")!.params).toMatchObject({ from: "1a2b3c4", to: "9f8e7d6", commits: 12, liveSince: "2 Nov" });
     expect(cardView(row({ breakGlass: true }, { breakGlass: { reason: "x", skips: ["a"] } }), NOW).lines[0]!.key).toBe("deploy.card.breakGlass");
   });

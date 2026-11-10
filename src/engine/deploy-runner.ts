@@ -24,6 +24,10 @@ import { OPERATOR_ACTIONS, operatorAnswer, reconcileAtBoot, stepAll } from "./de
 import type { ResolvedImage } from "./oci-client";
 import type { ProjectRegistry } from "./project-registry";
 import type { VerifyHub } from "./verify-hub";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
+
+const t = translator(EN);
 
 export interface ProposeInput {
   project: string; env: Environment; ref?: string; services?: string[]; kind?: DeployKind; reason: string;
@@ -635,7 +639,7 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     }
     // approve / confirm
     if (row.state !== "proposed") return no(`Deploy #${id} is ${row.state}; nothing to approve.`);
-    // No step starts while frozen: an approval taken now would only expire. Refuse it and say how to go on.
+    // No step starts while frozen. Refuse approval and say how to go on.
     if (frozen() || ledger.hostRow(row.host)?.frozen) {
       return no("Deploys are frozen, so nothing can be approved now. Lift it with /deploy resume (or clear the host), then tap again.");
     }
@@ -658,7 +662,10 @@ export function createDeployRunner(d: DeployRunnerDeps): DeployRunnerWithIdle {
     if (!ok) return no(`Deploy #${id} was already handled.`);
     stateEvent(row, "proposed", "approved", { by, ref: a.ref });
     await editCard(id);
-    return { ok: true, text: `Deploy #${id} is approved. It starts within ${Math.round(d.cfg().startWithinMs / 60_000)} min or it expires.` };
+    const startWithinMs = d.cfg().startWithinMs;
+    const deadline = startWithinMs === 0 ? t("deploy.card.noStartDeadline")
+      : t("deploy.card.approvedStartBy", { minutes: Math.round(startWithinMs / 60_000) });
+    return { ok: true, text: `${t("deploy.card.approved", { id })} ${deadline}` };
   }
 
   return {

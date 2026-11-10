@@ -7,6 +7,10 @@ import { ltrIsolate as ltr, stripControl } from "./bidi";
 import type { DeployRow } from "./ledger";
 import type { CompatEntry, DeployState } from "./deploy-types";
 import { TELEGRAM_MAX } from "./format";
+import { translator } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
+
+const t = translator(EN);
 
 export type CardAction = "approve" | "reject" | "confirm" | "rollback" | "rollbackConfirm" | "keep" | "handled" | "retry";
 
@@ -144,7 +148,8 @@ export function cardText(row: DeployRow, _now: number, ctx?: CardContext): strin
   const inc = m.cause?.incidentId !== undefined ? ` (incident ${ltr(`#${m.cause.incidentId}`)})` : "";
   out.push(`Proposed by ${cap(row.proposedBy, 60)}${by}: "${cap(m.reason)}"${inc}`);
   if (row.state === "proposed" && ctx?.startWithinMs !== undefined) {
-    out.push(`It starts within ${ltr(Math.round(ctx.startWithinMs / 60_000))} min of your tap, or it expires.`);
+    out.push(ctx.startWithinMs === 0 ? t("deploy.card.noStartDeadline")
+      : t("deploy.card.startBy", { minutes: ltr(Math.round(ctx.startWithinMs / 60_000)) }));
   }
   if (row.state !== "proposed") out.push(`State: ${row.state}${row.step ? ` (${row.step})` : ""}`);
   const text = out.join("\n");
@@ -189,7 +194,10 @@ export function cardView(row: DeployRow, _now: number, ctx?: CardContext): Deplo
   add("proposedBy", { by: cap(row.proposedBy, 60), reason: cap(m.reason),
     ...(row.threadId !== undefined ? { thread: row.threadId } : {}),
     ...(m.cause?.incidentId !== undefined ? { incident: m.cause.incidentId } : {}) });
-  if (row.state === "proposed" && ctx?.startWithinMs !== undefined) add("startBy", { minutes: Math.round(ctx.startWithinMs / 60_000) });
+  if (row.state === "proposed" && ctx?.startWithinMs !== undefined) {
+    if (ctx.startWithinMs === 0) add("noStartDeadline");
+    else add("startBy", { minutes: Math.round(ctx.startWithinMs / 60_000) });
+  }
   if (row.state !== "proposed") add("state", { state: row.state, ...(row.step ? { step: row.step } : {}) });
   return {
     id: row.id, project: row.project, env: row.env, host: row.host, kind: m.kind, state: row.state, hash: hash12(row),

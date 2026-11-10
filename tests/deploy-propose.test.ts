@@ -389,12 +389,20 @@ describe("approval (spec 8.3; AC 5.5.5)", () => {
   test("approve records who and when; a second tap is refused; a final row is refused", async () => {
     const r = await h.runner.answer(id, ans(id));
     expect(r.ok).toBe(true);
+    expect(r.text).toBe(`Deploy #${id} is approved. It starts within 30 min or it expires.`);
     const row = h.ledger.deployById(id)!;
     expect(row).toMatchObject({ state: "approved", approvedBy: "telegram:42", approvedRef: "cb1", approvedAt: NOW });
     expect((await h.runner.answer(id, ans(id, { ref: "cb2" }))).ok).toBe(false);
     expect(h.ledger.deployById(id)!.approvedRef).toBe("cb1");
     const rej = await h.runner.answer(id, ans(id, { action: "reject" }));
     expect(rej.ok).toBe(false);
+  });
+  test.each(["telegram", "web"] as const)("zero start deadline approval confirmation on %s promises no expiry", async (surface) => {
+    h.cfg.startWithinMs = 0;
+    const result = await h.runner.answer(id, ans(id, { surface }));
+    expect(result).toEqual({ ok: true, text: `Deploy #${id} is approved. Approval has no automatic start deadline.` });
+    expect(result.text).not.toContain("or it expires");
+    expect(h.ledger.deployById(id)!.state).toBe("approved");
   });
   test("approve while the deploy is frozen is refused with a clear reply, and the row stays proposed (review 23)", async () => {
     h.runner.freeze(true, "neo");

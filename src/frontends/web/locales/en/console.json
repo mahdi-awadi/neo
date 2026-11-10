@@ -588,6 +588,9 @@
       "thread": " (thread {{thread}})",
       "incident": " (incident {{incident}})",
       "startBy": "It starts within {{minutes}} min of your tap, or it expires.",
+      "noStartDeadline": "Approval has no automatic start deadline.",
+      "approved": "Deploy #{{id}} is approved.",
+      "approvedStartBy": "It starts within {{minutes}} min or it expires.",
       "state": "State: {{state}}{{step}}",
       "step": " ({{step}})",
       "button": {

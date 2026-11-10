@@ -119,7 +119,7 @@ export function readDeployCfg(raw: unknown, warn: Warn): DeployCfg {
   const s = sub(r.ssh) ?? {}, h = sub(r.heartbeat) ?? {}, v = sub(r.verify) ?? {}, l = sub(r.logs) ?? {}, o = sub(r.oci) ?? {}, a = sub(r.audit) ?? {};
   return {
     enabled: b(r, "enabled", d.enabled),
-    startWithinMs: n1(r, "startWithinMs", d.startWithinMs),
+    startWithinMs: n0(r, "startWithinMs", d.startWithinMs),
     proposalTtlMs: n0(r, "proposalTtlMs", d.proposalTtlMs),
     statusFreshMs: n1(r, "statusFreshMs", d.statusFreshMs),
     jobPollMs: n1(r, "jobPollMs", d.jobPollMs),

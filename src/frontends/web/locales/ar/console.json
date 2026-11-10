@@ -588,6 +588,9 @@
       "thread": " (المحادثة {{thread}})",
       "incident": " (الحادث {{incident}})",
       "startBy": "يبدأ خلال {{minutes}} دقيقة من نقرتك وإلا تنتهي مهلته.",
+      "noStartDeadline": "ليس للموافقة مهلة تلقائية لبدء النشر.",
+      "approved": "تمت الموافقة على النشر #{{id}}.",
+      "approvedStartBy": "يبدأ خلال {{minutes}} دقيقة وإلا تنتهي مهلته.",
       "state": "الحالة: {{state}}{{step}}",
       "step": " ({{step}})",
       "button": {

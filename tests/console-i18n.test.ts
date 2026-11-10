@@ -41,6 +41,17 @@ const EN = leaves(en);
 const AR = leaves(ar);
 const placeholders = (s: string) => [...s.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]).sort();
 
+test("deploy approval without a start deadline has English and Arabic catalogue wording", () => {
+  const english = createConsoleI18n("en");
+  const arabic = createConsoleI18n("ar");
+  expect(english.t("deploy.card.noStartDeadline")).toBe("Approval has no automatic start deadline.");
+  expect(arabic.t("deploy.card.noStartDeadline")).toBe("ليس للموافقة مهلة تلقائية لبدء النشر.");
+  expect(english.t("deploy.card.approved", { id: 42 })).toBe("Deploy #42 is approved.");
+  expect(arabic.t("deploy.card.approved", { id: 42 })).toBe("تمت الموافقة على النشر #42.");
+  expect(english.t("deploy.card.approvedStartBy", { minutes: 30 })).toBe("It starts within 30 min or it expires.");
+  expect(arabic.t("deploy.card.approvedStartBy", { minutes: 30 })).toBe("يبدأ خلال 30 دقيقة وإلا تنتهي مهلته.");
+});
+
 test("catalogue parity: every key in en is in ar and the reverse, none empty, same placeholders", () => {
   expect([...AR.keys()].sort()).toEqual([...EN.keys()].sort());
   for (const [k, v] of EN) {

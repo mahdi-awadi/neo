@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OP_ID_RE } from "../src/engine/deploy-protocol";
+import { readDeployCfg } from "../src/engine/deploy-cfg";
 import { DEPLOY_STATES, type DeployManifest, type DeployState, type HealthSample, type WindowVerdict } from "../src/engine/deploy-types";
 import {
   canTransition, FAIL_CLOSED_DEPS, FINAL_STATES, nextAction, opIdFor, revisionMatches, TRANSITIONS, type MachineAction, type MachineCfg, type MachineDeps,
@@ -64,7 +65,10 @@ describe("approved", () => {
     expect(a).toMatchObject({ do: "move", to: "expired" });
   });
   test("startWithinMs 0 never expires", () => {
-    expect(nextAction(row(), facts({ now: 9e12 }), { ...cfg, startWithinMs: 0 })).toEqual({ do: "preflight" });
+    const warnings: string[] = [];
+    const configured = readDeployCfg({ startWithinMs: 0 }, (message) => warnings.push(message));
+    expect(nextAction(row(), facts({ now: 9e12 }), configured)).toEqual({ do: "preflight" });
+    expect(warnings).toEqual([]);
   });
   test("a missing approval time expires the row, never starts it", () => {
     expect(nextAction(row({ approvedAt: undefined }), facts(), cfg)).toMatchObject({ do: "move", to: "expired" });
