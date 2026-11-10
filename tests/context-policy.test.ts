@@ -710,3 +710,32 @@ for (const body of ["", "not json\n", '{"type":"user","message":{"content":"hi"}
   writeFileSync(join(path, "sdk.jsonl"), body);
   expect(sessionContext(folder, "sdk", { projectsDir }).contextTokens).toBeUndefined();
 });
+
+for (const boundary of ["resume", "settled", "checkpoint"] as const) test(`absolute checkpoint exact measured boundary at ${boundary}`, () => {
+  const cfg = { ...CFG, checkpointTokens: 200000 };
+  for (const count of [199999, 200000, 250000]) {
+    const got = decideContext({ occupancy: count / 1000000, contextTokens: count, windowKnown: true, turns: 1, ageMs: 0, idleMs: 0 }, cfg, Infinity, { boundary });
+    expect(got.verdict).toBe(count >= 200000 ? "handoff" : "keep");
+    if (count >= 200000) expect(got.reason).toBe("absolute-checkpoint");
+  }
+});
+
+test("absolute checkpoints use count independently of capacity and preserve earlier ratio decisions", () => {
+  const cfg = { ...CFG, sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, checkpointTokens: 200000 };
+  const sig = { occupancy: .2, contextTokens: 200000, windowKnown: false, turns: 1, ageMs: 0, idleMs: 0 };
+  expect(decideContext(sig, cfg, Infinity, { boundary: "checkpoint" }).reason).toBe("absolute-checkpoint");
+  expect(decideContext({ ...sig, occupancy: .6, contextTokens: 120000, windowKnown: true }, cfg, Infinity, { boundary: "checkpoint" }).reason).toBe("heavy");
+  expect(decideContext({ ...sig, occupancy: .9, windowKnown: true }, cfg, Infinity, { boundary: "resume" }).verdict).toBe("clear");
+  expect(decideContext({ ...sig, occupancy: .4, idleMs: 500, windowKnown: true }, cfg, 100, { boundary: "resume" }).reason).toBe("stale-resume");
+  expect(decideContext(sig, { ...cfg, checkpointTokens: 0 }, Infinity).verdict).toBe("keep");
+  for (const contextTokens of [undefined, NaN, -1, Infinity]) expect(decideContext({ ...sig, contextTokens }, cfg, Infinity).verdict).toBe("keep");
+});
+
+test("absolute safety fails closed on missing or failed git reads while historical ratio safety remains unchanged", async () => {
+  const { handoffDeferred } = await import("../src/engine/context-policy");
+  const ledger = openLedger(":memory:");
+  for (const uncommitted of [() => undefined, () => { throw new Error("git unavailable"); }]) {
+    expect(handoffDeferred("/fixture-unavailable", { verdict: "handoff", band: "healthy", reason: "absolute-checkpoint" }, { ledger, boundary: "settled", occupancy: .2, uncommitted })).toBe(true);
+    expect(handoffDeferred("/fixture-unavailable", { verdict: "handoff", band: "healthy", reason: "above-sweet-spot" }, { ledger, boundary: "settled", occupancy: .7, uncommitted })).toBe(false);
+  }
+});

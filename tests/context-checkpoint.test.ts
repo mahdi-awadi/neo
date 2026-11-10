@@ -208,3 +208,80 @@ test("helper commit and TodoWrite frames cannot arm the parent checkpoint", () =
   commit(w, "parent-commit");
   expect(w.armed()).toBeDefined();
 });
+
+for (const windows of [{ [OPUS]: 1000000 }, {}] as Array<Record<string, number>>) test(`absolute count arms at a clean safe point with ${Object.keys(windows).length ? "known" : "unknown"} capacity`, () => {
+  const { w } = watch({ cfg: { checkpointTokens: 200000, checkpointPct: 1 }, windows });
+  w.onUsage(OPUS, usage(199999)); commit(w, "before");
+  expect(w.armed()).toBeUndefined();
+  w.onUsage(OPUS, usage(200000)); commit(w, "exact");
+  expect(w.armed()?.decision).toMatchObject({ verdict: "handoff", reason: "absolute-checkpoint" });
+});
+
+test("absolute count never arms from absent/invalid/helper usage, helper tools/results, dirty work or pending helper boundaries", () => {
+  for (const context of [{}, { input_tokens: -1 }, { input_tokens: NaN }, { input_tokens: Number.MAX_VALUE, cache_read_input_tokens: Number.MAX_VALUE }] as Array<Record<string, number>>) {
+    const { w } = watch({ cfg: { checkpointTokens: 200000 } });
+    w.onUsage(OPUS, context); commit(w, "absent");
+    expect(w.armed()).toBeUndefined();
+  }
+  const { w } = watch({ cfg: { checkpointTokens: 200000 } });
+  w.onUsage(OPUS, usage(250000), false); commit(w, "helper-usage");
+  expect(w.armed()).toBeUndefined();
+  w.onUsage(OPUS, usage(250000), true);
+  w.onToolUse("helper", "Bash", { command: "git commit -m helper" }, false);
+  w.onToolResult("helper", false, false);
+  expect(w.armed()).toBeUndefined();
+  w.onToolUse("main", "Bash", { command: "git commit -m main" }, true);
+  w.onToolResult("main", false, false);
+  expect(w.armed()).toBeUndefined();
+  w.onToolResult("main", false, true);
+  expect(w.armed()?.decision.reason).toBe("absolute-checkpoint");
+  for (const uncommitted of [["owned.ts"], undefined]) {
+    const dirty = watch({ cfg: { checkpointTokens: 200000 }, uncommitted });
+    dirty.w.onUsage(OPUS, usage(200000)); commit(dirty.w, "dirty");
+    expect(dirty.w.armed()).toBeUndefined();
+  }
+});
+
+test("pending foreground and background helpers hold parent checkpoints until completion and a new parent boundary", () => {
+  for (const background of [false, true]) {
+    const { w } = watch({ cfg: { checkpointTokens: 200000 } });
+    w.onUsage(OPUS, usage(250000), true);
+    w.onToolUse("helper", "Agent", { run_in_background: background }, true);
+    if (background) w.onToolResult("helper", false, true, "Async agent launched successfully."); // receipt can precede task_started
+    commit(w, "while-pending");
+    expect(w.pending()).toBe(true);
+    expect(w.armed()).toBeUndefined();
+    w.onTask({ subtype: "task_started", task_id: "t1", tool_use_id: "helper", task_type: "local_agent" });
+    w.onToolResult("helper", false, true);
+    expect(w.pending()).toBe(true);
+    w.onTask({ subtype: "task_notification", task_id: "t1", tool_use_id: "helper", status: "completed" });
+    expect(w.armed()).toBeUndefined(); // a helper's completion never becomes a parent checkpoint
+    expect(w.pending()).toBe(false);
+    commit(w, "after-completion");
+    expect(w.armed()?.decision.reason).toBe("absolute-checkpoint");
+  }
+});
+
+test("ordinary Bash diagnostic background phrases cannot forge pending helper receipts", () => {
+  const { w } = watch({ cfg: { checkpointTokens: 200000 } });
+  w.onUsage(OPUS, usage(250000));
+  w.onToolUse("log", "Bash", { command: "cat test.log" });
+  w.onToolResult("log", false, true, "diagnostic: async agent running in background was logged yesterday");
+  expect(w.pending()).toBe(false);
+  commit(w, "safe");
+  expect(w.armed()?.decision.reason).toBe("absolute-checkpoint");
+});
+
+test("terminal helper notification before its receipt cannot resurrect pending work", () => {
+  const { w } = watch({ cfg: { checkpointTokens: 200000 } });
+  w.onUsage(OPUS, usage(250000));
+  w.onToolUse("helper", "Agent", { run_in_background: true });
+  w.onTask({ subtype: "task_started", task_id: "fast", tool_use_id: "helper", task_type: "local_agent" });
+  w.onTask({ subtype: "task_notification", task_id: "fast", tool_use_id: "helper", status: "completed" });
+  w.onToolResult("helper", false, true, "Async agent launched successfully.");
+  w.onTask({ subtype: "task_started", task_id: "fast", tool_use_id: "helper", task_type: "local_agent" });
+  expect(w.pending()).toBe(false);
+  expect(w.armed()).toBeUndefined();
+  commit(w, "after");
+  expect(w.armed()?.decision.reason).toBe("absolute-checkpoint");
+});

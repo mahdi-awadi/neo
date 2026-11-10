@@ -977,12 +977,20 @@ export async function dispatchToProject(
           hooks.onRefused?.("worker_transition");
           return "Not started: worker selection transition is waiting for a safe handoff.";
         }
-        if (transition.kind === "handoff") {
+        const checkpointDecision = transition.kind === "keep" && deps.contextPolicy
+          ? decideContext(sig, deps.contextPolicy, effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW), deps.contextPolicy), { boundary: "resume" })
+          : undefined;
+        const absolute = checkpointDecision?.reason === "absolute-checkpoint";
+        if (absolute && (wasRunning || dirty === undefined || dirty.length > 0 || !previous)) {
+          hooks.onRefused?.("worker_transition");
+          return "Not started: the absolute context checkpoint is waiting for a safe continuity note.";
+        }
+        if (transition.kind === "handoff" || absolute) {
           const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
             status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
           await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, {
             registry: deps.registry, ledger: deps.ledger, requireContinuity: true,
-            decision: { verdict: "handoff", band: "healthy", reason: transition.reason },
+            decision: transition.kind === "handoff" ? { verdict: "handoff", band: "healthy", reason: transition.reason } : checkpointDecision,
             runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), boundary: "resume",
           });
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
@@ -1306,7 +1314,9 @@ export async function dispatchToProject(
       try {
         const sig = measureGate(gatedResume, policy);
         const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
-        const decision = decideContext(sig, policy, ttlMs, { boundary: "resume" });
+        // Absolute resume checkpoints were decided before onLaunched for this frozen query.
+        // Facts becoming available during indexing are governed at its next safe live boundary.
+        const decision = decideContext(sig, { ...policy, checkpointTokens: 0 }, ttlMs, { boundary: "resume" });
         const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: gatedResume });
         if (deferred) {
           // uncommitted work: keep resuming (ADR-0021)
@@ -1330,7 +1340,7 @@ export async function dispatchToProject(
         }
         // "keep" leaves gatedResume unchanged.
       } catch {
-        // context-policy is best-effort observer work — fail OPEN, keep the original resume id.
+        // Historical ratio observations retain their fail-open contract; absolute preflight already accepted this selection.
       }
     }
 
@@ -1399,6 +1409,7 @@ export async function dispatchToProject(
             folder,
             cfg: policy,
             windows: () => contextWindows(deps.ledger, policy.windowTokensByModel, lastSessionId),
+            pendingWork: () => (runRef?.tools?.running().some((call) => call.tool === "Agent" || call.tool === "Task") ?? false) || (runRef?.tools?.liveBackground?.().length ?? 0) > 0,
             launchWindowTokens: selectedRunDeps.orderSize === "big" && selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,
             now,
             onArm: (a) => {
@@ -1946,9 +1957,10 @@ export async function dispatchToProject(
                 deps.ledger.recordToolAction({ orderId: order.id, folder, tool, label, verdict, cause: liveCause(), at: now() }),
               )
           : undefined,
+        onTask: (message) => watch?.onTask(message),
         onUsage: (model, usage, mainThread) => {
           watch?.onUsage(model, usage, mainThread);
-          probe?.onUsage();
+          if (mainThread !== false) probe?.onUsage();
         },
         onToolUse: (id, toolName, input, shellFolder, mainThread) => {
           workSinceDigest = true;
@@ -1990,7 +2002,7 @@ export async function dispatchToProject(
           }
           const hit = noProgress?.onToolResult(id, isError, text);
           if (hit) onNoProgress(hit);
-          watch?.onToolResult(id, isError, mainThread);
+          watch?.onToolResult(id, isError, mainThread, text);
           planWatch?.onToolResult(id, isError);
           guard?.onToolResult(id, isError);
         },
@@ -2075,7 +2087,7 @@ export async function dispatchToProject(
         // is queued — and not while an API retry is about to re-send it.
         onSettled: () => {
           lastActivityAt = now();
-          if (retryPending || (runRef?.queued() ?? 1) !== 0) return;
+          if (retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
           if (trailerSet && !trailerSent) {
             // The trailer finish reads git (async), then either follows up or goes on to the verification / close.
@@ -2309,7 +2321,7 @@ export async function dispatchToProject(
     // Handed off at a safe checkpoint (ADR-0021)? Then the task is not done — it continues fresh.
     const armed = tailFollowed ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
     const atCheckpoint =
-      !!armed && result.ok && !timedOut && !reloading &&
+      !!armed && result.ok && !timedOut && !reloading && !watch?.pending() &&
       !handoffDeferred(folder, armed.decision, { ledger: deps.ledger, boundary: "checkpoint", occupancy: armed.occupancy, sessionId: result.sessionId || lastSessionId });
     // Armed, but the checkpoint could not complete (work appeared after it): the worker was told to
     // stop part-way, so this is NOT a finished task — it ends as a failure that says why.
@@ -2443,11 +2455,11 @@ export async function dispatchToProject(
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };
-          const at = { ...handoffDeps, ...(armed.transition ? { requireContinuity: true } : {}), decision: armed.decision, boundary: "checkpoint" as const, next: () => sizeEnd?.requeue ? "re-queued as big — it runs again with the full flow: plan first" : "the task continues in a fresh session" };
+          const at = { ...handoffDeps, ...(armed.transition || armed.decision.reason === "absolute-checkpoint" ? { requireContinuity: true } : {}), decision: armed.decision, boundary: "checkpoint" as const, next: () => sizeEnd?.requeue ? "re-queued as big — it runs again with the full flow: plan first" : "the task continues in a fresh session" };
           // The worker wrote its note in its own context — no extra handoff turn, unless it did not.
           work = noteStamp(folder) !== noteAtArm ? Promise.resolve(completeHandoff(target, policy, at, { before: noteAtArm, occupancy: armed.occupancy })) : handoff(target, policy, at);
           if (!sizeEnd?.requeue) continuation = continuationBrief(task);
-        } else if (entry && result.ok && sid) {
+        } else if (entry && result.ok && sid && !watch?.pending()) {
           const sig = measureGate(sid, policy);
           const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
           const decision = decideContext(sig, policy, ttlMs, { boundary: "settled" });
@@ -2466,7 +2478,7 @@ export async function dispatchToProject(
                     ? planWaitTail(n.decision)
                     : "done, idle";
             };
-            work = handoff({ ...entry, sdkSessionId: sid }, policy, { ...handoffDeps, decision, boundary: "settled", next });
+            work = handoff({ ...entry, sdkSessionId: sid }, policy, { ...handoffDeps, ...(decision.reason === "absolute-checkpoint" ? { requireContinuity: true } : {}), decision, boundary: "settled", next });
           }
         }
         if (work) {

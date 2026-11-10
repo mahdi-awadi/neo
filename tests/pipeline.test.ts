@@ -1822,3 +1822,90 @@ test("held company resume retains dispatcher inbox and reports an undelivered wa
   expect(h.registry.get(company.id)?.status).toBe("idle");
   expect(starts).toBe(0);
 });
+
+test("absolute pipeline checkpoints ignore helper frames and wait for owned helpers before one durable continuation", async () => {
+  const { HANDOFF_SECTIONS } = await import("../src/engine/context-policy");
+  const dir = gitScratch();
+  const { f, h, base, handoffs } = sweetHarness(.1);
+  h.base.cfg.contextPolicy.checkpointTokens = 200000;
+  await handleMessage(`/open ${dir} finish all phases`, 9, base);
+  const run = f.runs[0]!.h;
+  run.onUsage?.("claude-opus-5-5", { input_tokens: 250000 }, false);
+  run.onToolUse?.("c0", "Bash", { command: "git commit -m initial" }, dir, true);
+  run.onToolResult?.("c0", false, undefined, true);
+  expect(h.ledger.listEvents({ kind: "context_checkpoint_armed" })).toHaveLength(0);
+  run.onUsage?.("claude-opus-5-5", { input_tokens: 250000 }, true);
+  run.onToolUse?.("helper", "Agent", { run_in_background: true }, dir, true);
+  run.onToolResult?.("helper", false, "Async agent launched successfully.", true);
+  run.onToolUse?.("c1", "Bash", { command: "git commit -m waiting" }, dir, true);
+  run.onToolResult?.("c1", false, undefined, true);
+  run.onSettled?.(); // even an early SDK background wait ceiling cannot discard owned work
+  expect(f.runs[0]!.closed).toBe(false);
+  expect(h.ledger.listEvents({ kind: "context_checkpoint_armed" })).toHaveLength(0);
+  run.onTask?.({ subtype: "task_started", task_id: "helper-task", tool_use_id: "helper", task_type: "local_agent" });
+  run.onTask?.({ subtype: "task_notification", task_id: "helper-task", tool_use_id: "helper", status: "completed" });
+  run.onToolUse?.("child-commit", "Bash", { command: "git commit -m child" }, dir, false);
+  run.onToolResult?.("child-commit", false, undefined, false);
+  expect(h.ledger.listEvents({ kind: "context_checkpoint_armed" })).toHaveLength(0);
+  run.onToolUse?.("c2", "Bash", { command: "git commit -m ready" }, dir, true);
+  run.onToolResult?.("c2", false, undefined, true);
+  expect(h.ledger.listEvents({ kind: "context_checkpoint_armed" })[0]?.data?.reason).toBe("absolute-checkpoint");
+  writeFileSync(neoNotePath(dir), HANDOFF_SECTIONS.map((s) => `## ${s}\nowned facts`).join("\n\n"));
+  run.onTurnComplete?.(ok("absolute-old")); run.onSettled?.();
+  f.runs[0]!.finish(ok("absolute-old"));
+  await tick(15);
+  expect(handoffs).toEqual([]);
+  expect(h.ledger.listContextEvents({ folder: dir }).filter((e) => e.verdict === "handoff")).toHaveLength(1);
+  expect(f.runs).toHaveLength(2);
+  expect(f.runs[1]!.resume).toBeUndefined();
+});
+
+test("absolute checkpoint persistence failure keeps its SDK ID and recovers into exactly one fresh continuation", async () => {
+  const { runHandoff, HANDOFF_SECTIONS, setNeoNotesDir } = await import("../src/engine/context-policy");
+  const dir = gitScratch(); const { f, h, base } = sweetHarness(.15);
+  h.base.cfg.contextPolicy.checkpointTokens = 100000;
+  const previousRoot = dirname(neoNotePath(dir));
+  const blocker = join(dir, ".git", "note-path-blocker"); writeFileSync(blocker, "file blocks directory");
+  const fullNote = HANDOFF_SECTIONS.map((section) => `## ${section}\nfinish original phases, preserving owned progress`).join("\n\n");
+  let handoffs = 0;
+  const deps = { ...base,
+    signals: (_folder: string, id: string) => ({ occupancy: id === "absolute-owned" ? .15 : 0, contextTokens: id === "absolute-owned" ? 150000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
+    handoff: async (...args: Parameters<typeof runHandoff>) => { handoffs++; await runHandoff(args[0], args[1], { ...args[2], run: async () => ({ ok: true, sessionId: "absolute-owned", summary: fullNote, costUsd: 0 }) }); },
+  };
+  try {
+    await handleMessage(`/open ${dir} finish original phases`, 9, deps);
+    const run = f.runs[0]!.h;
+    run.onUsage?.("claude-opus-5-5", { input_tokens: 150000 }, true);
+    run.onToolUse?.("ready", "Bash", { command: "git commit -m ready" }); run.onToolResult?.("ready", false);
+    expect(h.ledger.listEvents({ kind: "context_checkpoint_armed" })[0]?.data?.reason).toBe("absolute-checkpoint");
+    run.onTurnComplete?.(ok("absolute-owned")); run.onSettled?.();
+    setNeoNotesDir(join(blocker, "nested"));
+    f.runs[0]!.finish(ok("absolute-owned")); await tick(15);
+    const session = h.registry.list()[0]!;
+    expect(f.runs).toHaveLength(1);
+    expect(session.sdkSessionId).toBe("absolute-owned");
+    expect(h.ledger.listContextEvents({ folder: dir }).filter((event) => event.verdict === "handoff")).toHaveLength(0);
+    setNeoNotesDir(previousRoot); h.registry.setFocus(9, session.id, "once");
+    await handleMessage("continue original work", 9, deps); await tick();
+    expect(f.runs).toHaveLength(2);
+    expect(f.runs[1]!.resume).toBeUndefined();
+    expect(f.runs[1]!.task).toContain("finish original phases");
+    expect(handoffs).toBe(2);
+    expect(h.ledger.listContextEvents({ folder: dir }).filter((event) => event.verdict === "handoff")).toHaveLength(1);
+  } finally { setNeoNotesDir(previousRoot); }
+});
+
+test("absolute resume with explicit big target cannot warm an oversized legacy session without launch authority", async () => {
+  const dir = gitScratch(); let starts = 0; let handoffs = 0;
+  const f = fakeStart(); const h = harness({ start: (o, handlers, selected) => { starts++; return f.start(o, handlers, selected); } });
+  h.base.cfg.contextPolicy.checkpointTokens = 200000;
+  const s = h.registry.add({ id: "legacy-absolute", source: "neo", folder: dir, task: "unfinished legacy work", chatId: 9, createdAt: 0 }, 0);
+  h.registry.setSdkSessionId(s.id, "legacy-absolute-id"); h.registry.setStatus(s.id, "idle"); h.registry.setFocus(9, s.id, "once");
+  const out = await handleMessage("/full finish legacy work", 9, { ...h.base,
+    signals: () => ({ occupancy: .25, contextTokens: 250000, windowTokens: 1000000, turns: 1, ageMs: 0, idleMs: 0 }),
+    handoff: async () => { handoffs++; throw new Error("legacy context must not launch a warm turn"); },
+  });
+  expect(out).toBeNull(); expect(starts).toBe(0); expect(handoffs).toBe(0);
+  expect(h.registry.get(s.id)?.sdkSessionId).toBe("legacy-absolute-id");
+  expect(h.registry.getFocus(9)?.session.id).toBe(s.id);
+});

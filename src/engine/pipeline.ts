@@ -19,7 +19,7 @@ import { route } from "./provider-router";
 import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./session-runner";
 import { neoMcpServers, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
-import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
+import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, uncommittedIn, type DispatcherLink } from "./dispatch-report";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
@@ -332,8 +332,9 @@ async function applyContextPolicy(
     const decision: ContextDecision = transition.kind === "handoff"
       ? { verdict: "handoff", band: "healthy", reason: transition.reason }
       : decideContext(sig, policy, ttlMs, { boundary: "resume" });
+    if (decision.reason === "absolute-checkpoint" && (!previous || uncommittedIn(folder) === undefined)) return { resumeId, idleMs: sig.idleMs, held: true };
     const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId });
-    if (deferred && transition.kind === "handoff") return { resumeId, idleMs: sig.idleMs, held: true };
+    if (deferred && (transition.kind === "handoff" || decision.reason === "absolute-checkpoint")) return { resumeId, idleMs: sig.idleMs, held: true };
     if (decision.verdict === "keep" || deferred) {
       const lineCount = deps.lineCount ?? transcriptLineCount;
       const preLines = lineCount(folder, resumeId);
@@ -360,12 +361,12 @@ async function applyContextPolicy(
       registry: deps.registry,
       ledger: deps.ledger,
       runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null, restrictedWorkerNetwork: target.customerDriven === true || target.lane?.customer === true || target.order.source === "customer" }),
-      ...(transition.kind === "handoff" ? { requireContinuity: true } : {}),
+      ...(transition.kind === "handoff" || decision.reason === "absolute-checkpoint" ? { requireContinuity: true } : {}),
       decision,
       boundary: "resume",
       notify,
     });
-    if (transition.kind === "handoff" && current()) return { resumeId, idleMs: sig.idleMs, held: true };
+    if ((transition.kind === "handoff" || decision.reason === "absolute-checkpoint") && current()) return { resumeId, idleMs: sig.idleMs, held: true };
     return { resumeId: "", idleMs: 0 };
   } catch {
     return { resumeId, idleMs: 0, held: true }; // selection/measurement failures cannot authorize an incompatible launch
@@ -935,6 +936,7 @@ function startSession(
           folder,
           cfg: policy,
           windows: () => contextWindows(ledger, policy.windowTokensByModel, lastSessionId),
+          pendingWork: () => (runRef?.tools?.running().some((call) => call.tool === "Agent" || call.tool === "Task") ?? false) || (runRef?.tools?.liveBackground?.().length ?? 0) > 0,
           launchWindowTokens: runDeps.orderSize === "big" && runDeps.contextTokens === 1000000 ? 1000000 : 200000,
           now,
           onArm: (a) => {
@@ -1119,17 +1121,19 @@ function startSession(
       },
       // A turn the API refused is NOT a completed turn: the brief never ran. Wait out the throttle
       // and push the same brief back into the (still live) session instead of dropping the work.
-      onUsage: (model, usage) => {
-        watch?.onUsage(model, usage);
+      onUsage: (model, usage, mainThread) => {
+        if (mainThread === false) return;
+        watch?.onUsage(model, usage, mainThread);
         probe?.onUsage();
       },
-      onToolUse: (id, name, input, shellFolder) => {
-        watch?.onToolUse(id, name, input);
+      onToolUse: (id, name, input, shellFolder, mainThread) => {
+        watch?.onToolUse(id, name, input, mainThread);
         planWatch?.onToolUse(id, name, input, shellFolder);
-        probe?.onToolUse(id, name, input);
+        if (mainThread !== false) probe?.onToolUse(id, name, input);
       },
-      onToolResult: (id, isError) => {
-        watch?.onToolResult(id, isError);
+      onTask: (message) => watch?.onTask(message),
+      onToolResult: (id, isError, text, mainThread) => {
+        watch?.onToolResult(id, isError, mainThread, text);
         planWatch?.onToolResult(id, isError);
       },
       // A held plan speaks first (ADR-0036), then an armed context checkpoint (ADR-0021).
@@ -1203,7 +1207,7 @@ function startSession(
       if (!retryPending && (run.queued?.() ?? 0) === 0) run.close();
       return;
     }
-    if (pendingClose || retryPending || run.closed?.() === true || (run.queued?.() ?? 0) > 0) return;
+    if (pendingClose || retryPending || watch?.pending() || run.closed?.() === true || (run.queued?.() ?? 0) > 0) return;
     const armed = watch?.armed();
     let next: Omit<PendingClose, "release">;
     if (armed) {
@@ -1314,14 +1318,17 @@ function startSession(
         workClass: "interactive" as WorkClass,
         notify,
       };
-      if (info && pc?.kind === "checkpoint") {
+      if (watch?.pending()) {
+        // An SDK end while owned helpers still run cannot authorize a context reset.
+      } else if (info && pc?.kind === "checkpoint") {
         // The worker wrote its note in its own context at the checkpoint — no extra handoff turn,
         // unless it did not (then the handoff turn writes it).
         const target = { ...info, sdkSessionId: lastSessionId || info.sdkSessionId };
         const fresh = noteStamp(folder) !== noteAtArm;
+        const continuity = pc.decision.reason === "absolute-checkpoint" ? { requireContinuity: true } : {};
         handoffWork = fresh
-          ? Promise.resolve(completeHandoff(target, policy, { ...handoffDeps, decision: pc.decision, boundary: "checkpoint" }, { before: noteAtArm, occupancy: pc.occupancy ?? 0 }))
-          : handoff(target, policy, { ...handoffDeps, decision: pc.decision, boundary: "checkpoint" });
+          ? Promise.resolve(completeHandoff(target, policy, { ...handoffDeps, ...continuity, decision: pc.decision, boundary: "checkpoint" }, { before: noteAtArm, occupancy: pc.occupancy ?? 0 }))
+          : handoff(target, policy, { ...handoffDeps, ...continuity, decision: pc.decision, boundary: "checkpoint" });
       } else if (info && result.sessionId) {
         // Any other end of the run (the settle close above, an idle-close, a kill) is a task boundary.
         let decision = pc?.decision;
@@ -1331,7 +1338,7 @@ function startSession(
           const d = decideContext(sig, policy, ttlMs, { boundary: "settled" });
           if (d.verdict !== "keep" && !handoffDeferred(folder, d, { ledger, boundary: "settled", occupancy: sig.occupancy, sessionId: result.sessionId })) decision = d;
         }
-        if (decision) handoffWork = handoff(info, policy, { ...handoffDeps, decision, boundary: "settled" });
+        if (decision) handoffWork = handoff(info, policy, { ...handoffDeps, ...(decision.reason === "absolute-checkpoint" ? { requireContinuity: true } : {}), decision, boundary: "settled" });
       }
     } catch {
       // policy is an observer — never break the completion path
@@ -1346,6 +1353,7 @@ function startSession(
           .then(async () => {
             const entry = registry.get(registryId);
             if (pc?.kind !== "checkpoint" || !entry || deps.lifecycle?.draining()) return;
+            if (pc.decision.reason === "absolute-checkpoint" && entry.sdkSessionId) return; // the durable note failed; retain ownership for a later resume
             if (registry.getControl(registryId) || resuming.has(registryId)) return; // the operator already reopened it
             await resumeSession(entry, continuationBrief(), chatId, deps, now, start);
           }),

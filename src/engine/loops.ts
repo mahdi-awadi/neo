@@ -26,6 +26,7 @@ import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
+import { uncommittedIn } from "./dispatch-report";
 import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
@@ -885,6 +886,8 @@ function loopRunExtras(
           }
           const decision = decideContext(ctx, cfg.contextPolicy, ttlMs, { boundary: "resume" });
           if (decision.verdict === "keep") return id;
+          if (decision.reason === "absolute-checkpoint" && (uncommittedIn(loop.folder)?.length ?? 1) > 0) return { held: true, reason: "absolute context checkpoint held: safety unavailable" };
+          if (decision.reason === "absolute-checkpoint" && ledger && handoffDeferred(loop.folder, decision, { ledger, boundary: "resume", occupancy: ctx.occupancy, sessionId: id })) return { held: true, reason: "absolute context checkpoint held: unfinished dirty work" };
           // A loop's standing brief is re-read every iteration, so a fresh start loses nothing — but
           // it is still a context reset, recorded with its reason (ADR-0021).
           try {

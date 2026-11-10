@@ -75,10 +75,10 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 **Interfaces:** `ContextPolicyCfg.checkpointTokens`; `ContextSignals.contextTokens?`; `ContextReason` includes `absolute-checkpoint`; `decideContext` keeps its API.
 
-- [ ] Write boundary tests for 199999/200000 tokens on a 1M session, earlier ratio checkpoints on 200k, zero disable, invalid input, known count with unknown capacity, and missing count fail-open.
-- [ ] Add continuity tests for dirty tree, pending helpers, note-write failure/recovery and exactly one continuation. Assert no new hard abort or discard occurs.
-- [ ] Run tests red; thread measured count through all three readers and add the absolute handoff reason to the existing decision function. Preserve emergency and stale-resume behavior.
-- [ ] Run context and relevant dispatch integration tests; document interaction with ratios and rollback via zero; commit `feat: checkpoint large Claude contexts at safe 200k boundaries`.
+- [x] Write boundary tests for 199999/200000 tokens on a 1M session, earlier ratio checkpoints on 200k, zero disable, invalid input, known count with unknown capacity, and missing count fail-open.
+- [x] Add continuity tests for dirty tree, pending helpers, note-write failure/recovery and exactly one continuation. Assert no new hard abort or discard occurs.
+- [x] Run tests red; thread measured count through all three readers and add the absolute handoff reason to the existing decision function. Preserve emergency and stale-resume behavior.
+- [x] Run context and relevant dispatch integration tests; document interaction with ratios and rollback via zero; commit `feat: checkpoint large Claude contexts at safe 200k boundaries`.
 
 ### Step 5 — Quick orders may implement inline
 
@@ -100,6 +100,7 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 - [ ] Add runner tests calling installed SDK PostToolUse callback directly and assert bounded **returned model output**, complete readable artifact and all existing governance/stop/compact hooks still installed. Add native `bashOutputMaxChars` option assertion.
 - [ ] Run new tests red; implement the leaf and safe artifact adapter. Keep execution and permissions intact; add only the native reporter flag through the existing AST/PreToolUse composition for recognized Bun test commands. Apply only validated shape-preserving rewrites and explicit tool matchers.
 - [ ] Wire config through `profileDeps` to SDK settings/hooks; preserve existing W4 settings and helpers. Account for already file-backed SDK output instead of overwriting its evidence.
+- [ ] Close the reviewed helper-boundary gap from step 2: every nonplanner custom/team helper targets at most 200k in both profile resolution and direct SDK launches; missing effort is explicit. Planner defaults to 200k/max and only an explicit configured target can use the parent big session's 1M allowance. Document that helper compaction targets do not create separate server capacities.
 - [ ] Run a bounded synthetic SDK probe where authorized to validate successful/failed shell, helper and background result behavior; record limitations separately from unit proof. If runtime access is unavailable, label adapter evidence accurately and avoid claiming live token savings.
 - [ ] Run focused output/runner/governor tests and typecheck; commit `perf: bound Claude tool results with recoverable full artifacts`.
 
@@ -180,3 +181,5 @@ Step 1 final carrier/audit/cleanup fixtures: 31 pass, 0 fail, 1,357 assertions, 
 Step 2 local context checkpoint: focused 200/200, runner-context 27/27, authentication 10/10, checkpoint integration 7/7 and warm big handoff 1/1; completed typecheck exit 0. Logs `/tmp/neo-efficiency-step2-{focused,fallback,auth,checkpoint-integration,handoff,typecheck}.log` include actual SDK-option captures; these are not a live model probe. Installed CLI 2.1.319/SDK 0.3.316 boolean handling confirms `1` disables 1M and `0` does not. Session-reported facts and trusted same-session launch authorization use separate existing metadata keys; no schema migration. Fresh dispatches now see observed SDK windows during their turns. This checkpoint MUST NOT be activated until step 3 implements the tracked capability/model transition guards; existing oversized legacy sessions require verified warm notes before a later controlled reload.
 
 Step 3 review repaired strict note persistence, unknown legacy context, false zero measurements, effective forced-big model selection, delayed handoff duplication, concurrent launch ownership and late draining refusal. Isolated HOME avoids operator-home fixture writes without filtering assertions. Stable affected 29-file cohort: 702 passed and two fixture-provenance failures, subsequently corrected with 98/98 across those files. Dispatch/queue/checkpoint/runner cohort: 266/266; additional deferred concurrency cohort: 24/24. Final typecheck and planner disposition are recorded with the commit evidence. These are local checks; no SDK runtime activation or restart was performed.
+
+Step 4: 605/605 unfiltered focused tests across 17 files, 2,154 assertions, `/tmp/neo-efficiency-step4-focused.log`; fresh typecheck exit 0 and planner approval. Independent planner integration 10/10. Absolute continuity preserves queued ownership through dirty/unreadable Git and failed notes; pending helpers and event-order races defer safely. No runtime activation.

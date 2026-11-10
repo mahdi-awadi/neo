@@ -165,6 +165,7 @@ export type ContextBoundary = "resume" | "settled" | "checkpoint";
 export type ContextBand = "healthy" | "above" | "heavy" | "emergency";
 
 export type ContextReason =
+  | "absolute-checkpoint"
   | "context-downgrade"
   | "model-change"
   | "emergency"
@@ -183,11 +184,14 @@ export interface ContextDecision {
 }
 
 export interface ContextPolicyCfg {
+  /** Measured input-side tokens requesting a safe handoff. Zero disables this trigger.
+   * Optional only for legacy low-level callers; loadConfig always supplies the validated 200k default. */
+  checkpointTokens?: number;
   /** RATIO (0-1): the top of the sweet spot. Above it a session is handed off at its next task
    *  boundary (`resume` / `settled`). Was `handoffPct` 0.65; 0.40 from transcript data (ADR-0021). */
   sweetSpotPct: number;
   /** RATIO (0-1): above it a session is also handed off at the next SAFE CHECKPOINT, mid-task.
-   *  Set it to 1 or more to turn mid-task handoffs off. */
+   *  Set it to 1 or more to turn ratio-based mid-task handoffs off; the token trigger remains independent. */
   checkpointPct: number;
   /** RATIO (0-1): the last-resort line, below the SDK's own auto-compaction (~0.97). */
   emergencyPct: number;
@@ -357,14 +361,17 @@ export function decideContext(
   // still fits, and a guessed window must never destroy a session (ADR-0013).
   if (band === "emergency") return at.boundary === "resume" && known ? { verdict: "clear", reason: "emergency", band } : handoff("emergency");
   if (at.boundary === "resume" && sig.idleMs >= ttlMs && sig.occupancy >= cfg.staleResumePct) return handoff("stale-resume");
+  const absolute = typeof cfg.checkpointTokens === "number" && Number.isFinite(cfg.checkpointTokens) && cfg.checkpointTokens > 0 && Number.isInteger(cfg.checkpointTokens) &&
+    typeof sig.contextTokens === "number" && Number.isFinite(sig.contextTokens) && sig.contextTokens >= cfg.checkpointTokens;
   if (at.boundary === "checkpoint") {
     // Mid-task: only a heavy session, or one its own plan will carry past the emergency line.
-    if (!known) return { verdict: "keep", band };
+    if (!known) return absolute ? handoff("absolute-checkpoint") : { verdict: "keep", band };
     if (band === "heavy") return handoff("heavy");
     if (band === "above" && (at.projected ?? 0) >= cfg.emergencyPct) return handoff("projected-overflow");
-    return { verdict: "keep", band };
+    return absolute ? handoff("absolute-checkpoint") : { verdict: "keep", band };
   }
   if (known && band !== "healthy") return handoff("above-sweet-spot");
+  if (absolute) return handoff("absolute-checkpoint");
   if (sig.turns >= cfg.maxTurns) return handoff("max-turns");
   if (sig.ageMs >= cfg.maxAgeMs) return handoff("max-age");
   return { verdict: "keep", band };
@@ -404,6 +411,7 @@ function foldLines(t: TranscriptTally, text: string): void {
     const readings = [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens];
     if (!readings.some((n) => n !== undefined) || readings.some((n) => n !== undefined && (typeof n !== "number" || !Number.isFinite(n) || n < 0))) continue;
     const side = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+    if (!Number.isFinite(side)) continue;
     const id = (obj.message as { id?: unknown } | undefined)?.id;
     if (typeof id === "string" && id) {
       t.seen ??= new Set();
@@ -757,7 +765,7 @@ const DEFERRED_SEEN_MAX = 1_000;
 /** "Never with uncommitted work" (ADR-0021): true when a handoff the policy wants must wait because
  *  the folder has uncommitted changes (HANDOFF.md aside) — except in the emergency band, which goes
  *  ahead anyway. A non-git folder never blocks a boundary. Records one `deferred` per session and
- *  boundary. Never throws (fails open = not deferred). */
+ *  boundary. Never throws; absolute checkpoints also defer when safety cannot be read. */
 export function handoffDeferred(
   folder: string,
   decision: ContextDecision,
@@ -772,7 +780,8 @@ export function handoffDeferred(
   try {
     if (decision.band === "emergency") return false;
     const dirty = (ctx.uncommitted ?? uncommittedIn)(folder);
-    if (!dirty || dirty.length === 0) return false;
+    if (dirty === undefined) return decision.reason === "absolute-checkpoint";
+    if (dirty.length === 0) return false;
     const key = `${folder}\0${ctx.sessionId ?? ""}\0${ctx.boundary}`;
     if (!deferredSeen.has(key)) {
       deferredSeen.add(key);
@@ -786,11 +795,12 @@ export function handoffDeferred(
     }
     return true;
   } catch {
-    return false;
+    return decision.reason === "absolute-checkpoint";
   }
 }
 
 const REASON_TEXT: Record<ContextReason, (cfg: ContextPolicyCfg) => string> = {
+  "absolute-checkpoint": (c) => `measured context reached the ${c.checkpointTokens} token checkpoint`,
   "context-downgrade": () => "the next worker has a smaller context limit",
   "model-change": () => "the next order requires a different model",
   emergency: (c) => `EMERGENCY — past ${pct(c.emergencyPct)}`,
@@ -946,6 +956,10 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
  *  could race with a subsequent fresh session on the same folder. Tracked as the folder's in-flight
  *  handoff for its whole length (awaitHandoff). */
 export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
+  if (deps.decision?.reason === "absolute-checkpoint") {
+    if (!sessionWorkerSelection(deps.ledger, session.sdkSessionId) || handoffDeferred(session.order.folder, deps.decision, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy: 0, sessionId: session.sdkSessionId })) return;
+    deps = { ...deps, requireContinuity: true };
+  }
   const work = handoffTurnThenComplete(session, cfg, deps);
   trackHandoff(session.order.folder, work, handoffHoldMs(cfg));
   await work;
@@ -1018,7 +1032,9 @@ export function completeHandoff(
   const boundary = deps.boundary ?? "resume";
   const reason = deps.decision?.reason;
   const sessionId = session.sdkSessionId || undefined; // read before the reset below clears the entry
-  if (deps.requireContinuity) {
+  const strict = deps.requireContinuity === true || reason === "absolute-checkpoint";
+  if (reason === "absolute-checkpoint" && handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary, occupancy: opts.occupancy, sessionId })) return;
+  if (strict) {
     let valid = false;
     try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}
     if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return;
@@ -1038,12 +1054,12 @@ export function completeHandoff(
     );
     // A required transition may clear its only resume ID only after a complete note is
     // persisted at the canonical path. A valid in-memory reply alone is insufficient.
-    if (deps.requireContinuity && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return;
+    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
     detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length };
   } catch {
-    if (deps.requireContinuity) return;
+    if (strict) return;
     // Ordinary historical handoffs keep their best-effort reset contract.
   }
   try {

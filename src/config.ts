@@ -644,6 +644,7 @@ const DEFAULTS = {
     // 19% of turns above 40% read 41% of all cache tokens. SDK auto-compaction fires at ~97%.
     sweetSpotPct: 0.4,
     checkpointPct: 0.6,
+    checkpointTokens: 200000,
     emergencyPct: 0.9,
     handoffNoteMaxChars: 20_000,
     // p75 of measured orientation (model calls before the first edit/commit after a handoff).
@@ -726,6 +727,7 @@ function contextPolicyFrom(file: (Partial<ContextPolicyCfg> & { handoffPct?: num
     ...(handoffPct !== undefined ? { sweetSpotPct: handoffPct } : {}),
     ...rest,
     handoffTimeoutMs: nonNegMs(rest.handoffTimeoutMs, DEFAULTS.contextPolicy.handoffTimeoutMs),
+    checkpointTokens: typeof rest.checkpointTokens === "number" && Number.isFinite(rest.checkpointTokens) && Number.isInteger(rest.checkpointTokens) && rest.checkpointTokens >= 0 ? rest.checkpointTokens : DEFAULTS.contextPolicy.checkpointTokens,
   };
 }
 

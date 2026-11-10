@@ -166,6 +166,7 @@ test("contextPolicy defaults per spec", () => {
   expect(c.contextPolicy).toEqual({
     sweetSpotPct: 0.4,
     checkpointPct: 0.6,
+    checkpointTokens: 200000,
     emergencyPct: 0.9,
     handoffNoteMaxChars: 20_000,
     handoffOrientationMaxSteps: 70,
@@ -838,4 +839,14 @@ test("loaded profile overrides preserve per-field size precedence and unrelated 
     const selected = profileDeps(cfg, "dispatch", { orderSize: "quick" });
     expect(selected).toMatchObject({ model: cfg.models.aliases[tier], effort, skills: [], maxTurns: 9, subagentCacheTtl: "1h", maxConcurrentSubagents: 2, taskBudgetTokens: 50000 });
   }
+});
+
+test("absolute context checkpoint defaults safely, validates integers, and accepts zero independently of ratios", () => {
+  expect(loadConfig(dir()).contextPolicy.checkpointTokens).toBe(200000);
+  for (const checkpointTokens of [-1, .5, "200000", null, false, "NaN", "Infinity"]) {
+    expect(withCfg({ contextPolicy: { checkpointTokens } }).contextPolicy.checkpointTokens).toBe(200000);
+  }
+  expect(withCfg({ contextPolicy: { checkpointTokens: 0 } }).contextPolicy.checkpointTokens).toBe(0);
+  expect(withCfg({ contextPolicy: { checkpointTokens: 300000 } }).contextPolicy.checkpointTokens).toBe(300000);
+  expect(withCfg({ contextPolicy: { checkpointTokens: 0 } }).contextPolicy.checkpointPct).toBe(.6);
 });
