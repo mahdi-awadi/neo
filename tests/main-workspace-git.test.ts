@@ -5,10 +5,10 @@ import type { VerifyFiles } from "../src/engine/verify-files";
 import { makeProducers } from "../src/engine/verify-producers";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import type { ContainerResult, WorkspaceGitRequest } from "../src/engine/main-check-executor";
-import type { WorkspaceOperationLease } from "../src/engine/main-workspace-resources";
+import { createWorkspaceOperationLock, runUnderLease, type WorkspaceOperationLock, type WorkspaceOperationLease } from "../src/engine/main-workspace-resources";
 const SHA = "a".repeat(40), OTHER = "b".repeat(40), ROOT = "/private/clone", SCRATCH = "/owned/scratch";
 const result = (stdout = "", extra: Partial<ContainerResult> = {}): ContainerResult => ({ stdout, stderr: "", exit: 0, durationMs: 1, timedOut: false, truncated: false, containerId: "container", image: "image", ...extra });
-function fixture(cfg = {}) {
+function fixture(cfg = {}, lock?: WorkspaceOperationLock) {
   let active = true, inLease = false;
   const calls: WorkspaceGitRequest[] = [], leases: (WorkspaceOperationLease | undefined)[] = [];
   let reply = async (_r: WorkspaceGitRequest): Promise<ContainerResult> => result();
@@ -18,8 +18,8 @@ function fixture(cfg = {}) {
     attempt: { rootTodoId: 1, currentTodoId: 2, generation: 3, expectedOrderId: "order" }, path: ROOT, scratchRoot: SCRATCH,
     canonicalRepoKey: "canonical-key", cfg: { ...DEFAULT_VERIFY_CFG, worktreeRoot: `${SCRATCH}/trees`, ...cfg },
     isCurrent: a => active && a.expectedOrderId === "order",
-    lock: { async run(_id, work) { return work(); }, async withLease(_id, work) { if (inLease) throw Error("recursive lock"); inLease = true; try { return await work(lease); } finally { inLease = false; } } },
-    async runOperation(op, supplied) { if (op.kind !== "git") throw Error("unexpected operation"); calls.push(op.request); leases.push(supplied); return reply(op.request); },
+    lock: lock ?? { async run(_id, work) { return work(); }, async withLease(_id, work) { if (inLease) throw Error("recursive lock"); inLease = true; try { return await work(lease); } finally { inLease = false; } } },
+    async runOperation(op, supplied) { if (op.kind !== "git") throw Error("unexpected operation"); calls.push(op.request); leases.push(supplied); return lock ? supplied ? runUnderLease(lock, 1, supplied, () => reply(op.request)) : lock.run(1, () => reply(op.request)) : reply(op.request); },
     async writePatch(patch) { expect(patch).toBe("patch"); return { path: `${SCRATCH}/inputs/patch`, async cleanup() { cleanups++; } }; },
   });
   return { ...api, calls, leases, lease, stale() { active = false; }, reply(fn: typeof reply) { reply = fn; }, cleanups: () => cleanups };
@@ -213,6 +213,99 @@ describe("attempt-bound private Git adapter", () => {
     expect(f.commitFinishGit.headLine(ROOT)).toBe(`${oid} subject`);
     expect(f.commitFinishGit.fingerprint(`${ROOT}/file`)).toBe(oid);
     expect(f.commitFinishGit.status(ROOT)).toEqual(["file"]);
+  });
+
+  test("file fact reads preserve framed UTF-8 names and refuse failed, truncated, oversized or stale evidence", async () => {
+    const f = fixture({ gitMaxBytes: 32 });
+    f.reply(async r => result(r.kind === "fileInventory" ? "a\0新\tname\n\0a\0" : "1\t2\ta\0"));
+    const inventory = await f.fileInventory(ROOT);
+    expect(inventory).toEqual(["a", "新\tname\n"]); expect(Object.isFrozen(inventory)).toBe(true);
+    expect(await f.numstat(ROOT, SHA)).toBe("1\t2\ta\0");
+    expect(f.calls).toEqual([{ kind: "fileInventory" }, { kind: "numstat", base: SHA }]);
+    for (const bad of [result("unterminated"), result("../foreign\0"), result("a\0\0"), result("a\0", { exit: 1 }), result("a\0", { truncated: true }), result("新".repeat(11) + "\0")]) {
+      f.reply(async () => bad); await expect(f.fileInventory(ROOT, "untracked")).rejects.toThrow();
+    }
+    f.reply(async () => result("", { timedOut: true })); await expect(f.numstat(ROOT, SHA)).rejects.toThrow();
+    await expect(f.numstat(ROOT, "HEAD")).rejects.toThrow();
+    f.stale(); await expect(f.fileInventory(ROOT)).rejects.toThrow();
+  });
+
+  test("one immutable registry exposes readiness and retains uncertain trees for cleanup", async () => {
+    const f = fixture(); let duringPrepare: ReturnType<typeof f.registeredTrees> = [];
+    f.reply(async r => {
+      if (r.kind === "prepareTree") {
+        duringPrepare = f.registeredTrees();
+        expect(duringPrepare[0]?.state).toBe("uncertain");
+        expect(() => f.resolveTree(duringPrepare[0]!.path)).toThrow();
+      }
+      return result();
+    });
+    const made = await f.git.worktreeAdd(ROOT, SHA, `${SCRATCH}/trees`, "unused");
+    if (!("path" in made)) throw Error("fixture preparation failed");
+    expect(duringPrepare[0]?.state).toBe("uncertain");
+    const registered = f.registeredTrees(); expect(registered[0]).toMatchObject({ path: made.path, revision: SHA, state: "ready" });
+    expect(Object.isFrozen(registered)).toBe(true); expect(Object.isFrozen(registered[0])).toBe(true);
+    expect(f.resolveTree(made.path)).toEqual({ treeKey: registered[0]!.key });
+    f.reply(async () => result("", { exit: 1 }));
+    expect(await f.git.worktreeRemove(ROOT, made.path)).toBe(false);
+    expect(f.registeredTrees()[0]?.state).toBe("uncertain");
+    expect(await f.git.head(made.path)).toBeUndefined();
+    await expect(f.fileInventory(made.path)).rejects.toThrow();
+    f.reply(async () => result()); expect(await f.git.worktreeRemove(ROOT, made.path)).toBe(true);
+    expect(f.registeredTrees()).toEqual([]);
+    f.reply(async () => result("", { exit: 1 }));
+    expect("error" in await f.git.worktreeAdd(ROOT, SHA, `${SCRATCH}/trees`, "unused")).toBe(true);
+    expect(f.registeredTrees()[0]?.state).toBe("uncertain");
+    expect(() => f.resolveTree("/unknown")).toThrow();
+  });
+
+  test("external fact refresh validates opaque leases without recursive locking", async () => {
+    const lock = createWorkspaceOperationLock(), f = fixture({}, lock);
+    f.reply(async r => result(r.kind === "dirty" ? "" : facts()));
+    // Mock the same individually registered operations used by the production executor.
+    let expired!: WorkspaceOperationLease;
+    await lock.withLease(1, async lease => {
+      expired = lease;
+      await f.refreshFacts(lease);
+      expect(f.commitFinishGit.head(ROOT)).toBe(SHA);
+    });
+    const count = f.calls.length;
+    await f.refreshFacts(expired); expect(f.calls).toHaveLength(count); expect(f.commitFinishGit.head(ROOT)).toBeUndefined();
+    await f.refreshFacts({} as WorkspaceOperationLease); expect(f.calls).toHaveLength(count);
+    await lock.withLease(1, async lease => {
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      const pending = runUnderLease(lock, 1, lease, async () => wait);
+      await f.refreshFacts(lease); expect(f.calls).toHaveLength(count);
+      release(); await pending;
+    });
+    await f.refreshFacts(); expect(f.commitFinishGit.head(ROOT)).toBe(SHA);
+  });
+
+  test("queued removal supersedes a pending preparation and failed cleanup remains uncertain", async () => {
+    const f = fixture({}, createWorkspaceOperationLock());
+    let prepared!: () => void, entered!: () => void;
+    const preparation = new Promise<void>(resolve => { prepared = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    f.reply(async r => {
+      if (r.kind === "prepareTree") { entered(); await preparation; return result(); }
+      if (r.kind === "removeTree") return result("", { exit: 1 });
+      return result();
+    });
+    const adding = f.git.worktreeAdd(ROOT, SHA, `${SCRATCH}/trees`, "unused");
+    await started;
+    const target = f.registeredTrees()[0]!.path;
+    const removing = f.git.worktreeRemove(ROOT, target);
+    expect(f.registeredTrees()[0]?.state).toBe("uncertain");
+    prepared();
+    expect("error" in await adding).toBe(true);
+    expect(await removing).toBe(false);
+    expect(f.registeredTrees()[0]?.state).toBe("uncertain");
+    expect(() => f.resolveTree(target)).toThrow();
+    expect(await f.git.head(target)).toBeUndefined();
+    await expect(f.fileInventory(target)).rejects.toThrow();
+    await expect(f.numstat(target, SHA)).rejects.toThrow();
+    expect(f.calls.map(r => r.kind)).toEqual(["prepareTree", "removeTree"]);
   });
 
 });

@@ -11,6 +11,8 @@ import { createWorkspaceOperationLock, workspaceContainerLabels, type WorkspaceC
 import { openLedger } from "../src/engine/ledger";
 import type { MainWorkspace } from "../src/engine/main-workspace-types";
 import { clearVerifyCache, verify, type VerifyDeps } from "../src/engine/verify";
+import { measureRunChange } from "../src/engine/size-guard";
+import { compileSizeRules, DEFAULT_SIZES_CFG } from "../src/engine/order-size";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import type { ResolvedPolicy } from "../src/engine/verify-policy";
 import type { RunCommandOpts, RunCommandResult } from "../src/engine/run-command";
@@ -153,6 +155,11 @@ test("structured operations reject unowned refs paths, arbitrary fields and unga
     { kind: "export", branch: "main", expectedSha: SHA, outputBundle: "/owned/scratch/out.bundle" },
     { kind: "git", request: { kind: "show", revision: SHA, path: ".git/config" } },
     { kind: "git", request: { kind: "prepareTree", revision: SHA, key: "../foreign" } },
+    { kind: "git", request: { kind: "fileInventory", mode: "--stage" } },
+    { kind: "git", request: { kind: "fileInventory", argv: ["--debug"] } },
+    { kind: "git", request: { kind: "fileInventory", treeKey: "../foreign" } },
+    { kind: "git", request: { kind: "numstat", base: "HEAD" } },
+    { kind: "git", request: { kind: "numstat", base: SHA, argv: ["--ext-diff"] } },
   ];
   for (const operation of invalid) {
     const h = await harness(), c = makeMainContainerController(h.options, h.deps);
@@ -641,7 +648,7 @@ function readOnlyGitFixture() {
   return { root, repo, environment, git, initial, executeOperation, execute: (request: WorkspaceGitRequest) => executeOperation({ kind: "git", request }), close: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-for (const kind of ["dirty", "facts"] as const) {
+for (const kind of ["dirty", "facts", "fileInventory", "numstat"] as const) {
   test(`read-only ${kind} cannot invoke fsmonitor or rewrite the index/HEAD`, async () => {
     const f = readOnlyGitFixture();
     try {
@@ -652,7 +659,7 @@ for (const kind of ["dirty", "facts"] as const) {
       f.git(["config", "core.fsmonitor", helper]); f.git(["config", "core.fsmonitorHookVersion", "2"]);
       utimesSync(join(f.repo, "a.txt"), new Date(0), new Date(0));
       const index = readFileSync(join(f.repo, ".git", "index"));
-      const executed = await f.execute({ kind });
+      const executed = await f.execute(kind === "numstat" ? { kind, base: f.initial } : { kind });
       expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(false);
       expect(f.git(["rev-parse", "HEAD"]).trim()).toBe(f.initial);
       expect(readFileSync(join(f.repo, ".git", "index")).equals(index)).toBe(true);
@@ -674,6 +681,8 @@ for (const driver of ["external", "textconv"] as const) {
       f.git(["config", driver === "external" ? "diff.external" : "diff.fixture.textconv", helper]);
       const executed = await f.execute({ kind: "diff", base: f.initial, head, full: true });
       expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(false); expect(executed.stdout).toContain("diff --git");
+      const numstat = await f.execute({ kind: "numstat", base: f.initial });
+      expect(numstat.status).toBe(0); expect(existsSync(marker)).toBe(false); expect(numstat.stdout).toContain("a.txt\0");
     } finally { f.close(); }
   });
 }
@@ -695,12 +704,12 @@ test("read-only facts do not invoke configured signature verification programs",
 
 
 const filterRefusal = "workspace_git_filters_unsupported\n";
-for (const kind of ["head", "dirty", "branch", "ancestor", "diff", "show", "facts"] as const) {
+for (const kind of ["head", "dirty", "branch", "ancestor", "diff", "show", "facts", "fileInventory", "numstat"] as const) {
   test(`read-only ${kind} refuses any configured clean/process driver without exposing values`, async () => {
     const f = readOnlyGitFixture();
     try {
       f.git(["config", "filter.unused.clean", "SYNTHETIC_CONFIG_VALUE"]);
-      const request: WorkspaceGitRequest = kind === "diff" ? { kind, base: f.initial, head: f.initial }
+      const request: WorkspaceGitRequest = kind === "numstat" ? { kind, base: f.initial } : kind === "diff" ? { kind, base: f.initial, head: f.initial }
         : kind === "ancestor" ? { kind, base: f.initial, head: f.initial }
         : kind === "show" ? { kind, revision: f.initial, path: "a.txt" } : { kind };
       const executed = await f.execute(request);
@@ -919,3 +928,46 @@ for (const kind of ["dirty", "facts"] as const) {
     });
   }
 }
+
+// Execute only the engine's fixed generated Git fragment against synthetic repositories.
+test("file inventories include unchanged tracked and new UTF-8 names and exclude ignored files", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    writeFileSync(join(f.repo, "新\tname\n.txt"), "one\ntwo");
+    writeFileSync(join(f.repo, ".gitignore"), "ignored\n");
+    writeFileSync(join(f.repo, "ignored"), "secret");
+    const all = await f.execute({ kind: "fileInventory" });
+    expect(all.status).toBe(0);
+    expect(all.stdout.split("\0").filter(Boolean).sort()).toEqual([".gitignore", "a.txt", "新\tname\n.txt"].sort());
+    const untracked = await f.execute({ kind: "fileInventory", mode: "untracked" });
+    expect(untracked.stdout.split("\0").filter(Boolean).sort()).toEqual([".gitignore", "新\tname\n.txt"].sort());
+  } finally { f.close(); }
+});
+
+test("raw numstat feeds the existing run measure with baseline and line semantics", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    writeFileSync(join(f.repo, "a.txt"), "changed\nextra\n");
+    writeFileSync(join(f.repo, "new.txt"), "new\nlast");
+    const diff = await f.execute({ kind: "numstat", base: f.initial });
+    const others = await f.execute({ kind: "fileInventory", mode: "untracked" });
+    expect(diff.status).toBe(0); expect(diff.stdout).toContain("2\t1\ta.txt\0");
+    const measured = measureRunChange({ folder: f.repo, startSha: f.initial,
+      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
+      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? diff.stdout : others.stdout,
+    });
+    expect(measured?.lines).toBe(5); expect(measured?.created.has("new.txt")).toBe(true);
+    const serviced = measureRunChange({ folder: f.repo, startSha: f.initial,
+      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
+      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? "1\t0\tsvc/src/a.ts\0" : "svc/new.ts\0",
+      files: { exists: p => p === join(f.repo, "svc/Dockerfile"), read: () => "one\nlast" },
+    });
+    expect(serviced?.lines).toBe(3); expect([...serviced!.services]).toEqual(["svc"]);
+    const owned = measureRunChange({ folder: f.repo, startSha: f.initial,
+      baseline: { root: f.repo, own: p => p !== "a.txt" },
+      rules: compileSizeRules(DEFAULT_SIZES_CFG, "fixture", []),
+      git: (_folder, args) => args[0] === "rev-parse" ? "" : args[0] === "check-ignore" ? undefined : args[0] === "diff" ? diff.stdout : others.stdout,
+    });
+    expect(owned?.lines).toBe(2); expect(owned?.files.has("a.txt")).toBe(false);
+  } finally { f.close(); }
+});

@@ -34,6 +34,8 @@ export type WorkspaceGitRequest =
   | { kind: "head"; treeKey?: string }
   | { kind: "dirty"; treeKey?: string }
   | { kind: "branch"; treeKey?: string }
+  | { kind: "fileInventory"; mode?: "all" | "untracked"; treeKey?: string }
+  | { kind: "numstat"; base: string; treeKey?: string }
   | { kind: "diff"; base: string; head: string; paths?: string[]; full?: boolean; treeKey?: string }
   | { kind: "ancestor"; base: string; head: string; treeKey?: string }
   | { kind: "treeEntries"; revision: string; treeKey?: string }
@@ -407,7 +409,7 @@ export function makeMainContainerController(
   }
   // Facts must not run repository-chosen helpers or refresh the index. Mutating operations keep
   // their ordinary Git calls (including real hooks); only explicit engine reads use this helper.
-  const readGit = 'neo_git_read() { GIT_NO_LAZY_FETCH=1 command git --no-optional-locks --no-pager -c core.fsmonitor=false -c core.untrackedCache=false "$@"; }; ';
+  const readGit = 'neo_git_read() { GIT_NO_LAZY_FETCH=1 command git --no-optional-locks --no-pager -c core.fsmonitor=false -c core.untrackedCache=false -c diff.autoRefreshIndex=false "$@"; }; ';
   // Config lookup is data-only and runs in the exact target cwd. Never print driver values or
   // parser diagnostics, and never reinterpret commands: any clean/process entry is unsupported
   // for facts, including empty entries. Actual stage/commit operations keep their real filters.
@@ -514,6 +516,14 @@ export function makeMainContainerController(
     switch (request.kind) {
       case "head": exactKeys(request, ["kind", "treeKey"]); return git(["rev-parse", "--verify", "HEAD"]);
       case "dirty": exactKeys(request, ["kind", "treeKey"]); return git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
+      case "fileInventory":
+        exactKeys(request, ["kind", "mode", "treeKey"]);
+        if (request.mode !== undefined && request.mode !== "all" && request.mode !== "untracked") throw new Error("invalid file inventory mode");
+        return git(["ls-files", ...(request.mode === "untracked" ? [] : ["--cached"]), "--others", "--exclude-standard", "-z"]);
+      case "numstat":
+        exactKeys(request, ["kind", "base", "treeKey"]);
+        if (!sha(request.base)) throw new Error("invalid numstat revision");
+        return git(["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--numstat", "--summary", "-z", "--relative", request.base]);
       case "branch": exactKeys(request, ["kind", "treeKey"]); return git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
       case "ancestor":
         exactKeys(request, ["kind", "base", "head", "treeKey"]);

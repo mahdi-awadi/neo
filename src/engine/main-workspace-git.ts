@@ -6,7 +6,7 @@ import type { VerifyCfg } from "./verify-cfg";
 import { CHECKS_PATH, parseChecksFile, resolvePolicy, type PolicyRead } from "./verify-policy";
 import type { CommitFinishGit } from "./commit-finish";
 import type { ContainerResult, MainContainerOperation, WorkspaceGitRequest } from "./main-check-executor";
-import type { WorkspaceOperationLease, WorkspaceOperationLock } from "./main-workspace-resources";
+import { runUnderLease, type WorkspaceOperationLease, type WorkspaceOperationLock } from "./main-workspace-resources";
 import type { WorkspaceResourceAttempt } from "./main-workspace-types";
 
 export interface MainWorkspaceGitDeps {
@@ -52,16 +52,27 @@ function statusParts(parts: string[], start = 0, stopAtEmpty = false): { paths: 
 }
 function dirty(text: string): string[] { return text === "" ? [] : statusParts(fields(text)).paths; }
 
+export interface RegisteredWorkspaceTree {
+  readonly path: string;
+  readonly key: string;
+  readonly revision: string;
+  readonly state: "ready" | "uncertain";
+}
+
 export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
   git: VerifyGit; policyAtHead(folder: string, revision: string): Promise<PolicyRead>;
-  refreshFacts(): Promise<void>; commitFinishGit: CommitFinishGit;
+  refreshFacts(lease?: WorkspaceOperationLease): Promise<void>; commitFinishGit: CommitFinishGit;
+  registeredTrees(): readonly Readonly<RegisteredWorkspaceTree>[];
+  resolveTree(folder: string): Readonly<{ treeKey?: string }>;
+  fileInventory(folder: string, mode?: "all" | "untracked", lease?: WorkspaceOperationLease): Promise<readonly string[]>;
+  numstat(folder: string, base: string, lease?: WorkspaceOperationLease): Promise<string>;
 } {
   const attempt = Object.freeze({ ...deps.attempt });
   const path = resolve(deps.path), scratchRoot = join(resolve(deps.scratchRoot), "trees"), repoKey = deps.canonicalRepoKey;
   // This declared producer root is only an alias. Returned paths and executor keys always
   // belong to scratch/trees; the alias supplies no host filesystem access or new root authority.
   const heldOutRoot = resolve(deps.cfg.heldOut.root, ".work");
-  const trees = new Map<string, string>();
+  const trees = new Map<string, Readonly<RegisteredWorkspaceTree>>();
   const baselinePaths = new Set<string>();
   let snapshot: { head: string; headline: string; paths: string[]; ignored: boolean; hashes: Map<string, string> } | undefined;
   const current = () => deps.isCurrent(attempt);
@@ -69,8 +80,8 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
     if (!current()) throw Error("stale private Git attempt");
     const folderPath = resolve(folder);
     if (folderPath === path) return {};
-    const key = trees.get(folderPath); if (!key) throw Error("unregistered private Git folder");
-    return { treeKey: key };
+    const entry = trees.get(folderPath); if (!entry || entry.state !== "ready") throw Error("unregistered or uncertain private Git folder");
+    return Object.freeze({ treeKey: entry.key });
   }
   async function read(request: WorkspaceGitRequest, lease?: WorkspaceOperationLease, exits = [0]): Promise<ContainerResult> {
     if (!current()) throw Error("stale private Git attempt");
@@ -107,16 +118,36 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
         if (resolve(folder) !== path || (resolve(root) !== scratchRoot && resolve(root) !== heldOutRoot) || !sha(revision)) throw Error("invalid scratch binding"); tree(folder);
         const key = `verify-${randomUUID()}`; const target = join(scratchRoot, key);
         // Register before dispatch so uncertain creation remains removable through the exact key.
-        trees.set(target, key);
+        const preparing = Object.freeze({ path: target, key, revision, state: "uncertain" as const });
+        trees.set(target, preparing);
         try { await read({ kind: "prepareTree", revision, key }); }
         catch {
-          try { await read({ kind: "removeTree", key }); trees.delete(target); } catch { /* uncertain ownership remains registered */ }
+          if (trees.get(target) === preparing) {
+            try {
+              await read({ kind: "removeTree", key });
+              if (trees.get(target) === preparing) trees.delete(target);
+            } catch { /* uncertain ownership remains registered */ }
+          }
           throw Error("private scratch creation failed");
         }
+        // Removal may have taken ownership while preparation waited on the shared queue.
+        // Never turn its uncertain cleanup evidence back into a usable tree.
+        if (trees.get(target) !== preparing) throw Error("private scratch preparation superseded");
+        trees.set(target, Object.freeze({ path: target, key, revision, state: "ready" }));
         return { path: target };
       } catch { return { error: "private scratch preparation unavailable" }; }
     },
-    async worktreeRemove(folder, target) { try { if (resolve(folder) !== path) return false; const key = tree(target).treeKey; if (!key) return false; await read({ kind: "removeTree", key }); trees.delete(resolve(target)); return true; } catch { return false; } },
+    async worktreeRemove(folder, target) {
+      try {
+        if (resolve(folder) !== path || !current()) return false;
+        const entry = trees.get(resolve(target)); if (!entry) return false;
+        const removing = Object.freeze({ ...entry, state: "uncertain" as const });
+        trees.set(entry.path, removing);
+        await read({ kind: "removeTree", key: entry.key });
+        if (trees.get(entry.path) === removing) trees.delete(entry.path);
+        return true;
+      } catch { return false; }
+    },
     async apply(folder, patch) {
       let input: Awaited<ReturnType<MainWorkspaceGitDeps["writePatch"]>> | undefined, applied = false;
       try { const key = tree(folder).treeKey; if (!key || Buffer.byteLength(patch) > deps.cfg.gitMaxBytes) return false; input = await deps.writePatch(patch); await read({ kind: "applyPatch", key, patchFile: input.path }); applied = true; }
@@ -151,10 +182,10 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
       }, deps.cfg);
     } catch { return { kind: "invalid", error: "private policy evidence unavailable" }; }
   }
-  async function refreshFacts(): Promise<void> {
+  async function refreshFacts(lease?: WorkspaceOperationLease): Promise<void> {
     snapshot = undefined;
     try {
-      await deps.lock.withLease(attempt.rootTodoId, async lease => {
+      const collect = async (lease: WorkspaceOperationLease) => {
         tree(path);
         const observed = dirty((await read({ kind: "dirty" }, lease)).stdout);
         const requested = new Set([...baselinePaths, ...observed]);
@@ -172,7 +203,13 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
         if (!current()) throw Error("stale facts");
         for (const p of requested) baselinePaths.add(p);
         snapshot = { head: raw[1]!, headline: raw[2]!, paths: status.paths, ignored: ignored === "0", hashes };
-      });
+      };
+      if (lease === undefined) await deps.lock.withLease(attempt.rootTodoId, collect);
+      else {
+        // Validate without holding a child operation across the individually leased Git calls.
+        await runUnderLease(deps.lock, attempt.rootTodoId, lease, async () => {});
+        await collect(lease);
+      }
     } catch { snapshot = undefined; }
   }
   const bound = (folder: string) => current() && resolve(folder) === path;
@@ -186,5 +223,19 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
     ignored: folder => bound(folder) && snapshot ? snapshot.ignored : false,
     inRepo: () => true,
   };
-  return { git, policyAtHead, refreshFacts, commitFinishGit };
+  return {
+    git, policyAtHead, refreshFacts, commitFinishGit,
+    registeredTrees: () => Object.freeze([...trees.values()]),
+    resolveTree: folder => Object.freeze(tree(folder)),
+    async fileInventory(folder, mode, lease) {
+      const raw = (await read({ kind: "fileInventory", ...(mode === undefined ? {} : { mode }), ...tree(folder) }, lease)).stdout;
+      const paths = raw === "" ? [] : fields(raw);
+      if (paths.some(p => !safe(p))) throw Error("invalid file inventory framing");
+      return Object.freeze([...new Set(paths)]);
+    },
+    async numstat(folder, base, lease) {
+      if (!sha(base)) throw Error("invalid numstat revision");
+      return (await read({ kind: "numstat", base, ...tree(folder) }, lease)).stdout;
+    },
+  };
 }
