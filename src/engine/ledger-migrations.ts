@@ -943,6 +943,46 @@ function taintedDecisions(db: Database): void {
   db.run(`ALTER TABLE decisions ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0`);
 }
 
+/** v28: durable workspace ownership, verification consumers and atomic dispatch batches. */
+function mainWorkspacesAndBatches(db: Database): void {
+  db.run(`
+ALTER TABLE project_todos ADD COLUMN execution TEXT NOT NULL DEFAULT 'auto' CHECK(execution IN ('auto','exclusive'));
+ALTER TABLE project_todos ADD COLUMN continuation_of INTEGER REFERENCES project_todos(id);
+CREATE UNIQUE INDEX idx_todo_continuation ON project_todos(continuation_of) WHERE continuation_of IS NOT NULL;
+ALTER TABLE orders ADD COLUMN finalization_todo_id INTEGER REFERENCES project_todos(id);
+ALTER TABLE orders ADD COLUMN finalization_workspace_root INTEGER REFERENCES project_todos(id);
+ALTER TABLE orders ADD COLUMN finalization_workspace_generation INTEGER;
+ALTER TABLE orders ADD COLUMN finalization_required INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN finalization_result TEXT CHECK(finalization_result IN ('complete','unavailable','not_required'));
+ALTER TABLE orders ADD COLUMN finalized_at INTEGER;
+CREATE INDEX idx_orders_finalization_todo ON orders(finalization_todo_id, finalization_required, finalization_result);
+CREATE TABLE todo_workspaces (
+ root_todo_id INTEGER PRIMARY KEY REFERENCES project_todos(id), current_todo_id INTEGER NOT NULL UNIQUE REFERENCES project_todos(id),
+ next_todo_id INTEGER REFERENCES project_todos(id), folder TEXT NOT NULL, path TEXT NOT NULL, branch TEXT NOT NULL UNIQUE,
+ base_branch TEXT NOT NULL, base_sha TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','running','finalizing','retained','released','quarantined')),
+ order_id TEXT, ports_json TEXT NOT NULL, namespace TEXT NOT NULL, container_json TEXT, imported_sha TEXT, pending_import_sha TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_workspace_folder_state ON todo_workspaces(folder,state);
+CREATE TABLE dispatch_batches (
+ id INTEGER PRIMARY KEY, parent_order_id TEXT NOT NULL, request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+ cause_json TEXT, work_class TEXT NOT NULL, synthesis_todo_id INTEGER NOT NULL UNIQUE REFERENCES project_todos(id),
+ state TEXT NOT NULL CHECK(state IN ('waiting','released','settled','cancelled')), created_at INTEGER NOT NULL, released_at INTEGER, outcomes_json TEXT,
+ UNIQUE(parent_order_id, request_key)
+);
+CREATE INDEX idx_batch_state ON dispatch_batches(state,id);
+CREATE TABLE dispatch_batch_members (
+ batch_id INTEGER NOT NULL REFERENCES dispatch_batches(id), ordinal INTEGER NOT NULL, root_todo_id INTEGER NOT NULL UNIQUE REFERENCES project_todos(id),
+ current_todo_id INTEGER NOT NULL UNIQUE REFERENCES project_todos(id), UNIQUE(batch_id,ordinal)
+);
+`);
+  // Very old partial ledgers may contain only orders.id; retain the existing
+  // migration compatibility while using the covering index on complete schemas.
+  const hasCreatedAt = (db.query("PRAGMA table_info(orders)").all() as Array<{name:string}>).some(column => column.name === "created_at");
+  db.run(hasCreatedAt
+    ? "CREATE INDEX idx_orders_pending_finalization ON orders(finalization_required, finalization_result, created_at, id)"
+    : "CREATE INDEX idx_orders_pending_finalization ON orders(finalization_required, finalization_result, id)");
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -971,6 +1011,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 25, name: "cross-project change-sets", up: crossProjectChangesets },
   { version: 26, name: "card actions", up: cardActions },
   { version: 27, name: "tainted decisions", up: taintedDecisions },
+  { version: 28, name: "main workspaces and batches", up: mainWorkspacesAndBatches },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

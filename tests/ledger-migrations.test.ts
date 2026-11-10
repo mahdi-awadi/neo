@@ -370,3 +370,20 @@ test("migration 21 upgrades a v20 ledger with rows; backup, empty tables, NULL c
   expect(migrate(again, { path, migrations: upTo21 })).toEqual({ from: 21, to: 21, backup: undefined });
   again.close();
 });
+
+test("v28 preserves v27 todo rows, defaults and migration rollback", () => {
+  const db = new Database(":memory:");
+  migrate(db, { path: ":memory:", migrations: MIGRATIONS.filter(m => m.version <= 27) });
+  for (const [id,status] of ["queued", "running", "failed"].entries()) {
+    db.query(`INSERT INTO project_todos (project,folder,brief,work_class,created_by,created_at,status,position) VALUES ('p','/p',?,'background','company',?,?,?)`).run(`t${id}`,id,status,id);
+  }
+  const original = db.query(`SELECT id,brief,status FROM project_todos ORDER BY id`).all();
+  const v28 = MIGRATIONS.find(m => m.version === 28)!;
+  expect(() => migrate(db, { path: ":memory:", migrations: [{...v28,up: d => { v28.up(d); throw new Error("injected v28"); }}] })).toThrow("injected v28");
+  expect(version(db)).toBe(27);
+  expect((db.query(`PRAGMA table_info(project_todos)`).all() as Array<{ name: string }>).some(c => c.name === "execution")).toBe(false);
+  migrate(db, {path:":memory:"});
+  expect(db.query(`SELECT id,brief,status FROM project_todos ORDER BY id`).all()).toEqual(original);
+  expect(db.query(`SELECT execution,continuation_of FROM project_todos ORDER BY id`).all()).toEqual(Array(3).fill({execution:"auto",continuation_of:null}));
+  expect(migrate(db, {path:":memory:"}).from).toBe(28);
+});

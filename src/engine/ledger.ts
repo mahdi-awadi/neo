@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import type { MainWorkspace, WorkspaceAttempt, WorkspaceState, TodoAttempt, FinalizationResult, WorkspaceResourceAttempt, WorkspaceContainer, ContainerState } from "./main-workspace-types";
+import type { BatchCaller, ChildOutcome, BatchResult } from "./dispatch-batch-types";
 // Durable record of orders and their outcomes. The deterministic bookkeeping layer —
 // the part of operant that already was an "engine" (ported to bun:sqlite, trimmed).
 import { prMetrics as prMetricsOf, type PrMetrics } from "./pr-metrics";
@@ -1061,6 +1064,26 @@ export interface Ledger {
   unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause }>;
   /** Todo queue (ADR-0008): add one todo at the END of its project's queue. */
   addTodo(rec: NewTodo, at?: number): TodoRow;
+  reserveMainWorkspace(input: WorkspaceReservation): MainWorkspace | {refused: string};
+  reserveWorkspaceContainer(attempt: WorkspaceResourceAttempt, opId: string, name: string, at: number): boolean;
+  transitionWorkspaceContainer(attempt: WorkspaceResourceAttempt, opId: string, expected: ContainerState, next: ContainerState, containerId?: string): boolean;
+  clearWorkspaceContainer(attempt: WorkspaceResourceAttempt, opId: string): boolean;
+  beginWorkspaceImport(attempt: BoundWorkspaceAttempt, expected: string | null, next: string, at: number): boolean;
+  completeWorkspaceImport(attempt: BoundWorkspaceAttempt, sha: string, at: number): boolean;
+  setMainWorkspace(attempt: WorkspaceAttempt | BoundWorkspaceAttempt, expected: WorkspaceState, patch: WorkspacePatch): boolean;
+  settleWorkspacePreparation(attempt: WorkspaceAttempt, expected: "reserved" | "quarantined", disposition: "retained" | "released", at: number): boolean;
+  settleWorkspaceAttempt(attempt: BoundWorkspaceAttempt, disposition: "retained" | "released" | "quarantined", at: number): boolean;
+  mainWorkspaceForTodo(todoId: number): MainWorkspace | undefined;
+  listMainWorkspaces(filter: WorkspaceFilter): MainWorkspace[];
+  admitDispatchBatch(input: BatchAdmission, at: number): BatchResult;
+  continueTodo(oldTodoId: number, next: NewTodo, at: number, attempt?: WorkspaceAttempt): TodoRow;
+  requireTodoFinalization(attempt: TodoAttempt, at: number): boolean;
+  finalizeTodoAttempt(attempt: TodoAttempt, result: FinalizationResult, at: number): boolean;
+  listPendingTodoFinalizations(limit: number): PendingTodoFinalization[];
+  releaseDispatchBatch(id: number, outcomes: ChildOutcome[], brief: string, at: number): boolean;
+  dispatchBatchForTodo(todoId: number): DispatchBatch | undefined;
+  listWaitingDispatchBatches(): DispatchBatch[];
+  dependencyHeldSynthesisIds(limit: number): number[];
   todoById(id: number): TodoRow | undefined;
   /** The todo a dispatch order belongs to (its run's end releases the queue). */
   todoByOrder(orderId: string): TodoRow | undefined;
@@ -1645,10 +1668,90 @@ const ORDERS_PER_HEAD = 10;
 export type TodoStatus = "queued" | "running" | "retry" | "waiting" | "done" | "failed" | "cancelled" | "awaiting-acceptance";
 
 /** A brief handed to the todo queue. `createdBy` follows the work class: an operator turn → operator. */
+export type BoundWorkspaceAttempt = TodoAttempt & {
+  workspace: WorkspaceAttempt;
+};
+export interface WorkspaceReservation {
+  rootTodoId: number;
+  currentTodoId: number;
+  projectFolder: string;
+  path: string;
+  branch: string;
+  baseBranch: string;
+  baseSha: string;
+  ports: number[];
+  namespace: string;
+  at: number;
+  projectCapacity: number;
+  hostCapacity: number;
+  activeProjectRuns: number;
+  activeHostRuns: number;
+}
+export interface WorkspacePatch {
+  state?: WorkspaceState;
+  orderId?: string | null;
+  updatedAt: number;
+}
+/** Recovery uses durable order facts, never todo status/history inference. */
+export interface PendingTodoFinalization extends TodoAttempt {
+  orderCreatedAt: number;
+  endRecorded: boolean;
+  ownershipUnavailable?: "missing" | "mismatch";
+}
+export interface WorkspaceFilter {
+  projectFolder?: string;
+  states?: WorkspaceState[];
+}
+export interface BatchAdmission {
+  caller: BatchCaller;
+  requestKey: string;
+  requestHash: string;
+  children: NewTodo[];
+  synthesis: NewTodo;
+}
+export interface DispatchBatch {
+  id: number;
+  caller: BatchCaller;
+  requestKey: string;
+  requestHash: string;
+  synthesisTodoId: number;
+  state: "waiting" | "released" | "settled" | "cancelled";
+  createdAt: number;
+  releasedAt?: number;
+  outcomes?: ChildOutcome[];
+  members: Array<{
+    ordinal: number;
+    rootTodoId: number;
+    currentTodoId: number;
+  }>;
+}
+/** Stable content identity is computed by the engine, never delegated to a caller's claimed hash. */
+function admissionDigest(input: BatchAdmission): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (!value || typeof value !== "object") return value;
+    const entries = Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => [key, canonical(item)]);
+    return Object.fromEntries(entries);
+  };
+  const normalized = (t: NewTodo) => ({
+    ...t, execution: t.execution ?? "auto"
+  });
+  return createHash("sha256").update(JSON.stringify(canonical({
+    caller: input.caller, claimedHash: input.requestHash, children: input.children.map(normalized), synthesis: normalized(input.synthesis)
+  }))).digest("hex");
+}
+function validIdentity(value: string): boolean {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\s\x00-\x1f]/.test(value);
+}
+
 export interface NewTodo {
   project: string;
   folder: string;
   brief: string;
+  execution?: "auto" | "exclusive";
   team?: "frontend-backend";
   workClass: "interactive" | "background";
   createdBy: "operator" | "company" | "customer";
@@ -1687,6 +1790,8 @@ export interface NewTodo {
 
 export interface TodoRow extends NewTodo {
   id: number;
+  execution: "auto" | "exclusive";
+  continuationOf?: number;
   /** Never absent on a row: NULL reads as `feature`. */
   workKind: WorkKind;
   /** Never absent on a row: NULL reads as no items. */
@@ -2017,7 +2122,12 @@ export function openLedger(
   const pruneTodos = (): void => {
     db.query(
       `DELETE FROM project_todos WHERE status IN ('done','cancelled') AND id NOT IN
-         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT ?)`,
+         (SELECT id FROM project_todos WHERE status IN ('done','cancelled') ORDER BY id DESC LIMIT ?)
+         AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
+           UNION SELECT root_todo_id FROM dispatch_batch_members UNION SELECT current_todo_id FROM dispatch_batch_members UNION SELECT synthesis_todo_id FROM dispatch_batches
+           UNION SELECT id FROM project_todos WHERE continuation_of IS NOT NULL UNION SELECT continuation_of FROM project_todos WHERE continuation_of IS NOT NULL
+           UNION SELECT finalization_todo_id FROM orders WHERE finalization_todo_id IS NOT NULL
+           UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)`,
     ).run(TODOS_KEEP);
   };
   const todoById = (id: number): TodoRow | undefined => {
@@ -2025,7 +2135,483 @@ export function openLedger(
     return r ? mapTodoRow(r) : undefined;
   };
 
-  const ledger: Ledger = {
+  const addTodo = (rec: NewTodo, at = Date.now()): TodoRow => {
+      const { next } = db
+        .query(`SELECT COALESCE(MAX(position), 0) + 1 AS next FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ?`)
+        .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
+      const r = db
+        .query(
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont, changeset_leg_id, execution)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
+          rec.cause?.msgId ?? null, rec.cause?.threadId ?? null, rec.planId ?? null,
+          rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
+          rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
+          rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
+          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null, rec.changesetLegId ?? null, rec.execution ?? "auto",
+        ) as { id: number };
+      if (rec.prLinkId !== undefined && rec.prRound !== undefined) {
+        db.query(`UPDATE pr_links SET delivered_round = MAX(delivered_round, ?) WHERE id = ?`).run(rec.prRound, rec.prLinkId);
+      }
+      return todoById(r.id)!;
+  };
+
+  const workspaceByRoot = (root: number): MainWorkspace | undefined => {
+    const r = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id=?`).get(root) as WorkspaceDbRow | null;
+    return r ? mapWorkspace(r) : undefined;
+  };
+  const matchesAttempt = (attempt: WorkspaceAttempt, orderId: string, requireOrder: boolean): boolean => {
+    const w = workspaceByRoot(attempt.rootTodoId);
+    return !!w && w.currentTodoId === attempt.currentTodoId && w.generation === attempt.generation && (requireOrder ? w.orderId === orderId : !w.orderId || w.orderId === orderId);
+  };
+  const resourceWorkspace = (attempt: WorkspaceResourceAttempt): MainWorkspace | undefined => {
+    const w = workspaceByRoot(attempt.rootTodoId);
+    if (!w || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation || (w.orderId ?? null) !== attempt.expectedOrderId)
+      return undefined;
+    return w;
+  };
+  const boundWorkspace = (attempt: BoundWorkspaceAttempt): MainWorkspace | undefined => {
+    const w = resourceWorkspace({
+      ...attempt.workspace, expectedOrderId: attempt.orderId
+    });
+    return w && attempt.todoId === w.currentTodoId ? w : undefined;
+  };
+  const batchMembers = (id: number): DispatchBatch["members"] => (db.query(`SELECT ordinal,root_todo_id,current_todo_id FROM dispatch_batch_members WHERE batch_id=? ORDER BY ordinal`).all(id) as Array<{
+    ordinal: number;
+    root_todo_id: number;
+    current_todo_id: number;
+  }>).map(r => ({
+    ordinal: r.ordinal, rootTodoId: r.root_todo_id, currentTodoId: r.current_todo_id
+  }));
+  const batchById = (id: number): DispatchBatch | undefined => {
+    const r = db.query(`SELECT * FROM dispatch_batches WHERE id=?`).get(id) as BatchDbRow | null;
+    if (!r)
+      return undefined;
+    return {
+      id: r.id, caller: {
+        parentOrderId: r.parent_order_id, source: "neo", company: true, workClass: r.work_class, ...(r.cause_json ? {
+          cause: JSON.parse(r.cause_json) as Cause
+        } : {})
+      }, requestKey: r.request_key, requestHash: r.request_hash, synthesisTodoId: r.synthesis_todo_id, state: r.state, createdAt: r.created_at, ...(r.released_at !== null ? {
+        releasedAt: r.released_at
+      } : {}), ...(r.outcomes_json ? {
+        outcomes: JSON.parse(r.outcomes_json) as ChildOutcome[]
+      } : {}), members: batchMembers(id)
+    };
+  };
+   const ledger: Ledger = {
+    reserveMainWorkspace(input) {
+      try {
+        return db.transaction(() => {
+          const old = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id = ?`).get(input.rootTodoId) as WorkspaceDbRow | null;
+          if (old && (["reserved", "running", "finalizing", "quarantined"].includes(old.state) ||
+            old.current_todo_id !== input.currentTodoId ||
+            old.folder !== input.projectFolder ||
+            old.path !== input.path ||
+            old.branch !== input.branch ||
+            old.base_branch !== input.baseBranch ||
+            old.base_sha !== input.baseSha))
+            throw new Error("workspace already owned");
+          if (old && (old.container_json || old.pending_import_sha))
+            throw new Error("workspace has outstanding resources or import");
+          const t = todoById(input.currentTodoId);
+          const ancestry = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION ALL SELECT p.id,p.continuation_of FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT id FROM chain`).all(input.currentTodoId) as Array<{
+            id: number;
+          }>;
+          if (!t ||
+            t.folder !== input.projectFolder ||
+            ancestry.at(-1)?.id !== input.rootTodoId ||
+            !Number.isInteger(input.projectCapacity) ||
+            input.projectCapacity < 1 ||
+            !Number.isInteger(input.hostCapacity) ||
+            input.hostCapacity < 1 ||
+            !Number.isSafeInteger(input.activeProjectRuns) ||
+            input.activeProjectRuns < 0 ||
+            !Number.isSafeInteger(input.activeHostRuns) ||
+            input.activeHostRuns < 0 ||
+            input.activeProjectRuns > input.activeHostRuns ||
+            input.ports.some(p => !Number.isInteger(p) ||
+            p < 1 ||
+            p > 65535))
+            throw new Error("invalid todo ownership");
+          const counts = db.query(`SELECT count(*) AS host, sum(folder = ?) AS project FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL`).get(input.projectFolder) as {
+            host: number;
+            project: number;
+          };
+          if (counts.host + input.activeHostRuns >= input.hostCapacity || counts.project + input.activeProjectRuns >= input.projectCapacity)
+            throw new Error("workspace capacity");
+          const generation = (old?.generation ?? 0) + 1;
+          if (old)
+            db.query(`UPDATE todo_workspaces SET generation=?,state='reserved',order_id=NULL,ports_json=?,namespace=?,updated_at=? WHERE root_todo_id=?`).run(generation, JSON.stringify(input.ports), input.namespace, input.at, input.rootTodoId);
+          else
+            db.query(`INSERT INTO todo_workspaces(root_todo_id,current_todo_id,folder,path,branch,base_branch,base_sha,generation,state,ports_json,namespace,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'reserved',?,?,?,?)`).run(input.rootTodoId, input.currentTodoId, input.projectFolder, input.path, input.branch, input.baseBranch, input.baseSha, generation, JSON.stringify(input.ports), input.namespace, input.at, input.at);
+          return workspaceByRoot(input.rootTodoId)!;
+        })();
+      }
+      catch (e) {
+        return {
+          refused: e instanceof Error ? e.message : String(e)
+        };
+      }
+    },
+    setMainWorkspace(attempt, expected, patch) {
+      try {
+        return db.transaction(() => {
+          const bound = "workspace" in attempt ? attempt : undefined;
+          const identity = bound?.workspace ?? attempt as WorkspaceAttempt;
+          const row = workspaceByRoot(identity.rootTodoId);
+          if (!row || row.currentTodoId !== identity.currentTodoId ||
+              row.generation !== identity.generation || row.state !== expected) return false;
+          const wrongBoundOrder = bound && (bound.todoId !== identity.currentTodoId ||
+            (patch.orderId != null && patch.orderId !== bound.orderId));
+          const missingBoundIdentity = row.orderId && (!bound ||
+            bound.orderId !== row.orderId || bound.todoId !== row.currentTodoId);
+          const rewritesOrder = row.orderId && patch.orderId !== undefined && patch.orderId !== row.orderId;
+          const retiresOwnedAttempt = patch.state === "retained" || patch.state === "released";
+          if (wrongBoundOrder || missingBoundIdentity || rewritesOrder || retiresOwnedAttempt) return false;
+          // Only the narrow operation/import methods may mutate resource or identity facts.
+          if (Object.keys(patch).some(k => !["state", "orderId", "updatedAt"].includes(k)))
+            return false;
+          if (patch.orderId != null && row.orderId === undefined && row.container)
+            return false;
+          db.query(`UPDATE todo_workspaces SET state=?,order_id=?,updated_at=? WHERE root_todo_id=?`).run(patch.state ?? row.state, patch.orderId === undefined ? row.orderId ?? null : patch.orderId, patch.updatedAt, identity.rootTodoId);
+          return true;
+        })();
+      }
+      catch (e) {
+        if (e instanceof Error && e.message.includes("UNIQUE constraint failed"))
+          return false;
+        throw e;
+      }
+    },
+    reserveWorkspaceContainer(attempt, opId, name, at) {
+      return db.transaction(() => {
+        const w = resourceWorkspace(attempt);
+        if (!w || w.container || w.pendingImportSha || !validIdentity(opId) || !validIdentity(name) || !["reserved", "running", "finalizing"].includes(w.state))
+          return false;
+        const container: WorkspaceContainer = {
+          opId, name, state: "reserved", generation: w.generation, todoId: w.currentTodoId, expectedOrderId: attempt.expectedOrderId
+        };
+        db.query(`UPDATE todo_workspaces SET container_json=?,updated_at=? WHERE root_todo_id=?`).run(JSON.stringify(container), at, w.rootTodoId);
+        return true;
+      })();
+    },
+    transitionWorkspaceContainer(attempt, opId, expected, next, containerId) {
+      return db.transaction(() => {
+        const w = resourceWorkspace(attempt);
+        const c = w?.container;
+        const edges: Record<ContainerState, readonly ContainerState[]> = {
+          reserved: ["created", "removed", "unknown"], created: ["running", "removed", "unknown"], running: ["removed", "unknown"], unknown: ["created", "running", "removed"], removed: []
+        };
+        if (!w || !c || c.opId !== opId || c.state !== expected || !edges[expected]?.includes(next))
+          return false;
+        if (containerId !== undefined && (!validIdentity(containerId) || (c.containerId !== undefined && c.containerId !== containerId)))
+          return false;
+        const id = c.containerId ?? containerId;
+        if ((next === "created" || next === "running") && !id)
+          return false;
+        db.query(`UPDATE todo_workspaces SET container_json=? WHERE root_todo_id=?`).run(JSON.stringify({
+          ...c, state: next, ...(id ? {
+            containerId: id
+          } : {})
+        }), w.rootTodoId);
+        return true;
+      })();
+    },
+    clearWorkspaceContainer(attempt, opId) {
+      return db.transaction(() => {
+        const w = resourceWorkspace(attempt);
+        if (!w || w.container?.opId !== opId || w.container.state !== "removed")
+          return false;
+        db.query(`UPDATE todo_workspaces SET container_json=NULL WHERE root_todo_id=?`).run(w.rootTodoId);
+        return true;
+      })();
+    },
+    beginWorkspaceImport(attempt, expected, next, at) {
+      return db.transaction(() => {
+        const w = boundWorkspace(attempt);
+        if (!w ||
+          !["running", "finalizing", "quarantined"].includes(w.state) ||
+          w.container ||
+          !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(next) ||
+          (w.importedSha ?? null) !== expected ||
+          (w.pendingImportSha !== undefined && w.pendingImportSha !== next))
+          return false;
+        db.query(`UPDATE todo_workspaces SET pending_import_sha=?,updated_at=? WHERE root_todo_id=?`).run(next, at, w.rootTodoId);
+        return true;
+      })();
+    },
+    completeWorkspaceImport(attempt, sha, at) {
+      return db.transaction(() => {
+        const w = boundWorkspace(attempt);
+        if (!w || w.container || !["running", "finalizing", "quarantined"].includes(w.state))
+          return false;
+        if (!w.pendingImportSha)
+          return w.importedSha === sha;
+        if (w.pendingImportSha !== sha)
+          return false;
+        db.query(`UPDATE todo_workspaces SET imported_sha=?,pending_import_sha=NULL,updated_at=? WHERE root_todo_id=?`).run(sha, at, w.rootTodoId);
+        return true;
+      })();
+    },
+    mainWorkspaceForTodo(todoId) {
+      const r = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=?1 UNION ALL SELECT t.id,t.continuation_of FROM project_todos t JOIN chain c ON t.id=c.continuation_of) SELECT * FROM todo_workspaces WHERE root_todo_id IN (SELECT id FROM chain) OR current_todo_id=?1 OR next_todo_id=?1`).get(todoId) as WorkspaceDbRow | null;
+      return r ? mapWorkspace(r) : undefined;
+    },
+    listMainWorkspaces(filter) {
+      const rows = db.query(`SELECT * FROM todo_workspaces ORDER BY root_todo_id`).all() as WorkspaceDbRow[];
+      return rows.map(mapWorkspace).filter(w => (!filter.projectFolder || w.projectFolder === filter.projectFolder) && (!filter.states || filter.states.includes(w.state)));
+    },
+    admitDispatchBatch(input, at) {
+      return db.transaction(() => {
+        const requestHash = admissionDigest(input);
+        const found = db.query(`SELECT id,request_hash,synthesis_todo_id FROM dispatch_batches WHERE parent_order_id=? AND request_key=?`).get(input.caller.parentOrderId, input.requestKey) as {
+          id: number;
+          request_hash: string;
+          synthesis_todo_id: number;
+        } | null;
+        if (found)
+          return found.request_hash === requestHash ? {
+            ok: true as const, id: found.id, children: batchMembers(found.id).map(m => m.rootTodoId), synthesis: found.synthesis_todo_id, reused: true
+          } : {
+            ok: false as const, reason: "request key reused with different payload"
+          };
+        if (input.caller.source !== "neo" ||
+          input.caller.company !== true ||
+          !input.caller.parentOrderId ||
+          !input.requestKey ||
+          !input.requestHash ||
+          !input.children.length)
+          return {
+            ok: false as const, reason: "invalid admission"
+          };
+        const children = input.children.map(c => addTodo(c, at));
+        const synthesis = addTodo(input.synthesis, at);
+        const r = db.query(`INSERT INTO dispatch_batches(parent_order_id,request_key,request_hash,cause_json,work_class,synthesis_todo_id,state,created_at) VALUES (?,?,?,?,?,?,'waiting',?)`).run(input.caller.parentOrderId, input.requestKey, requestHash, input.caller.cause ? JSON.stringify(input.caller.cause) : null, input.caller.workClass, synthesis.id, at);
+        const id = Number(r.lastInsertRowid);
+        children.forEach((c, i) => db.query(`INSERT INTO dispatch_batch_members(batch_id,ordinal,root_todo_id,current_todo_id) VALUES (?,?,?,?)`).run(id, i, c.id, c.id));
+        return {
+          ok: true as const, id, children: children.map(c => c.id), synthesis: synthesis.id, reused: false
+        };
+      })();
+    },
+    continueTodo(oldId, next, at, attempt) {
+      return db.transaction(() => {
+        const old = todoById(oldId);
+        if (!old)
+          throw new Error("missing todo");
+        if (old.folder !== next.folder || old.project !== next.project)
+          throw new Error("continuation must preserve project");
+        const ws = ledger.mainWorkspaceForTodo(oldId);
+        if (ws && (!attempt ||
+          ws.rootTodoId !== attempt.rootTodoId ||
+          ws.currentTodoId !== oldId ||
+          ws.currentTodoId !== attempt.currentTodoId ||
+          ws.generation !== attempt.generation ||
+          (ws.orderId !== undefined && old.orderId !== ws.orderId)))
+          throw new Error("stale workspace attempt");
+        const existing = db.query(`SELECT * FROM project_todos WHERE continuation_of=?`).get(oldId) as TodoDbRow | null;
+        if (existing) {
+          const expected = {
+            ...next, execution: next.execution ?? "auto"
+          };
+          const actual = mapTodoRow(existing);
+          for (const [key, value] of Object.entries(expected))
+            if (JSON.stringify(actual[key as keyof TodoRow]) !== JSON.stringify(value))
+              throw new Error("contradictory continuation");
+          return actual;
+        }
+        const child = addTodo(next, at);
+        db.query(`UPDATE project_todos SET continuation_of=? WHERE id=?`).run(oldId, child.id);
+        db.query(`UPDATE dispatch_batch_members SET current_todo_id=? WHERE current_todo_id=?`).run(child.id, oldId);
+        if (ws)
+          db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
+        return todoById(child.id)!;
+      })();
+    },
+    requireTodoFinalization(attempt, _at) {
+      const workspace = ledger.mainWorkspaceForTodo(attempt.todoId);
+      if (workspace && (!attempt.workspace || attempt.workspace.currentTodoId !== attempt.todoId || !matchesAttempt(attempt.workspace, attempt.orderId, false)))
+        return false;
+      if (attempt.workspace && (!workspace || attempt.workspace.currentTodoId !== attempt.todoId))
+        return false;
+      const r = db.query(`UPDATE orders SET finalization_todo_id=?, finalization_required=1, finalization_workspace_root=?, finalization_workspace_generation=? WHERE id=? AND (finalization_todo_id IS NULL OR (finalization_todo_id=? AND finalization_workspace_root IS ? AND finalization_workspace_generation IS ?)) AND finalization_result IS NULL`).run(attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null, attempt.orderId, attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null);
+      return r.changes > 0;
+    },
+    finalizeTodoAttempt(attempt, result, at) {
+      return db.transaction(() => {
+        const o = db.query(`SELECT finalization_todo_id,finalization_required,finalization_result,finalization_workspace_root,finalization_workspace_generation FROM orders WHERE id=?`).get(attempt.orderId) as {
+          finalization_todo_id: number | null;
+          finalization_required: number;
+          finalization_result: string | null;
+          finalization_workspace_root: number | null;
+          finalization_workspace_generation: number | null;
+        } | null;
+        if (!o ||
+          o.finalization_todo_id !== attempt.todoId ||
+          !o.finalization_required ||
+          o.finalization_workspace_root !== (attempt.workspace?.rootTodoId ?? null) ||
+          o.finalization_workspace_generation !== (attempt.workspace?.generation ?? null) ||
+          (attempt.workspace && attempt.workspace.currentTodoId !== attempt.todoId))
+          return false;
+        if (o.finalization_result)
+          return o.finalization_result === result;
+        if (attempt.workspace && !matchesAttempt(attempt.workspace, attempt.orderId, true))
+          return false;
+        const t = todoById(attempt.todoId);
+        if (!t || (attempt.workspace && t.orderId !== attempt.orderId))
+          return false;
+        db.query(`UPDATE orders SET finalization_result=?,finalized_at=? WHERE id=?`).run(result, at, attempt.orderId);
+        return true;
+      })();
+    },
+    listPendingTodoFinalizations(limit) {
+      if (!Number.isSafeInteger(limit) || limit <= 0)
+        return [];
+      const rows = db.query(`SELECT o.id,o.created_at,o.finalization_todo_id,o.finalization_workspace_root,o.finalization_workspace_generation, EXISTS(SELECT 1 FROM outcomes x WHERE x.order_id=o.id) AS end_recorded FROM orders o WHERE finalization_required=1 AND finalization_result IS NULL ORDER BY created_at,id LIMIT ?`).all(limit) as Array<{
+        id: string;
+        created_at: number;
+        finalization_todo_id: number;
+        finalization_workspace_root: number | null;
+        finalization_workspace_generation: number | null;
+        end_recorded: number;
+      }>;
+      return rows.map(r => {
+        const base: PendingTodoFinalization = {
+          todoId: r.finalization_todo_id, orderId: r.id, orderCreatedAt: r.created_at, endRecorded: !!r.end_recorded
+        };
+        if (r.finalization_workspace_root === null && r.finalization_workspace_generation === null)
+          return base;
+        const w = r.finalization_workspace_root === null ? undefined : workspaceByRoot(r.finalization_workspace_root);
+        if (!w)
+          return {
+            ...base, ownershipUnavailable: "missing"
+          };
+        if (w.currentTodoId !== r.finalization_todo_id || w.generation !== r.finalization_workspace_generation || w.orderId !== r.id)
+          return {
+            ...base, ownershipUnavailable: "mismatch"
+          };
+        return {
+          ...base, workspace: {
+            rootTodoId: w.rootTodoId, currentTodoId: w.currentTodoId, generation: w.generation
+          }
+        };
+      });
+    },
+    settleWorkspacePreparation(attempt, expected, disposition, at) {
+      return db.transaction(() => {
+        // Preparation has no order/verification lifetime. Never use this path
+        // to retire a bound attempt or to transfer a continuation's identity.
+        const w = workspaceByRoot(attempt.rootTodoId);
+        if (!w || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation ||
+            w.state !== expected || (expected !== "reserved" && expected !== "quarantined") ||
+            (disposition !== "retained" && disposition !== "released") ||
+            w.orderId !== undefined || w.container || w.pendingImportSha || w.nextTodoId !== undefined) return false;
+        const consumer = db.query(`
+          SELECT 1 FROM orders
+          WHERE finalization_required=1 AND
+            ((finalization_workspace_root=? AND finalization_workspace_generation=?) OR
+             (finalization_todo_id=? AND finalization_result IS NULL))
+          LIMIT 1
+        `).get(w.rootTodoId, w.generation, w.currentTodoId);
+        if (consumer) return false;
+        // The workspace owner proves the filesystem disposition before calling;
+        // this transaction only retires its exact, fully cleared preparation.
+        db.query(`UPDATE todo_workspaces SET state=?,updated_at=? WHERE root_todo_id=?`)
+          .run(disposition, at, w.rootTodoId);
+        return true;
+      })();
+    },
+    settleWorkspaceAttempt(attempt, disposition, at) {
+      return db.transaction(() => {
+        const w = workspaceByRoot(attempt.workspace.rootTodoId);
+        if (!w ||
+          w.currentTodoId !== attempt.todoId ||
+          w.currentTodoId !== attempt.workspace.currentTodoId ||
+          w.generation !== attempt.workspace.generation ||
+          w.orderId !== attempt.orderId ||
+          (w.state !== "finalizing" && w.state !== "quarantined"))
+          return false;
+        const order = db.query(`SELECT finalization_result FROM orders WHERE id=? AND finalization_todo_id=? AND finalization_required=1 AND finalization_workspace_root=? AND finalization_workspace_generation=?`).get(attempt.orderId, attempt.todoId, w.rootTodoId, w.generation) as {
+          finalization_result: string | null;
+        } | null;
+        if (!order?.finalization_result)
+          return false;
+        if (disposition === "quarantined") {
+          db.query(`UPDATE todo_workspaces SET state='quarantined',updated_at=? WHERE root_todo_id=?`).run(at, w.rootTodoId);
+          return true;
+        }
+        if ((w.nextTodoId && disposition !== "retained") || w.container || w.pendingImportSha)
+          return false;
+        db.query(`UPDATE todo_workspaces SET current_todo_id=COALESCE(next_todo_id,current_todo_id),next_todo_id=NULL,state=?,order_id=NULL,updated_at=? WHERE root_todo_id=?`).run(disposition, at, w.rootTodoId);
+        return true;
+      })();
+    },
+    releaseDispatchBatch(id, outcomes, brief, at) {
+      return db.transaction(() => {
+        const batch = batchById(id);
+        if (!batch ||
+          batch.state !== "waiting" ||
+          todoById(batch.synthesisTodoId)?.status !== "queued" ||
+          outcomes.length !== batch.members.length ||
+          new Set(outcomes.map(o => o.ordinal)).size !== outcomes.length)
+          return false;
+        for (const member of batch.members) {
+          const t = todoById(member.currentTodoId);
+          const out = outcomes.find(o => o.ordinal === member.ordinal);
+          if (!t ||
+            !out ||
+            out.rootTodoId !== member.rootTodoId ||
+            out.currentTodoId !== t.id ||
+            out.orderId !== t.orderId ||
+            out.status !== t.status ||
+            !["done", "failed", "cancelled"].includes(t.status))
+            return false;
+          const chain = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION ALL SELECT t.id,t.continuation_of FROM project_todos t JOIN chain c ON t.id=c.continuation_of) SELECT id FROM chain`).all(t.id) as Array<{
+            id: number;
+          }>;
+          if (chain.at(-1)?.id !== member.rootTodoId || JSON.stringify(out.todoIds) !== JSON.stringify(chain.map(c => c.id).reverse()))
+            return false;
+          const ws = workspaceByRoot(member.rootTodoId);
+          if (ws && (["reserved", "running", "finalizing", "quarantined"].includes(ws.state) || ws.nextTodoId !== undefined))
+            return false;
+          for (const c of chain) {
+            const row = todoById(c.id)!;
+            if (row.orderId) {
+              const o = db.query(`SELECT finalization_required,finalization_result,finalization_todo_id FROM orders WHERE id=?`).get(row.orderId) as {
+                finalization_required: number;
+                finalization_result: string | null;
+                finalization_todo_id: number | null;
+              } | null;
+              if (!o || !o.finalization_required || !o.finalization_result || o.finalization_todo_id !== row.id)
+                return false;
+            }
+            else if (row.status !== "cancelled")
+              return false;
+            if (db.query(`SELECT 1 FROM orders WHERE finalization_todo_id=? AND finalization_required=1 AND finalization_result IS NULL LIMIT 1`).get(row.id))
+              return false;
+          }
+        }
+        db.query(`UPDATE project_todos SET brief=? WHERE id=?`).run(brief, batch.synthesisTodoId);
+        db.query(`UPDATE dispatch_batches SET state='released',released_at=?,outcomes_json=? WHERE id=? AND state='waiting'`).run(at, JSON.stringify(outcomes), id);
+        return true;
+      })();
+    },
+    dispatchBatchForTodo(todoId) {
+      const r = db.query(`SELECT id FROM dispatch_batches WHERE synthesis_todo_id=?1 UNION SELECT batch_id AS id FROM dispatch_batch_members WHERE root_todo_id=?1 OR current_todo_id=?1 LIMIT 1`).get(todoId) as {
+        id: number;
+      } | null;
+      return r ? batchById(r.id) : undefined;
+    },
+    listWaitingDispatchBatches() { return (db.query(`SELECT id FROM dispatch_batches WHERE state='waiting' ORDER BY id`).all() as Array<{
+      id: number;
+    }>).map(r => batchById(r.id)!); },
+    dependencyHeldSynthesisIds(limit) { return (db.query(`SELECT synthesis_todo_id AS id FROM dispatch_batches WHERE state='waiting' ORDER BY id LIMIT ?`).all(Math.max(0, Math.floor(limit))) as Array<{
+      id: number;
+    }>).map(r => r.id); },
+
     recordOrder(o, opts = {}) {
       // An upsert with the old replace semantics for every column (the SDK session is cleared, as
       // INSERT OR REPLACE did), except the cause: dispatch re-records an order after prepending
@@ -3649,28 +4235,7 @@ export function openLedger(
     setVerificationRetention(days) {
       excerptKeepDays = days;
     },
-    addTodo(rec, at = Date.now()) {
-      const { next } = db
-        .query(`SELECT COALESCE(MAX(position), 0) + 1 AS next FROM project_todos WHERE folder = ? AND status = 'queued' AND lane = ?`)
-        .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
-      const r = db
-        .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont, changeset_leg_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        )
-        .get(
-          rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
-          rec.cause?.msgId ?? null, rec.cause?.threadId ?? null, rec.planId ?? null,
-          rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
-          rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
-          rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
-          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null, rec.changesetLegId ?? null,
-        ) as { id: number };
-      if (rec.prLinkId !== undefined && rec.prRound !== undefined) {
-        db.query(`UPDATE pr_links SET delivered_round = MAX(delivered_round, ?) WHERE id = ?`).run(rec.prRound, rec.prLinkId);
-      }
-      return todoById(r.id)!;
-    },
+    addTodo,
     todoById,
     todoByOrder(orderId) {
       const r = db.query(`SELECT * FROM project_todos WHERE order_id = ? ORDER BY id DESC LIMIT 1`).get(orderId) as TodoDbRow | null;
@@ -3758,6 +4323,14 @@ export function openLedger(
              SET status = 'done', ended_at = ?1, retry_at = NULL,
                  result = 'finished by #' || ?2 || ' later in this thread' || CASE WHEN result IS NULL OR result = '' THEN '' ELSE ' — earlier: ' || result END
            WHERE thread_id = ?3 AND folder = ?4 AND id < ?2
+             AND (
+               (NOT EXISTS (SELECT 1 FROM dispatch_batch_members WHERE root_todo_id IN (project_todos.id,?2) OR current_todo_id IN (project_todos.id,?2))
+                AND NOT EXISTS (SELECT 1 FROM dispatch_batches WHERE synthesis_todo_id IN (project_todos.id,?2))
+                AND NOT EXISTS (SELECT 1 FROM todo_workspaces WHERE root_todo_id IN (project_todos.id,?2) OR current_todo_id IN (project_todos.id,?2) OR next_todo_id IN (project_todos.id,?2))
+                AND project_todos.continuation_of IS NULL AND NOT EXISTS (SELECT 1 FROM project_todos c WHERE c.continuation_of=project_todos.id)
+                AND (SELECT continuation_of FROM project_todos WHERE id=?2) IS NULL AND NOT EXISTS (SELECT 1 FROM project_todos c WHERE c.continuation_of=?2))
+               OR project_todos.id IN (WITH RECURSIVE ancestors(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=?2 UNION ALL SELECT t.id,t.continuation_of FROM project_todos t JOIN ancestors a ON t.id=a.continuation_of) SELECT id FROM ancestors)
+             )
              AND lane = (SELECT lane FROM project_todos WHERE id = ?2)
              AND created_by <> 'customer' AND (SELECT created_by FROM project_todos WHERE id = ?2) <> 'customer'
              AND (status IN ('failed', 'retry') OR (status = 'queued' AND attempts > 0))
@@ -4925,7 +5498,52 @@ function causeOf(msgId: number | null, threadId: number | null): Cause | undefin
 }
 
 /** The raw project_todos row shape as stored in SQLite. */
+interface WorkspaceDbRow {
+  root_todo_id: number;
+  current_todo_id: number;
+  next_todo_id: number | null;
+  folder: string;
+  path: string;
+  branch: string;
+  base_branch: string;
+  base_sha: string;
+  generation: number;
+  state: WorkspaceState;
+  order_id: string | null;
+  ports_json: string;
+  namespace: string;
+  container_json: string | null;
+  imported_sha: string | null;
+  pending_import_sha: string | null;
+  created_at: number;
+  updated_at: number;
+}
+function mapWorkspace(r: WorkspaceDbRow): MainWorkspace {
+  return {
+    rootTodoId: r.root_todo_id,
+    currentTodoId: r.current_todo_id,
+    projectFolder: r.folder,
+    path: r.path,
+    branch: r.branch,
+    baseBranch: r.base_branch,
+    baseSha: r.base_sha,
+    generation: r.generation,
+    state: r.state,
+    ...(r.next_todo_id !== null ? { nextTodoId: r.next_todo_id } : {}),
+    ...(r.order_id !== null ? { orderId: r.order_id } : {}),
+    ports: JSON.parse(r.ports_json) as number[],
+    namespace: r.namespace,
+    ...(r.container_json ? { container: JSON.parse(r.container_json) as WorkspaceContainer } : {}),
+    ...(r.imported_sha ? { importedSha: r.imported_sha } : {}),
+    ...(r.pending_import_sha ? { pendingImportSha: r.pending_import_sha } : {}),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+interface BatchDbRow { id:number;parent_order_id:string;request_key:string;request_hash:string;cause_json:string|null;work_class:BatchCaller["workClass"];synthesis_todo_id:number;state:DispatchBatch["state"];created_at:number;released_at:number|null;outcomes_json:string|null }
+
 interface TodoDbRow {
+  execution: string; continuation_of: number | null;
   changeset_leg_id?: number | null;
   id: number;
   project: string;
@@ -5033,6 +5651,8 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
   const sizeUp = parseSizeUp(r.size_up);
   return {
     id: r.id,
+    execution: r.execution === "exclusive" ? "exclusive" : "auto",
+    ...(r.continuation_of != null ? { continuationOf: r.continuation_of } : {}),
     project: r.project,
     folder: r.folder,
     brief: r.brief,
