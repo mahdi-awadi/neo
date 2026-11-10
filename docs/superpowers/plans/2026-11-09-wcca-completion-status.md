@@ -67,6 +67,11 @@ Each checkpoint below has a configured planner review and a completed full TypeS
 - `19ebc4252c272ced5a6358a468efae47f5f47870`: fresh sealed helper producer; per-file and aggregate byte caps, configured roles, shared security and cancellation; final configured planner approved; lead 58 tests /756 assertions, full typecheck0. Recorded boot ancestry exit1.
 - `cb7074883ed0d560eed3fb7cf43342469253a508`: strict lead-only managed handoff façade/profile; helpers cannot advertise or invoke it; final configured planner approved; lead 77 tests /856 assertions, full typecheck0. Recorded boot ancestry exit1.
 
+- `1a11ed3ced35f9ee4484718abf6b9274607af611`: durable workspace consumers, immutable plan effect receipts, atomic continuation, cleanup-only adoption and migration29. Configured planner approved; lead91 tests/2,475 assertions and full typecheck0; recorded boot ancestry exit1. The separately failing queue decision-resume test reproduced unchanged on6d58f0a and is corrected by98ffe83 without production changes or weakened assertions (26pass/97assertions). Resource/source/queue consumers are not yet integrated.
+
+- `749ad2be7cfda287c5f7b5c41c48e106afc9093d`: distinct full-UUID consumer resources and explicit read-only source/independent-checkout executor purposes; shared cleanup adoption follows exact observed labels; configured planner final review approved. Lead combined192 tests/1,303 assertions across6 files, full typecheck0; recorded boot ancestry exit1.
+- `98ffe839cc65c31f47a63860a08c947f37be6014`: baseline decision-resume fixture waits for the actual asynchronous launch and checks the answer reaches that order; configured planner final review approved. Lead combined192 tests/1,303 assertions across6 files, full typecheck0; recorded boot ancestry exit1.
+
 Current schema27 runtime evidence predates ownership migration28 and proposed consumer migration29. Both migrations remain unactivated. New source defaults remain one main slot and batch dispatch off; effective runtime config remains unknown.
 
 ## Evidence and execution limits

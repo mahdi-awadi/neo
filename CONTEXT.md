@@ -3608,6 +3608,9 @@ _Avoid_: worker pool member, side slot.
 **Main worktree**: The separate checkout owned by one logical main todo across its retries and continuations.
 _Avoid_: code side lane, shared checkout.
 
+**Workspace consumer**: An engine-owned read/check lifetime borrowing a retired main worktree source for re-verification or plan reading. It holds the exact source generation through cleanup and the local verdict or plan effect. Checks run in its own checkout; the borrowed source stays unchanged.
+_Avoid_: resumed worker, reopened todo, second queue.
+
 **Logical child**: One member of a dispatch batch, including every retry and continuation needed to reach its final
 outcome. Ending one attempt does not necessarily finish the child. _Avoid_: child attempt, subtask session.
 
