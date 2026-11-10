@@ -9,6 +9,21 @@ source "$SEC_KIT/images.env"
 
 sec_warn() { echo "[security] warn: $*" >&2; }
 
+# Opt-in engine authority for neutral snapshots. Legacy hook invocations retain their
+# existing defaults. These values come only from the trusted engine, never project settings.
+if [[ -n "${NEO_SECURITY_DOCKER_HOST:-}${NEO_SECURITY_DOCKER_CONFIG:-}" ]]; then
+  if [[ ! "${NEO_SECURITY_DOCKER_HOST:-}" =~ ^unix:///[^[:space:]]+$ ]] ||
+     [[ ! "${NEO_SECURITY_DOCKER_CONFIG:-}" = /* ]] ||
+     [[ -L "$NEO_SECURITY_DOCKER_CONFIG" || ! -d "$NEO_SECURITY_DOCKER_CONFIG" ]] ||
+     [[ "$(stat -c '%u:%a' "$NEO_SECURITY_DOCKER_CONFIG" 2>/dev/null)" != "$(id -u):700" ]] ||
+     [[ -n "$(find "$NEO_SECURITY_DOCKER_CONFIG" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    sec_warn "invalid explicit engine Docker authority"; exit 2
+  fi
+  docker() {
+    command docker --host "$NEO_SECURITY_DOCKER_HOST" --config "$NEO_SECURITY_DOCKER_CONFIG" "$@"
+  }
+fi
+
 sec_have_docker() {
   command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1
 }

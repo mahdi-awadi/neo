@@ -74,9 +74,12 @@ run_semgrep() { # repo-relative files...
       }
       docker exec -w "/scan/$id" "$SEC_SEMGREP_CTR" $(tlimit "$semgrep_timeout") semgrep scan --experimental --metrics=off \
         --disable-version-check --quiet --json --timeout "$semgrep_rule_timeout" "${configs[@]}" "${part[@]}" > "$work/semgrep-$k.json" 2>"$work/semgrep-$k.err"
+      rc=$?
       if [[ ! -s "$work/semgrep-$k.json" ]]; then # semgrep exits non-zero with findings too: only no output is a miss
         sec_warn "semgrep part $k/$n did not finish (limit ${semgrep_timeout}s, 0 = none, or error) — its findings are missing"
         missing_part semgrep "part $k/$n (${#part[@]} files, from ${part[0]}): no output — limit ${semgrep_timeout}s (0 = none) or error"
+      elif ((rc != 0 && rc != 1)); then
+        missing_part semgrep "part $k/$n: scanner execution failed (exit $rc)"
       fi
       sec_unstage "$SEC_SEMGREP_CTR" "$id"
     done
@@ -97,7 +100,8 @@ run_gitleaks_files() { # repo-relative files...
     }
     docker exec -w "/scan/$id" "$SEC_GITLEAKS_CTR" $(tlimit "$inner_timeout") gitleaks dir . --no-banner --exit-code 0 --report-format json \
       --report-path "/tmp/$id.json" >/dev/null 2>&1
-    docker exec "$SEC_GITLEAKS_CTR" cat "/tmp/$id.json" > "$work/gitleaks-files.json" 2>/dev/null
+    rc=$?; ((rc == 0)) || missing_part gitleaks "file scan: scanner execution failed (exit $rc)"
+    docker exec "$SEC_GITLEAKS_CTR" cat "/tmp/$id.json" > "$work/gitleaks-files.json" 2>/dev/null || missing_part gitleaks "file scan: could not read scanner report"
     [[ -s "$work/gitleaks-files.json" ]] || missing_part gitleaks "file scan (${#rel[@]} files): no output — limit ${inner_timeout}s (0 = none) or error"
     docker exec "$SEC_GITLEAKS_CTR" rm -f "/tmp/$id.json" >/dev/null 2>&1
     sec_unstage "$SEC_GITLEAKS_CTR" "$id"
@@ -120,12 +124,15 @@ run_gitleaks_git() { # log-opts
 }
 
 run_hadolint() { # repo-relative dockerfiles...
-  local f n=0
+  local f n=0 rc
   for f in "$@"; do
     n=$((n + 1))
-    docker run --rm -i "$HADOLINT_IMAGE" hadolint --no-fail -f json - < "$src/$f" 2>/dev/null \
-      | bun -e "const a=JSON.parse(await Bun.stdin.text()||'[]');console.log(JSON.stringify(a.map(x=>({...x,file:process.argv[1]}))))" "$f" \
-      > "$work/hadolint-$n.json" || true
+    docker run --rm -i "$HADOLINT_IMAGE" hadolint --no-fail -f json - < "$src/$f" > "$work/hadolint-$n.raw.json" 2>/dev/null
+    rc=$?; ((rc == 0)) || missing_part hadolint "file scan: scanner execution failed (exit $rc)"
+    if ! bun -e 'const a=JSON.parse(await Bun.stdin.text());if(!Array.isArray(a))throw new Error("invalid hadolint report");console.log(JSON.stringify(a.map(x=>({...x,file:process.argv[1]}))))' "$f" \
+      < "$work/hadolint-$n.raw.json" > "$work/hadolint-$n.json" 2>/dev/null; then
+      missing_part hadolint "file scan: no valid scanner report"
+    fi
     specs+=("hadolint:$work/hadolint-$n.json")
   done
 }
@@ -226,24 +233,36 @@ report() { # label
 }
 
 is_dockerfile() { [[ "${1##*/}" =~ ^Dockerfile|\.dockerfile$ ]]; }
-list_dockerfiles() { git -C "$repo" ls-files | while read -r f; do is_dockerfile "$f" && echo "$f"; done; }
-scannable() { local f; for f in "$@"; do sec_scannable "$src/$f" && echo "$f"; done; }
+tracked_inventory() {
+  if ! git -C "$repo" ls-files -z > "$work/tracked.paths"; then
+    missing_part inventory "could not list tracked files"; return 1
+  fi
+  mapfile -d '' -t tracked < "$work/tracked.paths"
+}
+list_dockerfiles() { local f; for f in "$@"; do is_dockerfile "$f" && printf '%s\0' "$f"; done; }
+scannable() { local f; for f in "$@"; do sec_scannable "$src/$f" && printf '%s\0' "$f"; done; }
 
 case "$mode" in
   file)
     rel=(); for f in "$@"; do f="$(realpath -m "$f")"; [[ "$f" == "$repo/"* ]] && rel+=("${f#"$repo"/}"); done
-    mapfile -t files < <(scannable "${rel[@]}")
+    mapfile -d '' -t files < <(scannable "${rel[@]}")
     ((${#files[@]})) || exit 0
     run_semgrep "${files[@]}"; run_gitleaks_files "${files[@]}"
     report write ;;
   staged)
     # Scan what will be committed: the index, not the working tree (a staged secret removed from the
     # working copy afterwards is still committed).
-    mapfile -t staged < <(git -C "$repo" diff --cached --name-only --diff-filter=ACMR)
+    if ! git -C "$repo" diff --cached --name-only -z --diff-filter=ACMR > "$work/staged.paths"; then
+      missing_part staged "could not list the staged index"; report commit; exit $?
+    fi
+    mapfile -d '' -t staged < "$work/staged.paths"
     ((${#staged[@]})) || exit 0
     src="$work/idx"; mkdir -p "$src"
-    git -C "$repo" checkout-index --prefix="$src/" -- "${staged[@]}" 2>/dev/null
-    mapfile -t files < <(scannable "${staged[@]}")
+    if ! git -C "$repo" checkout-index -z --stdin --prefix="$src/" < "$work/staged.paths" 2>/dev/null; then
+      missing_part staged "could not extract the staged index"; report commit; exit $?
+    fi
+    # Keep exact paths rather than line-delimited scannable output (Git quoting is disabled by -z).
+    files=(); for f in "${staged[@]}"; do sec_scannable "$src/$f" && files+=("$f"); done
     dfs=(); for f in "${staged[@]}"; do is_dockerfile "$f" && dfs+=("$f"); done
     run_semgrep "${files[@]}"; run_gitleaks_files "${staged[@]}"; run_hadolint "${dfs[@]}"
     report commit ;;
@@ -252,21 +271,31 @@ case "$mode" in
     range="${1:-HEAD --not --remotes}"; read -ra logargs <<<"$range"
     # Resolve and materialize before starting any scanner; a bad publication subject blocks.
     bun "$SEC_KIT/push-snapshots.ts" "$repo" "$work/push-trees" "${logargs[@]}" > "$work/push-trees.manifest" || exit 1
-    mapfile -t changed < <(git -C "$repo" log --name-only --format= --diff-filter=ACMR "${logargs[@]}" 2>/dev/null | sort -u)
-    mapfile -t files < <(scannable "${changed[@]}")
-    mapfile -t dfs < <(list_dockerfiles)
+    if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
+      missing_part inventory "could not list publication changes"; report push; exit $?
+    fi
+    if ! sort -zu "$work/changed.paths" > "$work/changed.sorted.paths"; then
+      missing_part inventory "could not normalize publication changes"; report push; exit $?
+    fi
+    mapfile -d '' -t raw_changed < "$work/changed.sorted.paths"
+    changed=(); for f in "${raw_changed[@]}"; do [[ -n "$f" ]] && changed+=("$f"); done
+    mapfile -d '' -t files < <(scannable "${changed[@]}")
+    if ! tracked_inventory; then report push; exit $?; fi
+    mapfile -d '' -t dfs < <(list_dockerfiles "${tracked[@]}")
     SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"; run_osv
     while IFS= read -r -d '' tip && IFS= read -r -d '' tree; do
       echo "[security] trivy publication tree $tip"
       run_trivy_fs misconfig "$tree" "$work/trivy-$tip.json"
     done < "$work/push-trees.manifest"
     run_hadolint "${dfs[@]}"
-    printf '%s\n' "${changed[@]}" | grep -q '\.go$' && run_gosec
+    go_changed=false; for f in "${changed[@]}"; do [[ "$f" == *.go ]] && go_changed=true; done
+    "$go_changed" && run_gosec
     rc=0; report push || rc=1; run_tests || rc=1; exit $rc ;;
   full|baseline)
-    mapfile -t all < <(git -C "$repo" ls-files)
-    mapfile -t keep < <(scannable "${all[@]}")
-    mapfile -t dfs < <(list_dockerfiles)
+    if ! tracked_inventory; then label=nightly; [[ "$mode" == baseline ]] && label=baseline; report "$label"; exit $?; fi
+    all=("${tracked[@]}")
+    mapfile -d '' -t keep < <(scannable "${all[@]}")
+    mapfile -d '' -t dfs < <(list_dockerfiles "${all[@]}")
     SEC_DEEP=1 run_semgrep "${keep[@]}"; run_gitleaks_git "--all"; run_osv; run_trivy_fs vuln,misconfig,secret
     run_hadolint "${dfs[@]}"; run_gosec
     if [[ "$mode" == full ]]; then

@@ -231,7 +231,21 @@ export function summarize(findings: Finding[]): { block: boolean; counts: Record
   return { block: counts.critical + counts.high > 0, counts };
 }
 
-function load(spec: string, ctx: { root?: string; src?: string; goVersions?: GoVersions }): Finding[] {
+/** Expected top-level scanner schemas. A JSON document of another shape is not scan evidence. */
+export function scannerOutputValid(tool: Tool, raw: Any): boolean {
+  if (tool === "gitleaks") return Array.isArray(raw) && raw.every(r => r && typeof r.RuleID === "string" && typeof r.File === "string");
+  if (tool === "hadolint") return Array.isArray(raw) && raw.every(r => r && typeof r.code === "string" && typeof r.level === "string" && typeof r.message === "string");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  switch (tool) {
+    case "semgrep": return Array.isArray(raw.results) && raw.results.every((r: Any) => r && typeof r.check_id === "string" && typeof r.path === "string" && typeof r.extra?.severity === "string") && (raw.errors === undefined || Array.isArray(raw.errors));
+    case "osv": return Array.isArray(raw.results);
+    case "trivy": return Array.isArray(raw.Results) || (typeof raw.SchemaVersion === "number" && raw.Results === undefined);
+    case "gosec": return Array.isArray(raw.Issues) || (raw.Issues === null && typeof raw.Stats === "object");
+    case "zap": return Array.isArray(raw.site);
+  }
+}
+
+function load(spec: string, ctx: { root?: string; src?: string; goVersions?: GoVersions }, incomplete: MissingPart[]): Finding[] {
   const i = spec.indexOf(":");
   const tool = spec.slice(0, i) as Tool;
   const path = spec.slice(i + 1);
@@ -239,9 +253,13 @@ function load(spec: string, ctx: { root?: string; src?: string; goVersions?: GoV
   const text = readFileSync(path, "utf8").trim();
   if (!text) return [];
   try {
-    return normalize(tool, JSON.parse(text), ctx);
+    const raw = JSON.parse(text);
+    if (!scannerOutputValid(tool, raw)) throw new Error("invalid scanner output schema");
+    if (tool === "semgrep" && Array.isArray(raw.errors) && raw.errors.length) incomplete.push({ tool, detail: "scanner reported incomplete analysis" });
+    return normalize(tool, raw, ctx);
   } catch {
     console.error(`[security] could not parse ${tool} output ${path}`);
+    incomplete.push({ tool, detail: "invalid JSON or scanner output schema" });
     return [];
   }
 }
@@ -276,8 +294,8 @@ if (import.meta.main) {
     else specs.push(rest[i]);
   }
   const goVersions = goVersionsPath && existsSync(goVersionsPath) ? parseGoVersions(readFileSync(goVersionsPath, "utf8"), root) : undefined;
-  const all = specs.flatMap((spec) => load(spec, { root, src, goVersions }));
   const incomplete = missingPath && existsSync(missingPath) ? parseMissing(readFileSync(missingPath, "utf8")) : [];
+  const all = specs.flatMap((spec) => load(spec, { root, src, goVersions }, incomplete));
   if (cmd === "baseline") {
     if (!baselinePath) throw new Error("--baseline required");
     // An unreachable finding is listed, never baselined: when the code starts to call it, it is new and
@@ -303,6 +321,7 @@ if (import.meta.main) {
   const fresh = filterNew(all, baseline).sort((a, b) => RANK[b.severity] - RANK[a.severity]);
   const { block, counts } = summarize(fresh);
   if (outPath) writeFileSync(outPath, `${JSON.stringify({ label, at: new Date().toISOString(), counts, incomplete, findings: fresh }, null, 2)}\n`);
+  for (const p of incomplete) console.error(`[security] warn: scan is incomplete — ${p.tool}: ${p.detail}`);
   const warn = incompleteWarning(baseline);
   if (warn) console.error(warn);
   const known = all.length - fresh.length;

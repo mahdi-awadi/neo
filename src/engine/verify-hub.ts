@@ -8,6 +8,7 @@
  * Fail closed: a missing producer, a git error or a spawn error never produces `pass` (verify.ts and
  * verify-producers.ts enforce that; this file only supplies the dependencies).
  */
+import { readSecuritySignals, UNAVAILABLE_SECURITY_SIGNALS } from "./security-signals";
 import { ltrIsolate } from "./bidi";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -203,36 +204,12 @@ function readSuite(root: string, project: string): HeldOutSuite | undefined {
 /** A sha stays left-to-right inside RTL text. */
 const ltr = (s: string): string => ltrIsolate(s); // the one shared LTR isolate (bidi.ts)
 
-const UNAVAILABLE: SecuritySignals = { available: false, incomplete: false, findings: [] };
-
-/** `scanPath file <worktree> <files>` through `runCommand`, then the newest `write-*.json` report it left (§6.6). */
+/** Established file-layer scan followed by its fresh normalized report. */
 async function scanSignals(run: typeof runCommand, cfg: VerifyCfg, neoFolder: string, worktree: string, files: string[], now: number): Promise<SecuritySignals> {
   const sc = cfg.securitySignals;
   const r = await run([absPath(sc.scanPath, neoFolder), "file", worktree, ...files], { cwd: worktree, timeoutMs: sc.timeoutMs });
-  // The kit exits non-zero on a blocking finding but still writes the report; only a run that never finished is unavailable.
-  if (r.spawnError || r.timedOut) return UNAVAILABLE;
-  const dir = join(worktree, ".security", "reports");
-  let names: string[];
-  try { names = readdirSync(dir).filter((n) => /^write-.*\.json$/.test(n)).sort().reverse(); } catch { return UNAVAILABLE; }
-  for (const n of names) {
-    const p = join(dir, n);
-    try {
-      if (statSync(p).mtimeMs < now - 1000) continue; // not from this scan
-      const j = JSON.parse(readFileSync(p, "utf8")) as { incomplete?: unknown; findings?: unknown } | null;
-      if (!j || !Array.isArray(j.findings)) return UNAVAILABLE;
-      const findings = (j.findings as Array<Record<string, unknown>>).map((f) => ({
-        severity: String(f.severity ?? "unknown"),
-        ...(typeof f.file === "string" ? { file: f.file } : {}),
-        ...(typeof f.line === "number" ? { line: f.line } : {}),
-        text: String(f.message ?? f.rule ?? ""),
-      }));
-      const incomplete = j.incomplete === true || (Array.isArray(j.incomplete) && j.incomplete.length > 0);
-      return { available: true, incomplete, findings };
-    } catch {
-      return UNAVAILABLE;
-    }
-  }
-  return UNAVAILABLE;
+  if (r.spawnError || r.timedOut) return UNAVAILABLE_SECURITY_SIGNALS;
+  return readSecuritySignals(worktree, "write", now);
 }
 
 /** Remove evidence-store folders not touched for `keepDays`. Best effort: a failure keeps the folder. */
