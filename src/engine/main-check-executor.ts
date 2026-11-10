@@ -10,7 +10,7 @@ import type { WorkspaceResourceAttempt } from "./main-workspace-types";
 import {
   withWorkspaceContainer, workspaceContainerLabels,
   type ContainerObservation, type MainWorkspaceResourceDeps, type WorkspaceContainerController,
-  type WorkspaceContainerIdentity, type WorkspaceContainerRun,
+  type WorkspaceContainerIdentity, type WorkspaceContainerRun, type WorkspaceOperationLease,
 } from "./main-workspace-resources";
 
 const endpointBrand: unique symbol = Symbol("validated local Docker endpoint");
@@ -135,7 +135,7 @@ export interface MainContainerDeps {
 }
 export interface MainExecutorDeps extends MainContainerDeps {
   /** Tests may inject the existing lifetime seam. Production supplies resourceDeps below. */
-  lifetime?: (operation: MainContainerOperation) => Promise<WorkspaceContainerRun<ContainerResult>>;
+  lifetime?: (operation: MainContainerOperation, lease?: WorkspaceOperationLease) => Promise<WorkspaceContainerRun<ContainerResult>>;
   resourceDeps?: Omit<MainWorkspaceResourceDeps<MainContainerOperation, ContainerResult>, "controller">;
 }
 
@@ -403,7 +403,24 @@ export function makeMainContainerController(
       || !Number.isSafeInteger(fact.size) || fact.size! < 0 || fact.size! > limit) throw new Error("workspace operation input unavailable");
     return mapped;
   }
-  const shell = (script: string, args: string[]): string[] => ["-eu", "-c", script, "neo-workspace", ...args];
+  // Facts must not run repository-chosen helpers or refresh the index. Mutating operations keep
+  // their ordinary Git calls (including real hooks); only explicit engine reads use this helper.
+  const readGit = 'neo_git_read() { GIT_NO_LAZY_FETCH=1 command git --no-optional-locks --no-pager -c core.fsmonitor=false -c core.untrackedCache=false "$@"; }; ';
+  // Config lookup is data-only and runs in the exact target cwd. Never print driver values or
+  // parser diagnostics, and never reinterpret commands: any clean/process entry is unsupported
+  // for facts, including empty entries. Actual stage/commit operations keep their real filters.
+  const filterGuard = String.raw`neo_git_filter_guard() {
+    if neo_git_read config --get-regexp '^filter\..*\.(clean|process)$' >/dev/null 2>&1; then
+      printf '%s\n' 'workspace_git_filters_unsupported' >&2
+      return 1
+    else
+      result="$?"
+      if test "$result" -eq 1; then return 0; fi
+      printf '%s\n' 'workspace_git_configuration_unavailable' >&2
+      return 1
+    fi
+  }; `;
+  const shell = (script: string, args: string[]): string[] => ["-eu", "-c", readGit + filterGuard + script, "neo-workspace", ...args];
   async function prepare(operation: MainContainerOperation): Promise<PreparedCommand> {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("invalid workspace operation");
     switch (operation.kind) {
@@ -413,7 +430,7 @@ export function makeMainContainerController(
         const bundle = await inputFile(operation.sourceBundle);
         const target = await deps.pathFacts(o.checkout);
         if (target?.empty !== true) throw new Error("bootstrap target must be empty");
-        return { argv: shell('mkdir -p /tmp/neo-home /tmp/neo-template; git clone --no-checkout --no-hardlinks --template=/tmp/neo-template -- "$1" /workspace; git -C /workspace remote remove origin; test "$(git -C /workspace rev-parse HEAD)" = "$2"; git -C /workspace checkout --detach "$2"; git -C /workspace switch -c "$3"; git -C /workspace config core.hooksPath "$4"', [bundle, operation.baseSha, operation.branch, `/neo-hook-source/${o.hookPlan!.hooksPath}`]) };
+        return { argv: shell('mkdir -p /tmp/neo-home /tmp/neo-template; git clone --no-checkout --no-hardlinks --template=/tmp/neo-template -- "$1" /workspace; git -C /workspace remote remove origin; test "$(neo_git_read -C /workspace rev-parse HEAD)" = "$2"; git -C /workspace checkout --detach "$2"; git -C /workspace switch -c "$3"; git -C /workspace config core.hooksPath "$4"', [bundle, operation.baseSha, operation.branch, `/neo-hook-source/${o.hookPlan!.hooksPath}`]) };
       }
       case "check": {
         exactKeys(operation, ["kind", "frozenCheck", "revision", "treeKey", "env"]);
@@ -424,7 +441,7 @@ export function makeMainContainerController(
           || !commandArgv(check.argv)
           || (check.timeoutMs !== undefined && !timeout(check.timeoutMs))) throw new Error("invalid frozen workspace check");
         const cwd = treePath(operation.treeKey);
-        return { argv: shell('test "$(git -C "$1" rev-parse HEAD)" = "$2"; cd "$1"; shift 2; exec "$@"', [cwd, operation.revision, ...check.argv]), timeoutMs: check.timeoutMs };
+        return { argv: shell('test "$(neo_git_read -C "$1" rev-parse HEAD)" = "$2"; cd "$1"; shift 2; exec "$@"', [cwd, operation.revision, ...check.argv]), timeoutMs: check.timeoutMs };
       }
       case "commit": {
         exactKeys(operation, ["kind", "message", "paths", "expectedTree"]);
@@ -442,14 +459,14 @@ export function makeMainContainerController(
             || typeof finding.text !== "string" || ["HIGH", "CRITICAL"].includes(finding.severity.trim().toUpperCase()))) {
           throw new Error("required workspace commit gates unavailable");
         }
-        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(git -C /workspace symbolic-ref --short HEAD)" = "$branch"; git -C /workspace add -- "$@"; test "$(git -C /workspace write-tree)" = "$expected"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(git -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(git -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${o.attempt.rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
+        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git --literal-pathspecs -C /workspace add -- "$@"; test "$(git -C /workspace write-tree)" = "$expected"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(neo_git_read -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${o.attempt.rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
       }
       case "export": {
         exactKeys(operation, ["kind", "branch", "expectedSha", "outputBundle"]);
         if (operation.branch !== `neo/todo-${o.attempt.rootTodoId}` || !sha(operation.expectedSha)) throw new Error("invalid workspace export identity");
         const output = scratchPath(operation.outputBundle);
         if (await deps.pathFacts(operation.outputBundle)) throw new Error("workspace export target exists");
-        return { argv: shell('test "$(git -C /workspace rev-parse --verify "refs/heads/$1")" = "$2"; git -C /workspace bundle create "$3" "refs/heads/$1"; test "$(wc -c < "$3")" -le "$4"', [operation.branch, operation.expectedSha, output, String(o.maxBundleBytes)]) };
+        return { argv: shell('test "$(neo_git_read -C /workspace rev-parse --verify "refs/heads/$1")" = "$2"; git -C /workspace bundle create "$3" "refs/heads/$1"; test "$(wc -c < "$3")" -le "$4"', [operation.branch, operation.expectedSha, output, String(o.maxBundleBytes)]) };
       }
       case "git": {
         exactKeys(operation, ["kind", "request"]);
@@ -461,7 +478,7 @@ export function makeMainContainerController(
   async function gitCommand(request: WorkspaceGitRequest): Promise<string[]> {
     if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("invalid workspace Git request");
     const cwd = "treeKey" in request ? treePath(request.treeKey) : "/workspace";
-    const git = (args: string[]) => shell('cd "$1"; shift; exec git "$@"', [cwd, ...args]);
+    const git = (args: string[]) => shell('cd "$1"; shift; neo_git_filter_guard; neo_git_read "$@"', [cwd, ...args]);
     switch (request.kind) {
       case "head": exactKeys(request, ["kind", "treeKey"]); return git(["rev-parse", "--verify", "HEAD"]);
       case "dirty": exactKeys(request, ["kind", "treeKey"]); return git(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
@@ -474,12 +491,12 @@ export function makeMainContainerController(
         exactKeys(request, ["kind", "base", "head", "paths", "full", "treeKey"]);
         if (!sha(request.base) || !sha(request.head) || (request.full !== undefined && typeof request.full !== "boolean")
           || (request.paths !== undefined && (!Array.isArray(request.paths) || request.paths.some(path => typeof path !== "string" || path.includes("\0") || path.startsWith("/") || path.split("/").includes(".."))))) throw new Error("invalid private diff");
-        return git(["diff", "--no-color", ...(request.full ? [] : ["-U0"]), "--binary", ...(request.full ? [request.base, request.head] : [`${request.base}...${request.head}`]), "--", ...(request.paths ?? [])]);
+        return git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...(request.full ? [] : ["-U0"]), "--binary", ...(request.full ? [request.base, request.head] : [`${request.base}...${request.head}`]), "--", ...(request.paths ?? [])]);
       }
       case "show":
         exactKeys(request, ["kind", "revision", "path", "treeKey"]);
         if (!sha(request.revision) || !ownedPath(request.path)) throw new Error("invalid private show");
-        return git(["show", `${request.revision}:${request.path}`]);
+        return git(["show", "--no-ext-diff", "--no-textconv", "--no-show-signature", `${request.revision}:${request.path}`]);
       case "prepareTree": {
         exactKeys(request, ["kind", "revision", "key"]);
         if (!sha(request.revision)) throw new Error("invalid verification revision");
@@ -497,13 +514,13 @@ export function makeMainContainerController(
       case "stageIntent":
         exactKeys(request, ["kind", "paths"]);
         if (!Array.isArray(request.paths) || request.paths.length === 0 || request.paths.some(path => !ownedPath(path))) throw new Error("invalid staged paths");
-        return shell('branch="$1"; shift; test "$(git -C /workspace symbolic-ref --short HEAD)" = "$branch"; git -C /workspace add -- "$@"; git -C /workspace write-tree', [`neo/todo-${o.attempt.rootTodoId}`, ...request.paths]);
+        return shell('branch="$1"; shift; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git --literal-pathspecs -C /workspace add -- "$@"; git -C /workspace write-tree', [`neo/todo-${o.attempt.rootTodoId}`, ...request.paths]);
       case "facts":
         exactKeys(request, ["kind", "treeKey", "paths"]);
         if (request.paths !== undefined && (!Array.isArray(request.paths) || request.paths.some(path => !ownedPath(path)))) throw new Error("invalid fact paths");
         // Framing is NUL-delimited, never inferred from prose. Fingerprints are Git object hashes
         // over explicit paths; callers refresh them after every mutation, not lazy host reads.
-        return shell('cd "$1"; shift; root="$(git rev-parse --show-toplevel)"; head="$(git rev-parse HEAD)"; subject="$(git log -1 --format=\'%h %s\')"; printf "%s\\0" "$root" "$head" "$subject"; git status --porcelain=v1 -z --untracked-files=all; printf "\\0"; ignored=0; git check-ignore -q . || ignored="$?"; test "$ignored" -le 1; printf "%s\\0" "$ignored"; for path do printf "%s\\0" "$path"; if test -f "$path"; then hash="$(git hash-object --no-filters -- "$path")"; printf "%s\\0" "$hash"; else printf "missing\\0"; fi; done', [cwd, ...(request.paths ?? [])]);
+        return shell('cd "$1"; shift; neo_git_filter_guard; root="$(neo_git_read rev-parse --show-toplevel)"; head="$(neo_git_read rev-parse HEAD)"; subject="$(neo_git_read log --no-show-signature -1 --format=\'%h %s\')"; printf "%s\\0" "$root" "$head" "$subject"; neo_git_read status --porcelain=v1 -z --untracked-files=all; printf "\\0"; ignored=0; neo_git_read check-ignore -q . || ignored="$?"; test "$ignored" -le 1; printf "%s\\0" "$ignored"; for path do printf "%s\\0" "$path"; if test -f "$path"; then hash="$(neo_git_read hash-object --no-filters -- "$path")"; printf "%s\\0" "$hash"; else printf "missing\\0"; fi; done', [cwd, ...(request.paths ?? [])]);
       default: throw new Error("unsupported workspace Git request");
     }
   }
@@ -610,16 +627,16 @@ export function makeMainContainerController(
 
 export function makeMainCheckExecutor(options: MainCheckExecutorOptions, deps: MainExecutorDeps): {
   run: typeof runCommand;
-  runOperation(operation: MainContainerOperation): Promise<ContainerResult>;
+  runOperation(operation: MainContainerOperation, lease?: WorkspaceOperationLease): Promise<ContainerResult>;
 } {
   const o = optionsSnapshot(options);
   const treeRevisions = new Map<string, string>();
   const controls = new WeakMap<MainContainerOperation, { signal?: AbortSignal; maxOutputChars?: number }>();
   const controller = makeMainContainerController(o, { ...deps, controlFor: operation => controls.get(operation) });
   const unavailable = (): RunCommandResult => ({ exit: null, stdout: "", stderr: "", timedOut: false, truncated: false, spawnError: "workspace executor unavailable", durationMs: 0 });
-  async function runOperation(operation: MainContainerOperation): Promise<ContainerResult> {
-    const outcome = deps.lifetime ? await deps.lifetime(operation) : deps.resourceDeps
-      ? await withWorkspaceContainer(o.attempt, operation, { ...deps.resourceDeps, controller }) : undefined;
+  async function runOperation(operation: MainContainerOperation, lease?: WorkspaceOperationLease): Promise<ContainerResult> {
+    const outcome = deps.lifetime ? await deps.lifetime(operation, lease) : deps.resourceDeps
+      ? await withWorkspaceContainer(o.attempt, operation, { ...deps.resourceDeps, controller }, lease) : undefined;
     if (!outcome?.ok) throw new Error("workspace executor lifetime unavailable");
     if (operation.kind === "git" && outcome.value.exit === 0 && !outcome.value.spawnError) {
       if (operation.request.kind === "prepareTree") treeRevisions.set(operation.request.key, operation.request.revision);

@@ -1079,6 +1079,8 @@ export interface Ledger {
   continueTodo(oldTodoId: number, next: NewTodo, at: number, attempt?: WorkspaceAttempt): TodoRow;
   requireTodoFinalization(attempt: TodoAttempt, at: number): boolean;
   finalizeTodoAttempt(attempt: TodoAttempt, result: FinalizationResult, at: number): boolean;
+  /** Durable exact-attempt proof for owners before cleanup; absence is never completion. */
+  readTodoAttemptFinalization(attempt: TodoAttempt): FinalizationResult | undefined;
   listPendingTodoFinalizations(limit: number): PendingTodoFinalization[];
   releaseDispatchBatch(id: number, outcomes: ChildOutcome[], brief: string, at: number): boolean;
   dispatchBatchForTodo(todoId: number): DispatchBatch | undefined;
@@ -2466,6 +2468,26 @@ export function openLedger(
         db.query(`UPDATE orders SET finalization_result=?,finalized_at=? WHERE id=?`).run(result, at, attempt.orderId);
         return true;
       })();
+    },
+    readTodoAttemptFinalization(attempt) {
+      const row = db.query(`SELECT finalization_todo_id,finalization_required,finalization_result,finalization_workspace_root,finalization_workspace_generation FROM orders WHERE id=?`)
+        .get(attempt.orderId) as {
+          finalization_todo_id: number | null;
+          finalization_required: number;
+          finalization_result: FinalizationResult | null;
+          finalization_workspace_root: number | null;
+          finalization_workspace_generation: number | null;
+        } | null;
+      if (!row || !row.finalization_required || !row.finalization_result
+        || row.finalization_todo_id !== attempt.todoId
+        || row.finalization_workspace_root !== (attempt.workspace?.rootTodoId ?? null)
+        || row.finalization_workspace_generation !== (attempt.workspace?.generation ?? null)) return undefined;
+      if (attempt.workspace) {
+        if (attempt.workspace.currentTodoId !== attempt.todoId
+          || !matchesAttempt(attempt.workspace, attempt.orderId, true)
+          || todoById(attempt.todoId)?.orderId !== attempt.orderId) return undefined;
+      }
+      return row.finalization_result;
     },
     listPendingTodoFinalizations(limit) {
       if (!Number.isSafeInteger(limit) || limit <= 0)

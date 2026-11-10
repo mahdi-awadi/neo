@@ -380,3 +380,43 @@ test("preparation settlement refuses incomplete import and verification-consumer
   expect(l.settleWorkspacePreparation(a, "reserved", "released", 6)).toBe(false);
   db.close();
 });
+
+test("finalization reader proves only the exact registered and currently bound workspace attempt", () => {
+  const ledger = openLedger(":memory:");
+  const todo = ledger.addTodo({ project: "p", folder: "/p", brief: "work", workClass: "background", createdBy: "company" }, 1);
+  const workspace = ledger.reserveMainWorkspace({
+    rootTodoId: todo.id, currentTodoId: todo.id, projectFolder: "/p", path: "/w", branch: `neo/todo-${todo.id}`,
+    baseBranch: "dev", baseSha: "a".repeat(40), ports: [40000], namespace: `neo-todo-${todo.id}`, at: 2,
+    projectCapacity: 1, hostCapacity: 1, activeProjectRuns: 0, activeHostRuns: 0,
+  });
+  if ("refused" in workspace) throw new Error(workspace.refused);
+  const attempt = { todoId: todo.id, orderId: "reader-a", workspace: { rootTodoId: todo.id, currentTodoId: todo.id, generation: workspace.generation } };
+  ledger.recordOrder({ id: attempt.orderId, source: "neo", folder: "/p", task: "work", chatId: 1, createdAt: 3 });
+  ledger.updateTodo(todo.id, { orderId: attempt.orderId, status: "running" });
+  expect(ledger.setMainWorkspace(attempt.workspace, "reserved", { state: "running", orderId: attempt.orderId, updatedAt: 3 })).toBe(true);
+  expect(ledger.readTodoAttemptFinalization(attempt)).toBeUndefined();
+  expect(ledger.requireTodoFinalization(attempt, 4)).toBe(true);
+  expect(ledger.readTodoAttemptFinalization(attempt)).toBeUndefined();
+  expect(ledger.finalizeTodoAttempt(attempt, "complete", 5)).toBe(true);
+  expect(ledger.readTodoAttemptFinalization(attempt)).toBe("complete");
+  expect(ledger.readTodoAttemptFinalization({ ...attempt, todoId: todo.id + 1 })).toBeUndefined();
+  expect(ledger.readTodoAttemptFinalization({ ...attempt, workspace: { ...attempt.workspace, generation: workspace.generation + 1 } })).toBeUndefined();
+  expect(ledger.readTodoAttemptFinalization({ todoId: todo.id, orderId: attempt.orderId })).toBeUndefined();
+  expect(ledger.setMainWorkspace(attempt, "running", { state: "finalizing", updatedAt: 6 })).toBe(true);
+  expect(ledger.settleWorkspaceAttempt(attempt, "retained", 7)).toBe(true);
+  expect(ledger.readTodoAttemptFinalization(attempt)).toBeUndefined();
+});
+
+test("canonical finalization reader stays order-bound after a later retry", () => {
+  const ledger = openLedger(":memory:");
+  const todo = ledger.addTodo({ project: "p", folder: "/p", brief: "work", workClass: "background", createdBy: "company" }, 1);
+  const attempt = { todoId: todo.id, orderId: "canonical-reader-a" };
+  ledger.recordOrder({ id: attempt.orderId, source: "neo", folder: "/p", task: "work", chatId: 1, createdAt: 2 });
+  ledger.updateTodo(todo.id, { orderId: attempt.orderId, status: "running" });
+  expect(ledger.requireTodoFinalization(attempt, 3)).toBe(true);
+  expect(ledger.finalizeTodoAttempt(attempt, "unavailable", 4)).toBe(true);
+  ledger.updateTodo(todo.id, { orderId: "canonical-reader-b", status: "running" });
+  expect(ledger.readTodoAttemptFinalization(attempt)).toBe("unavailable");
+  expect(ledger.readTodoAttemptFinalization({ ...attempt, orderId: "canonical-reader-b" })).toBeUndefined();
+  expect(ledger.readTodoAttemptFinalization({ ...attempt, todoId: todo.id + 1 })).toBeUndefined();
+});

@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   makeMainContainerController, makeMainCheckExecutor, validateLocalDockerEndpoint, freezeWorkspaceHookPlan,
-  type MainContainerOperation, type ExecutorPathFacts, type MainCheckExecutorOptions, type MainContainerDeps,
+  type MainContainerOperation, type WorkspaceGitRequest, type ExecutorPathFacts, type MainCheckExecutorOptions, type MainContainerDeps,
 } from "../src/engine/main-check-executor";
-import { createWorkspaceOperationLock, workspaceContainerLabels, type WorkspaceContainerIdentity } from "../src/engine/main-workspace-resources";
+import { createWorkspaceOperationLock, workspaceContainerLabels, type WorkspaceContainerIdentity, type WorkspaceOperationLease } from "../src/engine/main-workspace-resources";
+import { openLedger } from "../src/engine/ledger";
 import type { MainWorkspace } from "../src/engine/main-workspace-types";
 import { clearVerifyCache, verify, type VerifyDeps } from "../src/engine/verify";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
@@ -534,3 +535,239 @@ test("shell exec option sentinels cannot masquerade as frozen check executables"
   const h = await harness();
   expect((await makeMainContainerController(h.options, h.deps).create({ ...check, frozenCheck: { name: "explicit relative executable", argv: ["./-fixture"] } }, identity)).kind).toBe("present");
 });
+
+
+test("executor threads the explicit operation lease through durable cleanup without reacquiring its queue", async () => {
+  const h = await harness(), ledger = openLedger(":memory:");
+  const todo = ledger.addTodo({ project: "neo", folder: h.options.projectFolder, brief: "lease", workClass: "background", createdBy: "company" }, 1);
+  const reservation = { rootTodoId: todo.id, currentTodoId: todo.id, projectFolder: h.options.projectFolder,
+    path: h.options.checkout, branch: "neo/todo-1", baseBranch: "dev", baseSha: SHA, ports: [40000], namespace: "neo-todo-1",
+    at: 2, projectCapacity: 1, hostCapacity: 1, activeProjectRuns: 0, activeHostRuns: 0 };
+  const first = ledger.reserveMainWorkspace(reservation); if ("refused" in first) throw new Error(first.refused);
+  expect(ledger.settleWorkspacePreparation(first, "reserved", "retained", 3)).toBe(true);
+  const workspace = ledger.reserveMainWorkspace({ ...reservation, at: 4 }); if ("refused" in workspace) throw new Error(workspace.refused);
+  expect(ledger.setMainWorkspace(workspace, "reserved", { state: "running", orderId: "order", updatedAt: 5 })).toBe(true);
+  const lock = createWorkspaceOperationLock(), originalRun = lock.run.bind(lock);
+  let inside = false, reacquired = 0, operationId = 0;
+  lock.run = async (root, work) => { if (inside) { reacquired++; throw new Error("lease tried to reacquire its queue"); } return originalRun(root, work); };
+  const executor = makeMainCheckExecutor(h.options, { ...h.deps, resourceDeps: {
+    ledger, lock, operationId: () => `lease-op-${++operationId}`, now: () => 10, attention: () => {},
+  } });
+  let expired: WorkspaceOperationLease | undefined;
+  await lock.withLease(todo.id, async lease => {
+    expired = lease; inside = true;
+    try { expect((await executor.runOperation(check, lease)).exit).toBe(0); }
+    finally { inside = false; }
+  });
+  expect(reacquired).toBe(0); expect(ledger.mainWorkspaceForTodo(todo.id)?.container).toBeUndefined();
+  const before = h.calls.length;
+  await expect(executor.runOperation(check, expired)).rejects.toThrow();
+  expect(h.calls).toHaveLength(before);
+});
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  for (const present of [true, false]) {
+    test(`${intent} treats requested filenames literally (${present ? "existing brackets" : "missing bracket filename"})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), "neo-executor-literal-intent-")), repo = join(root, "fixture"), snapshot = join(root, "hooks");
+      mkdirSync(repo); mkdirSync(join(snapshot, ".git", "hooks"), { recursive: true });
+      const environment = { PATH: "/usr/bin:/bin", HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (...args: string[]) => {
+        const out = spawnSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", env: environment });
+        if (out.status !== 0) throw new Error("trusted literal-path fixture setup failed");
+        return out.stdout;
+      };
+      try {
+        git("init", "-q", "-b", "neo/todo-1"); git("config", "user.name", "Fixture Operator"); git("config", "user.email", "fixture@example.invalid");
+        for (const name of ["a[1].ts", "a1.ts", "missing2.ts"]) writeFileSync(join(repo, name), "base\n");
+        git("--literal-pathspecs", "add", "--", "a[1].ts", "a1.ts", "missing2.ts"); git("commit", "-qm", "base");
+        for (const name of ["a[1].ts", "a1.ts", "missing2.ts"]) writeFileSync(join(repo, name), "changed\n");
+        const path = present ? "a[1].ts" : "missing[2].ts";
+        // A prior successful stageIntent supplies the approved tree for a controlled commit.
+        if (intent === "commit" && present) git("--literal-pathspecs", "add", "--", path);
+        const tree = git("write-tree").trim(), before = git("rev-parse", "HEAD").trim();
+        const h = await harness(); h.options.commitIdentity = { name: "Fixture Operator", email: "fixture@example.invalid" };
+        const operation: MainContainerOperation = intent === "stageIntent"
+          ? { kind: "git", request: { kind: "stageIntent", paths: [path] } }
+          : { kind: "commit", message: "literal intent", expectedTree: tree, paths: [path] };
+        await makeMainContainerController(h.options, h.deps).create(operation, identity);
+        const create = h.calls.find(call => call.argv[5] === "create")!;
+        // Execute only the reviewed generated script in this trusted temporary fixture. This is
+        // a Git semantics regression, not Docker containment or a project-runtime invocation.
+        const command = create.argv.slice(create.argv.indexOf(image) + 1).map(arg => arg.replaceAll("/workspace", repo).replaceAll("/neo-hook-source", snapshot));
+        const executed = spawnSync("/bin/sh", command, { cwd: repo, env: environment, encoding: "utf8" });
+        if (present) {
+          expect(executed.status).toBe(0);
+          if (intent === "commit") expect(git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD")).toBe("a[1].ts\0");
+          else expect(git("diff", "--cached", "--name-only", "-z")).toBe("a[1].ts\0");
+        } else {
+          expect(executed.status).not.toBe(0);
+          expect(git("diff", "--cached", "--name-only", "-z")).toBe("");
+          expect(git("rev-parse", "HEAD").trim()).toBe(before);
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test("intent literal staging does not change engine-generated diff exclusion pathspecs", async () => {
+  const h = await harness(), pathspec = ":(exclude,glob)tests/**";
+  await makeMainContainerController(h.options, h.deps).create({ kind: "git", request: { kind: "diff", base: SHA, head: SHA, paths: [".", pathspec], full: true } }, identity);
+  const argv = h.calls.find(call => call.argv[5] === "create")!.argv;
+  expect(argv).toContain(pathspec);
+  expect(argv.join(" ")).not.toContain("--literal-pathspecs");
+});
+
+
+function readOnlyGitFixture() {
+  const root = mkdtempSync(join(tmpdir(), "neo-executor-read-facts-")), repo = join(root, "fixture"), snapshot = join(root, "hooks");
+  mkdirSync(repo); mkdirSync(snapshot);
+  const environment: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (args: string[], input?: string) => {
+    const out = spawnSync("/usr/bin/git", ["-C", repo, ...args], { encoding: "utf8", env: environment, input });
+    if (out.status !== 0) throw new Error("trusted read-only fact fixture setup failed");
+    return out.stdout;
+  };
+  git(["init", "-q", "-b", "neo/todo-1"]); git(["config", "user.name", "Fixture Operator"]); git(["config", "user.email", "fixture@example.invalid"]);
+  writeFileSync(join(repo, "a.txt"), "base\n"); git(["add", "a.txt"]); git(["commit", "-qm", "base"]);
+  const initial = git(["rev-parse", "HEAD"]).trim();
+  async function executeOperation(operation: MainContainerOperation) {
+    const h = await harness();
+    if (operation.kind === "commit") h.options.commitIdentity = { name: "Fixture Operator", email: "fixture@example.invalid" };
+    await makeMainContainerController(h.options, h.deps).create(operation, identity);
+    const argv = h.calls.find(call => call.argv[5] === "create")!.argv;
+    const command = argv.slice(argv.indexOf(image) + 1).map(arg => arg.replaceAll("/workspace", repo).replaceAll("/neo-hook-source", snapshot));
+    return spawnSync("/bin/sh", command, { cwd: repo, env: environment, encoding: "utf8" });
+  }
+  return { root, repo, environment, git, initial, executeOperation, execute: (request: WorkspaceGitRequest) => executeOperation({ kind: "git", request }), close: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+for (const kind of ["dirty", "facts"] as const) {
+  test(`read-only ${kind} cannot invoke fsmonitor or rewrite the index/HEAD`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      const marker = join(f.root, "fsmonitor-ran"), helper = join(f.root, "fsmonitor.sh");
+      const tree = f.git(["write-tree"]).trim(), next = f.git(["commit-tree", tree, "-p", f.initial], "helper mutation\n").trim();
+      f.environment.NEO_FIXTURE_REPO = f.repo; f.environment.NEO_FIXTURE_MARKER = marker; f.environment.NEO_FIXTURE_NEXT = next;
+      writeFileSync(helper, '#!/bin/sh\nprintf ran > "$NEO_FIXTURE_MARKER"\ngit -C "$NEO_FIXTURE_REPO" -c core.fsmonitor=false update-ref HEAD "$NEO_FIXTURE_NEXT"\nprintf "fixture-token\\0"\n'); chmodSync(helper, 0o700);
+      f.git(["config", "core.fsmonitor", helper]); f.git(["config", "core.fsmonitorHookVersion", "2"]);
+      utimesSync(join(f.repo, "a.txt"), new Date(0), new Date(0));
+      const index = readFileSync(join(f.repo, ".git", "index"));
+      const executed = await f.execute({ kind });
+      expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(false);
+      expect(f.git(["rev-parse", "HEAD"]).trim()).toBe(f.initial);
+      expect(readFileSync(join(f.repo, ".git", "index")).equals(index)).toBe(true);
+      if (kind === "facts") expect(executed.stdout.split("\0")[1]).toBe(f.initial);
+    } finally { f.close(); }
+  });
+}
+
+for (const driver of ["external", "textconv"] as const) {
+  test(`read-only diff disables configured ${driver} programs`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      const marker = join(f.root, `${driver}-ran`), helper = join(f.root, `${driver}.sh`);
+      f.environment.NEO_FIXTURE_MARKER = marker;
+      writeFileSync(helper, '#!/bin/sh\nprintf ran > "$NEO_FIXTURE_MARKER"\nprintf "synthetic helper output\\n"\n'); chmodSync(helper, 0o700);
+      if (driver === "textconv") { writeFileSync(join(f.repo, ".gitattributes"), "a.txt diff=fixture\n"); f.git(["add", ".gitattributes"]); }
+      writeFileSync(join(f.repo, "a.txt"), "changed\n"); f.git(["add", "a.txt"]); f.git(["commit", "-qm", "changed"]);
+      const head = f.git(["rev-parse", "HEAD"]).trim();
+      f.git(["config", driver === "external" ? "diff.external" : "diff.fixture.textconv", helper]);
+      const executed = await f.execute({ kind: "diff", base: f.initial, head, full: true });
+      expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(false); expect(executed.stdout).toContain("diff --git");
+    } finally { f.close(); }
+  });
+}
+
+test("read-only facts do not invoke configured signature verification programs", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    const marker = join(f.root, "signature-helper-ran"), helper = join(f.root, "gpg.sh");
+    f.environment.NEO_FIXTURE_MARKER = marker;
+    writeFileSync(helper, '#!/bin/sh\nprintf ran > "$NEO_FIXTURE_MARKER"\nexit 1\n'); chmodSync(helper, 0o700);
+    const commit = f.git(["cat-file", "commit", f.initial]);
+    const signed = commit.replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n ZmFrZQ==\n -----END PGP SIGNATURE-----\n\n");
+    const head = f.git(["hash-object", "-t", "commit", "-w", "--stdin"], signed).trim();
+    f.git(["update-ref", "HEAD", head]); f.git(["config", "log.showSignature", "true"]); f.git(["config", "gpg.program", helper]);
+    const executed = await f.execute({ kind: "facts" });
+    expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(false); expect(executed.stdout.split("\0")[1]).toBe(head);
+  } finally { f.close(); }
+});
+
+
+const filterRefusal = "workspace_git_filters_unsupported\n";
+for (const kind of ["head", "dirty", "branch", "ancestor", "diff", "show", "facts"] as const) {
+  test(`read-only ${kind} refuses any configured clean/process driver without exposing values`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      f.git(["config", "filter.unused.clean", "SYNTHETIC_CONFIG_VALUE"]);
+      const request: WorkspaceGitRequest = kind === "diff" ? { kind, base: f.initial, head: f.initial }
+        : kind === "ancestor" ? { kind, base: f.initial, head: f.initial }
+        : kind === "show" ? { kind, revision: f.initial, path: "a.txt" } : { kind };
+      const executed = await f.execute(request);
+      expect(executed.status).not.toBe(0); expect(executed.stdout).toBe(""); expect(executed.stderr).toBe(filterRefusal);
+      expect(executed.stderr).not.toContain("SYNTHETIC_CONFIG_VALUE");
+    } finally { f.close(); }
+  });
+}
+
+for (const driver of ["clean", "process"] as const) {
+  test(`read-only facts reject ${driver} programs before they execute or hide changed content`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      writeFileSync(join(f.repo, ".gitattributes"), "a.txt filter=fixture\n");
+      f.git(["add", ".gitattributes"]); f.git(["commit", "-qm", "attributes"]);
+      const head = f.git(["rev-parse", "HEAD"]).trim(), marker = join(f.root, `${driver}-ran`), helper = join(f.root, `${driver}.sh`);
+      f.environment.NEO_FIXTURE_MARKER = marker;
+      writeFileSync(helper, '#!/bin/sh\nprintf ran > "$NEO_FIXTURE_MARKER"\nprintf "base\\n"\n'); chmodSync(helper, 0o700);
+      f.git(["config", `filter.fixture.${driver}`, helper]);
+      writeFileSync(join(f.repo, "a.txt"), "evil\n"); utimesSync(join(f.repo, "a.txt"), new Date(0), new Date(0));
+      const executed = await f.execute({ kind: "facts" });
+      expect(existsSync(marker)).toBe(false); expect(executed.status).not.toBe(0);
+      expect(executed.stdout).toBe(""); expect(executed.stderr).toBe(filterRefusal);
+      expect(readFileSync(join(f.repo, "a.txt"), "utf8")).toBe("evil\n"); expect(f.git(["rev-parse", "HEAD"]).trim()).toBe(head);
+    } finally { f.close(); }
+  });
+}
+
+test("read-only driver guard rejects empty filter values and malformed configuration", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    f.git(["config", "filter.fixture.clean", ""]);
+    const empty = await f.execute({ kind: "head" });
+    expect(empty.status).not.toBe(0); expect(empty.stdout).toBe(""); expect(empty.stderr).toBe(filterRefusal);
+    writeFileSync(join(f.repo, ".git", "config"), readFileSync(join(f.repo, ".git", "config"), "utf8") + "\n[malformed-SYNTHETIC_CONFIG_VALUE\n");
+    const malformed = await f.execute({ kind: "facts" });
+    expect(malformed.status).not.toBe(0); expect(malformed.stdout).toBe("");
+    expect(malformed.stderr).toBe("workspace_git_configuration_unavailable\n"); expect(malformed.stderr).not.toContain(f.repo);
+  } finally { f.close(); }
+});
+
+test("normal read facts suppress lazy fetch on both the config guard and actual query", async () => {
+  const f = readOnlyGitFixture();
+  try {
+    const bin = join(f.root, "bin"), marker = join(f.root, "lazy-fetch-env"); mkdirSync(bin);
+    f.environment.PATH = `${bin}:/usr/bin:/bin`; f.environment.NEO_FIXTURE_MARKER = marker;
+    writeFileSync(join(bin, "git"), '#!/bin/sh\nprintf "%s\\n" "${GIT_NO_LAZY_FETCH:-unset}" >> "$NEO_FIXTURE_MARKER"\nexec /usr/bin/git "$@"\n'); chmodSync(join(bin, "git"), 0o700);
+    const executed = await f.execute({ kind: "head" });
+    expect(executed.status).toBe(0); expect(executed.stdout.trim()).toBe(f.initial);
+    expect(readFileSync(marker, "utf8").trim().split("\n")).toEqual(["1", "1"]);
+  } finally { f.close(); }
+});
+
+for (const intent of ["stageIntent", "commit"] as const) {
+  test(`mutating ${intent} retains configured clean-filter behavior`, async () => {
+    const f = readOnlyGitFixture();
+    try {
+      writeFileSync(join(f.repo, ".gitattributes"), "a.txt filter=fixture\n"); f.git(["add", ".gitattributes"]); f.git(["commit", "-qm", "attributes"]);
+      const marker = join(f.root, "mutating-clean-ran"), helper = join(f.root, "clean.sh"); f.environment.NEO_FIXTURE_MARKER = marker;
+      writeFileSync(helper, '#!/bin/sh\nprintf ran > "$NEO_FIXTURE_MARKER"\ntr a-z A-Z\n'); chmodSync(helper, 0o700); f.git(["config", "filter.fixture.clean", helper]);
+      writeFileSync(join(f.repo, "a.txt"), "changed\n");
+      const blob = f.git(["hash-object", "-w", "--stdin"], "CHANGED\n").trim();
+      f.git(["update-index", "--cacheinfo", "100644", blob, "a.txt"]); const tree = f.git(["write-tree"]).trim();
+      const executed = await f.executeOperation(intent === "stageIntent" ? { kind: "git", request: { kind: "stageIntent", paths: ["a.txt"] } }
+        : { kind: "commit", message: "keep actual filters", paths: ["a.txt"], expectedTree: tree });
+      expect(executed.status).toBe(0); expect(existsSync(marker)).toBe(true);
+      expect(f.git(["show", intent === "commit" ? "HEAD:a.txt" : ":a.txt"])).toBe("CHANGED\n");
+    } finally { f.close(); }
+  });
+}
