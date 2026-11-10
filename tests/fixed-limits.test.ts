@@ -74,7 +74,7 @@ test("a worker started with no env still gets both BASH_* vars (resolvedRunDeps)
     seen = args.options.env;
     return (async function* () { yield { type: "result", subtype: "success", result: "ok", session_id: "s", total_cost_usd: 0, is_error: false }; })();
   };
-  const order: Order = { id: "o", source: "operator", text: "t", projectFolder: "/tmp" } as never;
+  const order: Order = { id: "o", source: "neo", task: "t", folder: "/tmp", chatId: 1, createdAt: 0 };
   const h = startOrder(order, {} as RunHandlers, { query: query as never, env: {}, workerShell: { defaultTimeoutMs: 0, maxTimeoutMs: 700_000 } } as never);
   await h.done;
   expect(seen?.BASH_DEFAULT_TIMEOUT_MS).toBe(String(MAX));
