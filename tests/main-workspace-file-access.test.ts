@@ -119,3 +119,26 @@ test('rename final synchronous source guard preserves both files when policy cha
   expect(files.read('source.ts').text).toBe('original');expect(files.read('dest.ts').text).toBe('original');
  }finally{rmSync(root,{recursive:true,force:true});}
 });
+
+test('engine descriptor reads binary with exact bounds and pins replaced roots',async()=>{
+  const {createEngineWorkspaceFiles}=await import('../src/engine/main-workspace-file-access');
+  const {renameSync,mkdirSync}=await import('node:fs');
+  const root=mkdtempSync(join(tmpdir(),'workspace-engine-'));
+  try {
+    const files=createEngineWorkspaceFiles(root,32);
+    files.writeBytes('.neo/contracts/api/dev-base.json',Buffer.from([0,255]));
+    expect(files.readBytes('.neo/contracts/api/dev-base.json',2)).toEqual(Buffer.from([0,255]));
+    expect(()=>files.readBytes('.neo/contracts/api/dev-base.json',1)).toThrow();
+    expect(()=>files.readBytes('.neo/contracts/api/dev-base.json',33)).toThrow();
+    renameSync(root,root+'-old');mkdirSync(root);
+    writeFileSync(join(root,'replacement'),'unsafe');
+    expect(()=>files.readBytes('replacement')).toThrow('root changed');
+  } finally {rmSync(root,{recursive:true,force:true});rmSync(root+'-old',{recursive:true,force:true});}
+});
+test('bounded engine reads retain compact backing buffers for many tiny files',async()=>{
+ const {createEngineWorkspaceFiles}=await import('../src/engine/main-workspace-file-access');const root=mkdtempSync(join(tmpdir(),'workspace-compact-'));try{
+ const fs=createEngineWorkspaceFiles(root,1024*1024);const retained:Buffer[]=[];
+ for(let i=0;i<32;i++){writeFileSync(join(root,`${i}.txt`),'x');retained.push(fs.readBytes(`${i}.txt`));}
+ expect(retained.reduce((total,bytes)=>total+bytes.buffer.byteLength,0)).toBeLessThanOrEqual(32);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});

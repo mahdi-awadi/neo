@@ -1,5 +1,5 @@
 // Descriptor-anchored private checkout files. Callers hold the shared workspace operation lock.
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, opendirSync, realpathSync, renameSync, unlinkSync, writeFileSync, fchmodSync, mkdirSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, opendirSync, realpathSync, renameSync, unlinkSync, writeFileSync, fchmodSync, mkdirSync, statSync, readSync, rmdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { isSecretName } from '../../tools/security/guard';
@@ -16,17 +16,24 @@ export function workspaceRelativePath(path: string, maxChars = DEFAULT_WORKSPACE
 function owned(stat: ReturnType<typeof fstatSync>, directory: boolean): void {
   if (stat.uid !== process.getuid?.() || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)) throw new Error('Unsafe workspace file ownership or alias');
 }
+const engineAccess = Symbol("engine descriptor access");
 export class WorkspaceFiles {
-  constructor(readonly root: string, readonly maxFileBytes: number) {
+  private readonly identity: ReturnType<typeof fstatSync>;
+  constructor(readonly root: string, readonly maxFileBytes: number, private readonly capability?: symbol) {
     if (!isAbsolute(root) || resolve(root) !== root || realpathSync(root) !== root || !Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1) throw new Error('Invalid workspace file binding');
     owned(lstatSync(root), true);
+    this.identity = lstatSync(root);
   }
   /** The explicit lifetime also works across awaited scanners; a sync callback finally cannot. */
   private anchor(path: string, create = false) {
-    const parts = workspaceRelativePath(path).split('/');
+    const validated = this.capability === engineAccess ? engineRelativePath(path) : workspaceRelativePath(path);
+    const parts = validated.split('/');
+    if (realpathSync(this.root) !== this.root) throw new Error("Workspace ancestor changed");
     let fd = openSync(this.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
       owned(fstatSync(fd), true);
+      const rootStat = fstatSync(fd);
+      if (rootStat.dev !== this.identity.dev || rootStat.ino !== this.identity.ino) throw new Error("Workspace root changed");
       for (const part of parts.slice(0, -1)) {
         const child = `/proc/self/fd/${fd}/${part}`;
         let next: number;
@@ -58,13 +65,92 @@ export class WorkspaceFiles {
       try {
         const stat = fstatSync(fd); owned(stat, false);
         if (stat.size > this.maxFileBytes) throw new Error('File exceeds maxFileBytes');
-        const bytes = readFileSync(fd);
+        const bytes = readBoundedDescriptor(fd, this.maxFileBytes);
         if (bytes.length > this.maxFileBytes) throw new Error('File exceeds maxFileBytes');
         const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
         if (text.includes('\0')) throw new Error('Binary content unsupported');
         return { text, sha256: workspaceSha256(bytes), mode: stat.mode & 0o777 };
       } finally { closeSync(fd); }
     });
+  }
+  /** Engine-only binary access shares the same descriptor and identity fence. */
+  fileMetadata(path:string): {size:number;mtimeMs:number} {
+    if (this.capability !== engineAccess) throw new Error('Engine file capability required');
+    const anchor=this.anchor(path);
+    try {anchor.verify();const fd=openSync(join(anchor.base,anchor.name),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      try {const stat=fstatSync(fd);owned(stat,false);anchor.verify();const current=lstatSync(join(anchor.base,anchor.name));owned(current,false);if(!sameSearchFile(stat,current))throw new Error('File changed during inspection');return {size:stat.size,mtimeMs:stat.mtimeMs};}finally{closeSync(fd);}
+    }finally{anchor.close();}
+  }
+  readBytes(path: string, maxBytes = this.maxFileBytes): Buffer {
+    if (maxBytes > this.maxFileBytes) throw new Error('Invalid byte limit');
+    return this.readEngineBytes(path,maxBytes,false);
+  }
+  /** Immutable guard observations preserve the established bounded-prefix semantics. */
+  readPrefix(path:string,maxBytes:number):Buffer { return this.readEngineBytes(path,maxBytes,true); }
+  private readEngineBytes(path: string, maxBytes:number, prefix:boolean): Buffer {
+    if (this.capability !== engineAccess) throw new Error('Engine file capability required');
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('Invalid byte limit');
+    const anchor = this.anchor(path);
+    try {
+      anchor.verify();
+      const fd = openSync(join(anchor.base, anchor.name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const before = fstatSync(fd); owned(before, false);
+        const bytes = prefix ? readPrefixDescriptor(fd,maxBytes) : readBoundedDescriptor(fd, maxBytes);
+        const after = fstatSync(fd); owned(after, false);
+        if (!sameSearchFile(before, after)) throw new Error('File changed during read');
+        anchor.verify();
+        const current = lstatSync(join(anchor.base, anchor.name));
+        if (!sameSearchFile(after, current)) throw new Error('File changed during read');
+        return bytes;
+      } finally { closeSync(fd); }
+    } finally { anchor.close(); }
+  }
+  writeBytes(path: string, bytes: Buffer): void {
+    if (this.capability !== engineAccess || bytes.length > this.maxFileBytes) throw new Error('Invalid engine write');
+    const anchor = this.anchor(path, true);
+    try {
+      anchor.verify();
+      try { const st = lstatSync(join(anchor.base, anchor.name)); owned(st, false); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      const temp = join(anchor.base, `.neo-edit-${randomUUID()}`);
+      const fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+      try { anchor.verify(); renameSync(temp, join(anchor.base, anchor.name)); anchor.sync(); }
+      finally { try { unlinkSync(temp); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
+    } finally { anchor.close(); }
+  }
+  removeEntry(path: string, directory = false): void {
+    if (this.capability !== engineAccess) throw new Error('Engine file capability required');
+    const anchor = this.anchor(path);
+    try { anchor.verify(); owned(lstatSync(join(anchor.base, anchor.name)), directory);
+      if (directory) rmdirSync(join(anchor.base, anchor.name)); else unlinkSync(join(anchor.base, anchor.name));
+      anchor.sync();
+    } finally { anchor.close(); }
+  }
+  /** Complete bounded walk, including ignored policy files; unsupported entries fail closed. */
+  walk(maxEntries: number, maxDepth: number, checkpoint: () => void, prefix = '', excludedDirectories: readonly string[] = []): {path:string; directory:boolean}[] {
+    if (this.capability !== engineAccess || !Number.isSafeInteger(maxEntries) || maxEntries < 1 || !Number.isSafeInteger(maxDepth) || maxDepth < 0) throw new Error('Invalid walk limits');
+    const out: {path:string;directory:boolean}[] = [];
+    const visit = (path:string, depth:number) => {
+      checkpoint();
+      const anchor = this.anchor(path ? `${path}/placeholder` : 'placeholder');
+      try {
+        anchor.verify();
+        const reader = opendirSync(anchor.base);
+        try { for (;;) {
+          checkpoint(); const entry = reader.readSync(); if (!entry) break;
+          if (excludedDirectories.includes(entry.name)) continue;
+          if (out.length >= maxEntries) throw new Error('File walk entry limit exceeded');
+          const rel = path ? `${path}/${entry.name}` : entry.name;
+          const st = lstatSync(join(anchor.base, entry.name)); owned(st, st.isDirectory());
+          out.push({path:rel,directory:st.isDirectory()});
+          if (st.isDirectory()) { if (depth >= maxDepth) throw new Error('File walk depth limit exceeded'); visit(rel, depth+1); }
+        } } finally { reader.closeSync(); }
+        anchor.verify();
+      } finally { anchor.close(); }
+    };
+    visit(prefix,0); return out;
   }
   read(path: string, offset = 0, limit = this.maxFileBytes) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit <= 0 || limit > this.maxFileBytes) throw new Error('Invalid read range');
@@ -253,7 +339,7 @@ export class WorkspaceFiles {
     const opened = fstatSync(candidate.fd);
     owned(current, false); owned(opened, false);
     if (!sameSearchFile(current, candidate.stat) || !sameSearchFile(opened, candidate.stat)) throw new Error('Search file changed');
-    const bytes = readFileSync(candidate.fd);
+    const bytes = readBoundedDescriptor(candidate.fd, this.maxFileBytes);
     if (bytes.length > this.maxFileBytes || !sameSearchFile(fstatSync(candidate.fd), candidate.stat)) throw new Error('Search file changed');
     const text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
     if (text.includes('\0') || findSecret(text)) throw new Error('Unsupported or secret search content');
@@ -269,4 +355,30 @@ export function descriptorExhaustion(error: unknown): boolean {
 function sameSearchFile(a: ReturnType<typeof fstatSync>, b: ReturnType<typeof fstatSync>): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs
     && a.ctimeMs === b.ctimeMs && a.uid === b.uid && a.nlink === b.nlink && a.mode === b.mode;
+}
+
+function engineRelativePath(path: string): string {
+  // Only engine factories may admit .neo; all other worker exclusions remain authoritative.
+  const masked = path.split('/').map(p => p === '.neo' ? 'neo-policy' : p).join('/');
+  workspaceRelativePath(masked); return path;
+}
+export function createEngineWorkspaceFiles(root: string, maxFileBytes: number): WorkspaceFiles {
+  return new WorkspaceFiles(root, maxFileBytes, engineAccess);
+}
+function compact(bytes:Buffer,count:number):Buffer {
+  const result=Buffer.alloc(count);bytes.copy(result,0,0,count);return result;
+}
+function readPrefixDescriptor(fd:number,maxBytes:number):Buffer {
+  const bytes=Buffer.alloc(Math.min(fstatSync(fd).size,maxBytes));let count=0;
+  while(count<bytes.length){const n=readSync(fd,bytes,count,bytes.length-count,null);if(!n)break;count+=n;}
+  return compact(bytes,count);
+}
+function readBoundedDescriptor(fd:number, maxBytes:number): Buffer {
+  const size=fstatSync(fd).size;
+  if (size > maxBytes) throw new Error('File exceeds byte limit');
+  const bytes = Buffer.alloc(size+1); let count=0;
+  while (count < bytes.length) { const n=readSync(fd,bytes,count,bytes.length-count,null); if (!n) break; count+=n; }
+  if (count > maxBytes) throw new Error('File exceeds byte limit');
+  if (count===bytes.length) throw new Error('File changed during read');
+  return compact(bytes,count);
 }
