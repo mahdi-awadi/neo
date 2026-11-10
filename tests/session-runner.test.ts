@@ -2375,3 +2375,204 @@ test("item 11: a change made while another run is live in the same folder record
   await solo.run;
   expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
 });
+
+for (const live of [false, true]) {
+  test(`W8 final observation awaits refreshed instruction facts (${live ? "stream" : "query"})`, async () => {
+    const m = mutableFs({ "/p/CLAUDE.md": "old" });
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const called = new Promise<void>((resolve) => { entered = resolve; });
+    const events: string[] = [];
+    let calls = 0;
+    const deps = {
+      query: (() => (async function* () { yield resultMsg; })()) as never,
+      instructionFiles: DENY, instructionFs: m.fs, instructionMemoryDir: false as const,
+      beforeInstructionEnd: async () => { calls++; entered(); await gate; m.files["/p/CLAUDE.md"] = "fresh"; },
+    };
+    const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const, onEvent: (kind: string) => { events.push(kind); } };
+    const run = live ? startOrder(order("t", "/p"), handlers, deps) : undefined;
+    const done = run?.done ?? runOrder(order("t", "/p"), handlers, deps);
+    let settled = false;
+    void done.then(() => { settled = true; });
+    await called;
+    const readsBeforeRefresh = m.looks.n;
+    run?.close();
+    await run?.interrupt();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(m.looks.n).toBe(readsBeforeRefresh);
+    expect(events).not.toContain("instruction_files_changed");
+    release();
+    expect((await done).ok).toBe(true);
+    expect(calls).toBe(1);
+    expect(events.filter((kind) => kind === "instruction_files_changed")).toHaveLength(1);
+  });
+
+  for (const failure of ["success", "stream", "query"] as const) {
+    test(`W8 final hook failure is unavailable and preserves ${failure} (${live ? "stream" : "query"})`, async () => {
+      const original = new Error("original SDK error");
+      const m = mutableFs({ "/p/CLAUDE.md": "old" });
+      const events: string[] = [];
+      let calls = 0;
+      const deps = {
+        query: (() => {
+          if (failure === "query") throw original;
+          return (async function* () { if (failure === "stream") throw original; yield resultMsg; })();
+        }) as never,
+        instructionFiles: DENY, instructionFs: m.fs, instructionMemoryDir: false as const,
+        beforeInstructionEnd: async () => { calls++; throw new Error("private refresh failure"); },
+      };
+      const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const, onEvent: (kind: string) => { events.push(kind); if (kind === "instruction_observation_unavailable") throw new Error("observer failure"); } };
+      const run = live ? startOrder(order("t", "/p"), handlers, deps) : undefined;
+      const done = run?.done ?? runOrder(order("t", "/p"), handlers, deps);
+      run?.close();
+      if (failure === "success") {
+        const result = await done;
+        expect(result.ok).toBe(false);
+        expect(result.instructionObservation).toBe("unavailable");
+        expect(result.apiError).toBeUndefined();
+        expect(result.summary).toBe("done");
+      } else if (failure === "query") {
+        expect(await done.catch((error) => error)).toBe(original);
+      } else {
+        // The existing SDK consumer normalizes stream interruption into a failed result.
+        const result = await done;
+        expect(result).toMatchObject({ ok: false, summary: "interrupted", instructionObservation: "unavailable" });
+        expect(result.apiError).toBeUndefined();
+      }
+      expect(calls).toBe(1);
+      expect(events.filter((kind) => kind === "instruction_observation_unavailable")).toHaveLength(1);
+      expect(events).not.toContain("instruction_files_changed");
+    });
+  }
+}
+
+for (const live of [false, true]) {
+  test(`W8 native role cleanup precedes final hook (${live ? "stream" : "query"})`, async () => {
+    const f = fakeCodexFactory({ turns: () => [
+      { type: "thread.started", thread_id: "final-hook-role" },
+      { type: "turn.completed", usage: null },
+    ] });
+    let path = "", hooks = 0, roleGoneAtHook = false;
+    const deps = {
+      provider: "codex" as const,
+      codexPlanner: { model: "gpt-6-astra", effort: "high" as const, instructions: "Plan." },
+      codexWorkspaceFactory: async () => ({ env: {} }),
+      codexFactory: async (options: any) => {
+        path = options.config["agents.planner.config_file"];
+        expect(existsSync(path)).toBe(true);
+        return f.factory();
+      },
+      beforeInstructionEnd: async () => {
+        hooks++;
+        roleGoneAtHook = path !== "" && !existsSync(path);
+        throw new Error("final facts unavailable");
+      },
+    };
+    const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const };
+    const run = live ? startOrder(order(), handlers, deps) : undefined;
+    const done = run?.done ?? runOrder(order(), handlers, deps);
+    if (run) {
+      // Close after a complete native turn so its queue settles through normal role cleanup.
+      while (f.prompts.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+      run.close();
+    }
+    expect(await done).toMatchObject({ ok: false, instructionObservation: "unavailable" });
+    expect(hooks).toBe(1);
+    expect(roleGoneAtHook).toBe(true);
+  });
+
+  test(`W8 hook failure retains provider error facts (${live ? "stream" : "query"})`, async () => {
+    const deps = {
+      query: (() => (async function* () {
+        yield { ...resultMsg, is_error: true, result: "API Error: 429 rate limit" };
+      })()) as never,
+      beforeInstructionEnd: async () => { throw new Error("refresh error must not replace API error"); },
+    };
+    const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const };
+    const run = live ? startOrder(order(), handlers, deps) : undefined;
+    const done = run?.done ?? runOrder(order(), handlers, deps);
+    run?.close();
+    expect(await done).toMatchObject({ ok: false, summary: "API Error: 429 rate limit", apiError: "rate_limit", instructionObservation: "unavailable" });
+  });
+}
+
+for (const live of [false, true]) {
+  for (const hookFails of [false, true]) {
+    test(`W8 synchronous native setup refusal awaits finalization (${live ? "stream" : "query"}, hook ${hookFails ? "fails" : "succeeds"})`, async () => {
+      const f = fakeCodexFactory({ turns: () => [{ type: "turn.completed", usage: null }] });
+      const m = mutableFs({ "/p/CLAUDE.md": "old" });
+      let calls = 0, release!: () => void, entered!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const called = new Promise<void>((resolve) => { entered = resolve; });
+      const events: string[] = [];
+      const deps = {
+        provider: "codex" as const, codexFactory: f.factory,
+        lane: { kind: "ops" as const, projectFolder: "/p" },
+        instructionFiles: DENY, instructionFs: m.fs, instructionMemoryDir: false as const,
+        beforeInstructionEnd: async () => {
+          calls++; entered(); await gate;
+          if (hookFails) throw new Error("cleanup failure must not replace setup refusal");
+        },
+      };
+      const handlers = { onMessage: () => {}, onEscalation: async () => "deny" as const, onEvent: (kind: string) => { events.push(kind); } };
+      const run = live ? startOrder(order("t", "/p"), handlers, deps) : undefined;
+      const done = run?.done ?? runOrder(order("t", "/p"), handlers, deps);
+      let settled = false;
+      // Attach immediately so both the gated rejection and its handling stay on the public promise.
+      const failed = done.then(() => { settled = true; return undefined; }, (error: unknown) => { settled = true; return error; });
+      await called;
+      run?.close();
+      await run?.interrupt();
+      run?.followUp("too late", "after-turn");
+      expect(run?.active() ?? false).toBe(false);
+      expect(run?.closed() ?? true).toBe(true);
+      expect(run?.queued() ?? 0).toBe(0);
+      expect(settled).toBe(false);
+      release();
+      const error = await failed;
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe("Codex only supports read-only side lanes");
+      expect(calls).toBe(1);
+      expect(f.clients).toHaveLength(0);
+      expect(events.filter((kind) => kind === "instruction_observation_unavailable")).toHaveLength(hookFails ? 1 : 0);
+      const solo = checkRun({});
+      await solo.run;
+      expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
+    });
+  }
+}
+
+for (const live of [false, true]) {
+  test(`W8 synchronous model setup error identity survives hook failure (${live ? "stream" : "query"})`, async () => {
+    const original = new Error("model setup observer failed");
+    let calls = 0;
+    const f = fakeCodexFactory({ turns: () => [] });
+    const deps = {
+      provider: "codex" as const, codexFactory: f.factory,
+      model: "claude-3-5-sonnet-latest", env: { NEO_CODEX_MODEL: "" },
+      beforeInstructionEnd: async () => { calls++; throw new Error("cleanup failed too"); },
+    };
+    const handlers = {
+      onMessage: () => {}, onEscalation: async () => "deny" as const,
+      onEvent: (kind: string) => { if (kind === "worker_model_resolve") throw original; },
+    };
+    const run = live ? startOrder(order(), handlers, deps) : undefined;
+    const done = run?.done ?? runOrder(order(), handlers, deps);
+    expect(await done.catch((error) => error)).toBe(original);
+    expect(calls).toBe(1);
+    expect(f.clients).toHaveLength(0);
+  });
+}
+
+test("W8 synchronous startup refusal without a hook preserves throw API and releases instruction tracking", async () => {
+  const m = mutableFs({ "/p/CLAUDE.md": "old" });
+  expect(() => startOrder(order("t", "/p"), { onMessage: () => {}, onEscalation: async () => "deny" }, {
+    provider: "codex", lane: { kind: "ops", projectFolder: "/p" },
+    instructionFiles: DENY, instructionFs: m.fs, instructionMemoryDir: false,
+  })).toThrow("Codex only supports read-only side lanes");
+  const solo = checkRun({});
+  await solo.run;
+  expect(changedEvents(solo.events)[0]!.data!.overlap).toBe(0);
+});

@@ -232,6 +232,8 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Drain engine-owned operations and refresh confined facts after the SDK ends, before final observation. */
+  beforeInstructionEnd?: () => Promise<void>;
   /** Engine-owned sealed execution binding; never read from model tool arguments. */
   mainWorkspace?: MainWorkspaceRunContext;
   /** SDK native tool selection; the sealed main profile forces an empty list. Claude only. */
@@ -414,6 +416,8 @@ function resultErrorText(msg: SdkMessage): string {
 }
 
 export interface RunResult {
+  /** Final engine facts could not be refreshed. This is not a provider/API failure. */
+  instructionObservation?: "unavailable";
   /** The Claude billing mode actually captured for this run. */
   claudeBilling?: ClaudeBillingMode;
   /** The SDK that actually executed this run, including a governed capability fallback. */
@@ -1748,7 +1752,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
 /** The instruction check around one guarded run (ADR-0094 spec 6): hash the instruction files before, compare when the
  *  run ends, report what changed and the operator did not approve. A run with no guard reads nothing. It is an
  *  observer: a failure in it never changes the run. */
-function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(): void } {
+function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(available?: boolean): void } {
   // Every run in a folder is counted, guarded or not: a change made while another session was live in the same
   // folder (the operator's own auto-memory, a second run) may not be this run's (the event records the overlap).
   // An observer never breaks a run: an order with no folder is not counted (and has nothing to hash).
@@ -1775,9 +1779,9 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
   }
   return {
     deps: { ...deps, approvedInstructions: approved },
-    end() {
+    end(available = true) {
       me.leave();
-      if (!before) return;
+      if (!available || !before) return;
       try {
         const after = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { memoryDir });
         const c = instructionChanges(before, after);
@@ -1870,12 +1874,12 @@ export async function runOrder(
   const provider = deps.provider === "codex" ? "codex" : "subscription";
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const check = beginInstructionCheck(order, handlers, deps);
-  try {
-    const result = provider === "codex" ? await runCodexOrder(order, handlers, check.deps) : await runClaudeOrder(order, handlers, check.deps);
-    return { ...result, provider, ...(provider === "subscription" ? { claudeBilling: (deps.claudeAuth ?? currentClaudeAuth()).mode } : {}) };
-  } finally {
-    check.end();
-  }
+  return finishInstructionObservation(
+    async () => {
+      const result = provider === "codex" ? await runCodexOrder(order, handlers, check.deps) : await runClaudeOrder(order, handlers, check.deps);
+      return { ...result, provider, ...(provider === "subscription" ? { claudeBilling: (deps.claudeAuth ?? currentClaudeAuth()).mode } : {}) };
+    }, check, handlers,
+  );
 }
 
 async function runClaudeOrder(
@@ -1952,8 +1956,54 @@ export function startOrder(
   if (provider === "subscription") deps = captureClaudeAuth(deps);
   const tracked = { ...handlers, onTurnComplete: (result: RunResult) => handlers.onTurnComplete?.({ ...result, provider }) };
   const check = beginInstructionCheck(order, tracked, deps);
-  const run = provider === "codex" ? startCodexOrder(order, tracked, check.deps) : startClaudeOrder(order, tracked, check.deps);
-  return { ...run, done: run.done.then((result): RunResult => ({ ...result, provider, ...(run.claudeBilling ? { claudeBilling: run.claudeBilling } : {}) })).finally(() => check.end()) };
+  let run: SessionRun;
+  try {
+    run = provider === "codex" ? startCodexOrder(order, tracked, check.deps) : startClaudeOrder(order, tracked, check.deps);
+  } catch (error) {
+    // Preserve synchronous startup refusals for existing callers. With asynchronous engine cleanup,
+    // the closed handle's done must own the refusal until final observation has settled.
+    if (!check.deps.beforeInstructionEnd) {
+      check.end();
+      throw error;
+    }
+    return {
+      followUp: () => {}, interrupt: async () => {}, close: () => {},
+      queued: () => 0, active: () => false, closed: () => true,
+      done: finishInstructionObservation(async () => { throw error; }, check, tracked),
+    };
+  }
+  return { ...run, done: finishInstructionObservation(
+    async () => ({ ...await run.done, provider, ...(run.claudeBilling ? { claudeBilling: run.claudeBilling } : {}) }), check, tracked,
+  ) };
+}
+
+/** Await final engine cleanup on both success and failure without replacing an SDK error. */
+async function finishInstructionObservation(
+  source: () => Promise<RunResult>,
+  check: ReturnType<typeof beginInstructionCheck>,
+  handlers: RunHandlers,
+): Promise<RunResult> {
+  let result: RunResult;
+  try {
+    result = await source();
+  } catch (error) {
+    await finish();
+    throw error;
+  }
+  return await finish() ? result : { ...result, ok: false, instructionObservation: "unavailable" };
+
+  async function finish(): Promise<boolean> {
+    let available = true;
+    try {
+      await check.deps.beforeInstructionEnd?.();
+    } catch {
+      available = false;
+      // Fixed metadata only: cleanup errors may contain private paths or model/tool inputs.
+      observe(() => handlers.onEvent?.("instruction_observation_unavailable", { stage: "before_instruction_end" }));
+    }
+    check.end(available);
+    return available;
+  }
 }
 
 /** Pin the choice before starting any work. No-key API runs fail before query() or instruction checks. */

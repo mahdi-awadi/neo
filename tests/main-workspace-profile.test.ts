@@ -348,3 +348,42 @@ test("large workspace MCP output retains a readable bounded artifact without pri
 
   } finally { privateFs.mockRestore(); hostGit.mockRestore(); }
 });
+
+for (const live of [false, true]) {
+  test(`sealed ${live ? "stream" : "query"} drains final facts before instruction observation`, async () => {
+    const b = binding(), { calls, query } = capture();
+    const sealed = profile(b, facadeServer());
+    let fresh = false, reads = 0, hooks = 0;
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const called = new Promise<void>((resolve) => { entered = resolve; });
+    const events: string[] = [];
+    const deps: RunDeps = {
+      ...sealed, query,
+      instructionFs: {
+        list: () => [], gitFiles: () => [],
+        stat: (path) => path === `${b.path}/CLAUDE.md` ? { size: 3, mtimeMs: 1 } : undefined,
+        read: (path) => { if (path !== `${b.path}/CLAUDE.md`) return undefined; reads++; return Buffer.from(fresh ? "new" : "old"); },
+      },
+      beforeInstructionEnd: async () => { hooks++; entered(); await gate; fresh = true; },
+    };
+    const h = { ...handlers, onEvent: (kind: string) => { events.push(kind); } };
+    const run = live ? startOrder(order(b), h, deps) : undefined;
+    const done = run?.done ?? runOrder(order(b), h, deps);
+    let settled = false;
+    void done.then(() => { settled = true; });
+    await called;
+    const before = reads;
+    run?.close();
+    await run?.interrupt();
+    expect(settled).toBe(false);
+    expect(events).not.toContain("instruction_files_changed");
+    release();
+    expect((await done).ok).toBe(true);
+    expect(hooks).toBe(1);
+    expect(reads).toBeGreaterThan(before);
+    expect(events.filter((kind) => kind === "instruction_files_changed")).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.options.tools).toEqual([]);
+  });
+}
