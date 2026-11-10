@@ -24,7 +24,7 @@ export interface MainWorkspaceRunContext extends MainWorkspaceRunBinding {
 }
 
 const ROLE_TOOLS: Record<MainWorkspaceRole, readonly string[]> = {
-  lead: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "workspace_commit", "workspace_fetch", "workspace_consult", "report", "cause", "ask_operator", "plan"],
+  lead: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "workspace_commit", "workspace_fetch", "workspace_consult", "workspace_handoff", "report", "cause", "ask_operator", "plan"],
   planner: ["workspace_read", "workspace_search", "workspace_fetch", "report"],
   reviewer: ["workspace_read", "workspace_search", "workspace_fetch", "report"],
   implementer: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "report"],

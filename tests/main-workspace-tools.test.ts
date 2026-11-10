@@ -15,7 +15,7 @@ test('strict calls bind identity, scan edits, serialize leased checks and refuse
     ledger:{mainWorkspaceForTodo:()=>row}, lock:createWorkspaceOperationLock(), limits:{maxFileBytes:100,maxSearchHits:3},
     authorizeEdit:async()=>{}, scanEdit:async(_b,input)=>{scans++;return {...input,status:'complete',blocking:false,findings:[],missingParts:[]};},
     searchBinary:Bun.which('rg')!,checkIds:['unit'], runCheck:async()=>({provisional:true}), commit:async()=>({sha:'b'.repeat(40)}), fetch:async()=>({text:'public'}),
-    runHelper:async()=>({text:'reviewed'}), handlers:{
+    handoff:{write:async()=>{}}, runHelper:async()=>({text:'reviewed'}), handlers:{
       report:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
       cause:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
       ask_operator:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
@@ -42,6 +42,7 @@ function fixture(role: 'lead' | 'planner' | 'reviewer' | 'implementer' = 'lead')
     ledger:{mainWorkspaceForTodo:()=>row},lock,limits:{maxFileBytes:1024,maxSearchHits:2},
     authorizeEdit:async()=>{},scanEdit:async(_b,input)=>({...input,status:'complete',blocking:false,findings:[],missingParts:[]}),
     searchBinary:Bun.which('rg')!,checkIds:['test'],runCheck:async()=>({provisional:true}),commit:async()=>({committed:true}),fetch:async()=>({public:true}),runHelper:async()=>({done:true}),
+    handoff:{write:async()=>{}},
     handlers:{
       report:{schema:z.object({text:z.string()}).strict(),handler:async input=>input},
       cause:{schema:z.object({text:z.string()}).strict(),handler:async input=>input},
@@ -575,4 +576,60 @@ test('mutation fences recheck policy after approval and after rename scan withou
   expect((await facade.invoke('workspace_read',{path:'new.ts'})).isError).not.toBe(true);
   expect(approvals).toBe(4);expect(fences).toBe(4);
  }finally{await facade.abortAndDrain();f.cleanup();}
+});
+
+
+test('lead handoff requires an explicit managed writer; helpers never expose or invoke it', async()=>{
+  const f=fixture();delete f.deps.handoff;
+  try {expect(()=>makeMainWorkspaceTools(f.binding,f.deps)).toThrow('handoff');} finally {f.cleanup();}
+  for(const role of ['planner','reviewer','implementer'] as const) {
+    const f=fixture(role);let writes=0;f.deps.handoff={write:async()=>{writes++;}};
+    const facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      expect(facade.tools.some(t=>t.name==='workspace_handoff')).toBe(false);
+      expect((await facade.invoke('workspace_handoff',{handle:crypto.randomUUID(),content:'note'})).isError).toBe(true);
+      expect(writes).toBe(0);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});
+
+test('handoff strictly forwards only the managed handle and bounded content over actual MCP', async()=>{
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+  const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
+  const f=fixture(),written:Array<[string,string]>=[];const handle=crypto.randomUUID();
+  f.deps.handoff={write:async(h,c)=>{if(h!==handle)throw new Error('Unarmed handoff');written.push([h,c]);}};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  const client=new Client({name:'handoff-regression',version:'1'});
+  const [ct,st]=InMemoryTransport.createLinkedPair();
+  try {
+    await facade.server.instance.connect(st);await client.connect(ct);
+    const tool=(await client.listTools()).tools.find(t=>t.name==='workspace_handoff');
+    expect(tool?.inputSchema.properties).toHaveProperty('handle');
+    for(const input of [
+      {handle,content:'note',path:'/tmp/note'}, {handle,content:'note',sessionId:'other'},
+      {handle:'not-a-handle',content:'note'}, {handle,content:' '}, {handle,content:'a\0b'},
+      {handle,content:'é'.repeat(513)}, {handle:crypto.randomUUID(),content:'note'},
+    ]) expect((await client.callTool({name:'workspace_handoff',arguments:input})).isError).toBe(true);
+    expect(written).toEqual([]);
+    const content='  exact note\n';
+    const result=await client.callTool({name:'workspace_handoff',arguments:{handle,content}});
+    expect(result.isError).not.toBe(true);expect(written).toEqual([[handle,content]]);
+    expect(JSON.parse((result.content as Array<{text:string}>)[0]!.text)).toEqual({written:true});
+    f.stale();expect((await facade.invoke('workspace_handoff',{handle,content})).isError).toBe(true);
+    expect(written).toHaveLength(1);
+  } finally {await client.close();await facade.abortAndDrain();f.cleanup();}
+});
+
+for(const cancel of [false,true]) test(`handoff admitted writes drain before ${cancel?'abort':'close'} and stale replies refuse`, async()=>{
+  const f=fixture();let entered!:()=>void,release!:()=>void;
+  const started=new Promise<void>(r=>{entered=r;}),gate=new Promise<void>(r=>{release=r;});
+  let writes=0;f.deps.handoff={write:async()=>{writes++;entered();await gate;}};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const call=facade.invoke('workspace_handoff',{handle:crypto.randomUUID(),content:'note'});await started;
+    let drained=false;const closing=(cancel?facade.abortAndDrain():facade.drain()).then(()=>{drained=true;});
+    await Promise.resolve();expect(drained).toBe(false);
+    expect((await facade.invoke('workspace_handoff',{handle:crypto.randomUUID(),content:'new'})).isError).toBe(true);
+    expect(writes).toBe(1);release();await closing;expect((await call).isError).toBe(true);
+  } finally {release();await facade.abortAndDrain();f.cleanup();}
 });

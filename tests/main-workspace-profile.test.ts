@@ -387,3 +387,14 @@ for (const live of [false, true]) {
     expect(calls[0]!.options.tools).toEqual([]);
   });
 }
+
+
+test("handoff is an explicit lead-only sealed SDK capability", () => {
+  const tool=`mcp__${MAIN_WORKSPACE_SERVER}__workspace_handoff`;
+  const lead=binding();expect(workspaceToolNames(lead)).toContain(tool);
+  expect(decide(tool,{}, {folder:lead.path,mainWorkspace:lead})).toHaveProperty('allow');
+  for(const role of ['planner','reviewer','implementer'] as const) {
+    const helper=binding(1,role);expect(workspaceToolNames(helper)).not.toContain(tool);
+    expect(decide(tool,{}, {folder:helper.path,mainWorkspace:helper})).toHaveProperty('deny');
+  }
+});

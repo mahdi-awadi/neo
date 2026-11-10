@@ -8,6 +8,7 @@ import type { MainWorkspace } from './main-workspace-types';
 import type { WorkspaceOperationLease, WorkspaceOperationLock } from './main-workspace-resources';
 import { WorkspaceFiles, workspaceRelativePath, descriptorExhaustion } from './main-workspace-file-access';
 import type { WorkspaceGovernanceAction } from './main-workspace-governance';
+import type { ManagedWorkspaceHandoff } from './main-workspace-handoff';
 import { normalizeClaim } from './report-tool';
 import { runCommand } from './run-command';
 import { findSecret } from './secret-patterns';
@@ -83,6 +84,9 @@ export interface MainWorkspaceToolsDeps {
   /** Existing governed run seam: configured role model/effort, source/cause/budget lineage,
    * fresh sealed helper server and ownedPaths. Settle only after runner and tool calls drain. */
   runHelper(binding: WorkspaceToolBinding, input: WorkspaceConsultInput, signal: AbortSignal): Promise<unknown>;
+  /** Required for lead construction. Reuses the attempt/session-bound managed writer;
+   * accepting content never publishes a note or clears continuity. Helpers need no writer. */
+  handoff?: Pick<ManagedWorkspaceHandoff, 'write'>;
   handlers: Record<'report' | 'cause' | 'ask_operator' | 'plan', ExistingWorkspaceHandler>;
   /** Test seam for the existing bounded command runner. Production default is runCommand. */
   run?: typeof runCommand;
@@ -111,6 +115,10 @@ return {
   }),
   workspace_check: z.object({checkId:z.string().min(1).max(limits.maxCheckIdChars)}).strict(),
   workspace_commit: z.object({message:z.string().trim().min(1).max(limits.maxCommitMessageChars).refine(s=>!/[\x00-\x08\x0b-\x1f\x7f]/.test(s) && !s.startsWith('-')),paths:z.array(relative).min(1).max(limits.maxPaths)}).strict(),
+  // Share the configured UTF-8 text resource ceiling without granting any project path authority.
+  workspace_handoff: z.object({handle:z.string().uuid(),content:z.string().max(limits.maxFileBytes)
+    .refine(content=>content.trim().length>0 && !content.includes('\0') && Buffer.byteLength(content,'utf8')<=limits.maxFileBytes,
+      'Handoff content must be nonblank UTF-8 text within maxFileBytes')}).strict(),
   workspace_fetch: z.object({url:z.string().url().max(limits.maxUrlChars)}).strict(),
   workspace_consult: z.object({role:z.enum(['planner','reviewer','implementer']),
     brief:z.string().trim().min(1).max(limits.maxHelperBriefChars),
@@ -123,6 +131,7 @@ export type WorkspaceToolResult = {content: Array<{type:'text';text:string}>;isE
 const reply = (value: unknown, isError = false): WorkspaceToolResult => ({ content:[{type:'text',text:JSON.stringify(value)}], ...(isError ? {isError:true} : {}) });
 
 export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps: MainWorkspaceToolsDeps) {
+  if (inputBinding.role === 'lead' && typeof deps.handoff?.write !== 'function') throw new Error('Lead workspace requires a managed handoff writer');
   const binding: WorkspaceToolBinding = Object.freeze({...inputBinding, env:Object.freeze({...inputBinding.env}),ownedPaths:inputBinding.ownedPaths ? Object.freeze([...inputBinding.ownedPaths]) : undefined});
   const allowed = new Set(workspaceToolNames(binding).map(s=>s.slice(`mcp__${MAIN_WORKSPACE_SERVER}__`.length)));
   const checkIds = new Set(deps.checkIds);
@@ -342,6 +351,11 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       pending.add(helper);
       try { return await currentAfter(helper); }
       finally {pending.delete(helper);request.paths?.forEach(p=>ownership.delete(p));}
+    }
+    if (name === 'workspace_handoff') {
+      const {handle,content} = parsed as z.infer<typeof shapes.workspace_handoff>;
+      await currentAfter(deps.handoff!.write(handle,content));
+      return {written:true};
     }
     if (name === 'workspace_fetch') {await before({kind:'fetch'});return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));}
     if (name in deps.handlers) {
