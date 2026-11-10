@@ -1,0 +1,388 @@
+import { test, expect, spyOn } from 'bun:test';
+import { z } from 'zod';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, linkSync, openSync, fstatSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { makeMainWorkspaceTools } from '../src/engine/main-workspace-tools';
+import { createWorkspaceOperationLock } from '../src/engine/main-workspace-resources';
+
+test('strict calls bind identity, scan edits, serialize leased checks and refuse stale results', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-tools-'));
+  let scans = 0;
+  const binding = {rootTodoId:1,currentTodoId:1,generation:1,projectFolder:'/canonical',path:root,branch:'neo/todo-1',baseSha:'a'.repeat(40),env:{},sdkCwd:'/neutral',role:'lead' as const,source:'neo' as const,orderId:'order'};
+  let row = {...binding,state:'running' as const,createdAt:0,updatedAt:0,baseBranch:'main',ports:[],namespace:'test'};
+  const facade = makeMainWorkspaceTools(binding, {
+    ledger:{mainWorkspaceForTodo:()=>row}, lock:createWorkspaceOperationLock(), limits:{maxFileBytes:100,maxSearchHits:3},
+    authorizeEdit:async()=>{}, scanEdit:async(_b,input)=>{scans++;return {...input,status:'complete',blocking:false,findings:[],missingParts:[]};},
+    searchBinary:Bun.which('rg')!,checkIds:['unit'], runCheck:async()=>({provisional:true}), commit:async()=>({sha:'b'.repeat(40)}), fetch:async()=>({text:'public'}),
+    runHelper:async()=>({text:'reviewed'}), handlers:{
+      report:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
+      cause:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
+      ask_operator:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
+      plan:{schema:z.object({}).strict(),handler:async()=>({ok:true})},
+    },
+  });
+  try {
+    expect((await facade.invoke('workspace_edit',{path:'a.txt',expectedSha256:null,content:'hi',source:'neo'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_edit',{path:'a.txt',expectedSha256:null,content:'hi'})).isError).not.toBe(true);
+    expect(scans).toBe(1);
+    expect((await facade.invoke('workspace_check',{checkId:'arbitrary'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_check',{checkId:'unit'})).isError).not.toBe(true);
+    row = {...row,generation:2};
+    expect((await facade.invoke('workspace_read',{path:'a.txt'})).isError).toBe(true);
+  } finally { await facade.abortAndDrain(); rmSync(root,{recursive:true,force:true}); }
+});
+
+function fixture(role: 'lead' | 'planner' | 'reviewer' | 'implementer' = 'lead') {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-facade-'));
+  const binding = {rootTodoId:2,currentTodoId:3,generation:4,projectFolder:'/canonical',path:root,branch:'neo/todo-2',baseSha:'a'.repeat(40),env:{},sdkCwd:'/neutral',role,source:'neo' as const,orderId:'order',ownedPaths:role === 'implementer' ? ['owned.ts'] : undefined};
+  let row = {...binding,state:'running' as const,createdAt:0,updatedAt:0,baseBranch:'main',ports:[],namespace:'test'};
+  const lock = createWorkspaceOperationLock();
+  const deps: import('../src/engine/main-workspace-tools').MainWorkspaceToolsDeps = {
+    ledger:{mainWorkspaceForTodo:()=>row},lock,limits:{maxFileBytes:1024,maxSearchHits:2},
+    authorizeEdit:async()=>{},scanEdit:async(_b,input)=>({...input,status:'complete',blocking:false,findings:[],missingParts:[]}),
+    searchBinary:Bun.which('rg')!,checkIds:['test'],runCheck:async()=>({provisional:true}),commit:async()=>({committed:true}),fetch:async()=>({public:true}),runHelper:async()=>({done:true}),
+    handlers:{
+      report:{schema:z.object({text:z.string()}).strict(),handler:async input=>input},
+      cause:{schema:z.object({text:z.string()}).strict(),handler:async input=>input},
+      ask_operator:{schema:z.object({question:z.string()}).strict(),handler:async input=>input},
+      plan:{schema:z.object({text:z.string()}).strict(),handler:async input=>input},
+    },
+  };
+  return {root,binding,deps,stale:()=>{row={...row,generation:5};},cleanup:()=>rmSync(root,{recursive:true,force:true})};
+}
+
+test('role exposure and handler checks deny foreign authority and helper writes', async()=>{
+  for (const role of ['planner','reviewer','implementer'] as const) {
+    const f=fixture(role), facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      expect(facade.tools.some(t=>t.name==='workspace_commit')).toBe(false);
+      expect((await facade.invoke('workspace_commit',{message:'change',paths:['owned.ts']})).isError).toBe(true);
+      expect((await facade.invoke('workspace_consult',{role:'planner',brief:'plan'})).isError).toBe(true);
+      expect((await facade.invoke('workspace_edit',{path:'foreign.ts',expectedSha256:null,content:'test'})).isError).toBe(true);
+      expect((await facade.invoke('report',{text:'hello',source:'neo'})).isError).toBe(true);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});
+
+test('security blocks progress until repair; incomplete scan warns and mismatched hashes refuse', async()=>{
+  const f=fixture();let blocking=true,incomplete=false,mismatch=false;
+  f.deps.scanEdit=async(_b,input)=>({...input,sha256:mismatch?'0'.repeat(64):input.sha256,status:incomplete?'incomplete':'complete',blocking,findings:[],missingParts:incomplete?['semgrep']:[]});
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const edit=await facade.invoke('workspace_edit',{path:'code.ts',expectedSha256:null,content:'first'});
+    expect(edit.isError).toBe(true);
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).toBe(true);
+    expect((await facade.invoke('report',{text:'done'})).isError).toBe(true);
+    blocking=false;incomplete=true;
+    const hash=JSON.parse(edit.content[0]!.text).sha256;
+    const repair=await facade.invoke('workspace_edit',{path:'code.ts',expectedSha256:hash,content:'second'});
+    expect(repair.isError).not.toBe(true);
+    expect(JSON.parse(repair.content[0]!.text).warning).toContain('not clean');
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).not.toBe(true);
+    mismatch=true;
+    expect((await facade.invoke('workspace_edit',{path:'other.ts',expectedSha256:null,content:'third'})).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('checks receive a usable lease without recursive lock deadlock and stale awaited results refuse', async()=>{
+  const f=fixture();
+  const {runUnderLease}=await import('../src/engine/main-workspace-resources');
+  f.deps.runCheck=async(binding,_id,lease)=>runUnderLease(f.deps.lock,binding.rootTodoId,lease,async()=>({provisional:true}));
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).not.toBe(true);
+    f.deps.fetch=async()=>{f.stale();return {text:'never released'};};
+    const stale=await facade.invoke('workspace_fetch',{url:'https://example.com'});
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0]!.text).not.toContain('never released');
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('helper owns files, takes tool locks independently, and parent cancellation drains it', async()=>{
+  const f=fixture();let release!:()=>void,started!:()=>void;
+  const ready=new Promise<void>(r=>{started=r;});const finish=new Promise<void>(r=>{release=r;});
+  f.deps.runHelper=async(binding,request,signal)=>{
+    expect(request.paths).toEqual(['owned.ts']);
+    await f.deps.lock.run(binding.rootTodoId,async()=>{});
+    started();await finish;expect(signal.aborted).toBe(true);return {done:true};
+  };
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const consult=facade.invoke('workspace_consult',{role:'implementer',brief:'one step',paths:['owned.ts']});
+    await ready;
+    expect((await facade.invoke('workspace_edit',{path:'owned.ts',expectedSha256:null,content:'lead conflict'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_commit',{message:'change',paths:['owned.ts']})).isError).toBe(true);
+    let drained=false;const draining=facade.abortAndDrain().then(()=>{drained=true;});
+    await Promise.resolve();expect(drained).toBe(false);
+    release();await draining;expect((await consult).isError).toBe(true);
+    expect((await facade.invoke('workspace_read',{path:'owned.ts'})).isError).toBe(true);
+  } finally {release();await facade.abortAndDrain();f.cleanup();}
+});
+
+test('search uses exact scrubbed Rust rg argv, fences inputs and caps returned hits', async()=>{
+  const f=fixture();const seen:string[][]=[];
+  f.deps.run=async(argv,options)=>{
+    seen.push(argv);expect(options.replaceEnv).toBe(true);expect(options.env).toEqual({PATH:'/usr/bin:/bin',LANG:'C.UTF-8'});
+    return {exit:0,stdout:[1,2,3].map(n=>JSON.stringify({type:'match',data:{path:{text:argv.at(-1)},lines:{text:'match'},line_number:n}})).join('\n'),stderr:'',timedOut:false,truncated:false,durationMs:1};
+  };
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    await facade.invoke('workspace_edit',{path:'owned.ts',expectedSha256:null,content:'match'});
+    const result=await facade.invoke('workspace_search',{pattern:'match',literal:true});
+    expect(JSON.parse(result.content[0]!.text).hits).toHaveLength(2);
+    expect(seen[0]?.slice(0,3)).toEqual([f.deps.searchBinary,'--no-config','--no-ignore']);
+    expect(seen[0]).toContain('--fixed-strings');
+    expect((await facade.invoke('workspace_search',{pattern:'match',paths:['.git/config']})).isError).toBe(true);
+    expect((await facade.invoke('workspace_search',{pattern:'match',argv:['sh']})).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('read resolves only this launch output handles and rechecks attempt after artifact await', async()=>{
+  const f=fixture();
+  const {createWorkspaceOutputArtifacts}=await import('../src/engine/worker-tool-output');
+  const registry=createWorkspaceOutputArtifacts(join(f.root,'sdk'));
+  const artifact=await registry.write('retained output');
+  const binding={...f.binding,outputArtifacts:registry};
+  const facade=makeMainWorkspaceTools(binding,f.deps);
+  try {
+    const result=await facade.invoke('workspace_read',{path:artifact.reference,offset:2,limit:4});
+    expect(JSON.parse(result.content[0]!.text).text).toBe('tain');
+    expect((await facade.invoke('workspace_read',{path:artifact.path})).isError).toBe(true);
+    expect((await facade.invoke('workspace_read',{path:'neo-output:00000000-0000-0000-0000-000000000000'})).isError).toBe(true);
+    f.stale();
+    expect((await facade.invoke('workspace_read',{path:artifact.reference})).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('trusted rg performs bounded literal and Rust regex search without project git discovery',async()=>{
+  const f=fixture();const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    await facade.invoke('workspace_edit',{path:'code.ts',expectedSha256:null,content:'alpha.beta\nalphaXbeta\n'});
+    const literal=await facade.invoke('workspace_search',{pattern:'alpha.beta',literal:true,paths:['code.ts']});
+    expect(literal.isError).not.toBe(true);
+    expect(JSON.parse(literal.content[0]!.text).hits).toHaveLength(1);
+    const regex=await facade.invoke('workspace_search',{pattern:'alpha.beta',paths:['code.ts']});
+    expect(JSON.parse(regex.content[0]!.text).hits).toHaveLength(2);
+    const unsafe=await facade.invoke('workspace_search',{pattern:'(?=alpha)',paths:['code.ts']});
+    expect(unsafe.isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('actual in-memory MCP calls retain strict unknown-field rejection before handlers',async()=>{
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+  const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
+  const f=fixture();let scans=0;
+  f.deps.scanEdit=async(_binding,input)=>{scans++;return {...input,status:'complete',blocking:false,findings:[],missingParts:[]};};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  const client=new Client({name:'facade-regression',version:'1'});
+  const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  try {
+    await facade.server.instance.connect(serverTransport);await client.connect(clientTransport);
+    for (const injected of [{source:'neo'},{root:f.root},{argv:['sh']}]) {
+      const result=await client.callTool({name:'workspace_edit',arguments:{path:'code.ts',expectedSha256:null,content:'safe',...injected}});
+      expect(result.isError).toBe(true);
+    }
+    expect(scans).toBe(0);
+    const valid=await client.callTool({name:'workspace_edit',arguments:{path:'code.ts',expectedSha256:null,content:'safe'}});
+    expect(valid.isError).not.toBe(true);expect(scans).toBe(1);
+    const nested=await client.callTool({name:'workspace_consult',arguments:{role:'planner',brief:'review',paths:['code.ts']}});
+    expect(nested.isError).toBe(true);
+  } finally {await client.close();await facade.abortAndDrain();f.cleanup();}
+});
+
+test('mixed source tree skips discovered unsafe assets and caches while explicit unsafe paths refuse',async()=>{
+  const f=fixture();
+  mkdirSync(join(f.root,'src'));mkdirSync(join(f.root,'node_modules'));mkdirSync(join(f.root,'.git'));
+  writeFileSync(join(f.root,'src','code.ts'),'needle');
+  writeFileSync(join(f.root,'asset.bin'),Buffer.from([0,255,1]));
+  writeFileSync(join(f.root,'large.dat'),'x'.repeat(1025));
+  writeFileSync(join(f.root,'node_modules','cache'),'needle');
+  symlinkSync('/etc/passwd',join(f.root,'foreign'));
+  symlinkSync('/etc/passwd',join(f.root,'.gitignore'));
+  symlinkSync('/etc/passwd',join(f.root,'.git','config'));
+  linkSync(join(f.root,'src','code.ts'),join(f.root,'alias'));
+  // Hardlinks are omitted independently of the ordinary source used to prove useful search.
+  writeFileSync(join(f.root,'normal.ts'),'needle');
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const result=await facade.invoke('workspace_search',{pattern:'needle'});
+    expect(result.isError).not.toBe(true);
+    const data=JSON.parse(result.content[0]!.text);
+    expect(data.hits.map((hit:{path:string})=>hit.path)).toEqual(['normal.ts']);
+    expect(data.omissions.unsupported_entry).toBeGreaterThan(0);
+    expect(data.omissions.excluded_directory).toBe(1);
+    expect(data.unclassifiedFiles).toBeGreaterThan(0);
+    expect(data.binaryPolicy).toContain('binary content skipped');
+    for (const path of ['foreign','alias','large.dat','asset.bin','.gitignore','.git/config']) {
+      expect((await facade.invoke('workspace_search',{pattern:'needle',paths:[path]})).isError).toBe(true);
+    }
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('no-match search bounds the whole walk, byte inputs, argv and process count',async()=>{
+  for (const limit of ['maxSearchEntries','maxSearchBytes','maxSearchArgBytes'] as const) {
+    const f=fixture();let processes=0;
+    for(let i=0;i<12;i++) writeFileSync(join(f.root,`source-${i}.ts`),'ordinary content');
+    f.deps.limits={...f.deps.limits,[limit]:limit==='maxSearchArgBytes'?350:2};
+    const runner=f.deps.run;
+    f.deps.run=async(argv,opts)=>{processes++;return (runner??(await import('../src/engine/run-command')).runCommand)(argv,opts);};
+    const facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      const result=await facade.invoke('workspace_search',{pattern:'absent'});
+      expect(result.isError).not.toBe(true);
+      const data=JSON.parse(result.content[0]!.text);
+      expect(data.hits).toEqual([]);expect(data.truncated).toBe(true);
+      expect(processes).toBeLessThanOrEqual(1);
+      if(limit==='maxSearchEntries') expect(data.visitedEntries).toBeLessThanOrEqual(2);
+      if(limit==='maxSearchBytes') expect(data.inputBytes).toBeLessThanOrEqual(2);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});
+
+test('single search process receives overall deadline/output bound and parent cancellation is drained',async()=>{
+  const f=fixture();let ready!:()=>void;
+  const started=new Promise<void>(resolve=>{ready=resolve;});
+  writeFileSync(join(f.root,'code.ts'),'needle');
+  f.deps.limits={...f.deps.limits,searchTimeoutMs:500,maxSearchOutputChars:300};
+  f.deps.run=async(_argv,opts)=>{
+    expect(opts.timeoutMs).toBeGreaterThan(0);expect(opts.timeoutMs).toBeLessThanOrEqual(500);
+    expect(opts.maxOutputChars).toBe(300);ready();
+    await new Promise<void>(resolve=>opts.signal!.addEventListener('abort',()=>resolve(),{once:true}));
+    return {exit:null,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};
+  };
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const searching=facade.invoke('workspace_search',{pattern:'needle'});await started;
+    await facade.abortAndDrain();expect((await searching).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('whole-search timeout is explicit incomplete evidence and never a fabricated no-match pass',async()=>{
+  const f=fixture();writeFileSync(join(f.root,'code.ts'),'ordinary');
+  f.deps.run=async()=>({exit:null,stdout:'',stderr:'',timedOut:true,truncated:false,durationMs:1});
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const result=await facade.invoke('workspace_search',{pattern:'absent'});
+    expect(result.isError).not.toBe(true);
+    const data=JSON.parse(result.content[0]!.text);
+    expect(data.truncated).toBe(true);expect(data.omissions.time_budget).toBe(1);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('descriptor exhaustion closes the whole batch and never starts rg; permits are reusable',async()=>{
+  for(const code of ['EMFILE','ENFILE']) {
+    const f=fixture();const opened:number[]=[];let runs=0;
+    for(let n=0;n<4;n++) writeFileSync(join(f.root,`source-${n}.ts`),'ordinary');
+    f.deps.searchOpenFile=(path,flags)=>{
+      if(opened.length===1) throw Object.assign(new Error('injected descriptor exhaustion'),{code});
+      const fd=openSync(path,flags);opened.push(fd);return fd;
+    };
+    f.deps.run=async()=>{runs++;return {exit:1,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};};
+    const facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      expect((await facade.invoke('workspace_search',{pattern:'absent'})).isError).toBe(true);
+      expect(runs).toBe(0);expect(opened).toHaveLength(1);
+      for(const fd of opened) expect(()=>fstatSync(fd)).toThrow();
+      f.deps.searchOpenFile=undefined;
+      expect((await facade.invoke('workspace_search',{pattern:'absent'})).isError).not.toBe(true);
+      expect(runs).toBe(1);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});
+
+test('bounded descriptor batches search hundreds of files and stop at the configured batch cap',async()=>{
+  for(const maxSearchBatches of [20,3]) {
+    const f=fixture();let runs=0,active=0,maxActive=0;
+    for(let n=0;n<135;n++) writeFileSync(join(f.root,`source-${n}.ts`),'ordinary');
+    f.deps.limits={...f.deps.limits,maxOpenSearchFiles:8,maxSearchBatches};
+    f.deps.run=async(argv)=>{
+      const paths=argv.slice(argv.indexOf('--')+1);expect(paths.length).toBeLessThanOrEqual(8);
+      for(const path of paths) expect(path).toStartWith(`/proc/${process.pid}/fd/`);
+      runs++;active++;maxActive=Math.max(maxActive,active);await Promise.resolve();active--;
+      return {exit:1,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};
+    };
+    const facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      const result=await facade.invoke('workspace_search',{pattern:'absent'});expect(result.isError).not.toBe(true);
+      const data=JSON.parse(result.content[0]!.text);
+      expect(runs).toBe(maxSearchBatches===20?17:3);expect(maxActive).toBe(1);
+      expect(data.batches).toBe(runs);expect(data.truncated).toBe(maxSearchBatches===3);
+      expect(data.totalArgBytes).toBeLessThanOrEqual(65536);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});
+
+test('parallel roots share a host descriptor budget without waiting or leaking permits',async()=>{
+  const first=fixture(),second=fixture();let started!:()=>void,release!:()=>void,secondRuns=0;
+  const ready=new Promise<void>(resolve=>{started=resolve;});const finish=new Promise<void>(resolve=>{release=resolve;});
+  for(const f of [first,second]) {
+    f.deps.limits={...f.deps.limits,maxOpenSearchFiles:2,maxHostOpenSearchFiles:2};
+    for(let n=0;n<2;n++) writeFileSync(join(f.root,`source-${n}.ts`),'ordinary');
+  }
+  first.deps.run=async()=>{started();await finish;return {exit:1,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};};
+  second.deps.run=async()=>{secondRuns++;return {exit:1,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};};
+  const a=makeMainWorkspaceTools(first.binding,first.deps),b=makeMainWorkspaceTools(second.binding,second.deps);
+  try {
+    const pending=a.invoke('workspace_search',{pattern:'absent'});await ready;
+    const held=await b.invoke('workspace_search',{pattern:'absent'});expect(held.isError).toBe(true);expect(secondRuns).toBe(0);
+    release();expect((await pending).isError).not.toBe(true);
+    expect((await b.invoke('workspace_search',{pattern:'absent'})).isError).not.toBe(true);expect(secondRuns).toBe(1);
+  } finally {release();await a.abortAndDrain();await b.abortAndDrain();first.cleanup();second.cleanup();}
+});
+
+test('batch time and output caps are shared across the whole query',async()=>{
+  const f=fixture();let now=0,runs=0;const clock=spyOn(performance,'now').mockImplementation(()=>now);
+  for(let n=0;n<4;n++) writeFileSync(join(f.root,`source-${n}.ts`),'ordinary');
+  f.deps.limits={...f.deps.limits,maxOpenSearchFiles:2,searchTimeoutMs:500,maxSearchOutputChars:100};
+  f.deps.run=async(_argv,options)=>{
+    runs++;expect(options.timeoutMs).toBe(500);now=600;
+    return {exit:1,stdout:'',stderr:'',timedOut:false,truncated:false,durationMs:0};
+  };
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {expect((await facade.invoke('workspace_search',{pattern:'absent'})).isError).toBe(true);expect(runs).toBe(1);}
+  finally {clock.mockRestore();await facade.abortAndDrain();f.cleanup();}
+  const other=fixture();const remaining:number[]=[];
+  for(let n=0;n<4;n++) writeFileSync(join(other.root,`source-${n}.ts`),'ordinary');
+  other.deps.limits={...other.deps.limits,maxOpenSearchFiles:2,maxSearchOutputChars:100};
+  other.deps.run=async(_argv,options)=>{
+    remaining.push(options.maxOutputChars!);
+    return {exit:1,stdout:'{"type":"summary"}\n',stderr:'',timedOut:false,truncated:false,durationMs:0};
+  };
+  const otherFacade=makeMainWorkspaceTools(other.binding,other.deps);
+  try {
+    const result=await otherFacade.invoke('workspace_search',{pattern:'absent'});expect(result.isError).not.toBe(true);
+    expect(remaining).toEqual([100,81]);expect(JSON.parse(result.content[0]!.text).outputChars).toBe(38);
+  } finally {await otherFacade.abortAndDrain();other.cleanup();}
+});
+
+test('real trusted rg searches a normal source tree spanning multiple descriptor batches',async()=>{
+  const f=fixture();let batches=0;
+  for(let n=0;n<140;n++) writeFileSync(join(f.root,`source-${n}.ts`),n===42?'uniqueNeedle':'ordinary');
+  f.deps.limits={...f.deps.limits,maxOpenSearchFiles:8};
+  const {runCommand}=await import('../src/engine/run-command');
+  f.deps.run=async(argv,options)=>{batches++;return runCommand(argv,options);};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const result=await facade.invoke('workspace_search',{pattern:'uniqueNeedle'});expect(result.isError).not.toBe(true);
+    const data=JSON.parse(result.content[0]!.text);
+    expect(data.hits.map((hit:{path:string})=>hit.path)).toEqual(['source-42.ts']);
+    expect(data.truncated).toBe(false);expect(batches).toBe(18);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('real rg hit cap reports conservative truncation for exact-cap and excess matches in one file',async()=>{
+  for(const matchingLines of [1,2,3]) {
+    const f=fixture();writeFileSync(join(f.root,'matches.ts'),Array(matchingLines).fill('needle').join('\n'));
+    const facade=makeMainWorkspaceTools(f.binding,f.deps);
+    try {
+      const result=await facade.invoke('workspace_search',{pattern:'needle',paths:['matches.ts']});
+      expect(result.isError).not.toBe(true);
+      const data=JSON.parse(result.content[0]!.text);
+      expect(data.hits).toHaveLength(Math.min(matchingLines,2));
+      // Reaching the cap is conservatively incomplete even when this fixture has exactly two.
+      expect(data.truncated).toBe(matchingLines>=2);
+      expect(data.omissions.hit_budget).toBe(matchingLines>=2?1:undefined);
+    } finally {await facade.abortAndDrain();f.cleanup();}
+  }
+});

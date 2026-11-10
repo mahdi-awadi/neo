@@ -6,6 +6,23 @@ type Warn = (message: string) => void;
 export interface CheckResourcesCfg { memoryMb: number; cpus: number; pids: number; tmpMb: number }
 /** Namespace ids; an explicit rootless mapping must still produce the engine's host ownership. */
 export interface ContainerIdentityCfg { uid: number; gid: number }
+export interface WorkspaceToolsCfg {
+  maxFileBytes: number; maxSearchHits: number; maxSearchEntries: number;
+  maxSearchBytes: number; maxSearchArgBytes: number; maxSearchOutputChars: number;
+  maxOpenSearchFiles: number; maxSearchBatches: number; maxHostOpenSearchFiles: number;
+  searchTimeoutMs: number; maxSearchPatternChars: number; searchExcludeDirs: string[];
+  maxPathChars: number; maxPaths: number; maxHelperPaths: number;
+  maxCommitMessageChars: number; maxHelperBriefChars: number; maxCheckIdChars: number; maxUrlChars: number;
+}
+export const DEFAULT_WORKSPACE_TOOLS_CFG: Readonly<WorkspaceToolsCfg> = {
+  maxFileBytes: 1048576, maxSearchHits: 200, maxSearchEntries: 10000,
+  maxSearchBytes: 16777216, maxSearchArgBytes: 65536, maxSearchOutputChars: 200000,
+  maxOpenSearchFiles: 64, maxSearchBatches: 64, maxHostOpenSearchFiles: 256,
+  searchTimeoutMs: 10000, maxSearchPatternChars: 2000,
+  searchExcludeDirs: ['node_modules', '.cache', '.bun', '.next', 'coverage'],
+  maxPathChars: 4096, maxPaths: 200, maxHelperPaths: 200,
+  maxCommitMessageChars: 4000, maxHelperBriefChars: 16000, maxCheckIdChars: 128, maxUrlChars: 4096,
+};
 export interface ParallelCfg {
   maxSlotsPerProject: number;
   portRange: [number, number];
@@ -17,7 +34,7 @@ export interface ParallelCfg {
   /** Absent uses the actual engine uid/gid, never the image USER. */
   containerIdentity?: ContainerIdentityCfg;
   maxBundleBytes: number;
-  tools: { maxFileBytes: number; maxSearchHits: number };
+  tools: WorkspaceToolsCfg;
   /** Project names are resolved later; a missing image means isolated checks are unavailable. */
   checkImages: Record<string, string>;
   checkResources: CheckResourcesCfg;
@@ -32,7 +49,7 @@ export interface DispatchManyCfg {
 
 export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
   maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, maxBundleBytes: 268435456,
-  tools: { maxFileBytes: 1048576, maxSearchHits: 200 }, checkImages: {},
+  tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG, searchExcludeDirs: [...DEFAULT_WORKSPACE_TOOLS_CFG.searchExcludeDirs] }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
@@ -111,10 +128,7 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
     ...(localDockerHost === undefined ? {} : { localDockerHost }),
     ...(containerIdentity === undefined ? {} : { containerIdentity: { ...containerIdentity } }),
     maxBundleBytes: pick(r, "maxBundleBytes", "parallel", d.maxBundleBytes, isInt1, INTEGER, warn),
-    tools: {
-      maxFileBytes: pick(toolLimits, "maxFileBytes", "parallel.tools", d.tools.maxFileBytes, isInt1, INTEGER, warn),
-      maxSearchHits: pick(toolLimits, "maxSearchHits", "parallel.tools", d.tools.maxSearchHits, isInt1, INTEGER, warn),
-    },
+    tools: readWorkspaceToolsCfg(toolLimits, warn),
     checkImages,
     checkResources: {
       memoryMb: pick(resources, "memoryMb", "parallel.checkResources", d.checkResources.memoryMb, isInt1, INTEGER, warn),
@@ -123,6 +137,25 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
       tmpMb: pick(resources, "tmpMb", "parallel.checkResources", d.checkResources.tmpMb, isInt1, INTEGER, warn),
     },
   };
+}
+
+/** Pure independent tool bounds. Exclusions are extra omissions, never an override of secret/Git fences. */
+export function readWorkspaceToolsCfg(raw: unknown, warn: Warn): WorkspaceToolsCfg {
+  const r = object(raw, 'parallel.tools', warn), d = DEFAULT_WORKSPACE_TOOLS_CFG;
+  const result: WorkspaceToolsCfg = {...d, searchExcludeDirs: [...d.searchExcludeDirs]};
+  const positiveFields = ['maxFileBytes', 'maxSearchHits', 'maxSearchEntries', 'maxSearchBytes',
+    'maxSearchArgBytes', 'maxSearchOutputChars', 'maxOpenSearchFiles', 'maxSearchBatches', 'maxHostOpenSearchFiles', 'maxSearchPatternChars', 'maxPathChars', 'maxPaths',
+    'maxHelperPaths', 'maxCommitMessageChars', 'maxHelperBriefChars', 'maxCheckIdChars', 'maxUrlChars'] as const;
+  for (const key of positiveFields) result[key] = pick(r, key, 'parallel.tools', d[key], isInt1, INTEGER, warn);
+  result.searchTimeoutMs = pick(r, 'searchTimeoutMs', 'parallel.tools', d.searchTimeoutMs,
+    (v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
+    'must be a nonnegative safe whole number', warn);
+  const names = pick(r, 'searchExcludeDirs', 'parallel.tools', d.searchExcludeDirs,
+    (v): v is string[] => Array.isArray(v) && v.every(name => typeof name === 'string'
+      && /^[A-Za-z0-9_.-]+$/.test(name) && name !== '.' && name !== '..'),
+    'must be a list of directory basenames', warn);
+  result.searchExcludeDirs = [...new Set(names)];
+  return result;
 }
 
 /** This reader does not discover/create projects or resolve aliases; the project resolver owns that. */

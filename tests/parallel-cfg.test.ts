@@ -1,11 +1,11 @@
 // W8 Task 1: pure dormant config, without loading runtime files or starting workers.
 import { expect, test } from "bun:test";
-import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelCfg } from "../src/engine/parallel-cfg";
+import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelCfg, DEFAULT_WORKSPACE_TOOLS_CFG } from "../src/engine/parallel-cfg";
 
 const collect = () => { const warnings: string[] = []; return { warnings, warn: (m: string) => warnings.push(m) }; };
 const parallelDefaults: ParallelCfg = {
   maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, maxBundleBytes: 268435456,
-  tools: { maxFileBytes: 1048576, maxSearchHits: 200 }, checkImages: {},
+  tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 const batchDefaults = { enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
@@ -27,7 +27,7 @@ test("valid explicit config preserves independent fields and slots including one
   const cfg = readParallelCfg({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
   expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100,
-    maxBundleBytes: 268435456, tools: { maxFileBytes: 1048576, maxSearchHits: 200 },
+    maxBundleBytes: 268435456, tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG },
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
   expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
@@ -197,7 +197,7 @@ test("Docker endpoint requires an explicit exact local Unix URI without ambient 
 test("bundle and tool limits remain bounded independently and never echo invalid input", () => {
   const { warnings, warn } = collect();
   expect(readParallelCfg({ maxBundleBytes: 123, tools: { maxFileBytes: 456, maxSearchHits: 7 } }, warn))
-    .toEqual({ ...parallelDefaults, maxBundleBytes: 123, tools: { maxFileBytes: 456, maxSearchHits: 7 } });
+    .toEqual({ ...parallelDefaults, maxBundleBytes: 123, tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG, maxFileBytes: 456, maxSearchHits: 7 } });
   expect(warnings).toEqual([]);
   for (const value of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, true, "PRIVATE_CREDENTIAL", {}, []]) {
     for (const field of ["maxBundleBytes", "maxFileBytes", "maxSearchHits"]) {
@@ -244,4 +244,30 @@ test("invalid container identities stay unset with one sanitized warning", () =>
     expect(warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
     expect(warnings[0]).not.toContain("userns");
   }
+});
+
+test('search and facade bounds are independent, sanitized and copied',()=>{
+  const positive=['maxSearchEntries','maxSearchBytes','maxSearchArgBytes','maxSearchOutputChars','maxSearchPatternChars',
+    'maxOpenSearchFiles','maxSearchBatches','maxHostOpenSearchFiles','maxPathChars','maxPaths','maxHelperPaths','maxCommitMessageChars','maxHelperBriefChars','maxCheckIdChars','maxUrlChars'];
+  for(const key of positive) {
+    for(const invalid of [0,-1,1.5,Infinity,'PRIVATE_CREDENTIAL']) {
+      const warnings:string[]=[];
+      expect(readParallelCfg({tools:{[key]:invalid}},message=>warnings.push(message)).tools).toEqual(parallelDefaults.tools);
+      expect(warnings).toHaveLength(1);expect(warnings[0]).toContain(key);expect(warnings[0]).not.toContain('PRIVATE_CREDENTIAL');
+    }
+    expect(readParallelCfg({tools:{[key]:7}},()=>{}).tools).toEqual({...parallelDefaults.tools,[key]:7});
+  }
+  expect(readParallelCfg({tools:{searchTimeoutMs:0}},()=>{}).tools.searchTimeoutMs).toBe(0);
+  for(const invalid of [-1,1.5,Infinity,'PRIVATE_CREDENTIAL']) {
+    const warnings:string[]=[];expect(readParallelCfg({tools:{searchTimeoutMs:invalid}},m=>warnings.push(m)).tools).toEqual(parallelDefaults.tools);
+    expect(warnings).toHaveLength(1);expect(warnings[0]).not.toContain('PRIVATE_CREDENTIAL');
+  }
+  for(const invalid of [['../escape'],['/tmp'],['x/y'],['.'],['..'],[42],'PRIVATE_CREDENTIAL']) {
+    const warnings:string[]=[];expect(readParallelCfg({tools:{searchExcludeDirs:invalid}},m=>warnings.push(m)).tools.searchExcludeDirs).toEqual(parallelDefaults.tools.searchExcludeDirs);
+    expect(warnings).toHaveLength(1);expect(warnings[0]).not.toContain('PRIVATE_CREDENTIAL');
+  }
+  const raw={tools:{searchExcludeDirs:['vendor','vendor']}};
+  const first=readParallelCfg(raw,()=>{});first.tools.searchExcludeDirs.push('later');
+  expect(raw.tools.searchExcludeDirs).toEqual(['vendor','vendor']);
+  expect(readParallelCfg(undefined,()=>{}).tools.searchExcludeDirs).toEqual(parallelDefaults.tools.searchExcludeDirs);
 });
