@@ -6,6 +6,8 @@ import { runOrder, startOrder, runConfig, type RunResult } from "../src/engine/s
 import type { Order } from "../src/types";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { existsSync, readFileSync } from "node:fs";
+import type { BookInput } from "../src/engine/spend-sink";
+import { spendDelta } from "../src/engine/spend";
 
 function order(task = "do it", folder = "/tmp"): Order {
   return { id: "o1", source: "neo", folder, task, chatId: 1, createdAt: 1 };
@@ -811,6 +813,34 @@ test("public read-only Codex requests use governed Claude before either SDK init
     const verdict = await seen.canUseTool("Bash", { command: "git push origin dev" });
     expect(verdict.behavior).toBe("deny");
     expect(events.filter((event) => event.kind === "worker_provider_route")).toHaveLength(1);
+  }
+});
+
+test("public read-only Codex fallback books Claude subscription spend through both real runners", async () => {
+  for (const live of [false, true]) {
+    const booked: BookInput[] = [];
+    let codexCalls = 0;
+    const query = (() => (async function* () {
+      yield { type: "result", subtype: "success", result: "checked", total_cost_usd: 0.25, session_id: "claude-accounted", modelUsage: { "claude-sonnet-5-5": { inputTokens: 100, outputTokens: 20, costUSD: 0.25 } } };
+    })()) as never;
+    const deps = {
+      provider: "codex" as const, lane: { kind: "read-only" as const, projectFolder: "/tmp" }, query,
+      codexFactory: async () => { codexCalls++; throw new Error("must not initialize Codex"); },
+      spend: {
+        labels: { source: "dispatch" as const, workClass: "interactive" as const, orderId: "o1" },
+        sink: { book(entry: BookInput) {
+          booked.push(entry);
+          return spendDelta({ provider: entry.provider, reading: entry.reading!, streamed: entry.span.streamed, first: entry.first, resumed: false, previous: entry.previous });
+        } },
+      },
+    };
+    const handlers = { onMessage() {}, onEscalation: async () => "deny" as const };
+    const result = live ? await startOrder(order(), handlers, deps).done : await runOrder(order(), handlers, deps);
+    expect(codexCalls).toBe(0);
+    expect(result).toMatchObject({ provider: "subscription", costUsd: 0.25 });
+    // SpendSink names the subscription SDK "claude"; dispatch/session rows name it "subscription".
+    expect(booked).toHaveLength(1);
+    expect(booked[0]).toMatchObject({ provider: "claude", sessionId: "claude-accounted", reading: { costUsd: 0.25 }, labels: deps.spend.labels });
   }
 });
 

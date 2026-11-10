@@ -839,18 +839,27 @@ test("a timed-out dispatch is removed from the registry, and the next dispatch r
     done: new Promise<RunResult>(() => {}),
   });
   const fast = { ...d, dispatchStallMs: 5, dispatchGraceMs: 5 };
-  await dispatchToProject("waselni", "task 1", fast, 1, { start: hangingStart as never, root });
-  await new Promise((r) => setTimeout(r, 60)); // let the timeout + grace fire and bookkeeping settle
+  const completion = () => {
+    let onEnd!: (end: { failure?: string }) => void;
+    const done = new Promise<{ failure?: string }>((resolve) => { onEnd = resolve; });
+    return { done, onEnd };
+  };
+  const first = completion();
+  await dispatchToProject("waselni", "task 1", fast, 1, { start: hangingStart as never, root, hooks: { onEnd: first.onEnd } });
+  expect((await first.done).failure).toBe("stall");
 
   expect(d.registry.list().filter((s) => s.order.folder === join(root, "waselni"))).toHaveLength(0);
 
-  await dispatchToProject("waselni", "task 2", fast, 1, { start: hangingStart as never, root });
-  await new Promise((r) => setTimeout(r, 60));
-  await dispatchToProject("waselni", "task 3", fast, 1, { start: hangingStart as never, root });
+  const second = completion();
+  await dispatchToProject("waselni", "task 2", fast, 1, { start: hangingStart as never, root, hooks: { onEnd: second.onEnd } });
+  expect((await second.done).failure).toBe("stall");
+  const third = completion();
+  await dispatchToProject("waselni", "task 3", fast, 1, { start: hangingStart as never, root, hooks: { onEnd: third.onEnd } });
 
   const forFolder = d.registry.list().filter((s) => s.order.folder === join(root, "waselni"));
   expect(forFolder).toHaveLength(1); // only the live third run
   expect(forFolder[0].name).toBe("waselni"); // never "waselni-2"
+  expect((await third.done).failure).toBe("stall");
 });
 
 test("dispatchToProject reports a clear error for an unknown project (and never runs)", async () => {
@@ -1774,6 +1783,56 @@ test("ADR-0060: the run ends → its hold is dropped, nothing re-sends into it l
   timer();
   await settle();
   expect(ctl.followUps.length).toBe(0);
+});
+
+test("public read-only Codex dispatch keeps subscription waits, sibling wakes and session accounting across SDK config flips", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-public-accounting-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const { d } = makeDeps();
+  const providers = { ownWork: "codex" as "codex" | "subscription", customerWork: "gemini" as const };
+  d.providers = providers;
+  const waits = createApiWaits({ ledger: d.ledger });
+  d.apiWaits = waits;
+  d.apiLimitWakeEarly = true;
+  d.apiLimitWakeJitterMs = 1;
+  const { ctl, start } = drivenStart();
+  let launched: Parameters<typeof start>[2] | undefined;
+  let timer!: () => void;
+  let ended!: () => void;
+  const end = new Promise<void>((resolve) => { ended = resolve; });
+  await dispatchToProject("project", "inspect status", d, 1, {
+    root, lane: { kind: "read-only" }, workClass: "interactive", rand: () => 0,
+    sleep: () => new Promise<void>((resolve) => { timer = resolve; }),
+    start: ((_order: Order, handlers: RunHandlers, deps: Parameters<typeof start>[2]) => { launched = deps; return start(_order, handlers, deps); }) as never,
+    hooks: { onEnd: ended },
+  });
+  await settle();
+  expect(launched).toMatchObject({ provider: "subscription", requestedProvider: "codex", lane: { kind: "read-only" } });
+  const orderId = launched!.spend!.labels.orderId!;
+  providers.ownWork = "subscription";
+  ctl.h!.onTurnComplete!({ ok: false, sessionId: "claude-accounted", summary: "limited", costUsd: 0, apiError: "rate_limit" });
+  expect(waits.held(orderId)).toMatchObject({ provider: "subscription", kind: "rate_limit" });
+  const sent: string[] = [];
+  for (const provider of ["subscription", "codex"]) {
+    waits.hold({ orderId: `${provider}-sibling`, provider, kind: "rate_limit", until: Date.now() + 3_600_000 }, new Promise(() => {}), () => { sent.push(provider); });
+  }
+  providers.ownWork = "codex";
+  ctl.h!.onTurnComplete!({ ok: true, sessionId: "claude-accounted", summary: "checked", costUsd: 0.25 });
+  await settle(20);
+  expect(sent).toEqual(["subscription"]);
+  expect(waits.held("subscription-sibling")).toBeUndefined();
+  expect(waits.held("codex-sibling")).toMatchObject({ provider: "codex" });
+  expect(waits.held(orderId)).toBeUndefined();
+  expect(ctl.followUps).toHaveLength(1);
+  timer();
+  await settle();
+  expect(ctl.followUps).toHaveLength(1);
+  ctl.resolve!({ ok: true, provider: "subscription", sessionId: "claude-accounted", summary: "checked", costUsd: 0.25 });
+  await end;
+  const recorded = d.ledger.listRecent().find((order) => order.id === orderId)!;
+  expect(d.ledger.lastSessionRow(recorded.folder, recorded.chatId)).toEqual({ sessionId: "claude-accounted", provider: "subscription" });
+  expect(d.ledger.listEvents({ kind: "dispatch_end", orderId })[0]?.data).toMatchObject({ workClass: "interactive", costUsd: 0.25 });
+  waits.drop("codex-sibling");
 });
 
 test("ADR-0060: a turn that goes through wakes the other limit holds of the same provider", async () => {

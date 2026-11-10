@@ -9,7 +9,8 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import type { DispatchDeps } from "../src/engine/dispatch";
-import type { RunDeps, RunResult } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
+import { DEFAULT_MODELS } from "../src/config";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { canStartSide, DEFAULT_LANES_CFG, laneVerdict, type LanesCfg } from "../src/engine/lanes";
 import { listOpen } from "../src/engine/attention";
@@ -48,9 +49,12 @@ function setup(over: { lanes?: Partial<LanesCfg>; deps?: Partial<DispatchDeps>; 
     ...over.deps,
   };
   const runs: Array<{ task: string; folder: string; deps: RunDeps; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string; folder: string }, _h: unknown, d: RunDeps) => {
+  const start = (order: { task: string; folder: string }, handlers: RunHandlers, d: RunDeps) => {
     let finish!: (r: RunResult) => void;
-    const done = new Promise<RunResult>((res) => (finish = res));
+    const done = new Promise<RunResult>((res) => (finish = (r) => {
+      if (r.sessionId) handlers.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: d.provider ?? "subscription", model: d.model, effort: d.effort, orderSize: d.orderSize, contextTokens: d.contextTokens });
+      res(r);
+    }));
     runs.push({ task: order.task, folder: order.folder, deps: d, finish });
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
@@ -97,7 +101,7 @@ test("a side brief for a BUSY project starts now as a side lane; the main run go
 test("Codex main work runs beside a governed Claude read-only side check with the same lane restrictions", async () => {
   const s = setup({ deps: {
     providers: { ownWork: "codex" } as never,
-    models: { default: "claude-sonnet-5-5", aliases: {} } as never,
+    models: { default: "claude-sonnet-5-5", aliases: { ...DEFAULT_MODELS.aliases } } as never,
     workers: { dispatch: { taskBudgetTokens: 12_000 } } as never,
   } });
   await s.submit("eticket-v3", "build the feature");
