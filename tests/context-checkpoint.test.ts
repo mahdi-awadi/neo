@@ -174,3 +174,37 @@ test("launch budget enables the first-turn checkpoint and observed session capac
   commit(observed, "c2");
   expect(observed.armed()?.occupancy).toBe(0.65);
 });
+
+test("model transition requests use clean checkpoint even below context thresholds", () => {
+  const { w, armed } = watch();
+  w.requestHandoff();
+  expect(w.armed()).toBeDefined();
+  expect(w.steer("Write", { file_path: "/home/proj/implementation.ts" })).toContain("Do NOT start the next step");
+  w.requestHandoff();
+  expect(armed).toHaveLength(1);
+});
+
+test("dirty model transition defers arming and blocks next implementation until commit", () => {
+  let dirty = ["owned.ts"];
+  const w = createCheckpointWatch({ folder: FOLDER, cfg: CFG, windows: () => ({}), uncommitted: () => dirty });
+  w.requestHandoff();
+  expect(w.armed()).toBeUndefined();
+  expect(w.steer("Edit", { file_path: "/home/proj/next.ts" })).toContain("Do NOT start the next step");
+  w.onToolUse("commit", "Bash", { command: "git commit -am step" });
+  dirty = [];
+  w.onToolResult("commit", false);
+  expect(w.armed()).toBeDefined();
+});
+
+
+test("helper commit and TodoWrite frames cannot arm the parent checkpoint", () => {
+  const { w } = watch();
+  w.onUsage(OPUS, usage(650000), true);
+  w.onToolUse("child-commit", "Bash", { command: "git commit -m child" }, false);
+  w.onToolResult("child-commit", false, false);
+  w.onToolUse("child-plan", "TodoWrite", { todos: [{ status: "pending" }] }, false);
+  w.onToolUse("child-plan", "TodoWrite", { todos: [{ status: "completed" }] }, false);
+  expect(w.armed()).toBeUndefined();
+  commit(w, "parent-commit");
+  expect(w.armed()).toBeDefined();
+});

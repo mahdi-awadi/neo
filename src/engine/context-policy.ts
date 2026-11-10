@@ -8,13 +8,13 @@ import type { IntegrationGap } from "./producers/restart";
 import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import type { Order, SessionInfo } from "../types";
+import type { Order, SessionInfo, Provider } from "../types";
 import type { Registry } from "./registry";
 import type { Ledger, ContextEventRow } from "./ledger";
 import type { WorkClass } from "./budget";
 import { measureContext, type ContextFacts } from "./context-meter";
 import { instructionEventSink } from "./instruction-files";
-import { runOrder, startOrder, type RunResult, type RunDeps } from "./session-runner";
+import { runOrder, startOrder, type RunResult, type RunDeps, type EffortLevel } from "./session-runner";
 import { gitFacts, uncommittedIn } from "./dispatch-report";
 import { humanAge } from "./liveness";
 // The first sentence every continuation brief starts with (the leaf todo-title.ts defines it, ADR-0059).
@@ -53,19 +53,70 @@ export function recordSessionWindow(ledger: Pick<Ledger, "getMeta" | "setMeta">,
   ledger.setMeta(key, { ...(prior && typeof prior === "object" ? prior : {}), [model]: tokens }, Date.now());
 }
 
-/** Trusted launch provenance is separate from SDK-reported capacity. Never infer authority
- * from a large transcript or a reported 1M model window. */
+/** Engine-recorded selection; observed SDK windows never grant launch authority. */
+export type WorkerSelection = {
+  provider: Provider;
+  model?: string;
+  effort?: EffortLevel;
+  contextTokens: 200000 | 1000000;
+};
+export type WorkerTransition =
+  | { kind: "keep" }
+  | { kind: "handoff"; reason: "context-downgrade" | "model-change" }
+  | { kind: "wait"; reason: "active" | "unsafe" | "legacy-context" };
+
+export function workerSelection(deps: RunDeps): WorkerSelection {
+  return { provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort,
+    contextTokens: deps.orderSize === "big" && deps.contextTokens === 1000000 ? 1000000 : 200000 };
+}
+
+export function decideWorkerTransition(input: {
+  previous?: WorkerSelection; target: WorkerSelection; measuredContextTokens?: number;
+  active: boolean; safe: boolean; canResumeOldForHandoff: boolean;
+}): WorkerTransition {
+  const { previous, target } = input;
+  if (target.provider !== "subscription" || (previous && previous.provider !== "subscription")) return { kind: "keep" };
+  const measured = typeof input.measuredContextTokens === "number" && Number.isFinite(input.measuredContextTokens) && input.measuredContextTokens >= 0 ? input.measuredContextTokens : undefined;
+  if (!previous && measured === undefined) return { kind: "wait", reason: "legacy-context" };
+  const downgrade = (measured !== undefined && measured >= target.contextTokens) ||
+    (previous !== undefined && previous.contextTokens > target.contextTokens && measured === undefined);
+  const canonical = (model?: string) => model?.toLowerCase().replace(/\[1m\]$/, "");
+  const changed = previous !== undefined && canonical(previous.model) !== canonical(target.model);
+  if (!downgrade && !changed) return { kind: "keep" };
+  if (input.active) return { kind: "wait", reason: "active" };
+  if (!input.safe) return { kind: "wait", reason: "unsafe" };
+  if (!input.canResumeOldForHandoff) return { kind: "wait", reason: "legacy-context" };
+  return { kind: "handoff", reason: downgrade ? "context-downgrade" : "model-change" };
+}
+
 export function recordSessionContextLaunch(ledger: Pick<Ledger, "setMeta">, data: Record<string, unknown>): void {
   if (typeof data.sdkSessionId !== "string" || !data.sdkSessionId) return;
   const big = data.orderSize === "big" && data.contextTokens === 1000000;
-  ledger.setMeta(`worker-context-launch:${data.sdkSessionId}`, { orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 }, Date.now());
+  ledger.setMeta(`worker-context-launch:${data.sdkSessionId}`, {
+    orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000,
+    provider: data.provider ?? "subscription", model: data.model, effort: data.effort,
+  }, Date.now());
 }
 
-/** Only a warm note in this SAME SDK session may inherit its previously authorized big launch. */
-export function handoffContextDeps(ledger: Pick<Ledger, "getMeta">, sessionId: string): Pick<RunDeps, "orderSize" | "contextTokens"> {
+export function sessionWorkerSelection(ledger: Pick<Ledger, "getMeta">, sessionId: string): WorkerSelection | undefined {
   const value = ledger.getMeta(`worker-context-launch:${sessionId}`)?.value as Record<string, unknown> | undefined;
-  return value?.orderSize === "big" && value.contextTokens === 1000000
-    ? { orderSize: "big", contextTokens: 1000000 } : { orderSize: undefined, contextTokens: 200000 };
+  if (!value || (value.contextTokens !== 200000 && value.contextTokens !== 1000000)) return undefined;
+  if (value.contextTokens === 1000000 && value.orderSize !== "big") return undefined;
+  if (value.provider !== undefined && !["subscription", "codex", "gemini"].includes(String(value.provider))) return undefined;
+  if (value.model !== undefined && (typeof value.model !== "string" || !value.model.trim())) return undefined;
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  if (value.effort !== undefined && !efforts.includes(String(value.effort))) return undefined;
+  return { provider: (value.provider ?? "subscription") as Provider, contextTokens: value.contextTokens,
+    ...(typeof value.model === "string" ? { model: value.model } : {}),
+    ...(efforts.includes(String(value.effort)) ? { effort: value.effort as EffortLevel } : {}) };
+}
+
+/** Only a warm note in this SAME SDK session inherits its previous selection. */
+export function handoffContextDeps(ledger: Pick<Ledger, "getMeta">, sessionId: string): Pick<RunDeps, "orderSize" | "contextTokens" | "model" | "effort"> {
+  const previous = sessionWorkerSelection(ledger, sessionId);
+  return { orderSize: previous?.contextTokens === 1000000 ? "big" : undefined,
+    contextTokens: previous?.contextTokens ?? 200000,
+    ...(previous?.model ? { model: previous.model } : {}), ...(previous?.effort ? { effort: previous.effort } : {}) };
 }
 
 /** The context-window size (tokens) for `model`, from the facts map, with `overrides` (config)
@@ -84,6 +135,8 @@ export function knownWindowFor(model: string | undefined, overrides?: Record<str
 }
 
 export interface ContextSignals {
+  /** Measured input-side tokens, never reconstructed from occupancy. */
+  contextTokens?: number;
   occupancy: number; // last turn's input-side tokens / the model's context window (windowTokensFor)
   turns: number;
   ageMs: number;
@@ -112,6 +165,8 @@ export type ContextBoundary = "resume" | "settled" | "checkpoint";
 export type ContextBand = "healthy" | "above" | "heavy" | "emergency";
 
 export type ContextReason =
+  | "context-downgrade"
+  | "model-change"
   | "emergency"
   | "above-sweet-spot"
   | "heavy"
@@ -346,6 +401,8 @@ function foldLines(t: TranscriptTally, text: string): void {
     if (!t.firstTs && Number.isFinite(ts)) t.firstTs = ts;
     const u = obj.type === "assistant" ? obj.message?.usage : undefined;
     if (!u) continue;
+    const readings = [u.input_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens];
+    if (!readings.some((n) => n !== undefined) || readings.some((n) => n !== undefined && (typeof n !== "number" || !Number.isFinite(n) || n < 0))) continue;
     const side = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
     const id = (obj.message as { id?: unknown } | undefined)?.id;
     if (typeof id === "string" && id) {
@@ -404,6 +461,7 @@ export function sessionContext(
     const windowTokens = windowTokensFor(view.lastModel, opts.windowTokensByModel);
     return {
       occupancy: view.lastInputSide / windowTokens,
+      ...(view.turns > 0 && Number.isFinite(view.lastInputSide) && view.lastInputSide >= 0 ? { contextTokens: view.lastInputSide } : {}),
       ...(view.turns > 0 && knownWindowFor(view.lastModel, opts.windowTokensByModel) === undefined ? { windowKnown: false } : {}),
       ...(view.turns > 0 ? { windowTokens, ...(view.lastModel ? { model: view.lastModel } : {}) } : {}),
       turns: view.turns,
@@ -733,6 +791,8 @@ export function handoffDeferred(
 }
 
 const REASON_TEXT: Record<ContextReason, (cfg: ContextPolicyCfg) => string> = {
+  "context-downgrade": () => "the next worker has a smaller context limit",
+  "model-change": () => "the next order requires a different model",
   emergency: (c) => `EMERGENCY — past ${pct(c.emergencyPct)}`,
   "above-sweet-spot": (c) => `above the ${pct(c.sweetSpotPct)} sweet spot`,
   heavy: (c) => `heavy — past ${pct(c.checkpointPct)}`,
@@ -843,6 +903,8 @@ export function writeIdleStateNote(session: SessionInfo, opts: WriteNoteOpts = {
 }
 
 export interface HandoffDeps {
+  /** Required policy changes preserve the old ID unless a complete worker note was obtained. */
+  requireContinuity?: boolean;
   registry: Registry;
   ledger: Ledger;
   /** Preferred seam: a live, interruptible run (so a timed-out handoff can be aborted instead
@@ -911,7 +973,6 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
       { onMessage: () => {}, onEscalation: async () => "deny", ...(sink ? { onEvent: sink } : {}) },
       {
         resume: session.sdkSessionId || undefined,
-        effort: "low",
         // The handoff's own spend, under the session's class (spec §4.5). A caller that labelled the run keeps its label.
         spend: { labels: { source: "handoff", workClass: deps.workClass ?? "interactive", folder: order.folder, ...(session.order.id ? { orderId: session.order.id } : {}) } },
         ...deps.runDeps,
@@ -933,6 +994,12 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
   } catch {
     // completing the handoff below is the point; a failed handoff turn must not prevent it
   }
+  if (deps.requireContinuity) {
+    const written = noteStamp(session.order.folder) !== undefined && noteStamp(session.order.folder) !== before;
+    let complete = false;
+    try { complete = written && missingSections(readFileSync(neoNotePath(session.order.folder), "utf8")).length === 0; } catch {}
+    if (!complete && !(reply && missingSections(reply).length === 0)) return;
+  }
   completeHandoff(session, cfg, deps, { before, occupancy: sig.occupancy, reply });
 }
 
@@ -943,7 +1010,7 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
 export function completeHandoff(
   session: SessionInfo,
   cfg: ContextPolicyCfg,
-  deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next">,
+  deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next" | "requireContinuity">,
   opts: { before: string | undefined; occupancy: number; reply?: string },
 ): void {
   const now = deps.now ?? (() => Date.now());
@@ -951,6 +1018,11 @@ export function completeHandoff(
   const boundary = deps.boundary ?? "resume";
   const reason = deps.decision?.reason;
   const sessionId = session.sdkSessionId || undefined; // read before the reset below clears the entry
+  if (deps.requireContinuity) {
+    let valid = false;
+    try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}
+    if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return;
+  }
   let detail: Record<string, unknown> = {};
   let noteText = "";
   try {
@@ -964,11 +1036,15 @@ export function completeHandoff(
         fallback: () => (opts.reply && missingSections(opts.reply).length < HANDOFF_SECTIONS.length ? opts.reply.trim() : idleStateNote(session, now(), "the handoff turn wrote no note")),
       },
     );
+    // A required transition may clear its only resume ID only after a complete note is
+    // persisted at the canonical path. A valid in-memory reply alone is insufficient.
+    if (deps.requireContinuity && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
     detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length };
   } catch {
-    // the note is best-effort — the reset below must still happen
+    if (deps.requireContinuity) return;
+    // Ordinary historical handoffs keep their best-effort reset contract.
   }
   try {
     deps.registry.setSdkSessionId(session.id, "");

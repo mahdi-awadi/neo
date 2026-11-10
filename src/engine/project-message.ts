@@ -75,6 +75,7 @@ export async function sendProjectMessage(
     inFlight.delete(folder);
   }
   if (out.kind === "refused") return refuse(out.text);
+  if (out.kind === "held") return refuse(`${project} worker transition is held — the message was not delivered; try again after the existing work reaches a safe boundary`);
   if (out.kind === "closing") return refuse(`${project} is closing — try again in a moment`);
   if (out.kind === "reopening") return refuse(`${project} is reopening — try again in a moment`);
   if (out.kind === "resumed") void out.run.catch((e) => faults.report("projectMessage.resume", e, { project }));

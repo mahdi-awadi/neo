@@ -20,9 +20,12 @@ const settle = () => new Promise((r) => setTimeout(r, 25));
 /** A fake worker run whose end the test controls. */
 function fakeRuns() {
   const runs: Array<{ task: string; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string }) => {
+  const start = (order: { task: string }, handlers: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
     let finish!: (r: RunResult) => void;
-    const done = new Promise<RunResult>((res) => (finish = res));
+    const done = new Promise<RunResult>((res) => (finish = (r) => {
+      if (r.sessionId) handlers.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: deps.orderSize, contextTokens: deps.contextTokens });
+      res(r);
+    }));
     runs.push({ task: order.task, finish });
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
@@ -752,4 +755,18 @@ test("an operator todo is delivered into the operator's open session (the operat
   registry.attachControl(s.id, { followUp: (t: string) => void pushed.push(t), interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false });
   await queue.submit({ project: "eticket-v3", brief: "operator ask", workClass: "interactive" }, deps, 1);
   expect(pushed).toHaveLength(1);
+});
+
+test("required worker transition leaves the identical queued todo unstarted", async () => {
+  const { root, ledger, registry, deps, queue, runs } = setup();
+  const folder = join(root, "eticket-v3");
+  const old = registry.add({ id: "old", source: "neo", folder, task: "old", chatId: 1, createdAt: 0 }, 0);
+  registry.setSdkSessionId(old.id, "old-big");
+  registry.setStatus(old.id, "idle");
+  ledger.setMeta("worker-context-launch:old-big", { provider: "subscription", model: "claude-opus-4-6", effort: "high", orderSize: "big", contextTokens: 1000000 }, 0);
+  const todo = ledger.addTodo({ project: "eticket-v3", folder, brief: "small", workClass: "interactive", createdBy: "operator", size: "quick" }, 10);
+  await queue._launchForTest(todo.id, { deps, replyChat: 1 });
+  expect(ledger.todoById(todo.id)).toEqual(todo);
+  expect(runs).toHaveLength(0);
+  expect(registry.get(old.id)?.sdkSessionId).toBe("old-big");
 });

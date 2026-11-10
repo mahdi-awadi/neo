@@ -124,7 +124,7 @@ test("the guard steers a quick run: the planner is denied; a big run has no guar
 
 test("a move up: size_up recorded, one operator line, a [size] note with wake false, hooks.onSizeUp; then a plan written gets gate approval", async () => {
   const { root, dir } = project();
-  const { d, replies, notes } = makeDeps();
+  const { d, replies, notes } = makeDeps({ workers: { dispatch: { model: "claude-opus-5-5" } } as never });
   const ups: SizeUp[] = [];
   const { ctl, start } = drivenStart();
   await dispatchToProject("proj", "fix it", d, 1, { start: start as never, root, size: "quick", todoId: 812, hooks: { onSizeUp: (u) => void ups.push(u), onEnd: () => {} } });
@@ -155,7 +155,7 @@ test("a move up: size_up recorded, one operator line, a [size] note with wake fa
 
 test("a held plan's STOP comes before the guard; onHold in a standard run raises the size to big", async () => {
   const { root, dir } = project();
-  const { d, replies } = makeDeps();
+  const { d, replies } = makeDeps({ workers: { dispatch: { model: "claude-opus-5-5" } } as never });
   const ups: SizeUp[] = [];
   const { ctl, start } = drivenStart();
   await dispatchToProject("proj", "add a filter", d, 1, { start: start as never, root, size: "standard", hooks: { onSizeUp: (u) => void ups.push(u) } });
@@ -333,6 +333,9 @@ test("(a) the guard cannot be made: the order runs BIG — the big preamble, no 
     await dispatchToProject("proj", "fix it", d, 1, { start: start as never, root, size: "quick", hooks: { onSizeForced: (why) => void forced.push(why) } });
     await settle();
     expect(ctl.order!.task).toBe(briefWithProjectDocs("fix it"));
+    expect(ctl.deps?.model).toContain("opus");
+    expect(ctl.deps?.effort).toBe("high");
+    expect(ctl.deps?.contextTokens).toBe(200000);
     expect(ctl.h!.contextSteer?.("Agent", { subagent_type: "planner", prompt: "x" })).toBeUndefined();
     expect(forced).toEqual([expect.stringContaining("guard")]);
     expect(d.ledger.listEvents({ kind: "size_forced" })[0]!.data).toMatchObject({ project: "proj", from: "quick", to: "big" });
@@ -504,7 +507,135 @@ test("only an explicitly sized big dispatch grants the 1M context capability", a
     const f = drivenStart();
     await dispatchToProject("proj", "bounded task", d, 1, { start: f.start as never, root, ...(size ? { size } : {}) });
     await settle();
-    expect(f.ctl.deps?.orderSize).toBe(size);
+    expect(f.ctl.deps?.orderSize).toBe(size ?? "big");
     expect(f.ctl.deps?.contextTokens).toBe(size === "big" ? 1000000 : 200000);
   }
+});
+
+test("250k warm big session holds the same queued launch while dirty, before onLaunched", async () => {
+  const { root, dir } = project();
+  const { d } = makeDeps();
+  const s = d.registry.add({ id: "prior", source: "neo", folder: dir, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  d.registry.setSdkSessionId(s.id, "warm-big");
+  d.registry.setStatus(s.id, "idle");
+  d.ledger.setMeta("worker-context-launch:warm-big", { provider: "subscription", model: "claude-opus-4-6", effort: "high", contextTokens: 1000000, orderSize: "big" }, 0);
+  writeFileSync(join(dir, "a.ts"), "dirty\n");
+  let launched = false;
+  let refused = "";
+  const out = await dispatchToProject("proj", "small new task", d, 1, { root, size: "quick", signals: () => ({ occupancy: .25, contextTokens: 250000, turns: 1, ageMs: 1, idleMs: 0 }), hooks: { onLaunched: () => { launched = true; }, onRefused: (why) => { refused = why; } } });
+  expect(out).toContain("Not started");
+  expect(refused).toBe("worker_transition");
+  expect(launched).toBe(false);
+  expect(d.registry.get(s.id)?.sdkSessionId).toBe("warm-big");
+  expect(d.registry.get(s.id)?.status).toBe("idle");
+});
+
+test("a direct quick upgrade cannot begin big implementation under its old Sonnet query", async () => {
+  const { root, dir } = project();
+  const { d } = makeDeps();
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "fix it", d, 1, { root, start: start as never, size: "quick" });
+  await settle();
+  call(ctl.h!, "upgrade", "Write", { file_path: join(dir, "src/auth/token.ts"), content: "x" });
+  expect(ctl.h!.contextSteer?.("Edit", { file_path: join(dir, "implementation.ts") })).toContain("Do NOT start the next step");
+  expect(ctl.h!.contextSteer?.("Read", { file_path: join(dir, "a.ts") })).toBeUndefined();
+  ctl.resolve!(good());
+  await settle();
+});
+
+test("clean 250k warm 1M session hands off once before a fresh 200k Sonnet query", async () => {
+  const { root, dir } = project();
+  const { d } = makeDeps({ contextPolicy: { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 100, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 } });
+  const s = d.registry.add({ id: "prior", source: "neo", folder: dir, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  d.registry.setSdkSessionId(s.id, "warm-big");
+  d.registry.setStatus(s.id, "idle");
+  d.ledger.setMeta("worker-context-launch:warm-big", { provider: "subscription", model: "claude-opus-5-5", effort: "high", contextTokens: 1000000, orderSize: "big" }, 0);
+  const { ctl, start } = drivenStart();
+  let handoffs = 0;
+  await dispatchToProject("proj", "small new task", d, 1, { root, size: "quick", start: start as never,
+    signals: (_folder, sid) => ({ occupancy: sid === "warm-big" ? .25 : 0, contextTokens: sid === "warm-big" ? 250000 : 0, turns: 1, ageMs: 1, idleMs: 0 }),
+    handoff: async (prior) => {
+      handoffs++;
+      d.registry.setSdkSessionId(prior.id, "");
+      d.ledger.clearSessionsFor(dir);
+      d.ledger.recordContextEvent(dir, "handoff", .25, 1000, { boundary: "resume", reason: "context-downgrade" });
+    },
+  });
+  await settle();
+  expect(handoffs).toBe(1);
+  expect(ctl.deps?.resume).toBeUndefined();
+  expect(ctl.deps?.contextTokens).toBe(200000);
+  expect(ctl.deps?.model).toContain("sonnet");
+  ctl.resolve!(good());
+  await settle();
+});
+
+
+test("a tracked warm handoff completes before transition measurement or a second handoff launch", async () => {
+  const { trackHandoff } = await import("../src/engine/context-policy");
+  const { root, dir } = project();
+  const { d } = makeDeps({ contextPolicy: { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 100, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 } });
+  const s = d.registry.add({ id: "prior", source: "neo", folder: dir, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  d.registry.setSdkSessionId(s.id, "warm-big");
+  d.registry.setStatus(s.id, "idle");
+  d.ledger.setMeta("worker-context-launch:warm-big", { provider: "subscription", model: "claude-opus-5-5", effort: "high", contextTokens: 1000000, orderSize: "big" }, 0);
+  let finish!: () => void;
+  const prior = new Promise<void>((resolve) => { finish = () => {
+    d.registry.setSdkSessionId(s.id, "");
+    d.ledger.clearSessionsFor(dir);
+    d.ledger.recordContextEvent(dir, "handoff", .25, 1000, { boundary: "checkpoint", reason: "model-change" });
+    resolve();
+  }; });
+  trackHandoff(dir, prior, 1000);
+  const { ctl, start } = drivenStart();
+  let handoffs = 0, launched = 0, measurements = 0;
+  const pending = dispatchToProject("proj", "new quick task", d, 1, { root, size: "quick", start: start as never,
+    signals: () => { measurements++; return { occupancy: .25, contextTokens: 250000, turns: 1, ageMs: 1, idleMs: 0 }; },
+    handoff: async () => { handoffs++; }, hooks: { onLaunched: () => { launched++; } },
+  });
+  await settle();
+  expect(handoffs).toBe(0);
+  expect(measurements).toBe(0);
+  expect(launched).toBe(0);
+  expect(ctl.deps).toBeUndefined();
+  // A competing direct launch must not snapshot/resume this session concurrently.
+  let competingRefused = "";
+  const competing = await dispatchToProject("proj", "competing task", d, 1, { root, size: "quick", start: start as never, hooks: { onRefused: (why) => { competingRefused = why; } } });
+  expect(competing).toContain("already being prepared");
+  expect(competingRefused).toBe("worker_transition");
+  expect(handoffs).toBe(0);
+  finish();
+  await pending;
+  await settle();
+  expect(handoffs).toBe(0);
+  expect(launched).toBe(1);
+  expect(ctl.deps?.resume).toBeUndefined();
+  ctl.resolve!(good());
+  await settle();
+});
+
+
+test("reload beginning during a tracked handoff refuses the late launch without changing session ownership", async () => {
+  const { trackHandoff } = await import("../src/engine/context-policy");
+  const { root, dir } = project();
+  let draining = false;
+  const { d } = makeDeps({ lifecycle: { draining: () => draining } });
+  let release!: () => void;
+  trackHandoff(dir, new Promise<void>((resolve) => { release = resolve; }), 1000);
+  let launched = 0, refused = "";
+  const pending = dispatchToProject("proj", "quick task", d, 1, { root, size: "quick", hooks: { onLaunched: () => { launched++; }, onRefused: (why) => { refused = why; } } });
+  await settle();
+  draining = true;
+  release();
+  expect(await pending).toContain("reloading");
+  expect(refused).toBe("draining");
+  expect(launched).toBe(0);
+  expect(d.registry.findByFolder(dir)).toBeUndefined();
+  // Every refusal releases its reservation; normal retry can proceed after the drain.
+  draining = false;
+  const { ctl, start } = drivenStart();
+  expect(await dispatchToProject("proj", "retry", d, 1, { root, size: "quick", start: start as never })).toContain("dispatched");
+  await settle();
+  ctl.resolve!(good());
+  await settle();
 });

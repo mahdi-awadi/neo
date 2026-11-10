@@ -139,3 +139,15 @@ test("runLoop maxTokens stops over-budget after the iteration that crossed it (T
   expect(out.reason).toBe("over-budget");
   expect(out.tokens).toEqual(tk(120));
 });
+
+test("held resume stops without launching a fresh iteration", async () => {
+  const resumed: Array<string | undefined> = [];
+  const out = await runLoop({
+    check: async () => ({ met: false, detail: "unfinished" }),
+    iterate: async (id) => { resumed.push(id); return { sessionId: "oversized", summary: "unfinished" }; },
+    gateResume: async () => ({ held: true as const, reason: "unsafe worker transition" }),
+    maxIterations: 3,
+  });
+  expect(resumed).toEqual([undefined]);
+  expect(out).toMatchObject({ met: false, reason: "stopped", iterations: 1, lastDetail: "unsafe worker transition" });
+});

@@ -153,3 +153,20 @@ test("W4 §6.4: the PreCompact and compact hooks and the trim flag reach the run
   expect(seen.h?.onCompacted).toBe(done);
   expect(seen.gc).toBe(true);
 });
+
+test("held context resumes never launch another project worker and resolve its target once", async () => {
+  let resolved = 0;
+  let runs = 0;
+  const out = await runProjectLoop({
+    folder: "/tmp/held-loop", prompt: "finish owned work", goal: { kind: "command", command: ["true"] },
+    bounds: { maxIterations: 3 },
+    resolveRunDeps: () => { resolved++; return { provider: "subscription", model: "small" }; },
+    gateResume: async (_id, target) => { expect(target?.model).toBe("small"); return { held: true, reason: "unsafe worker transition" }; },
+  }, {
+    check: async () => ({ met: false, detail: "unfinished" }),
+    run: async () => { runs++; return { ok: true, sessionId: "large", summary: "unfinished", costUsd: 0 }; },
+  });
+  expect(out.reason).toBe("stopped");
+  expect(runs).toBe(1);
+  expect(resolved).toBe(2);
+});

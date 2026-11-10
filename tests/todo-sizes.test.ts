@@ -58,7 +58,7 @@ import { spawnSync } from "node:child_process";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
-import { briefForSize, briefWithProjectDocs, type DispatchDeps } from "../src/engine/dispatch";
+import { briefForSize, briefWithProjectDocs, dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { continuationBrief, neoNotePath } from "../src/engine/context-policy";
@@ -72,7 +72,7 @@ const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const done = (summary = "all green"): RunResult => ({ ok: true, sessionId: "s1", summary, costUsd: 0 });
 
 /** A queue over a root with `eticket-v3` (a git repo when `git`); each run's handlers are kept. */
-function queueSetup(o: { git?: boolean; deps?: Partial<DispatchDeps>; uncommitted?: (f: string) => string[] } = {}) {
+function queueSetup(o: { git?: boolean; deps?: Partial<DispatchDeps>; uncommitted?: (f: string) => string[]; dispatchOpts?: Pick<NonNullable<Parameters<typeof dispatchToProject>[4]>, "signals" | "handoff"> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "neo-tsz-"));
   const folder = join(root, "eticket-v3");
   mkdirSync(folder);
@@ -100,14 +100,17 @@ function queueSetup(o: { git?: boolean; deps?: Partial<DispatchDeps>; uncommitte
     lanes,
     ...o.deps,
   };
-  const runs: Array<{ task: string; folder: string; h: RunHandlers; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string; folder: string }, h: RunHandlers) => {
+  const runs: Array<{ task: string; folder: string; deps: import("../src/engine/session-runner").RunDeps; h: RunHandlers; finish: (r: RunResult) => void }> = [];
+  const start = (order: { task: string; folder: string }, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
     let finish!: (r: RunResult) => void;
-    const p = new Promise<RunResult>((res) => (finish = res));
-    runs.push({ task: order.task, folder: order.folder, h, finish });
+    const p = new Promise<RunResult>((res) => (finish = (r) => {
+      if (r.sessionId) h.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: deps.orderSize, contextTokens: deps.contextTokens });
+      res(r);
+    }));
+    runs.push({ task: order.task, folder: order.folder, deps, h, finish });
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done: p };
   };
-  const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000 }, lanes: () => lanes, ...(o.uncommitted ? { uncommitted: o.uncommitted } : {}) });
+  const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, ...o.dispatchOpts }, lanes: () => lanes, ...(o.uncommitted ? { uncommitted: o.uncommitted } : {}) });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   type Extra = { size?: OrderSize; operatorSize?: OrderSize; lane?: "side"; kind?: "ops" | "code" | "test" | "read-only"; team?: "frontend-backend" };
   const submit = (brief: string, x: Extra = {}, chat = 1) => queue.submit({ project: "eticket-v3", brief, workClass: "interactive", ...x }, deps, chat);
@@ -189,7 +192,7 @@ test("onSizeUp updates the row; the dispatcher's note names the move; the lines 
 });
 
 test("TodoEnd.size.requeue (main lane): the same row is queued at position 1, as big, attempts unchanged, no dirty item", async () => {
-  const s = queueSetup({ uncommitted: () => ["src/auth/token.ts"] });
+  const s = queueSetup({ uncommitted: () => ["src/auth/token.ts"], deps: { workers: { dispatch: { model: "opus" } } as never } });
   await s.submit("fix the picker", { size: "quick" });
   await s.submit("later work", { size: "quick" });
   await settle();
@@ -253,9 +256,12 @@ test("a checkpoint continuation of a quick todo is standard (rule handoff); a bi
       contextPolicy: { sweetSpotPct: 0.4, checkpointPct: 0.6, emergencyPct: 0.9, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1_000, staleResumePct: 0.35, cacheTtlFallbackMs: 3_600_000, cacheTtlMinObservations: 5 },
     };
     const runs: Array<{ finish: (r: RunResult) => void }> = [];
-    const start = (_o: unknown, h: RunHandlers) => {
+    const start = (_o: unknown, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
       let finish!: (r: RunResult) => void;
-      const p = new Promise<RunResult>((res) => (finish = res));
+      const p = new Promise<RunResult>((res) => (finish = (r) => {
+      if (r.sessionId) h.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: deps.orderSize, contextTokens: deps.contextTokens });
+      res(r);
+    }));
       runs.push({ finish });
       if (runs.length === 1) {
         h.onUsage?.("claude-opus-5-5", { input_tokens: 700_000 });
@@ -431,7 +437,7 @@ test("review: the dispatcher's note on a re-queue says so — never 'starts now'
   expect(r3).toContain("do NOT dispatch it again");
 });
 
-test("review: a settled handoff of a run whose end re-queues the todo queues no continuation", async () => {
+test("review: a model transition of a run whose end re-queues the todo queues no duplicate continuation", async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-tsz-ho-"));
   const folder = join(root, "eticket-v3");
   mkdirSync(folder);
@@ -447,26 +453,105 @@ test("review: a settled handoff of a run whose end re-queues the todo queues no 
     reply: () => {}, askApproval: async () => "deny", workRoot: root,
     contextPolicy: { sweetSpotPct: 0.4, checkpointPct: 0.6, emergencyPct: 0.9, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1_000, staleResumePct: 0.35, cacheTtlFallbackMs: 3_600_000, cacheTtlMinObservations: 5 },
   };
-  const runs: Array<{ h: RunHandlers; finish: (r: RunResult) => void }> = [];
-  const start = (_o: unknown, h: RunHandlers) => {
+  const runs: Array<{ deps: import("../src/engine/session-runner").RunDeps; h: RunHandlers; finish: (r: RunResult) => void }> = [];
+  const start = (_o: unknown, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
     let finish!: (r: RunResult) => void;
-    const p = new Promise<RunResult>((res) => (finish = res));
-    runs.push({ h, finish });
+    const p = new Promise<RunResult>((res) => (finish = (r) => {
+      if (r.sessionId) h.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: deps.orderSize, contextTokens: deps.contextTokens });
+      res(r);
+    }));
+    runs.push({ h, finish, deps });
     return { followUp: () => {}, queued: () => 0, active: () => false, closed: () => false, close: () => {}, interrupt: async () => {}, done: p };
   };
   const tails: Array<string | undefined> = [];
   const note = "## Goal\nfix\n## Done\nhalf\n## Next steps\n1. finish the fix\n## Open decisions\nnone\n";
-  // The fake handoff turn calls `next` at once — before the run's end reaches the queue.
-  const handoff = async (_s: unknown, _c: unknown, hd: { next?: (n: string) => string | undefined }) => void tails.push(hd.next?.(note));
+  // Keep the actual handoff asynchronous across the queue's same-row release.
+  let releaseHandoff!: () => void;
+  let handoffCalls = 0;
+  const handoff = async (session: { id: string }, _c: unknown, hd: { next?: (n: string) => string | undefined }) => {
+    handoffCalls++;
+    tails.push(hd.next?.(note));
+    await new Promise<void>((resolve) => { releaseHandoff = resolve; });
+    registry.setSdkSessionId(session.id, "");
+    ledger.clearSessionsFor(folder);
+    ledger.recordContextEvent(folder, "handoff", 0.41, 1000, { boundary: "checkpoint", reason: "model-change" });
+  };
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.41, turns: 5, ageMs: 0, idleMs: 0 }), handoff: handoff as never } });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   await queue.submit({ project: "eticket-v3", brief: "fix the picker", workClass: "interactive", size: "quick" }, deps, 1);
   await settle();
   toolCall(runs[0]!.h, "t1", "Write", { file_path: join(folder, "src/auth/token.ts"), content: "x\n" });
   runs[0]!.finish(done("stopped for a plan"));
-  await settle(100);
+  await settle(60);
+  expect(handoffCalls).toBe(1);
+  expect(runs).toHaveLength(1);
+  expect(ledger.listTodos({})).toHaveLength(1);
+  expect(ledger.listTodos({})[0]?.status).toBe("queued");
+  await Promise.all([queue.pump(), queue.pump(), queue.pump()]);
+  expect(handoffCalls).toBe(1);
+  expect(runs).toHaveLength(1);
+  releaseHandoff();
+  await settle(60);
+  expect(handoffCalls).toBe(1);
   expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(0);
-  expect(tails).toEqual([expect.stringContaining("re-queued as big")]);
+  expect(tails).toEqual(["re-queued as big — it runs again with the full flow: plan first"]);
   expect(ledger.listEvents({ kind: "todo_size_requeued" })).toHaveLength(1);
   expect(ledger.listTodos({})).toHaveLength(1);
+  expect(runs).toHaveLength(2);
+  expect(runs[0]!.deps.model).toContain("sonnet");
+  expect(runs[1]!.deps.model).toContain("opus");
+  expect(runs[1]!.deps.resume).toBeUndefined();
+  expect(runs[1]!.deps.contextTokens).toBe(1000000);
+});
+
+test("default-big todo stays 200k while actual explicit-big todo may launch 1M", async () => {
+  for (const explicit of [false, true]) {
+    const s = queueSetup({ git: true });
+    await s.submit("an order", explicit ? { size: "big" } : {});
+    await settle();
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.deps.contextTokens).toBe(explicit ? 1000000 : 200000);
+    expect(s.runs[0]!.deps.orderSize).toBe("big");
+    s.runs[0]!.finish(done());
+    await settle();
+  }
+});
+
+
+test("concurrent queue pumps reserve one head while its required warm transition is pending", async () => {
+  let release!: () => void;
+  let handoffCalls = 0;
+  const s = queueSetup({ git: true, deps: { contextPolicy: { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1000, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 } }, dispatchOpts: {
+    signals: () => ({ occupancy: .1, contextTokens: 10000, turns: 1, ageMs: 1, idleMs: 0 }),
+    handoff: async (target) => {
+      handoffCalls++;
+      await new Promise<void>((resolve) => { release = resolve; });
+      s.registry.setSdkSessionId(target.id, "");
+      s.ledger.clearSessionsFor(s.folder);
+      s.ledger.recordContextEvent(s.folder, "handoff", .1, 1000, { boundary: "resume", reason: "model-change" });
+    },
+  } });
+  const prior = s.registry.add({ id: "prior", source: "neo", folder: s.folder, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  s.registry.setStatus(prior.id, "idle");
+  s.registry.setSdkSessionId(prior.id, "old-sonnet");
+  s.ledger.setMeta("worker-context-launch:old-sonnet", { provider: "subscription", model: "sonnet", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
+  const first = s.submit("first", { size: "big" });
+  await settle();
+  expect(handoffCalls).toBe(1);
+  expect(s.runs).toHaveLength(0);
+  await Promise.all([s.queue.pump(), s.queue.pump(), s.submit("second", { size: "big" })]);
+  expect(handoffCalls).toBe(1);
+  expect(s.ledger.listTodos({ statuses: ["running"] })).toHaveLength(0);
+  expect(s.ledger.listTodos({ statuses: ["queued"] })).toHaveLength(2);
+  release();
+  await first;
+  await settle();
+  expect(handoffCalls).toBe(1);
+  expect(s.runs).toHaveLength(1);
+  expect(s.ledger.todoById(1)?.status).toBe("running");
+  expect(s.ledger.todoById(2)?.status).toBe("queued");
+  s.runs[0]!.finish(done());
+  await settle();
+  s.runs[1]?.finish(done());
+  await settle();
 });

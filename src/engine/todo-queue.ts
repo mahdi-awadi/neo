@@ -266,6 +266,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     return `\n\n${a.join("\n")}`;
   };
   /** Folders whose release waits for an in-flight handoff to settle (one waiter each). */
+  const releasing = new Set<string>();
   const awaiting = new Set<string>();
   /** Folders whose release waits for a commit finish in their repository to end (ADR-0037). */
   const awaitingCommit = new Set<string>();
@@ -377,6 +378,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...(t.prLinkId !== undefined && t.prRound !== undefined ? { prLinkId: t.prLinkId, prRound: t.prRound, prCont: true } : {}) },
       now(),
     );
+    const provenance = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).find((e) => e.data?.id === t.id);
+    ledger.recordEvent("todo_size_set", { folder: t.folder, data: { project: t.project, id: c.id, size: c.size,
+      trusted: t.sizeUp?.to === t.size || !!(provenance && (provenance.data?.chosen !== undefined || provenance.data?.override !== undefined || provenance.data?.engine !== undefined || provenance.data?.trusted === true)), continuationOf: t.id }, cause: t.cause });
     const sizeUp: SizeUp | undefined = handoff ? { from: "quick", to: "standard", rule: "handoff", at: now() } : t.sizeUp;
     if (sizeUp) ledger.updateTodo(c.id, { sizeUp });
     return ledger.todoById(c.id) ?? c;
@@ -506,6 +510,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       parentOrderId: parents.get(t.id),
       ...(t.lane === "side" && t.laneKind === "pr" ? prLaneOf(t) : t.lane === "side" && t.laneKind ? { lane: { kind: t.laneKind, todoId: t.id } } : {}),
       size: t.size,
+      trustedSize: t.sizeUp?.to === t.size || ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).some((e) =>
+        e.data?.id === t.id && (e.data.chosen !== undefined || e.data.override !== undefined || e.data.engine !== undefined || e.data.trusted === true)),
       todoId: t.id,
       workKind: dispatchWorkKind(t),
       acceptance: t.acceptance,
@@ -549,6 +555,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** Release one folder: start its next todo if it is free, unpaused and not held. Returns the
    *  todo it started, or why it did not. Fails a todo whose folder vanished and tries the next. */
   const release = async (folder: string, l: TodoLauncher, quiet: boolean): Promise<{ started?: TodoRow; delivered?: TodoRow; waits?: string }> => {
+    if (releasing.has(folder)) return { waits: "preparing" };
+    releasing.add(folder);
+    try {
     promoteDue();
     // A handoff is still writing the note (ADR-0029): what runs next may be its continuation, queued at
     // the head when it completes — so wait, and release once it has settled.
@@ -585,6 +594,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         continue;
       }
       return { waits: r.reason }; // busy/closing/held after all — the next tick retries
+    }
+    } finally {
+      releasing.delete(folder);
     }
   };
 
@@ -1190,7 +1202,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...(p.changesetLegId !== undefined ? { changesetLegId: p.changesetLegId } : {}),
       };
       const sizeSet = (t: TodoRow) =>
-        ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, forced }, cause: p.cause });
+        ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;
       // A side brief (ADR-0057) for a project whose main lane cannot take it now runs beside it, or
       // waits for a side slot. For a free project it simply runs in the main lane, below. A big one runs

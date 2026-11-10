@@ -28,6 +28,16 @@ type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
 /** The launch paths whose workers design and build, so they get the `planner` subagent (ADR-0063). */
 const PLANNER_PATHS: ReadonlySet<WorkerPathName> = new Set(["dispatch", "project", "loop"]);
 
+/** Shipped costs are immutable resolver fallbacks, never copied into configured path profiles. */
+const SIZE_DEFAULTS = Object.freeze({
+  quick: Object.freeze({ model: "sonnet", effort: "medium" as const }),
+  standard: Object.freeze({ model: "sonnet", effort: "high" as const }),
+  big: Object.freeze({ model: "opus", effort: "high" as const }),
+});
+const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+const effortValue = (value: RunDeps["effort"]): RunDeps["effort"] => value && VALID_EFFORTS.has(value) ? value : undefined;
+const modelValue = (value: string | undefined): string | undefined => value?.trim() || undefined;
+
 /** Which model this launch gets, in precedence order: the call site, then the path's profile, then
  *  the pinned default — and whichever wins, a tier alias is expanded to its real id so no
  *  release-dependent alias leaves the engine (ADR-0005).
@@ -73,10 +83,16 @@ export function profileDeps(
   if (path === "consult" && d.disallowedTools === undefined) d.disallowedTools = [...CONSULT_DISALLOWED_TOOLS];
   const requested = d.requestedProvider ?? d.provider;
   const selected = effectiveWorkerProvider({ source: "neo" }, d);
-  const fallback = governedClaudeModel(pinnedModel(cfg.models, undefined), DEFAULT_MODELS.default);
+  const sized = d.orderSize ? p.bySize?.[d.orderSize] : undefined;
+  const shipped = d.orderSize && PLANNER_PATHS.has(path) ? SIZE_DEFAULTS[d.orderSize] : undefined;
+  const roleModel = path === "review" ? "opus" : undefined;
+  const roleEffort = path === "company" || path === "ingress" ? "low" : "high";
+  const selectedModel = modelValue(base.model) ?? modelValue(sized?.model) ?? modelValue(p.model) ?? shipped?.model ?? roleModel;
+  const selectedEffort = effortValue(base.effort) ?? effortValue(sized?.effort) ?? effortValue(p.effort) ?? shipped?.effort ?? roleEffort;
+  const fallback = governedClaudeModel(pinnedModel(cfg.models, shipped?.model ?? roleModel), DEFAULT_MODELS.default);
   if (requested === "codex") {
     d.governedFallback = {
-      model: governedClaudeModel(pinnedModel(cfg.models, d.model ?? p.model), fallback),
+      model: governedClaudeModel(pinnedModel(cfg.models, selectedModel), fallback),
       env: { ...cfg.workerEnv, ...(base.env ?? {}) },
     };
   }
@@ -98,12 +114,15 @@ export function profileDeps(
   // run would just be dropped downstream as a foreign model, leaving the Codex default to apply
   // invisibly — the same bug one layer down. The Codex adapter keeps owning its own model.
   if (sdkProvider(d.provider) === "subscription") {
-    const model = pinnedModel(cfg.models, d.model ?? p.model);
+    const model = requested === "codex" ? d.governedFallback?.model : pinnedModel(cfg.models, selectedModel);
     if (model) d.model = model;
   } else if (supportsRunConfigField(d.provider, "model") && p.model && d.model === undefined) {
     d.model = p.model;
   }
-  if (supportsRunConfigField(d.provider, "effort") && p.effort && d.effort === undefined) d.effort = p.effort;
+  if (sdkProvider(d.provider) === "subscription") d.effort = selectedEffort;
+  else if (supportsRunConfigField(d.provider, "effort") && d.effort === undefined) {
+    d.effort = p.effort ?? (path === "company" || path === "ingress" ? "low" : undefined);
+  }
   if (supportsRunConfigField(d.provider, "skills") && p.skills !== undefined && d.skills === undefined) d.skills = p.skills;
   if (supportsRunConfigField(d.provider, "maxTurns") && p.maxTurns && d.maxTurns === undefined) d.maxTurns = p.maxTurns;
   // The path names the profile this run came from, so the budget-stop line can name the `workers.<path>` knob.
@@ -133,7 +152,9 @@ export function profileDeps(
   }
   const context = readWorkerContextCfg(cfg.workerContext);
   // Keep policy for a governed Claude fallback too; native Codex never receives Claude options.
-  d.contextTokens = d.orderSize === "big" ? context.bigTokens : context.defaultTokens;
+  // A workflow may require big planning without authorizing a larger query. Callers may lower
+  // capability, while a claimed 1M value can never upgrade ordinary/unknown work.
+  d.contextTokens = d.orderSize === "big" && base.contextTokens !== 200000 ? context.bigTokens : context.defaultTokens;
   const parentWindow = d.contextTokens;
   // The planner subagent (ADR-0063): the DESIGN phase and the final review run on the planning model at the
   // planning effort, from config; the main run keeps its own model. A caller's own agent of the same name wins.

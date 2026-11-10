@@ -701,3 +701,12 @@ test("warm handoff preserves only the same session's authorized 1M launch, inclu
     }
   }
 });
+
+for (const body of ["", "not json\n", '{"type":"user","message":{"content":"hi"}}\n', '{"type":"assistant","message":{"usage":{}}}\n', '{"type":"assistant","message":{"usage":{"input_tokens":-1}}}\n']) test(`unmeasured transcript does not invent zero context (${body.slice(0, 24)})`, () => {
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-no-context-evidence-"));
+  const folder = "/fixture-no-context-evidence";
+  const path = join(projectsDir, encodeCwd(folder));
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, "sdk.jsonl"), body);
+  expect(sessionContext(folder, "sdk", { projectsDir }).contextTokens).toBeUndefined();
+});

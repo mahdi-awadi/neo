@@ -84,12 +84,14 @@ export function readWorkerContextCfg(raw: unknown): WorkerContextCfg {
   return { defaultTokens: 200000, bigTokens: capability(r.bigTokens, DEFAULT_WORKER_CONTEXT.bigTokens), plannerTokens: capability(r.plannerTokens, DEFAULT_WORKER_CONTEXT.plannerTokens) };
 }
 
-/** Per-path worker launch profile. Unset fields inherit the CLI/SDK default (today's behavior).
+/** Per-path worker launch profile. Unset Claude cost fields use explicit role/size defaults.
  *  Fields are applied through the SDK compatibility table; Codex ignores Claude-only controls such
  *  as `skills` and `maxTurns`. */
 export interface WorkerProfile {
   model?: string;
   effort?: WorkerEffort;
+  /** Claude-only field overrides for a trusted order size; omitted fields retain path precedence. */
+  bySize?: Partial<Record<"quick" | "standard" | "big", { model?: string; effort?: WorkerEffort }>>;
   skills?: "all" | string[];
   maxTurns?: number;
   /** W4 (ADR-0090): the cache lifetime of helper-agent prompts; unset = the CLI's own. */
@@ -104,8 +106,8 @@ export interface WorkerProfile {
  *  anywhere, so every worker silently took whatever the subscription defaulted to — a cost and
  *  capability change with no config edit and no record. See ADR-0005. */
 export interface ModelsCfg {
-  /** The model id every launch path gets unless its `WorkerProfile` names one. A real id, never a
-   *  bare tier alias: an alias means "whatever that family points at now" and moves under us. */
+  /** Fallback for unsized work; configured path/size choices and shipped size/role defaults win.
+   *  A real id avoids release-dependent tier aliases. */
   default: string;
   /** Tier word → pinned model id. Lets a profile or a brief keep writing `opus`, while the engine
    *  still sends an id. Per-tier entries merge over the built-in pins, so overriding one tier
@@ -477,9 +479,8 @@ export interface NeoConfig {
   /** Which model workers run: one pinned default plus the tier→id alias map. From NEO_WORKER_MODEL
    *  env (default only), then config.json, then the pins in `CLAUDE_TIER_MODELS`. See ADR-0005. */
   models: ModelsCfg;
-  /** Per-launch-path worker profiles (model/effort/skills/maxTurns). See the context-efficiency
-   *  design spec. Per-path objects REPLACE the default for that path when set in config.json.
-   *  A path that names no `model` takes `models.default`. */
+  /** Per-launch-path configured overrides. Size and role cost defaults remain separate immutable
+   *  resolver fallbacks, so an omitted field never masquerades as an explicit override. */
   workers: Record<WorkerPathName, WorkerProfile>;
   /** Per-query Claude context capability, ordinary 200k with explicit big exceptions. */
   workerContext: WorkerContextCfg;
@@ -666,17 +667,14 @@ const DEFAULTS = {
   // The pinned worker models (ADR-0005). The ids themselves live in model-resolver.ts so the SDK
   // compatibility table and these defaults can never disagree about what a tier currently means.
   models: DEFAULT_MODELS,
-  // QUALITY INVARIANT: defaults reproduce today's behavior EXACTLY. The only non-empty entries
-  // are the two effort:"low" cases that already live in code (pipeline.ts:250, ingress.ts:68/71),
-  // relocated here. Economy overrides (cheaper models on handoff/judge/ingress ONLY) are opt-in
-  // via config.json — see docs/CONFIG.md "Economy mode" — never defaults, never code-writing paths.
+  // Cost defaults live in the worker-profile resolver, never in configured override objects.
   workers: {
-    company: { effort: "low" },
+    company: {},
     project: {},
     dispatch: {},
     loop: {},
     judge: {},
-    ingress: { effort: "low" },
+    ingress: {},
     handoff: {},
     // The secretary reviews the queue on the LATEST model (a config.json override recommends the
     // newest model); the empty default keeps today's model until the operator sets one.
@@ -731,14 +729,28 @@ function contextPolicyFrom(file: (Partial<ContextPolicyCfg> & { handoffPct?: num
   };
 }
 
-/** The worker profiles from config.json over the defaults (a per-path object replaces the default for that path).
- *  The W4 fields are validated; an invalid one is dropped (unset), other fields pass through unchanged. */
+/** Validate configured costs without materializing shipped cost defaults as explicit overrides.
+ * Unrelated profile controls merge field-by-field and keep their existing validation. */
 function workersFrom(file: Partial<Record<WorkerPathName, WorkerProfile>> | undefined): Record<WorkerPathName, WorkerProfile> {
-  const merged = { ...DEFAULTS.workers, ...(file ?? {}) } as Record<WorkerPathName, WorkerProfile>;
-  for (const [path, p] of Object.entries(merged) as Array<[WorkerPathName, WorkerProfile]>) {
-    if (!p || typeof p !== "object") continue;
-    const { subagentCacheTtl: _t, maxConcurrentSubagents: _m, taskBudgetTokens: _b, ...rest } = p;
-    merged[path] = { ...rest, ...readWorkerEfficiency(p) };
+  const merged = { ...DEFAULTS.workers } as Record<WorkerPathName, WorkerProfile>;
+  for (const path of Object.keys(merged) as WorkerPathName[]) {
+    const raw = file?.[path];
+    const p = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const { model, effort, bySize, subagentCacheTtl: _t, maxConcurrentSubagents: _m, taskBudgetTokens: _b, ...rest } = p;
+    const validModel = typeof model === "string" && model.trim() ? model.trim() : undefined;
+    const validEffort = EFFORTS.includes(effort as WorkerEffort) ? effort : undefined;
+    const sizes: NonNullable<WorkerProfile["bySize"]> = {};
+    if (bySize && typeof bySize === "object" && !Array.isArray(bySize)) {
+      for (const size of ["quick", "standard", "big"] as const) {
+        const entry = bySize[size];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        sizes[size] = {
+          ...(typeof entry.model === "string" && entry.model.trim() ? { model: entry.model.trim() } : {}),
+          ...(EFFORTS.includes(entry.effort as WorkerEffort) ? { effort: entry.effort } : {}),
+        };
+      }
+    }
+    merged[path] = { ...DEFAULTS.workers[path], ...rest, ...(validModel ? { model: validModel } : {}), ...(validEffort ? { effort: validEffort } : {}), ...(bySize && Object.keys(sizes).length ? { bySize: sizes } : {}), ...readWorkerEfficiency(p) };
   }
   return merged;
 }

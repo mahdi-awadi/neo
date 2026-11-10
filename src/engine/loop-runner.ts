@@ -7,6 +7,8 @@
 
 import { addTokens, totalTokens, type RunTokens } from "./session-runner";
 
+export type ResumeGateResult = string | undefined | { held: true; reason: string };
+
 export interface LoopSpec {
   /** Run one iteration (a governed worker run). Receives the prior SDK session id to resume
    * (undefined on the first), and the 1-based iteration number. Returns the new session id +
@@ -30,7 +32,7 @@ export interface LoopSpec {
   onProgress?: (msg: string) => void;
   /** Engine-side gate on the carried session id before each resume: return the id to keep it,
    *  undefined to start the iteration fresh (context policy verdict, cache-staleness, …). */
-  gateResume?: (resumeId: string) => Promise<string | undefined>;
+  gateResume?: (resumeId: string) => Promise<ResumeGateResult>;
 }
 
 export interface LoopOutcome {
@@ -74,6 +76,7 @@ export async function runLoop(spec: LoopSpec): Promise<LoopOutcome> {
 
     spec.onProgress?.(`iteration ${n + 1}: ${goal.detail}`);
     const gated = resumeId && spec.gateResume ? await spec.gateResume(resumeId) : resumeId;
+    if (gated && typeof gated === "object") return { met: false, iterations: n, reason: "stopped", lastDetail: gated.reason, spentUsd, ...extra() };
     const r = await spec.iterate(gated, n + 1);
     resumeId = r.sessionId;
     spentUsd += r.costUsd ?? 0;

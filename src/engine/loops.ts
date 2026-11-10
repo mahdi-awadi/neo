@@ -21,12 +21,12 @@ import { heldByReserve, type Meter, type WorkClass } from "./budget";
 import { orderBody } from "./brief-sections";
 import { compacted, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
-import type { LoopOutcome } from "./loop-runner";
+import type { LoopOutcome, ResumeGateResult } from "./loop-runner";
 import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
-import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
+import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
 import { faults } from "./fault";
@@ -792,7 +792,7 @@ function loopRunExtras(
   runDeps?: RunDeps;
   resolveRunDeps?: () => RunDeps;
   freshSession?: boolean;
-  gateResume?: (id: string) => Promise<string | undefined>;
+  gateResume?: (id: string, target?: RunDeps) => Promise<ResumeGateResult>;
   /** Records the run's structured events (ADR-0094: the instruction check) in the ledger. */
   onEvent?: (kind: string, data?: Record<string, unknown>) => void;
   check: GoalCheck;
@@ -860,12 +860,29 @@ function loopRunExtras(
     } } : {}),
     freshSession: loop.freshSession,
     gateResume: cfg
-      ? async (id: string) => {
+      ? async (id: string, target?: RunDeps) => {
+        try {
           const windowTokensByModel = deps.store ? contextWindows(deps.store, cfg.contextPolicy.windowTokensByModel, id) : cfg.contextPolicy.windowTokensByModel;
           const book = deps.spendBook;
           const ctx = measureContext(loop.folder, id, { windowTokensByModel, ...(book ? { facts: (sid: string) => book.sessionFacts(sid) } : {}) });
           const obs = deps.store?.listCacheObservations(cfg.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW) ?? [];
           const ttlMs = effectiveCacheTtlMs(obs, cfg.contextPolicy);
+          if (target) {
+            const previous = ledger ? sessionWorkerSelection(ledger, id) : undefined;
+            const targetSelection = workerSelection(target);
+            const transition = decideWorkerTransition({ previous, target: targetSelection,
+              measuredContextTokens: ctx.contextTokens, active: false,
+              safe: true,
+              canResumeOldForHandoff: previous !== undefined });
+            // The standing brief supports a fresh clean iteration. A held transition must never
+            // become undefined: that would discard unfinished context and start another query.
+            if (transition.kind === "wait") return { held: true, reason: `worker transition held: ${transition.reason}` };
+            if (transition.kind === "handoff") {
+              if (ledger && handoffDeferred(loop.folder, { verdict: "handoff", band: "healthy", reason: transition.reason }, { ledger, boundary: "resume", occupancy: ctx.occupancy, sessionId: id })) return { held: true, reason: "worker transition held: unsafe" };
+              deps.store?.recordContextEvent?.(loop.folder, "fresh", ctx.occupancy, undefined, { reason: transition.reason, boundary: "resume", sessionId: id });
+              return undefined;
+            }
+          }
           const decision = decideContext(ctx, cfg.contextPolicy, ttlMs, { boundary: "resume" });
           if (decision.verdict === "keep") return id;
           // A loop's standing brief is re-read every iteration, so a fresh start loses nothing — but
@@ -876,6 +893,7 @@ function loopRunExtras(
             // observer only
           }
           return undefined;
+        } catch { return { held: true, reason: "worker transition held: context policy unavailable" }; }
         }
       : undefined,
     check:

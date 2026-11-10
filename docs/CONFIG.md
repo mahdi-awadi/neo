@@ -32,7 +32,7 @@ ones in `.env` (`chmod 600`).
 | `GATEWAY_SEND_URL` | env or `config.json` | *(empty)* | Customer-reply gateway `/send` endpoint. Off when empty. |
 | `MEETING_LINK` | env or `config.json` | *(empty)* | Booking link for the customer-reply CTA. |
 | `BUSINESS_NAME` | env or `config.json` | *(empty)* | Name customer replies sign off as (never "Neo"). |
-| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `claude-opus-5-5` | The model id every worker runs unless its path profile names one. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
+| `NEO_WORKER_MODEL` | env or `config.json` (`models.default`) | `claude-opus-5-5` | The model fallback for unsized work; configured size/path and shipped size/role models take precedence. A deployment escape hatch — the normal home for this is `models.default` in `config.json`. See "Worker models". |
 | `CODEBASE_MEMORY_BIN` | env or `config.json` | *(empty)* | Path to the codebase-memory MCP binary (code intelligence). Off when empty. |
 | `WORK_ROOT` | env or `config.json` | `/home` | Root holding your project repos (picker / dispatch / loop fence). |
 | `COMPANY_FOLDER` | env or `config.json` | `<repo>/agent` | The always-on "company" workspace folder. |
@@ -94,7 +94,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `replay` | `{ enabled: false, worktreeRoot: "$TMPDIR/neo-replay" }` | ADR-0090 (`readReplayCfg`): `enabled` lets `/replay run` start a batch (off by default). `worktreeRoot` must be absolute (read at load, so it follows the process `TMPDIR`); a relative or bad value is the default. Restart-gated. |
 | `history` | on, see "Task history" | ADR-0067: the task history — hybrid (meaning + words + exact) search over past work. Its keys are in the section "Task history (`history`)" below. |
 | `planner` | `{ model: "opus", effort: "max" }` | ADR-0063: the `planner` subagent every dispatch, project and loop run gets for its DESIGN phase and final review. `model` is a tier alias (pinned to its id through `models.aliases`, ADR-0005) or an id; `effort` is one of `low`, `medium`, `high`, `xhigh`, `max`. A blank model or unknown effort keeps the default. |
-| `implementer` | `{ model: "sonnet", effort: "medium" }` | ADR-0083: the `implementer` subagent the same runs get. The main worker (the lead, on `models.default`) plans, verifies and commits; it hands each build step to this subagent, so code-writing tokens run on the cheaper model. Same value rules as `planner`. Set `model: "opus"` to undo. |
+| `implementer` | `{ model: "sonnet", effort: "medium" }` | ADR-0083: the `implementer` subagent the same runs get. The main worker (the lead, using its resolved role/size policy) plans, verifies and commits; it hands each build step to this subagent, so code-writing tokens run on the cheaper model. Same value rules as `planner`. Set `model: "opus"` to undo. |
 | `projectMessage` | `{ maxChars: 500, perProjectPerHour: 6 }` | ADR-0061: the chief of staff's `project_message` — a message longer than `maxChars` is refused (new work goes through dispatch), and at most `perProjectPerHour` messages are delivered to one project in an hour. A value that is not a positive whole number keeps its default. |
 | `apiLimitWakeJitterMs` | `30000` | ADR-0060: each early-woken run first waits a random 0..this ms, so they do not all re-send at once. A negative or non-number keeps the default. |
 | `apiCooldownMs` | `60000` (60s) | Engine-wide hold on **new** background work after a throttle report, so retries + the scheduler can't amplify a rate-limit storm. |
@@ -181,7 +181,7 @@ Non-secret tuning, read only from `config.json` (copy `config.example.json`). Al
 | `longTurnAlertMs` | `1200000` (20m) | Watchdog: an FYI when one activity label has run this long **while still pulsing** — explicitly not a "stuck" claim. |
 | `alertRepeatMs` | `900000` (15m) | Re-alert about the same session only after this long. |
 | `contextPolicy` | `{ sweetSpotPct: 0.4, checkpointPct: 0.6, emergencyPct: 0.9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 100, maxAgeMs: 604800000, handoffTimeoutMs: 180000, staleResumePct: 0.35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5, cacheObsWindow: 50 }` | Session context lifecycle. `maxTurns` is 100 since ADR-0090: the policy now counts responses, where before it counted transcript lines (about two per response), so the rule fires at about the same point; an explicit value wins. `handoffTimeoutMs` (engine guard, default `180000`) bounds the handoff turn, so a stuck handoff cannot hold the folder: `0` starts no interrupt timer, and the "folder is handing off" hold is then unbounded too (it is 2x a positive value). A bad value is `180000`. See "Context sweet spot" below for the band and the handoff knobs, and "Context policy: learned cache TTL + per-model window" for `staleResumePct`/`cacheTtlFallbackMs`/`cacheTtlMinObservations`/`cacheObsWindow`/`windowTokensByModel`. |
-| `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` applies to every launch path that does not name one itself; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
+| `models` | `{ default: "claude-opus-5-5", aliases: { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-4-5", fable: "claude-fable-5-1" } }` | Which model workers run. `default` is the unsized fallback after size/role choices; `aliases` maps a tier word to a pinned id. See "Worker models" below. |
 | `workers` | `{ company: {effort:"low"}, project: {}, dispatch: {}, loop: {}, judge: {}, ingress: {effort:"low"}, handoff: {}, secretary: {}, consult: {} }` | Per-launch-path worker profiles. See "Worker profiles" below. A path that names no `model` takes `models.default`. |
 | `workerNetwork` | `{ ownWork: "public" }` | Network policy for every own-work coding-agent launch, including company/project sessions, read-only side lanes, resumed turns, loops, judges, reviews, consults, summaries, handoffs and native helpers. `"public"` enables public internet independently of filesystem permissions. `"disabled"` denies networking, or refuses a provider launch when denial cannot be enforced. A supplied malformed value resolves to disabled with a warning. Customer/ingress/tainted lineage remains restricted; read-only own-work sessions keep their filesystem/tool restrictions while receiving internet. See "Worker internet policy" below. |
 | `workerEnv` | `{}` | Extra env vars merged over `process.env` for every spawned worker after SDK-specific filtering. Claude Code env knobs such as `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `MAX_MCP_OUTPUT_TOKENS`, and `CLAUDE_CODE_SUBAGENT_MODEL` apply only on the Claude adapter. |
@@ -218,7 +218,7 @@ requires fresh operator restart permission; this configuration does not authoriz
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `models.default` | `claude-opus-5-5` | The model id every launch path gets unless its `workers.<path>` profile names one. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
+| `models.default` | `claude-opus-5-5` | The unsized model fallback after configured path/size and shipped size/role choices. Also settable with the `NEO_WORKER_MODEL` env var, which wins over `config.json`. |
 | `models.aliases` | the four tiers above | Tier word → pinned model id. Entries **merge** over the built-in pins, so overriding one tier leaves the others alone. |
 
 **Pin ids, not tier aliases.** A bare tier alias (`opus`, `sonnet`, `haiku`, `fable`) means "whatever
@@ -301,22 +301,38 @@ reduces its capability, even if the earlier ratio gate would keep that session.
 
 ## Worker profiles (`workers`)
 
-Each of the nine launch paths — `company`, `project`, `dispatch`, `loop`, `judge`, `ingress`,
-`handoff`, `secretary`, `consult` — takes an optional `{ model?, effort?, skills?, maxTurns? }` profile (`WorkerProfile` /
-`WorkerPathName` in `src/config.ts`). `profileDeps(cfg, path, base)` (`src/engine/worker-profile.ts`)
-looks up `cfg.workers[path]` and fills the configured own-work provider plus
-`model`/`effort`/`skills`/`maxTurns` onto the caller's `RunDeps` only where the caller didn't
-already set them (the caller's own values always win), then merges `cfg.workerEnv` with any
-caller-supplied `env`. Those fields are applied through the SDK compatibility table in
-`src/engine/model-resolver.ts`: Claude gets the Claude-only controls, while Codex keeps
-`model`/`effort` and drops profile-level `skills`/`maxTurns`. A per-path object set in `config.json`
-**replaces** the built-in default object for that path (it does not merge field-by-field), so
-include every field you want to keep.
+Each launch path — `company`, `project`, `dispatch`, `loop`, `judge`, `ingress`,
+`handoff`, `secretary`, `consult`, `review` — accepts `{ model?, effort?, bySize?, skills?,
+maxTurns? }`. `bySize` accepts `quick`, `standard`, and `big` objects with optional `model`
+and `effort`. Models must be nonblank strings; effort accepts `low`, `medium`, `high`,
+`xhigh`, or `max`. Invalid cost fields are dropped independently without discarding other
+profile controls. Unrelated W4 fields keep their validated merge behavior.
 
-**Quality invariant:** the shipped defaults reproduce today's behavior exactly. Only `company` and
-`ingress` set anything (`effort: "low"`, both pre-existing in code before this became config); every
-other path is `{}` (full inherit — same model/effort/skills/maxTurns as before this feature
-existed). Changing a path's profile in `config.json` is opt-in and the only way behavior changes.
+`profileDeps(cfg, path, base)` resolves each Claude cost field independently, in this order:
+explicit caller field, configured `bySize` field, configured path field, shipped size default,
+then shipped role/model default. Shipped cost defaults are immutable resolver fallbacks;
+they are never materialized into configured path objects. Thus a model-only override keeps
+the selected size's effort, and an effort-only override keeps its selected model.
+
+| Role / size | Shipped model | Shipped effort |
+| --- | --- | --- |
+| Quick dispatch / project / loop | pinned Sonnet | medium |
+| Standard dispatch / project / loop | pinned Sonnet | high |
+| Big dispatch / project / loop | pinned Opus | high |
+| Planner / final planner review | configured planner, pinned Opus by default | max |
+| Fresh verification review | pinned Opus | high |
+| Company / ingress | existing configured model policy | low |
+| Judge / handoff / secretary / consult / unsized work | existing configured model policy | high |
+| Implementer | configured implementer, pinned Sonnet by default | medium |
+
+Unknown size retains the existing model policy and a 200k capability. Helpers retain the
+context targets documented above. Every Claude query states effort explicitly, including
+direct calls that bypass path profiles (default `high`), so ambient effort cannot silently
+restore `xhigh`. Explicit valid caller/configured `xhigh` remains supported.
+
+Native Codex model/reasoning defaults and provider filtering are unchanged. Claude size
+model defaults and `bySize` apply on governed Claude routes. Choices are fixed for one query;
+size escalation and capability downgrade use the existing safe continuation boundary.
 
 `consult` is the read-only run that answers a `project_notes ask` (ADR-0050 §6). Its profile sets
 only the model/effort/skills (the empty default takes `models.default`). The path itself always
@@ -337,11 +353,11 @@ Example: `"workers": { "handoff": { "model": "claude-haiku-4-5", "effort": "low"
 `CLAUDE_CODE_SUBAGENT_MODEL` is the same trade for subagents inside workers — set it only after
 reading the guardrail. Guardrail: watch ledger loop `goal-met` rate, iterations-to-green, and
 whether resumed sessions recover from handoff notes without re-asking, for two weeks; any
-regression → remove the override (a config flip). Code-writing paths (`company`, `project`,
-`dispatch`, `loop`) are NOT eligible — see the design spec's quality guarantee.
-Exception (ADR-0083, operator order): on those paths the main worker stays on `models.default` and
-hands each build step to the `implementer` subagent (config `implementer`, Sonnet by default). Do not
-use `CLAUDE_CODE_SUBAGENT_MODEL` for this: it can move the `planner` off Opus too.
+regression → remove the override (a config flip). ADR-0108 supersedes the historical ban on
+Sonnet leads for quick/standard code-writing work; their shipped model/effort policy is the table
+above. Big work retains strong planning and independent final review. The existing helper workflow
+uses the configured `implementer` (Sonnet by default). Do not use `CLAUDE_CODE_SUBAGENT_MODEL` to
+implement this policy: it can move the `planner` off Opus too.
 
 ## Worker SDK provider
 

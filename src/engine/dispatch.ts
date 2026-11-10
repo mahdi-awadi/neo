@@ -67,6 +67,7 @@ import { engineTimeouts, stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunDeps, type RunResult } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
+  uncommittedIn,
   dispatchResultText,
   formatStopPoint,
   lastCommitIn,
@@ -90,6 +91,8 @@ import { frontendBackend, teamLeadPreamble } from "./agent-teams";
 import { DESKS_DIR, resolveProject } from "./project-folder";
 import {
   decideContext,
+  checkpointSteer,
+  decideWorkerTransition, workerSelection, sessionWorkerSelection,
   sessionContext,
   contextWindows,
   recordSessionWindow,
@@ -113,7 +116,7 @@ import {
 } from "./context-policy";
 import { faults } from "./fault";
 import { todoTitle } from "./todo-title";
-import { createCheckpointWatch, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
+import { createCheckpointWatch, steerAllows, createResumeProbe, type ResumeProbe } from "./context-checkpoint";
 import { clearDecisionBlock, describeSession, sessionEvidence, sessionsReport, stateOf } from "./session-status";
 import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./project-view";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
@@ -591,7 +594,7 @@ export function briefForSize(size: OrderSize, task: string): string {
 export interface DispatchHooks {
   /** The brief was accepted: `run` = a fresh dispatch run started (its end calls `onEnd`), `delivered`
    *  = pushed into an already-live session (no end the engine can observe). Called synchronously,
-   *  before dispatchToProject's first await, so the project reads busy at once. */
+   *  after any required worker-transition preflight, so held orders stay queued. */
   onLaunched?: (orderId: string, mode: "run" | "delivered") => void;
   /** The brief was NOT accepted (the same reason recorded on `dispatch_refused`). */
   onRefused?: (reason: string) => void;
@@ -629,6 +632,10 @@ export type DispatchOpts = NonNullable<Parameters<typeof dispatchToProject>[4]>;
 function handoffGuardBase(workClass: WorkClass, customer: boolean, cfg: { governor?: { instructionFiles?: InstructionFilesCfg } }): RunDeps {
   return { restrictedWorkerNetwork: customer, ...(instructionGuardFor({ path: "dispatch", workClass, customer }, cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG) === null ? { instructionFiles: null } : {}) };
 }
+
+// Reserve preparation before the first await without claiming the todo has started.
+// Registry scoping keeps independent engines/test ledgers independent.
+const dispatchPreparing = new WeakMap<DispatchDeps["registry"], Set<string>>();
 
 export async function dispatchToProject(
   project: string,
@@ -678,6 +685,8 @@ export async function dispatchToProject(
     /** The order's size (ADR-0072). Absent = big (today's flow). Codex own work, a team order and
      *  `sizes.enabled: false` always run big, with no guard. */
     size?: OrderSize;
+    /** Queue provenance: workflow default big is not a 1M grant. */
+    trustedSize?: boolean;
     /** The todo this dispatch runs (its lines name `#id`). A side lane's `lane.todoId` also counts. */
     todoId?: number;
     /** What kind of work this order is (WCCA W1; spec §3.10). Set by the todo queue; not used yet
@@ -863,6 +872,15 @@ export async function dispatchToProject(
     }
     return faults.guard("dispatch.laneWorktree", () => endLaneWorktree(folder, wt, undefined, { keepBranch: sideKind === "pr" }), { folder });
   };
+  const preparing = dispatchPreparing.get(deps.registry) ?? new Set<string>();
+  dispatchPreparing.set(deps.registry, preparing);
+  const reservePreparation = !sideKind && !replay;
+  if (reservePreparation && preparing.has(folder)) {
+    hooks.onRefused?.("worker_transition");
+    return "Not started: this project's worker launch is already being prepared.";
+  }
+  if (reservePreparation) preparing.add(folder);
+  try {
   // Reuse an already-open session for this folder (resume it) instead of duplicating it as
   // "<name>-2"; only register a fresh entry when nothing is open for the folder.
   // A side lane never reuses the main session: it is a fresh, single-brief session of its own.
@@ -874,9 +892,118 @@ export async function dispatchToProject(
   const sizesCfg = deps.sizes ?? DEFAULT_SIZES_CFG;
   const asked: OrderSize = opts.size ?? "big";
   const codexWorker = ownWork === "codex";
-  const size: OrderSize = !sizesCfg.enabled || codexWorker || teamAgents || wasRunning ? "big" : asked;
-  // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
+  let size: OrderSize = !sizesCfg.enabled || codexWorker || teamAgents || wasRunning ? "big" : asked;
   const todoId = replay ? undefined : opts.todoId ?? opts.lane?.todoId;
+  const verifyHub = deps.verify;
+  const verifyProject = basename(folder);
+  // A change-set leg (W6 §9.3): the todo carries a leg, and its verification is always `enforce`, whatever the project's mode.
+  const legRow = verifyHub && replyChat !== CUSTOMER_CHAT && !replay && todoId !== undefined
+    ? faults.guard("dispatch.leg", () => (deps.ledger.todoById(todoId)?.changesetLegId !== undefined ? deps.ledger.legByTodo(todoId) : undefined), { folder })
+    : undefined;
+  const legCs = legRow ? faults.guard("dispatch.leg", () => deps.ledger.changesetById(legRow.changesetId), { folder }) : undefined;
+  const legOrder = legRow && legCs ? { row: legRow, cs: legCs } : undefined;
+  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : legOrder ? "enforce" : verifyHub.modeFor(verifyProject)) : "off";
+  const verifyOn = verifyMode !== "off";
+  // Prepare the guard before accepting a launch: setup failures change the model workflow,
+  // and that exact selection must pass the resume transition gate too.
+  const guardOn = sizesCfg.enabled && !codexWorker;
+  const sharesFolder = !!sideKind && sideKind !== "code";
+  const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
+  const needsBaseline = !wasRunning && (finishOn || (verifyOn && !!verifyHub) || (guardOn && !sharesFolder));
+  const read: BaselineRead | undefined = needsBaseline
+    ? faults.guard("dispatch.runBaseline", () => readRunBaseline(laneWt?.path ?? folder), { folder }) ?? { kind: "failed", error: "an engine fault, reported" }
+    : undefined;
+  const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
+  let setupForced: string | undefined;
+  let guard: SizeGuard | undefined;
+  let planWatch: ReturnType<typeof createPlanWatch> | undefined;
+  let onSizeUp = (_up: SizeUp): void => {};
+  if (!wasRunning && guardOn) {
+    if (!sharesFolder && read?.kind === "failed") {
+      if (size !== "big") {
+        setupForced = `Neo could not read git at the start (${read.error}), so its size cannot be measured`;
+        size = "big";
+      }
+    } else {
+      guard = faults.guard("dispatch.sizeGuard", () => createSizeGuard({
+        size, folder: laneWt?.path ?? folder, project: basename(folder),
+        ...(sideKind ? { side: sideKind } : {}), cfg: sizesCfg,
+        planPaths: (deps.plans ?? DEFAULT_PLANS_CFG).paths,
+        ...(sharesFolder ? {} : { baseline }), startSha: headSha(laneWt?.path ?? folder),
+        planApproved: () => planWatch?.approvedHeld() ?? false,
+        onUp: (up) => onSizeUp(up), now,
+      }), { folder });
+      if (!guard && size !== "big") {
+        setupForced = "its size guard could not be made (an engine fault, reported)";
+        size = "big";
+      }
+    }
+  }
+  // Workflow fallback may need Opus without granting the exceptional 1M capability.
+  // A live correction keeps its current worker; explicitly sized new work is checked separately.
+  const selectionSize = wasRunning ? opts.size : size;
+  const selectedRunDeps = profileDeps(providerCfg, "dispatch", {
+    ...(selectionSize ? { orderSize: selectionSize } : {}),
+    ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
+  });
+  let transitionResume: string | undefined;
+  if (!sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
+    try {
+      // An earlier end-of-run handoff still owns the old SDK session. Wait before measuring
+      // or starting another handoff, then reread the ID that its durable note cleared.
+      if (await awaitHandoff(folder) === "timed-out") {
+        hooks.onRefused?.("worker_transition");
+        return "Not started: the previous worker handoff is still pending.";
+      }
+      const resumeEntry = existing ? deps.registry.get(existing.id) : undefined;
+      transitionResume = (canResumeWith(resumeEntry?.sdkProvider, ownWork) ? resumeEntry?.sdkSessionId : undefined) || deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork) || undefined;
+      if (transitionResume) {
+        const sig = measureContext(folder, transitionResume, {
+          windowTokensByModel: contextWindows(deps.ledger, deps.contextPolicy?.windowTokensByModel, transitionResume),
+          ...(deps.spendBook ? { facts: (id: string) => deps.spendBook!.sessionFacts(id) } : {}),
+          ...(opts.signals ? { transcript: opts.signals } : {}),
+        });
+        const previous = sessionWorkerSelection(deps.ledger, transitionResume);
+        if (!previous && sig.contextTokens === undefined && sig.windowKnown !== false && (sig.windowTokens ?? 0) > workerSelection(selectedRunDeps).contextTokens) {
+          hooks.onRefused?.("worker_transition");
+          return "Not started: legacy large context requires verified continuity.";
+        }
+        const dirty = uncommittedIn(folder);
+        const transition = decideWorkerTransition({ previous, target: workerSelection(selectedRunDeps),
+          measuredContextTokens: sig.contextTokens, active: wasRunning,
+          safe: dirty !== undefined && dirty.length === 0, canResumeOldForHandoff: previous !== undefined });
+        if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
+          if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
+          hooks.onRefused?.("worker_transition");
+          return "Not started: worker selection transition is waiting for a safe handoff.";
+        }
+        if (transition.kind === "handoff") {
+          const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
+            status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
+          await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, {
+            registry: deps.registry, ledger: deps.ledger, requireContinuity: true,
+            decision: { verdict: "handoff", band: "healthy", reason: transition.reason },
+            runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), boundary: "resume",
+          });
+          const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
+          if (remains || !deps.ledger.pendingHandoff(folder)) {
+            hooks.onRefused?.("worker_transition");
+            return "Not started: worker transition has not obtained a verified continuity note.";
+          }
+        }
+      }
+    } catch {
+      hooks.onRefused?.("worker_transition");
+      return "Not started: worker transition could not be checked safely.";
+    }
+  }
+  // A controlled reload may have begun while the warm handoff was being awaited.
+  if (deps.lifecycle?.draining()) {
+    event("dispatch_refused", { data: { project, workClass, reason: "draining" } });
+    hooks.onRefused?.("draining");
+    return "Neo is reloading — dispatch refused; retry after the restart (open sessions are preserved).";
+  }
+  // A replay is never the recorded todo: its order must not join that todo's orders, base or history.
   /** The start line's size tag: only when the caller sized the order, so an unsized dispatch reads as before. */
   const startTag = opts.size ? ` ${sizeTag({ size })}` : "";
   /** A smaller order goes out big (fail closed): the event, and the queue records it. Called only once the
@@ -885,7 +1012,7 @@ export async function dispatchToProject(
     event("size_forced", { orderId, folder, data: { project: name, from: asked, to: "big", why } });
     faults.guard("dispatch.onSizeForced", () => hooks.onSizeForced?.(why), { folder });
   };
-  const forcedWhy =
+  const forcedWhy = setupForced ?? (
     asked === "big" || size !== "big"
       ? undefined
       : wasRunning
@@ -894,7 +1021,7 @@ export async function dispatchToProject(
           ? "sizes are off"
           : codexWorker
             ? "the worker SDK is Codex"
-            : "a team order";
+            : "a team order");
   // A customer run's shell commands run in the OS sandbox (ADR-0093): `code` writes only its worktree and the git
   // directories its own branch needs; every other kind writes only a scratch dir of its own and never the project.
   let customerScratch: string | undefined;
@@ -964,16 +1091,6 @@ export async function dispatchToProject(
   const runCommits = customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
-  const verifyHub = deps.verify;
-  const verifyProject = basename(folder);
-  // A change-set leg (W6 §9.3): the todo carries a leg, and its verification is always `enforce`, whatever the project's mode.
-  const legRow = verifyHub && replyChat !== CUSTOMER_CHAT && !replay && todoId !== undefined
-    ? faults.guard("dispatch.leg", () => (deps.ledger.todoById(todoId)?.changesetLegId !== undefined ? deps.ledger.legByTodo(todoId) : undefined), { folder })
-    : undefined;
-  const legCs = legRow ? faults.guard("dispatch.leg", () => deps.ledger.changesetById(legRow.changesetId), { folder }) : undefined;
-  const legOrder = legRow && legCs ? { row: legRow, cs: legCs } : undefined;
-  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : legOrder ? "enforce" : verifyHub.modeFor(verifyProject)) : "off";
-  const verifyOn = verifyMode !== "off";
   if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
   let releaseObserve: () => void = () => {};
@@ -1282,7 +1399,7 @@ export async function dispatchToProject(
             folder,
             cfg: policy,
             windows: () => contextWindows(deps.ledger, policy.windowTokensByModel, lastSessionId),
-            launchWindowTokens: opts.size === "big" && profileDeps(providerCfg, "dispatch", { orderSize: opts.size }).contextTokens === 1000000 ? 1000000 : 200000,
+            launchWindowTokens: selectedRunDeps.orderSize === "big" && selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,
             now,
             onArm: (a) => {
               noteAtArm = noteStamp(folder);
@@ -1294,13 +1411,13 @@ export async function dispatchToProject(
     // guarded; a big one (today's flow) gets a guard with no opinion that only measures at the end, for the
     // record. None for Codex (no governor hook) or with sizes off.
     const runInstructionGuard = instructionGuardFor({ path: "dispatch", workClass, customer }, providerCfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG);
-    let guard: SizeGuard | undefined;
+    let modelTransitionPending = false;
     /** Moved up to big by the guard: each new plan version waits for the operator (forceApproval). */
     const movedToBig = (): boolean => size !== "big" && guard?.size() === "big";
     // The plan gate (ADR-0036): a big plan this worker writes holds it until Approve & build. Only
     // where a card can be posted, and only a Claude worker can be steered (the PreToolUse hook).
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
-    const planWatch =
+    planWatch =
       deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
@@ -1429,16 +1546,6 @@ export async function dispatchToProject(
     // The commit finish (ADR-0037) records the folder's dirty paths NOW, before the worker starts, so
     // only the run's own changes count at its end. Best-effort: a git fault costs only the check.
     // One baseline for the run (ADR-0072), shared by the commit finish and the size guard.
-    const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
-    const guardOn = sizesCfg.enabled && worker !== "codex";
-    // A side lane that works in the main folder (read-only, ops, test) would count the main lane's edits as its
-    // own: its guard has no baseline — estimates and command rules only. A `code` lane has its own worktree.
-    const sharesFolder = !!sideKind && sideKind !== "code";
-    const read: BaselineRead | undefined =
-      finishOn || verifying || (guardOn && !sharesFolder)
-        ? faults.guard("dispatch.runBaseline", () => readRunBaseline(order.folder), { folder: order.folder }) ?? { kind: "failed", error: "an engine fault, reported" }
-        : undefined;
-    const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
     const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(folder, deps.commitFinish!, realCommitFinishGit, baseline, trailerSet), { folder }) : undefined;
     // The trailer finish (W7 spec §8.4): reads the run's own, unpushed commits against the trailer set. Same rules as
     // the commit finish: one follow-up per run, never on a customer lane (the set is undefined there).
@@ -1457,42 +1564,13 @@ export async function dispatchToProject(
         return undefined;
       }
     };
-    /** A smaller order runs big after all (fail closed): the big preamble in place of the small one. */
-    const runBig = (why: string): void => {
-      parts.size = "big";
-      assemble();
-      faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
-      forceBig(why, name);
-    };
-    // git failed on the repository at the start (ADR-0072, fail closed): a smaller order could never be
-    // measured, so it runs big — its size is not checked, so it gets the full flow — and the failure is recorded.
-    const failedRead = guardOn && !sharesFolder && read?.kind === "failed" ? read : undefined;
-    if (failedRead) {
-      event("size_measure_failed", { orderId: order.id, folder, data: { project: name, size, at: "start", error: failedRead.error } });
-      if (size !== "big") runBig(`Neo could not read git at the start (${failedRead.error}), so its size cannot be measured`);
-    }
-    if (guardOn && !(failedRead && size !== "big")) {
-      guard = faults.guard("dispatch.sizeGuard", () => createSizeGuard({
-        size,
-        folder: order.folder,
-        project: name,
-        ...(sideKind ? { side: sideKind } : {}),
-        cfg: sizesCfg,
-        planPaths: (deps.plans ?? DEFAULT_PLANS_CFG).paths,
-        ...(sharesFolder ? {} : { baseline }),
-        startSha: headSha(order.folder),
-        planApproved: () => planWatch?.approvedHeld() ?? false,
-        onUp: (up) => sizeUp(up),
-        now,
-      }), { folder: order.folder });
-      // Fail closed (ADR-0072): a quick or standard brief never runs without its guard. The fault is
-      // reported (faults.guard above); the order runs big — the big preamble in place of the small one.
-      if (!guard && size !== "big") runBig("its size guard could not be made (an engine fault, reported)");
+    if (guardOn && !sharesFolder && read?.kind === "failed") {
+      event("size_measure_failed", { orderId: order.id, folder, data: { project: name, size: asked, at: "start", error: read.error } });
     }
     /** The guard as a steer: a quick or standard order's only. */
     const steering = size !== "big" ? guard : undefined;
     /** One move up: the event, one line to the operator under the cause, a quiet note to the dispatcher, the queue's row. */
-    const sizeUp = (up: SizeUp): void => {
+    onSizeUp = (up: SizeUp): void => {
       event("size_up", { orderId: order.id, folder, data: { project: name, from: up.from, to: up.to, rule: up.rule, path: up.path, command: up.command, value: up.value, max: up.max, late: up.late } });
       void say(operatorUpLine({ project: name, todoId, up, side: !!sideKind }), undefined, { cause: liveCause() });
       const note = `[size] ${name}${todoId !== undefined ? ` #${todoId}` : ""} moved up ${up.from} → ${up.to}: ${sizeReason(up)}.`;
@@ -1500,6 +1578,10 @@ export async function dispatchToProject(
         .then(() => dispatcher.deliver(note, cause ? { wake: false, cause } : { wake: false }))
         .catch(() => {}); // best-effort, like a spin alert
       faults.guard("dispatch.onSizeUp", () => hooks.onSizeUp?.(up), { folder });
+      if (!sideKind && up.to === "big" && selectedRunDeps.model !== profileDeps(providerCfg, "dispatch", { orderSize: "big" }).model) {
+        modelTransitionPending = true;
+        watch?.requestHandoff();
+      }
     };
     let lastTurn: RunResult | undefined; // the latest turn's end — the commit finish needs a good one
     let firstEnd: RunResult | undefined; // the run's end before the commit-finish follow-up
@@ -1864,11 +1946,11 @@ export async function dispatchToProject(
                 deps.ledger.recordToolAction({ orderId: order.id, folder, tool, label, verdict, cause: liveCause(), at: now() }),
               )
           : undefined,
-        onUsage: (model, usage) => {
-          watch?.onUsage(model, usage);
+        onUsage: (model, usage, mainThread) => {
+          watch?.onUsage(model, usage, mainThread);
           probe?.onUsage();
         },
-        onToolUse: (id, toolName, input, shellFolder) => {
+        onToolUse: (id, toolName, input, shellFolder, mainThread) => {
           workSinceDigest = true;
           const inputHash = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
           const command = toolName === "Bash" ? (input as { command?: unknown } | undefined)?.command : undefined;
@@ -1888,12 +1970,12 @@ export async function dispatchToProject(
           }
           if (!isWait) lastWaitOutput = undefined;
           noProgress?.onToolUse(id, toolName, input);
-          watch?.onToolUse(id, toolName, input);
+          watch?.onToolUse(id, toolName, input, mainThread);
           planWatch?.onToolUse(id, toolName, input, shellFolder);
           guard?.onToolUse(id, toolName, input, shellFolder);
           probe?.onToolUse(id, toolName, input);
         },
-        onToolResult: (id, isError, text) => {
+        onToolResult: (id, isError, text, mainThread) => {
           if (id !== undefined && waitCalls.has(id)) lastWaitOutput = createHash("sha256").update(text ?? "").digest("hex");
           const call = id === undefined ? undefined : pendingCalls.get(id);
           if (call && id !== undefined) {
@@ -1908,7 +1990,7 @@ export async function dispatchToProject(
           }
           const hit = noProgress?.onToolResult(id, isError, text);
           if (hit) onNoProgress(hit);
-          watch?.onToolResult(id, isError);
+          watch?.onToolResult(id, isError, mainThread);
           planWatch?.onToolResult(id, isError);
           guard?.onToolResult(id, isError);
         },
@@ -1918,7 +2000,7 @@ export async function dispatchToProject(
         // A big run's guard has no opinion (it only measures at the end): it is not a steer.
         contextSteer:
           watch || planWatch || steering
-            ? (tool, input, call) => planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call))
+            ? (tool, input, call) => (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
             : undefined,
         onTurnComplete: (result) => {
           lastActivityAt = now();
@@ -2016,8 +2098,8 @@ export async function dispatchToProject(
           noteRegistry(() => deps.registry.noteActivity(session.id, label, now()));
         },
       },
-      profileDeps(providerCfg, "dispatch", {
-        ...(opts.size ? { orderSize: opts.size } : {}),
+      {
+        ...selectedRunDeps,
         ...(requestedOwnWork === "codex" && worker === "subscription" ? { requestedProvider: requestedOwnWork } : {}),
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },
@@ -2039,11 +2121,11 @@ export async function dispatchToProject(
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
         mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
-        ...(teamAgents ? { agents: teamAgents } : {}),
+        ...(teamAgents ? { agents: { ...selectedRunDeps.agents, ...teamAgents } } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),
         ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true, ...(customerSandboxOpt ? { sandbox: customerSandboxOpt } : {}) } : {}),
-      }),
+      },
     );
     runRef = run;
     // The registry's handle delivers a brief's cause with it (spec §4.2), like the pipeline's own.
@@ -2361,10 +2443,10 @@ export async function dispatchToProject(
         let work: Promise<unknown> | undefined;
         if (atCheckpoint && armed) {
           const target: SessionInfo = { ...(entry ?? session), sdkSessionId: sid };
-          const at = { ...handoffDeps, decision: armed.decision, boundary: "checkpoint" as const, next: () => "the task continues in a fresh session" };
+          const at = { ...handoffDeps, ...(armed.transition ? { requireContinuity: true } : {}), decision: armed.decision, boundary: "checkpoint" as const, next: () => sizeEnd?.requeue ? "re-queued as big — it runs again with the full flow: plan first" : "the task continues in a fresh session" };
           // The worker wrote its note in its own context — no extra handoff turn, unless it did not.
           work = noteStamp(folder) !== noteAtArm ? Promise.resolve(completeHandoff(target, policy, at, { before: noteAtArm, occupancy: armed.occupancy })) : handoff(target, policy, at);
-          continuation = continuationBrief(task);
+          if (!sizeEnd?.requeue) continuation = continuationBrief(task);
         } else if (entry && result.ok && sid) {
           const sig = measureGate(sid, policy);
           const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
@@ -2504,6 +2586,9 @@ export async function dispatchToProject(
     );
   }
   return `dispatched to ${name} — running in the background with no time limit; its output streams to the operator, you get a progress digest every few minutes, and you will receive its result as a follow-up message when it ends.`;
+  } finally {
+    if (reservePreparation) preparing.delete(folder);
+  }
 }
 
 /** The `lane` / `kind` arguments of the `dispatch` and `todo` tools (ADR-0057). */

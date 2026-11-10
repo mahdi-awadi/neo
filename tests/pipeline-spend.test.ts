@@ -149,6 +149,8 @@ test("C.5 a resumed project session records (gap, hit) from the stream's first c
     const f = liveFake();
     const h = harness(f.start);
     const opened = await handleMessage(`/open ${dir} start`, 5, h.base);
+    // The fake SDK emits the real launch provenance before the finished session is resumed.
+    f.runs[0]!.h.onEvent?.("worker_context_launch", { sdkSessionId: "sdk-1", provider: f.runs[0]!.d.provider, model: f.runs[0]!.d.model, effort: f.runs[0]!.d.effort, orderSize: f.runs[0]!.d.orderSize, contextTokens: f.runs[0]!.d.contextTokens });
     f.runs[0]!.finish(ok("sdk-1"));
     await opened!.done;
     await tick();

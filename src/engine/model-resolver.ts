@@ -255,6 +255,7 @@ function applyPatch(selection: ModelSelection, provider: WorkerModelProvider, pa
 
 export function resolveModelSelection(provider: Provider | undefined, selection: ModelSelection): ResolvedModelSelection {
   const key = sdkProvider(provider);
+  if (key === "subscription" && !["low", "medium", "high", "xhigh", "max"].includes(selection.effort ?? "")) selection = { ...selection, effort: "high" };
   const model = selection.model?.trim();
   if (!model) return { provider: key, effort: selection.effort, changed: false };
   const rule = SDK_COMPATIBILITY[key].modelRules.find((r) => r.match.test(model));

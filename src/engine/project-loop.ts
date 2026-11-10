@@ -4,7 +4,7 @@
 // goal between iterations. Escalations are AUTO-DENIED: an autonomous loop can read/edit/test/
 // commit, but never push/deploy/rm — those still need a human. This is the safe shape for
 // "Neo works while you sleep" (docs/loops.md).
-import { runLoop, type LoopOutcome } from "./loop-runner";
+import { runLoop, type LoopOutcome, type ResumeGateResult } from "./loop-runner";
 import { makeGoalCheck, type Goal, type GoalCheck } from "./goal";
 import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 import type { Order } from "../types";
@@ -47,7 +47,7 @@ export interface ProjectLoopOpts {
   /** Never resume across iterations — each one starts a fresh session (judge/report loops). */
   freshSession?: boolean;
   /** Resume gate (context policy); wired by the caller so this module stays config-free. */
-  gateResume?: (resumeId: string) => Promise<string | undefined>;
+  gateResume?: (resumeId: string, target?: RunDeps) => Promise<ResumeGateResult>;
   /** Builds each iteration's `order.task` from the loop prompt. Default `loopBrief`. */
   brief?: (prompt: string) => string;
   /** What each iteration is booked as (W4 §4.5): source `loop`/`secretary`, background, the loop run id. */
@@ -71,6 +71,7 @@ export async function runProjectLoop(
   const run = deps.run ?? runOrder;
   const check = deps.check ?? makeGoalCheck(opts.goal, { cwd: opts.folder, run, ...(opts.onEvent ? { onEvent: opts.onEvent } : {}), ...(opts.spendLabels ? { spend: { ...opts.spendLabels, source: "judge" as const } } : {}) });
   let lastProvider: RunDeps["provider"];
+  let prepared: RunDeps | undefined;
 
   return runLoop({
     maxIterations: opts.bounds.maxIterations,
@@ -79,9 +80,14 @@ export async function runProjectLoop(
     shouldStop: opts.shouldStop,
     onProgress: opts.onProgress,
     check,
-    gateResume: opts.freshSession ? async () => undefined : opts.gateResume,
+    gateResume: async (id) => {
+      prepared = { ...(opts.resolveRunDeps?.() ?? opts.runDeps) };
+      if (opts.freshSession || (lastProvider !== undefined && lastProvider !== (prepared.provider ?? "subscription"))) return undefined;
+      return opts.gateResume ? opts.gateResume(id, prepared) : id;
+    },
     iterate: async (resumeId) => {
-      const current = { ...(opts.resolveRunDeps?.() ?? opts.runDeps) };
+      const current = prepared ?? { ...(opts.resolveRunDeps?.() ?? opts.runDeps) };
+      prepared = undefined;
       const provider = current.provider ?? "subscription";
       delete current.resume;
       const safeResume = lastProvider === provider ? resumeId : undefined;
@@ -108,8 +114,8 @@ export async function runProjectLoop(
           ...(opts.onPreCompact ? { onPreCompact: opts.onPreCompact } : {}),
           ...(opts.onCompacted ? { onCompacted: opts.onCompacted } : {}),
           onEscalation: async () => "deny", // autonomous loop never does risky/irreversible ops
-          // Only the instruction check's event leaves a loop run (ADR-0094); the loop's other run events stay out.
-          ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed") opts.onEvent!(kind, data); } } : {}),
+          // Persist instruction checks and session capability facts needed by the next resume gate.
+          ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed" || kind === "worker_context_launch" || kind === "worker_context_window") opts.onEvent!(kind, data); } } : {}),
         },
         { ...current, ...(safeResume ? { resume: safeResume } : {}) },
       );

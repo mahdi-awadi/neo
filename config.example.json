@@ -8,7 +8,7 @@
   "// providers.ownWork": "May also be \"codex\" to run operator work through the OpenAI Codex SDK.",
   "subscriptionInteractiveReservePct": 0.2,
 
-  "// models": "Which model workers run. PIN REAL IDS, not the tier aliases: an alias means \"whatever that family points at now\" and moves under you on a release. Aliases below are only a spelling — the engine expands them to ids before the SDK sees them. `default` applies to every launch path that names no model of its own; NEO_WORKER_MODEL overrides it. `[1m]` is the 1M-context tag.",
+  "// models": "Which model workers run. PIN REAL IDS, not the tier aliases: an alias means \"whatever that family points at now\" and moves under you on a release. Aliases below are only a spelling — the engine expands them to ids before the SDK sees them. `default` is the unsized fallback; configured size/path and shipped size/role models take precedence. NEO_WORKER_MODEL overrides that fallback. `[1m]` is the 1M-context tag.",
   "models": {
     "default": "claude-opus-5-5",
     "aliases": {
@@ -35,6 +35,7 @@
   "// decisionsChatId": "Telegram chat/group id for the unmuted Decisions channel (blocking questions, escalations, failures). Also settable via DECISIONS_CHAT_ID. Unset → decisions post to the admin DM but stay tracked + reminded.",
   "// secretaryCron": "Digest cadence for the opt-in secretary loop (server-local cron). Default every 2h, 08:00-22:00. Turn the loop on with /loop secretary on.",
   "// secretaryStaleHours": "A decision waiting longer than this many hours is flagged STALE (an escalation) in the digest. Default 24.",
+  "// workers.bySize": "Optional Claude cost overrides, e.g. workers.dispatch.bySize.quick={model:sonnet,effort:medium}. Precedence per field: caller > configured bySize > configured path > shipped size > shipped role/model. Quick/standard leads use Sonnet, big leads Opus; unsized retains models.default. Shipped cost defaults are resolved separately, not copied into path override objects.",
   "// workers.secretary": "Run the secretary digest on a specific model, e.g. \"workers\": { \"secretary\": { \"model\": \"claude-opus-5-5\" } }. Omit it to take models.default.",
 
   "dispatchStallMs": 300000,

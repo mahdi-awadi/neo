@@ -1,3 +1,4 @@
+import { profileDeps } from "../src/engine/worker-profile";
 import { AUTO_MEMORY_DEFAULTS, CORRECTIONS_DEFAULTS } from "../src/engine/learn-cfg";
 import { HISTORY_DEFAULTS } from "../src/engine/history/defaults";
 import { BACKUP_DEFAULTS } from "../src/engine/backup/cfg";
@@ -271,19 +272,17 @@ test("worker profiles: per-path overrides merge from config.json over inherit-ev
   writeFileSync(join(d, "config.json"), JSON.stringify({ workers: { handoff: { model: "haiku", effort: "low" } }, workerEnv: { MAX_MCP_OUTPUT_TOKENS: "12000" } }));
   const cfg = loadConfig(d);
   expect(cfg.workers.handoff.model).toBe("haiku");      // file override wins for that path
-  expect(cfg.workers.company.effort).toBe("low");       // existing code behavior, now a default
+  expect(cfg.workers.company.effort).toBeUndefined(); // shipped role effort is resolved separately
   expect(cfg.workers.dispatch).toEqual({});             // code-writing paths inherit everything
   expect(cfg.workerEnv.MAX_MCP_OUTPUT_TOKENS).toBe("12000");
 });
 
-test("worker profiles: QUALITY INVARIANT — absent config changes no worker's model/effort/skills", () => {
+test("worker profiles: shipped cost defaults stay out of explicit configured overrides", () => {
   const cfg = loadConfig(dir());
-  // Only the two effort:"low" behaviors that already exist in code move into config; every
-  // other path (all code-writing paths included) stays empty and so takes `models.default`
-  // (ADR-0005) — a path names a model only to DIFFER from the pinned default.
+  // Cost defaults belong to the resolver so they cannot masquerade as configured path overrides.
   expect(cfg.workers).toEqual({
-    company: { effort: "low" }, project: {}, dispatch: {}, loop: {},
-    judge: {}, ingress: { effort: "low" }, handoff: {}, secretary: {}, consult: {}, review: {},
+    company: {}, project: {}, dispatch: {}, loop: {},
+    judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {},
   });
   expect(cfg.workerEnv).toEqual({});
 });
@@ -753,7 +752,7 @@ test("workers: the new profile fields are validated, other fields pass through",
   const w = loadConfig(d).workers;
   expect(w.dispatch).toEqual({ model: "opus", subagentCacheTtl: "1h", maxConcurrentSubagents: 0, taskBudgetTokens: 5000 });
   expect(w.loop).toEqual({});
-  expect(w.company).toEqual({ effort: "low" });
+  expect(w.company).toEqual({});
 });
 
 test("contextPolicy.maxTurns defaults to 100 (it counts responses); an explicit 200 is kept", () => {
@@ -815,4 +814,28 @@ test("malformed provided workerContext shapes fail closed while absence keeps sh
     expect(loadConfig(d).workerContext).toEqual({ defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 });
   }
   expect(loadConfig(dir()).workerContext.bigTokens).toBe(1000000);
+});
+
+test("worker bySize validates size model and effort independently while preserving W4 fields", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workers: { dispatch: { model: "haiku", effort: "ultra", maxConcurrentSubagents: 2, subagentCacheTtl: "1h", bySize: { quick: { model: "sonnet", effort: "medium" }, standard: { model: "  ", effort: "ultra" }, big: { effort: "max" }, giant: { model: "haiku" } } } } }));
+  expect(loadConfig(d).workers.dispatch).toEqual({ model: "haiku", maxConcurrentSubagents: 2, subagentCacheTtl: "1h", bySize: { quick: { model: "sonnet", effort: "medium" }, standard: {}, big: { effort: "max" } } });
+});
+
+
+test("loaded profile overrides preserve per-field size precedence and unrelated worker controls", () => {
+  const cases = [
+    { override: {}, tier: "sonnet", effort: "medium" },
+    { override: { model: "haiku" }, tier: "haiku", effort: "medium" },
+    { override: { effort: "max" }, tier: "sonnet", effort: "max" },
+    { override: { model: "haiku", effort: "low", bySize: { quick: { effort: "high" } } }, tier: "haiku", effort: "high" },
+    { override: { model: "haiku", effort: "low", bySize: { quick: { model: "opus" } } }, tier: "opus", effort: "low" },
+  ];
+  for (const { override, tier, effort } of cases) {
+    const d = dir();
+    writeFileSync(join(d, "config.json"), JSON.stringify({ workers: { dispatch: { ...override, skills: [], maxTurns: 9, subagentCacheTtl: "1h", maxConcurrentSubagents: 2, taskBudgetTokens: 50000 } } }));
+    const cfg = loadConfig(d);
+    const selected = profileDeps(cfg, "dispatch", { orderSize: "quick" });
+    expect(selected).toMatchObject({ model: cfg.models.aliases[tier], effort, skills: [], maxTurns: 9, subagentCacheTtl: "1h", maxConcurrentSubagents: 2, taskBudgetTokens: 50000 });
+  }
 });

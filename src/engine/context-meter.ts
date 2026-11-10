@@ -40,10 +40,11 @@ export function measureContext(folder: string, sessionId: string, d: MeasureDeps
   } catch {
     f = undefined; // an unreadable journal changes nothing: the transcript answers
   }
-  if (f && f.contextTokens !== undefined) {
+  if (f && f.contextTokens !== undefined && Number.isFinite(f.contextTokens) && f.contextTokens >= 0) {
     const windowTokens = windowTokensFor(f.model, d.windowTokensByModel);
     return {
       occupancy: f.contextTokens / windowTokens,
+      contextTokens: f.contextTokens,
       turns: f.responses,
       ageMs: Math.max(0, now() - f.firstAt),
       idleMs: Math.max(0, now() - f.lastAt),
@@ -90,6 +91,7 @@ export async function measureLive(
     return {
       ...base,
       occupancy: r.totalTokens / r.maxTokens,
+      contextTokens: r.totalTokens,
       windowTokens: r.maxTokens,
       model: r.model,
       source: "live",

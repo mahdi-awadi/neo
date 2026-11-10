@@ -759,3 +759,27 @@ test("IF.19 a loop records only instruction_files_changed from its run events", 
   expect(led.listEvents({ kind: "instruction_files_changed" })).toHaveLength(1);
   expect(led.listEvents({ kind: "session_start" })).toHaveLength(0);
 });
+
+for (const dirty of [false, true]) test(`oversized loop iteration ${dirty ? "holds owned dirty work" : "starts a clean standing-brief iteration"}`, async () => {
+  const folder = mkdtempSync(join(tmpdir(), "neo-loop-transition-"));
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
+  git("init", "-q");
+  writeFileSync(join(folder, "owned.txt"), "initial");
+  git("add", "."); git("commit", "-qm", "fixture");
+  if (dirty) writeFileSync(join(folder, "owned.txt"), "unfinished edits");
+  const store = openLedger(":memory:");
+  const seen: Array<string | undefined> = [];
+  let checks = 0;
+  const out = await startScheduledLoop({ ...remLoop(folder), bounds: { maxIterations: 3 } }, {
+    chatId: 1, reply: () => {}, store, cfg: loopCfg(),
+    spendBook: { sessionFacts: () => ({ contextTokens: 250000, responses: 5, firstAt: Date.now(), lastAt: Date.now(), model: "claude-opus-5-5" }) },
+    check: async () => ({ met: ++checks >= 3, detail: "unfinished" }),
+    run: async (_o, h, d) => {
+      seen.push(d?.resume);
+      h.onEvent?.("worker_context_launch", { sdkSessionId: "old-big-loop", provider: "subscription", orderSize: "big", contextTokens: 1000000, model: d?.model, effort: d?.effort });
+      return okRun("old-big-loop");
+    },
+  });
+  expect(seen).toEqual(dirty ? [undefined] : [undefined, undefined]);
+  expect(out.reason).toBe(dirty ? "stopped" : "goal-met");
+});

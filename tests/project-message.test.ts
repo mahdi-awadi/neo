@@ -207,3 +207,18 @@ test("the rate limit counts the folder, not the session name", async () => {
   live(); // re-opened: registered as "waselni" again or "waselni-2" — the same folder
   expect((await send(deps, "waselni", "two")).text).toContain("1 messages");
 });
+
+test("held transition refuses project_message without recording or reporting delivery", async () => {
+  const { deps, registry, ledger, replies, starts } = setup();
+  const s = registry.add(order(), 0);
+  registry.setStatus(s.id, "idle");
+  registry.setSdkSessionId(s.id, "legacy-large");
+  deps.signals = () => ({ occupancy: 0.25, contextTokens: 250000, turns: 5, ageMs: 0, idleMs: 0 });
+  const result = await send(deps, "waselni", "continue owned work");
+  expect(result.ok).toBe(false);
+  expect(result.text).toContain("not delivered");
+  expect(starts).toEqual([]);
+  expect(replies).toEqual([]);
+  expect(ledger.listEvents({ kind: "project_message" })).toEqual([]);
+  expect(registry.get(s.id)?.sdkSessionId).toBe("legacy-large");
+});

@@ -10,6 +10,7 @@ import { decideContext, checkpointSteer, neoNotePath, type ContextDecision, type
 import { uncommittedIn } from "./dispatch-report";
 
 export interface Armed {
+  transition?: boolean;
   at: number;
   decision: ContextDecision;
   occupancy: number;
@@ -18,10 +19,12 @@ export interface Armed {
 export interface CheckpointWatch {
   /** `mainThread === false` is a helper agent's frame: it reports the helper's own context, so it is ignored. */
   onUsage(model: string | undefined, usage: Record<string, number>, mainThread?: boolean): void;
-  onToolUse(id: string | undefined, name: string, input: unknown): void;
-  onToolResult(id: string | undefined, isError: boolean): void;
+  onToolUse(id: string | undefined, name: string, input: unknown, mainThread?: boolean): void;
+  onToolResult(id: string | undefined, isError: boolean, mainThread?: boolean): void;
   /** The deny reason for this tool call while armed; undefined = no opinion. */
   steer(toolName: string, input: unknown, call?: { id?: string; shellFolder?: string }): string | undefined;
+  /** Ask for a model transition at the same clean safe boundary. */
+  requestHandoff(): void;
   armed(): Armed | undefined;
   disarm(): void;
   /** The latest measured occupancy (undefined until a turn on a known window). */
@@ -84,6 +87,7 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
   let occ: number | undefined;
   let plan: PlanState | undefined;
   let armedState: Armed | undefined;
+  let requested = false;
   const commits = new Set<string | undefined>();
 
   const projected = (): number | undefined => {
@@ -94,16 +98,17 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
 
   // A safe point was just reached: ask the one policy whether to hand off here.
   const checkpoint = (): void => {
-    if (armedState || occ === undefined || o.cfg.checkpointPct >= 1) return;
-    const decision = decideContext({ occupancy: occ, turns: 0, ageMs: 0, idleMs: 0 }, o.cfg, Infinity, { boundary: "checkpoint", projected: projected() });
+    if (armedState || (!requested && (occ === undefined || o.cfg.checkpointPct >= 1))) return;
+    const decision = requested ? { verdict: "handoff" as const, band: "healthy" as const, reason: "model-change" as const } : decideContext({ occupancy: occ!, turns: 0, ageMs: 0, idleMs: 0 }, o.cfg, Infinity, { boundary: "checkpoint", projected: projected() });
     if (decision.verdict !== "handoff") return;
     const dirty = uncommitted(o.folder);
     if (dirty === undefined || dirty.length > 0) return; // not a git repo, or work not yet committed
-    armedState = { at: now(), decision, occupancy: occ };
+    armedState = { at: now(), decision, occupancy: occ ?? 0, ...(requested ? { transition: true } : {}) };
     o.onArm?.(armedState);
   };
 
   return {
+    requestHandoff() { requested = true; checkpoint(); },
     onUsage(model, usage, mainThread) {
       if (mainThread === false) return;
       const windows = o.windows();
@@ -111,7 +116,8 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
       if (!window) return; // a guessed window never drives a checkpoint (ADR-0013)
       occ = ((usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)) / window;
     },
-    onToolUse(id, name, input) {
+    onToolUse(id, name, input, mainThread) {
+      if (mainThread === false) return;
       if (isCommit(name, input)) commits.add(id);
       if (name !== "TodoWrite") return;
       const todos = (input as { todos?: Array<{ status?: string }> } | undefined)?.todos;
@@ -125,13 +131,14 @@ export function createCheckpointWatch(o: CheckpointWatchOpts): CheckpointWatch {
       plan = { ...plan, done, total: todos.length };
       if (done > before) checkpoint();
     },
-    onToolResult(id, isError) {
+    onToolResult(id, isError, mainThread) {
+      if (mainThread === false) return;
       if (!commits.delete(id)) return;
       if (!isError) checkpoint();
     },
     steer(toolName, input, call) {
-      if (!armedState || steerAllows(o.folder, toolName, input, call?.shellFolder)) return undefined;
-      return checkpointSteer(armedState.occupancy, o.folder);
+      if ((!armedState && !requested) || steerAllows(o.folder, toolName, input, call?.shellFolder)) return undefined;
+      return checkpointSteer(armedState?.occupancy ?? occ ?? 0, o.folder);
     },
     armed: () => armedState,
     disarm() {

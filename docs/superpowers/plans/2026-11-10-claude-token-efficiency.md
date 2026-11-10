@@ -63,11 +63,11 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 **Interfaces:** `WorkerProfile.bySize?: Partial<Record<OrderSize, { model?: string; effort?: EffortLevel }>>`; `RunDeps.orderSize` from step 2. `profileDeps` remains the single policy resolver.
 
-- [ ] Write table tests for quick=Sonnet/medium, standard=Sonnet/high, big=Opus/high, planner=Opus/max and review=Opus/high, plus explicit call/path/size overrides and unsized 200k behavior.
-- [ ] Add failures for a model-only config retaining explicit effort, invalid effort, customer firewall, native Codex behavior and governed fallback preserving authentication/environment.
-- [ ] Run focused tests red; implement precedence from spec without leaking shipped defaults into the explicit-override tier. Preserve profile skills, bounds and W4 controls when merging.
-- [ ] Add escalation tests: missing-size/wasRunning fallback alone does not authorize 1M; genuine quick/standard-to-big escalation requests an existing safe continuation and relaunches on Opus; dirty work defers safely. Confirm SDK receives effective model/effort and no live query is switched mid-run.
-- [ ] Run focused tests and typecheck; commit `feat: select Claude lead model and effort by order size`.
+- [x] Write table tests for quick=Sonnet/medium, standard=Sonnet/high, big=Opus/high, planner=Opus/max and review=Opus/high, plus explicit call/path/size overrides and unsized 200k behavior.
+- [x] Add failures for a model-only config retaining explicit effort, invalid effort, customer firewall, native Codex behavior and governed fallback preserving authentication/environment.
+- [x] Run focused tests red; implement precedence from spec without leaking shipped defaults into the explicit-override tier. Preserve profile skills, bounds and W4 controls when merging.
+- [x] Add escalation tests: missing-size/wasRunning fallback alone does not authorize 1M; genuine quick/standard-to-big escalation requests an existing safe continuation and relaunches on Opus; dirty work defers safely. Confirm SDK receives effective model/effort and no live query is switched mid-run.
+- [x] Run focused tests and typecheck; commit `feat: select Claude lead model and effort by order size`.
 
 ### Step 4 — Absolute 200k checkpoint with existing continuity
 
@@ -178,3 +178,5 @@ Preparation checkpoint `4ca66c9` preserves the reviewed pre-existing auth and go
 Step 1 final carrier/audit/cleanup fixtures: 31 pass, 0 fail, 1,357 assertions, `/tmp/neo-efficiency-step1-final.log`. These establish fixture behavior and rule-carrier contracts, not paired live replay equivalence.
 
 Step 2 local context checkpoint: focused 200/200, runner-context 27/27, authentication 10/10, checkpoint integration 7/7 and warm big handoff 1/1; completed typecheck exit 0. Logs `/tmp/neo-efficiency-step2-{focused,fallback,auth,checkpoint-integration,handoff,typecheck}.log` include actual SDK-option captures; these are not a live model probe. Installed CLI 2.1.319/SDK 0.3.316 boolean handling confirms `1` disables 1M and `0` does not. Session-reported facts and trusted same-session launch authorization use separate existing metadata keys; no schema migration. Fresh dispatches now see observed SDK windows during their turns. This checkpoint MUST NOT be activated until step 3 implements the tracked capability/model transition guards; existing oversized legacy sessions require verified warm notes before a later controlled reload.
+
+Step 3 review repaired strict note persistence, unknown legacy context, false zero measurements, effective forced-big model selection, delayed handoff duplication, concurrent launch ownership and late draining refusal. Isolated HOME avoids operator-home fixture writes without filtering assertions. Stable affected 29-file cohort: 702 passed and two fixture-provenance failures, subsequently corrected with 98/98 across those files. Dispatch/queue/checkpoint/runner cohort: 266/266; additional deferred concurrency cohort: 24/24. Final typecheck and planner disposition are recorded with the commit evidence. These are local checks; no SDK runtime activation or restart was performed.

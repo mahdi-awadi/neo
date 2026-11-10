@@ -16,7 +16,7 @@ const facts = (over: Partial<ContextFacts> = {}): ContextFacts => ({
 
 test("C.1 journal: occupancy is context tokens over the window, turns are responses, age and idle from the entries", () => {
   const m = measureContext("/p", "s1", { facts: () => facts(), windowTokensByModel: { [OPUS]: 1_000_000 }, now: () => NOW });
-  expect(m).toEqual({ occupancy: 0.25, turns: 12, ageMs: 3_600_000, idleMs: 60_000, windowTokens: 1_000_000, model: OPUS, source: "journal" });
+  expect(m).toEqual({ contextTokens: 250000, occupancy: 0.25, turns: 12, ageMs: 3_600_000, idleMs: 60_000, windowTokens: 1_000_000, model: OPUS, source: "journal" });
 });
 
 test("journal on a guessed window says windowKnown false", () => {
@@ -64,7 +64,7 @@ const reading: LiveContext = { totalTokens: 500_000, maxTokens: 1_000_000, perce
 
 test("C.3 measureLive success: live occupancy and window, categories kept, turns from the fallback", async () => {
   const m = await measureLive(async () => reading, base, 1000);
-  expect(m).toEqual({ occupancy: 0.5, turns: 7, ageMs: 10, idleMs: 20, windowTokens: 1_000_000, model: OPUS, source: "live", categories: { messages: 400_000 } });
+  expect(m).toEqual({ contextTokens: 500000, occupancy: 0.5, turns: 7, ageMs: 10, idleMs: 20, windowTokens: 1_000_000, model: OPUS, source: "live", categories: { messages: 400_000 } });
 });
 
 test("C.3 measureLive timeout gives the fallback, reports once, and a late answer is never live", async () => {

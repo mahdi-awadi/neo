@@ -201,8 +201,8 @@ export interface RunHandlers {
    *  usage, each tool call, and each tool result. Observers only — never change the run. */
   onUsage?: (model: string | undefined, usage: Record<string, number>, mainThread?: boolean) => void;
   /** `shellFolder`: the folder the call's shell was in (ADR-0092); the project folder when the CLI did not say. */
-  onToolUse?: (id: string | undefined, name: string, input: unknown, shellFolder?: string) => void;
-  onToolResult?: (id: string | undefined, isError: boolean, text?: string) => void;
+  onToolUse?: (id: string | undefined, name: string, input: unknown, shellFolder?: string, mainThread?: boolean) => void;
+  onToolResult?: (id: string | undefined, isError: boolean, text?: string, mainThread?: boolean) => void;
   /** An SDK `task_*` system message (ADR-0058): the task the CLI runs a tool call as. */
   onTask?: (m: Record<string, unknown>) => void;
   /** Consulted by the governor hook BEFORE the governor: a returned reason DENIES the tool call with
@@ -887,9 +887,9 @@ function sdkOptions(
 function withShellFolders(handlers: RunHandlers, shells: ShellFolderLog, projectFolder: string): RunHandlers {
   return {
     ...handlers,
-    onToolUse: (id, name, input) => handlers.onToolUse?.(id, name, input, shells.of(id) ?? projectFolder),
-    onToolResult: (id, isError, text) => {
-      handlers.onToolResult?.(id, isError, text);
+    onToolUse: (id, name, input, _shellFolder, mainThread) => handlers.onToolUse?.(id, name, input, shells.of(id) ?? projectFolder, mainThread),
+    onToolResult: (id, isError, text, mainThread) => {
+      handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
     },
   };
@@ -1050,7 +1050,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
       if (sessionId && !launchReported) {
         launchReported = true;
         const big = deps.orderSize === "big" && deps.contextTokens === 1000000;
-        handlers.onEvent?.("worker_context_launch", { sdkSessionId: sessionId, orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 });
+        handlers.onEvent?.("worker_context_launch", { sdkSessionId: sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: big ? "big" : "ordinary", contextTokens: big ? 1000000 : 200000 });
       }
 
       if (msg.type === "system" && msg.subtype === "init" && deps.claudeAuth && typeof msg.apiKeySource === "string") {
@@ -1076,7 +1076,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
               handlers.onMessage(b.text.trim(), "text");
             } else if (b?.type === "tool_use" && typeof b.name === "string") {
               const name = b.name;
-              observe(() => handlers.onToolUse?.(b.id, name, b.input));
+              observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, typeof msg.parent_tool_use_id !== "string"));
               const short = b.name.startsWith("mcp__") ? b.name.split("__").pop() ?? b.name : b.name;
               if (typeof b.id === "string") toolShortById.set(b.id, short);
               handlers.onActivity?.(activityLabel(name, b.input));
@@ -1093,7 +1093,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
         if (Array.isArray(content)) {
           for (const b of content as Array<{ type?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }>) {
             if (b?.type !== "tool_result") continue;
-            observe(() => handlers.onToolResult?.(b.tool_use_id, b.is_error === true, typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "")));
+            observe(() => handlers.onToolResult?.(b.tool_use_id, b.is_error === true, typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? ""), typeof msg.parent_tool_use_id !== "string"));
             const short = b.tool_use_id ? toolShortById.get(b.tool_use_id) : undefined;
             if (short && HELPER_SPAWN_TOOLS.has(short) && toolResultText(b.content).startsWith(SUBAGENT_REFUSED_PREFIX)) {
               observe(() => handlers.onEvent?.("subagent_refused", { tool: short }));
@@ -1981,13 +1981,13 @@ function startClaudeOrder(
   };
   const tracked: RunHandlers = {
     ...handlers,
-    onToolUse: (id, name, input) => {
+    onToolUse: (id, name, input, _shellFolder, mainThread) => {
       toolCalls.onToolUse(id, name, input);
-      handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder);
+      handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder, mainThread);
     },
-    onToolResult: (id, isError, text) => {
+    onToolResult: (id, isError, text, mainThread) => {
       toolCalls.onToolResult(id, text);
-      handlers.onToolResult?.(id, isError, text);
+      handlers.onToolResult?.(id, isError, text, mainThread);
       shells.drop(id);
     },
     onTask: (m) => {

@@ -1,3 +1,4 @@
+import { runConfig } from "../src/engine/session-runner";
 import { test, expect } from "bun:test";
 import { profileDeps } from "../src/engine/worker-profile";
 import { configureWorkerNetwork, DEFAULT_WORKER_NETWORK_CFG } from "../src/engine/worker-network";
@@ -32,7 +33,7 @@ test("call-site base wins over the profile and keeps unrelated fields", () => {
 
 test("empty profile + empty env adds only the planner and implementer subagents (ADR-0063, ADR-0083); a path without one adds nothing", () => {
   const d = profileDeps({ workers: cfg.workers, workerEnv: {} }, "dispatch");
-  expect(Object.keys(d)).toEqual(["workerPath", "instructionFiles", "contextTokens", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
+  expect(Object.keys(d)).toEqual(["workerPath", "effort", "instructionFiles", "contextTokens", "agents"]); // the guard is the fail-closed dispatch default (ADR-0094)
   expect((d.agents as Record<string, { model?: string; effort?: string }>).planner).toMatchObject({ model: "opus", effort: "max" });
   expect(Object.keys(d.agents as object)).toEqual(["planner", "implementer"]);
   expect(profileDeps({ workers: cfg.workers, workerEnv: {} }, "judge").agents).toBeUndefined();
@@ -350,5 +351,60 @@ test("context policy selects explicit big capability and bounds helper windows b
   expect(big.agents?.implementer?.autoCompactWindow).toBe(200_000);
   for (const orderSize of [undefined, "quick", "standard"] as const) {
     expect(profileDeps(contextCfg, "dispatch", { orderSize }).contextTokens).toBe(200_000);
+  }
+});
+
+test("Claude size defaults are resolved per field without becoming configured path overrides", () => {
+  const empty = { ...pinned, workers: { ...pinned.workers, dispatch: {}, project: {}, loop: {} } };
+  for (const path of ["dispatch", "project", "loop"] as const) {
+    for (const [orderSize, tier, effort] of [["quick", "sonnet", "medium"], ["standard", "sonnet", "high"], ["big", "opus", "high"]] as const) {
+      const d = profileDeps(empty, path, { orderSize });
+      expect(d).toMatchObject({ model: pinned.models.aliases[tier], effort });
+    }
+  }
+  expect(profileDeps(empty, "dispatch")).toMatchObject({ model: pinned.models.default, effort: "high" });
+  const configured = { ...empty, workers: { ...empty.workers, dispatch: { model: "haiku", effort: "low" as const, bySize: { quick: { model: "sonnet", effort: "medium" as const } } } } };
+  expect(profileDeps(configured, "dispatch", { orderSize: "quick" })).toMatchObject({ model: pinned.models.aliases.sonnet, effort: "medium" });
+  expect(profileDeps(configured, "dispatch", { orderSize: "standard" })).toMatchObject({ model: pinned.models.aliases.haiku, effort: "low" });
+  expect(profileDeps(configured, "dispatch", { orderSize: "quick", model: "opus", effort: "max" })).toMatchObject({ model: pinned.models.aliases.opus, effort: "max" });
+  const modelOnly = { ...empty, workers: { ...empty.workers, dispatch: { model: "haiku" } } };
+  expect(profileDeps(modelOnly, "dispatch", { orderSize: "quick" })).toMatchObject({ model: pinned.models.aliases.haiku, effort: "medium" });
+  const effortOnly = { ...empty, workers: { ...empty.workers, dispatch: { effort: "max" as const } } };
+  expect(profileDeps(effortOnly, "dispatch", { orderSize: "quick" })).toMatchObject({ model: pinned.models.aliases.sonnet, effort: "max" });
+});
+
+test("all Claude paths receive explicit role effort and review keeps Opus", () => {
+  const empty = { ...pinned, workers: Object.fromEntries(Object.keys(pinned.workers).map((path) => [path, {}])) as typeof pinned.workers };
+  for (const path of Object.keys(empty.workers) as Array<keyof typeof empty.workers>) {
+    expect(profileDeps(empty, path).effort).toBe(path === "company" || path === "ingress" ? "low" : "high");
+  }
+  const d = profileDeps({ ...empty, models: { ...pinned.models, default: pinned.models.aliases.sonnet } }, "review");
+  expect(d).toMatchObject({ model: pinned.models.aliases.opus, effort: "high" });
+  expect(profileDeps(empty, "dispatch", { orderSize: "big" }).agents?.planner).toMatchObject({ model: pinned.models.aliases.opus, effort: "max" });
+});
+
+
+test("native Codex ignores Claude size costs while governed Claude fallback receives them", () => {
+  const empty = { ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const }, workers: { ...pinned.workers, project: {}, dispatch: {}, consult: {} } };
+  const native = profileDeps(empty, "project", { orderSize: "quick" });
+  expect(native.provider).toBe("codex");
+  expect(native.model).toBeUndefined();
+  expect(native.effort).toBeUndefined();
+  const governed = profileDeps(empty, "dispatch", { orderSize: "quick", lane: { kind: "read-only", projectFolder: "/tmp" } });
+  expect(governed).toMatchObject({ provider: "subscription", model: pinned.models.aliases.sonnet, effort: "medium" });
+});
+
+test("effective big workflow may lower its query capability without losing the big model policy", () => {
+  const empty = { ...pinned, workers: { ...pinned.workers, dispatch: {} } };
+  const lowered = profileDeps(empty, "dispatch", { orderSize: "big", contextTokens: 200000 });
+  expect(lowered).toMatchObject({ model: pinned.models.aliases.opus, effort: "high", contextTokens: 200000 });
+  expect(lowered.agents?.planner.autoCompactWindow).toBe(200000);
+  const options = runConfig(lowered);
+  expect(options.model).toBe(pinned.models.aliases.opus.replace(/\[1m\]$/i, ""));
+  expect(options.effort).toBe("high");
+  expect((options.env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
+  expect(profileDeps(empty, "dispatch", { orderSize: "big" }).contextTokens).toBe(1000000);
+  for (const orderSize of [undefined, "quick", "standard"] as const) {
+    expect(profileDeps(empty, "dispatch", { orderSize, contextTokens: 1000000 }).contextTokens).toBe(200000);
   }
 });

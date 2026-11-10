@@ -704,7 +704,8 @@ test("runConfig forwards model/skills/maxTurns and merges env over process.env",
 });
 
 test("runConfig omits optional unset keys and always enforces ordinary Claude context", () => {
-  expect(Object.keys(runConfig({}))).toEqual(["env"]);
+  expect(Object.keys(runConfig({}))).toEqual(["effort", "env"]);
+  expect(runConfig({}).effort).toBe("high");
   expect((runConfig({}).env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
 });
 

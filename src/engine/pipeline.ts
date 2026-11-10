@@ -23,6 +23,7 @@ import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type Dispat
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
+  workerSelection, sessionWorkerSelection, decideWorkerTransition,
   journalFacts,
   contextWindows,
   recordSessionWindow,
@@ -298,7 +299,7 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
  *  resume), and — on "keep" — the OLD transcript's line count at that same moment, so the caller can
  *  later scan only the lines a resume appends and find its first (not just its last) post-resume
  *  assistant turn (see firstAssistantCacheReadAfter). Waits for the folder's in-flight handoff first.
- *  Never throws (fail open = keep the id, no preLines). */
+ *  Never throws. An unavailable selection or required unsafe transition holds delivery. */
 async function applyContextPolicy(
   folder: string,
   sessionInfo: SessionInfo | undefined,
@@ -308,18 +309,32 @@ async function applyContextPolicy(
   /** The resume id as it is NOW. Read again after waiting out an in-flight handoff: that handoff
    *  clears the id, and measuring the stale one would run a second, context-free handoff. */
   current: () => string | undefined,
-): Promise<{ resumeId: string; idleMs: number; preLines?: number }> {
-  if (!resumeId) return { resumeId: "", idleMs: 0 };
-  // A handoff that outlived its hold may still own the session: start fresh, touch nothing.
-  if ((await awaitHandoff(folder)) === "timed-out") return { resumeId: "", idleMs: 0 };
-  resumeId = current() ?? "";
+  targetDeps: RunDeps,
+): Promise<{ resumeId: string; idleMs: number; preLines?: number; held?: boolean }> {
   if (!resumeId) return { resumeId: "", idleMs: 0 };
   try {
+    // A handoff that outlived its hold may still own the session: hold delivery, touch nothing.
+    if ((await awaitHandoff(folder)) === "timed-out") return { resumeId, idleMs: 0, held: true };
+    resumeId = current() ?? "";
+    if (!resumeId) return { resumeId: "", idleMs: 0 };
     const policy = deps.cfg.contextPolicy;
     const sig = measureSession(deps, folder, resumeId);
     const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
-    const decision = decideContext(sig, policy, ttlMs, { boundary: "resume" });
-    if (decision.verdict === "keep" || handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId })) {
+    const previous = sessionWorkerSelection(deps.ledger, resumeId);
+    const targetSelection = workerSelection(targetDeps);
+    const transition = decideWorkerTransition({
+      previous, target: targetSelection,
+      measuredContextTokens: sig.contextTokens, active: false,
+      safe: true,
+      canResumeOldForHandoff: previous !== undefined,
+    });
+    if (transition.kind === "wait") return { resumeId, idleMs: sig.idleMs, held: true };
+    const decision: ContextDecision = transition.kind === "handoff"
+      ? { verdict: "handoff", band: "healthy", reason: transition.reason }
+      : decideContext(sig, policy, ttlMs, { boundary: "resume" });
+    const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId });
+    if (deferred && transition.kind === "handoff") return { resumeId, idleMs: sig.idleMs, held: true };
+    if (decision.verdict === "keep" || deferred) {
       const lineCount = deps.lineCount ?? transcriptLineCount;
       const preLines = lineCount(folder, resumeId);
       return { resumeId, idleMs: sig.idleMs, preLines };
@@ -345,13 +360,15 @@ async function applyContextPolicy(
       registry: deps.registry,
       ledger: deps.ledger,
       runDeps: profileDeps(deps.cfg, "handoff", { instructionFiles: null, restrictedWorkerNetwork: target.customerDriven === true || target.lane?.customer === true || target.order.source === "customer" }),
+      ...(transition.kind === "handoff" ? { requireContinuity: true } : {}),
       decision,
       boundary: "resume",
       notify,
     });
+    if (transition.kind === "handoff" && current()) return { resumeId, idleMs: sig.idleMs, held: true };
     return { resumeId: "", idleMs: 0 };
   } catch {
-    return { resumeId, idleMs: 0 }; // fail open
+    return { resumeId, idleMs: 0, held: true }; // selection/measurement failures cannot authorize an incompatible launch
   }
 }
 
@@ -437,12 +454,15 @@ export async function handleMessage(
       },
       closingNotice: (name, why) => deps.reply(chatId, `⏳ ${name} ${why} — your message will follow`),
       onResume: async (live) => {
-        if (oneShot) registry.clearFocus(chatId);
         await deps.reply(chatId, `↩︎ resuming ${live.name}…`, undefined, undefined, { kind: "ack" });
       },
     });
     if (out.kind === "refused") {
       await deps.reply(chatId, out.text);
+      return null;
+    }
+    if (out.kind === "held") {
+      await deps.reply(chatId, "⏸ worker transition held — your message was not delivered; the existing session and focus are preserved");
       return null;
     }
     if (out.kind === "closing") {
@@ -463,6 +483,7 @@ export async function handleMessage(
       await deps.reply(chatId, `↩︎ queued for ${out.live.name} (${when}) — ${describeSession(registry, out.live, now(), deps.cfg.liveness)}`, undefined, undefined, { kind: "ack" });
       return null;
     }
+    if (oneShot) registry.clearFocus(chatId);
     return out.run;
   }
 
@@ -491,12 +512,21 @@ export async function handleMessage(
   //    held by a reserve that exists to serve it.
 
   // 5. Resume a prior session for this folder/chat, if one was recorded.
+  const targetDeps = profileDeps(deps.cfg, "project");
   const priorResume = ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork);
   const gate = priorResume
     ? await applyContextPolicy(parsed.folder, undefined, priorResume, deps, (t, pr) => void deps.reply(chatId, t, undefined, pr), () =>
         ledger.lastSessionFor(parsed.folder, parsed.chatId, deps.cfg.providers?.ownWork),
+        targetDeps,
       )
     : { resumeId: "", idleMs: 0 };
+  if (gate.held) {
+    const text = deps.todo
+      ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
+      : "⏸ worker transition held — this order was not delivered; the existing session is preserved";
+    await deps.reply(chatId, text);
+    return null;
+  }
   const resume = gate.resumeId;
 
   ledger.recordOrder(parsed, cause ? { cause } : undefined);
@@ -513,12 +543,12 @@ export async function handleMessage(
     deps,
     now,
     start,
-    profileDeps(deps.cfg, "project", {
+    { ...targetDeps,
       resume: resume || undefined,
       codexDockerSocket: deps.cfg.projects?.[session.name]?.codexDockerSocket,
       codexNetworkDomains: parsed.source === "customer" ? undefined : deps.cfg.projects?.[session.name]?.codexNetworkDomains,
       mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true }),
-    }),
+    },
     gate.idleMs,
     gate.preLines,
     cause,
@@ -531,6 +561,7 @@ export async function handleMessage(
 export type DeliverOutcome =
   | { kind: "steered"; live: SessionInfo; midTurn: boolean }
   | { kind: "resumed"; live: SessionInfo; run: Promise<SessionRun> }
+  | { kind: "held"; live: SessionInfo }
   | { kind: "closing" }
   | { kind: "reopening"; live: SessionInfo }
   /** A customer session (ADR-0093): operator input never goes into it. Nothing was delivered, resumed or started. */
@@ -587,6 +618,21 @@ export async function deliverToSession(
   if (!live) return { kind: "closing" };
   const control = registry.getControl(live.id);
   const body = (): string => hooks.body?.(live, control) ?? text.trim();
+  const sized = text.trim().startsWith("/") ? parseSizeOverride(text, deps.cfg.sizes ?? DEFAULT_SIZES_CFG) : undefined;
+  if (control && live.status === "running" && sized && live.id !== registry.getDefault()?.id) {
+    try {
+      const transition = decideWorkerTransition({ previous: sessionWorkerSelection(deps.ledger, live.sdkSessionId),
+        target: workerSelection(profileDeps(deps.cfg, "project", { orderSize: sized.size })),
+        active: true, safe: false, canResumeOldForHandoff: false });
+      if (transition.kind !== "keep") {
+        if (deps.todo) {
+          const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+          return { kind: "refused", text: queued };
+        }
+        return { kind: "held", live };
+      }
+    } catch { return { kind: "held", live }; }
+  }
   if (control && live.status === "running") {
     // Live worker. The words steer: a Claude worker sees them at its next step mid-turn; one that can't
     // steer (Codex) runs them after the in-flight turn.
@@ -600,9 +646,16 @@ export async function deliverToSession(
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
   if (resuming.has(live.id)) return { kind: "reopening", live };
+  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size);
+  if (!run) {
+    if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
+      const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+      return { kind: "refused", text: queued };
+    }
+    return { kind: "held", live };
+  }
   hooks.deliver?.(live.id);
-  const run = resumeSession(live, body(), chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause);
-  return { kind: "resumed", live, run };
+  return { kind: "resumed", live, run: Promise.resolve(run) };
 }
 
 /** The entry as it is once any CLOSE in progress is over. A run whose channel is already closed (a
@@ -624,7 +677,7 @@ async function pastClose(registry: Registry, s: SessionInfo, maxMs: number): Pro
  *  dispatcher wake (deliverToCompany). The caller has already checked `resuming`. */
 async function resumeSession(
   live: SessionInfo,
-  task: string,
+  task: string | (() => string),
   chatId: number,
   deps: PipelineDeps,
   now: () => number,
@@ -634,25 +687,28 @@ async function resumeSession(
   announce?: () => Promise<void>,
   /** The operator message this resume answers (the caller already delivered it to the session). */
   cause?: Cause,
-): Promise<SessionRun> {
+  orderSize?: RunDeps["orderSize"],
+): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
-  const resumed: Order = { ...live.order, id: crypto.randomUUID(), task, createdAt: now() };
-  ledger.recordOrder(resumed, cause ? { cause } : undefined);
-  recordRunHeads.start(ledger, resumed.id, resumed.folder);
-  // Nothing is delivered until startSession: a resume that fails before it leaves no cause open.
-  registry.setStatus(live.id, "running");
-  registry.touch(live.id, now());
+  const resumed: Order = { ...live.order, id: crypto.randomUUID(), task: typeof task === "string" ? task : "", createdAt: now() };
   // Guard BEFORE the first await: anything arriving meanwhile (a second operator message, a
   // dispatcher wake) must see this entry as reopening, never resume it a second time.
   resuming.add(live.id);
   try {
-    await announce?.();
+    const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize);
     // Resume only under the SDK that minted the id — after `/sdk claude` a Codex thread id (or
     // vice versa) is not a resume target, it is a dead session that kills the run.
     const resumable = live.sdkSessionId && canResumeWith(live.sdkProvider, deps.cfg.providers?.ownWork);
     const gate = resumable
-      ? await applyContextPolicy(live.order.folder, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId)
+      ? await applyContextPolicy(live.order.folder, live, live.sdkSessionId, deps, (t, pr) => void deps.reply(chatId, t, live.name, pr), () => registry.get(live.id)?.sdkSessionId, targetDeps)
       : { resumeId: "", idleMs: 0 };
+    if (gate.held) return null;
+    if (typeof task === "function") resumed.task = task();
+    ledger.recordOrder(resumed, cause ? { cause } : undefined);
+    recordRunHeads.start(ledger, resumed.id, resumed.folder);
+    registry.setStatus(live.id, "running");
+    registry.touch(live.id, now());
+    await announce?.();
     const run = startSession(
       resumed,
       live.id,
@@ -660,7 +716,7 @@ async function resumeSession(
       deps,
       now,
       start,
-      runConfigFor(live.id, registry, deps, chatId, gate.resumeId, resumed.id),
+      { ...targetDeps, resume: gate.resumeId || undefined },
       gate.idleMs,
       gate.preLines,
       cause,
@@ -706,8 +762,7 @@ export async function deliverToCompany(
   // it right now — a resume in progress, an ingress brief's one-shot run — and a second resume of
   // the same SDK session would race it. The report stays in the inbox for a later flush.
   if (!opts.wake || company.status === "running" || resuming.has(company.id)) return false;
-  await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined, opts.cause ? { ...opts.cause, engine: true } : undefined);
-  return true;
+  return (await resumeSession(company, text, chatId, deps, now, deps.start ?? startOrder, undefined, opts.cause ? { ...opts.cause, engine: true } : undefined)) !== null;
 }
 
 /** The DispatchDeps a worker's in-process tools (and the todo queue's releases) run with: the
@@ -796,11 +851,13 @@ function runConfigFor(
   sdkSessionId: string,
   /** The order this run serves (a resume mints a new one); default the session's first order. */
   orderId?: string,
+  orderSize?: RunDeps["orderSize"],
 ): RunDeps {
   const info = registry.get(id);
   const folder = info?.order.folder ?? "/nonexistent-neo-session";
   const isCompany = registry.getDefault()?.id === id;
   const base: RunDeps = {
+    ...(orderSize ? { orderSize } : {}),
     resume: sdkSessionId || undefined,
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
     codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,

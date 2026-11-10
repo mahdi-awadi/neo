@@ -311,7 +311,7 @@ test("actual query emits separate trusted launch provenance and reported session
   const events: Array<[string, unknown]> = [];
   const windows: unknown[] = [];
   await optionsOf({ orderSize: "big", contextTokens: 1000000 }, { onEvent: (kind, data) => { events.push([kind, data]); }, onContextWindow: (...args) => { windows.push(args); } }, [okResult({ session_id: "big-session", modelUsage: { "claude-opus-5-5": { contextWindow: 1000000 } } })]);
-  expect(events).toContainEqual(["worker_context_launch", { sdkSessionId: "big-session", orderSize: "big", contextTokens: 1000000 }]);
+  expect(events).toContainEqual(["worker_context_launch", { sdkSessionId: "big-session", provider: "subscription", model: undefined, effort: "high", orderSize: "big", contextTokens: 1000000 }]);
   expect(windows).toEqual([["claude-opus-5-5", 1000000, "big-session"]]);
   expect(runConfig({ provider: "codex", orderSize: "big", contextTokens: 1000000 }).env).toBeUndefined();
 });
@@ -320,4 +320,21 @@ test("governed Claude fallback applies the Claude context policy at the actual q
   const { opts } = await optionsOf({ provider: "subscription", requestedProvider: "codex", lane: { kind: "read-only", projectFolder: "/tmp" }, env: { CLAUDE_CODE_DISABLE_1M_CONTEXT: "0" } });
   expect((opts.env as Record<string, string>).CLAUDE_CODE_DISABLE_1M_CONTEXT).toBe("1");
   expect(opts.settingSources).toEqual([]);
+});
+
+
+test("Claude runner forwards helper tool provenance through shell/tracking wrappers", async () => {
+  const seen: unknown[] = [];
+  const frames = [
+    { type: "assistant", session_id: "s", parent_tool_use_id: "agent", message: { content: [{ type: "tool_use", id: "child", name: "Bash", input: { command: "git commit -m child" } }] } },
+    { type: "user", session_id: "s", parent_tool_use_id: "agent", message: { content: [{ type: "tool_result", tool_use_id: "child", content: "committed" }] } },
+    { type: "assistant", session_id: "s", message: { content: [{ type: "tool_use", id: "parent", name: "TodoWrite", input: { todos: [] } }] } },
+    { type: "user", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "parent", content: "ok" }] } },
+    okResult(),
+  ];
+  await optionsOf({}, {
+    onToolUse: (id, _name, _input, _folder, mainThread) => { seen.push(["use", id, mainThread]); },
+    onToolResult: (id, _error, _text, mainThread) => { seen.push(["result", id, mainThread]); },
+  }, frames);
+  expect(seen).toEqual([["use", "child", false], ["result", "child", false], ["use", "parent", true], ["result", "parent", true]]);
 });

@@ -1242,6 +1242,8 @@ test("dispatch with a 'clear' verdict drops resume, clears the ledger session, a
   const folder = join(root, "eticket-v3");
   d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
   d.ledger.recordSession("prev", "fat-session-id");
+  // This fixture exercises ratio policy on an unchanged, proven ordinary selection.
+  d.ledger.setMeta("worker-context-launch:fat-session-id", { provider: "subscription", model: "opus", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   const deps: DispatchDeps = { ...d, contextPolicy: TEST_CONTEXT_POLICY };
   let seenResume: string | undefined = "unset";
   const fakeStart = (_o: Order, _h: RunHandlers, dd?: { resume?: string }) => {
@@ -1267,6 +1269,8 @@ test("dispatch with a 'handoff' verdict runs the handoff BEFORE start, and drops
   const folder = join(root, "eticket-v3");
   d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
   d.ledger.recordSession("prev", "fat-session-id");
+  // This fixture exercises ratio policy on an unchanged, proven ordinary selection.
+  d.ledger.setMeta("worker-context-launch:fat-session-id", { provider: "subscription", model: "opus", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   const deps: DispatchDeps = { ...d, contextPolicy: TEST_CONTEXT_POLICY };
   const order: string[] = [];
   let seenResume: string | undefined = "unset";
@@ -1298,6 +1302,8 @@ test("dispatch with a 'keep' verdict passes the prior resume id through unchange
   const folder = join(root, "eticket-v3");
   d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
   d.ledger.recordSession("prev", "fat-session-id");
+  // This fixture exercises ratio policy on an unchanged, proven ordinary selection.
+  d.ledger.setMeta("worker-context-launch:fat-session-id", { provider: "subscription", model: "opus", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   const deps: DispatchDeps = { ...d, contextPolicy: TEST_CONTEXT_POLICY };
   let seenResume: string | undefined;
   const fakeStart = (_o: Order, _h: RunHandlers, dd?: { resume?: string }) => {
@@ -1633,7 +1639,7 @@ function drivenStart() {
     closes: 0,
     followUps: [],
   };
-  const start = (_o: Order, h: RunHandlers) => {
+  const start = (_o: Order, h: RunHandlers, deps: import("../src/engine/session-runner").RunDeps) => {
     ctl.h = h;
     return {
       followUp: (t: string) => void ctl.followUps.push(t),
@@ -1642,7 +1648,10 @@ function drivenStart() {
       interrupt: async () => {},
       close: () => void ctl.closes++,
       done: new Promise<RunResult>((res, rej) => {
-        ctl.resolve = res;
+        ctl.resolve = (r) => {
+          if (r.sessionId) h.onEvent?.("worker_context_launch", { sdkSessionId: r.sessionId, provider: deps.provider ?? "subscription", model: deps.model, effort: deps.effort, orderSize: deps.orderSize, contextTokens: deps.contextTokens });
+          res(r);
+        };
         ctl.reject = rej;
       }),
     };
@@ -2287,6 +2296,7 @@ test("the dispatch gate waits for the folder's in-flight handoff before it measu
   const { d } = makeDeps();
   d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
   d.ledger.recordSession("prev", "sid");
+  d.ledger.setMeta("worker-context-launch:sid", { provider: "subscription", model: "opus", effort: "high", contextTokens: 200000, orderSize: "ordinary" }, 0);
   let release!: () => void;
   trackHandoff(folder, new Promise<void>((r) => (release = r)), 60_000);
   let started = false;
@@ -2294,7 +2304,7 @@ test("the dispatch gate waits for the folder's in-flight handoff before it measu
     started = true;
     return { followUp: () => {}, queued: () => 0, interrupt: async () => {}, done: new Promise<RunResult>(() => {}) };
   };
-  await dispatchToProject("eticket-v3", "task", { ...d, contextPolicy: TEST_CONTEXT_POLICY }, 1, {
+  const pending = dispatchToProject("eticket-v3", "task", { ...d, contextPolicy: TEST_CONTEXT_POLICY }, 1, {
     start: fakeStart as never,
     root,
     signals: () => ({ occupancy: 0.1, turns: 5, ageMs: 0, idleMs: 0 }),
@@ -2302,6 +2312,7 @@ test("the dispatch gate waits for the folder's in-flight handoff before it measu
   await tick();
   expect(started).toBe(false);
   release();
+  await pending;
   await tick();
   expect(started).toBe(true);
 });
@@ -2449,6 +2460,7 @@ test('a provider change during preparation preserves the accepted quick dispatch
   d.providers = providers;
   const previous: Order = { id: 'old', source: 'neo', folder, task: 'old', chatId: SUB_CHAT, createdAt: 1 };
   d.ledger.recordOrder(previous); d.ledger.recordSession(previous.id, 'claude-only-id', 'subscription');
+  d.ledger.setMeta('worker-context-launch:claude-only-id', { provider: 'subscription', model: 'sonnet', effort: 'high', contextTokens: 200000, orderSize: 'ordinary' }, 0);
   let enter!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { enter = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -2498,10 +2510,11 @@ test('a switch during context handoff preserves the accepted SDK and drops the h
   const { d } = makeDeps(); const providers = { ownWork: 'subscription' as 'subscription' | 'codex', customerWork: 'gemini' as const }; d.providers = providers; d.contextPolicy = TEST_CONTEXT_POLICY;
   const previous: Order = { id: 'old-handoff', source: 'neo', folder, task: 'old', chatId: SUB_CHAT, createdAt: 1 };
   d.ledger.recordOrder(previous); d.ledger.recordSession(previous.id, 'claude-only-id', 'subscription');
+  d.ledger.setMeta('worker-context-launch:claude-only-id', { provider: 'subscription', model: 'opus', effort: 'high', contextTokens: 200000, orderSize: 'ordinary' }, 0);
   let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; }); trackHandoff(folder, held, 10_000);
   let mismatches = 0; let seen: { provider?: string; resume?: string } | undefined;
-  await dispatchToProject('project', 'work', d, 1, { root, signals: () => ({ occupancy: 0.7, turns: 1, ageMs: 0, idleMs: 0 }), handoff: async (target: any, _policy: any, opts: any) => { if (target.sdkSessionId === 'claude-only-id' && opts.runDeps?.provider === 'codex') mismatches++; }, start: ((_o: unknown, _h: unknown, deps?: import('../src/engine/session-runner').RunDeps) => { seen = { provider: deps?.provider, resume: deps?.resume }; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
-  providers.ownWork = 'codex'; release();
+  const pending = dispatchToProject('project', 'work', d, 1, { root, signals: () => ({ occupancy: 0.7, turns: 1, ageMs: 0, idleMs: 0 }), handoff: async (target: any, _policy: any, opts: any) => { if (target.sdkSessionId === 'claude-only-id' && opts.runDeps?.provider === 'codex') mismatches++; }, start: ((_o: unknown, _h: unknown, deps?: import('../src/engine/session-runner').RunDeps) => { seen = { provider: deps?.provider, resume: deps?.resume }; return { followUp() {}, interrupt: async () => {}, close() {}, queued: () => 0, done: Promise.resolve({ ok: true, sessionId: 'new', summary: 'done', costUsd: 0 }) }; }) as never });
+  providers.ownWork = 'codex'; release(); await pending;
   for (let n = 0; n < 100 && !seen; n++) await new Promise(resolve => setTimeout(resolve, 5));
   expect(mismatches).toBe(0);
   expect(seen).toEqual({ provider: 'subscription', resume: undefined });

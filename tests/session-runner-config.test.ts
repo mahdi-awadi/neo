@@ -1,5 +1,7 @@
+import { profileDeps } from "../src/engine/worker-profile";
+import { DEFAULT_MODELS } from "../src/engine/model-resolver";
 import { test, expect } from "bun:test";
-import { runConfig } from "../src/engine/session-runner";
+import { runOrder, runConfig } from "../src/engine/session-runner";
 import { resolveModelSelection, CLAUDE_TIER_MODELS } from "../src/engine/model-resolver";
 
 test("runConfig forwards disallowedTools when present", () => {
@@ -131,5 +133,36 @@ test("resolveModelSelection: Codex never receives a Claude name as a literal mod
     const r = resolveModelSelection("codex", { model });
     expect(r.model).toBeUndefined();
     expect(r.effort).toBeDefined(); // an explicit effort, never a silent provider default
+  }
+});
+
+
+test("direct Claude selection always states effort and preserves explicit caller effort; Codex inherits unchanged", () => {
+  for (const model of [undefined, "sonnet", "claude-opus-5-5"]) {
+    expect(resolveModelSelection("subscription", { model }).effort).toBe("high");
+    expect(resolveModelSelection("subscription", { model, effort: "xhigh" }).effort).toBe("xhigh");
+  }
+  expect(resolveModelSelection("codex", {}).effort).toBeUndefined();
+  expect(resolveModelSelection("codex", { model: "gpt-6-sol" }).effort).toBeUndefined();
+});
+
+
+test("size policy reaches the actual Claude query options despite ambient effort", async () => {
+  const old = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  process.env.CLAUDE_CODE_EFFORT_LEVEL = "xhigh";
+  try {
+    for (const [orderSize, tier, effort] of [["quick", "sonnet", "medium"], ["standard", "sonnet", "high"], ["big", "opus", "high"]] as const) {
+      let options: Record<string, unknown> = {};
+      const query = (args: { options: Record<string, unknown> }) => {
+        options = args.options;
+        return (async function* () { yield { type: "result", subtype: "success", result: "done", session_id: `size-${orderSize}`, total_cost_usd: 0 }; })();
+      };
+      await runOrder({ id: `size-${orderSize}`, source: "neo", folder: "/tmp", task: "bounded work", chatId: 1, createdAt: 0 }, { onMessage() {}, onEscalation: async () => "deny" }, profileDeps({ workers: {} as never, workerEnv: {}, models: DEFAULT_MODELS }, "dispatch", { orderSize, query: query as never }));
+      expect(options.model).toBe(DEFAULT_MODELS.aliases[tier]);
+      expect(options.effort).toBe(effort);
+    }
+  } finally {
+    if (old === undefined) delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    else process.env.CLAUDE_CODE_EFFORT_LEVEL = old;
   }
 });

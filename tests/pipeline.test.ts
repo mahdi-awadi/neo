@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { neoNotePath, recordSessionWindow, contextWindows } from "../src/engine/context-policy";
+import { neoNotePath, recordSessionWindow, contextWindows, recordSessionContextLaunch } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
@@ -14,6 +14,7 @@ import type { NeoConfig } from "../src/config";
 import { DEFAULT_FAULTS, DEFAULT_HEALTH, DEFAULT_MODELS, DEFAULT_UPDATES, DEFAULT_WORKER_SHELL } from "../src/config";
 import type { RunHandlers, RunResult, SessionRun } from "../src/engine/session-runner";
 import type { Order } from "../src/types";
+import { profileDeps } from "../src/engine/worker-profile";
 
 function cfg(): NeoConfig {
   return {
@@ -126,7 +127,12 @@ function harness(over: { meter?: Meter; start?: ReturnType<typeof fakeStart>["st
     trust: openTrustStore(":memory:"),
     reply: (_c: number, t: string) => void replies.push(t),
     askApproval: async () => "allow" as const,
-    start: over.start,
+    // Model the SDK's launch fact so resume tests carry the original selection, not a legacy ID.
+    start: over.start ? (o: Order, handlers: RunHandlers, runDeps?: import("../src/engine/session-runner").RunDeps) => {
+      const run = over.start!(o, handlers, runDeps);
+      void run.done.then((result) => handlers.onEvent?.("worker_context_launch", { sdkSessionId: result.sessionId, provider: runDeps?.provider, model: runDeps?.model, effort: runDeps?.effort, contextTokens: runDeps?.contextTokens, orderSize: runDeps?.orderSize })).catch(() => {});
+      return run;
+    } : undefined,
   };
   return { replies, ledger, registry, meter, base };
 }
@@ -231,6 +237,7 @@ test("company resume does not inherit a same-named project network grant", async
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-company");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-company", ...profileDeps(h.base.cfg, "company") });
   await handleMessage("check project state", 9, h.base);
   expect(f.resumeSeen()).toBe("sdk-company");
   expect(f.codexNetworkDomains()).toBeUndefined();
@@ -308,6 +315,7 @@ test("a free-text order with no active project routes to the default project", a
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-def");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
 
   await handleMessage("check docker status in eticket-v3", 9, h.base);
 
@@ -326,6 +334,7 @@ test("/quick fix the picker reaches the company as text (with its prefix); a bar
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-def");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
 
   await handleMessage("/quick fix the picker", 9, h.base);
   expect(h.replies.some((r) => r.includes("not an order"))).toBe(false);
@@ -447,6 +456,7 @@ test("warns about a rejecting rate-limit window on a plain-text follow-up too, a
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-def");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
   const now = 1_000_000;
   const resetsAt = now / 1000 + 3600;
   const usage = { rateLimits: () => [{ status: "rejected", rateLimitType: "five_hour", resetsAt }], noteRateLimit: () => {} } as never;
@@ -632,6 +642,7 @@ test("resumes when a prior session id exists for the folder/chat", async () => {
   const h = harness({ start: f.start });
   h.ledger.recordOrder({ id: "prev", source: "neo", folder: dir, task: "t", chatId: 7, createdAt: 1 });
   h.ledger.recordSession("prev", "sdk-prev");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-prev", ...profileDeps(h.base.cfg, "project") });
 
   await handleMessage(`/open ${dir} continue`, 7, h.base);
 
@@ -691,6 +702,7 @@ test("pre-resume: clear verdict starts fresh instead of resuming a near-full ses
   const h = harness({ start: f.start });
   h.ledger.recordOrder({ id: "p1", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h.ledger.recordSession("p1", "fat-id");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "fat-id", ...profileDeps(h.base.cfg, "project") });
 
   await handleMessage(`/open ${dir} continue`, 9, {
     ...h.base,
@@ -712,6 +724,7 @@ test("pre-resume: handoff verdict runs the handoff first, then starts fresh", as
   const h = harness({ start });
   h.ledger.recordOrder({ id: "p2", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h.ledger.recordSession("p2", "fat-2");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "fat-2", ...profileDeps(h.base.cfg, "project") });
 
   await handleMessage(`/open ${dir} continue`, 9, {
     ...h.base,
@@ -778,7 +791,7 @@ test("pre-resume gate: a configured windowTokensByModel flips the verdict (real 
 
 // ADR-0013 — the live bug: a 547k-token Opus 5.5 session (real window 1M) read as 274% of the 200k
 // default, so every resume gate returned `clear` and dropped the session with no handoff note.
-test("pre-resume gate: the SDK-reported window in the ledger keeps a 1M-window session (no config override)", async () => {
+test("pre-resume gate: the SDK-reported 1M window avoids emergency clear before a safe ordinary-profile transition", async () => {
   const dir = scratch();
   const sdkId = "sdk-reported-window";
   const transcriptDir = join(homedir(), ".claude", "projects", encodeCwd(dir));
@@ -797,9 +810,23 @@ test("pre-resume gate: the SDK-reported window in the ledger keeps a 1M-window s
     recordSessionWindow(h.ledger, sdkId, "claude-opus-5-5", 1_000_000);
     h.ledger.recordOrder({ id: "d1", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
     h.ledger.recordSession("d1", sdkId);
-    await handleMessage(`/open ${dir} continue`, 9, h.base);
-    expect(f.resumeSeen()).toBe(sdkId); // 0.55 of 1M → keep, resumed
-    expect(h.ledger.listContextEvents()).toEqual([]); // no clear recorded
+    recordSessionContextLaunch(h.ledger, { sdkSessionId: sdkId, ...profileDeps(h.base.cfg, "project", { orderSize: "big", contextTokens: 1000000 }) });
+    let handoffs = 0;
+    await handleMessage(`/open ${dir} continue`, 9, {
+      ...h.base,
+      handoff: async (prior, _policy, deps) => {
+        handoffs++;
+        const measured = (await import("../src/engine/context-policy")).sessionContext(dir, sdkId, { windowTokensByModel: contextWindows(h.ledger, undefined, sdkId) });
+        expect(measured.contextTokens).toBe(547719);
+        expect(measured.occupancy).toBeCloseTo(0.547719);
+        expect(deps.decision).toMatchObject({ verdict: "handoff", reason: "context-downgrade" });
+        expect(deps.requireContinuity).toBe(true);
+        h.ledger.clearSessionsFor(prior.order.folder); // fake successful durable warm note
+      },
+    });
+    expect(handoffs).toBe(1);
+    expect(f.resumeSeen()).toBeUndefined(); // the ordinary query starts only after the warm boundary
+    expect(h.ledger.listContextEvents()).toEqual([]); // no emergency clear recorded
   } finally {
     rmSync(transcriptDir, { recursive: true, force: true });
   }
@@ -1137,6 +1164,7 @@ function idleCompany(h: ReturnType<typeof harness>) {
   h.registry.setDefault(def.id);
   h.registry.setStatus(def.id, "idle");
   h.registry.setSdkSessionId(def.id, "sdk-def");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "sdk-def", ...profileDeps(h.base.cfg, "company") });
   return def;
 }
 
@@ -1466,6 +1494,7 @@ test("the resume gate defers a handoff over uncommitted work, and an emergency c
   const h = harness({ start: f.start });
   h.ledger.recordOrder({ id: "g1", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h.ledger.recordSession("g1", "fat-id");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "fat-id", ...profileDeps(h.base.cfg, "project") });
   await handleMessage(`/open ${dir} continue`, 9, { ...h.base, signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }) });
   expect(f.resumeSeen()).toBe("fat-id"); // kept: never reset over uncommitted work
   expect(h.ledger.listContextEvents()[0]).toMatchObject({ verdict: "deferred", boundary: "resume", reason: "above-sweet-spot" });
@@ -1475,6 +1504,7 @@ test("the resume gate defers a handoff over uncommitted work, and an emergency c
   const alerts: Array<[string, string | undefined]> = [];
   h2.ledger.recordOrder({ id: "g2", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h2.ledger.recordSession("g2", "full-id");
+  recordSessionContextLaunch(h2.ledger, { sdkSessionId: "full-id", ...profileDeps(h2.base.cfg, "project") });
   await handleMessage(`/open ${dir} continue`, 9, {
     ...h2.base,
     reply: (_c: number, t: string, _p?: string, pr?: string) => void alerts.push([t, pr]),
@@ -1578,12 +1608,13 @@ test("an armed checkpoint that cannot complete (work appeared) tells the operato
   expect(replies.some((r) => r.includes("could not complete"))).toBe(true);
 });
 
-test("a resume gate whose wait ended on the bound starts fresh and never hands off the possibly-live session", async () => {
+test("a resume gate whose wait ended on the bound holds delivery and preserves the possibly-live session", async () => {
   const dir = gitScratch();
   const f = fakeStart();
   const h = harness({ start: f.start });
   h.ledger.recordOrder({ id: "t1", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h.ledger.recordSession("t1", "old-id");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "old-id", ...profileDeps(h.base.cfg, "project") });
   trackHandoff(dir, new Promise<void>(() => {}), 10); // a handoff whose worker never ends
   let handedOff = false;
   await handleMessage(`/open ${dir} continue`, 9, {
@@ -1592,7 +1623,10 @@ test("a resume gate whose wait ended on the bound starts fresh and never hands o
     handoff: async () => void (handedOff = true),
   });
   expect(handedOff).toBe(false);
-  expect(f.resumeSeen()).toBeUndefined(); // fresh
+  expect(f.resumeSeen()).toBeUndefined(); // no run started
+  expect(h.registry.list()).toHaveLength(0);
+  expect(h.ledger.lastSessionFor(dir, 9)).toBe("old-id");
+  expect(h.replies.some((text) => text.includes("not delivered"))).toBe(true);
 });
 
 // ADR-0043 (AC6): a fresh operator session in a project with open notes starts with the notes block.
@@ -1683,6 +1717,7 @@ test("ADR-0094 item 17: the handoff of an operator session runs without an instr
   const h = harness({ start });
   h.ledger.recordOrder({ id: "p17", source: "neo", folder: dir, task: "x", chatId: 9, createdAt: 0 });
   h.ledger.recordSession("p17", "fat-17");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "fat-17", ...profileDeps(h.base.cfg, "project") });
   await handleMessage(`/open ${dir} continue`, 9, {
     ...h.base,
     signals: () => ({ occupancy: 0.7, turns: 10, ageMs: 0, idleMs: 0 }),
@@ -1692,4 +1727,98 @@ test("ADR-0094 item 17: the handoff of an operator session runs without an instr
     },
   });
   expect(guard).toBeNull();
+});
+
+// ADR-0108: a smaller next profile must cross the existing continuity boundary.
+for (const scenario of ["clean", "dirty", "legacy", "legacy-missing-count", "failed-note", "helper-error", "missing-count", "same", "codex"] as const) {
+  test(`worker transition resume: ${scenario}`, async () => {
+    const dir = gitScratch();
+    let starts = 0;
+    let seen: unknown;
+    const f = fakeStart();
+    const h = harness({ start: (o, handlers, deps) => { starts++; seen = deps; return f.start(o, handlers, deps); } });
+    const { recordSessionContextLaunch } = await import("../src/engine/context-policy");
+    const { profileDeps } = await import("../src/engine/worker-profile");
+    const old = { id: `old-${scenario}`, source: "neo" as const, folder: dir, task: "original unfinished request", chatId: 42, createdAt: 0 };
+    const live = h.registry.add(old, 0);
+    h.registry.setStatus(live.id, "idle");
+    h.registry.setSdkSessionId(live.id, "big-old", scenario === "codex" ? "codex" : "subscription");
+    h.registry.setFocus(42, live.id, "once");
+    h.ledger.recordOrder(old);
+    h.ledger.recordSession(old.id, "big-old");
+    if (scenario === "codex") h.base.cfg.providers.ownWork = "codex";
+    const target = profileDeps(h.base.cfg, "project");
+    if (scenario !== "legacy" && scenario !== "legacy-missing-count") recordSessionContextLaunch(h.ledger, { sdkSessionId: "big-old", ...target, contextTokens: scenario === "same" ? 200000 : 1000000, orderSize: scenario === "same" ? undefined : "big" });
+    if (scenario === "dirty") writeFileSync(join(dir, "owned.txt"), "unfinished edits");
+    let handoffs = 0;
+    const result = await handleMessage("continue the original request", 42, {
+      ...h.base,
+      signals: () => {
+        if (scenario === "helper-error") throw new Error("context source unavailable");
+        return { occupancy: 0.25, turns: 10, ageMs: 0, idleMs: 0, ...(scenario === "legacy-missing-count" ? { windowTokens: 1000000, windowKnown: true } : scenario === "missing-count" || scenario === "same" ? {} : { contextTokens: 250000 }) };
+      },
+      handoff: async (s, _cfg, d) => {
+        handoffs++;
+        expect(d.requireContinuity).toBe(true);
+        if (scenario === "failed-note") return;
+        h.registry.setSdkSessionId(s.id, "");
+        h.ledger.clearSessionsFor(dir);
+      },
+    });
+    const held = scenario === "dirty" || scenario === "legacy" || scenario === "legacy-missing-count" || scenario === "failed-note" || scenario === "helper-error";
+    expect(starts).toBe(held ? 0 : 1);
+    expect(handoffs).toBe(scenario === "clean" || scenario === "missing-count" || scenario === "failed-note" ? 1 : 0);
+    if (held) {
+      expect(result).toBeNull();
+      expect(h.registry.get(live.id)?.sdkSessionId).toBe("big-old");
+      expect(h.registry.get(live.id)?.status).toBe("idle");
+      expect(h.registry.getFocus(42)?.session.id).toBe(live.id);
+      expect(h.ledger.listRecent()).toHaveLength(1);
+      expect(h.registry.causeOf(live.id)).toBeUndefined();
+    } else {
+      if (scenario === "codex") expect(seen).toMatchObject({ provider: "codex", resume: "big-old" });
+      else expect(seen).toMatchObject({ model: target.model, effort: target.effort });
+    }
+  });
+}
+
+test("sized new project order queues once without steering a live old selection", async () => {
+  const dir = gitScratch();
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  await handleMessage(`/open ${dir} original quick work`, 77, h.base);
+  const s = h.registry.list()[0]!;
+  h.registry.setSdkSessionId(s.id, "live-small");
+  h.registry.setFocus(77, s.id, "once");
+  const { profileDeps } = await import("../src/engine/worker-profile");
+  const { recordSessionContextLaunch } = await import("../src/engine/context-policy");
+  recordSessionContextLaunch(h.ledger, { sdkSessionId: "live-small", ...profileDeps(h.base.cfg, "project", { orderSize: "quick" }) });
+  const queued: unknown[] = [];
+  const cause = { msgId: 771, threadId: 772 };
+  const result = await handleMessage("/full a distinct big order", 77, {
+    ...h.base,
+    todo: { submit: async (p: unknown) => { queued.push(p); return "queued existing todo"; } } as never,
+  }, "neo", cause);
+  expect(result).toBeNull();
+  expect(queued).toEqual([{ project: s.name, brief: "/full a distinct big order", workClass: "interactive", lane: "queue", operatorSize: "big", cause }]);
+  expect(f.followUps()).toEqual([]);
+  expect(h.registry.get(s.id)?.sdkSessionId).toBe("live-small");
+  expect(h.registry.getFocus(77)?.session.id).toBe(s.id);
+});
+
+test("held company resume retains dispatcher inbox and reports an undelivered wake", async () => {
+  let starts = 0;
+  const f = fakeStart();
+  const h = harness({ start: (o, handlers, deps) => { starts++; return f.start(o, handlers, deps); } });
+  const company = idleCompany(h);
+  h.ledger.setMeta("worker-context-launch:sdk-def", null, 0); // this fixture intentionally lacks launch provenance
+  h.ledger.queueDispatcherReport("project", "pending owned result", 1);
+  const base = { ...h.base, handoff: async () => { throw new Error("legacy hold must not launch a handoff"); }, signals: () => ({ contextTokens: 250000, occupancy: 0.25, turns: 5, ageMs: 0, idleMs: 0 }) };
+  expect(await handleMessage("status please", 9, base)).toBeNull();
+  expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+  expect(await deliverToCompany("new report", 9, base, { wake: true })).toBe(false);
+  expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+  expect(h.registry.get(company.id)?.sdkSessionId).toBe("sdk-def");
+  expect(h.registry.get(company.id)?.status).toBe("idle");
+  expect(starts).toBe(0);
 });
