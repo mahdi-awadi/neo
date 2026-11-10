@@ -1,9 +1,8 @@
 // W8 private checkout adapter. Host Git sees only canonical/engine-owned repositories and bounded
 // bundles; every Git operation that opens the private checkout crosses the isolated executor.
+import { makeMainCheckoutStorage, exportPinnedCanonicalSource, preflightCanonicalRepository, isSha, within, absolute, exists, directory, empty, ordinaryFile } from "./main-checkout-storage";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, opendir, rm, writeFile, link, unlink } from "node:fs/promises";
-import type { FileHandle } from "node:fs/promises";
+import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Ledger } from "./ledger";
 import type { BoundWorkspaceAttempt, MainWorkspace, WorkspaceAttempt } from "./main-workspace-types";
@@ -36,7 +35,7 @@ export interface MainCheckout {
   createSdkCwd(workspace: MainWorkspace, role: "lead" | "planner" | "reviewer" | "implementer"): Promise<string>;
 }
 export interface MainCheckoutOptions {
-  ownedRoot: string; gitBinary: string; maxBundleBytes: number; maxOutputChars: number; controlTimeoutMs: number;
+  ownedRoot: string; gitBinary: string; maxBundleBytes: number; maxObjectEntries?:number; maxOutputChars: number; controlTimeoutMs: number;
 }
 export interface MainCheckoutDurabilityEvent {
   kind: "file_sync" | "publish" | "directory_sync" | "directory_create";
@@ -60,29 +59,6 @@ export interface MainCheckoutDeps {
 }
 interface Retirement { rootTodoId: number; currentTodoId: number; generation: number; orderId: string; headSha: string }
 interface Ownership { version: 1; rootTodoId: number; projectFolder: string; path: string; branch: string; baseSha: string }
-const isSha = (value: string): boolean => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
-function within(root: string, path: string): boolean {
-  const part = relative(root, path);
-  return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
-}
-function absolute(path: string): boolean { return isAbsolute(path) && resolve(path) === path && !/[\0\r\n,]/.test(path); }
-async function exists(path: string): Promise<boolean> {
-  try { await lstat(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-}
-async function directory(path: string): Promise<void> {
-  const info = await lstat(path);
-  if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path
-    || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0) throw new Error("unowned workspace directory");
-}
-async function empty(path: string): Promise<boolean> {
-  const handle = await opendir(path);
-  try { return await handle.read() === null; } finally { await handle.close(); }
-}
-async function ordinaryFile(path: string, limit: number): Promise<void> {
-  const info = await lstat(path);
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.uid !== process.getuid?.()
-    || info.size > limit || (info.mode & 0o022) !== 0 || await realpath(path) !== path) throw new Error("unowned workspace file");
-}
 function sameAttempt(workspace: MainWorkspace | undefined, expected: MainWorkspace): workspace is MainWorkspace {
   return !!workspace && workspace.rootTodoId === expected.rootTodoId && workspace.currentTodoId === expected.currentTodoId
     && workspace.generation === expected.generation && workspace.orderId === expected.orderId && workspace.path === expected.path
@@ -128,129 +104,33 @@ export function makeCanonicalHookReader(options: {
 export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutDeps): MainCheckout {
   const options = { ...input };
   if (!absolute(options.ownedRoot) || options.ownedRoot === sep || !absolute(options.gitBinary)
+    || (options.maxObjectEntries!==undefined && (!Number.isSafeInteger(options.maxObjectEntries)||options.maxObjectEntries<1))
     || !Number.isSafeInteger(options.maxBundleBytes) || options.maxBundleBytes < 1
     || !Number.isSafeInteger(options.maxOutputChars) || options.maxOutputChars < 1
     || !Number.isSafeInteger(options.controlTimeoutMs) || options.controlTimeoutMs < 0) throw new Error("invalid checkout configuration");
   const execute = deps.run ?? runCommand;
   const engineRoot = join(options.ownedRoot, "main");
   const home = join(engineRoot, "git-home"), template = join(engineRoot, "empty-template");
+  const neutralDirectories=new Set<string>();
   function paths(projectFolder: string, rootTodoId: number): MainWorkspacePaths {
     if (!absolute(projectFolder) || !Number.isSafeInteger(rootTodoId) || rootTodoId < 1
-      || within(projectFolder, engineRoot) || within(engineRoot, projectFolder)) throw new Error("invalid checkout identity");
+      || within(projectFolder, options.ownedRoot) || within(options.ownedRoot, projectFolder)) throw new Error("invalid checkout identity");
     const projectKey = createHash("sha256").update(projectFolder).digest("hex");
     return { engineRoot, checkout: join(engineRoot, "checkouts", projectKey, String(rootTodoId)),
       scratch: join(engineRoot, "scratch", projectKey, String(rootTodoId)),
       control: join(engineRoot, "control", projectKey, String(rootTodoId)),
       sdkRoot: join(engineRoot, "sdk", projectKey, String(rootTodoId)) };
   }
-  const durableDirectories = new Set<string>();
-  const event = async (kind: MainCheckoutDurabilityEvent["kind"], phase: "before" | "after", path: string, target?: string): Promise<void> => {
-    await deps.onDurabilityEvent?.({ kind, phase, path, ...(target === undefined ? {} : { target }) });
-  };
-  async function syncDirectory(path: string, target?: string): Promise<void> {
-    const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      if (!(await handle.stat()).isDirectory()) throw new Error("durability parent is not a directory");
-      await event("directory_sync", "before", path, target);
-      await handle.sync();
-      await event("directory_sync", "after", path, target);
-    } finally { await handle.close(); }
-  }
-  async function syncFile(handle: FileHandle, path: string, target: string): Promise<void> {
-    await event("file_sync", "before", path, target);
-    await handle.sync();
-    await event("file_sync", "after", path, target);
-  }
-  async function existingAncestor(path: string): Promise<void> {
-    const info = await lstat(path);
-    if (!info.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path
-      || (info.uid !== 0 && info.uid !== process.getuid?.())
-      || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) throw new Error("untrusted workspace ancestor");
-  }
-  async function ensureDirectory(path: string): Promise<void> {
-    if (!within(options.ownedRoot, path)) { await existingAncestor(path); return; }
-    if (durableDirectories.has(path)) { await directory(path); return; }
-    const parent = dirname(path);
-    await ensureDirectory(parent);
-    if (!await exists(path)) {
-      await event("directory_create", "before", path);
-      try { await mkdir(path, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      await event("directory_create", "after", path);
-    }
-    await directory(path);
-    // Existing directories may be from an interrupted creation; sync both the directory and
-    // the parent entry before a persisted control file can depend on this ancestry.
-    await syncDirectory(path); await syncDirectory(parent);
-    durableDirectories.add(path);
-  }
-  async function unlinkTemporary(path: string): Promise<void> {
-    try { await unlink(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  }
-  async function recoverPublicationAliases(target: string): Promise<void> {
-    const info = await lstat(target);
-    if (info.nlink === 1) return;
-    if (!info.isFile() || info.isSymbolicLink() || info.uid !== process.getuid?.() || info.nlink < 1) throw new Error("unowned publication alias");
-    const parent = dirname(target), prefix = `${basename(target)}.publish-`, aliases: string[] = [];
-    const entries = await opendir(parent);
-    try {
-      for await (const entry of entries) {
-        if (!entry.name.startsWith(prefix) || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.tmp$/.test(entry.name.slice(prefix.length))) continue;
-        const path = join(parent, entry.name);
-        let alias;
-        try { alias = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
-        if (alias.dev === info.dev && alias.ino === info.ino && alias.isFile() && !alias.isSymbolicLink() && alias.uid === info.uid) aliases.push(path);
-      }
-    } finally { try { await entries.close(); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ERR_DIR_CLOSED") throw error; } }
-    if (aliases.length !== info.nlink - 1) throw new Error("unknown publication hardlink");
-    for (const path of aliases) await unlinkTemporary(path);
-  }
-  /** One publication protocol for ownership, frozen bundles and retirement intent. No overwrite,
-   * no best-effort sync: callers cannot journal/import/delete until this promise succeeds. */
-  async function publishDurableExclusive(target: string, input: {
-    allowCreate: boolean; limit: number; write(handle: FileHandle): Promise<void>; validate(path: string): Promise<void>;
-  }): Promise<void> {
-    const parent = dirname(target);
-    await ensureDirectory(parent);
-    async function syncExisting(): Promise<void> {
-      await recoverPublicationAliases(target);
-      await ordinaryFile(target, input.limit); await input.validate(target);
-      const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { await syncFile(handle, target, target); } finally { await handle.close(); }
-      await syncDirectory(parent, target);
-    }
-    if (await exists(target)) { await syncExisting(); return; }
-    if (!input.allowCreate) throw new Error("durable publication missing");
-    const temporary = `${target}.publish-${randomUUID()}.tmp`;
-    let handle: FileHandle | undefined;
-    try {
-      handle = await open(temporary, "wx", 0o600);
-      await input.write(handle); await ordinaryFile(temporary, input.limit); await input.validate(temporary);
-      await syncFile(handle, temporary, target); await handle.close(); handle = undefined;
-      await event("publish", "before", temporary, target);
-      try { await link(temporary, target); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        await unlinkTemporary(temporary); await syncExisting(); return;
-      }
-      await event("publish", "after", target, target);
-      await unlinkTemporary(temporary);
-      await syncDirectory(parent, target);
-    } finally { await handle?.close(); await unlinkTemporary(temporary); }
-  }
-  async function publishJson(target: string, contents: string, allowCreate: boolean): Promise<void> {
-    const expected = Buffer.from(contents);
-    await publishDurableExclusive(target, { allowCreate, limit: expected.length,
-      write: handle => handle.writeFile(expected),
-      async validate(path) { if (!(await readFile(path)).equals(expected)) throw new Error("durable record content mismatch"); } });
-  }
+  const storage = makeMainCheckoutStorage(options, deps);
+  const {ensureDirectory,publishDurableExclusive,publishJson} = storage;
   async function initialize(): Promise<void> {
     await ensureDirectory(engineRoot); await ensureDirectory(home); await ensureDirectory(template);
     if (!await empty(home) || !await empty(template)) throw new Error("trusted Git directory is not empty");
   }
   async function git(folder: string, args: string[], actualHooksPath?: string): Promise<RunCommandResult> {
     await initialize();
+    if(within(options.ownedRoot,folder)){if(!neutralDirectories.has(folder))throw Error("unregistered neutral Git directory");await directory(folder);}
+    else await preflightCanonicalRepository(folder,options.ownedRoot,{controlTimeoutMs:options.controlTimeoutMs,maxMetadataBytes:options.maxOutputChars,maxObjectEntries:options.maxObjectEntries,maxPathBytes:options.maxBundleBytes},{gitBinary:options.gitBinary,neutralCwd:engineRoot,gitHome:home,run:execute});
     if (!absolute(folder) || ["checkouts", "scratch", "sdk"].some(part => within(join(engineRoot, part), folder))) throw new Error("invalid trusted Git path");
     const output = await execute([options.gitBinary, "--no-optional-locks",
       ...(actualHooksPath ? ["-c", `core.hooksPath=${actualHooksPath}`] : []),
@@ -363,50 +243,14 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
     if (await exists(join(fresh.directory, "reference-transaction"))) throw new Error("canonical reference hook requires confined execution");
     return fresh.directory;
   }
-  async function freezeBundle(source: string, target: string): Promise<void> {
-    await ordinaryFile(source, options.maxBundleBytes);
-    const from = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const info = await from.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.size > options.maxBundleBytes) throw new Error("invalid exported bundle");
-      await publishDurableExclusive(target, { allowCreate: true, limit: options.maxBundleBytes,
-        validate: async () => {},
-        async write(handle) {
-          const buffer = Buffer.alloc(Math.min(65536, options.maxBundleBytes));
-          let copied = 0;
-          for (;;) {
-            const read = await from.read(buffer, 0, buffer.length, null); if (!read.bytesRead) break;
-            copied += read.bytesRead; if (copied > options.maxBundleBytes) throw new Error("exported bundle too large");
-            await handle.writeFile(buffer.subarray(0, read.bytesRead));
-          }
-          if (copied !== info.size) throw new Error("exported bundle changed");
-        },
-      });
-    } finally { await from.close(); }
-  }
-  async function exportPinnedSource(workspace: MainWorkspace, p: MainWorkspacePaths, target: string): Promise<void> {
-    const reported = await checkedGit(workspace.projectFolder, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
-    if (!absolute(reported)) throw new Error("canonical object source unavailable");
-    const objects = await realpath(reported);
-    if (!absolute(objects) || within(engineRoot, objects) || !(await lstat(objects)).isDirectory()) throw new Error("invalid canonical object source");
-    const exporter = await mkdtemp(join(p.control, "source-export-"));
-    try {
-      await checkedGit(exporter, ["init", "--bare", `--template=${template}`, ...(workspace.baseSha.length === 64 ? ["--object-format=sha256"] : [])]);
-      // This short-lived ENGINE repository reads canonical objects only. No canonical ref/config
-      // is changed and no upload-pack/clone hook runs. The private clone receives only a normal
-      // self-contained bundle and never inherits this alternate or shared object metadata.
-      await writeFile(join(exporter, "objects", "info", "alternates"), `${objects}\n`, { flag: "wx", mode: 0o600 });
-      await checkedGit(exporter, ["cat-file", "-e", `${workspace.baseSha}^{commit}`]);
-      await checkedGit(exporter, ["update-ref", "refs/heads/engine-source", workspace.baseSha]);
-      await checkedGit(exporter, ["symbolic-ref", "HEAD", "refs/heads/engine-source"]);
-      await checkedGit(exporter, ["bundle", "create", target, "HEAD"]);
-      await ordinaryFile(target, options.maxBundleBytes);
-      if (await checkedGit(exporter, ["bundle", "list-heads", target]) !== `${workspace.baseSha} HEAD`) throw new Error("source bundle identity changed");
-    } finally { await rm(exporter, { recursive: true }); }
+  async function freezeBundle(source:string,target:string):Promise<void> {await storage.freezeBundle(source,target,options.maxBundleBytes);}
+  async function exportPinnedSource(workspace: MainWorkspace, p: MainWorkspacePaths, target:string):Promise<void> {
+    await exportPinnedCanonicalSource({ projectFolder:workspace.projectFolder, revision:workspace.baseSha, control:p.control,engineRoot:options.ownedRoot,template,maxBundleBytes:options.maxBundleBytes,maxObjectEntries:options.maxObjectEntries,controlTimeoutMs:options.controlTimeoutMs,maxMetadataBytes:options.maxOutputChars,gitBinary:options.gitBinary,neutralCwd:engineRoot,gitHome:home,run:execute,neutralDirectory:(path,active)=>{if(active)neutralDirectories.add(path);else neutralDirectories.delete(path);} },target,checkedGit);
   }
   async function verifyBundle(workspace: MainWorkspace, bundle: string, next: string, p: MainWorkspacePaths): Promise<void> {
     await ordinaryFile(bundle, options.maxBundleBytes);
     const quarantine = await mkdtemp(join(p.control, "quarantine-"));
+    neutralDirectories.add(quarantine);
     try {
       await checkedGit(quarantine, ["init", "--bare", `--template=${template}`, ...(next.length === 64 ? ["--object-format=sha256"] : [])]);
       const heads = await checkedGit(quarantine, ["bundle", "list-heads", bundle]);
@@ -417,7 +261,7 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
       await checkedGit(quarantine, ["cat-file", "-e", `${next}^{commit}`]);
       await checkedGit(quarantine, ["merge-base", "--is-ancestor", workspace.baseSha, next]);
       await checkedGit(quarantine, ["fsck", "--strict", "--no-reflogs"]);
-    } finally { await rm(quarantine, { recursive: true, force: true }); }
+    } finally {try{await rm(quarantine, { recursive: true, force: true });}finally{neutralDirectories.delete(quarantine);}}
   }
   function quarantine(workspace: MainWorkspace): void {
     const fresh = deps.ledger.mainWorkspaceForTodo(workspace.currentTodoId);

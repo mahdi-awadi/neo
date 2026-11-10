@@ -9,14 +9,14 @@ import type { ContainerResult, MainContainerOperation, WorkspaceGitRequest } fro
 import { runUnderLease, type WorkspaceOperationLease, type WorkspaceOperationLock } from "./main-workspace-resources";
 import type { WorkspaceResourceAttempt } from "./main-workspace-types";
 
-export interface MainWorkspaceGitDeps {
-  attempt: WorkspaceResourceAttempt;
+export interface MainWorkspaceGitDeps<Owner extends { rootTodoId: number } = WorkspaceResourceAttempt> {
+  attempt: Owner;
   path: string;
   scratchRoot: string;
   canonicalRepoKey: string;
   cfg: VerifyCfg;
   lock: WorkspaceOperationLock;
-  isCurrent(attempt: WorkspaceResourceAttempt): boolean;
+  isCurrent(attempt: Owner): boolean;
   runOperation(operation: MainContainerOperation, lease?: WorkspaceOperationLease): Promise<ContainerResult>;
   writePatch(patch: string): Promise<{ path: string; cleanup(): Promise<void> }>;
 }
@@ -59,7 +59,7 @@ export interface RegisteredWorkspaceTree {
   readonly state: "ready" | "uncertain";
 }
 
-export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
+export function createMainWorkspaceGit<Owner extends { rootTodoId: number } = WorkspaceResourceAttempt>(deps: MainWorkspaceGitDeps<Owner>): {
   git: VerifyGit; policyAtHead(folder: string, revision: string): Promise<PolicyRead>;
   refreshFacts(lease?: WorkspaceOperationLease): Promise<void>; commitFinishGit: CommitFinishGit;
   registeredTrees(): readonly Readonly<RegisteredWorkspaceTree>[];
@@ -72,6 +72,7 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
   // This declared producer root is only an alias. Returned paths and executor keys always
   // belong to scratch/trees; the alias supplies no host filesystem access or new root authority.
   const heldOutRoot = resolve(deps.cfg.heldOut.root, ".work");
+  const verificationRoot = resolve(deps.cfg.worktreeRoot);
   const trees = new Map<string, Readonly<RegisteredWorkspaceTree>>();
   const baselinePaths = new Set<string>();
   let snapshot: { head: string; headline: string; paths: string[]; ignored: boolean; hashes: Map<string, string> } | undefined;
@@ -115,7 +116,7 @@ export function createMainWorkspaceGit(deps: MainWorkspaceGitDeps): {
     async show(folder, revision, p) { try { return await blob(folder, revision, p, await inventory(folder, revision)); } catch { return undefined; } },
     async worktreeAdd(folder, revision, root, _key) {
       try {
-        if (resolve(folder) !== path || (resolve(root) !== scratchRoot && resolve(root) !== heldOutRoot) || !sha(revision)) throw Error("invalid scratch binding"); tree(folder);
+        if (resolve(folder) !== path || (resolve(root) !== scratchRoot && resolve(root) !== heldOutRoot && resolve(root) !== verificationRoot) || !sha(revision)) throw Error("invalid scratch binding"); tree(folder);
         const key = `verify-${randomUUID()}`; const target = join(scratchRoot, key);
         // Register before dispatch so uncertain creation remains removable through the exact key.
         const preparing = Object.freeze({ path: target, key, revision, state: "uncertain" as const });

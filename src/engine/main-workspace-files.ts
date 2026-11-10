@@ -14,9 +14,9 @@ import type { SizeRules } from './order-size';
 import type { WorkspaceToolsCfg } from './parallel-cfg';
 
 type GitFacts = Pick<ReturnType<typeof createMainWorkspaceGit>, 'resolveTree'|'registeredTrees'|'fileInventory'|'numstat'>;
-export interface MainWorkspaceFilesDeps {
-  attempt: WorkspaceResourceAttempt; path: string; scratchRoot: string;
-  lock: WorkspaceOperationLock; isCurrent(attempt: WorkspaceResourceAttempt): boolean; git: GitFacts;
+export interface MainWorkspaceFilesDeps<Owner extends { rootTodoId: number } = WorkspaceResourceAttempt> {
+  attempt: Owner; path: string; scratchRoot: string;
+  lock: WorkspaceOperationLock; isCurrent(attempt: Owner): boolean; git: GitFacts;
   /** Exact engine-owned registrations, never tool input. */
   evidenceInboxes: readonly string[]; trustedOverlays: readonly string[];
   /** Explicit project-relative instruction folders from the engine instruction configuration. */
@@ -29,7 +29,7 @@ export type LeasedVerifyFiles = { [K in keyof VerifyFiles]: (...args: [...Parame
 interface FileFact { readonly bytes?: Buffer; readonly size: number; readonly mtimeMs: number; readonly problem?: boolean; readonly complete?: boolean }
 interface Facts { readonly files: ReadonlyMap<string, FileFact>; readonly inventory: readonly string[]; readonly tree: string }
 const missing = (e:unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
-export function createMainWorkspaceFiles(deps: MainWorkspaceFilesDeps) {
+export function createMainWorkspaceFiles<Owner extends { rootTodoId: number } = WorkspaceResourceAttempt>(deps: MainWorkspaceFilesDeps<Owner>) {
   const attempt = Object.freeze({...deps.attempt}), root = resolve(deps.path), scratch = resolve(deps.scratchRoot);
   const inboxes = new Set(deps.evidenceInboxes.map(exact)), overlays = new Set(deps.trustedOverlays.map(exact));
   const instructionNames=Object.freeze([...deps.instructionNames]), instructionDirectories=Object.freeze([...deps.instructionDirectories]);
