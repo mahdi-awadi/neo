@@ -1,22 +1,24 @@
 # Codex Project Network Policy Implementation Plan
 
-> **Permission update (2026-11-09):** Publication authorization statements below are historical and superseded. This docs audit permits local edits, tests and commits only. Git push/merge/pull, workflow launches/retries, image or artifact publication, deployment and remote CI configuration changes require fresh explicit operator approval.
+> **Superseded — historical, non-actionable plan (2026-11-10):** [ADR-0106](../../adr/0106-own-work-workers-have-public-internet-with-independent-filesystem-policy.md) and the [own-work public-internet plan](2026-11-08-own-work-public-internet.md) replace the project-only allowlist/default-deny policy below. Tasks 1–2 were implemented in `b0541c9` and `20e7455`; `51707b3` and `4ca66c9` introduced/repaired the successor public default, with source/test verification repairs in `63e35b3`. Preserve the original criteria and evidence as history; do not rebuild the old allowlist or introduce competing network configuration.
+>
+> **Current authority:** Local edits, tests and commits only. Push/merge/pull, restart, workflow launch/retry, remote CI configuration changes, image/artifact publication and deployment require fresh specific operator approval, passing gates and a supported route. Historical authorization below grants no current operational permission.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans task by task. The lead reviews, verifies and commits; each implementer owns only its assigned files and preserves others' work.
 
-**Goal:** Give an explicitly configured project's writable Codex turns managed access to exact network hosts, independently of Docker, and unblock the supported route toward #1290 publication.
+**Historical goal:** Give an explicitly configured project's writable Codex turns managed access to exact network hosts, independently of Docker, and unblock the supported route toward #1290 publication.
 
-**Architecture:** Extend the existing project configuration → RunDeps → workspace preparation → native Codex profile path. Keep the private launcher as the only serializer for literal dotted hostname keys and retain all existing filesystem and read-only restrictions.
+**Historical architecture:** Extend the existing project configuration → RunDeps → workspace preparation → native Codex profile path. Keep the private launcher as the only serializer for literal dotted hostname keys and retain all existing filesystem and read-only restrictions.
 
 **Tech Stack:** Existing Bun/TypeScript, pinned Codex SDK/CLI and native managed network proxy; no new dependency.
 
 **Spec:** `docs/superpowers/specs/2026-11-08-codex-network-policy.md`
 
-## Global constraints
+## Historical global constraints (non-actionable)
 
 - Follow all six acceptance criteria and ADR-0105. No global networking default, direct-network fallback, Docker grant or active-sandbox escape.
 - Preserve frozen checks, security baseline/hooks, generated evidence and unrelated pending work. Do not edit secrets or live machine configuration.
-- Existing specific authorization covers normal dev/main publication and its existing effects after passing gates; it does not grant force pushes, branch deletion, unrelated-project changes or direct service restart.
+- Historical publication authorization is superseded; use the current authority statement above and the successor plan’s unchecked gates.
 - Source completion, supported-host activation, passing verification and publication are separate facts. Tick only completed steps with evidence.
 
 ## Review focus
@@ -58,14 +60,18 @@ Owner: lead; no new diagnostic CLI or runtime-permission workaround.
 
 - [x] Obtain final planner review and input/security review covering validation, privilege scope, wrapper serialization and all launch paths; address findings and record review evidence.
 - [ ] Run required verification and repository security gates for the intended final commit on a supported executor. Preserve exit codes and logs; the prior 245 environment failures and scanner unavailability are not passes.
-- [ ] Arrange supported host activation of the repaired code and Neo-only `github.com` policy through the established owner route. Verify the new worker's build/policy identity; perform the exact allowed/denied network and existing filesystem smoke checks in the spec. If unavailable, leave this step open and record the precise dependency.
-- [ ] Resume the existing consolidation plan's normal dev publication, tested dev-to-main promotion and main publication after all gates pass. Verify live remote dev/main SHAs, same-SHA checks and release state; report any remaining work without claiming cached refs or source-only code is live.
+- [ ] Historical Neo-only `github.com` activation is obsolete, superseded/deferred to the successor plan’s unchecked supported-host verification and activation steps. This step was not completed; do not apply the old configuration or smoke criteria.
+- [ ] Publication remains incomplete under the successor plan: fresh specific approval for the concrete dev/main sequence and downstream effects, passing gates and a supported route are required. Historical authorization is not permission; source-only code and cached refs do not prove publication or activation.
 
-## Initial evidence
+## Historical evidence (non-actionable)
+
+All environment observations, owner requests and verification results below describe the 2026-11-08 execution, not the current worker or its network marker.
+
+### Initial evidence
 
 Read-only investigation traced the restriction to `codex-workspace.ts` emitting networking only for Docker, `session-runner.ts` intentionally suppressing the legacy SDK network setting under native profiles, and project configuration lacking an independent opt-in. The installed SDK serializes `networkAccessEnabled` as legacy `sandbox_workspace_write.network_access`, so using that option would reintroduce competing policy. Official native configuration supports managed proxy domain allowlists; hostname maps require the existing wrapper's literal-key technique. No implementation or activation step is completed by writing this plan.
 
-## Local repair evidence (2026-11-08)
+### Local repair evidence (2026-11-08)
 
 Core TDD logs `/tmp/neo-network-core-{red,ip-red,local-red,fallback-red,rpc-red,green}.log` demonstrate the initial missing capability and subsequent unsafe-form, Docker fallback and HTTP-method regressions failing before their fixes. Final core suite: 80 pass, 0 fail. Wiring final targeted suite: 13 pass, 0 fail, `/tmp/neo-network-wiring-final-full-methods.log`. Final typecheck exited 0, `/tmp/neo-network-final-typecheck.log`; frozen install exited 0, `/tmp/neo-network-final-install.log`. Lead inspected both diffs and test output. Planner final source and manual input/security review found no remaining must-fix issue; this is not a claim that the unavailable native `/security-review` tool ran.
 
@@ -74,7 +80,7 @@ Initial implementation checkpoint: `b0541c99528c5b623706ed28f6f2bf8a8635628c`. T
 The first integrated run exposed a new code regression at `src/engine/loops.ts:826`: company exclusion passed an absent `companyFolder` to `resolve`. The existing P.6 fixture at `tests/loops-w4.test.ts:122` intentionally supplies only worker/brief settings; `/tmp/neo-network-final-tests.log` records `ERR_INVALID_ARG_TYPE` before the loop worker starts. This is a source defect, separate from the previously known executor failures. The repair must fail closed for the new network capability while preserving the existing loop behavior; the targeted repair and renewed final planner/manual input-security review are complete. The new missing/empty/blank/nonstring identity regression went red then green; the original P.6 passes without fixture changes. Loop suites: 64 pass, 2 existing read-only-home executor failures, `/tmp/neo-network-identity-loops.log`; typecheck exited 0, `/tmp/neo-network-identity-typecheck.log`. The corrected integrated run confirms the original P.6 passes; complete verification clearance remains open.
 
 
-## Final verification and blocked activation
+### Final historical verification and blocked activation
 
 Source checkpoints are `b0541c99528c5b623706ed28f6f2bf8a8635628c` and `20e74550d7ecf29976b0d2f2a3e1b3d2250eff66`. No scanner, frozen check, timeout configuration or baseline was weakened.
 
@@ -84,7 +90,19 @@ Source checkpoints are `b0541c99528c5b623706ed28f6f2bf8a8635628c` and `20e74550d
 - Frozen install and typecheck exited 0. Final identity typecheck also exited 0. All verification processes completed and their outputs were read.
 - The configured staged security scan and both normal commit hooks exited 0 **with `docker unavailable — security scan skipped`**. This is no security clearance. Installed/source scanner hashes also differ; supported host execution must apply/verify the reviewed committed-tree kit before the real push gate, preserving hooks/baseline. `/tmp/neo-network-security-staged.log` and commit logs retain the warnings. Docker is not required for Git networking; this is a separate scanner-runtime dependency.
 - Current worker has `CODEX_SANDBOX_NETWORK_DISABLED=1`; creating IPv4 TCP/UDP sockets fails `EPERM`, public DNS fails and localhost resolves. Normal `git -c protocol.version=2 ls-remote origin refs/heads/dev refs/heads/main` exited 128 (`/tmp/neo-network-git-probe.log`). No DNS, proxy, secret file, active permissions or service was changed.
-- Established owner request **#944** now requests a supported fresh worker/configuration-application route. Consultation #950 and tool discovery expose no callable host executor. The host must load the repaired build and Neo-only `projects.neo.codexNetworkDomains: ["github.com"]` without a Docker socket, then demonstrate actual permitted Git POST, denied unlisted host and retained filesystem scope. A supported host-owned Claude worker with appropriate capabilities is another valid execution route; a Claude child inside the present sandbox would inherit its restrictions.
-- Normal dev publication, tested dev-to-main promotion and main publication remain open under existing explicit authorization. No new approval is requested and no bypass is permitted. No push or service restart occurred in this repair. Final remote/CI observations are recorded in the consolidation plan.
+- Historical owner request **#944** and consultation #950 recorded the then-missing supported executor. The proposed Neo-only `projects.neo.codexNetworkDomains: ["github.com"]` activation was never completed and is obsolete; the successor plan owns current policy and activation requirements.
+- Normal dev publication, tested dev-to-main promotion and main publication were not completed. Any historical authorization is superseded by the current fresh-approval rule. No push or service restart occurred in this repair; historical remote/CI observations remain in the consolidation plan.
 
 The required `report` tool is absent from the current callable tool list. The blocked executor dependency is recorded through #944; no ledger result or ready status was fabricated.
+
+## Current reconciliation — 2026-11-10
+
+The successor source checkpoint `63e35b3` passed the affected ten-suite cohort (561 pass, 0 fail, 2,029 assertions), frozen install and typecheck (both exit 0). Its exact full-suite attempt was externally aborted by the localhost `127.0.0.1` policy; no completed exit code or final counts exist. Docker-backed scans were skipped, not cleared. Source/tests are unchanged through recovery base `0eb1723`; intervening updates are documentation only. Full verification, activation and publication remain unchecked. Existing supported-executor request **#995** owns that dependency; do not duplicate it.
+
+The older integrated `tests/run-command.test.ts:170` explicit-zero-timeout failure at 5,001 ms remains **unresolved**, despite historical isolated/file passes. The `51707b3` pre-abort repair did not change output draining. The later full-suite abort neither reproduced nor cleared that failure; it must not be classified as an environment failure or claimed fixed without evidence. A fresh single unfiltered runner-file check at `0eb1723` exited 0: 20 pass, 0 fail, 90 assertions in 3.21 seconds; the explicit-zero case took 57 ms (`/tmp/neo-codex-network-retry-run-command.log` and its exit marker). This file pass does not clear the integrated failure/full-suite gate or establish a production defect.
+
+Own-work public read-only execution uses the governed provider fallback under ADR-0106, not a native public shell. Capability evidence must use existing permitted read tools through normal governor/approval rules; do not enable Bash, helpers or ambient/MCP additions. Native diagnostics and primary-worker shell probes are separate evidence.
+
+Fresh read-only GitHub results this turn put dev/main at `ce8b4e6c572f018e7e320ed71a93f198b057bca7`, with no open PRs. The only returned workflow was completed `29445763124` on `cf3696efbef5b262b0eb8fe5a633e8e30a923924` (dependency graph update), not verification of the local head. No operational action follows from those observations.
+
+A bounded read-only `engine_boots` query still returns latest recorded boot `679efd73ca69023302e2f2e4019068e8860af3eb`, dev, 2026-11-09T19:34:36.038Z, SDK 0.3.316. This is a recorded source identity, not independent proof of a live process, effective network settings or fresh-worker connectivity. No secret/config file or authentication cookie was read, and no activation was attempted.
