@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test';
+import type { ProducerCtx } from '../src/engine/verify';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, linkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -113,7 +114,7 @@ test('production files flow through normal verification, reproduction preparatio
  input.acceptance=[{id:'accept',kind:'required-auto',check:['accept']}];input.trigger='reverify';deps.producers={acceptance:async(ctx:any)=>{const prepared=await ctx.prepare(input.baseSha,'reproduction');expect(prepared.ok).toBe(true);if(prepared.ok)await ctx.release(prepared.path);return {evidence:[{kind:'acceptance',name:'accept',ok:true,source:'engine'}]};}};
  expect((await verify(input,deps)).result).toBe('pass');
  const png=Buffer.from([137,80,78,71,13,10,26,10,1]);writeFileSync(join(f.inbox,'screen.png'),png);writeFileSync(join(f.inbox,'captures.json'),JSON.stringify({captures:[{screen:'home',phase:'after',locale:'en',dir:'ltr',file:'screen.png',new:true,consoleErrors:0,failedRequests:0}]}));
- const ctx:any={input,cfg:{...DEFAULT_VERIFY_CFG,captureLocales:['en']},head:'a'.repeat(40),baseSha:input.baseSha,worktree:f.root,touched:[],diff:'',findings:[],evidence:[],exec:async(kind:string,name:string)=>({kind,name,ok:true,source:'engine',exit:0})};
+ const ctx:ProducerCtx={input,cfg:{...DEFAULT_VERIFY_CFG,captureLocales:['en']},head:'a'.repeat(40),baseSha:input.baseSha,worktree:f.root,touched:[],diff:'',findings:[],evidence:[],async exec(kind,name){return {kind,name,ok:true,source:'engine',exit:0};},registerWorktree(){},async release(path){await git.worktreeRemove(input.repoFolder,path);},async execOut(){throw Error('unexpected execOut');},async prepare(){throw Error('unexpected prepare');}};
  let stored=0;const producers=makeProducers({files:f.bundle.files,git,heldOut:()=>({overlayDir:f.overlay,run:[['test']]}),evidenceStore:{put:()=>{throw Error('canonical evidence path forbidden');},putBytes:(_o,bytes)=>{stored++;return {ref:'evidence:1',sha256:workspaceSha(bytes)};}}});
  writeFileSync(join(f.overlay,'held.test.ts'),'test');expect((await producers.heldout!(ctx)).evidence[0]?.ok).toBe(true);
  const captures=await producers.captures!(ctx);expect(captures.evidence[0]?.ok).toBe(true);expect(stored).toBe(1);await captures.cleanup!();

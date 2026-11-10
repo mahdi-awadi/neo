@@ -175,6 +175,7 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
     const key = `ho-${ctx.input.orderId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24) || "x"}-${Date.now().toString(36)}${(++heldSeq).toString(36)}`;
     const made = await d.git.worktreeAdd(ctx.input.repoFolder, ctx.baseSha, root, key);
     if ("error" in made) return unavailable(`held-out: cannot make the worktree: ${made.error}`);
+    ctx.registerWorktree(made.path);
     try {
       const excludes = (ctx.policy?.paths.tests ?? []).map((g) => `:(exclude,glob)${g}`);
       // Full context: `git apply` needs it to place a hunk in a MODIFIED file.
@@ -197,7 +198,7 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
       }
       return { evidence };
     } finally {
-      try { await d.git.worktreeRemove(ctx.input.repoFolder, made.path); } catch { /* the boot sweep removes what is left */ }
+      await ctx.release(made.path);
     }
   };
 }

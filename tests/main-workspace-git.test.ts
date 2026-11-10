@@ -163,7 +163,7 @@ describe("attempt-bound private Git adapter", () => {
       head: OTHER, baseSha: SHA, touched: ["src/main.ts", "tests/own.test.ts"], diff: "patch", findings: [], evidence: [],
       policy: { version: 1, setup: [], checks: [], groups: { migration: [], contract: [] }, paths: { tests: ["tests/**", "**/*.test.ts"], docs: [], ui: [], migration: [], contract: [] }, locales: [], heldOut: true, files: [], envProbe: [], programs: [] },
       async exec(kind, name, argv, _timeout, cwd) { expect(argv).toEqual(["bun", "test", "private.test.ts"]); executed.push(cwd!); return { kind, name, source: "engine", ok: true, exit: 0 }; },
-      async execOut() { throw Error("unexpected execOut"); }, async prepare() { throw Error("unexpected prepare"); }, async release() { throw Error("unexpected release"); },
+      async execOut() { throw Error("unexpected execOut"); }, async prepare() { throw Error("unexpected prepare"); }, registerWorktree() {}, async release(path) { await f.git.worktreeRemove(ROOT, path); },
     };
     const out = await producer(ctx);
     expect(out.unavailable).toBeUndefined();

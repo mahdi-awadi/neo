@@ -8,6 +8,7 @@
  * Fail closed: a missing producer, a git error or a spawn error never produces `pass` (verify.ts and
  * verify-producers.ts enforce that; this file only supplies the dependencies).
  */
+import type { WorkspaceVerificationBundle, WorkspaceVerificationRef } from "./workspace-verification";
 import { readSecuritySignals, UNAVAILABLE_SECURITY_SIGNALS } from "./security-signals";
 import { ltrIsolate } from "./bidi";
 import { createHash } from "node:crypto";
@@ -31,11 +32,13 @@ import type { LegRole } from "./changeset-types";
 import type { Environment } from "./deploy-types";
 import { createVerifySlots, realVerifyGit, verify, type CellInput, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
 import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
-import { freezePolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
+import { freezePolicy, freezeResolvedPolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
 
 /** What `hub.verify` takes: a verification input plus the dispatch's work class (a background one is held by the reserve). */
 export type HubVerifyInput = VerifyInput & {
+  /** Engine-owned source reference. Private callbacks are selected only by the hub resolver. */
+  workspaceSource?: WorkspaceVerificationRef;
   workClass?: WorkClass;
   /** W6 §7.3: the environments the contract context covers (order: the primary environment, else dev; revision: the deploy's). */
   envs?: Environment[];
@@ -135,6 +138,11 @@ export function freezeAndReconcile(
 ): Frozen {
   const store = ledgerPolicyStore(d.ledger);
   const frozen = freezePolicy(projectFolder, sha, { git: realPolicyGit, store, cfg: d.cfg, now: d.now });
+  return reconcileFrozen(d, projectFolder, project, frozen);
+}
+
+function reconcileFrozen(d: { ledger: Ledger; now: number }, projectFolder: string, project: string, frozen: Frozen): Frozen {
+  const store = ledgerPolicyStore(d.ledger);
   const draft = policyDraft(frozen, project, projectFolder, store.accepted(projectFolder)?.hash);
   const kinds = new Set(d.ledger.attentionRows(project, "verify").map((r) => r.kind));
   const keep = liveDrafts(d.ledger, "verify", kinds, project).filter((x) => !(x.kind === POLICY_KIND && x.key === projectFolder));
@@ -315,6 +323,7 @@ export function createVerifyHub(d: {
   ledger: Ledger; cfg: () => NeoConfig; run: typeof runCommand; review: typeof reviewChange; runOrder: typeof runOrder;
   meter?: Meter; neoFolder: string; now: () => number;
   /** W6: what the contract contexts read (accepted catalogue, providers, live commits, `git show`). Absent: sided checks are unavailable. */
+  resolveWorkspaceSource?: (ref: WorkspaceVerificationRef) => Promise<WorkspaceVerificationBundle>;
   contracts?: { deps: () => ContractCtxDeps; primaryEnv?: (project: string) => Environment | undefined };
 }): VerifyHub {
   const live = (): VerifyCfg => d.cfg().verify ?? DEFAULT_VERIFY_CFG;
@@ -349,30 +358,69 @@ export function createVerifyHub(d: {
 
     async verify(input) {
       const cfg = live();
+      let bundle: WorkspaceVerificationBundle | undefined;
+      let sourceFingerprint: string | undefined;
+      try {
+        const sourceTodoId = authoritativeTodoId(input);
+        const owned = sourceTodoId === undefined ? undefined : d.ledger.mainWorkspaceForTodo(sourceTodoId);
+        if (owned && !input.workspaceSource) throw new Error("workspace source reference missing");
+        if (input.workspaceSource) {
+          const ref = structuredClone(input.workspaceSource);
+          const before = workspaceFacts(input, ref);
+          sourceFingerprint = before;
+          if (!d.resolveWorkspaceSource) throw new Error("workspace source resolver missing");
+          bundle = await d.resolveWorkspaceSource(ref);
+          if (workspaceFacts(input, ref) !== before) throw new Error("workspace source changed during resolution");
+          if (!bundle || bundle.canonicalProjectFolder !== input.policyFolder || bundle.folder !== input.folder || bundle.repoFolder !== input.repoFolder)
+            throw new Error("workspace bundle identity mismatch");
+          const required = [bundle.run, bundle.policyAtHead, bundle.heldOut, bundle.securityScan, bundle.review, bundle.contractContext,
+            ...['head','dirtyOwn','diff','isAncestor','show','worktreeAdd','worktreeRemove','apply'].map(k => bundle!.git?.[k as keyof WorkspaceVerificationBundle["git"]]),
+            ...['restoreFrozenFiles','writeContract','overlayHeldOut','captureManifest','captureFile','removeJunit','readJunit','removeInbox','existingFiles','captureFingerprint'].map(k => bundle!.files?.[k as keyof WorkspaceVerificationBundle["files"]])];
+          if (required.some(f => typeof f !== 'function')) throw new Error("workspace verification bundle incomplete");
+          // Consumer reverify freezes confined B against the canonical accepted store. Running dispatch keeps its start freeze.
+          {
+            const head = input.endHead ?? await bundle.git.head(bundle.folder);
+            if (!head || (ref.kind === 'consumer' && head !== d.ledger.workspaceConsumer(ref.token.id)?.revision)) throw new Error("workspace revision mismatch");
+            const resolved = await bundle.policyAtHead(bundle.folder, head);
+            if (resolved.kind !== 'ok') throw new Error('workspace policy unavailable');
+            if (workspaceFacts(input, ref) !== before) throw new Error("workspace source changed during policy resolution");
+            if (ref.kind === 'consumer') input = { ...input, endHead: head, frozen: reconcileFrozen({ledger:d.ledger,now:d.now()}, bundle.canonicalProjectFolder, input.project,
+              freezeResolvedPolicy(bundle.canonicalProjectFolder, head, resolved, {store:ledgerPolicyStore(d.ledger),now:d.now()})) };
+          }
+        }
+      } catch (e) { return workspaceUnavailable(input, e, cfg); }
       // W2: fill the bug flag and the cause when the caller did not. A project with the flow off reads no cause,
       // so its verification (and its reviewer prompt) is exactly the W1 one.
       const bug = input.bug ?? cfgBugFor(cfg, input.project);
       const cause = bug ? (input.cause ?? hub.latestCause({ ...(input.todoId !== undefined ? { todoId: input.todoId } : {}), orderId: input.orderId })) : undefined;
       let i: HubVerifyInput = { ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}) };
       // W6 §7.3: the contract context, built only when the frozen policy declares a sided check (defaults unchanged otherwise).
-      if (i.contract === undefined && hasSided(i.frozen)) i = { ...i, contract: await contractCtxFor(i) };
+      if (hasSided(i.frozen) && bundle) {
+        try { i = { ...i, contract: await bundle.contractContext(i) }; }
+        catch (e) { return workspaceUnavailable(i, e, cfg); }
+        if (!i.contract || i.contract.unavailable) return workspaceUnavailable(i, new Error(i.contract?.unavailable ?? "workspace contract context missing"), cfg);
+      } else if (i.contract === undefined && hasSided(i.frozen)) i = { ...i, contract: await contractCtxFor(i) };
+      if (bundle && i.workspaceSource) {
+        try { if (workspaceFacts(i, i.workspaceSource) !== sourceFingerprint) throw new Error("workspace source changed during contract resolution"); } catch (e) { return workspaceUnavailable(i, e, cfg); }
+      }
       const workClass = i.workClass ?? DEFAULT_WORK_CLASS;
-      const git = realVerifyGit(cfg);
+      const git = bundle?.git ?? realVerifyGit(cfg);
       const review = async (ri: ReviewInput): Promise<ReviewResult> => {
         if (d.meter && heldByReserve(workClass, d.meter, d.now())) {
           return { called: false, deficiencies: [], costUsd: 0, error: "budget reserve" };
         }
+        if (bundle) return bundle.review(ri);
         return d.review(ri, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}) });
       };
       const deps: VerifyDeps = {
-        cfg, run: d.run, git,
-        policyAtHead: (folder, sha) => resolvePolicy(folder, sha, realPolicyGit, cfg),
-        heldOutAvailable: (project) => readSuite(heldRoot(), project) !== undefined,
+        cfg, run: bundle?.run ?? d.run, git, ...(bundle ? {files:bundle.files} : {}),
+        policyAtHead: bundle?.policyAtHead ?? ((folder, sha) => resolvePolicy(folder, sha, realPolicyGit, cfg)),
+        heldOutAvailable: (project) => (bundle ? bundle.heldOut(project) : readSuite(heldRoot(), project)) !== undefined,
         producers: makeProducers({
-          git, evidenceStore: store,
-          heldOut: (project) => readSuite(heldRoot(), project),
+          git, evidenceStore: store, ...(bundle ? {files:bundle.files} : {}),
+          heldOut: bundle?.heldOut ?? ((project) => readSuite(heldRoot(), project)),
           review,
-          securityScan: (worktree, files) => scanSignals(d.run, cfg, d.neoFolder, worktree, files, d.now()),
+          securityScan: bundle?.securityScan ?? ((worktree, files) => scanSignals(d.run, cfg, d.neoFolder, worktree, files, d.now())),
         }),
         slot, now: d.now,
         record: (v, meta) => record(v, meta, cfg),
@@ -433,6 +481,7 @@ export function createVerifyHub(d: {
       const facts = d.ledger.orderFacts(orderId);
       const todo = facts.todoId !== undefined ? d.ledger.todoById(facts.todoId) : d.ledger.todoByOrder(orderId);
       if (!todo) return { ok: false, text: `order ${orderId} has no todo: nothing to re-verify` };
+      if (d.ledger.mainWorkspaceForTodo(todo.id)) return { ok:false, text:"workspace reverify requires a durable consumer acquisition resolver: not re-verified" };
       // A code side lane's work lives on its own branch, not in the main checkout: HEAD here would verify
       // something else and could pass an unverified branch into its held merge. Refused, never guessed.
       if (todo.lane === "side" && todo.laneKind === "code") {
@@ -481,6 +530,67 @@ export function createVerifyHub(d: {
     heldOutRoots: () => [heldRoot(), join(heldRoot(), ".work")],
   };
   return hub;
+
+  function workspaceUnavailable(i: HubVerifyInput, error: unknown, cfg: VerifyCfg): VerifyOutcome {
+    const v: VerifyOutcome = {orderId:i.orderId,trigger:i.trigger,workKind:i.workKind,required:[],result:'unavailable',
+      reason:`workspace verification unavailable: ${error instanceof Error ? error.message : String(error)}`, evidence:[],findings:[],headSha:i.endHead??'',envId:'',startedAt:d.now(),endedAt:d.now()};
+    try {
+      const todoId=d.ledger.orderFacts(i.orderId).todoId??d.ledger.todoByOrder(i.orderId)?.id??i.todoId;
+      const todo=todoId===undefined?undefined:d.ledger.todoById(todoId);
+      const source=todoId===undefined?undefined:d.ledger.mainWorkspaceForTodo(todoId);
+      v.id=record(v,{folder:source?.projectFolder??i.policyFolder??i.folder,project:todo?.project??i.project,...(todoId!==undefined?{todoId}:{})},cfg);
+    } catch { /* Preserve the unavailable result when persistence itself is unavailable. */ }
+    return v;
+  }
+
+  /** Caller metadata cannot hide the order's authoritative workspace ownership. */
+  function authoritativeTodoId(i: HubVerifyInput): number | undefined {
+    const factsId=d.ledger.orderFacts(i.orderId).todoId;
+    const linkedId=d.ledger.todoByOrder(i.orderId)?.id;
+    if (factsId!==undefined && linkedId!==undefined && factsId!==linkedId) throw new Error('workspace order/todo facts mismatch');
+    const authoritative=factsId??linkedId;
+    if (authoritative!==undefined && i.todoId!==undefined && authoritative!==i.todoId) throw new Error('workspace supplied todo does not match order');
+    return authoritative??i.todoId;
+  }
+
+  /** Stable ownership facts; resource operations legitimately advance updatedAt. */
+  function sourceIdentity(source: NonNullable<ReturnType<Ledger['mainWorkspaceForTodo']>>): unknown {
+    return [source.rootTodoId,source.currentTodoId,source.generation,source.projectFolder,source.path,
+      source.branch,source.baseBranch,source.baseSha,source.state,source.orderId,source.ports,source.namespace,
+      source.importedSha,source.pendingImportSha,source.nextTodoId];
+  }
+
+  /** Independent durable cross-check, before and after awaiting capability acquisition. */
+  function workspaceFacts(i: HubVerifyInput, ref: WorkspaceVerificationRef): string {
+    if (authoritativeTodoId(i)!==i.todoId) throw new Error('workspace order/todo binding mismatch');
+    if (!i.policyFolder || i.todoId === undefined) throw new Error('workspace canonical identity missing');
+    const todo=d.ledger.todoById(i.todoId);
+    if (!todo || todo.project!==i.project || todo.folder!==i.policyFolder) throw new Error('workspace todo identity mismatch');
+    const id=ref.kind==='running'?ref.attempt.workspace.currentTodoId:ref.token.sourceTodoId;
+    const source=d.ledger.mainWorkspaceForTodo(id);
+    if (!source || source.projectFolder!==i.policyFolder || source.container) throw new Error('workspace durable source missing');
+    if (ref.kind==='running') {
+      const a=ref.attempt;
+      if (a.todoId!==i.todoId || a.orderId!==i.orderId || source.orderId!==i.orderId || todo.orderId!==i.orderId
+        || source.rootTodoId!==a.workspace.rootTodoId || source.currentTodoId!==a.workspace.currentTodoId
+        || source.generation!==a.workspace.generation || source.path!==i.folder || i.repoFolder!==source.path
+        || !['running','finalizing'].includes(source.state)) throw new Error('stale running workspace');
+      return JSON.stringify([sourceIdentity(source),todo.id,todo.orderId,todo.folder]);
+    }
+    const t=ref.token,c=d.ledger.workspaceConsumer(t.id);
+    if (!c || (['id','rootTodoId','sourceTodoId','sourceGeneration','requestedTodoId','requestedOrderId'] as const).some(k=>c[k]!==t[k])
+      || c.kind!=='reverify' || c.state!=='active' || c.container || !c.revision
+      || !isAbsolute(c.storageRoot) || resolve(c.storageRoot)==='/'
+      || i.folder!==join(c.storageRoot,'checkout') || i.repoFolder!==i.folder
+      || t.requestedTodoId!==i.todoId || t.requestedOrderId!==i.orderId || todo.orderId!==i.orderId
+      || source.rootTodoId!==t.rootTodoId || source.currentTodoId!==t.sourceTodoId || source.generation!==t.sourceGeneration
+      || source.state!==c.expectedSourceState || source.container || source.orderId || source.pendingImportSha || source.nextTodoId)
+      throw new Error('stale workspace consumer');
+    return JSON.stringify([sourceIdentity(source),
+      c.id,c.rootTodoId,c.sourceTodoId,c.sourceGeneration,c.requestedTodoId,c.requestedOrderId,c.kind,
+      c.expectedSourceState,c.storageRoot,c.state,c.revision,c.planId,c.planVersion,c.planSha256,
+      todo.id,todo.orderId,todo.folder]);
+  }
 
   /** §7.3: the order, leg or revision context. Missing wiring or a failed read is an `unavailable` context, never a throw. */
   async function contractCtxFor(i: HubVerifyInput): Promise<ContractCtx> {

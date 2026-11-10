@@ -431,7 +431,11 @@ export type Frozen =
 
 /** Resolve at `sha`, save the row, and freeze the ACCEPTED policy for the order (§3.3 table). */
 export function freezePolicy(folder: string, sha: string, deps: { git: PolicyGit; store: PolicyStore; cfg: VerifyCfg; now: number }): Frozen {
-  const r = resolvePolicy(folder, sha, deps.git, deps.cfg);
+  return freezeResolvedPolicy(folder, sha, resolvePolicy(folder, sha, deps.git, deps.cfg), deps);
+}
+
+/** Freeze an already resolved (possibly confined) read against the canonical accepted-policy store. */
+export function freezeResolvedPolicy(folder: string, sha: string, r: PolicyRead, deps: { store: PolicyStore; now: number }): Frozen {
   const acc = deps.store.accepted(folder);
   if (r.kind === "none") return { kind: "none", why: "no_checks", detail: `no ${CHECKS_PATH} at ${sha.slice(0, 12)}` };
   if (r.kind === "invalid") {

@@ -35,6 +35,7 @@ import { matchesAny, requiredEvidence } from "./verify-profile";
 export interface VerifyInput {
   orderId: string; todoId?: number; project: string;
   folder: string; // the run's folder (main checkout or a code lane's worktree)
+  policyFolder?: string; // canonical accepted-policy, record and slot identity
   repoFolder: string; // the project's main checkout (policy key, worktree add)
   workKind: WorkKind; size: OrderSize; laneKind?: LaneKind; brief: string;
   claim?: Claim; baseSha?: string; frozen: Frozen; acceptance: AcceptanceItem[];
@@ -108,7 +109,9 @@ export interface ProducerCtx {
   /** A detached worktree at `sha` with the frozen policy files written over it and the frozen setup run there.
    *  `verify` removes it at the end if the producer did not (`release`). */
   prepare(sha: string, key: string): Promise<{ ok: true; path: string; evidence: Evidence[] } | { ok: false; reason: string; evidence: Evidence[] }>;
-  /** Force-remove a worktree made by `prepare`. */
+  /** Register producer-created scratch immediately after creation, before the next await. */
+  registerWorktree(path: string): void;
+  /** Force-remove a registered scratch tree; only positive removal unregisters it. */
   release(path: string): Awaitable<void>;
 }
 export interface ProducerOut {
@@ -314,26 +317,26 @@ export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
 export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutcome> {
   const startedAt = d.now();
   const s: State = { required: [], evidence: [], findings: [], envId: baseEnvId(), inputSig: "", cleanups: [], extraWts: new Set() };
-  let out: Outcome;
+  let out: Outcome = { result: "unavailable", reason: "verification did not complete" };
   let release: (() => void) | undefined;
   try {
     s.inputSig = inputSigOf(i, await (d.files ?? realVerifyFiles).captureFingerprint(i.evidenceInbox));
     d.onStep?.("verifying: waiting for a slot");
-    release = await d.slot(i.repoFolder);
+    release = await d.slot(i.policyFolder ?? i.repoFolder);
     out = await core(i, d, s);
   } catch (e) {
     out = { result: "unavailable", reason: `internal error: ${e instanceof Error ? e.message : String(e)}` };
   } finally {
     if (s.wt) {
-      try { await d.git.worktreeRemove(i.repoFolder, s.wt); } catch { /* the sweep at boot removes what is left */ }
+      try { if (!await d.git.worktreeRemove(i.repoFolder, s.wt)) throw new Error("worktree removal refused"); } catch (e) { out = { result: "unavailable", reason: `verification cleanup failed: ${String(e)}` }; s.cached = undefined; }
     }
     for (const w of s.extraWts) {
-      try { await d.git.worktreeRemove(i.repoFolder, w); } catch { /* the sweep at boot removes what is left */ }
+      try { if (!await d.git.worktreeRemove(i.repoFolder, w)) throw new Error("worktree removal refused"); } catch (e) { out = { result: "unavailable", reason: `verification cleanup failed: ${String(e)}` }; s.cached = undefined; }
     }
+    if (out.result === "pass") for (const c of s.cleanups) { try { await c(); } catch (e) { out = { result: "unavailable", reason: `verification cleanup failed: ${String(e)}` }; } }
     release?.();
   }
   if (s.cached) return s.cached;
-  if (out.result === "pass") for (const c of s.cleanups) { try { await c(); } catch { /* a leftover is a scratch path */ } }
   const v: VerifyOutcome = {
     orderId: i.orderId, trigger: i.trigger, workKind: i.workKind, required: s.required,
     result: out.result, reason: out.reason, evidence: s.evidence, findings: s.findings,
@@ -344,7 +347,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
     startedAt, endedAt: d.now(),
   };
   try {
-    v.id = d.record(v, { folder: i.folder, project: i.project, ...(i.todoId !== undefined ? { todoId: i.todoId } : {}) });
+    v.id = d.record(v, { folder: i.policyFolder ?? i.folder, project: i.project, ...(i.todoId !== undefined ? { todoId: i.todoId } : {}) });
   } catch { /* the result stands without a row id */ }
   // `blocked` is never cached (it depends on worker-supplied evidence that can be fixed at the same head);
   // a policy with env probes is not cached either (its env id is only known after the probe, AC 1.6.5).
@@ -360,7 +363,7 @@ function baseEnvId(): string {
   return sha256([hostname(), process.platform, process.arch, Bun.version].join("\0")).slice(0, 16);
 }
 const cacheKey = (i: VerifyInput, s: State): string =>
-  [i.orderId, s.head, s.policyHash ?? "", s.envId, s.required.join(","), s.inputSig].join("|");
+  [i.orderId, i.folder, i.repoFolder, i.policyFolder ?? i.folder, s.head, s.policyHash ?? "", s.envId, s.required.join(","), s.inputSig].join("|");
 
 /** Hash of the claim (status, migration, evidence refs...) and the capture inbox manifest. */
 function inputSigOf(i: VerifyInput, fingerprint: string): string {
@@ -478,6 +481,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   };
   const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs, cwd) => (await execOut(kind, name, argv, timeoutMs, cwd)).ev;
 
+  const registerWorktree: ProducerCtx["registerWorktree"] = (path) => { s.extraWts.add(path); };
   const release: ProducerCtx["release"] = async (path) => {
     if (await d.git.worktreeRemove(i.repoFolder, path)) s.extraWts.delete(path);
   };
@@ -486,7 +490,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const made = await d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key);
     if ("error" in made) return { ok: false, reason: `cannot make the worktree: ${made.error}`, evidence };
     const path = made.path;
-    s.extraWts.add(path);
+    registerWorktree(path);
     const fail = async (reason: string): Promise<{ ok: false; reason: string; evidence: Evidence[] }> => {
       await release(path);
       return { ok: false, reason, evidence };
@@ -550,7 +554,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const passes: string[] = [];
   const ctx = (): ProducerCtx => ({
     input: i, cfg, head, baseSha: base, ...(wt ? { worktree: wt } : {}), ...(policy ? { policy } : {}),
-    touched, diff, findings: s.findings, evidence: s.evidence, exec, execOut, prepare, release,
+    touched, diff, findings: s.findings, evidence: s.evidence, exec, execOut, prepare, registerWorktree, release,
   });
   const runProducer = async (kind: ProducerKind): Promise<string | undefined> => {
     const p = d.producers?.[kind];

@@ -239,7 +239,7 @@ describe("captures (AC 1.5.3, 1.5.7)", () => {
         acceptance: [], trigger: "settle", evidenceInbox: "/private-worker/inbox" },
       cfg: { ...DEFAULT_VERIFY_CFG, ...(o.maxBytes === undefined ? {} : { captures: { ...DEFAULT_VERIFY_CFG.captures, maxBytes: o.maxBytes } }) },
       head: "head", baseSha: "base", touched: [], diff: "", findings: [], evidence: [],
-      exec: forbidden, execOut: forbidden, prepare: forbidden, release: forbidden,
+      exec: forbidden, execOut: forbidden, prepare: forbidden, registerWorktree: forbidden, release: forbidden,
     };
     return { root, producer, ctx, removed: () => removed, pathPuts: () => pathPuts };
   }
