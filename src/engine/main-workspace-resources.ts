@@ -214,6 +214,8 @@ export interface OwnedContainerStore<Token> {
   reserve(token: Token, identity: OwnedContainerIdentity, at: number): boolean;
   transition(token: Token, opId: string, expected: ContainerState, next: ContainerState, containerId?: string): boolean;
   clear(token: Token, opId: string): boolean;
+  /** Only after exact controller observation proves ownership; never an execution admission. */
+  adoptForCleanup?(token: Token, identity: OwnedContainerIdentity, expected: ContainerState, containerId: string): boolean;
   quarantine(token: Token, opId: string, reason: ResourceReason, at: number): boolean;
 }
 export interface OwnedContainerDeps<Token, Operation, Result, Identity extends OwnedContainerIdentity = OwnedContainerIdentity> {
@@ -273,7 +275,9 @@ async function cleanup<Token, Operation, Result, Identity extends OwnedContainer
       // A create-before-record crash may adopt only an exactly labelled observed container. The
       // ledger requires reserved -> created before running; cleanup does not need to start it.
       const next = "created";
-      if (!deps.store.transition(token, identity.opId, record.container.state, next, observed.id)) return "stale_attempt";
+      if (!(deps.store.adoptForCleanup
+        ? deps.store.adoptForCleanup(token, identity, record.container.state, observed.id)
+        : deps.store.transition(token, identity.opId, record.container.state, next, observed.id))) return "stale_attempt";
     }
     if (!sameOperation(deps.store.read(token), identity)) return "stale_attempt";
     try {

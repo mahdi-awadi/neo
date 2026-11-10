@@ -6,12 +6,26 @@ import { createHash } from "node:crypto";
 import { isContainerIdentity, isLocalDockerHost, readParallelCfg, type CheckResourcesCfg, type ContainerIdentityCfg } from "./parallel-cfg";
 import { runCommand, type RunCommandOpts, type RunCommandResult } from "./run-command";
 import type { SecuritySignals } from "./review";
-import type { WorkspaceResourceAttempt } from "./main-workspace-types";
+import type { WorkspaceConsumerToken, WorkspaceResourceAttempt } from "./main-workspace-types";
 import {
   withWorkspaceContainer, workspaceContainerLabels,
   type ContainerObservation, type MainWorkspaceResourceDeps, type WorkspaceContainerController,
   type WorkspaceContainerIdentity, type WorkspaceContainerRun, type WorkspaceOperationLease,
 } from "./main-workspace-resources";
+
+import { consumerContainerIdentity, consumerContainerLabels, sameConsumerToken, validConsumerToken, withConsumerContainer, type ConsumerContainerIdentity, type ConsumerResourceDeps } from "./main-workspace-consumer-resources";
+
+export type ConsumerExecutorPurpose = { kind: "source-read"; sourcePath: string } | { kind: "checkout"; checkoutPath: string };
+export interface ConsumerCheckExecutorOptions extends Omit<MainCheckExecutorOptions, "attempt" | "checkout" | "commitIdentity"> {
+  consumer: WorkspaceConsumerToken;
+  purpose: ConsumerExecutorPurpose;
+}
+type ExecutorOwner = { kind: "workspace"; attempt: WorkspaceResourceAttempt } | { kind: "consumer"; token: WorkspaceConsumerToken; purpose: ConsumerExecutorPurpose };
+type InternalExecutorOptions = Omit<MainCheckExecutorOptions, "attempt"> & { owner: ExecutorOwner };
+type ExecutorContainerIdentity = WorkspaceContainerIdentity | ConsumerContainerIdentity;
+const ownerRoot = (owner: ExecutorOwner) => owner.kind === "workspace" ? owner.attempt.rootTodoId : owner.token.rootTodoId;
+const ownerTodo = (owner: ExecutorOwner) => owner.kind === "workspace" ? owner.attempt.currentTodoId : owner.token.requestedTodoId;
+const identityLabels = (identity: ExecutorContainerIdentity) => "scope" in identity ? consumerContainerLabels(identity) : workspaceContainerLabels(identity);
 
 const endpointBrand: unique symbol = Symbol("validated local Docker endpoint");
 export interface ValidatedLocalDockerEndpoint {
@@ -243,16 +257,33 @@ export async function validateLocalDockerEndpoint(
   return { uri: `unix://${observed.realPath}`, socket: observed.realPath, [endpointBrand]: true };
 }
 
+function validateConsumerOperation(purpose: ConsumerExecutorPurpose, revision: string, operation: MainContainerOperation): void {
+  if (!operation || typeof operation !== "object") throw new Error("invalid consumer operation");
+  const sourceRead = purpose.kind === "source-read";
+  if (operation.kind === "commit" || (!sourceRead && operation.kind === "export")) throw new Error("consumer publication refused");
+  if (sourceRead && !(operation.kind === "export" || (operation.kind === "git" && operation.request
+    && !["prepareTree", "removeTree", "applyPatch", "stageIntent"].includes(operation.request.kind)
+    && (!("treeKey" in operation.request) || operation.request.treeKey === undefined)))) throw new Error("source reader operation refused");
+  if (operation.kind === "check" && operation.revision !== revision) throw new Error("consumer check revision changed");
+  if (operation.kind === "bootstrap" && operation.baseSha !== revision) throw new Error("consumer bootstrap revision changed");
+  if (operation.kind === "export" && operation.expectedSha !== revision) throw new Error("consumer export revision changed");
+  if (operation.kind === "git" && operation.request.kind === "prepareTree" && operation.request.revision !== revision) throw new Error("consumer tree revision changed");
+  if (operation.kind === "git" && operation.request.kind === "stageIntent") throw new Error("consumer staging refused");
+}
 interface PreparedCommand { argv: string[]; timeoutMs?: number; signal?: AbortSignal; maxOutputChars?: number }
-function optionsSnapshot(input: MainCheckExecutorOptions): MainCheckExecutorOptions {
+function internalOptionsSnapshot(input: InternalExecutorOptions): InternalExecutorOptions {
   if (input.hookPlan && freezeWorkspaceHookPlan(input.hookPlan).digest !== input.hookPlan.digest) throw new Error("frozen hook plan identity changed");
-  const o = { ...input, attempt: { ...input.attempt }, resources: { ...input.resources }, ports: [...input.ports], checkEnvNames: new Set(input.checkEnvNames),
+  const owner: ExecutorOwner = input.owner.kind === "workspace" ? { kind: "workspace", attempt: { ...input.owner.attempt } }
+    : { kind: "consumer", token: { ...input.owner.token }, purpose: { ...input.owner.purpose } };
+  const sourceRead = owner.kind === "consumer" && owner.purpose.kind === "source-read";
+  const o = { ...input, owner, resources: { ...input.resources }, ports: [...input.ports], checkEnvNames: new Set(input.checkEnvNames),
     ...(input.commitIdentity ? { commitIdentity: { ...input.commitIdentity } } : {}),
     ...(input.hookPlan ? { hookPlan: freezeWorkspaceHookPlan(input.hookPlan) } : {}),
     ...(input.containerIdentity ? { containerIdentity: { ...input.containerIdentity } } : {}) };
   if (![o.dockerBinary, o.dockerConfigDir, o.projectFolder, o.ownedRoot, o.checkout, o.scratch].every(safeAbsolute)
     || !isLocalDockerHost(o.endpoint?.uri) || o.endpoint.socket !== o.endpoint.uri.slice("unix://".length)
-    || !within(o.ownedRoot, o.checkout) || !within(o.ownedRoot, o.scratch)
+    || (!sourceRead && !within(o.ownedRoot, o.checkout)) || !within(o.ownedRoot, o.scratch)
+    || (sourceRead && (within(o.ownedRoot, o.checkout) || within(o.checkout, o.ownedRoot)))
     || o.checkout === o.ownedRoot || o.scratch === o.ownedRoot
     || within(o.checkout, o.scratch) || within(o.scratch, o.checkout)
     || within(o.projectFolder, o.checkout) || within(o.checkout, o.projectFolder)
@@ -266,19 +297,37 @@ function optionsSnapshot(input: MainCheckExecutorOptions): MainCheckExecutorOpti
     || !positive(o.resources.memoryMb) || !positive(o.resources.pids) || !positive(o.resources.tmpMb)
     || !Number.isFinite(o.resources.cpus) || o.resources.cpus <= 0 || o.resources.cpus > Number.MAX_SAFE_INTEGER
     || o.ports.length === 0 || o.ports.some((port, i) => !Number.isInteger(port) || port < 1024 || port > 65535 || port !== o.ports[0]! + i)
-    || ![o.attempt.rootTodoId, o.attempt.currentTodoId, o.attempt.generation].every(positive)
-    || !(o.attempt.expectedOrderId === null || (typeof o.attempt.expectedOrderId === "string" && o.attempt.expectedOrderId.length > 0))
+    || (owner.kind === "workspace" ? ![owner.attempt.rootTodoId, owner.attempt.currentTodoId, owner.attempt.generation].every(positive)
+      || !(owner.attempt.expectedOrderId === null || (typeof owner.attempt.expectedOrderId === "string" && owner.attempt.expectedOrderId.length > 0))
+      : !validConsumerToken(owner.token) || (owner.purpose.kind !== "source-read" && owner.purpose.kind !== "checkout"))
     || readParallelCfg({ checkImages: { workspace: o.image } }, () => {}).checkImages.workspace !== o.image) {
     throw new Error("invalid main executor configuration");
   }
   return o;
 }
 
-export function makeMainContainerController(
-  options: MainCheckExecutorOptions,
-  deps: MainContainerDeps,
-): WorkspaceContainerController<MainContainerOperation, ContainerResult> {
-  const o = optionsSnapshot(options);
+function optionsSnapshot(input: MainCheckExecutorOptions): MainCheckExecutorOptions {
+  const { owner, ...common } = internalOptionsSnapshot({ ...input, owner: { kind: "workspace", attempt: input.attempt } });
+  if (owner.kind !== "workspace") throw new Error("invalid workspace owner");
+  return { ...common, attempt: owner.attempt };
+}
+function consumerOptionsSnapshot(input: ConsumerCheckExecutorOptions): InternalExecutorOptions {
+  if (!input.purpose || (input.purpose.kind !== "source-read" && input.purpose.kind !== "checkout")) throw new Error("invalid consumer purpose");
+  exactKeys(input.purpose, input.purpose.kind === "source-read" ? ["kind", "sourcePath"] : ["kind", "checkoutPath"]);
+  if ("attempt" in input || "checkout" in input || "commitIdentity" in input) throw new Error("invalid consumer owner options");
+  return internalOptionsSnapshot({ ...input, checkout: input.purpose.kind === "source-read" ? input.purpose.sourcePath : input.purpose.checkoutPath,
+    owner: { kind: "consumer", token: input.consumer, purpose: input.purpose } });
+}
+export function makeMainContainerController(options: MainCheckExecutorOptions, deps: MainContainerDeps): WorkspaceContainerController<MainContainerOperation, ContainerResult> {
+  return makeOwnedContainerController({ ...options, owner: { kind: "workspace", attempt: options.attempt } }, deps);
+}
+export function makeConsumerContainerController(options: ConsumerCheckExecutorOptions, deps: MainContainerDeps): WorkspaceContainerController<MainContainerOperation, ContainerResult, ConsumerContainerIdentity> {
+  return makeOwnedContainerController(consumerOptionsSnapshot(options), deps);
+}
+function makeOwnedContainerController<Identity extends ExecutorContainerIdentity>(options: InternalExecutorOptions, deps: MainContainerDeps): WorkspaceContainerController<MainContainerOperation, ContainerResult, Identity> {
+  const o = internalOptionsSnapshot(options);
+  const rootTodoId = ownerRoot(o.owner);
+  const sourceRead = o.owner.kind === "consumer" && o.owner.purpose.kind === "source-read";
   const defaultIdentity = deps.engineIdentity ?? (typeof process.getuid === "function" && typeof process.getgid === "function"
     ? { uid: process.getuid(), gid: process.getgid() } : undefined);
   if (!isContainerIdentity(defaultIdentity)) throw new Error("engine uid/gid unavailable");
@@ -288,12 +337,16 @@ export function makeMainContainerController(
   const prefix = [o.dockerBinary, "--host", o.endpoint.uri, "--config", o.dockerConfigDir];
   const hostEnv = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", HOME: o.dockerConfigDir, DOCKER_CONFIG: o.dockerConfigDir };
 
-  function validateIdentity(identity: WorkspaceContainerIdentity): void {
-    if (identity.rootTodoId !== o.attempt.rootTodoId || identity.currentTodoId !== o.attempt.currentTodoId
-      || identity.generation !== o.attempt.generation || identity.expectedOrderId !== o.attempt.expectedOrderId
-      || !identifier(identity.opId) || identity.opId.length > 64
-      || identity.name !== `neo-main-${identity.rootTodoId}-${identity.generation}-${identity.opId}`) {
-      throw new Error("workspace container identity mismatch");
+  function validateIdentity(identity: ExecutorContainerIdentity): void {
+    if (!identifier(identity.opId) || identity.opId.length > 64) throw new Error("container operation identity mismatch");
+    if (o.owner.kind === "consumer") {
+      if (!("scope" in identity) || identity.scope !== "workspace-consumer" || !sameConsumerToken(identity.consumer, o.owner.token)
+        || identity.name !== consumerContainerIdentity(o.owner.token, identity.opId).name) throw new Error("consumer container identity mismatch");
+    } else {
+      const attempt = o.owner.attempt;
+      if ("scope" in identity || identity.rootTodoId !== attempt.rootTodoId || identity.currentTodoId !== attempt.currentTodoId
+        || identity.generation !== attempt.generation || identity.expectedOrderId !== attempt.expectedOrderId
+        || identity.name !== `neo-main-${identity.rootTodoId}-${identity.generation}-${identity.opId}`) throw new Error("workspace container identity mismatch");
     }
   }
   async function trustedControlPlane(): Promise<void> {
@@ -356,12 +409,12 @@ export function makeMainContainerController(
       ...opts, env: { ...hostEnv }, replaceEnv: true,
     });
   }
-  function owned(observation: ContainerObservation, identity: WorkspaceContainerIdentity, expected?: string): observation is Extract<ContainerObservation, { kind: "present" }> {
+  function owned(observation: ContainerObservation, identity: ExecutorContainerIdentity, expected?: string): observation is Extract<ContainerObservation, { kind: "present" }> {
     return observation.kind === "present" && containerId(observation.id)
       && (expected === undefined || observation.id === expected) && observation.name === identity.name
-      && Object.entries(workspaceContainerLabels(identity)).every(([key, value]) => observation.labels[key] === value);
+      && Object.entries(identityLabels(identity)).every(([key, value]) => observation.labels[key] === value);
   }
-  async function inspect(identity: WorkspaceContainerIdentity, id?: string): Promise<ContainerObservation> {
+  async function inspect(identity: ExecutorContainerIdentity, id?: string): Promise<ContainerObservation> {
     try {
       validateIdentity(identity);
       if (id !== undefined && !containerId(id)) return { kind: "unknown" };
@@ -385,7 +438,7 @@ export function makeMainContainerController(
       return { kind: "present", id: row.Id, name: row.Name.replace(/^\//, ""), labels: labels as Record<string, string>, state: state as "created" | "running" | "exited" | "dead" };
     } catch { return { kind: "unknown" }; }
   }
-  async function assertOwned(id: string, identity: WorkspaceContainerIdentity): Promise<Extract<ContainerObservation, { kind: "present" }>> {
+  async function assertOwned(id: string, identity: ExecutorContainerIdentity): Promise<Extract<ContainerObservation, { kind: "present" }>> {
     validateIdentity(identity);
     const observed = await inspect(identity, id);
     if (!owned(observed, identity, id)) throw new Error("workspace container ownership unavailable");
@@ -457,10 +510,11 @@ export function makeMainContainerController(
   const shell = (script: string, args: string[]): string[] => ["-eu", "-c", readGit + filterGuard + (script.includes('neo_git_stage_paths "$@"') ? indexGuard + stagePaths : "") + script, "neo-workspace", ...args];
   async function prepare(operation: MainContainerOperation): Promise<PreparedCommand> {
     if (!operation || typeof operation !== "object" || Array.isArray(operation)) throw new Error("invalid workspace operation");
+    if (o.owner.kind === "consumer") validateConsumerOperation(o.owner.purpose, o.revision, operation);
     switch (operation.kind) {
       case "bootstrap": {
         exactKeys(operation, ["kind", "sourceBundle", "baseSha", "branch"]);
-        if (!sha(operation.baseSha) || operation.branch !== `neo/todo-${o.attempt.rootTodoId}`) throw new Error("invalid bootstrap identity");
+        if (!sha(operation.baseSha) || operation.branch !== `neo/todo-${rootTodoId}`) throw new Error("invalid bootstrap identity");
         const bundle = await inputFile(operation.sourceBundle);
         const target = await deps.pathFacts(o.checkout);
         if (target?.empty !== true) throw new Error("bootstrap target must be empty");
@@ -484,7 +538,7 @@ export function makeMainContainerController(
           || !sha(operation.expectedTree)) throw new Error("invalid workspace commit intent");
         if (!o.commitIdentity) throw new Error("explicit workspace Git identity required");
         if (!o.hookPlan) throw new Error("frozen workspace hook plan required");
-        const gate = await deps.authorizeCommit?.({ attempt: o.attempt, expectedTree: operation.expectedTree, paths: operation.paths, hookPlanDigest: o.hookPlan.digest, policyHash: o.hookPlan.policyHash });
+        const gate = await deps.authorizeCommit?.({ attempt: o.owner.kind === "workspace" ? o.owner.attempt : (() => { throw new Error("consumer cannot commit"); })(), expectedTree: operation.expectedTree, paths: operation.paths, hookPlanDigest: o.hookPlan.digest, policyHash: o.hookPlan.policyHash });
         const clearance = gate?.ok === true ? gate.clearance : undefined;
         const signals = clearance?.signals;
         if (!clearance || clearance.treeSha !== operation.expectedTree || clearance.hookPlanDigest !== o.hookPlan.digest
@@ -493,11 +547,11 @@ export function makeMainContainerController(
             || typeof finding.text !== "string" || ["HIGH", "CRITICAL"].includes(finding.severity.trim().toUpperCase()))) {
           throw new Error("required workspace commit gates unavailable");
         }
-        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; test "$(git -C /workspace write-tree)" = "$expected"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(neo_git_read -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${o.attempt.rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
+        return { argv: shell('message="$1"; expected="$2"; branch="$3"; hooks="$4"; shift 4; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; test "$(git -C /workspace write-tree)" = "$expected"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; git -C /workspace -c core.hooksPath="$hooks" commit -m "$message"; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; test "$(neo_git_read -C /workspace rev-parse HEAD^{tree})" = "$expected"', [operation.message, operation.expectedTree, `neo/todo-${rootTodoId}`, `/neo-hook-source/${o.hookPlan.hooksPath}`, ...operation.paths]) };
       }
       case "export": {
         exactKeys(operation, ["kind", "branch", "expectedSha", "outputBundle"]);
-        if (operation.branch !== `neo/todo-${o.attempt.rootTodoId}` || !sha(operation.expectedSha)) throw new Error("invalid workspace export identity");
+        if (operation.branch !== `neo/todo-${rootTodoId}` || !sha(operation.expectedSha)) throw new Error("invalid workspace export identity");
         const output = scratchPath(operation.outputBundle);
         if (await deps.pathFacts(operation.outputBundle)) throw new Error("workspace export target exists");
         return { argv: shell('test "$(neo_git_read -C /workspace rev-parse --verify "refs/heads/$1")" = "$2"; git -C /workspace bundle create "$3" "refs/heads/$1"; test "$(wc -c < "$3")" -le "$4"', [operation.branch, operation.expectedSha, output, String(o.maxBundleBytes)]) };
@@ -566,7 +620,7 @@ export function makeMainContainerController(
       case "stageIntent":
         exactKeys(request, ["kind", "paths"]);
         if (!Array.isArray(request.paths) || request.paths.length === 0 || request.paths.some(path => !ownedPath(path))) throw new Error("invalid staged paths");
-        return shell('branch="$1"; shift; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; git -C /workspace write-tree', [`neo/todo-${o.attempt.rootTodoId}`, ...request.paths]);
+        return shell('branch="$1"; shift; test "$(neo_git_read -C /workspace symbolic-ref --short HEAD)" = "$branch"; neo_git_index_guard "$@"; neo_git_stage_paths "$@"; neo_git_index_guard "$@"; git -C /workspace write-tree', [`neo/todo-${rootTodoId}`, ...request.paths]);
       case "facts":
         exactKeys(request, ["kind", "treeKey", "paths"]);
         if (request.paths !== undefined && (!Array.isArray(request.paths) || request.paths.some(path => !ownedPath(path)))) throw new Error("invalid fact paths");
@@ -581,8 +635,8 @@ export function makeMainContainerController(
       PATH: operation.kind === "check" ? `${treePath(operation.treeKey)}/node_modules/.bin:${CONTAINER_PATH}` : CONTAINER_PATH, LANG: "C.UTF-8",
       HOME: "/tmp/neo-home", TMPDIR: "/tmp", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: `/neo-hook-source/${o.hookPlan?.hooksPath ?? ".git/hooks"}`,
-      PORT: String(o.ports[0]), NEO_PORTS: JSON.stringify(o.ports), NEO_TODO_ID: String(o.attempt.currentTodoId),
-      NEO_WORKSPACE_ID: String(o.attempt.rootTodoId), COMPOSE_PROJECT_NAME: `neo-todo-${o.attempt.rootTodoId}`,
+      PORT: String(o.ports[0]), NEO_PORTS: JSON.stringify(o.ports), NEO_TODO_ID: String(ownerTodo(o.owner)),
+      NEO_WORKSPACE_ID: String(rootTodoId), COMPOSE_PROJECT_NAME: `neo-todo-${rootTodoId}`,
     };
     for (const [name, binding] of Object.entries(o.hookPlan?.bindings ?? {})) {
       if (!safeHookBindingName(name) || Object.hasOwn(values, name)) throw new Error("hook dependency cannot override engine environment");
@@ -613,7 +667,7 @@ export function makeMainContainerController(
     async create(operation, identity) {
       validateIdentity(identity);
       await trustedMounts();
-      const hookMounts = await trustedHooks();
+      const hookMounts = sourceRead ? [] : await trustedHooks();
       const prepared = { ...await prepare(operation), ...deps.controlFor?.(operation) };
       if ((prepared.maxOutputChars !== undefined && !positive(prepared.maxOutputChars))
         || (prepared.signal !== undefined && !(prepared.signal instanceof AbortSignal))) throw new Error("invalid workspace operation control");
@@ -631,11 +685,11 @@ export function makeMainContainerController(
       const env = containerEnv(operation, imageEnv.map(item => (item as string).split("=", 1)[0]!));
       const created = await cli([
         "create", "--name", identity.name, `--user=${executionIdentity.uid}:${executionIdentity.gid}`,
-        ...Object.entries(workspaceContainerLabels(identity)).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
+        ...Object.entries(identityLabels(identity)).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
         "--pull=never", "--network=none", "--no-healthcheck", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
         `--memory=${o.resources.memoryMb}m`, `--memory-swap=${o.resources.memoryMb}m`, `--cpus=${o.resources.cpus}`, `--pids-limit=${o.resources.pids}`,
         "--ipc=private", `--tmpfs=/tmp:rw,nosuid,nodev,size=${o.resources.tmpMb}m`,
-        "--mount", `type=bind,src=${o.checkout},dst=/workspace`, "--mount", `type=bind,src=${o.scratch},dst=/scratch`,
+        "--mount", `type=bind,src=${o.checkout},dst=/workspace${sourceRead ? ",readonly" : ""}`, "--mount", `type=bind,src=${o.scratch},dst=/scratch`,
         "--workdir=/workspace", ...hookMounts, ...env, "--entrypoint=/bin/sh", o.image, ...prepared.argv,
       ]);
       const id = created.stdout.trim();
@@ -677,18 +731,49 @@ export function makeMainContainerController(
   };
 }
 
-export function makeMainCheckExecutor(options: MainCheckExecutorOptions, deps: MainExecutorDeps): {
+export interface ConsumerExecutorDeps extends MainContainerDeps {
+  lifetime?: (operation: MainContainerOperation, lease?: WorkspaceOperationLease) => Promise<WorkspaceContainerRun<ContainerResult>>;
+  resourceDeps?: Omit<ConsumerResourceDeps<MainContainerOperation, ContainerResult>, "controller">;
+}
+export function makeMainCheckExecutor(options: MainCheckExecutorOptions, deps: MainExecutorDeps) {
+  const o = optionsSnapshot(options);
+  return makeExecutorFacade(o, controlFor => {
+    const controller = makeMainContainerController(o, { ...deps, controlFor });
+    return async (operation, lease) => deps.lifetime ? deps.lifetime(operation, lease) : deps.resourceDeps
+      ? withWorkspaceContainer(o.attempt, operation, { ...deps.resourceDeps, controller }, lease) : undefined;
+  });
+}
+export function makeConsumerCheckExecutor(options: ConsumerCheckExecutorOptions, deps: ConsumerExecutorDeps) {
+  const o = consumerOptionsSnapshot(options);
+  const frozenOptions: ConsumerCheckExecutorOptions = { ...options, consumer: o.owner.kind === "consumer" ? o.owner.token : options.consumer,
+    purpose: o.owner.kind === "consumer" ? o.owner.purpose : options.purpose };
+  return makeExecutorFacade(o, controlFor => {
+    const controller = makeConsumerContainerController(frozenOptions, { ...deps, controlFor });
+    return async (operation, lease) => {
+      // Apply the same closed purpose gate before even a test lifetime can admit the operation.
+      validateConsumerOperation(frozenOptions.purpose, o.revision, operation);
+      if (operation.kind === "check" && deps.resourceDeps) {
+        const current = deps.resourceDeps.ledger.workspaceConsumer(frozenOptions.consumer.id);
+        if (!current || !sameConsumerToken(current, frozenOptions.consumer) || current.state !== "active" || current.revision !== o.revision) {
+          throw new Error("active consumer revision required for checks");
+        }
+      }
+      return deps.lifetime ? deps.lifetime(operation, lease) : deps.resourceDeps
+        ? withConsumerContainer(frozenOptions.consumer, operation, { ...deps.resourceDeps, controller }, lease) : undefined;
+    };
+  });
+}
+function makeExecutorFacade(o: Pick<MainCheckExecutorOptions, "checkout" | "scratch" | "revision">,
+  bind: (controlFor: NonNullable<MainContainerDeps["controlFor"]>) => (operation: MainContainerOperation, lease?: WorkspaceOperationLease) => Promise<WorkspaceContainerRun<ContainerResult> | undefined>): {
   run: typeof runCommand;
   runOperation(operation: MainContainerOperation, lease?: WorkspaceOperationLease): Promise<ContainerResult>;
 } {
-  const o = optionsSnapshot(options);
   const treeRevisions = new Map<string, string>();
   const controls = new WeakMap<MainContainerOperation, { signal?: AbortSignal; maxOutputChars?: number }>();
-  const controller = makeMainContainerController(o, { ...deps, controlFor: operation => controls.get(operation) });
+  const lifetime = bind(operation => controls.get(operation));
   const unavailable = (): RunCommandResult => ({ exit: null, stdout: "", stderr: "", timedOut: false, truncated: false, spawnError: "workspace executor unavailable", durationMs: 0 });
   async function runOperation(operation: MainContainerOperation, lease?: WorkspaceOperationLease): Promise<ContainerResult> {
-    const outcome = deps.lifetime ? await deps.lifetime(operation, lease) : deps.resourceDeps
-      ? await withWorkspaceContainer(o.attempt, operation, { ...deps.resourceDeps, controller }, lease) : undefined;
+    const outcome = await lifetime(operation, lease);
     if (!outcome?.ok) throw new Error("workspace executor lifetime unavailable");
     if (operation.kind === "git" && outcome.value.exit === 0 && !outcome.value.spawnError) {
       if (operation.request.kind === "prepareTree") treeRevisions.set(operation.request.key, operation.request.revision);

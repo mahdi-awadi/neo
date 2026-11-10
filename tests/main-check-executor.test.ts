@@ -971,3 +971,56 @@ test("raw numstat feeds the existing run measure with baseline and line semantic
     expect(owned?.lines).toBe(2); expect(owned?.files.has("a.txt")).toBe(false);
   } finally { f.close(); }
 });
+
+const consumerToken = {id:'12345678-1234-4234-8234-123456789abc',rootTodoId:1,sourceTodoId:2,sourceGeneration:3,requestedTodoId:4,requestedOrderId:'requested-order'};
+async function consumerHarness(kind: 'source-read'|'checkout' = 'source-read') {
+ const h=await harness();
+ const {attempt,checkout,commitIdentity,...common}=h.options;
+ h.paths['/retained/checkout']={realPath:'/retained/checkout',kind:'directory',ownerTrusted:true,workerWritable:true};
+ const options: import('../src/engine/main-check-executor').ConsumerCheckExecutorOptions = {...common,consumer:consumerToken,purpose:kind==='source-read'?{kind,sourcePath:'/retained/checkout'}:{kind,checkoutPath:checkout}};
+ return {...h,options};
+}
+test('consumer source-read mounts retained bytes readonly and scratch writable without hook/code mounts',async()=>{
+ const h=await consumerHarness();
+ const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');
+ const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ const controller=makeConsumerContainerController(h.options,h.deps);
+ const created=await controller.create({kind:'git',request:{kind:'head'}},consumerContainerIdentity(consumerToken,'op'));
+ expect(created.kind).toBe('present');
+ const call=h.calls.find(c=>c.argv.includes('create'))!.argv;
+ expect(call).toContain('type=bind,src=/retained/checkout,dst=/workspace,readonly');
+ expect(call).toContain('type=bind,src=/owned/scratch,dst=/scratch');
+ expect(call.some(v=>v.includes('/neo-hook-source/'))).toBe(true); // fixed disabled-hook config only
+ expect(call.filter(v=>v.startsWith('type=bind,')).length).toBe(2);
+ expect(call).toContain(`neo.consumer.id=${consumerToken.id}`);
+});
+test('consumer purposes refuse mutation/publication/check source execution before Docker create',async()=>{
+ const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');
+ const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ const operations: MainContainerOperation[]=[check,{kind:'bootstrap',sourceBundle:'/owned/scratch/source.bundle',baseSha:SHA,branch:'neo/todo-1'},{kind:'commit',message:'x',paths:['a'],expectedTree:SHA},...(['prepareTree','removeTree','applyPatch','stageIntent'] as const).map(kind=>({kind:'git',request:{kind,revision:SHA,key:'tree',patchFile:'/owned/scratch/a',paths:['a']}} as MainContainerOperation))];
+ for(const operation of operations){const h=await consumerHarness();await expect(makeConsumerContainerController(h.options,h.deps).create(operation,consumerContainerIdentity(consumerToken,'op'))).rejects.toThrow(); expect(h.calls).toHaveLength(0);}
+ const h=await consumerHarness('checkout');
+ await expect(makeConsumerContainerController(h.options,h.deps).create({kind:'export',branch:'neo/todo-1',expectedSha:SHA,outputBundle:'/owned/scratch/out'},consumerContainerIdentity(consumerToken,'op'))).rejects.toThrow();expect(h.calls).toHaveLength(0);
+});
+test('consumer checkout refuses a scratch tree pinned to another revision',async()=>{
+ const h=await consumerHarness('checkout');
+ const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');
+ const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ await expect(makeConsumerContainerController(h.options,h.deps).create({kind:'git',request:{kind:'prepareTree',revision:'f'.repeat(40),key:'tree'}},consumerContainerIdentity(consumerToken,'op'))).rejects.toThrow();
+ expect(h.calls).toHaveLength(0);
+});
+test('consumer factory rejects selecting its source as writable checkout or scratch',async()=>{
+ const h=await consumerHarness();const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');
+ for(const options of [{...h.options,scratch:'/retained/checkout'}, {...h.options,purpose:{kind:'checkout' as const,checkoutPath:'/retained/checkout'}}, {...h.options,purpose:{...h.options.purpose,mountMode:'rw'}}])expect(()=>makeConsumerContainerController(options,h.deps)).toThrow();expect(h.calls).toHaveLength(0);
+});
+test('consumer controller validates full UUID/token/order identity before Docker I/O',async()=>{
+ const h=await consumerHarness();const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ for(const patch of [{id:'22345678-1234-4234-8234-123456789abc'},{sourceGeneration:4},{requestedOrderId:'foreign'}])await expect(makeConsumerContainerController(h.options,h.deps).create({kind:'git',request:{kind:'head'}},consumerContainerIdentity({...consumerToken,...patch},'op'))).rejects.toThrow();expect(h.calls).toHaveLength(0);
+});
+test('consumer executor requires active frozen ledger revision before running a check',async()=>{
+ const h=await consumerHarness('checkout');const {makeConsumerCheckExecutor}=await import('../src/engine/main-check-executor');
+ for(const current of [{...consumerToken,state:'reserved',revision:SHA},{...consumerToken,state:'quarantined',revision:SHA},{...consumerToken,state:'active',revision:'f'.repeat(40)}]){
+  let calls=0;const executor=makeConsumerCheckExecutor(h.options,{...h.deps,resourceDeps:{ledger:{workspaceConsumer:()=>current}} as any,lifetime:async()=>{calls++;return {ok:true,value:{...result(),containerId:ID,image}};}});
+  await expect(executor.runOperation(check)).rejects.toThrow('active consumer revision required');expect(calls).toBe(0);
+ }
+});

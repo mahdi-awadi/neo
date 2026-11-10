@@ -175,3 +175,21 @@ test("late operation callback cannot mutate a new operation on the same token", 
   expect(f.record).toEqual({ opId: "op-2", name: "consumer-op-2", state: "reserved" });
   expect(f.calls).toEqual(["reserve", "create"]);
 });
+
+test('cleanup-specific adoption runs only after complete controller proof and never starts',async()=>{
+ const f=fixture();
+ f.record={opId:'op-1',name:'consumer-op-1',state:'reserved'};
+ f.observed={kind:'present',id:'immutable-id',name:'consumer-op-1',labels:f.deps.labels({opId:'op-1',name:'consumer-op-1'}),state:'created'};
+ f.deps.store.adoptForCleanup=(_t,identity,expected,id)=>{
+  f.calls.push('adopt-cleanup');expect(expected).toBe('reserved');expect(identity.name).toBe('consumer-op-1');
+  f.record={...f.record!,state:'created',containerId:id};return true;
+ };
+ expect(await reconcileOwnedContainer(f.token,f.deps)).toBe('clear');
+ expect(f.calls).toEqual(['inspect','adopt-cleanup','remove','inspect','removed','clear']);
+});
+test('cleanup adoption is never called for a foreign labelled observation',async()=>{
+ const f=fixture();f.record={opId:'op-1',name:'consumer-op-1',state:'reserved'};
+ f.observed={kind:'present',id:'immutable-id',name:'consumer-op-1',labels:{scope:'foreign'},state:'created'};
+ f.deps.store.adoptForCleanup=()=>{throw new Error('foreign observation must not reach adoption');};
+ expect(await reconcileOwnedContainer(f.token,f.deps)).toBe('quarantined');expect(f.calls).not.toContain('remove');
+});
