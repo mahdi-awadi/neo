@@ -1,10 +1,10 @@
-# W2 "Find the bug" — design spec (ADR-0086, ADR-0087 proposed)
+# W2 "Find the bug" — design spec (ADR-0086, ADR-0087 accepted)
 
 **Source:** the approved plan `docs/superpowers/plans/2026-11-02-world-class-coding-agent.md` (W2, tasks 2.0.1–2.0.8
 and 2.1–2.11; review focus 4 and 5; todo #1181). **ADRs:**
 `docs/adr/0086-a-bug-fix-starts-with-a-suspected-cause-and-ends-with-a-supported-one.md` (accepted) and
-`docs/adr/0087-production-is-diagnosed-through-read-only-tools-fenced-at-the-data-layer.md` (proposed, waits for
-decision 5). **Plan:** `docs/superpowers/plans/2026-11-06-wcca-w2.md`. **Terms:** `CONTEXT.md`, section "World-class
+`docs/adr/0087-production-is-diagnosed-through-read-only-tools-fenced-at-the-data-layer.md` (accepted; source implementation now complete).
+**Plan:** `docs/superpowers/plans/2026-11-06-wcca-w2.md`. **Terms:** `CONTEXT.md`, section "World-class
 plan (ADR-0084 onward)". Builds on W0 (`runCommand`, ADR-0084) and W1 (claim, verdict, `verify()`, the verify hub,
 work kind `bug`, the verification section; ADR-0085, ledger v19), taken as given.
 
@@ -12,7 +12,7 @@ work kind `bug`, the verification section; ADR-0085, ledger v19), taken as given
 the bisect guard are tool-level, like the W1 held-out fence. Publication hold (ADR-0081): nothing in W2 pushes,
 merges, pulls or launches CI; the error sweep only queues local work.
 
-**Open operator decisions (designed here, not decided):**
+**Historical design dependencies (source implementation now complete; see reconciliation below):**
 - **Decision 4** — `ask_operator` for loop workers (plan 2.0.7; ADR-0004 rejected it for cost). Only T30 waits on it.
   Everything else in 2.0 builds without it, behind `loops.askOperator: false`.
 - **Decision 5** — the observability stack (Grafana/Loki/Tempo vs SigNoz; GlitchTip vs self-hosted Sentry) and the
@@ -1442,3 +1442,7 @@ not started before it.
 
 **Checkpoint (final):** tsc + tests green, commit; report "built on `dev`, not live" (ADR-0054). The restart and any
 push or merge wait for the operator's fresh approval (ADR-0081). T30–T32 stay open until their decisions.
+
+## Implementation reconciliation — 2026-11-10
+
+The decision-4/5 waits in the original design discussion above are historical. T30 shipped in `5cbcaf3625cc8ed90408917d57c948952bf32611`, with the named T30 cases in `tests/loops.test.ts`; T31/T32 shipped in `8ac50ce43f50e7a4d9720465f20e4b7475e926e5` under accepted ADR-0087, with the telemetry/tracker test evidence catalogued in the [completion checklist](../plans/2026-11-09-wcca-completion-status.md). These source completions do not enable loop questions or production telemetry. Preserve their opt-in defaults, fresh approval rules, data-layer credential scope and safe instrumentation prerequisites. Actual backend acceptance, effective configuration and live capability remain separately unverified.

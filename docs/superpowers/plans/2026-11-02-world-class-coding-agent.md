@@ -499,3 +499,9 @@ longer earns its window share is switched off.
   (W6.4) by 5.5, 6.2; `neoMcpServers` opt-ins: `playwright` (exists), `observability` (2.6).
 - **Defaults:** every knob defaults to today's behaviour. Deliberate exceptions: W0.2 (Codex
   fail-closed), W0.5/0.6 (isolation, by decision), W7.5 (protected files deny on autonomous paths).
+
+## Completion reconciliation — 2026-11-10
+
+The dated progress above is historical. The exhaustive [completion checklist](2026-11-09-wcca-completion-status.md) records implementation commits, named test evidence, recorded-boot ancestry and independent switch/rollout state. W2 T30 was implemented in `5cbcaf3625cc8ed90408917d57c948952bf32611`; T31/T32 in `8ac50ce43f50e7a4d9720465f20e4b7475e926e5` under accepted ADR-0087. Their old decision-4/5 waits are not missing source work. Production telemetry still requires the accepted data-layer and instrumentation prerequisites; implementation and boot inclusion do not establish operational acceptance or activation.
+
+W8.1/W8.2 are being designed for dormant local implementation under the current full-completion order. W8.3 retains its explicit separate product-review requirement. None is dropped, activated or complete merely because this reconciliation exists. No restart, push, merge/pull, CI launch or deployment is authorized by these status updates.

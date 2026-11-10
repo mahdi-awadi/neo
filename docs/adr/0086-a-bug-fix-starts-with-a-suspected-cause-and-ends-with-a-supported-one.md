@@ -121,3 +121,7 @@ nothing to do, a new loop acts before anyone has seen what it would do, its toke
 - **Tracker webhooks.** Neo polls (ADR-0018); a webhook would need a public endpoint.
 - **A loop worker as the error-sweep fixer.** It would skip the claim, the cause gate and the verification.
 - **Observe mode off for new loops.** A loop acts with nobody watching; its first fire should only report.
+
+## Implementation amendment — 2026-11-10
+
+The original decision-4 wait in point 9 is historical: loop-worker `ask_operator` support shipped as W2 T30 in `5cbcaf3625cc8ed90408917d57c948952bf32611` and remains opt-in (`loops.askOperator`, default false). Accepted ADR-0087 and `8ac50ce43f50e7a4d9720465f20e4b7475e926e5` also provide T31/T32 source implementation. This amendment records implemented decisions, not new runtime authority; backend credential/data-pipeline acceptance and actual activation remain separate. The [completion checklist](../superpowers/plans/2026-11-09-wcca-completion-status.md) preserves source and verification evidence.
