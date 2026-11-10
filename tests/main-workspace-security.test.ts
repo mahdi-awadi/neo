@@ -10,7 +10,7 @@ import { runCommand } from "../src/engine/run-command";
 const hash = (x: string | Uint8Array) => createHash("sha256").update(x).digest("hex");
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive:true, force:true }); });
-function setup(options: { noReport?: boolean; incomplete?: boolean; high?: boolean; attack?: "symlink"|"hardlink"|"extra"|"gitconfig"; sourceFiles?:Record<string,string>; withoutBaseline?:boolean; timedOut?:boolean; baselinedHigh?:boolean; timeoutMs?:number; limits?: Pick<Partial<WorkspaceSecurityDeps>,"maxFindings"|"maxFindingChars"|"maxSnapshotBytes"|"maxSnapshotFiles"> } = {}) {
+function setup(options: { report?: Record<string,unknown>; noReport?: boolean; incomplete?: boolean; high?: boolean; attack?: "symlink"|"hardlink"|"extra"|"gitconfig"; sourceFiles?:Record<string,string>; withoutBaseline?:boolean; timedOut?:boolean; baselinedHigh?:boolean; timeoutMs?:number; limits?: Pick<Partial<WorkspaceSecurityDeps>,"maxFindings"|"maxFindingChars"|"maxSnapshotBytes"|"maxSnapshotFiles"> } = {}) {
   const root = mkdtempSync(join(tmpdir(), "neo-neutral-test-")); roots.push(root);
   const policy: SecurityPolicyFile[] = [ {path:".security/config.json",content:"{}",sha256:hash("{}")}, {path:".security/baseline.json",content:'{"fingerprints":["old"]}',sha256:hash('{"fingerprints":["old"]}')} ];
   if(options.withoutBaseline)policy.pop();
@@ -42,7 +42,7 @@ function setup(options: { noReport?: boolean; incomplete?: boolean; high?: boole
       if(!options.noReport) {
         mkdirSync(join(opts.cwd,".security/reports"),{recursive:true});
         // Established reports are already normalized and baseline-filtered. Never parse stdout.
-        writeFileSync(join(opts.cwd,".security/reports",`${argv[1] === "file" ? "write" : "commit"}-fresh.json`),JSON.stringify({incomplete:options.incomplete ? [{tool:"semgrep",detail:"missing"}] : [],findings:filterNew([{tool:"semgrep",rule:"rule",severity:options.high||options.baselinedHigh?"high":"medium",file:"a.ts",line:1,message:"rule",fingerprint:options.baselinedHigh?"old":"new"} satisfies Finding],options.withoutBaseline?undefined:JSON.parse(readFileSync(join(opts.cwd,".security/baseline.json"),"utf8")))}));
+        writeFileSync(join(opts.cwd,".security/reports",`${argv[1] === "file" ? "write" : "commit"}-fresh.json`),JSON.stringify(options.report ?? {reportProtocol:"neo-security-report-v1",incomplete:options.incomplete ? [{tool:"semgrep",detail:"missing"}] : [],findings:filterNew([{tool:"semgrep",rule:"rule",severity:options.high||options.baselinedHigh?"high":"medium",file:"a.ts",line:1,message:"rule",fingerprint:options.baselinedHigh?"old":"new"} satisfies Finding],options.withoutBaseline?undefined:JSON.parse(readFileSync(join(opts.cwd,".security/baseline.json"),"utf8")))}));
       }
       return {exit:options.high?1:0,stdout:"secret scanner output must stay private",stderr:"",timedOut:options.timedOut ?? false,truncated:false,durationMs:1};
     },
@@ -62,7 +62,7 @@ test("new high blocks; missing and incomplete scans warn rather than fabricate c
 test("changed bytes, changed policy and unsafe edit paths refuse before scanner",async()=>{
  const x=setup();for(const r of [{path:"../a.ts",content:"safe",contentHash:hash("safe"),policyHash:"accepted"},{path:".git/config",content:"safe",contentHash:hash("safe"),policyHash:"accepted"},{path:"a.ts",content:"changed",contentHash:hash("safe"),policyHash:"accepted"},{path:"a.ts",content:"safe",contentHash:hash("safe"),policyHash:"other"}])expect((await x.gate.scanEdit(r)).ok).toBe(false);expect(x.calls()).toBe(0);
 });
-const treeOfSafe = async(extra:Record<string,string>={}) => {const files={"a.ts":"safe",".security/config.json":"{}",".security/baseline.json":'{"fingerprints":["old"]}',...extra};const r=mkdtempSync(join(tmpdir(),"neo-tree-"));roots.push(r);await runCommand(["git","init","--template=",r],{cwd:r});for(const [path,content] of Object.entries(files)){mkdirSync(join(r,path,".."),{recursive:true});writeFileSync(join(r,path),content);}await runCommand(["git","add","--force","--",...Object.keys(files)],{cwd:r});return (await runCommand(["git","write-tree"],{cwd:r})).stdout.trim();};
+const treeOfSafe = async(extra:Record<string,string>={}) => {const files={"a.ts":"safe",".security/config.json":"{}",".security/baseline.json":'{"fingerprints":["old"]}',...extra};const r=mkdtempSync(join(tmpdir(),"neo-tree-"));roots.push(r);await runCommand(["git","init","--template=",r],{cwd:r});for(const [path,content] of Object.entries(files)){mkdirSync(join(r,path,".."),{recursive:true});writeFileSync(join(r,path),content);}await runCommand(["git","--literal-pathspecs","add","--force","--",...Object.keys(files)],{cwd:r});return (await runCommand(["git","write-tree"],{cwd:r})).stdout.trim();};
 test("staged clearance binds actual tree, accepted policy and hook plan; unavailable cannot clear commit",async()=>{
  const tree=await treeOfSafe(); const x=setup();const req={expectedTree:tree,paths:["a.ts"],hookPlanDigest:"hook",policyHash:"accepted"};const r=await x.gate.authorizeStagedTree(req);expect(r.ok).toBe(true);if(r.ok)expect(r.clearance).toMatchObject({treeSha:tree,hookPlanDigest:"hook",policyHash:"accepted"});
  expect((await x.gate.authorizeStagedTree({...req,expectedTree:"0".repeat(40)})).ok).toBe(false);
@@ -108,4 +108,37 @@ test("factory freezes scanner authority and policy before asynchronous edit work
 
 test("existing security config timeout zero reaches the service runner unchanged",async()=>{
  const cfg=readVerifyCfg({},"/trusted");expect(cfg.securitySignals.timeoutMs).toBe(0);const x=setup({timeoutMs:cfg.securitySignals.timeoutMs});const r=await x.gate.scanEdit({path:"a.ts",content:"safe",contentHash:hash("safe"),policyHash:"accepted"});expect(r.ok).toBe(true);expect(x.seenTimeout()).toBe(0);
+});
+
+const invalidReports: Record<string,unknown>[] = [
+ ...[{severity:["low"],tool:"semgrep"},{severity:"low",tool:["semgrep"]}].map(fields=>({reportProtocol:"neo-security-report-v1",incomplete:[],findings:[{...fields,file:"a.ts",line:1,message:"m",rule:"r",fingerprint:"abc"}]})),
+ {findings:[],incomplete:[]},
+ {reportProtocol:"old",findings:[],incomplete:[]},
+ {reportProtocol:"neo-security-report-v1",findings:[]},
+ ...[false,true,null,{},[null],[{tool:"semgrep"}],[{tool:1,detail:"missing"}]].map(incomplete=>({reportProtocol:"neo-security-report-v1",findings:[],incomplete})),
+ ...[null,{},[null],[{}],[{severity:"unknown",file:"a.ts",line:1,message:"m",tool:"semgrep",rule:"r",fingerprint:"abc"}]].map(findings=>({reportProtocol:"neo-security-report-v1",findings,incomplete:[]})),
+];
+test("old or malformed reports cannot clear commits and retain edit warning semantics regardless of kit identity",async()=>{
+ const expectedTree=await treeOfSafe();
+ for(const report of invalidReports){
+  const x=setup({report});
+  const edit=await x.gate.scanEdit({path:"a.ts",content:"safe",contentHash:hash("safe"),policyHash:"accepted"});
+  expect(edit.ok).toBe(true);expect(edit.warning).toBeDefined();expect(edit.signals.available).toBe(false);expect(edit.signals.incomplete).toBe(true);
+  expect((await x.gate.authorizeStagedTree({expectedTree,paths:["a.ts"],hookPlanDigest:"hook",policyHash:"accepted"})).ok).toBe(false);
+ }
+});
+test("literal colon and Git pathspec filenames retain their exact staged tree identity",async()=>{
+ const sourceFiles={":literal.ts":"colon",":(glob)*.ts":"pathspec","[x].ts":"brackets"};
+ const expectedTree=await treeOfSafe(sourceFiles);const x=setup({sourceFiles});
+ expect((await x.gate.authorizeStagedTree({expectedTree,paths:Object.keys(sourceFiles),hookPlanDigest:"hook",policyHash:"accepted"})).ok).toBe(true);
+});
+
+test("array-valued severity and tool cannot authorize an actual staged workspace commit",async()=>{
+ const expectedTree=await treeOfSafe();
+ for(const fields of [{severity:["low"],tool:"semgrep"},{severity:"low",tool:["semgrep"]}]){
+  const report={reportProtocol:"neo-security-report-v1",incomplete:[],findings:[{...fields,file:"a.ts",line:1,message:"m",rule:"r",fingerprint:"abc"}]};
+  const x=setup({report});
+  expect((await x.gate.authorizeStagedTree({expectedTree,paths:["a.ts"],hookPlanDigest:"hook",policyHash:"accepted"})).ok).toBe(false);
+  expect(x.calls()).toBe(1);
+ }
 });

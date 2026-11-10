@@ -21,6 +21,7 @@ mode="${1:-}"; repo="$(cd "${2:-.}" && git rev-parse --show-toplevel 2>/dev/null
 cfg="$repo/.security/config.json"; baseline="$repo/.security/baseline.json"
 work="$(mktemp -d /tmp/neo-sec.XXXXXX)"; trap 'rm -rf "$work"' EXIT
 specs=()
+: > "$work/missing" # explicit completion inventory, even when every part completes
 
 src="$repo" # where the scanned files are read from (staged: a copy of the index)
 # No fixed limit (#1194): a scan is never cut by a limit nobody chose. NEO_SCAN_TIMEOUT_S (seconds, 0 or unset
@@ -224,7 +225,7 @@ report() { # label
     mkdir -p "$repo/.security/reports"
     out=(--out "$repo/.security/reports/$1-$(date +%Y%m%d-%H%M%S).json")
   fi
-  bun "$SEC_KIT/findings.ts" report --root "$repo" --src "$src" --baseline "$baseline" "${out[@]}" --label "$1" \
+  bun "$SEC_KIT/findings.ts" report --report-protocol neo-security-report-v1 --root "$repo" --src "$src" --baseline "$baseline" "${out[@]}" --label "$1" \
     --missing "$work/missing" --osv-go-versions "$work/osv-meta/go-versions.txt" "${specs[@]}"
   rc=$?
   ls -1t "$repo/.security/reports/$1-"*.json 2>/dev/null | tail -n +31 | xargs -r rm -f # keep 30 per layer

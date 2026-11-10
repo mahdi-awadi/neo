@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterNew, incompleteWarning, normalize, parseGoVersions, parseMissing, severityFromCvss, summarize } from "../tools/security/findings";
@@ -235,4 +235,25 @@ describe("security findings", () => {
     // A malformed list (bad merge) warns; it never throws and so never blocks the layer.
     expect(incompleteWarning({ fingerprints: [], incomplete: "oops" as never })).toContain("unreadable");
   });
+});
+
+
+test("report protocol is selected explicitly by scan.sh, never stamped for an old caller",()=>{
+ const d=mkdtempSync(join(tmpdir(),"neo-sec-protocol-"));const out=join(d,"report.json");
+ writeFileSync(join(d,"raw.json"),'{"results":[]}');writeFileSync(join(d,"missing"),"");
+ const run=(...args:string[])=>Bun.spawnSync(["bun",join(import.meta.dir,"../tools/security/findings.ts"),"report","--out",out,"--missing",join(d,"missing"),...args]);
+ expect(run(`semgrep:${join(d,"raw.json")}`).exitCode).toBe(0);
+ expect(JSON.parse(readFileSync(out,"utf8")).reportProtocol).toBeUndefined();
+ expect(run("--report-protocol","neo-security-report-v1",`semgrep:${join(d,"raw.json")}`).exitCode).toBe(0);
+ expect(JSON.parse(readFileSync(out,"utf8"))).toMatchObject({reportProtocol:"neo-security-report-v1",incomplete:[],findings:[]});
+ for(const raw of [undefined,"","{bad","{}"]){
+  const file=join(d,`absent-${String(raw)}`);if(raw!==undefined)writeFileSync(file,raw);
+  expect(run("--report-protocol","neo-security-report-v1",`semgrep:${file}`).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(out,"utf8")).incomplete.length).toBeGreaterThan(0);
+ }
+ // An absent missing-parts inventory cannot assert that every scheduled part finished.
+ const missing=join(d,"missing");rmSync(missing);
+ expect(run("--report-protocol","neo-security-report-v1").exitCode).toBe(0);
+ expect(JSON.parse(readFileSync(out,"utf8")).incomplete).toEqual([{tool:"inventory",detail:"missing scanner completion inventory"}]);
+ expect(run("--report-protocol","unsupported").exitCode).not.toBe(0);
 });

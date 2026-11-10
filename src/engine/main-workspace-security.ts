@@ -17,6 +17,7 @@ export interface WorkspaceSecurityDeps {
   neutralRoot: string;
   /** Installed trusted kit, never a path from tool JSON or a private checkout. */
   scanPath: string;
+  /** Diagnostic installed-kit identity. Compatibility is proven by the report protocol. */
   kitIdentity: string;
   trustedPath: string;
   /** Engine-selected trusted interpreter, never project/tool JSON. Source installs preserve 0644. */
@@ -109,7 +110,7 @@ export function createMainWorkspaceSecurity(d: WorkspaceSecurityDeps) {
     const now=Date.now();
     const r=await runner([trustedBash,d.scanPath,mode,root,...(path?[join(root,path)]:[])],{cwd:root,env,replaceEnv:true,timeoutMs:d.timeoutMs,maxOutputChars:4096});
     if(r.spawnError || r.timedOut || (r.exit !== 0 && r.exit !== 1)) return {...UNAVAILABLE_SECURITY_SIGNALS,incomplete:true};
-    const s=readSecuritySignals(root,mode === "file"?"write":"commit",now);
+    const s=readSecuritySignals(root,mode === "file"?"write":"commit",now,{strictWorkspaceReport:true});
     // Exit 0 alone is never evidence: Docker-outage legacy mode emits only a warning.
     if(!s.available)return {...s,incomplete:true};
     // Keep high/critical visible when bounding a report. Cutting findings is incomplete,
@@ -165,7 +166,7 @@ export function createMainWorkspaceSecurity(d: WorkspaceSecurityDeps) {
         if(stagedPolicy.size)throw new Error("unaccepted staged security policy");
         await git(root,env,["init","--template=",root]);
         // No user attributes, filters, hooks or excludes: index exactly these verified bytes.
-        await git(root,env,["-c","core.attributesFile=/dev/null","-c","core.excludesFile=/dev/null","-c","core.autocrlf=false","add","--force","--",...manifest.files.map(f=>f.path)]);
+        await git(root,env,["--literal-pathspecs","-c","core.attributesFile=/dev/null","-c","core.excludesFile=/dev/null","-c","core.autocrlf=false","add","--force","--",...manifest.files.map(f=>f.path)]);
         if(await git(root,env,["write-tree"])!==input.expectedTree)throw new Error("staged tree hash mismatch");
         const signals=await scan(root,env,"staged");
         if(!signals.available||signals.incomplete||blocking(signals))return {ok:false as const,reason:"staged security signals blocked, unavailable or incomplete"};

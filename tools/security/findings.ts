@@ -245,14 +245,20 @@ export function scannerOutputValid(tool: Tool, raw: Any): boolean {
   }
 }
 
-function load(spec: string, ctx: { root?: string; src?: string; goVersions?: GoVersions }, incomplete: MissingPart[]): Finding[] {
+function load(spec: string, ctx: { root?: string; src?: string; goVersions?: GoVersions }, incomplete: MissingPart[], strict = false): Finding[] {
   const i = spec.indexOf(":");
   const tool = spec.slice(0, i) as Tool;
   const path = spec.slice(i + 1);
-  if (!existsSync(path)) return [];
-  const text = readFileSync(path, "utf8").trim();
-  if (!text) return [];
   try {
+    if (!existsSync(path)) {
+      if (strict) incomplete.push({ tool, detail: "scheduled scanner output missing" });
+      return [];
+    }
+    const text = readFileSync(path, "utf8").trim();
+    if (!text) {
+      if (strict) incomplete.push({ tool, detail: "scheduled scanner output empty" });
+      return [];
+    }
     const raw = JSON.parse(text);
     if (!scannerOutputValid(tool, raw)) throw new Error("invalid scanner output schema");
     if (tool === "semgrep" && Array.isArray(raw.errors) && raw.errors.length) incomplete.push({ tool, detail: "scanner reported incomplete analysis" });
@@ -282,9 +288,13 @@ if (import.meta.main) {
   let src: string | undefined;
   let missingPath: string | undefined;
   let goVersionsPath: string | undefined;
+  // Only an updated scan.sh may select this: old scan.sh + new findings.ts must
+  // keep producing legacy reports without compatibility evidence.
+  let reportProtocol: string | undefined;
   const specs: string[] = [];
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === "--baseline") baselinePath = rest[++i];
+    if (rest[i] === "--report-protocol") reportProtocol = rest[++i] ?? "";
+    else if (rest[i] === "--baseline") baselinePath = rest[++i];
     else if (rest[i] === "--out") outPath = rest[++i];
     else if (rest[i] === "--label") label = rest[++i];
     else if (rest[i] === "--root") root = rest[++i];
@@ -293,9 +303,14 @@ if (import.meta.main) {
     else if (rest[i] === "--osv-go-versions") goVersionsPath = rest[++i]; // Go's selected versions (ADR-0066)
     else specs.push(rest[i]);
   }
+  if (reportProtocol !== undefined && reportProtocol !== "neo-security-report-v1") {
+    console.error("[security] unsupported report protocol");
+    process.exit(2);
+  }
   const goVersions = goVersionsPath && existsSync(goVersionsPath) ? parseGoVersions(readFileSync(goVersionsPath, "utf8"), root) : undefined;
   const incomplete = missingPath && existsSync(missingPath) ? parseMissing(readFileSync(missingPath, "utf8")) : [];
-  const all = specs.flatMap((spec) => load(spec, { root, src, goVersions }, incomplete));
+  if (reportProtocol && (!missingPath || !existsSync(missingPath))) incomplete.push({ tool: "inventory", detail: "missing scanner completion inventory" });
+  const all = specs.flatMap((spec) => load(spec, { root, src, goVersions }, incomplete, reportProtocol !== undefined));
   if (cmd === "baseline") {
     if (!baselinePath) throw new Error("--baseline required");
     // An unreachable finding is listed, never baselined: when the code starts to call it, it is new and
@@ -320,7 +335,7 @@ if (import.meta.main) {
   }
   const fresh = filterNew(all, baseline).sort((a, b) => RANK[b.severity] - RANK[a.severity]);
   const { block, counts } = summarize(fresh);
-  if (outPath) writeFileSync(outPath, `${JSON.stringify({ label, at: new Date().toISOString(), counts, incomplete, findings: fresh }, null, 2)}\n`);
+  if (outPath) writeFileSync(outPath, `${JSON.stringify({ ...(reportProtocol ? { reportProtocol } : {}), label, at: new Date().toISOString(), counts, incomplete, findings: fresh }, null, 2)}\n`);
   for (const p of incomplete) console.error(`[security] warn: scan is incomplete — ${p.tool}: ${p.detail}`);
   const warn = incompleteWarning(baseline);
   if (warn) console.error(warn);
