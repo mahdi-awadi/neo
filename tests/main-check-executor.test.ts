@@ -1041,3 +1041,17 @@ test('consumer checkout explicitly permits only frozen revision and proved basel
  for(const baselineRevision of ['HEAD','--all']){ const h=await consumerHarness('checkout'); expect(()=>makeConsumerContainerController({...h.options,baselineRevision},h.deps)).toThrow();expect(h.calls).toHaveLength(0); }
  const h=await consumerHarness();expect(()=>makeConsumerContainerController({...h.options,baselineRevision:'e'.repeat(40)},h.deps)).toThrow();expect(h.calls).toHaveLength(0);
 });
+
+test('fixed commit log uses confined readonly Git guards and rejects arbitrary fields',async()=>{
+ const h=await harness();const request:WorkspaceGitRequest={kind:'commitLog',start:SHA,end:'e'.repeat(40),notPushed:true};
+ await makeMainContainerController(h.options,h.deps).create({kind:'git',request},identity);
+ const argv=h.calls.find(call=>call.argv.includes('create'))!.argv;
+ expect(argv).toContain('log');expect(argv).toContain('--no-ext-diff');expect(argv).toContain('--no-textconv');expect(argv).toContain('--no-show-signature');expect(argv).toContain('--no-merges');expect(argv).toContain('--name-only');expect(argv).toContain(`${SHA}..${'e'.repeat(40)}`);expect(argv).toContain('/workspace');
+ expect(argv.join(' ')).toContain('GIT_NO_LAZY_FETCH=1');expect(argv.join(' ')).toContain('neo_git_filter_guard');expect(argv.join(' ')).toContain('--no-pager');expect(argv.join(' ')).toContain('core.fsmonitor=false');
+ for(const request of [{kind:'commitLog',start:SHA,end:SHA,argv:['--all']},{kind:'commitLog',start:'HEAD',end:SHA},{kind:'commitLog',start:SHA,end:SHA,notPushed:'yes'},{kind:'commitLog',start:SHA,end:SHA,treeKey:'foreign'}]){
+  const x=await harness();await expect(makeMainContainerController(x.options,x.deps).create({kind:'git',request} as MainContainerOperation,identity)).rejects.toThrow();expect(x.calls).toHaveLength(0);
+ }
+ const consumer=await consumerHarness();const {makeConsumerContainerController}=await import('../src/engine/main-check-executor');const {consumerContainerIdentity}=await import('../src/engine/main-workspace-consumer-resources');
+ await makeConsumerContainerController(consumer.options,consumer.deps).create({kind:'git',request},consumerContainerIdentity(consumerToken,'op'));
+ const readArgv=consumer.calls.find(call=>call.argv.includes('create'))!.argv;expect(readArgv).toContain('type=bind,src=/retained/checkout,dst=/workspace,readonly');
+});

@@ -272,3 +272,67 @@ test("the pipeline hands the config's history section to dispatched work (run co
   const history = { trailers: { mode: "require", projects: {} } } as never;
   expect(dispatchDepsFrom({ cfg: { history } } as never).historyCfg).toBe(history);
 });
+
+test("awaitable source drains delayed reads and append, preserving canonical identity", async () => {
+  const { dir, head } = project();
+  let tip = head;
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const led = openLedger(":memory:");
+  const rec = createRunCommitsRecorder({ ...led, todoById: led.todoById, recordEvent: led.recordEvent,
+    recordRunCommits: async rows => { await gate; return led.recordRunCommits(rows); },
+  }, env({ source: { read, head: () => tip, repoKey: () => "/canonical/project", isCurrent: () => true } }), { orderId: "async", folder: dir });
+  tip = commit(dir);
+  const pending = rec.mark();
+  let drained = false;
+  const drain = rec.drain().then(() => { drained = true; });
+  await wait(30);
+  expect(drained).toBe(false);
+  release();
+  await pending; await drain; await rec.drain();
+  expect(led.runCommitsForOrder("async")[0]).toMatchObject({ folder: "/canonical/project", sha: tip });
+});
+
+test("canonical fire-and-forget mark survives immediate side-lane worktree retirement", async () => {
+  const { dir, root } = project();
+  const wt = join(root, "retired-lane");
+  sh(dir, "worktree", "add", "-q", "-b", "side/retired", wt);
+  const ledger = openLedger(":memory:");
+  const recorder = createRunCommitsRecorder(ledger, env(), { orderId: "retired", folder: wt });
+  const sha = commit(wt);
+  const observation = recorder.mark({ threadId: 3, msgId: 4 });
+  sh(dir, "worktree", "remove", "--force", wt);
+  await observation;
+  await recorder.drain();
+  expect(ledger.runCommitsForOrder("retired")).toMatchObject([{ folder: dir, sha, threadId: 3, msgId: 4 }]);
+  expect(ledger.listEvents({ kind: "run_commits_unreadable" })).toEqual([]);
+});
+
+test("owner authority failures stay contained at mark and asynchronous completion", async () => {
+  for (const during of ["mark", "head", "log"] as const) {
+    const { dir, head } = project();
+    const ledger = openLedger(":memory:");
+    let broken = false, tip = head;
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const source = {
+      read: { ...read, async git(folder: string, args: string[]) { if (during === "log") await gate; return read.git(folder, args); } },
+      head: () => during === "head" && tip !== head ? gate.then(() => tip) : tip,
+      repoKey: () => dir,
+      isCurrent() { if (broken) throw Error("owner database unavailable"); return true; },
+    };
+    const recorder = createRunCommitsRecorder(ledger, env({ source }), { orderId: `owner-${during}`, folder: dir });
+    await recorder.drain();
+    tip = commit(dir);
+    if (during === "mark") broken = true;
+    let marked!: Promise<void>;
+    expect(() => { marked = recorder.mark(); }).not.toThrow();
+    if (during === "log") await wait(10);
+    broken = true;
+    release();
+    await marked;
+    await recorder.drain();
+    await recorder.dispose();
+    expect(ledger.runCommitsForOrder(`owner-${during}`)).toEqual([]);
+  }
+});

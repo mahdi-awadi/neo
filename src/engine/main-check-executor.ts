@@ -5,6 +5,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { isContainerIdentity, isLocalDockerHost, readParallelCfg, type CheckResourcesCfg, type ContainerIdentityCfg } from "./parallel-cfg";
 import { runCommand, type RunCommandOpts, type RunCommandResult } from "./run-command";
+import { COMMIT_LOG_FORMAT } from "./history/repo-parse";
 import type { SecuritySignals } from "./review";
 import type { WorkspaceConsumerToken, WorkspaceResourceAttempt } from "./main-workspace-types";
 import {
@@ -48,6 +49,7 @@ export interface ExecutorPathFacts {
 export type ExecutorPathReader = (path: string) => Promise<ExecutorPathFacts | undefined>;
 export type WorkspaceGitRequest =
   | { kind: "head"; treeKey?: string }
+  | { kind: "commitLog"; start: string; end: string; notPushed?: boolean }
   | { kind: "dirty"; treeKey?: string }
   | { kind: "branch"; treeKey?: string }
   | { kind: "fileInventory"; mode?: "all" | "untracked"; treeKey?: string }
@@ -573,6 +575,10 @@ function makeOwnedContainerController<Identity extends ExecutorContainerIdentity
     const git = (args: string[]) => shell('cd "$1"; shift; neo_git_filter_guard; neo_git_read "$@"', [cwd, ...args]);
     switch (request.kind) {
       case "head": exactKeys(request, ["kind", "treeKey"]); return git(["rev-parse", "--verify", "HEAD"]);
+      case "commitLog":
+        exactKeys(request, ["kind", "start", "end", "notPushed"]);
+        if (!sha(request.start) || !sha(request.end) || (request.notPushed !== undefined && typeof request.notPushed !== "boolean")) throw new Error("invalid commit log range");
+        return git(["log", "--no-merges", "--name-only", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--no-color", `--format=${COMMIT_LOG_FORMAT}`, `${request.start}..${request.end}`, ...(request.notPushed ? ["--not", "--remotes"] : []), "--"]);
       case "dirty": exactKeys(request, ["kind", "treeKey"]); return git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
       case "fileInventory":
         exactKeys(request, ["kind", "mode", "treeKey"]);
