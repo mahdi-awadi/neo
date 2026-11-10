@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { applyTodoVerdictEffects } from "./todo-verdict-effects";
 import { isAbsolute, resolve } from "node:path";
 import { isReverifyEligible } from "./reverify-eligibility";
 import type { WorkspaceConsumer, WorkspaceConsumerToken, WorkspaceConsumerReservation, WorkspaceConsumerResult, WorkspaceConsumerCursor, GenericOwnedContainerRecord } from "./main-workspace-types";
@@ -19,7 +21,7 @@ import { CACHE_OBS_WINDOW } from "./context-policy";
 import type { StructuredAsk } from "./structured-question";
 import type { Priority } from "./priority";
 import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
-import { WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
+import { assignVerdict, type TodoVerdictEnd, WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
 import { totalTokens, type RunTokens } from "./session-runner";
 import type { Reading, SpendRule } from "./spend";
 import type { RateLimitInfo } from "./usage";
@@ -1068,6 +1070,8 @@ export interface Ledger {
   /** Todo queue (ADR-0008): add one todo at the END of its project's queue. */
   addTodo(rec: NewTodo, at?: number): TodoRow;
   /** After positive consumer storage cleanup, atomically continue the pinned plan and release last. */
+  /** Apply a bound owned re-verification and release its hold in one synchronous transaction. */
+  completeWorkspaceConsumerReverify(input: WorkspaceConsumerReverifyInput): WorkspaceConsumerReverifyResult;
   continueWorkspaceConsumerPlan(token: WorkspaceConsumerToken, next: NewTodo, at: number): TodoRow;
   reserveWorkspaceConsumer(input: WorkspaceConsumerReservation): WorkspaceConsumer | { refused: string };
   workspaceConsumer(id: string): WorkspaceConsumer | undefined;
@@ -1659,6 +1663,21 @@ export interface OrderEndFacts {
   claim?: Claim; verdict?: OrderVerdict; verdictReason?: string; headSha?: string; verificationId?: number; tokens?: RunTokens;
 }
 export type OrderFacts = OrderStartFacts & OrderEndFacts;
+export interface WorkspaceConsumerReverifyInput {
+  token: WorkspaceConsumerToken;
+  pinnedRevision: string;
+  expectedTodo: Pick<TodoRow, "id" | "orderId" | "status" | "failure" | "endedAt" | "acceptance" | "passes">;
+  expectedOrder: OrderFacts;
+  mode: "observe" | "enforce";
+  by: "operator" | "company";
+  verificationId: number;
+  verdict: TodoVerdictEnd;
+  at: number;
+}
+/** No actionable verdict escapes: presentation may run only after this committed result. */
+export type WorkspaceConsumerReverifyResult = {
+  kind: "committed"; mode: "observe" | "enforce"; todo: TodoRow; verificationId: number; next?: string; done: boolean;
+};
 export type StoredVerification = Verification & { id: number; folder: string; project: string; todoId?: number };
 export interface StoredPolicy { folder: string; hash: string; body: unknown; createdAt: number; acceptedAt?: number; acceptedBy?: string }
 export interface VerifiedRow {
@@ -2315,6 +2334,46 @@ export function openLedger(
       return todoById(child.id)!;
   };
    const ledger: Ledger = {
+    completeWorkspaceConsumerReverify(input) {
+      return db.transaction(() => {
+        const { token, pinnedRevision, expectedTodo, expectedOrder, mode, by, verificationId, verdict, at } = input;
+        const c = consumerToken(token);
+        if (!c || c.kind !== "reverify" || c.state !== "finalizing" || c.container || !c.revision || c.revision !== pinnedRevision)
+          throw Error("reverify consumer unavailable");
+        const w = consumerSource(c), t = todoById(c.requestedTodoId);
+        const order = db.query(`SELECT source,folder,todo_id FROM orders WHERE id=?`).get(c.requestedOrderId) as { source: string; folder: string; todo_id: number | null } | null;
+        if (!w || !t || t.folder !== w.projectFolder || t.orderId !== c.requestedOrderId ||
+            t.createdBy === "customer" || (t.lane === "side" && t.laneKind === "code") || !isReverifyEligible(t) ||
+            !order || order.source !== "neo" || order.folder !== w.projectFolder || (order.todo_id !== null && order.todo_id !== t.id) ||
+            (w.state === "released" && w.importedSha !== pinnedRevision))
+          throw Error("reverify source mismatch");
+        const ancestry = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION SELECT p.id,p.continuation_of FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT id FROM chain`).all(t.id) as { id: number }[];
+        if (!ancestry.some(a => a.id === w.rootTodoId) || db.query(`WITH RECURSIVE lineage(id) AS (SELECT ? UNION SELECT t.id FROM project_todos t JOIN lineage l ON t.continuation_of=l.id) SELECT 1 FROM orders WHERE finalization_required=1 AND finalization_result IS NULL AND (finalization_workspace_root=? OR finalization_todo_id IN (SELECT id FROM lineage))`).get(w.rootTodoId, w.rootTodoId))
+          throw Error("reverify source finalization mismatch");
+        const facts = ledger.orderFacts(c.requestedOrderId);
+        const keys = ["id", "orderId", "status", "failure", "endedAt", "acceptance", "passes"] as const;
+        if (!keys.every(key => isDeepStrictEqual(t[key], expectedTodo[key])) || !isDeepStrictEqual(facts, expectedOrder) || facts.baseSha !== w.baseSha ||
+            !["observe", "enforce"].includes(mode) || !["operator", "company"].includes(by) || !Number.isSafeInteger(at) || at < 0 ||
+            !ledger.getOutcome(c.requestedOrderId))
+          throw Error("reverify snapshot mismatch");
+        const claim = facts.claim ?? ledger.latestClaim(c.requestedOrderId);
+        const v = ledger.verificationById(verificationId);
+        if (!claim || !["ready", "no_change_needed"].includes(claim.status) || !v || v.orderId !== c.requestedOrderId ||
+            v.todoId !== t.id || v.folder !== w.projectFolder || v.project !== t.project || v.trigger !== "reverify" ||
+            v.headSha !== pinnedRevision || v.baseSha !== w.baseSha ||
+            v.startedAt < c.createdAt || v.endedAt < v.startedAt || v.endedAt > at)
+          throw Error("reverify evidence mismatch");
+        const assigned = assignVerdict({ end: { kind: "settled" }, claim, last: v, headNow: pinnedRevision });
+        const bound: TodoVerdictEnd | undefined = assigned && { ...assigned, claim: claim.status, verificationId };
+        if (!bound || !isDeepStrictEqual(bound, verdict)) throw Error("reverify verdict mismatch");
+        ledger.setOrderEnd(c.requestedOrderId, { verdict: bound.verdict, verdictReason: bound.reason, headSha: pinnedRevision, verificationId });
+        ledger.recordEvent("reverify", { orderId: c.requestedOrderId, folder: w.projectFolder, at, data: { todo: t.id, by, verdict: bound.verdict, result: v.result } });
+        const effect = mode === "enforce" ? applyTodoVerdictEffects(ledger, t, bound, at) : { todo: t, done: false };
+        // Release is the final write. Any preceding failure retains the hold and rolls back all effects.
+        db.query(`UPDATE workspace_consumers SET state='released',result='complete',released_at=?,updated_at=? WHERE id=?`).run(at, at, c.id);
+        return { kind: "committed" as const, mode, ...effect, verificationId };
+      })();
+    },
     continueWorkspaceConsumerPlan(token, next, at) {
         return db.transaction(() => {
             const c = consumerToken(token);

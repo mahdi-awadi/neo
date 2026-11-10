@@ -1,3 +1,4 @@
+import { applyTodoVerdictEffects, settleTodoVerifyItems, raiseTodoAcceptance, raiseTodoVerifyFailure } from "./todo-verdict-effects";
 import { isReverifyEligible } from "./reverify-eligibility";
 // The per-project todo queue (ADR-0008). Every brief the company dispatches becomes a durable todo
 // in the ledger. A brief for a FREE project runs now through dispatchToProject; a brief for a BUSY
@@ -228,13 +229,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   /** Every todo the queue makes (ADR-0059): with its summary — the one it carries (a continuation keeps its
    *  task's), else the brief's own at once. A new brief also asks the summarizer for a better line, which
    *  replaces it only if the code accepts it (todo-summary.ts). */
-  const addTodo = (rec: NewTodo, at: number): TodoRow => {
+  const addTodo = (rec: NewTodo, at: number, afterCommit?: Array<() => void>): TodoRow => {
     const t = ledger.addTodo({ ...rec, summary: rec.summary ?? summarizeBrief(rec.brief) }, at);
     if (rec.summary === undefined && q.summarize) {
       const id = t.id;
-      void q.summarize(t)
+      const summarize = () => void q.summarize!(t)
         .then((line) => { if (line && line !== t.summary) ledger.updateTodo(id, { summary: line }); })
         .catch((e) => faults.report("todo.summarize", e, { todo: id }));
+      if (afterCommit) afterCommit.push(summarize);
+      else summarize();
     }
     return t;
   };
@@ -632,37 +635,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     return { end: { ...rest, ok: true, summary }, awaiting: "awaitingAcceptance" in r };
   };
 
-  const itemKey = (t: TodoRow) => `todo:${t.id}`;
-  /** Resolve the todo's open `verify` items (except one kind to keep). Contained. */
   const settleVerifyItems = (t: TodoRow, at: number, keep?: string): void =>
-    void faults.guard("todo.settleVerifyItems", () => {
-      for (const row of ledger.attentionRows(t.project, "verify")) {
-        if (row.key === itemKey(t) && row.resolvedAt === undefined && row.kind !== keep) ledger.updateAttention(row.id, { resolvedAt: at });
-      }
-    }, { todo: t.id });
-  /** One `acceptance` item for a todo that waits for the operator's check (§7.2). Contained. */
+    void faults.guard("todo.settleVerifyItems", () => settleTodoVerifyItems(ledger, t, at, keep), { todo: t.id });
   const raiseAcceptance = (t: TodoRow): void =>
-    void faults.guard("todo.raiseAcceptance", () => {
-      const unmet = acceptanceState(t.acceptance, t.passes).unmetHuman;
-      raise(ledger, {
-        project: t.project, folder: t.folder, source: "verify", kind: "acceptance", key: itemKey(t), severity: "high",
-        title: `#${t.id} is ready but waits for your check`,
-        detail: unmet.map((i) => i.text).join(" · "),
-        facts: { todo: t.id, unmet: unmet.length, items: unmet.map((i) => i.text).join(" · ") },
-      }, now());
-    }, { todo: t.id });
-  /** The item a failed verdict raises (§7.2): `verify_unavailable` and `verdict_stale` carry a re-verify. */
+    void faults.guard("todo.raiseAcceptance", () => raiseTodoAcceptance(ledger, t, now()), { todo: t.id });
   const raiseVerifyFailure = (t: TodoRow, failure: string | undefined, reason: string): void => {
-    const kind = failure === "verify_unavailable" ? "verify_unavailable" : failure === "verdict:stale" ? "verdict_stale" : undefined;
-    if (!kind) return;
-    faults.guard("todo.raiseVerifyFailure", () => {
-      raise(ledger, {
-        project: t.project, folder: t.folder, source: "verify", kind, key: itemKey(t), severity: "high",
-        title: kind === "verify_unavailable" ? `#${t.id} could not be verified` : `#${t.id} changed after it was verified`,
-        detail: reason,
-        facts: { todo: t.id, reason },
-      }, now());
-    }, { todo: t.id });
+    faults.guard("todo.raiseVerifyFailure", () => raiseTodoVerifyFailure(ledger, t, failure, reason, now()), { todo: t.id });
   };
 
   /** Was this running todo cut by a restart while its verification ran (enforce)? Its order started
@@ -849,25 +827,25 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
 
   /** Queue the main-lane merge todo of a finished side code lane (ADR-0057). A merge into the base is big,
    *  by an engine rule: today's full flow (ADR-0072, spec §9). */
-  const queueLaneMerge = (t: TodoRow, orderId: string, w: { branch: string; base: string; commits: number }): TodoRow => {
+  const queueLaneMerge = (t: TodoRow, orderId: string, w: { branch: string; base: string; commits: number }, afterCommit?: Array<() => void>): TodoRow => {
     const merge = addTodo(
       // A customer branch is merged by the operator's own todo (ADR-0093): operator origin, the engine's brief
       // (no customer text), interactive, so the customer path never launches it.
       t.createdBy === "customer"
         ? { project: t.project, folder: t.folder, brief: customerMergeBrief(w.branch, w.base, t.id), workClass: "interactive", createdBy: "operator", cause: t.cause, size: "big", sizeBy: "engine" }
         : { project: t.project, folder: t.folder, brief: mergeBrief(w.branch, w.base, t.id, todoLabel(t)), workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, size: "big", sizeBy: "engine" },
-      now(),
+      now(), afterCommit,
     );
     ledger.recordEvent("todo_lane_merge", { folder: t.folder, orderId, data: { project: t.project, id: t.id, merge: merge.id, branch: w.branch, base: w.base, commits: w.commits }, cause: t.cause });
     return merge;
   };
   /** The operator accepted a side lane that was held for their check: queue its merge, once. */
-  const queueHeldMerge = (t: TodoRow): TodoRow | undefined => {
+  const queueHeldMerge = (t: TodoRow, afterCommit?: Array<() => void>): TodoRow | undefined => {
     if (t.lane !== "side" || !t.orderId) return undefined;
     if (ledger.listEvents({ kind: "todo_lane_merge", orderId: t.orderId, limit: 1 }).length > 0) return undefined;
     const held = ledger.listEvents({ kind: "todo_lane_merge_held", orderId: t.orderId, limit: 1 })[0]?.data as { branch?: unknown; base?: unknown; commits?: unknown } | undefined;
     if (!held || typeof held.branch !== "string" || typeof held.base !== "string" || typeof held.commits !== "number") return undefined;
-    return queueLaneMerge(t, t.orderId, { branch: held.branch, base: held.base, commits: held.commits });
+    return queueLaneMerge(t, t.orderId, { branch: held.branch, base: held.base, commits: held.commits }, afterCommit);
   };
 
   /** A side-lane todo ended (ADR-0057): a code lane's dirty worktree is raised and its commits queued
@@ -1361,30 +1339,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const t = ledger.todoById(id);
       if (!t) return `No todo #${id}.`;
       if (t.status !== "failed" && t.status !== "awaiting-acceptance") return `#${id} is not failed or waiting for your check (it is ${t.status}).`;
-      const r = todoEndFor(v, { transient: false }, acceptanceState(t.acceptance, t.passes).complete);
-      const at = now();
-      let next: string;
-      if (!r.ok) {
-        ledger.updateTodo(id, { status: "failed", failure: r.failure, result: v.reason, endedAt: at });
-        settleVerifyItems(t, at, r.failure === "verify_unavailable" ? "verify_unavailable" : r.failure === "verdict:stale" ? "verdict_stale" : undefined);
-        raiseVerifyFailure(t, r.failure, v.reason);
-        next = `failed (${r.failure})`;
-      } else if ("awaitingAcceptance" in r) {
-        ledger.updateTodo(id, { status: "awaiting-acceptance", failure: null, result: v.reason, endedAt: at });
-        settleVerifyItems(t, at, "acceptance");
-        raiseAcceptance(t);
-        next = "waiting for your check";
-      } else {
-        ledger.updateTodo(id, { status: "done", failure: null, result: v.reason, endedAt: at });
-        settleVerifyItems(t, at);
-        const done = ledger.todoById(id);
-        if (done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(done), { todo: id });
-        const merge = queueHeldMerge(t);
-        next = merge ? `done (queued #${merge.id} to merge its branch)` : "done";
-      }
-      ledger.recordEvent("verdict_applied", { folder: t.folder, orderId: t.orderId, data: { project: t.project, id, verdict: v.verdict, next }, cause: t.cause });
+      const afterCommit: Array<() => void> = [];
+      const result = ledger.transaction(() => applyTodoVerdictEffects(ledger, t, v, now(), () => {
+        const merge = queueHeldMerge(t, afterCommit);
+        return merge ? `done (queued #${merge.id} to merge its branch)` : "done";
+      }));
+      for (const effect of afterCommit) faults.guard("todo.afterVerdict", effect, { todo: id });
+      if (result.done && q.onDone) faults.guard("todo.onDone", () => q.onDone!(result.todo), { todo: id });
       refresh(launcher()?.deps, t.cause);
-      return `#${id}: ${next}.`;
+      return `#${id}: ${result.next}.`;
     },
 
     async _finishForTest(end) {

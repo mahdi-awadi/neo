@@ -324,3 +324,160 @@ test('cleanup adoption compares the complete token, resource identity and expect
  expect(l.releaseWorkspaceConsumer(input,'unavailable',7)).toBe(true);
  expect(l.adoptWorkspaceConsumerContainerForCleanup(input,'op','reserved','name','immutable-id')).toBe(false);
 });
+
+function reverifyFixture() {
+ const f=fileSetup();
+ f.l.setOrderStart('order',{todoId:f.t.id,baseSha:f.w.baseSha,verifyMode:'enforce'});
+ f.l.recordOutcome('order','completed','done',3);
+ f.l.setOrderEnd('order',{claim:{status:'ready',summary:'done',ran:[],changed:[],ref:null,risks:[],assumptions:[]}});
+ expect(f.l.reserveWorkspaceConsumer(f.input)).not.toHaveProperty('refused');
+ expect(f.l.activateWorkspaceConsumer(f.input,'b'.repeat(40),5)).toBe(true);
+ expect(f.l.beginWorkspaceConsumerFinalization(f.input,6)).toBe(true);
+ const verificationId=f.l.recordVerification({orderId:'order',todoId:f.t.id,folder:'/p',project:'p',trigger:'reverify',workKind:'feature',required:['checks'],baseSha:f.w.baseSha,headSha:'b'.repeat(40),envId:'test',result:'pass',reason:'checks passed',evidence:[{kind:'check',name:'test',source:'engine',ok:true}],findings:[],startedAt:4,endedAt:5});
+ const effect={token:f.input,pinnedRevision:'b'.repeat(40),expectedTodo:f.l.todoById(f.t.id)!,expectedOrder:f.l.orderFacts('order'),mode:'enforce' as const,by:'operator' as const,verificationId,verdict:{verdict:'ready' as const,reason:'1 checks passed at bbbbbbb',claim:'ready' as const,verificationId},at:7};
+ return {...f,effect};
+}
+test('reverify effect applies order and todo then releases exactly once',()=>{
+ const {l,input,t,effect}=reverifyFixture();
+ const result=l.completeWorkspaceConsumerReverify(effect);
+ expect(result).toMatchObject({kind:'committed',mode:'enforce',todo:{id:t.id,status:'done'},next:'done'});
+ expect(l.orderFacts('order')).toMatchObject({verdict:'ready',headSha:'b'.repeat(40),verificationId:effect.verificationId});
+ expect(l.workspaceConsumer(input.id)).toMatchObject({state:'released',result:'complete'});
+ expect(l.listEvents({kind:'verdict_applied',orderId:'order'})).toHaveLength(1);
+ expect(()=>l.completeWorkspaceConsumerReverify(effect)).toThrow();
+ expect(l.listEvents({kind:'verdict_applied',orderId:'order'})).toHaveLength(1);
+});
+test('reverify effect observe preserves todo and attention while recording evidence',()=>{
+ const {l,input,t,effect}=reverifyFixture();
+ const before=l.todoById(t.id),attention=l.attentionRows('p','verify');
+ expect(l.completeWorkspaceConsumerReverify({...effect,mode:'observe'})).toMatchObject({kind:'committed',mode:'observe'});
+ expect(l.todoById(t.id)).toEqual(before);
+ expect(l.attentionRows('p','verify')).toEqual(attention);
+ expect(l.listEvents({kind:'verdict_applied',orderId:'order'})).toHaveLength(0);
+ expect(l.listEvents({kind:'reverify',orderId:'order'})).toHaveLength(1);
+ expect(l.workspaceConsumer(input.id)?.state).toBe('released');
+});
+test('reverify effect SQL failures roll back every effect and retain the hold',()=>{
+ for(const [table,op] of [['outcomes','UPDATE'],['project_todos','UPDATE'],['attention_items','INSERT'],['workspace_consumers','UPDATE']] as const) {
+  const {l,input,t,effect,db}=reverifyFixture();
+  // An unmet human item forces an attention insert after the todo update.
+  l.updateTodo(t.id,{acceptance:[{id:'human',text:'check it',kind:'required-human'}]});
+  const expectedTodo=l.todoById(t.id)!;
+  const before=l.orderFacts('order');
+  db.run(`CREATE TRIGGER fail_reverify BEFORE ${op} ON ${table} BEGIN SELECT RAISE(ABORT,'injected reverify'); END`);
+  expect(()=>l.completeWorkspaceConsumerReverify({...effect,expectedTodo})).toThrow('injected reverify');
+  expect(l.orderFacts('order')).toEqual(before);
+  expect(l.todoById(t.id)).toEqual(expectedTodo);
+  expect(l.attentionRows('p','verify')).toEqual([]);
+  expect(l.listEvents({kind:'reverify',orderId:'order'})).toEqual([]);
+  expect(l.listEvents({kind:'verdict_applied',orderId:'order'})).toEqual([]);
+  expect(l.workspaceConsumer(input.id)?.state).toBe('finalizing');
+ }
+});
+
+test('reverify effect refuses wrong tokens, revision, mode and forged verdicts without writes',()=>{
+ const {l,input,t,effect}=reverifyFixture();
+ const before=l.todoById(t.id),facts=l.orderFacts('order');
+ for(const patch of [{id:crypto.randomUUID()},{rootTodoId:999},{sourceTodoId:999},{sourceGeneration:999},{requestedTodoId:999},{requestedOrderId:'foreign'}])
+  expect(()=>l.completeWorkspaceConsumerReverify({...effect,token:{...input,...patch}})).toThrow();
+ for(const patch of [
+  {pinnedRevision:'c'.repeat(40)}, {mode:'off'}, {by:'worker'}, {verificationId:999},
+  {verdict:{...effect.verdict,verdict:'stale'}}, {verdict:{...effect.verdict,reason:'forged'}},
+  {verdict:{...effect.verdict,verificationId:999}}, {verdict:{...effect.verdict,claim:'no_change_needed'}},
+  {verdict:{...effect.verdict,unavailable:true}},
+ ]) expect(()=>l.completeWorkspaceConsumerReverify({...effect,...patch} as typeof effect)).toThrow();
+ expect(l.todoById(t.id)).toEqual(before);
+ expect(l.orderFacts('order')).toEqual(facts);
+ expect(l.workspaceConsumer(input.id)?.state).toBe('finalizing');
+ expect(l.listEvents({kind:'reverify',orderId:'order'})).toEqual([]);
+});
+test('reverify effect compares mutable todo, order, claim and source authority at commit',()=>{
+ const mutations=[
+  `UPDATE project_todos SET status='failed',failure='verdict:failed'`,
+  `UPDATE project_todos SET status='done'`,
+  `UPDATE project_todos SET failure='changed'`,
+  `UPDATE project_todos SET ended_at=88`,
+  `UPDATE project_todos SET acceptance='[{"id":"h","kind":"required-human","text":"changed"}]'`,
+  `UPDATE project_todos SET passes='{"h":{"by":"operator","at":88}}'`,
+  `UPDATE project_todos SET order_id='new-order'`,
+  `UPDATE orders SET base_sha='changed'`,
+  `UPDATE orders SET source='customer'`,
+  `UPDATE outcomes SET claim='{"status":"failed","summary":"new claim"}'`,
+  `UPDATE todo_workspaces SET generation=generation+1`,
+  `UPDATE todo_workspaces SET current_todo_id=999`,
+  `UPDATE todo_workspaces SET state='quarantined'`,
+  `UPDATE orders SET finalization_required=1,finalization_todo_id=1,finalization_result=NULL`,
+ ];
+ for(const sql of mutations) {
+  const {l,input,t,effect,db}=reverifyFixture();
+  // Disable only FK for the deliberate foreign-current-id corruption case.
+  if(sql.includes('current_todo_id=999')) db.run('PRAGMA foreign_keys=OFF');
+  db.run(sql);
+  const before=l.todoById(t.id),facts=l.orderFacts('order');
+  expect(()=>l.completeWorkspaceConsumerReverify(effect)).toThrow();
+  expect(l.todoById(t.id)).toEqual(before);
+  expect(l.orderFacts('order')).toEqual(facts);
+  expect(l.workspaceConsumer(input.id)?.state).toBe('finalizing');
+ }
+});
+test('reverify effect refuses evidence for another order, revision, base or canonical identity',()=>{
+ for(const [column,value] of [['head_sha','c'.repeat(40)],['base_sha','c'.repeat(40)],['folder','/consumer/private'],['project','other'],['trigger','settle'],['todo_id',null],['order_id','foreign'],['started_at',0],['ended_at',99]] as const) {
+  const {l,input,effect,db}=reverifyFixture();
+  db.run('PRAGMA foreign_keys=OFF');
+  db.query(`UPDATE verifications SET ${column}=? WHERE id=?`).run(value,effect.verificationId);
+  expect(()=>l.completeWorkspaceConsumerReverify(effect)).toThrow('evidence');
+  expect(l.orderFacts('order').verdict).toBeUndefined();
+  expect(l.workspaceConsumer(input.id)?.state).toBe('finalizing');
+ }
+});
+test('reverify effect requires finalized cleanup and never treats generic release as an applied receipt',()=>{
+ for(const state of ['active','reserved','quarantined','released','container'] as const) {
+  const {l,input,effect,db}=reverifyFixture();
+  if(state==='released') expect(l.releaseWorkspaceConsumer(input,'complete',7)).toBe(true);
+  else if(state==='container') db.query(`UPDATE workspace_consumers SET container_json=? WHERE id=?`).run(JSON.stringify({opId:'op',name:'name',state:'reserved'}),input.id);
+  else db.query(`UPDATE workspace_consumers SET state=? WHERE id=?`).run(state,input.id);
+  expect(()=>l.completeWorkspaceConsumerReverify(effect)).toThrow('unavailable');
+  expect(l.orderFacts('order').verdict).toBeUndefined();
+  expect(l.listEvents({kind:'verdict_applied',orderId:'order'})).toEqual([]);
+ }
+});
+test('reverify effect reuses human acceptance, failure and unavailable durable attention policy',()=>{
+ for(const result of ['pass','fail','blocked','unavailable'] as const) {
+  const {l,t,effect,db}=reverifyFixture();
+  l.updateTodo(t.id,{acceptance:[{id:'human',text:'check it',kind:'required-human'}]});
+  db.query(`UPDATE verifications SET result=?,reason='review result' WHERE id=?`).run(result,effect.verificationId);
+  const verdict=result==='pass'?effect.verdict:{...effect.verdict,verdict:result==='fail'?'failed' as const:'blocked' as const,reason:'review result',...(result==='unavailable'?{unavailable:true as const}:{})};
+  l.completeWorkspaceConsumerReverify({...effect,expectedTodo:l.todoById(t.id)!,verdict});
+  expect(l.todoById(t.id)?.status).toBe(result==='pass'?'awaiting-acceptance':'failed');
+  expect(l.todoById(t.id)?.failure).toBe(result==='pass'?undefined:result==='unavailable'?'verify_unavailable':`verdict:${verdict.verdict}`);
+  const items=l.attentionRows('p','verify').filter(i=>i.resolvedAt===undefined);
+  expect(items.map(i=>i.kind)).toEqual(result==='pass'?['acceptance']:result==='unavailable'?['verify_unavailable']:[]);
+ }
+});
+test('reverify effect settles previous attention and retains original A when verifying pinned B',()=>{
+ const {l,t,effect,w}=reverifyFixture();
+ const item=l.insertAttention({project:'p',folder:'/p',source:'verify',kind:'verify_unavailable',key:`todo:${t.id}`,severity:'high',title:'old unavailable'},2);
+ l.completeWorkspaceConsumerReverify(effect);
+ expect(l.attentionRows('p','verify').find(i=>i.id===item)?.resolvedAt).toBe(7);
+ expect(l.mainWorkspaceForTodo(t.id)).toMatchObject({baseSha:w.baseSha,state:'retained'});
+ expect(l.orderFacts('order')).toMatchObject({baseSha:'a'.repeat(40),headSha:'b'.repeat(40)});
+});
+test('reverify effect accepts released B only while imported identity is unchanged',()=>{
+ for(const changed of [false,true]) {
+  const {l,effect,db}=reverifyFixture();
+  // Model a legitimately admitted released source while preserving its token identity.
+  db.query(`UPDATE workspace_consumers SET expected_source_state='released'`).run();
+  db.query(`UPDATE todo_workspaces SET state='released',imported_sha=?`).run((changed?'c':'b').repeat(40));
+  if(changed) expect(()=>l.completeWorkspaceConsumerReverify(effect)).toThrow('source');
+  else expect(l.completeWorkspaceConsumerReverify(effect)).toMatchObject({kind:'committed',todo:{status:'done'}});
+ }
+});
+test('reverify no-change claim uses canonical no_change_needed acceptance policy',()=>{
+ const {l,t,effect}=reverifyFixture();
+ const claim={status:'no_change_needed' as const,summary:'already correct',ran:[],changed:[],ref:null,risks:[],assumptions:[]};
+ l.setOrderEnd('order',{claim});
+ l.updateTodo(t.id,{acceptance:[{id:'human',kind:'required-human',text:'check it'}]});
+ const verdict={verdict:'no_change_needed' as const,claim:claim.status,reason:'the reviewer agrees no change was needed',verificationId:effect.verificationId};
+ expect(l.completeWorkspaceConsumerReverify({...effect,expectedTodo:l.todoById(t.id)!,expectedOrder:l.orderFacts('order'),verdict})).toMatchObject({kind:'committed',todo:{status:'done'}});
+ expect(l.attentionRows('p','verify')).toEqual([]);
+});

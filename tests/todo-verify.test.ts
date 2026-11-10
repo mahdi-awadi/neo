@@ -19,7 +19,7 @@ import type { TodoVerdictEnd } from "../src/engine/verdict";
 const HUMAN: AcceptanceItem = { id: "a1", text: "the login page looks right", kind: "required-human" };
 const INFO: AcceptanceItem = { id: "i1", text: "mention in the changelog", kind: "info" };
 
-function setup() {
+function setup(summarize?: (t: TodoRow) => Promise<string | undefined>) {
   const root = mkdtempSync(join(tmpdir(), "neo-tverify-"));
   mkdirSync(join(root, "alpha"));
   const ledger = openLedger(":memory:");
@@ -45,7 +45,7 @@ function setup() {
   };
   const doneTodos: number[] = [];
   const queue = createTodoQueue({
-    ledger, registry, onFailure: () => "continue", retryBackoffMs: () => [60_000],
+    ledger, registry, summarize, onFailure: () => "continue", retryBackoffMs: () => [60_000],
     uncommitted: () => undefined,
     onDone: (t) => void doneTodos.push(t.id),
     dispatchOpts: { start: start as never, now: () => 1_000 },
@@ -419,4 +419,57 @@ test("review finding 2: a verdict never blocks the ADR-0072 re-queue as big (raw
   expect(r.size).toBe("big");
   expect(s.ledger.listEvents({ kind: "todo_size_requeued" })).toHaveLength(1);
   expect(r.failure).toBeUndefined();
+});
+
+test('applyVerdict durable failure rolls back todo and attention before onDone or refresh', async () => {
+ const s=setup();
+ const t=await s.add('atomic canonical');
+ await s.end(t,{ok:false,verdict:{verdict:'blocked',reason:'unavailable',unavailable:true}});
+ const before=s.ledger.todoById(t.id),attention=s.items(),done=s.doneTodos.slice(),replies=s.replies.slice();
+ const record=s.ledger.recordEvent.bind(s.ledger);
+ s.ledger.recordEvent=(kind,opts)=>{if(kind==='verdict_applied') throw Error('injected verdict event');return record(kind,opts);};
+ await expect(s.queue.applyVerdict(t.id,ready)).rejects.toThrow('injected verdict event');
+ expect(s.ledger.todoById(t.id)).toEqual(before);
+ expect(s.items()).toEqual(attention);
+ expect(s.doneTodos).toEqual(done);
+ expect(s.replies).toEqual(replies);
+});
+test('applyVerdict shared mapping preserves stale, unavailable, failed and acceptance messages', async()=>{
+ const s=setup();
+ const t=await s.add('canonical mappings',{acceptance:[HUMAN]});
+ await s.end(t,{ok:false,verdict:{verdict:'failed',reason:'failed'}});
+ expect(await s.queue.applyVerdict(t.id,{verdict:'stale',reason:'moved'})).toBe(`#${t.id}: failed (verdict:stale).`);
+ expect(s.items().filter(i=>i.resolvedAt===undefined).map(i=>i.kind)).toEqual(['verdict_stale']);
+ expect(await s.queue.applyVerdict(t.id,{verdict:'blocked',reason:'offline',unavailable:true})).toBe(`#${t.id}: failed (verify_unavailable).`);
+ expect(s.items().filter(i=>i.resolvedAt===undefined).map(i=>i.kind)).toEqual(['verify_unavailable']);
+ expect(await s.queue.applyVerdict(t.id,ready)).toBe(`#${t.id}: waiting for your check.`);
+ expect(s.items().filter(i=>i.resolvedAt===undefined).map(i=>i.kind)).toEqual(['acceptance']);
+ expect(await s.queue.applyVerdict(t.id,{verdict:'failed',reason:'bad'})).toBe(`#${t.id}: failed (verdict:failed).`);
+ expect(s.items().filter(i=>i.resolvedAt===undefined)).toEqual([]);
+ expect(s.doneTodos).toEqual([]);
+});
+
+
+test('applyVerdict held merge summarizes only after commit and never after rollback',async()=>{
+ for(const fail of [false,true]) {
+  const observed: Array<{status:string|undefined;event:boolean}>=[];
+  const s=setup(async t=>{if(t.brief.includes("branch")) observed.push({status:s.ledger.todoById(held.id)?.status,event:s.ledger.listEvents({kind:"verdict_applied",orderId:"held-order"}).length===1});return undefined;});
+  const held=s.ledger.addTodo({project:"alpha",folder:s.folder,brief:"held",workClass:"interactive",createdBy:"company",lane:"side",laneKind:"code"},1);
+  s.ledger.updateTodo(held.id,{status:"failed",failure:"verdict:failed",orderId:"held-order"});
+  s.ledger.recordEvent("todo_lane_merge_held",{orderId:"held-order",folder:s.folder,data:{branch:"branch/test",base:"main",commits:1}});
+  if(fail) {
+   const record=s.ledger.recordEvent.bind(s.ledger);
+   s.ledger.recordEvent=(kind,opts)=>{if(kind==="verdict_applied") throw Error("fail held merge");return record(kind,opts);};
+   await expect(s.queue.applyVerdict(held.id,ready)).rejects.toThrow("fail held merge");
+   expect(observed).toEqual([]);
+   expect(s.doneTodos).toEqual([]);
+   expect(s.ledger.listEvents({kind:"todo_lane_merge",orderId:"held-order"})).toEqual([]);
+   expect(s.ledger.listTodos({folder:s.folder,limit:10})).toHaveLength(1);
+  } else {
+   const line=await s.queue.applyVerdict(held.id,ready);
+   expect(line).toContain("done (queued #");
+   expect(observed).toEqual([{status:"done",event:true}]);
+   expect(s.doneTodos).toEqual([held.id]);
+  }
+ }
 });
