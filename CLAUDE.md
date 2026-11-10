@@ -29,9 +29,10 @@ prompt:
 
 - **Your own work → configured operator SDK** (Claude Agent SDK on your subscription by default;
   OpenAI Codex SDK when `providers.ownWork` is `"codex"`). The Claude default draws from your normal
-  subscription usage limits today. The monthly-credit change Anthropic announced is **paused**;
-  nothing changed. Do **not** build credit/overflow accounting (YAGNI). Keep the provider choice in
-  `config` so if the plan ever changes it's a config flip, not a rewrite.
+  subscription usage limits. Operator order (2026-11-08): also offer an explicit Claude API-credit
+  mode, using the same governed SDK with `NEO_CLAUDE_API_KEY`; subscription stays the default.
+  `/sdk claude` selects subscription; `/sdk claude-api` selects the linked Console credit balance.
+  Never fall back between billing modes or build speculative credit/overflow accounting.
 - **Customer-direct work (email/WhatsApp/web) → Gemini.** A customer must never touch the
   subscription, and Neo must never offer customers a Claude login. The router must **refuse, in
   code**, any attempt to route `source: "customer"` to the subscription.
@@ -169,8 +170,8 @@ runs in a digest-pinned Docker image; a missing Docker only warns.
   subscription; **no API key needed.** (The credit change announced 2026-06-15 is paused.) The
   invariant that keeps it compliant, in support's words: **"Claude never touches clients directly"** —
   it only does *your* own work; direct customer-facing I/O (email/WhatsApp reading + reply) stays on
-  Gemini (that's all the firewall enforces). Don't switch to an API key, don't narrow the autonomy on
-  compliance grounds, don't re-open this.
+  Gemini (that's all the firewall enforces). Don't change authentication on compliance grounds or
+  narrow autonomy. The operator's explicit API-credit choice above is independent of this rule.
 
 ## Map
 

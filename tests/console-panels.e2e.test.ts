@@ -6,6 +6,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { startConsoleDemo, type ConsoleDemo } from "../tools/console-demo/demo";
+import { runCommand } from "../src/engine/run-command";
 
 const exe = chromium.executablePath();
 const run = existsSync(exe);
@@ -15,6 +16,21 @@ const KEYBOARD = { width: 390, height: 500 };
 const LANDSCAPE = { width: 844, height: 390 };
 /** Longer than the console's 15 s poll: one auto-update always comes inside it. */
 const POLL_WAIT = 20_000;
+
+// The panels' two real polling checks pass alone but can hang after the engine suite's long-lived
+// fake workers and browser fixtures. Keep every browser assertion in a clean Bun process.
+if (process.env.NEO_PANELS_BROWSER_CHILD !== "1") {
+  test.skipIf(!run)("console panels in an isolated browser process", async () => {
+    const result = await runCommand([process.execPath, "test", import.meta.path], {
+      cwd: process.cwd(), env: { NEO_PANELS_BROWSER_CHILD: "1" },
+      timeoutMs: 90_000, maxOutputChars: 20_000,
+    });
+    if (result.exit !== 0 || result.timedOut) {
+      throw new Error(`Isolated console panels failed (${result.exit}, timed out: ${result.timedOut}):\n${result.spawnError ?? ""}\n${result.stdout}\n${result.stderr}`);
+    }
+    expect(result.exit).toBe(0);
+  }, 100_000);
+} else {
 
 let demo: ConsoleDemo;
 let browser: Browser;
@@ -127,7 +143,7 @@ test.skipIf(!run)("each panel keeps its own state across a reload and the consol
   await expect(page.locator("#runh").getAttribute("aria-expanded")).resolves.toBe("false");
   await expect(page.locator("#runl").isVisible()).resolves.toBe(false);
   await page.context().close();
-});
+}, POLL_WAIT + 10_000); // The test deadline must include the real 15-second console poll.
 
 test.skipIf(!run)("an auto-update keeps the place in a scrolled list", async () => {
   const page = await phone();
@@ -136,7 +152,7 @@ test.skipIf(!run)("an auto-update keeps the place in a scrolled list", async () 
   await page.waitForTimeout(300);
   expect(await page.locator("#runl").evaluate((el) => el.scrollTop)).toBeGreaterThan(30);
   await page.context().close();
-});
+}, POLL_WAIT + 10_000);
 
 test.skipIf(!run)("both expanded, the message box stays on screen and the lists scroll inside: phone, keyboard open, landscape", async () => {
   const page = await phone();
@@ -161,3 +177,4 @@ test.skipIf(!run)("Arabic: right to left, the labels from the Arabic catalogue, 
   await expect(page.locator("#runh").getAttribute("aria-expanded")).resolves.toBe("false");
   await page.context().close();
 });
+}

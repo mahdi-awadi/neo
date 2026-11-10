@@ -96,6 +96,12 @@ export const CLAUDE_TIER_MODELS = {
   fable: "claude-fable-5-1",
 } as const;
 
+/** Shared default lives beside its pins so low-level SDK routing never imports daemon config. */
+export const DEFAULT_MODELS: { default: string; aliases: Record<string, string> } = {
+  default: CLAUDE_TIER_MODELS.opus,
+  aliases: { ...CLAUDE_TIER_MODELS },
+};
+
 /** The tier words a profile, brief, or config alias key may use. */
 export type ClaudeTier = keyof typeof CLAUDE_TIER_MODELS;
 
@@ -255,4 +261,11 @@ export function resolveModelSelection(provider: Provider | undefined, selection:
   if (!model) return { provider: key, effort: selection.effort, changed: false };
   const rule = SDK_COMPATIBILITY[key].modelRules.find((r) => r.match.test(model));
   return applyPatch({ ...selection, model }, key, rule?.patch);
+}
+
+
+/** A capability fallback cannot forward an OpenAI model to the governed Claude adapter. */
+export function governedClaudeModel(model: string | undefined, fallback: string): string {
+  const resolved = resolveModelSelection("subscription", { model }).model;
+  return resolved && /^claude-/i.test(resolved) ? resolved : fallback;
 }

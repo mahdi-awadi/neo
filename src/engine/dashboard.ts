@@ -625,6 +625,7 @@ export function dashboardSnapshot(opts: {
   now?: number;
   reposRoot?: string;
   sdkProvider?: Provider;
+  claudeBilling?: "subscription" | "api";
   signals?: (folder: string, sdkSessionId: string, opts?: { windowTokensByModel?: Record<string, number> }) => ContextSignals;
   /** Per-model context-window overrides (cfg.contextPolicy.windowTokensByModel), threaded into the
    *  SAME sessionContext call the gates use — so the dashboard's ctxPct agrees with the
@@ -717,7 +718,8 @@ export function dashboardSnapshot(opts: {
     const control = opts.registry.getControl(session.id);
     if (!control) continue;
     const actual = (control.tools?.provider === "claude" ? "subscription" : control.tools?.provider ?? session.sdkProvider) ?? "unknown";
-    if ((actual === "subscription" || actual === "codex" || actual === "unknown") && actual !== selectedSdk) {
+    const billingChanged = actual === "subscription" && selectedSdk === "subscription" && (control.claudeBilling ?? "subscription") !== (opts.claudeBilling ?? "subscription");
+    if ((actual === "subscription" || actual === "codex" || actual === "unknown") && (actual !== selectedSdk || billingChanged)) {
       switching.push({ name: session.name, provider: actual, blocked: !control.closed?.() });
     }
   }
@@ -733,7 +735,7 @@ export function dashboardSnapshot(opts: {
     ...(opts.build ? { build: opts.build } : {}),
     running: runningCalls(opts.registry),
     projects,
-    sdk: { ...workerSdkState(selectedSdk), switching },
+    sdk: { ...workerSdkState(selectedSdk, opts.claudeBilling), switching },
     usage: usageSnap,
     ...(spend ? { spend } : {}),
     loops: listLoops(opts.ledger),

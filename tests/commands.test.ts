@@ -246,6 +246,16 @@ test("/sdk accepts Telegram's @bot suffix", () => {
   expect(cfg.providers.ownWork).toBe("codex");
 });
 
+test("/sdk selects API credits explicitly and claude restores subscription billing", () => {
+  const cfg = { providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider }, workerEnv: { NEO_CLAUDE_API_KEY: "test-only-key" } };
+  const d = deps({ cfg });
+  const api = handleCommand("/sdk claude-api", 1, d)!;
+  expect(api.sdk).toMatchObject({ provider: "subscription", choice: "claude-api", claudeBilling: "api" });
+  expect(api.text).toContain("API credits");
+  expect(handleCommand("/sdk", 1, d)!.sdk?.choice).toBe("claude-api");
+  expect(handleCommand("/sdk claude", 1, d)!.sdk?.claudeBilling).toBe("subscription");
+});
+
 test("/sdk rejects unknown or customer-only providers without changing config", () => {
   const cfg = { providers: { ownWork: "subscription" as Provider, customerWork: "gemini" as Provider } };
   const out = handleCommand("/sdk gemini", 1, deps({ cfg }))!;

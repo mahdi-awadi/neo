@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { profileDeps } from "../src/engine/worker-profile";
+import { configureWorkerNetwork, DEFAULT_WORKER_NETWORK_CFG } from "../src/engine/worker-network";
 import { DEFAULT_INSTRUCTION_FILES_CFG } from "../src/engine/instruction-files";
 import { DEFAULT_GOVERNOR_CFG } from "../src/engine/governor";
 
@@ -43,6 +44,14 @@ test("profileDeps threads the configured own-work SDK provider into every launch
     "project",
   );
   expect(d.provider).toBe("codex");
+});
+
+test("worker profiles capture Claude billing config without sharing the mutable selection", () => {
+  const claudeAuth = { mode: "api" as "subscription" | "api", apiKeyEnv: "NEO_TEST_CREDITS_KEY" };
+  const d = profileDeps({ ...cfg, claudeAuth }, "project");
+  expect(d.claudeAuth).toEqual(claudeAuth);
+  claudeAuth.mode = "subscription";
+  expect(d.claudeAuth?.mode).toBe("api");
 });
 
 test("profileDeps preserves the launch path's explicitly selected Codex Docker opt-in", () => {
@@ -265,4 +274,67 @@ test("ingress network provenance is sticky when another worker profile is applie
   const ingress = profileDeps(cfg, "ingress", { restrictedWorkerNetwork: false });
   expect(ingress.restrictedWorkerNetwork).toBe(true);
   expect(profileDeps(cfg, "handoff", ingress).restrictedWorkerNetwork).toBe(true);
+});
+
+test("public read-only Codex profiles select governed Claude before model and environment filtering", () => {
+  const codex = { ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const }, workers: { ...pinned.workers, consult: { model: "gpt-6-sol" } }, workerEnv: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "71", OPENAI_API_KEY: "fixture-key" } };
+  const d = profileDeps(codex, "consult", { resume: "codex-id", forkSession: true });
+  expect(d.provider).toBe("subscription");
+  expect(d.model).toBe(pinned.models.default);
+  expect(d.env?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe("71");
+  expect(d.resume).toBeUndefined();
+  expect(d.forkSession).toBeUndefined();
+  expect(d.disallowedTools).toContain("Bash");
+  const late = profileDeps(codex, "project");
+  expect(late.provider).toBe("codex");
+  expect(late.governedFallback?.model).toBe(pinned.models.default);
+  expect(late.governedFallback?.env?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE).toBe("71");
+});
+
+test("reapplying a governed Claude profile preserves its own resume and fork identity", () => {
+  const codex = { ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } };
+  const first = profileDeps(codex, "consult", { resume: "foreign-codex-id", forkSession: true });
+  expect(first.provider).toBe("subscription");
+  expect(first.resume).toBeUndefined();
+  const continuation = profileDeps(codex, "consult", { ...first, resume: "claude-continuation-id", forkSession: true });
+  expect(continuation.provider).toBe("subscription");
+  expect(continuation.resume).toBe("claude-continuation-id");
+  expect(continuation.forkSession).toBe(true);
+});
+
+test("governed side profiles retain budgets, effort, tool restrictions and configured Claude capabilities", () => {
+  const codex = {
+    ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const },
+    workers: { ...pinned.workers, dispatch: { model: "gpt-provider-native", effort: "high" as const, maxTurns: 8, taskBudgetTokens: 12_000, subagentCacheTtl: "1h" as const, maxConcurrentSubagents: 2 } },
+    workerEnv: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "72", NEO_PROFILE_SETTING: "config" },
+  };
+  const d = profileDeps(codex, "dispatch", {
+    lane: { kind: "read-only", projectFolder: "/project" },
+    env: { CLAUDE_CODE_SUBAGENT_MODEL: "sonnet", NEO_PROFILE_SETTING: "call" },
+  });
+  expect(d).toMatchObject({
+    provider: "subscription", requestedProvider: "codex", model: pinned.models.default,
+    effort: "high", maxTurns: 8, taskBudgetTokens: 12_000, subagentCacheTtl: "1h", maxConcurrentSubagents: 2,
+    lane: { kind: "read-only", projectFolder: "/project" },
+    env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "72", CLAUDE_CODE_SUBAGENT_MODEL: "sonnet", NEO_PROFILE_SETTING: "call" },
+  });
+});
+
+test("a compatible Claude alias survives routing while a foreign model falls back to configured Claude", () => {
+  const codex = { ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } };
+  expect(profileDeps(codex, "consult", { model: "sonnet" }).model).toBe(pinned.models.aliases.sonnet);
+  expect(profileDeps(codex, "consult", { model: "arbitrary-provider-model" }).model).toBe(pinned.models.default);
+});
+
+test("restricted ingress and disabled read-only work keep Codex and compatible resume identities", () => {
+  const codex = { ...pinned, providers: { ownWork: "codex" as const, customerWork: "gemini" as const } };
+  expect(profileDeps(codex, "ingress", { codexSandboxMode: "read-only", resume: "codex-customer" })).toMatchObject({
+    provider: "codex", resume: "codex-customer", restrictedWorkerNetwork: true,
+  });
+  configureWorkerNetwork({ ownWork: "disabled" });
+  try {
+    expect(profileDeps(codex, "consult", { resume: "codex-offline", forkSession: true })).toMatchObject({
+      provider: "codex", resume: "codex-offline", forkSession: true,
+    });
+  } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
 });

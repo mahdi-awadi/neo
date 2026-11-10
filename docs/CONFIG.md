@@ -310,6 +310,49 @@ use `CLAUDE_CODE_SUBAGENT_MODEL` for this: it can move the `planner` off Opus to
 
 ## Worker SDK provider
 
+### Claude subscription and API credits
+
+Claude has two explicit authentication modes:
+
+- `/sdk claude` — subscription, the default.
+- `/sdk claude-api` — API credits (aliases: `claude-credits`, `credits`).
+- `/sdk codex` — existing Codex path.
+
+The console's Worker SDK selector exposes the same three choices in English and Arabic. The choice is
+persisted in the existing `worker_sdk_provider` ledger key. Both Claude choices keep the provider
+`subscription` internally because they use the same SDK, governor, tools and customer firewall.
+Running sessions finish accepted work and drain before reopening in the chosen mode. A Claude session's
+captured billing mode remains unchanged while it drains. The sidebar reports sessions still switching.
+
+Optional configuration (values are non-secret; every field has a default):
+
+```json
+{ "claudeAuth": { "mode": "subscription", "apiKeyEnv": "NEO_CLAUDE_API_KEY" } }
+```
+
+Put the Console API key in the named environment variable on the engine host, or its protected `.env`
+file, then apply it through the operator-approved runtime update process. No value goes in `config.json`.
+The linked Console organization must hold the plan's API credits. The SDK selector verifies that the
+key is configured before saving API mode. An API run without the key fails before launching the SDK;
+it never uses subscription credentials instead. A persisted API selection also fails if the key is removed.
+
+Subscription runs clear API/bearer credentials and cloud-provider selectors, disable `apiKeyHelper`,
+and select `forceLoginMethod: "claudeai"`; an existing Claude subscription login or OAuth token is required.
+API runs inject the dedicated key as `ANTHROPIC_API_KEY`, clear OAuth/bearer credentials and cloud
+selectors, and select `forceLoginMethod: "console"`. Both use the native Anthropic endpoint.
+The SDK's reported `apiKeySource` is checked at startup; a reported mismatch interrupts the run.
+The engine environment is not mutated. Actual keys go only in the worker environment, never SDK
+settings JSON or recorded auth events. Helpers share their parent run's authentication mode.
+
+API mode uses the organization's **API balance**: included monthly credits are used first, then any
+existing purchased balance or Console auto-reload settings apply. Neo does not enable paid top-ups,
+claim to know the remaining free grant, or automatically switch to subscription when the API refuses a run.
+Use the Console's balance and billing controls to limit spending. Existing Neo background budget guards
+continue to apply; this feature adds no new credit accounting or exception to the customer firewall.
+
+Source: [Anthropic monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans),
+[Claude authentication precedence](https://code.claude.com/docs/en/authentication#authentication-precedence).
+
 By default Neo runs operator work through the Claude Agent SDK:
 
 ```json
@@ -742,9 +785,9 @@ check) have no switch.
 
 ## Worker internet policy
 
-`workerNetwork.ownWork` defaults to `"public"` under ADR-0106. The daemon installs it at boot and the common SDK launch seam applies it to every new own-work worker process, including direct judge/summary callers and resumed or read-only turns. A role being read-only does not mean its network is disabled. This supersedes ADR-0105's project-only hostname opt-in; `projects.<name>.codexNetworkDomains` is deprecated and does not silently restrict new own-work workers.
+`workerNetwork.ownWork` defaults to `"public"` under ADR-0106. Public read-only requests use the governed Claude adapter even when Codex is the preferred SDK; provider choice is a capability decision, not permission to publish. The daemon installs it at boot and the common SDK launch seam applies it to every new own-work worker process, including direct judge/summary callers and resumed or read-only turns. A role being read-only does not mean its network is disabled. This supersedes ADR-0105's project-only hostname opt-in; `projects.<name>.codexNetworkDomains` is deprecated and does not silently restrict new own-work workers.
 
-Without an explicit Docker opt-in, Codex public profiles use the native managed proxy, network `enabled=true`, HTTP-method mode `"full"` and literal domain rule `"*"="allow"`, with local/private destinations kept disabled. Writable and read-only filesystem profiles remain distinct; read-only roles gain no writable Git metadata, Docker socket, tools, hooks or publication authority. Docker remains a separate explicit privilege for writable own-work turns; its existing direct-network path can reach other host-accessible sockets and endpoints as documented in ADR-0074. Disabled networking cannot be combined with a writable Docker opt-in that would provide direct networking. Existing managed denies and outer executor policy still apply. Claude receives supported network settings without changing supplied filesystem restrictions, sandbox enablement or governor/tool controls. Customer sandbox and tainted zero-tool policy remain restricted through handoffs as well.
+Without an explicit Docker opt-in, Codex public profiles use the native managed proxy, network `enabled=true`, HTTP-method mode `"full"` and literal domain rule `"*"="allow"`, with local/private destinations kept disabled. Writable and read-only filesystem profiles remain distinct. Public own-work read-only requests select the existing governed Claude adapter, because the pinned Codex SDK cannot intercept shell commands and filesystem isolation alone cannot block remote writes. Native Codex read-only profiles remain available for restricted/disabled policy and component diagnostics. The fallback uses a governed read-only tool facade: it removes shell/file-write/notebook-edit tools, helper agents, skills, MCP and ambient settings sources while retaining Neo’s own governor hooks and native read tools. This is tool-level enforcement, not a claim of native OS sandbox equivalence. It receives a Claude-compatible configured model/environment, starts fresh when changing SDKs, and reports the actual provider; later Claude resumes retain their Claude session id. Read-only roles gain no writable Git metadata, Docker socket or publication authority. Docker remains a separate explicit privilege for writable own-work turns; its existing direct-network path can reach other host-accessible sockets and endpoints as documented in ADR-0074. Disabled networking cannot be combined with a writable Docker opt-in that would provide direct networking. Existing managed denies and outer executor policy still apply. Claude receives supported network settings without changing supplied filesystem restrictions, sandbox enablement or governor/tool controls. Customer sandbox and tainted zero-tool policy remain restricted through handoffs as well. Explicit strict allowlists and wildcard denies in supplied sandbox settings take precedence, including copied customer settings with no separate origin marker. An ordinary caller without a supplied sandbox receives only network intent, without enabling or disabling its filesystem sandbox.
 
 Configuration changes require the intended engine build to load them. Use the existing authenticated operator `/reload` lifecycle to drain and persist active work before the supervisor restarts the daemon; avoid competing daemon instances or interrupting a migration. Then launch fresh workers and confirm the engine boot/source identity. A running process keeps its existing enforced policy, so existing workers need relaunch; changing a marker or ambient Codex configuration cannot upgrade them. This setting grants no publication approval and does not clear tests or security gates.
 
@@ -764,4 +807,4 @@ bun tools/verify-codex-workspace.ts --read-only --network=public --dns-host=exam
 
 `NEO_NETWORK_SMOKE_TIMEOUT_S` sets the HTTPS limit and Git low-speed limit window (positive whole seconds; default `30`). The diagnostic suppresses credential-bearing command output, rejects URL credentials/query/fragment and prints separate `RAW_DNS_PASS`, `RAW_DNS_UNAVAILABLE` or `RAW_DNS_TOOL_UNAVAILABLE`, `HTTPS_PASS` and `GIT_REMOTE_PASS` evidence. Raw libc DNS and proxy-resolved HTTPS are distinct capabilities; HTTPS/Git success does not establish raw DNS access. No external call is made without explicit targets. Disabled mode's filesystem smoke is not proof of an external denial without a known-working host control.
 
-The diagnostic checks a disposable native sandbox, not a newly launched SDK worker or live daemon. Exit `77` means the executor cannot nest that sandbox and no pass is claimed. Actual activation additionally requires fresh primary and read-only SDK workers to demonstrate network access while forbidden filesystem/private-socket operations remain denied. Never clear a gate using an unavailable result or cached remote ref. See the [implementation spec](superpowers/specs/2026-11-08-own-work-public-internet.md).
+The diagnostic checks a disposable native sandbox, not a newly launched SDK worker or live daemon. Its public read-only component profile is not the engine’s governed read-only provider selection. Exit `77` means the executor cannot nest that sandbox and no pass is claimed. Actual activation additionally requires fresh primary and read-only SDK workers to demonstrate network access while forbidden filesystem/private-socket operations remain denied. Never clear a gate using an unavailable result or cached remote ref. See the [implementation spec](superpowers/specs/2026-11-08-own-work-public-internet.md).

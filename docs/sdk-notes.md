@@ -212,17 +212,14 @@ Neo wrapper behavior:
   stateful MCP transport made the tools disappear after the first turn (verified 2026-11-01). Within
   a turn, the main worker and its native subagents each initialize their own server/transport behind
   the same authenticated bridge, so one client's initialization cannot displace another.
-- Codex does **not** expose Claude's `canUseTool` callback or Anthropic's in-process MCP server shape. Neo maps read-only judge deny-lists to `sandboxMode: "read-only"`. Registered Neo-owned servers are bridged via authenticated loopback; unrelated configured MCP servers are disabled for the run. Unsupported external servers and Claude-only controls are reported. This does not make the Codex sandbox equivalent to the Claude governor.
-- Codex read-only side lanes use a forced read-only sandbox, no network, no escalation, and no MCP,
-  plugins, hooks or subagents (ADR-0078). Other side-lane kinds stay in the main queue because their
-  command-level restrictions cannot be enforced by the Codex SDK.
+- Codex does **not** expose Claude's `canUseTool` callback or Anthropic's in-process MCP server shape. Neo classifies read-only judge deny-lists independently of network policy. Registered Neo-owned servers are bridged via authenticated loopback; unrelated configured MCP servers are disabled for the run. Unsupported external servers and Claude-only controls are reported. This does not make the Codex sandbox equivalent to the Claude governor.
+- Under ADR-0106, public own-work read-only runs requested on Codex use the existing governed Claude adapter. This includes side lanes, consult/judge deny-lists and explicit read-only mode: a networked read-only filesystem cannot prevent remote mutations. Neo preserves read-only tool/lane denials, models/budgets and actual-provider accounting, and clears foreign SDK resume IDs only on a real provider change. Explicitly disabled/restricted network runs can retain Codex’s native read-only profile, no escalation, and the side lane’s MCP/plugin/hook/subagent exclusions (ADR-0078). Other Codex side-lane kinds retain their existing eligibility restrictions.
 - With `NEO_CODEX_PLANNER_MODEL` in `workerEnv`, project, dispatch and loop turns register a native
   Codex planner role in a daemon-private temporary role file. The configured planner effort defaults
   to `high`; Neo deletes the file at the end of each turn. The main agent is instructed to invoke
   the planner for substantial planning and review; delegation remains an SDK/model decision. A real
   SDK 0.166.0 run verified a GPT-6.1 Sol worker spawning a GPT-6 Astra planner on this account.
-- Writable project turns with Git metadata or an opted-in Docker workflow use a generated native
-  Codex permission profile instead of `sandboxMode: "workspace-write"` (ADR-0074). Neo passes its
+- Every Codex process uses a generated native filesystem/network profile, including non-repositories and restricted read-only runs, instead of competing legacy `sandboxMode`/`networkAccessEnabled` options (ADR-0074/0106). `workerNetwork.ownWork` defaults to `public`; the managed proxy allows public hosts with full HTTP methods while retaining private/local restrictions. Explicit customer/strict sandbox restrictions take precedence. The former per-project hostname list is deprecated and does not narrow the public default. Neo passes its
   exact git-dir/common-git-dir through a short-lived wrapper as TOML tables: the SDK splits dotted
   path keys incorrectly. The wrapper also adds `codex exec --ignore-user-config`, preventing an
   ambient legacy sandbox setting from overriding the profile. An explicit Docker socket opt-in

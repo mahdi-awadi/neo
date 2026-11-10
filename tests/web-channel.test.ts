@@ -276,6 +276,16 @@ test("typed /sdk over the web mutates config and emits an sdk event", async () =
   expect(events.some((e) => e.type === "sdk" && e.sdk.provider === "codex")).toBe(true);
 });
 
+test("console exposes API credits independently of the Claude SDK provider", () => {
+  const eng = engine(fakeStart().start);
+  eng.cfg.workerEnv = { NEO_CLAUDE_API_KEY: "test-only-key" };
+  const ch = createWebChannel({ engine: eng, chatId: 42 });
+  expect(ch.setSdk("claude-api").sdk).toMatchObject({ provider: "subscription", choice: "claude-api", claudeBilling: "api" });
+  expect(ch.state().sdk.choice).toBe("claude-api");
+  expect(ch.state().sdk.choices.filter(c => c.active).map(c => c.provider)).toEqual(["claude-api"]);
+  expect(ch.setSdk("claude").sdk.choice).toBe("subscription");
+});
+
 test("resolveApproval returns false for an unknown id", async () => {
   const f = fakeStart();
   const ch = createWebChannel({ engine: engine(f.start), chatId: 42 });

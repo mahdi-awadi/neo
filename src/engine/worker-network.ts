@@ -51,13 +51,15 @@ export function effectiveWorkerNetwork(
   order: { source?: string },
   deps: NetworkRun,
 ): WorkerNetworkMode {
-  if (order.source !== "neo" || deps.lane?.customer || deps.workerPath === "ingress" || deps.restrictedWorkerNetwork || restrictiveSandbox(deps.sandbox)) return "restricted";
-  return ownWork;
+  if (order.source !== "neo" || deps.lane?.customer || deps.workerPath === "ingress" || deps.restrictedWorkerNetwork) return "restricted";
+  if (ownWork === "disabled") return "disabled";
+  return restrictiveSandbox(deps.sandbox) ? "restricted" : "public";
 }
 
 
 interface ProviderRun extends NetworkRun {
   provider?: Provider;
+  requestedProvider?: Provider;
   codexSandboxMode?: string;
   disallowedTools?: readonly string[];
 }
@@ -69,7 +71,7 @@ export function requiresReadOnlyWorker(deps: ProviderRun): boolean {
 
 /** The pinned Codex SDK cannot govern shell commands; networked read-only work needs Claude's governor. */
 export function effectiveWorkerProvider(order: { source?: string }, deps: ProviderRun): Provider {
-  const requested = deps.provider ?? "subscription";
+  const requested = deps.requestedProvider ?? deps.provider ?? "subscription";
   return requested === "codex" && effectiveWorkerNetwork(order, deps) === "public" && requiresReadOnlyWorker(deps)
     ? "subscription" : requested;
 }

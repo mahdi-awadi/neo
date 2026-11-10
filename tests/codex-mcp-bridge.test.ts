@@ -65,19 +65,28 @@ test('one Codex turn gives the main worker and its planner independent MCP sessi
   } finally { await bridge.close(); }
 });
 
-test('read-only Codex side lanes reject Neo tools that can mutate outside the sandbox', async () => {
+test('networked read-only Codex side lanes route to governed Claude without inherited MCP tools', async () => {
   const { runOrder } = await import('../src/engine/session-runner');
   const { registerCodexMcpTools } = await import('../src/engine/codex-mcp-bridge');
-  const server = createSdkMcpServer({ name: 'neo', version: '1', tools: [tool('project_notes', 'notes', {}, async () => ({ content: [] }))] });
-  registerCodexMcpTools(server, ['project_notes']);
-  await expect(runOrder({ id: 'side', source: 'neo', folder: '/tmp', task: 'read', chatId: 1, createdAt: 1 }, { onMessage() {}, onEscalation: async () => 'deny' }, {
-    provider: 'codex', lane: { kind: 'read-only', projectFolder: '/tmp' }, mcpServers: { neo: server },
-  })).rejects.toThrow('cannot attach MCP tools');
-  const memory = createSdkMcpServer({ name: 'neo', version: '1', tools: [tool('memory_search', 'search', {}, async () => ({ content: [] }))] });
-  registerCodexMcpTools(memory, ['memory_search']);
-  await expect(runOrder({ id: 'side', source: 'neo', folder: '/tmp', task: 'read', chatId: 1, createdAt: 1 }, { onMessage() {}, onEscalation: async () => 'deny' }, {
-    provider: 'codex', lane: { kind: 'read-only', projectFolder: '/tmp' }, mcpServers: { neo: memory },
-  })).rejects.toThrow('cannot attach MCP tools');
+  const { configureWorkerNetwork } = await import('../src/engine/worker-network');
+  configureWorkerNetwork(undefined);
+  for (const name of ['project_notes', 'memory_search']) {
+    const server = createSdkMcpServer({ name: 'neo', version: '1', tools: [tool(name, 'probe', {}, async () => ({ content: [] }))] });
+    registerCodexMcpTools(server, [name]);
+    let seen: Record<string, any> = {};
+    const result = await runOrder({ id: 'side', source: 'neo', folder: '/tmp', task: 'read', chatId: 1, createdAt: 1 }, { onMessage() {}, onEscalation: async () => 'deny' }, {
+      provider: 'codex', lane: { kind: 'read-only', projectFolder: '/tmp' }, mcpServers: { neo: server },
+      query: ((args: { options: Record<string, any> }) => {
+        seen = args.options;
+        return (async function* () { yield { type: 'result', subtype: 'success', session_id: 'mock', result: 'read', total_cost_usd: 0 }; })();
+      }) as never,
+      codexFactory: async () => { throw Error('must route to the governed SDK'); },
+    });
+    expect(result.provider).toBe('subscription');
+    expect(seen.mcpServers).toEqual({});
+    expect(seen.disallowedTools).toContain('Agent');
+    expect(seen.settingSources).toEqual([]);
+  }
 });
 
 test('Codex worker receives the scoped server and closes it after the turn', async () => {

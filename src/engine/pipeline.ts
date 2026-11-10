@@ -1205,8 +1205,8 @@ function startSession(
     if (result.sessionId) {
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
-      registry.setSdkSessionId(registryId, result.sessionId, runDeps.provider);
-      ledger.recordSession(order.id, result.sessionId, runDeps.provider);
+      registry.setSdkSessionId(registryId, result.sessionId, result.provider ?? runDeps.provider);
+      ledger.recordSession(order.id, result.sessionId, result.provider ?? runDeps.provider);
     }
     ledger.recordOutcome(order.id, result.ok ? "done" : "error", result.summary);
     recordRunHeads.end(ledger, order.id, order.folder);

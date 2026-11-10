@@ -4,9 +4,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { Provider } from "./types";
+import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./engine/liveness";
-import { CLAUDE_TIER_MODELS } from "./engine/model-resolver";
+import { CLAUDE_TIER_MODELS, DEFAULT_MODELS } from "./engine/model-resolver";
+export { DEFAULT_MODELS } from "./engine/model-resolver";
 import type { UpdatesCfg } from "./engine/updater";
 import type { FaultCfg } from "./engine/fault";
 import type { HealthCfg } from "./engine/health";
@@ -129,6 +131,8 @@ export const DEFAULT_INGRESS: IngressCfg = {
 };
 
 export interface NeoConfig {
+  /** Claude defaults to the subscription; API credits are an explicit operator choice. No secrets here. */
+  claudeAuth?: import("./engine/claude-auth").ClaudeAuthCfg;
   telegramToken: string;
   telegramAllowFrom: number[];
   geminiApiKey: string;
@@ -555,15 +559,11 @@ export function readImplementerCfg(raw: unknown): PlannerCfg {
   return readPlannerCfg(raw, DEFAULT_IMPLEMENTER);
 }
 
-export const DEFAULT_MODELS: ModelsCfg = {
-  default: CLAUDE_TIER_MODELS.opus,
-  aliases: { ...CLAUDE_TIER_MODELS },
-};
-
 /** Default web console replay window (ADR-0014). Exported so the console page can default to it. */
 export const DEFAULT_WEB_FEED_WINDOW = 500;
 
 const DEFAULTS = {
+  claudeAuth: { ...DEFAULT_CLAUDE_AUTH },
   runCommand: DEFAULT_RUN_COMMAND_CFG,
   workerNetwork: DEFAULT_WORKER_NETWORK_CFG,
   engineTimeouts: DEFAULT_ENGINE_TIMEOUTS,
@@ -755,6 +755,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
   if (transcripts.refused) console.warn(`config: ${transcripts.refused}`);
   return {
     telegramToken: process.env.TELEGRAM_TOKEN ?? "",
+    claudeAuth: readClaudeAuthCfg(fileCfg.claudeAuth),
     telegramAllowFrom: fileCfg.telegramAllowFrom ?? [],
     geminiApiKey: process.env.GEMINI_API_KEY ?? "",
     botUsername: process.env.BOT_USERNAME ?? fileCfg.botUsername ?? "",

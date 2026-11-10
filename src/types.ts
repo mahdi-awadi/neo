@@ -10,7 +10,8 @@ export type OrderSource = "neo" | "customer";
 
 /**
  * Which brain executes an order. Config-driven (see provider-router + config).
- * "subscription" = Claude Agent SDK on your Claude plan; "codex" = OpenAI Codex SDK;
+ * "subscription" = Claude Agent SDK (plan by default, explicit API credits via claudeAuth);
+ * "codex" = OpenAI Codex SDK;
  * "gemini" = Gemini API.
  */
 export type Provider = "subscription" | "codex" | "gemini";
@@ -65,6 +66,8 @@ export type Verdict =
 export type FollowUpTiming = "steer" | "after-turn";
 
 export interface SessionControl {
+  /** Authentication captured when this Claude run started; independent of its model and SDK. */
+  claudeBilling?: "subscription" | "api";
   /** Push a brief to the worker with an explicit `timing`. `cause`: the operator message it carries
    *  (ADR-0015) — the pipeline's control files it in turn order; a control that does not trace ignores it. */
   followUp(text: string, timing: FollowUpTiming, cause?: Cause): void;

@@ -113,11 +113,14 @@ test("a dispatch is NEVER stall-aborted while its worker waits on the operator",
   d.dispatchStallMs = 40;
   d.dispatchGraceMs = 20;
   const cap = capturingStart();
-  // real clock: the stall monitor measures elapsed time
-  await dispatchToProject("acme", "task", d, 1, { start: cap.start as never, root });
+  // Freeze time during setup so a busy host cannot expire the 40ms window before escalation.
+  let clock = 1_000;
+  await dispatchToProject("acme", "task", d, 1, { start: cap.start as never, root, now: () => clock });
   await settle();
   void cap.handlers().onEscalation("Write outside project");
   await settle(1);
+  expect(d.registry.findByFolder(join(root, "acme"))!.blockedOn?.kind).toBe("approval");
+  clock += 10_000; // Well beyond stall + grace: only the operator block can protect the run.
 
   await settle(250); // ≫ the 40ms stall window below
   const kinds = d.ledger.listEvents({ limit: 50 }).map((e) => e.kind);
@@ -130,9 +133,12 @@ test("a stall abort records the evidence it acted on BEFORE it fires", async () 
   d.dispatchStallMs = 40;
   d.dispatchGraceMs = 20;
   const cap = capturingStart();
-  await dispatchToProject("acme", "task", d, 1, { start: cap.start as never, root });
+  let armedAt: number | undefined;
+  const now = () => armedAt === undefined ? 1_000 : 2_000 + Date.now() - armedAt;
+  await dispatchToProject("acme", "task", d, 1, { start: cap.start as never, root, now });
   await settle();
   cap.handlers().onActivity!("Bash: cp -i src dst");
+  armedAt = Date.now(); // Start the expiry only once the evidence under test is present.
 
   await settle(400);
   const events = d.ledger.listEvents({ limit: 50 });

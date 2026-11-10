@@ -23,7 +23,10 @@
   },
   "sdk": {
     "section": "SDK العامل",
-    "claude": "Claude",
+    "claude": "Claude · الاشتراك",
+    "claudeApi": "Claude · رصيد API",
+    "claudeApiLabel": "Claude Agent SDK · رصيد API",
+    "claudeApiFoot": "Claude SDK · رصيد منصة المطورين",
     "codex": "Codex",
     "claudeFoot": "Claude SDK",
     "codexFoot": "Codex SDK",

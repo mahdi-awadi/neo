@@ -47,9 +47,9 @@ test("P.4 without RunDeps.systemPrompt the object is today's preset, byte for by
 // ---- P.9 settings ----------------------------------------------------------------------------------------------
 test("P.9 subagentCacheTtl reaches the settings flag layer; unset, the key is absent", async () => {
   const on = await optionsOf({ subagentCacheTtl: "1h" });
-  expect(on.opts.settings).toEqual({ ...WORKER_SETTINGS, subagentPromptCacheTtl: "1h" });
+  expect(on.opts.settings).toMatchObject({ ...WORKER_SETTINGS, subagentPromptCacheTtl: "1h", forceLoginMethod: "claudeai", apiKeyHelper: "" });
   const off = await optionsOf();
-  expect(off.opts.settings).toEqual({ ...WORKER_SETTINGS });
+  expect(off.opts.settings).toMatchObject({ ...WORKER_SETTINGS, forceLoginMethod: "claudeai", apiKeyHelper: "" });
   expect("subagentPromptCacheTtl" in (off.opts.settings as object)).toBe(false);
 });
 

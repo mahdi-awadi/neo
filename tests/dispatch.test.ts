@@ -1942,7 +1942,9 @@ test("dispatchSpinPolicy wrapup also sends the wrap-up follow-up; a new commit c
   head = "9f1c2d0 feat: task 6";
   ctl.h!.onToolUse!("x", "Bash", { command: "bun test" });
   ctl.h!.onActivity!("Bash: bun test"); // one digest with the new HEAD, then quiet
-  await settle(60);
+  // Observe the clear after the first new-HEAD digest; waiting three digests can mark a new spin.
+  const clearedBy = Date.now() + 1000;
+  while (s().spinning && Date.now() < clearedBy) await settle(2);
   expect(s().spinning).toBeUndefined();
   ctl.resolve!({ ok: true, sessionId: "s", summary: "done", costUsd: 0 });
 });

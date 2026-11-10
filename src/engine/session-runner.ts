@@ -17,16 +17,17 @@
 //
 // SPIKE FINDING (docs/sdk-notes.md): the canUseTool ALLOW decision MUST echo `updatedInput`.
 //
-// Auth: Claude draws from your Claude subscription; Codex uses Codex SDK/CLI auth (e.g.
+// Auth: Claude uses the selected subscription/API-credit mode; Codex uses SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
+import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
-import { effectiveWorkerNetwork } from "./worker-network";
+import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
 import { createCodexPlannerRole } from "./codex-planner";
 import { isCodexWriterConflict } from "./codex-session-conflict";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
@@ -57,6 +58,9 @@ import { efficiencyEnv, mcpEnvRefs, scrubWorkerEnv, shellTimeoutEnv, type EnvScr
 import { DEFAULT_VERIFY_CFG } from "./verify-cfg";
 import {
   filterSdkEnv,
+  governedClaudeModel,
+  DEFAULT_MODELS,
+  READ_ONLY_DENY_TOOLS,
   readOnlySandboxRequested,
   resolveModelSelection,
   supportedRunConfigFields,
@@ -225,8 +229,14 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Per-run dependencies/config: an injectable query (tests) and optional SDK options. */
 export interface RunDeps {
+  /** Claude authentication captured for this run; absent uses the engine's selected mode. */
+  claudeAuth?: ClaudeAuthCfg;
   /** Worker SDK/provider to use. Default "subscription" = Claude Agent SDK; "codex" = Codex SDK. */
   provider?: Provider;
+  /** Original engine-owned SDK request, retained across an early capability selection. */
+  requestedProvider?: Provider;
+  /** Claude-compatible model/environment saved before a requested Codex profile is filtered. */
+  governedFallback?: { model?: string; env?: Record<string, string> };
   /** What the run is for, and where its spend is booked (W4, ADR-0090). Engine-side only — never sent to the SDK.
    *  Absent: the boot sink (`spendSink()`) and the `unlabelled` labels. */
   spend?: { labels: SpendLabels; sink?: SpendSink };
@@ -387,6 +397,10 @@ function resultErrorText(msg: SdkMessage): string {
 }
 
 export interface RunResult {
+  /** The Claude billing mode actually captured for this run. */
+  claudeBilling?: ClaudeBillingMode;
+  /** The SDK that actually executed this run, including a governed capability fallback. */
+  provider?: Provider;
   ok: boolean;
   /** SDK session id, for resume/fork. */
   sessionId: string;
@@ -849,7 +863,7 @@ function sdkOptions(
     // 0.3.286 an unset mode can start the session in auto mode, which skips canUseTool.
     permissionMode: "default",
     // A worker never starts a second Telegram poller on the daemon's bot (ADR-0064).
-    settings: workerSettings(more?.blockOutsideWrites === true, more?.subagentCacheTtl),
+    settings: { ...workerSettings(more?.blockOutsideWrites === true, more?.subagentCacheTtl), ...(extra.settings as Record<string, unknown> | undefined) },
     ...(typeof more?.taskBudgetTokens === "number" && more.taskBudgetTokens > 0 ? { taskBudget: { total: more.taskBudgetTokens } } : {}),
     ...(more?.sandbox ? { sandbox: more.sandbox } : {}),
     canUseTool: buildCanUseTool(handlers, order.folder, order.source, writes, projectFence, lane, causeGate, more),
@@ -1028,6 +1042,11 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
       handlers.onHeartbeat?.();
       if (typeof msg.session_id === "string") sessionId = msg.session_id;
 
+      if (msg.type === "system" && msg.subtype === "init" && deps.claudeAuth && typeof msg.apiKeySource === "string") {
+        try { assertClaudeAuthSource(deps.claudeAuth.mode, msg.apiKeySource); }
+        catch (e) { try { await queryObj.interrupt?.(); } catch { /* preserve the mode mismatch */ } throw e; }
+      }
+
       if (msg.type === "assistant") {
         // The API-error fallback: the CLI gives up after its own retries and emits an assistant
         // message carrying the error kind. Remember it — the result that follows only has a status.
@@ -1151,7 +1170,11 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
     // A rejected resume id also surfaces as a throw (right after the is_error result); that is a
     // retryable precondition failure, not an interruption, so it must not be reported as one.
     if (RESUME_MISSING_RE.test(String((err as Error)?.message ?? err))) resumeMissing = true;
-    if (!resumeMissing) {
+    if (err instanceof ClaudeAuthMismatch) {
+      ok = false;
+      summary = err.message;
+      lastApiError = "authentication_failed";
+    } else if (!resumeMissing) {
       if (!summary) summary = "interrupted";
       handlers.onEvent?.("session_interrupted");
     }
@@ -1347,6 +1370,10 @@ export function mergedSdkEnv(
     if (value !== undefined) merged[key] = value;
   }
   const filtered = filterSdkEnv(provider, { ...merged, ...env });
+  if (provider === "codex") {
+    delete filtered.NEO_CLAUDE_API_KEY;
+    delete filtered[currentClaudeAuth().apiKeyEnv];
+  }
   if (!scrub) return filtered;
   return scrubWorkerEnv(filtered, keep.length ? { ...scrub, inherit: new Set([...scrub.inherit, ...keep]) } : scrub).env;
 }
@@ -1622,7 +1649,7 @@ function resolvedRunDeps(deps: RunDeps, provider: WorkerModelProvider, handlers?
   }
   // Every worker is marked, so a Claude Code hook can tell it from the operator's own session: the
   // security guard blocks a worker from secret files but only warns the operator (ADR-0024).
-  return { ...deps, model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell), ...(provider === "subscription" ? efficiencyEnv(deps) : {}) } };
+  return { ...deps, ...(provider === "subscription" ? { claudeAuth: { ...(deps.claudeAuth ?? currentClaudeAuth()) } } : {}), model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell), ...(provider === "subscription" ? efficiencyEnv(deps) : {}) } };
 }
 
 // Only-defined keys survive into the SDK options (so absent fields aren't sent as undefined).
@@ -1639,7 +1666,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     maxTurns: deps.maxTurns || undefined,
     agents: deps.agents,
     // The keys this run's MCP server configs reference by `${NAME}` stay in the env (ADR-0062).
-    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv()), ...(provider === "subscription" ? Object.keys(efficiencyEnv(deps)) : [])]) : undefined,
+    env: deps.env ? mergedSdkEnv(provider, deps.env, deps.envScrub, [...mcpEnvRefs(deps.mcpServers), ...Object.keys(shellTimeoutEnv()), ...(provider === "subscription" ? Object.keys(efficiencyEnv(deps)) : []), ...(deps.claudeAuth?.mode === "api" ? [deps.claudeAuth.apiKeyEnv] : [])]) : undefined,
     // A fork needs a session to fork from: never sent without `resume`.
     forkSession: deps.forkSession && deps.resume ? true : undefined,
     settingSources: deps.settingSources,
@@ -1647,6 +1674,11 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
   for (const field of supportedRunConfigFields(provider)) {
     const value = values[field];
     if (value !== undefined) c[field] = value;
+  }
+  if (provider !== "codex" && deps.claudeAuth) {
+    const auth = prepareClaudeAuth((c.env ?? mergedSdkEnv(provider, {}, deps.envScrub)) as Record<string, string>, deps.claudeAuth ?? currentClaudeAuth());
+    c.env = auth.env;
+    c.settings = auth.settings;
   }
   return c;
 }
@@ -1729,16 +1761,54 @@ function enterFolder(folder: string): LiveRun {
 }
 const INSTRUCTION_EVENT_PATHS = 20;
 
+/** Public read-only sessions need the existing command governor, not only filesystem isolation. */
+function governedRunDeps(order: Order, deps: RunDeps, handlers: RunHandlers): RunDeps {
+  const requested = deps.requestedProvider ?? deps.provider ?? "subscription";
+  const provider = effectiveWorkerProvider(order, deps);
+  const d: RunDeps = { ...deps, provider };
+  const previous = deps.provider ?? "subscription";
+  if (requested !== provider || previous !== provider) handlers.onEvent?.("worker_provider_route", { requested, previous, provider, reason: "worker-network-capability" });
+  if (requested === "codex" && provider === "subscription") {
+    const fallback = governedClaudeModel(deps.governedFallback?.model, DEFAULT_MODELS.default);
+    d.model = governedClaudeModel(deps.model, fallback);
+  }
+  if (previous === "codex" && provider === "subscription") {
+    d.env = { ...(deps.env ?? {}), ...(deps.governedFallback?.env ?? {}) };
+    delete d.resume;
+    delete d.forkSession;
+  } else if (previous !== provider) {
+    // A late restrictive order reverses an early selection; never forward another SDK's id.
+    delete d.resume;
+    delete d.forkSession;
+  }
+  if (provider === "subscription" && requiresReadOnlyWorker(d) && !d.lane) {
+    d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), ...READ_ONLY_DENY_TOOLS])];
+  }
+  if (requested === "codex" && provider === "subscription" && requiresReadOnlyWorker(d)) {
+    // Preserve the former native read-only worker's lack of ambient hooks, plugins, MCP and helpers.
+    // Neo's own canUseTool/PreToolUse governor is installed separately in sdkOptions.
+    d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), ...READ_ONLY_DENY_TOOLS, "Agent", "Task", "SlashCommand", "Skill"])];
+    d.settingSources = [];
+    d.skills = [];
+    d.mcpServers = {};
+    delete d.agents;
+  }
+  return d;
+}
+
 /** Single-shot: open `order.folder` and run one task to completion. */
 export async function runOrder(
   order: Order,
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): Promise<RunResult> {
+  deps = governedRunDeps(order, deps, handlers);
+  const provider = deps.provider === "codex" ? "codex" : "subscription";
+  if (provider === "subscription") deps = captureClaudeAuth(deps);
   const check = beginInstructionCheck(order, handlers, deps);
   try {
-    if (deps.provider === "codex") return await runCodexOrder(order, handlers, check.deps);
-    return await runClaudeOrder(order, handlers, check.deps);
+    const result = provider === "codex" ? await runCodexOrder(order, handlers, check.deps) : await runClaudeOrder(order, handlers, check.deps);
+    return { ...result, provider, ...(provider === "subscription" ? { claudeBilling: (deps.claudeAuth ?? currentClaudeAuth()).mode } : {}) };
   } finally {
     check.end();
   }
@@ -1752,6 +1822,7 @@ async function runClaudeOrder(
   deps = resolvedRunDeps(deps, "subscription", handlers);
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
   const run = (d: RunDeps) => {
+    if (d.claudeAuth?.mode === "api") handlers.onEvent?.("worker_claude_auth", { mode: "api", apiKeyEnv: d.claudeAuth.apiKeyEnv });
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
@@ -1811,9 +1882,22 @@ export function startOrder(
   handlers: RunHandlers,
   deps: RunDeps = {},
 ): SessionRun {
-  const check = beginInstructionCheck(order, handlers, deps);
-  const run = deps.provider === "codex" ? startCodexOrder(order, handlers, check.deps) : startClaudeOrder(order, handlers, check.deps);
-  return { ...run, done: run.done.finally(() => check.end()) };
+  deps = governedRunDeps(order, deps, handlers);
+  const provider: Provider = deps.provider === "codex" ? "codex" : "subscription";
+  if (provider === "subscription") deps = captureClaudeAuth(deps);
+  const tracked = { ...handlers, onTurnComplete: (result: RunResult) => handlers.onTurnComplete?.({ ...result, provider }) };
+  const check = beginInstructionCheck(order, tracked, deps);
+  const run = provider === "codex" ? startCodexOrder(order, tracked, check.deps) : startClaudeOrder(order, tracked, check.deps);
+  return { ...run, done: run.done.then((result): RunResult => ({ ...result, provider, ...(run.claudeBilling ? { claudeBilling: run.claudeBilling } : {}) })).finally(() => check.end()) };
+}
+
+/** Pin the choice before starting any work. No-key API runs fail before query() or instruction checks. */
+function captureClaudeAuth(deps: RunDeps): RunDeps {
+  const claudeAuth = { ...(deps.claudeAuth ?? currentClaudeAuth()) };
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  prepareClaudeAuth({ ...env, ...(deps.env ?? {}) }, claudeAuth);
+  return { ...deps, claudeAuth };
 }
 
 function startClaudeOrder(
@@ -1822,6 +1906,7 @@ function startClaudeOrder(
   deps: RunDeps = {},
 ): SessionRun {
   deps = resolvedRunDeps(deps, "subscription", handlers);
+  if (deps.claudeAuth?.mode === "api") handlers.onEvent?.("worker_claude_auth", { mode: "api", apiKeyEnv: deps.claudeAuth.apiKeyEnv });
   const query: QueryFn = deps.query ?? (realQuery as unknown as QueryFn);
   // Turn tracking: a turn is in flight from the instant the SDK is handed a message (delivered)
   // until that turn's `result` arrives. `active()` reports it, so a caller can tell a worker
@@ -1947,6 +2032,7 @@ function startClaudeOrder(
 
   return {
     // The SDK drains this channel eagerly, so a follow-up reaches the CLI as soon as it is pushed.
+    claudeBilling: deps.claudeAuth!.mode,
     // "steer" → priority "next" (attached at the running turn's next tool boundary); "after-turn" →
     // "later". The replay path above re-pushes these same messages, priority included.
     followUp: (text, timing) => channel.push(userMessage(text, timing === "steer" ? "next" : "later")),

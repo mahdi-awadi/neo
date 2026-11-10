@@ -281,11 +281,12 @@ function renderSdk(): void {
   lastJson.sdk = JSON.stringify(S.sdk); // a direct repaint records what it drew, so a later poll compares to it
   const sdk = S.sdk || { provider: "subscription", choices: [] };
   const codex = sdk.provider === "codex";
-  $("sdk-label").textContent = tx(codex ? "sdk.codex" : "sdk.claude");
+  const api = sdk.claudeBilling === "api" && !codex;
+  $("sdk-label").textContent = tx(codex ? "sdk.codex" : api ? "sdk.claudeApi" : "sdk.claude");
   const pending = Array.isArray(sdk.switching) ? sdk.switching : [];
   $("sdk-foot").textContent = pending.length
     ? tx("sdk.switching", { count: pending.length })
-    : tx(codex ? "sdk.codexFoot" : "sdk.claudeFoot");
+    : tx(codex ? "sdk.codexFoot" : api ? "sdk.claudeApiFoot" : "sdk.claudeFoot");
   $("sdk-foot").title = pending.map((entry: Any) => `${entry.name}: ${entry.blocked ? tx("sdk.switchBlocked") : tx("sdk.switchDraining")}`).join("\n");
   const box = $("sdkbox");
   box.innerHTML = "";
@@ -301,8 +302,8 @@ function renderSdk(): void {
   choices.forEach((c: Any) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.textContent = tx(c.provider === "codex" ? "sdk.codex" : "sdk.claude");
-    b.title = c.label;
+    b.textContent = tx(c.provider === "codex" ? "sdk.codex" : c.provider === "claude-api" ? "sdk.claudeApi" : "sdk.claude");
+    b.title = tx(c.provider === "codex" ? "sdk.codexLabel" : c.provider === "claude-api" ? "sdk.claudeApiLabel" : "sdk.claudeLabel");
     b.className = c.active ? "on" : "";
     b.onclick = () => setSdk(c.provider, b);
     seg.appendChild(b);

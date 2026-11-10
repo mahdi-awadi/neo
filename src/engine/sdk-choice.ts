@@ -1,21 +1,28 @@
 import type { Provider } from "../types";
 import type { Registry } from "./registry";
+import { readClaudeAuthCfg, requireClaudeApiKey, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
 
 export type WorkerSdkProvider = Extract<Provider, "subscription" | "codex">;
+export type WorkerSdkChoice = WorkerSdkProvider | "claude-api";
 
 export interface WorkerSdkState {
   provider: Provider;
   label: string;
+  choice: WorkerSdkChoice;
+  claudeBilling: ClaudeBillingMode;
   switching?: Array<{ name: string; provider: WorkerSdkProvider | "unknown"; blocked: boolean }>;
-  choices: Array<{ provider: WorkerSdkProvider; label: string; active: boolean }>;
+  choices: Array<{ provider: WorkerSdkChoice; label: string; active: boolean }>;
 }
 
 export interface WorkerSdkConfig {
   providers: { ownWork: Provider };
+  claudeAuth?: ClaudeAuthCfg;
+  workerEnv?: Record<string, string>;
 }
 
-const SDK_LABELS: Record<WorkerSdkProvider, string> = {
+const SDK_LABELS: Record<WorkerSdkChoice, string> = {
   subscription: "Claude Agent SDK",
+  "claude-api": "Claude Agent SDK · API credits",
   codex: "OpenAI Codex SDK",
 };
 
@@ -32,8 +39,14 @@ const SDK_ALIASES: Record<string, WorkerSdkProvider> = {
 };
 
 export function normalizeWorkerSdk(input: string): WorkerSdkProvider | undefined {
+  if (["claude-api", "claude-credits", "credits"].includes(input.trim().toLowerCase())) return "subscription";
   return SDK_ALIASES[input.trim().toLowerCase()];
 }
+
+function sdkChoice(raw: string): WorkerSdkChoice | undefined {
+  return ["claude-api", "claude-credits", "credits"].includes(raw.trim().toLowerCase()) ? "claude-api" : normalizeWorkerSdk(raw);
+}
+const configState = (cfg: WorkerSdkConfig) => workerSdkState(cfg.providers.ownWork, readClaudeAuthCfg(cfg.claudeAuth).mode);
 
 /**
  * May `worker` resume a session id minted by `mintedBy`?
@@ -52,19 +65,22 @@ export function canResumeWith(mintedBy: Provider | undefined, worker: Provider |
   return mintedBy === worker || (mintedBy === undefined && worker !== "codex");
 }
 
-export function workerSdkLabel(provider: Provider): string {
+export function workerSdkLabel(provider: Provider, billing: ClaudeBillingMode = "subscription"): string {
+  if (provider === "subscription" && billing === "api") return SDK_LABELS["claude-api"];
   if (provider === "subscription" || provider === "codex") return SDK_LABELS[provider];
   return `${provider} (not an operator SDK)`;
 }
 
-export function workerSdkState(provider: Provider): WorkerSdkState {
+export function workerSdkState(provider: Provider, claudeBilling: ClaudeBillingMode = "subscription"): WorkerSdkState {
+  const choice: WorkerSdkChoice = provider === "codex" ? "codex" : claudeBilling === "api" ? "claude-api" : "subscription";
   return {
     provider,
-    label: workerSdkLabel(provider),
-    choices: (Object.keys(SDK_LABELS) as WorkerSdkProvider[]).map((choice) => ({
-      provider: choice,
-      label: SDK_LABELS[choice],
-      active: choice === provider,
+    choice, claudeBilling,
+    label: workerSdkLabel(provider, claudeBilling),
+    choices: (Object.keys(SDK_LABELS) as WorkerSdkChoice[]).map((item) => ({
+      provider: item,
+      label: SDK_LABELS[item],
+      active: item === choice,
     })),
   };
 }
@@ -72,16 +88,22 @@ export function workerSdkState(provider: Provider): WorkerSdkState {
 export function setWorkerSdk(cfg: WorkerSdkConfig, raw: string): { ok: boolean; error?: string; sdk: WorkerSdkState; changed: boolean } {
   const provider = normalizeWorkerSdk(raw);
   const current = cfg.providers.ownWork;
+  const choice = sdkChoice(raw);
+  const previous = configState(cfg).choice;
   if (!provider) {
     return {
       ok: false,
       error: "Use claude or codex.",
-      sdk: workerSdkState(current),
+      sdk: configState(cfg),
       changed: false,
     };
   }
   cfg.providers.ownWork = provider;
-  return { ok: true, sdk: workerSdkState(provider), changed: current !== provider };
+  if (provider === "subscription") {
+    cfg.claudeAuth ??= readClaudeAuthCfg(undefined);
+    cfg.claudeAuth.mode = choice === "claude-api" ? "api" : "subscription";
+  }
+  return { ok: true, sdk: configState(cfg), changed: previous !== configState(cfg).choice };
 }
 
 /** Durable operator SDK selection shared by all entry points. */
@@ -89,12 +111,12 @@ export function createWorkerSdkSelection(
   cfg: WorkerSdkConfig,
   store: { getMeta(key: string): { value: unknown } | undefined; setMeta(key: string, value: unknown, at: number): void },
   registry?: Pick<Registry, "list" | "getControl">,
+  env: Record<string, string | undefined> = process.env,
 ): { get(): WorkerSdkProvider; set(raw: string): ReturnType<typeof setWorkerSdk> } {
   const key = "worker_sdk_provider";
   const saved = store.getMeta(key)?.value;
   if (typeof saved === "string") {
-    const restored = normalizeWorkerSdk(saved);
-    if (restored) cfg.providers.ownWork = restored;
+    if (sdkChoice(saved)) setWorkerSdk(cfg, saved);
   }
   return {
     get() {
@@ -102,19 +124,25 @@ export function createWorkerSdkSelection(
     },
     set(raw) {
       const provider = normalizeWorkerSdk(raw);
-      if (!provider) return { ok: false, error: "Use claude or codex.", sdk: workerSdkState(cfg.providers.ownWork), changed: false };
-      try {
-        store.setMeta(key, provider, Date.now());
-      } catch {
-        return { ok: false, error: "Could not save the worker SDK selection.", sdk: workerSdkState(cfg.providers.ownWork), changed: false };
+      const choice = sdkChoice(raw);
+      if (!provider || !choice) return { ok: false, error: "Use claude or codex. For API credits use claude-api.", sdk: configState(cfg), changed: false };
+      if (choice === "claude-api") {
+        try { requireClaudeApiKey(readClaudeAuthCfg(cfg.claudeAuth), { ...env, ...(cfg.workerEnv ?? {}) }); }
+        catch (e) { return { ok: false, error: (e as Error).message, sdk: configState(cfg), changed: false }; }
       }
-      const result = setWorkerSdk(cfg, provider);
+      try {
+        store.setMeta(key, choice, Date.now());
+      } catch {
+        return { ok: false, error: "Could not save the worker SDK selection.", sdk: configState(cfg), changed: false };
+      }
+      const result = setWorkerSdk(cfg, raw);
       if (result.changed && registry) {
         for (const session of registry.list()) {
           if (session.order.source !== "neo" || session.customerDriven) continue;
           const control = registry.getControl(session.id);
           const runningProvider = control?.tools?.provider === "claude" ? "subscription" : control?.tools?.provider ?? session.sdkProvider;
-          if (control && runningProvider !== provider) {
+          const billingChanged = provider === "subscription" && (control?.claudeBilling ?? "subscription") !== result.sdk.claudeBilling;
+          if (control && (runningProvider !== provider || billingChanged)) {
             try {
               if (!control.closed?.()) {
                 if (control.switchProvider) control.switchProvider();

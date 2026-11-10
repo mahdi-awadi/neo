@@ -105,7 +105,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -429,7 +429,7 @@ const COMMANDS: Command[] = [
   {
     name: "sdk",
     aliases: ["provider"],
-    usage: "/sdk [claude|codex]",
+    usage: "/sdk [claude|claude-api|codex]",
     summary: "show or switch the worker SDK for new own-work sessions",
     run: ({ deps, args }) => sdkCommand(args.trim(), deps.cfg, deps.ledger, deps.registry),
   },
@@ -1044,19 +1044,19 @@ function resolveTrustTarget(targetArg: string, chatId: number, registry: Registr
 function sdkCommand(arg: string, cfg: CommandDeps["cfg"], ledger: Ledger, registry: Registry): CommandResult {
   if (!cfg) return { text: "SDK switching unavailable on this channel." };
   if (!arg) {
-    const current = workerSdkState(cfg.providers.ownWork);
+    const current = workerSdkState(cfg.providers.ownWork, cfg.claudeAuth?.mode);
     return {
-      text: `Worker SDK: ${current.label}\nUsage: /sdk claude · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
+      text: `Worker SDK: ${current.label}\nUsage: /sdk claude (subscription) · /sdk claude-api (API credits) · /sdk codex\nNew work uses this setting; running sessions finish accepted work before switching.`,
       sdk: current,
     };
   }
   const result = createWorkerSdkSelection(cfg, ledger, registry).set(arg);
   if (!result.ok) {
-    return { text: result.error === "Use claude or codex." ? `Unknown SDK: ${arg}\n${result.error}` : result.error ?? "SDK switching failed.", sdk: result.sdk };
+    return { text: result.error?.startsWith("Use claude") ? `Unknown SDK: ${arg}\n${result.error}` : result.error ?? "SDK switching failed.", sdk: result.sdk };
   }
   const changed = result.changed ? "set to" : "already set to";
   return {
-    text: `Worker SDK ${changed} ${workerSdkLabel(result.sdk.provider)}. New work uses it; running sessions finish accepted work before switching.`,
+    text: `Worker SDK ${changed} ${result.sdk.label}. New work uses it; running sessions finish accepted work before switching.`,
     sdk: result.sdk,
   };
 }

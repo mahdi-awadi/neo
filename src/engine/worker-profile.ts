@@ -3,10 +3,11 @@
 import { resolve } from "node:path";
 import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
-import { filterSdkEnv, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
+import { DEFAULT_MODELS, filterSdkEnv, governedClaudeModel, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
 import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg } from "../config";
 import { implementerPrompt, plannerPrompt } from "./standing-rules";
 import { agentCaps } from "./agent-teams";
+import { effectiveWorkerProvider } from "./worker-network";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
 
 /** What a consult run may never use (ADR-0050 §6): it answers a question and never acts — no writes,
@@ -19,7 +20,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
+  Partial<Pick<NeoConfig, "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
   };
@@ -64,7 +65,29 @@ export function profileDeps(
 ): RunDeps {
   const p = cfg.workers[path] ?? {};
   const d: RunDeps = { ...base };
+  if (cfg.claudeAuth && d.claudeAuth === undefined) d.claudeAuth = { ...cfg.claudeAuth };
   if (cfg.providers?.ownWork && d.provider === undefined) d.provider = cfg.providers.ownWork;
+  // Capability selection precedes provider-specific models, environment filtering and resumes.
+  if (d.workerPath === undefined) d.workerPath = path;
+  if (path === "ingress") d.restrictedWorkerNetwork = true;
+  if (path === "consult" && d.disallowedTools === undefined) d.disallowedTools = [...CONSULT_DISALLOWED_TOOLS];
+  const requested = d.requestedProvider ?? d.provider;
+  const selected = effectiveWorkerProvider({ source: "neo" }, d);
+  const fallback = governedClaudeModel(pinnedModel(cfg.models, undefined), DEFAULT_MODELS.default);
+  if (requested === "codex") {
+    d.governedFallback = {
+      model: governedClaudeModel(pinnedModel(cfg.models, d.model ?? p.model), fallback),
+      env: { ...cfg.workerEnv, ...(base.env ?? {}) },
+    };
+  }
+  const routed = d.provider === "codex" && selected === "subscription";
+  if (routed) {
+    d.requestedProvider = requested;
+    d.provider = selected;
+    d.model = d.governedFallback!.model;
+    delete d.resume;
+    delete d.forkSession;
+  }
   delete d.env;
   // The customer/ingress path keeps bounds (its own config, fail-closed default); every operator path has none.
   if (d.workerShell === undefined) {
@@ -84,8 +107,6 @@ export function profileDeps(
   if (supportsRunConfigField(d.provider, "skills") && p.skills !== undefined && d.skills === undefined) d.skills = p.skills;
   if (supportsRunConfigField(d.provider, "maxTurns") && p.maxTurns && d.maxTurns === undefined) d.maxTurns = p.maxTurns;
   // The path names the profile this run came from, so the budget-stop line can name the `workers.<path>` knob.
-  if (d.workerPath === undefined) d.workerPath = path;
-  if (path === "ingress") d.restrictedWorkerNetwork = true;
   // W4: helper-agent controls are Claude SDK only; a Codex run drops them. Unset stays unset.
   if (sdkProvider(d.provider) === "subscription") {
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
@@ -105,8 +126,6 @@ export function profileDeps(
     const files = cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG;
     d.instructionFiles = instructionGuardFor({ path, workClass: "background", customer: false }, files);
   }
-  // A consult run is read-only (ADR-0050 §6): the deny-list is this path's default.
-  if (path === "consult" && d.disallowedTools === undefined) d.disallowedTools = [...CONSULT_DISALLOWED_TOOLS];
   // Dispatched, loop and consult workers stay in their project, helpers included (ADR-0031). Neo's
   // handoff notes are the one engine folder under the work root every worker writes.
   if ((path === "dispatch" || path === "loop" || path === "consult") && cfg.workRoot && d.projectFence === undefined) {
@@ -140,6 +159,7 @@ export function profileDeps(
     if ("NEO_ENV" in env) warnNeoEnvOnce();
     env.NEO_ENV = cfg.localEnv?.trim() || "dev";
   }
+  if (d.governedFallback && cfg.neoEnv?.enabled === true) d.governedFallback.env!.NEO_ENV = cfg.localEnv?.trim() || "dev";
   if (Object.keys(env).length) d.env = env;
   return d;
 }

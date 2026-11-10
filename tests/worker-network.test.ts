@@ -65,3 +65,10 @@ test("serialized restrictive sandbox network intent wins over public configurati
   }
   expect(effectiveWorkerNetwork({ source: "neo" }, { sandbox: { network: { allowedDomains: ["example.com"] } } })).toBe("public");
 });
+
+test("disabled own-work policy wins over a supplied narrow sandbox while customer lineage stays restricted", () => {
+  configureWorkerNetwork({ ownWork: "disabled" });
+  const sandbox = { enabled: true, network: { strictAllowlist: true, allowedDomains: ["example.com"] } };
+  expect(effectiveWorkerNetwork({ source: "neo" }, { sandbox })).toBe("disabled");
+  expect(effectiveWorkerNetwork({ source: "customer" }, { sandbox })).toBe("restricted");
+});

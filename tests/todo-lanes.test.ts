@@ -11,8 +11,9 @@ import { openTrustStore } from "../src/engine/trust";
 import type { DispatchDeps } from "../src/engine/dispatch";
 import type { RunDeps, RunResult } from "../src/engine/session-runner";
 import { createTodoQueue } from "../src/engine/todo-queue";
-import { canStartSide, DEFAULT_LANES_CFG, type LanesCfg } from "../src/engine/lanes";
+import { canStartSide, DEFAULT_LANES_CFG, laneVerdict, type LanesCfg } from "../src/engine/lanes";
 import { listOpen } from "../src/engine/attention";
+import { configureWorkerNetwork, DEFAULT_WORKER_NETWORK_CFG } from "../src/engine/worker-network";
 
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const ok = (summary = "all green"): RunResult => ({ ok: true, sessionId: "s1", summary, costUsd: 0 });
@@ -93,19 +94,37 @@ test("a side brief for a BUSY project starts now as a side lane; the main run go
   expect(s.ledger.listTodos({ lane: "main", statuses: ["running"] })).toHaveLength(1);
 });
 
-test("Codex queues main work and runs a read-only side check beside it with restricted tools", async () => {
-  const s = setup({ deps: { providers: { ownWork: "codex" } as never } });
+test("Codex main work runs beside a governed Claude read-only side check with the same lane restrictions", async () => {
+  const s = setup({ deps: {
+    providers: { ownWork: "codex" } as never,
+    models: { default: "claude-sonnet-5-5", aliases: {} } as never,
+    workers: { dispatch: { taskBudgetTokens: 12_000 } } as never,
+  } });
   await s.submit("eticket-v3", "build the feature");
   await settle();
   const out = await s.submit("eticket-v3", "inspect project status", "side", "read-only");
   await settle();
   expect(out).toContain("side lane (read-only)");
   expect(s.runs).toHaveLength(2);
+  expect(s.runs[0]!.deps.provider).toBe("codex");
   const run = s.runs[1]!.deps;
-  expect(run).toMatchObject({ provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never" });
+  const side = s.ledger.listTodos({ lane: "side" })[0]!;
+  expect(run).toMatchObject({
+    provider: "subscription", model: "claude-sonnet-5-5", taskBudgetTokens: 12_000,
+    lane: { kind: "read-only", projectFolder: join(s.root, "eticket-v3"), todoId: side.id },
+    spend: { labels: { source: "dispatch", workClass: "interactive", project: "eticket-v3-side-read-only", todoId: side.id } },
+  });
   expect(run).not.toHaveProperty("codexNetworkAccessEnabled");
   expect(run.mcpServers).toEqual({});
+  const context = { folder: s.runs[1]!.folder, lane: run.lane! };
+  expect(laneVerdict("Write", { file_path: join(context.folder, "source.ts"), content: "changed" }, context)).toBeDefined();
+  expect(laneVerdict("Bash", { command: "git push origin dev" }, context)).toBeDefined();
   expect(s.ledger.listTodos({ lane: "main", statuses: ["running"] })).toHaveLength(1);
+  s.runs[1]!.finish({ ...ok(), sessionId: "claude-read-only-side", costUsd: 0.25 });
+  await settle(80);
+  const recorded = s.ledger.listRecent().find((order) => order.id === run.spend!.labels.orderId)!;
+  expect(s.ledger.lastSessionRow(context.folder, recorded.chatId)).toEqual({ sessionId: "claude-read-only-side", provider: "subscription" });
+  expect(s.ledger.listEvents({ kind: "dispatch_end", orderId: recorded.id })[0]?.data).toMatchObject({ workClass: "interactive", costUsd: 0.25 });
 });
 
 test("Codex main queue advances in order while a read-only side lane runs", async () => {
@@ -141,7 +160,7 @@ test("Codex runs work for different projects independently while each main queue
   expect(s.runs[2]!.deps.provider).toBe("codex");
 });
 
-test("Codex read-only side checks wait for a slot and start without waiting for the main queue", async () => {
+test("governed read-only side checks beside Codex wait for a slot and keep their lane when it frees", async () => {
   const s = setup({ deps: { providers: { ownWork: "codex" } as never } });
   await s.submit("eticket-v3", "main build");
   await settle();
@@ -153,7 +172,21 @@ test("Codex read-only side checks wait for a slot and start without waiting for 
   await settle(100);
   expect(s.runs).toHaveLength(3);
   expect(s.runs[2]!.task).toContain("second check");
-  expect(s.runs[2]!.deps.codexSandboxMode).toBe("read-only");
+  expect(s.runs[2]!.deps).toMatchObject({ provider: "subscription", lane: { kind: "read-only" } });
+});
+
+test("network-disabled read-only side work keeps Codex and its strict lane", async () => {
+  configureWorkerNetwork({ ownWork: "disabled" });
+  try {
+    const s = setup({ deps: { providers: { ownWork: "codex" } as never } });
+    await s.submit("eticket-v3", "main build");
+    await settle();
+    await s.submit("eticket-v3", "offline inspect", "side", "read-only");
+    await settle();
+    expect(s.runs[1]!.deps).toMatchObject({
+      provider: "codex", lane: { kind: "read-only" }, codexSandboxMode: "read-only", codexApprovalPolicy: "never", mcpServers: {},
+    });
+  } finally { configureWorkerNetwork(DEFAULT_WORKER_NETWORK_CFG); }
 });
 
 test("switching to Codex moves an unsupported queued side lane into the main queue", async () => {

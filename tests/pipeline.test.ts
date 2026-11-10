@@ -173,6 +173,19 @@ test("starts a new order with the configured worker SDK provider", async () => {
   await run!.done;
 });
 
+test("pipeline records the provider that actually minted a session id", async () => {
+  const dir = scratch();
+  const f = fakeStart();
+  const h = harness({ start: f.start });
+  h.base.cfg.providers.ownWork = "codex";
+  const run = await handleMessage(`/open ${dir} read the project`, 9, h.base);
+  f.finish({ ok: true, provider: "subscription", sessionId: "governed-claude", summary: "done", costUsd: 0 });
+  await run!.done;
+  expect(h.registry.list()[0].sdkProvider).toBe("subscription");
+  expect(h.ledger.lastSessionFor(dir, 9, "subscription")).toBe("governed-claude");
+  expect(h.ledger.lastSessionFor(dir, 9, "codex")).toBeUndefined();
+});
+
 test("a direct Codex project run receives only its exact named Docker opt-in", async () => {
   const dir = scratch();
   const f = fakeStart();

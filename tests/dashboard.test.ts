@@ -18,6 +18,16 @@ function order(over: Partial<Order> = {}): Order {
   };
 }
 
+test("dashboard shows Claude billing switches while old sessions drain", () => {
+  const registry = createRegistry();
+  const s = registry.add(order());
+  registry.setSdkSessionId(s.id, "sdk-auth-test", "subscription");
+  registry.attachControl(s.id, { claudeBilling: "subscription", followUp() {}, interrupt: async () => {}, closed: () => true });
+  const r = dashboardSnapshot({ registry, ledger: openLedger(":memory:"), chatId: 0, claudeBilling: "api", reposRoot: "/nonexistent" });
+  expect(r.sdk.choice).toBe("claude-api");
+  expect(r.sdk.switching).toMatchObject([{ name: s.name, provider: "subscription", blocked: false }]);
+});
+
 test("listRepos finds git repos under a root", () => {
   const root = mkdtempSync(join(tmpdir(), "neo-repos-"));
   mkdirSync(join(root, "alpha", ".git"), { recursive: true });

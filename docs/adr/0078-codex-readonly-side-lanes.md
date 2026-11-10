@@ -1,5 +1,7 @@
 # ADR-0078: Codex read-only side lanes
 
+Status update (2026-11-08): ADR-0106 supersedes provider selection for public own-work read-only runs. They use governed Claude so internet access does not weaken the preventive lane boundary. This ADR remains applicable to Codex runs with explicitly disabled/restricted networking. Filesystem read-only alone does not prevent remote writes.
+
 ## Context
 
 The per-project queue and independent project dispatch are SDK-neutral. ADR-0057 side lanes were

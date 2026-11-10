@@ -3,6 +3,7 @@
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
 // then returns that project's result for the company to summarise. The company writes the brief
 // (a tailored prompt), so the sub-project gets a clear order, not the operator's raw message.
+import { effectiveWorkerProvider } from "./worker-network";
 import type { BriefsCfg, SubagentsCfg } from "./efficiency-cfg";
 import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
 import type { ContextCfg } from "./efficiency-cfg";
@@ -716,7 +717,14 @@ export async function dispatchToProject(
   };
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
   // value, so a config flip during this dispatch can never give a quick preamble with no guard.
-  const ownWork = providerCfg.providers?.ownWork;
+  const requestedOwnWork = providerCfg.providers?.ownWork;
+  const selectedOwnWork = effectiveWorkerProvider({ source: "neo" }, {
+    provider: requestedOwnWork,
+    lane: opts.lane ? { ...opts.lane, customer: replyChat === CUSTOMER_CHAT || opts.lane.customer } : undefined,
+    restrictedWorkerNetwork: replyChat === CUSTOMER_CHAT,
+  });
+  const ownWork = requestedOwnWork === undefined ? undefined : selectedOwnWork;
+  if (providerCfg.providers && ownWork) providerCfg.providers.ownWork = ownWork;
   /** Whose account this run spends: a usage limit is one provider's (ADR-0060). */
   const runProvider: string = ownWork ?? "claude";
   // Opt-in team: only SDKs that support the `agents` run field get the subagent map + lead
@@ -1310,7 +1318,7 @@ export async function dispatchToProject(
     // lane has no tools at all, so it gets no `report` and no verdict.
     const workKind: WorkKind = opts.workKind ?? "feature";
     const acceptance = opts.acceptance ?? [];
-    const codexReadOnly = worker === "codex" && sideKind === "read-only";
+    const codexReadOnly = requestedOwnWork === "codex" && sideKind === "read-only";
     const verifying = verifyOn && !!verifyHub && !codexReadOnly;
     let frozen: Frozen = { kind: "none", why: "invalid", detail: "not frozen" };
     let verifyBase: string | undefined;
@@ -2004,6 +2012,7 @@ export async function dispatchToProject(
         },
       },
       profileDeps(providerCfg, "dispatch", {
+        ...(requestedOwnWork === "codex" && worker === "subscription" ? { requestedProvider: requestedOwnWork } : {}),
         resume: gatedResume,
         spend: { labels: spendLabels("dispatch") },
         ...(archiveOn && gcAllowed(archiveCfg!, archiveSource) ? { transcriptGc: true } : {}),
@@ -2022,7 +2031,7 @@ export async function dispatchToProject(
         // way to ask the operator anything. `dispatch:false` (no recursive dispatch). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: worker === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
+        mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
         ...(teamAgents ? { agents: teamAgents } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -2276,10 +2285,10 @@ export async function dispatchToProject(
     clearSpin(); // the run is over: nothing is spinning any more
     try {
       if (result.sessionId) {
-        deps.registry.setSdkSessionId(session.id, result.sessionId, worker);
-        deps.ledger.recordSession(order.id, result.sessionId, worker);
+        deps.registry.setSdkSessionId(session.id, result.sessionId, result.provider ?? worker);
+        deps.ledger.recordSession(order.id, result.sessionId, result.provider ?? worker);
         // A Codex thread given the rules block in its input holds it from now on (spec §5.3): later resumes send the body only.
-        if (worker === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash() } });
+        if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash() } });
       }
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it

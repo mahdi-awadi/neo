@@ -560,6 +560,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         chatId: opts.chatId,
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root
         sdkProvider: opts.engine.cfg.providers.ownWork,
+        claudeBilling: opts.engine.cfg.claudeAuth?.mode,
         windowTokensByModel: opts.engine.cfg.contextPolicy.windowTokensByModel,
         ...(opts.engine.cfg.decisionSettle ? { keepPatterns: opts.engine.cfg.decisionSettle.keepPatterns } : {}),
         }),

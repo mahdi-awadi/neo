@@ -3,6 +3,8 @@
 
   "telegramAllowFrom": [],
   "providers": { "ownWork": "subscription", "customerWork": "gemini" },
+  "claudeAuth": { "mode": "subscription", "apiKeyEnv": "NEO_CLAUDE_API_KEY" },
+  "// claudeAuth": "Claude defaults to subscription. /sdk claude-api selects API credit billing using the named environment key; /sdk claude restores subscription. API credits use the linked Console organization's balance; Neo never enables auto-reload or falls back between modes.",
   "// providers.ownWork": "May also be \"codex\" to run operator work through the OpenAI Codex SDK.",
   "subscriptionInteractiveReservePct": 0.2,
 
@@ -76,7 +78,7 @@
     "example-project": { "codexDockerSocket": "/var/run/docker.sock" }
   },
 
-  "// workerNetwork": "Public internet for every new own-work coding-agent session, including company, read-only and resumed sessions. Filesystem/tool/customer/publication restrictions stay separate. Invalid settings fail closed. Reload the intended engine build safely, then relaunch workers.",
+  "// workerNetwork": "Public internet for every new own-work coding-agent session, including company, read-only and resumed sessions. Public read-only work uses governed Claude when the preferred SDK cannot enforce remote-write restrictions. Filesystem/tool/customer/publication restrictions stay separate. Invalid settings fail closed. Reload the intended engine build safely, then relaunch workers.",
   "workerNetwork": { "ownWork": "public" },
 
   "// workerEnv": "Claude Code env knobs apply only with providers.ownWork=\"subscription\". When ownWork=\"codex\", CLAUDE_*, ANTHROPIC_*, and MAX_MCP_OUTPUT_TOKENS are filtered before launch.",

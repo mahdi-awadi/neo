@@ -23,7 +23,10 @@
   },
   "sdk": {
     "section": "Worker SDK",
-    "claude": "Claude",
+    "claude": "Claude · Subscription",
+    "claudeApi": "Claude · API credits",
+    "claudeApiLabel": "Claude Agent SDK · API credits",
+    "claudeApiFoot": "Claude SDK · Console credit balance",
     "codex": "Codex",
     "claudeFoot": "Claude SDK",
     "codexFoot": "Codex SDK",

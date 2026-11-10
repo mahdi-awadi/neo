@@ -17,13 +17,13 @@ function capture() {
   return { seen, q };
 }
 
-test("CH.1 a run with a customer sandbox passes it as the SDK sandbox option; an operator run has none", async () => {
+test("CH.1 customer sandbox is preserved; an ordinary operator receives only public network intent", async () => {
   const { seen, q } = capture();
   const sb = customerSandbox({ cwd: "/tmp/x", writable: ["/tmp/x"], home: "/home/neo" });
   await runOrder(order(), h, { query: q as never, sandbox: sb });
   expect(seen[0]!.sandbox).toEqual(sb);
   await runOrder(order(), h, { query: q as never });
-  expect("sandbox" in seen[1]!).toBe(false);
+  expect(seen[1]!.sandbox).toEqual({ network: { allowedDomains: ["*"] } });
 });
 
 test("CH.2 the customer sandbox is on, fails closed, allows no unsandboxed command, writes only where told, reads not the home dir", () => {
