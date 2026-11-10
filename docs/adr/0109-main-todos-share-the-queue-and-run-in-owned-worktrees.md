@@ -32,7 +32,14 @@ W8.1 asks for multiple main-queue slots; W8.2 adds `dispatch_many` and a synthes
 15. Containment applies to every Git/policy dependency, not only command execution. Existing VerifyGit/policyAtHead return Awaitable values, with awaited producer/cleanup consumers and unchanged synchronous canonical defaults. Private baseline/commit-finish/stop-point reads use refreshed structured container facts; host Git never lazily opens private repositories.
 16. Sealed edits explicitly preserve write-time security scanning because native PostToolUse hooks are absent. Scan content-hash-bound neutral snapshots through the trusted existing kit with accepted baseline/rules; preserve new high/critical blocking, fingerprints, redaction and warning/incomplete outage policy. Required private chained hooks and trusted pre-commit gates still apply. Helper handles settle before parent cleanup, and no operation lock is held across model/helper waits.
 
+15. Give every fresh sealed SDK launch a neutral engine-owned cwd, with an explicit Git discovery ceiling and no inherited repository/config-routing overrides. Private instructions use confined/precomputed observer facts with the existing comparison/approval/event semantics. Never depend on native tools being absent to prevent all startup discovery; never remove the platform's outer Git markers or disable instruction checks.
+
+16. Docker always uses the actual engine UID/GID unless an explicit validated mapping is configured. Rootless mappings require ownership proof; image USER, namespace/cap relaxation or accepting foreign-owned files is not a fallback.
+17. Scoped opaque leases on the existing workspace lock protect final confined inspection through deletion/settlement. Terminal sealing drains operations and prevents late use. Durable exclusive control-file publication syncs file and directory before dependent destructive/SQLite effects; no new queue, state table or implicit reentrancy is introduced.
+
 ## Rejected alternatives
+
+- **Accept an outer Git marker because it is currently empty:** transient metadata is not a durable discovery boundary. Validate the owned neutral subtree and use the supported explicit Git ceiling without changing outer state.
 
 - **Start N sessions in the same checkout:** branch, index, file and service races invalidate evidence.
 - **Treat main slots as code side lanes:** silently skips main-plan/context/commit-finish rules and creates unwanted merge work.
@@ -59,3 +66,9 @@ W8.1 asks for multiple main-queue slots; W8.2 adds `dispatch_many` and a synthes
 The first release is dormant: one main slot, no batch tool, no new loops, no production changes. v28 is additive and previous migrations are immutable. Safe rollback disables admission and waits for active work and verification finalizers to settle; older binaries must not launch unfinished v28 work. Runtime activation needs later explicit configuration/reload actions, the sealed SDK tool surface, an explicit trusted local Unix Docker endpoint, a pre-provisioned digest-pinned executor image and positive supported-host container proof. No image build/pull/publication or dependency installation is part of activation. Host-resource-dependent work needs an exclusive main todo. Referenced ownership/batch/continuation rows are retained until a future explicit graph-aware retention policy; no silent pruning may break recovery or outcomes.
 
 An older binary does not understand a queued synthesis's dependency hold. W5 may declare backward-compatible rollback only after unfinished v28 facts are drained/reconciled; otherwise this deployment is forward_only/needs_operator. Turning off the new switches alone does not make the database safe for an unaware binary. This is a rollout precondition, not a change to old binaries or permission to deploy.
+
+### Governed public research transport
+
+Use one engine-owned curl adapter through the existing bounded command runner, with Node `isIP`/`BlockList` classification and a numeric `--connect-to` target for every approved hop. Preserve original Host/SNI/certificate verification, configured proxy/NO_PROXY policy and CA trust; proxy refusal has no direct fallback. Curl is an explicit trusted runtime dependency, not a native worker tool. Each redirect repeats canonical WebFetch approval, destination policy and all-address validation. No cookies, caller headers, credentials or arbitrary command arguments cross the façade.
+
+Rejected: unpinned hostname fetch (DNS rebinding), presumed Node custom Agent under Bun1.3.11 (pinned implementation has no socket seam), numeric-URL Bun fetch with incompatible original-host NO_PROXY policy, a hostname-resolving proxy, handwritten HTTP/IP parsing, another SDK client or a broker. The dedicated `2026-11-10-wcca-w8-workspace-fetch.md` plan records primary-source evidence and required transport acceptance; fake transport contracts do not prove actual network policy enforcement.
