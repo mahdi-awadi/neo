@@ -386,3 +386,19 @@ test('real rg hit cap reports conservative truncation for exact-cap and excess m
     } finally {await facade.abortAndDrain();f.cleanup();}
   }
 });
+
+test('workspace fetch forwards cancellation and drains without holding the operation lease',async()=>{
+  const f=fixture();let begun!:()=>void,finish!:()=>void;
+  const ready=new Promise<void>(resolve=>begun=resolve),drain=new Promise<void>(resolve=>finish=resolve);
+  let observed:AbortSignal|undefined;
+  f.deps.fetch=async(_binding,_url,signal)=>{observed=signal;begun();await drain;return {untrusted:true,text:'done'};};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const pending=facade.invoke('workspace_fetch',{url:'https://example.com'});await ready;
+    expect(observed).toBeDefined();
+    let leased=false;await f.deps.lock.withLease(f.binding.rootTodoId,async()=>{leased=true;});expect(leased).toBe(true);
+    let drained=false;const shutdown=facade.abortAndDrain().then(()=>{drained=true;});
+    await Promise.resolve();expect(observed!.aborted).toBe(true);expect(drained).toBe(false);
+    finish();await shutdown;expect((await pending).isError).toBe(true);
+  } finally {finish();await facade.abortAndDrain();f.cleanup();}
+});

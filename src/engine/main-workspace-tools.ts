@@ -45,7 +45,7 @@ export interface MainWorkspaceToolsDeps {
    * required hooks through the isolated executor using this lease. Missing gates refuse. */
   commit(binding: WorkspaceToolBinding, input: {message: string; paths: string[]}, lease: WorkspaceOperationLease): Promise<unknown>;
   /** Existing governed public fetch (approval, private/admin destinations and credential refusal). */
-  fetch(binding: WorkspaceToolBinding, url: string): Promise<unknown>;
+  fetch(binding: WorkspaceToolBinding, url: string, signal: AbortSignal): Promise<unknown>;
   /** Existing governed run seam: configured role model/effort, source/cause/budget lineage,
    * fresh sealed helper server and ownedPaths. Settle only after runner and tool calls drain. */
   runHelper(binding: WorkspaceToolBinding, input: WorkspaceConsultInput, signal: AbortSignal): Promise<unknown>;
@@ -213,7 +213,7 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       try { return await currentAfter(helper); }
       finally {pending.delete(helper);request.paths?.forEach(p=>ownership.delete(p));}
     }
-    if (name === 'workspace_fetch') return currentAfter(deps.fetch(binding,(parsed as {url:string}).url));
+    if (name === 'workspace_fetch') return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));
     if (name === 'report' && blockedEdits.size) throw new Error('Repair blocked security findings before reporting progress');
     if (name in deps.handlers) return currentAfter(deps.handlers[name as keyof typeof deps.handlers].handler(parsed));
     return deps.lock.withLease(binding.rootTodoId,async lease=> {

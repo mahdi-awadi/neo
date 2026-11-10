@@ -271,3 +271,12 @@ test('search and facade bounds are independent, sanitized and copied',()=>{
   expect(raw.tools.searchExcludeDirs).toEqual(['vendor','vendor']);
   expect(readParallelCfg(undefined,()=>{}).tools.searchExcludeDirs).toEqual(parallelDefaults.tools.searchExcludeDirs);
 });
+
+test('public research limits validate independently and preserve zero timeout/redirects',()=>{
+  const warnings:string[]=[];
+  const cfg=readParallelCfg({tools:{fetchTimeoutMs:0,maxFetchRedirects:0,maxFetchBytes:23,maxFetchAddresses:-1,maxFetchMetadataBytes:0,maxFetchTrustBytes:99,maxFetchOutputChars:44}},message=>warnings.push(message));
+  expect(cfg.tools.fetchTimeoutMs).toBe(0);expect(cfg.tools.maxFetchRedirects).toBe(0);expect(cfg.tools.maxFetchBytes).toBe(23);
+  expect(cfg.tools.maxFetchAddresses).toBe(DEFAULT_WORKSPACE_TOOLS_CFG.maxFetchAddresses);
+  expect(cfg.tools.maxFetchMetadataBytes).toBe(DEFAULT_WORKSPACE_TOOLS_CFG.maxFetchMetadataBytes);
+  expect(cfg.tools.maxFetchTrustBytes).toBe(99);expect(cfg.tools.maxFetchOutputChars).toBe(44);expect(warnings).toHaveLength(2);
+});

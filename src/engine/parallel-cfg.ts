@@ -6,7 +6,11 @@ type Warn = (message: string) => void;
 export interface CheckResourcesCfg { memoryMb: number; cpus: number; pids: number; tmpMb: number }
 /** Namespace ids; an explicit rootless mapping must still produce the engine's host ownership. */
 export interface ContainerIdentityCfg { uid: number; gid: number }
-export interface WorkspaceToolsCfg {
+export interface WorkspaceFetchCfg {
+  fetchTimeoutMs: number; maxFetchBytes: number; maxFetchMetadataBytes: number;
+  maxFetchTrustBytes: number; maxFetchAddresses: number; maxFetchRedirects: number; maxFetchOutputChars: number;
+}
+export interface WorkspaceToolsCfg extends WorkspaceFetchCfg {
   maxFileBytes: number; maxSearchHits: number; maxSearchEntries: number;
   maxSearchBytes: number; maxSearchArgBytes: number; maxSearchOutputChars: number;
   maxOpenSearchFiles: number; maxSearchBatches: number; maxHostOpenSearchFiles: number;
@@ -15,6 +19,8 @@ export interface WorkspaceToolsCfg {
   maxCommitMessageChars: number; maxHelperBriefChars: number; maxCheckIdChars: number; maxUrlChars: number;
 }
 export const DEFAULT_WORKSPACE_TOOLS_CFG: Readonly<WorkspaceToolsCfg> = {
+  fetchTimeoutMs: 30000, maxFetchBytes: 1048576, maxFetchMetadataBytes: 16384,
+  maxFetchTrustBytes: 4194304, maxFetchAddresses: 64, maxFetchRedirects: 5, maxFetchOutputChars: 1064960,
   maxFileBytes: 1048576, maxSearchHits: 200, maxSearchEntries: 10000,
   maxSearchBytes: 16777216, maxSearchArgBytes: 65536, maxSearchOutputChars: 200000,
   maxOpenSearchFiles: 64, maxSearchBatches: 64, maxHostOpenSearchFiles: 256,
@@ -145,8 +151,12 @@ export function readWorkspaceToolsCfg(raw: unknown, warn: Warn): WorkspaceToolsC
   const result: WorkspaceToolsCfg = {...d, searchExcludeDirs: [...d.searchExcludeDirs]};
   const positiveFields = ['maxFileBytes', 'maxSearchHits', 'maxSearchEntries', 'maxSearchBytes',
     'maxSearchArgBytes', 'maxSearchOutputChars', 'maxOpenSearchFiles', 'maxSearchBatches', 'maxHostOpenSearchFiles', 'maxSearchPatternChars', 'maxPathChars', 'maxPaths',
+    'maxFetchBytes', 'maxFetchMetadataBytes', 'maxFetchTrustBytes', 'maxFetchAddresses', 'maxFetchOutputChars',
     'maxHelperPaths', 'maxCommitMessageChars', 'maxHelperBriefChars', 'maxCheckIdChars', 'maxUrlChars'] as const;
   for (const key of positiveFields) result[key] = pick(r, key, 'parallel.tools', d[key], isInt1, INTEGER, warn);
+  for (const key of ['fetchTimeoutMs','maxFetchRedirects'] as const) result[key] = pick(r,key,'parallel.tools',d[key],
+    (v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
+    'must be a nonnegative safe whole number',warn);
   result.searchTimeoutMs = pick(r, 'searchTimeoutMs', 'parallel.tools', d.searchTimeoutMs,
     (v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
     'must be a nonnegative safe whole number', warn);
