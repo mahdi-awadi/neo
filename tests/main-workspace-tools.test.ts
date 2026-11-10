@@ -179,6 +179,8 @@ test('actual in-memory MCP calls retain strict unknown-field rejection before ha
   const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
   try {
     await facade.server.instance.connect(serverTransport);await client.connect(clientTransport);
+    const listed=await client.listTools();
+    expect(listed.tools.find(t=>t.name==='workspace_edit')?.inputSchema.properties).toHaveProperty('operation');
     for (const injected of [{source:'neo'},{root:f.root},{argv:['sh']}]) {
       const result=await client.callTool({name:'workspace_edit',arguments:{path:'code.ts',expectedSha256:null,content:'safe',...injected}});
       expect(result.isError).toBe(true);
@@ -186,6 +188,11 @@ test('actual in-memory MCP calls retain strict unknown-field rejection before ha
     expect(scans).toBe(0);
     const valid=await client.callTool({name:'workspace_edit',arguments:{path:'code.ts',expectedSha256:null,content:'safe'}});
     expect(valid.isError).not.toBe(true);expect(scans).toBe(1);
+    const hash=JSON.parse((valid.content as Array<{text:string}>)[0]!.text).sha256;
+    const renamed=await client.callTool({name:'workspace_edit',arguments:{operation:'rename',path:'code.ts',expectedSha256:hash,to:'module/code.ts',expectedDestinationSha256:null}});
+    expect(renamed.isError).not.toBe(true);expect(scans).toBe(2);
+    const deleted=await client.callTool({name:'workspace_edit',arguments:{operation:'delete',path:'module/code.ts',expectedSha256:hash}});
+    expect(deleted.isError).not.toBe(true);expect(scans).toBe(2);
     const nested=await client.callTool({name:'workspace_consult',arguments:{role:'planner',brief:'review',paths:['code.ts']}});
     expect(nested.isError).toBe(true);
   } finally {await client.close();await facade.abortAndDrain();f.cleanup();}
@@ -401,4 +408,115 @@ test('workspace fetch forwards cancellation and drains without holding the opera
     await Promise.resolve();expect(observed!.aborted).toBe(true);expect(drained).toBe(false);
     finish();await shutdown;expect((await pending).isError).toBe(true);
   } finally {finish();await facade.abortAndDrain();f.cleanup();}
+});
+
+test('mutations authorize actual byte effects without holding lease and notify partial plan observers',async()=>{
+  const f=fixture();
+  const effects: import('../src/engine/main-workspace-tools').WorkspaceEditAuthorization[]=[];
+  const events: import('../src/engine/main-workspace-tools').WorkspaceMutationIntent[]=[];
+  let scans=0, incomplete=false;
+  f.deps.authorizeEdit=async(binding,effect,signal)=>{
+    expect(signal.aborted).toBe(false);
+    await f.deps.lock.withLease(binding.rootTodoId,async()=>{effects.push(effect);});
+  };
+  f.deps.onMutation=async(_b,event)=>{events.push(event);};
+  f.deps.scanEdit=async(_b,input)=>{scans++;return {...input,status:incomplete?'incomplete':'complete',blocking:false,findings:[],missingParts:[]};};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps),value=(r:any)=>JSON.parse(r.content[0].text);
+  try {
+    const a=value(await facade.invoke('workspace_edit',{path:'nested/a.ts',expectedSha256:null,content:'hello'}));
+    expect(a.sha256).toHaveLength(64);
+    const moved=await facade.invoke('workspace_edit',{operation:'rename',path:'nested/a.ts',expectedSha256:a.sha256,to:'new/deep/b.ts',expectedDestinationSha256:null});
+    expect(moved.isError).not.toBe(true);expect(value(moved).deleted).toBe(true);
+    expect(effects.slice(-2).map(e=>[e.kind,e.oldBytes,e.newBytes])).toEqual([['delete',5,0],['create',0,5]]);
+    expect(scans).toBe(2);
+    incomplete=true;
+    const partial=value(await facade.invoke('workspace_edit',{operation:'rename',path:'new/deep/b.ts',expectedSha256:a.sha256,to:'c.ts',expectedDestinationSha256:null}));
+    expect(partial.partial).toBe(true);expect(partial.created.path).toBe('c.ts');
+    expect(events.at(-1)?.effects.map(e=>e.path)).toEqual(['c.ts']);
+    expect((await facade.invoke('workspace_read',{path:'new/deep/b.ts'})).isError).not.toBe(true);
+    const deleted=await facade.invoke('workspace_edit',{operation:'delete',path:'new/deep/b.ts',expectedSha256:a.sha256});
+    expect(deleted.isError).not.toBe(true);expect(scans).toBe(3);
+    expect(events.at(-1)?.effects[0]?.kind).toBe('delete');
+    for (const raw of [
+      {operation:'delete',path:'c.ts',expectedSha256:a.sha256,content:''},
+      {operation:'rename',path:'c.ts',expectedSha256:a.sha256,to:'d.ts',expectedDestinationSha256:a.sha256},
+      {operation:'replace',path:'c.ts',expectedSha256:a.sha256,content:'no'},
+    ]) expect((await facade.invoke('workspace_edit',raw)).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('delete repairs blocked files without a scan and stale approval creates no ancestors',async()=>{
+  const f=fixture();let scans=0;
+  f.deps.scanEdit=async(_b,input)=>{scans++;return {...input,status:'complete',blocking:true,findings:[],missingParts:[]};};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const created=JSON.parse((await facade.invoke('workspace_edit',{path:'bad.ts',expectedSha256:null,content:'bad'})).content[0]!.text);
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_edit',{operation:'delete',path:'bad.ts',expectedSha256:created.sha256})).isError).not.toBe(true);
+    expect(scans).toBe(1);expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).not.toBe(true);
+    f.deps.authorizeEdit=async()=>{f.stale();};
+    expect((await facade.invoke('workspace_edit',{path:'never/nested/a',expectedSha256:null,content:'x'})).isError).toBe(true);
+    expect(()=>fstatSync(openSync(join(f.root,'never'),'r'))).toThrow();
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('rename requires both helper-owned endpoints and protected endpoints refuse',async()=>{
+  const f=fixture('implementer');
+  f.binding.ownedPaths=['owned.ts','target.ts'];
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const created=JSON.parse((await facade.invoke('workspace_edit',{path:'owned.ts',expectedSha256:null,content:'safe'})).content[0]!.text);
+    for (const [path,to] of [['owned.ts','foreign.ts'],['foreign.ts','target.ts'],['owned.ts','.env'],['owned.ts','.git/x']]) {
+      expect((await facade.invoke('workspace_edit',{operation:'rename',path,expectedSha256:created.sha256,to,expectedDestinationSha256:null})).isError).toBe(true);
+    }
+    expect((await facade.invoke('workspace_edit',{operation:'rename',path:'owned.ts',expectedSha256:created.sha256,to:'target.ts',expectedDestinationSha256:null})).isError).not.toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('parent cancellation aborts approval without acquiring a long operation lease',async()=>{
+  const f=fixture();let started!:()=>void;
+  const ready=new Promise<void>(r=>{started=r;});
+  f.deps.authorizeEdit=async(_b,_e,signal)=>{started();await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));};
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  try {
+    const edit=facade.invoke('workspace_edit',{path:'a',expectedSha256:null,content:'hello'});
+    await ready;
+    await f.deps.lock.withLease(f.binding.rootTodoId,async()=>{});
+    await facade.abortAndDrain();expect((await edit).isError).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
+});
+
+test('hash-bound secret repairs and deletion remain authorized without exposing secret bytes',async()=>{
+  const f=fixture(), secret='password = repairOnlySecretValue';
+  const events: unknown[]=[];let reject=false, trustedOldSeen=false;
+  f.deps.authorizeEdit=async()=>{if(reject) throw new Error('Authorization denied');};
+  f.deps.onMutation=async(_binding,event)=>{
+    trustedOldSeen ||= event.effects.some(effect=>effect.oldContent===secret);
+    events.push({operation:event.operation,partial:event.partial,effects:event.effects.map(({path,kind,oldBytes,newBytes})=>({path,kind,oldBytes,newBytes}))});
+  };
+  f.deps.scanEdit=async(_binding,input)=>({...input,status:'complete',blocking:input.content===secret,findings:[],missingParts:[]});
+  const facade=makeMainWorkspaceTools(f.binding,f.deps);
+  const edit=(path:string,expectedSha256:string|null,content:string)=>facade.invoke('workspace_edit',{path,expectedSha256,content});
+  try {
+    const first=await edit('repair.ts',null,secret), second=await edit('delete.ts',null,secret);
+    expect(first.isError).toBe(true);expect(second.isError).toBe(true);
+    const hash=JSON.parse(first.content[0]!.text).sha256;
+    expect(JSON.stringify([first,second,events])).not.toContain('repairOnlySecretValue');
+    expect((await facade.invoke('workspace_read',{path:'repair.ts'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_edit',{operation:'rename',path:'repair.ts',expectedSha256:hash,to:'moved.ts',expectedDestinationSha256:null})).isError).toBe(true);
+    expect((await edit('repair.ts','0'.repeat(64),'safe')).isError).toBe(true);
+    reject=true;
+    expect((await edit('repair.ts',hash,'safe')).isError).toBe(true);
+    expect((await facade.invoke('workspace_edit',{operation:'delete',path:'delete.ts',expectedSha256:hash})).isError).toBe(true);
+    reject=false;
+    const repaired=await edit('repair.ts',hash,'safe');
+    expect(repaired.isError).not.toBe(true);
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).toBe(true);
+    expect((await facade.invoke('workspace_edit',{operation:'delete',path:'delete.ts',expectedSha256:'0'.repeat(64)})).isError).toBe(true);
+    const deleted=await facade.invoke('workspace_edit',{operation:'delete',path:'delete.ts',expectedSha256:hash});
+    expect(deleted.isError).not.toBe(true);
+    expect((await facade.invoke('workspace_check',{checkId:'test'})).isError).not.toBe(true);
+    expect(JSON.stringify([repaired,deleted,events])).not.toContain('repairOnlySecretValue');
+    expect(JSON.stringify(events)).not.toContain('oldContent');expect(trustedOldSeen).toBe(true);
+  } finally {await facade.abortAndDrain();f.cleanup();}
 });

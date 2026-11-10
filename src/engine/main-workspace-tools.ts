@@ -26,13 +26,38 @@ export interface ExistingWorkspaceHandler {
   schema: z.ZodObject<z.ZodRawShape>;
   handler(input: unknown): Promise<unknown>;
 }
+export interface WorkspaceMutationEffect {
+  path: string; expectedSha256: string | null; content: string;
+  oldContent: string | null; newContent: string | null; oldBytes: number; newBytes: number;
+  kind: 'create' | 'replace' | 'delete';
+}
+export interface WorkspaceMutationIntent {
+  operation: 'replace' | 'delete' | 'rename'; effects: readonly WorkspaceMutationEffect[];
+  partial: boolean;
+}
+/** Observer/audit metadata never carries source or destination contents. */
+export interface WorkspaceMutationEvent {
+  operation: WorkspaceMutationIntent['operation']; partial: boolean;
+  effects: readonly Omit<WorkspaceMutationEffect,'content'|'oldContent'|'newContent'>[];
+}
+export type WorkspaceEditAuthorization = WorkspaceMutationEffect & {mutation: WorkspaceMutationIntent};
+function mutationMetadata(intent: WorkspaceMutationIntent): WorkspaceMutationEvent {
+  return {...intent,effects:intent.effects.map(({content: _content,oldContent: _oldContent,newContent: _newContent,...metadata})=>metadata)};
+}
+function scanMetadata(scan: WorkspaceEditScan): WorkspaceEditScan {
+  return {path:scan.path,sha256:scan.sha256,status:scan.status,blocking:scan.blocking,findings:scan.findings,missingParts:scan.missingParts};
+}
 export interface MainWorkspaceToolsDeps {
   ledger: { mainWorkspaceForTodo(todoId: number): MainWorkspace | undefined };
   lock: WorkspaceOperationLock;
   limits: Pick<WorkspaceToolsCfg, 'maxFileBytes' | 'maxSearchHits'> & Partial<WorkspaceToolsCfg>;
   /** Uses existing instruction/protected-file/plan/size authorization and approval tracking.
    * Called with canonical policy identity and the private relative path, before every write. */
-  authorizeEdit(binding: WorkspaceToolBinding, input: {path: string; expectedSha256: string | null; content: string}): Promise<void>;
+  authorizeEdit(binding: WorkspaceToolBinding, input: WorkspaceEditAuthorization, signal: AbortSignal): Promise<void>;
+  /** Successful byte effects only, including published destinations of partial renames.
+   * Delete effects invalidate prior scan evidence; they never constitute a clean scan.
+   * Trusted ephemeral governance input: never persist/log content or include it in tool replies. */
+  onMutation?(binding: WorkspaceToolBinding, event: WorkspaceMutationIntent): Promise<void>;
   /** Reuses the trusted neutral snapshot scanner; callback must not acquire the workspace lock. */
   scanEdit(binding: WorkspaceToolBinding, input: {path: string; sha256: string; content: string}): Promise<WorkspaceEditScan>;
   /** Frozen engine policy IDs, never model-provided executable/argv/image/env. */
@@ -56,12 +81,25 @@ export interface MainWorkspaceToolsDeps {
   searchOpenFile?: (path: string, flags: number) => number;
 }
 const range = z.number().int().nonnegative();
+/** Keep the advertised MCP schema an object: the SDK lists a top-level union as {}. */
+function mutationSchema(relative: z.ZodString) {
+return z.union([
+    z.object({path:relative, expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).nullable(),content:z.string()}).strict(),
+    z.object({operation:z.literal('delete'),path:relative,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict(),
+    z.object({operation:z.literal('rename'),path:relative,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),to:relative,expectedDestinationSha256:z.null()}).strict(),
+  ]);
+}
 function workspaceSchemas(limits: WorkspaceToolsCfg) {
 const relative = z.string().min(1).max(limits.maxPathChars);
 return {
   workspace_read: z.object({path: relative, offset: range.optional(), limit: range.positive().optional()}).strict(),
   workspace_search: z.object({pattern:z.string().min(1).max(limits.maxSearchPatternChars),paths:z.array(relative).min(1).max(limits.maxPaths).optional(),literal:z.boolean().optional()}).strict(),
-  workspace_edit: z.object({path:relative, expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).nullable(),content:z.string()}).strict(),
+  workspace_edit: z.object({path:relative,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/).nullable(),
+    content:z.string().optional(),operation:z.enum(['delete','rename']).optional(),to:relative.optional(),expectedDestinationSha256:z.null().optional(),
+  }).strict().superRefine((input,ctx)=>{
+    const result = mutationSchema(relative).safeParse(input);
+    if (!result.success) ctx.addIssue({code:'custom',message:'Invalid replacement, delete or rename shape'});
+  }),
   workspace_check: z.object({checkId:z.string().min(1).max(limits.maxCheckIdChars)}).strict(),
   workspace_commit: z.object({message:z.string().trim().min(1).max(limits.maxCommitMessageChars).refine(s=>!/[\x00-\x08\x0b-\x1f\x7f]/.test(s) && !s.startsWith('-')),paths:z.array(relative).min(1).max(limits.maxPaths)}).strict(),
   workspace_fetch: z.object({url:z.string().url().max(limits.maxUrlChars)}).strict(),
@@ -196,6 +234,66 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       binaryPolicy:'Unclassified files include no-match text and binary content skipped by rg; omissions and truncation do not prove no matches.'};
   }
 
+  type Edit = z.infer<ReturnType<typeof mutationSchema>>;
+  const mutationPaths = (edit: Edit) => 'to' in edit ? [edit.path,edit.to] : [edit.path];
+  function prepareMutation(edit: Edit): WorkspaceMutationIntent {
+    mutationPaths(edit).forEach(path=>guardPath(path,true));
+    const before = files.mutationSnapshot(edit.path);
+    if ((before?.sha256 ?? null) !== edit.expectedSha256) throw new Error('File hash mismatch');
+    const effect = (path:string, oldContent:string|null, newContent:string|null, expectedSha256:string|null): WorkspaceMutationEffect => ({
+      path,oldContent,newContent,expectedSha256,content:newContent ?? '',
+      oldBytes:oldContent === null ? 0 : Buffer.byteLength(oldContent),newBytes:newContent === null ? 0 : Buffer.byteLength(newContent),
+      kind:newContent === null ? 'delete' : oldContent === null ? 'create' : 'replace',
+    });
+    if ('operation' in edit) {
+      if (!before) throw new Error('Source file missing');
+      if (edit.operation === 'delete') return {operation:'delete',partial:false,effects:[effect(edit.path,before.text,null,edit.expectedSha256)]};
+      if (findSecret(before.text)) throw new Error('Secret content cannot be renamed');
+      if (edit.path === edit.to || files.mutationSnapshot(edit.to)) throw new Error('Rename destination must be absent');
+      return {operation:'rename',partial:false,effects:[effect(edit.path,before.text,null,edit.expectedSha256),effect(edit.to,null,before.text,null)]};
+    }
+    const bytes = Buffer.from(edit.content,'utf8');
+    if (bytes.length > maxFileBytes || bytes.toString('utf8') !== edit.content || edit.content.includes('\0')) throw new Error('Unsupported content or maxFileBytes exceeded');
+    return {operation:'replace',partial:false,effects:[effect(edit.path,before?.text ?? null,edit.content,edit.expectedSha256)]};
+  }
+  async function mutate(edit: Edit, authorized: WorkspaceMutationIntent) {
+    const actual = prepareMutation(edit);
+    if (JSON.stringify(actual) !== JSON.stringify(authorized)) throw new Error('Mutation changed during approval');
+    const notify = async (intent:WorkspaceMutationIntent) => {
+      try {await currentAfter(deps.onMutation?.(binding,intent) ?? Promise.resolve());return undefined;}
+      catch (error) {return `Mutation observer incomplete: ${error instanceof Error ? error.message : 'unavailable'}`;}
+    };
+    if ('operation' in edit && edit.operation === 'delete') {
+      const changed = files.delete(edit.path,edit.expectedSha256);
+      blockedEdits.delete(edit.path);
+      return {...changed,mutation:mutationMetadata(actual),warning:[changed.warning,await notify(actual)].filter(Boolean).join('; ') || undefined};
+    }
+    if ('operation' in edit) {
+      let security: WorkspaceEditScan | undefined;
+      const changed = await files.rename(edit.path,edit.expectedSha256,edit.to,async created=>{
+        blockedEdits.add(edit.to);
+        security = scanMetadata(await currentAfter(deps.scanEdit(binding,created)));
+        mutationPaths(edit).forEach(path=>guardPath(path,true));
+        if (security.path !== created.path || security.sha256 !== created.sha256 || files.fingerprint(edit.to) !== created.sha256) throw new Error('Edit security result does not match current bytes');
+        if (!security.blocking) blockedEdits.delete(edit.to);
+        return security.status === 'complete' && !security.blocking;
+      });
+      if (changed.deleted) blockedEdits.delete(edit.path);
+      const mutation = {...actual,partial:changed.partial,effects:changed.deleted ? actual.effects : actual.effects.filter(effect=>effect.path === edit.to)};
+      const observerWarning = await notify(mutation);
+      return {...changed,mutation:mutationMetadata(mutation),security,blocked:security?.blocking ?? false,ok:!changed.partial,
+        warning:[changed.warning,observerWarning].filter(Boolean).join('; ') || undefined};
+    }
+    const changed = files.edit(edit.path,edit.expectedSha256,edit.content);
+    blockedEdits.add(edit.path);
+    const observerWarning = await notify(actual);
+    const scanned = scanMetadata(await currentAfter(deps.scanEdit(binding,{...changed,content:edit.content})));
+    guardPath(edit.path,true);
+    if (scanned.path !== changed.path || scanned.sha256 !== changed.sha256 || files.fingerprint(edit.path) !== changed.sha256) throw new Error('Edit security result does not match current bytes');
+    if (!scanned.blocking) blockedEdits.delete(edit.path);
+    return {...changed,mutation:mutationMetadata(actual),blocked:scanned.blocking,security:scanned,
+      warning:[changed.warning,scanned.status === 'incomplete' ? 'Security scan incomplete; this is not clean evidence' : undefined,observerWarning].filter(Boolean).join('; ') || undefined};
+  }
   async function operation(name: string, raw: unknown): Promise<unknown> {
     assertCurrent();
     if (!allowed.has(name)) throw new Error('Tool not permitted for this workspace role');
@@ -216,6 +314,14 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
     if (name === 'workspace_fetch') return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));
     if (name === 'report' && blockedEdits.size) throw new Error('Repair blocked security findings before reporting progress');
     if (name in deps.handlers) return currentAfter(deps.handlers[name as keyof typeof deps.handlers].handler(parsed));
+    let authorized: WorkspaceMutationIntent | undefined;
+    if (name === 'workspace_edit') {
+      authorized = await deps.lock.withLease(binding.rootTodoId,async()=>{assertCurrent();return prepareMutation(parsed as Edit);});
+      for (const effect of authorized.effects) {
+        await currentAfter(deps.authorizeEdit(binding,{...effect,mutation:authorized},cancellation.signal));
+        if (cancellation.signal.aborted) throw new Error('Edit cancelled');
+      }
+    }
     return deps.lock.withLease(binding.rootTodoId,async lease=> {
       assertCurrent();
       switch(name) {
@@ -230,17 +336,7 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
         }
         case 'workspace_search': return search(parsed as z.infer<typeof shapes.workspace_search>);
         case 'workspace_edit': {
-          const edit = parsed as z.infer<typeof shapes.workspace_edit>;
-          guardPath(edit.path,true);
-          await currentAfter(deps.authorizeEdit(binding,edit));
-          guardPath(edit.path,true);
-          const changed = files.edit(edit.path,edit.expectedSha256,edit.content);
-          blockedEdits.add(edit.path);
-          const scanned = await currentAfter(deps.scanEdit(binding,{...changed,content:edit.content}));
-          if (scanned.path !== changed.path || scanned.sha256 !== changed.sha256 || files.fingerprint(edit.path) !== changed.sha256) throw new Error('Edit security result does not match current bytes');
-          if (scanned.blocking) blockedEdits.add(edit.path); else blockedEdits.delete(edit.path);
-          return {...changed,blocked:scanned.blocking,security:scanned,
-            warning:scanned.status === 'incomplete' ? 'Security scan incomplete; this is not clean evidence' : undefined};
+          return mutate(parsed as Edit,authorized!);
         }
         case 'workspace_check': {
           if (blockedEdits.size) throw new Error('Repair blocked security findings before checks or progress');

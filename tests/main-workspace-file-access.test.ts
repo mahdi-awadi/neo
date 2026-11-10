@@ -58,3 +58,54 @@ test('search discovery is metadata only and retains exact descriptors until expl
     batch.close();expect(batch.candidates).toHaveLength(0);
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('nested creation, guarded deletion and independent rename preserve executable modes', async()=>{
+  const root=mkdtempSync(join(tmpdir(),'workspace-mutations-'));
+  try {
+    const files=new WorkspaceFiles(root,100);
+    expect(()=>files.edit('missing/deep/a','0'.repeat(64),'bad')).toThrow();
+    expect(()=>statSync(join(root,'missing'))).toThrow();
+    const a=files.edit('new/deep/a',null,'\uFEFFhello');
+    chmodSync(join(root,'new/deep/a'),0o751);
+    const moved=await files.rename('new/deep/a',a.sha256,'other/deep/b',async()=>true);
+    expect(moved.deleted).toBe(true);expect(files.fingerprint('other/deep/b')).toBe(a.sha256);
+    expect(statSync(join(root,'other/deep/b')).mode&0o777).toBe(0o751);
+    expect(()=>files.read('new/deep/a')).toThrow();
+    expect(()=>files.delete('other/deep/b','0'.repeat(64))).toThrow();
+    files.delete('other/deep/b',a.sha256);
+    expect(()=>files.read('other/deep/b')).toThrow();
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('rename retains independent source on failed scan, collision and source change',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'workspace-partial-'));
+  try {
+    const files=new WorkspaceFiles(root,100),a=files.edit('a',null,'original');
+    const partial=await files.rename('a',a.sha256,'b',async()=>{throw new Error('scanner down');});
+    expect(partial.deleted).toBe(false);expect(partial.warning).toContain('scanner down');
+    expect(files.read('a').text).toBe('original');expect(statSync(join(root,'a')).ino).not.toBe(statSync(join(root,'b')).ino);
+    await expect(files.rename('a',a.sha256,'b',async()=>true)).rejects.toThrow();
+    const raced=await files.rename('a',a.sha256,'c',async()=>{writeFileSync(join(root,'a'),'changed');return true;});
+    expect(raced.deleted).toBe(false);expect(files.read('a').text).toBe('changed');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('rename detects ancestor swaps while scan is awaited and closes retained descriptors',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'workspace-ancestors-'));
+  const {renameSync,readdirSync,mkdirSync}=await import('node:fs');
+  try {
+    const files=new WorkspaceFiles(root,100),a=files.edit('src/a',null,'original');
+    const before=readdirSync('/proc/self/fd').length;
+    const partial=await files.rename('src/a',a.sha256,'dest/b',async()=>{
+      await Promise.resolve();
+      renameSync(join(root,'src'),join(root,'old-src'));mkdirSync(join(root,'src'));writeFileSync(join(root,'src/a'),'original');
+      return true;
+    });
+    expect(partial.partial).toBe(true);expect(partial.warning).toContain('ancestor changed');
+    expect(files.read('old-src/a').text).toBe('original');expect(files.read('dest/b').text).toBe('original');
+    for(let i=0;i<20;i++) await expect(files.rename('src/a',a.sha256,'dest/b',async()=>true)).rejects.toThrow();
+    expect(readdirSync('/proc/self/fd').length).toBe(before);
+    symlinkSync(join(root,'dest'),join(root,'alias'));
+    expect(()=>files.edit('alias/x/y',null,'unsafe')).toThrow();
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

@@ -1,5 +1,5 @@
 // Descriptor-anchored private checkout files. Callers hold the shared workspace operation lock.
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, opendirSync, realpathSync, renameSync, unlinkSync, writeFileSync, fchmodSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, opendirSync, realpathSync, renameSync, unlinkSync, writeFileSync, fchmodSync, mkdirSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, resolve } from 'node:path';
 import { isSecretName } from '../../tools/security/guard';
@@ -21,17 +21,36 @@ export class WorkspaceFiles {
     if (!isAbsolute(root) || resolve(root) !== root || realpathSync(root) !== root || !Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1) throw new Error('Invalid workspace file binding');
     owned(lstatSync(root), true);
   }
-  private parent<T>(path: string, work: (base: string, name: string) => T): T {
+  /** The explicit lifetime also works across awaited scanners; a sync callback finally cannot. */
+  private anchor(path: string, create = false) {
     const parts = workspaceRelativePath(path).split('/');
-    const descriptors: number[] = [];
+    let fd = openSync(this.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      let fd = openSync(this.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); descriptors.push(fd); owned(fstatSync(fd), true);
+      owned(fstatSync(fd), true);
       for (const part of parts.slice(0, -1)) {
-        const next = openSync(`/proc/self/fd/${fd}/${part}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-        closeSync(descriptors.pop()!); fd = next; descriptors.push(fd); owned(fstatSync(fd), true);
+        const child = `/proc/self/fd/${fd}/${part}`;
+        let next: number;
+        try { next = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+        catch (error) {
+          if (!create || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          try { mkdirSync(child, 0o700); fsyncSync(fd); }
+          catch (mkdirError) { if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError; }
+          next = openSync(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        }
+        closeSync(fd); fd = next; owned(fstatSync(fd), true);
       }
-      return work(`/proc/self/fd/${fd}`, parts.at(-1)!);
-    } finally { descriptors.reverse().forEach(closeSync); }
+      const stat = fstatSync(fd), base = `/proc/self/fd/${fd}`, name = parts.at(-1)!;
+      return {base, name, sync:()=>fsyncSync(fd), close:()=>closeSync(fd), verify:()=>{
+        this.parent(path, other => {
+          const current = statSync(other);
+          if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('Workspace ancestor changed');
+        });
+      }};
+    } catch (error) {closeSync(fd);throw error;}
+  }
+  private parent<T>(path: string, work: (base: string, name: string) => T): T {
+    const anchor = this.anchor(path);
+    try {return work(anchor.base, anchor.name);} finally {anchor.close();}
   }
   private bytes(path: string): { text: string; sha256: string; mode: number } {
     return this.parent(path, (base, name) => {
@@ -41,7 +60,7 @@ export class WorkspaceFiles {
         if (stat.size > this.maxFileBytes) throw new Error('File exceeds maxFileBytes');
         const bytes = readFileSync(fd);
         if (bytes.length > this.maxFileBytes) throw new Error('File exceeds maxFileBytes');
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
         if (text.includes('\0')) throw new Error('Binary content unsupported');
         return { text, sha256: workspaceSha256(bytes), mode: stat.mode & 0o777 };
       } finally { closeSync(fd); }
@@ -64,23 +83,71 @@ export class WorkspaceFiles {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  edit(path: string, expectedSha256: string | null, content: string) {
+  edit(path: string, expectedSha256: string | null, content: string, createMode = 0o600) {
     const bytes = Buffer.from(content, 'utf8');
     if (bytes.length > this.maxFileBytes || bytes.toString('utf8') !== content || content.includes('\0')) throw new Error('Unsupported content or maxFileBytes exceeded');
     const current = () => { try { return this.bytes(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; } };
     const before = current();
     if ((before?.sha256 ?? null) !== expectedSha256) throw new Error('File hash mismatch');
-    return this.parent(path, (base, name) => {
+    const anchor = this.anchor(path, expectedSha256 === null);
+    try { const {base, name} = anchor;
+      anchor.verify();
       const temp = join(base, `.neo-edit-${randomUUID()}`), target = join(base, name);
       const fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-      try { writeFileSync(fd, bytes); fchmodSync(fd, before?.mode ?? 0o600); fsyncSync(fd); } finally { closeSync(fd); }
+      try { writeFileSync(fd, bytes); fchmodSync(fd, before?.mode ?? createMode); fsyncSync(fd); } finally { closeSync(fd); }
+      let published = false, warning: string | undefined;
       try {
+        anchor.verify();
         if ((current()?.sha256 ?? null) !== expectedSha256) throw new Error('File hash changed');
-        if (expectedSha256 === null) { linkSync(temp, target); unlinkSync(temp); } else renameSync(temp, target);
+        if (expectedSha256 === null) { linkSync(temp, target); published = true; unlinkSync(temp); } else {renameSync(temp, target); published = true;}
         const directory = openSync(base, constants.O_RDONLY | constants.O_DIRECTORY); try { fsyncSync(directory); } finally { closeSync(directory); }
+      } catch (error) {
+        if (!published) throw error;
+        warning = `File published but durability incomplete: ${error instanceof Error ? error.message : 'unavailable'}`;
       } finally { try { unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
-      return { path, sha256: workspaceSha256(bytes) };
-    });
+      return { path, sha256: workspaceSha256(bytes), ...(warning ? {warning} : {}) };
+    } finally {anchor.close();}
+  }
+  /** Internal unredacted policy snapshot; never return/log its text. No ancestor creation.
+   * Authorized hash-bound replacement/deletion must remain possible for secret repairs. */
+  mutationSnapshot(path: string) {
+    try { return this.bytes(path); }
+    catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}
+  }
+  delete(path: string, expectedSha256: string) {
+    const anchor = this.anchor(path);
+    try {
+      anchor.verify();
+      const file = this.mutationSnapshot(path);
+      if (!file || file.sha256 !== expectedSha256) throw new Error('File hash mismatch');
+      unlinkSync(join(anchor.base,anchor.name));
+      let warning: string | undefined;
+      try {anchor.sync();} catch {warning = 'File deleted but directory sync incomplete';}
+      return {path, deleted:true as const, sha256:expectedSha256,warning};
+    } finally {anchor.close();}
+  }
+  async rename(path: string, expectedSha256: string, to: string,
+    scan: (created: {path:string;sha256:string;content:string})=>Promise<boolean>) {
+    if (path === to) throw new Error('Rename endpoints must differ');
+    const source = this.anchor(path);
+    let destination: ReturnType<WorkspaceFiles['anchor']> | undefined;
+    try {
+      const before = this.mutationSnapshot(path);
+      if (!before || before.sha256 !== expectedSha256) throw new Error('File hash mismatch');
+      if (findSecret(before.text)) throw new Error('Secret content cannot be renamed');
+      if (this.mutationSnapshot(to)) throw new Error('Rename destination exists');
+      destination = this.anchor(to,true); source.verify(); destination.verify();
+      const created = this.edit(to,null,before.text,before.mode);
+      const partial = (warning:string) => ({path,to,sha256:expectedSha256,created,deleted:false,partial:true,warning});
+      if (created.warning) return partial(created.warning);
+      try {
+        if (!await scan({...created,content:before.text})) return partial('Destination security scan did not complete cleanly; source preserved');
+        source.verify(); destination.verify();
+        if (this.fingerprint(to) !== created.sha256) throw new Error('Destination changed');
+        const removed = this.delete(path,expectedSha256);
+        return {path,to,sha256:expectedSha256,created,deleted:true,partial:false,warning:removed.warning};
+      } catch (error) {return partial(error instanceof Error ? error.message : 'Rename incomplete; source preserved');}
+    } finally {destination?.close();source.close();}
   }
   /** Metadata-only bounded discovery. Batches later anchor rg to these validated file identities.
    * A discovered unsupported entry is an omission; a caller naming it directly gets a refusal. */
@@ -186,7 +253,7 @@ export class WorkspaceFiles {
     if (!sameSearchFile(current, candidate.stat) || !sameSearchFile(opened, candidate.stat)) throw new Error('Search file changed');
     const bytes = readFileSync(candidate.fd);
     if (bytes.length > this.maxFileBytes || !sameSearchFile(fstatSync(candidate.fd), candidate.stat)) throw new Error('Search file changed');
-    const text = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
+    const text = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
     if (text.includes('\0') || findSecret(text)) throw new Error('Unsupported or secret search content');
     return text;
   }
