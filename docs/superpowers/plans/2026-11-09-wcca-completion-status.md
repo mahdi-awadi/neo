@@ -72,6 +72,11 @@ Each checkpoint below has a configured planner review and a completed full TypeS
 - `749ad2be7cfda287c5f7b5c41c48e106afc9093d`: distinct full-UUID consumer resources and explicit read-only source/independent-checkout executor purposes; shared cleanup adoption follows exact observed labels; configured planner final review approved. Lead combined192 tests/1,303 assertions across6 files, full typecheck0; recorded boot ancestry exit1.
 - `98ffe839cc65c31f47a63860a08c947f37be6014`: baseline decision-resume fixture waits for the actual asynchronous launch and checks the answer reaches that order; configured planner final review approved. Lead combined192 tests/1,303 assertions across6 files, full typecheck0; recorded boot ancestry exit1.
 
+- `84c6777aaf017aa20f1fb3c480fe40eb659e775e`: atomic private runtime factory; same-snapshot observers, fenced helper admission, exact post-drain finalizing lifetime and current-HEAD checks. Configured planner final review approved; worker260 tests/2,322 assertions; lead69 tests/532 assertions; completed full typecheck0. Recorded boot ancestry exit1.
+- `74191c89d60bec85976dc4eeb2908272d35bce49`: existing evidence store accepts immutable private capture bytes, preserving canonical basename behavior and refusing alias/collision overwrites. Configured planner final review approved; lead90 tests/385 assertions; completed full typecheck0. Recorded boot ancestry exit1.
+- `7fd126d4467b9b9465ac25f6c6c3ab542375c925`: consumer checkout accepts only frozen B and explicitly engine-proved baseline A; source-read stays restricted. Configured planner final review approved; lead86 tests/522 assertions; completed full typecheck0. Recorded boot ancestry exit1.
+- `4278510e80c7ccbfe1b896f62a2974ef0527bd1b`: confined fixed commit-log producer and complete private provenance source with awaited recording/draining; canonical worktree-retirement and authority-exception regressions fixed. Configured planner final review approved; lead120 tests/749 assertions; completed full typecheck0. Recorded boot ancestry exit1.
+
 Current schema27 runtime evidence predates ownership migration28 and proposed consumer migration29. Both migrations remain unactivated. New source defaults remain one main slot and batch dispatch off; effective runtime config remains unknown.
 
 ## Evidence and execution limits

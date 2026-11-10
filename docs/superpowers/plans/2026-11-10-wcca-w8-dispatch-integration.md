@@ -16,3 +16,12 @@ Configured planner `wcca_dispatch_plan`, 2026-11-10. Extends Tasks6–8 of `2026
 Swapping only the command runner leaves host Git and host file operations in verification. Reusing ordinary report/cause closures still opens private metadata. Resuming a closed sealed SDK session violates the supported profile. A plain scanner exit or arbitrary kit identity cannot certify current scanner completeness. Relocating a canonical dirty retry into a clone loses work. Broadly allowing every façade MCP operation bypasses existing size/plan/context controls.
 
 Reviewed prerequisite checkpoints: strict protocol `1b29f2f` plus installed-routing `89da16c`; awaited files `e801b3e`; structured executor `cc8a0ab` and inventory/registry `76cbfb8`; private Git `1889454`; private facts/files `409d6d8`; final runner observer `6291c3f`. Checkboxes certify these isolated producers, not the unchecked full production bundle or live operation.
+
+## Additional isolated producers
+
+- [x] Atomic runtime factory:84c6777, configured planner approved; worker260 tests/2,322 assertions, lead69 tests/532 assertions, full typecheck0. Primed-watch construction, sealed façade and finalizing lifetime are source-proven; actual dispatch producer/caller remains open.
+- [x] Evidence byte persistence:74191c8, configured planner approved; lead90 tests/385 assertions and typecheck0. Shared existing store/producer preserves bounded private snapshots; hub bundle selection remains open.
+- [x] Confined provenance producer:4278510, configured planner approved; lead120 tests/749 assertions and typecheck0. Exact private source/read/head/repo identity, closed commit-log operations, asynchronous drain and canonical worktree-retirement compatibility covered. Caller must await initial drain, mark/drain before finalization and dispose before retiring source; production caller remains open.
+- [x] Explicit consumer baseline authority:7fd126d, configured planner approved;86 executor tests/522 assertions and typecheck0. B or engine-proved A only; source proof and real held-out/reproduction integration remain part of the source producer.
+
+Pending source review found real canonical Git-storage routing and finalization deadlock defects. No consumer-source checkpoint is certified until its complete metadata/object preflight, drain-before-lease, default worktree alias and capture/overlay producer regressions pass final review. Eventual refusal after opening private metadata is insufficient.
