@@ -10,6 +10,10 @@ export interface ParallelCfg {
   portsPerSlot: number;
   /** Maximum pending order finalizations recovered per pass; pacing, never a work deadline. */
   recoveryFinalizationsPerPass: number;
+  /** Explicit local socket authority; unset disables executor, with no ambient fallback. */
+  localDockerHost?: string;
+  maxBundleBytes: number;
+  tools: { maxFileBytes: number; maxSearchHits: number };
   /** Project names are resolved later; a missing image means isolated checks are unavailable. */
   checkImages: Record<string, string>;
   checkResources: CheckResourcesCfg;
@@ -23,7 +27,8 @@ export interface DispatchManyCfg {
 }
 
 export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
-  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, checkImages: {},
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, maxBundleBytes: 268435456,
+  tools: { maxFileBytes: 1048576, maxSearchHits: 200 }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
@@ -64,9 +69,21 @@ function isCheckImage(v: unknown): v is string {
     && (port === undefined || (Number(port) >= 1 && Number(port) <= 65535));
 }
 
+/** Deliberately do not URL-normalize: path aliases, encoding and authority must not be accepted.
+ * Runtime validation separately proves the socket is local, owned and outside project control. */
+function isLocalDockerHost(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const match = /^unix:\/\/\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.exec(v);
+  return match?.[0] === v
+    && !v.slice("unix:///".length).split("/").some((part) => part === "." || part === "..");
+}
+
 export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
   const r = object(raw, "parallel", warn), d = DEFAULT_PARALLEL_CFG;
   const resources = object(r.checkResources, "parallel.checkResources", warn);
+  const toolLimits = object(r.tools, "parallel.tools", warn);
+  const localDockerHost = pick(r, "localDockerHost", "parallel", undefined as string | undefined,
+    isLocalDockerHost, "must be an explicit local unix:///absolute/socket URI", warn);
   const images = object(r.checkImages, "parallel.checkImages", warn);
   const checkImages = Object.fromEntries(Object.entries(images).filter(([, value]) => {
     if (isCheckImage(value)) return true;
@@ -76,10 +93,16 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
   const range = pick(r, "portRange", "parallel", d.portRange, isPortRange, "must be two ordered ports in 1024…65535", warn);
   return {
     maxSlotsPerProject: pick(r, "maxSlotsPerProject", "parallel", d.maxSlotsPerProject, isInt1, INTEGER, warn),
-    // A range smaller than one block is preserved. The launch/resource adapter must refuse it.
+    // Labels are container-internal and reusable; a range too small for one block refuses placement.
     portRange: [...range],
     portsPerSlot: pick(r, "portsPerSlot", "parallel", d.portsPerSlot, isInt1, INTEGER, warn),
     recoveryFinalizationsPerPass: pick(r, "recoveryFinalizationsPerPass", "parallel", d.recoveryFinalizationsPerPass, isInt1, INTEGER, warn),
+    ...(localDockerHost === undefined ? {} : { localDockerHost }),
+    maxBundleBytes: pick(r, "maxBundleBytes", "parallel", d.maxBundleBytes, isInt1, INTEGER, warn),
+    tools: {
+      maxFileBytes: pick(toolLimits, "maxFileBytes", "parallel.tools", d.tools.maxFileBytes, isInt1, INTEGER, warn),
+      maxSearchHits: pick(toolLimits, "maxSearchHits", "parallel.tools", d.tools.maxSearchHits, isInt1, INTEGER, warn),
+    },
     checkImages,
     checkResources: {
       memoryMb: pick(resources, "memoryMb", "parallel.checkResources", d.checkResources.memoryMb, isInt1, INTEGER, warn),

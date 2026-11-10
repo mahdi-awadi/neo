@@ -4,7 +4,8 @@ import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelC
 
 const collect = () => { const warnings: string[] = []; return { warnings, warn: (m: string) => warnings.push(m) }; };
 const parallelDefaults: ParallelCfg = {
-  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, checkImages: {},
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, maxBundleBytes: 268435456,
+  tools: { maxFileBytes: 1048576, maxSearchHits: 200 }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 const batchDefaults = { enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
@@ -26,6 +27,7 @@ test("valid explicit config preserves independent fields and slots including one
   const cfg = readParallelCfg({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
   expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100,
+    maxBundleBytes: 268435456, tools: { maxFileBytes: 1048576, maxSearchHits: 200 },
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
   expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
@@ -170,4 +172,51 @@ test("results are independent objects and map keys cannot mutate prototypes", ()
   expect(slots["__proto__"]).toBe(2);
   expect(Object.getPrototypeOf(slots)).toBe(Object.prototype);
   expect(warnings).toEqual([]);
+});
+
+
+test("Docker endpoint requires an explicit exact local Unix URI without ambient authority", () => {
+  for (const endpoint of ["unix:///var/run/docker.sock", "unix:///run/user/1000/docker.sock"]) {
+    const { warnings, warn } = collect();
+    expect(readParallelCfg({ localDockerHost: endpoint }, warn).localDockerHost).toBe(endpoint);
+    expect(warnings).toEqual([]);
+  }
+  expect(readParallelCfg(undefined, () => {}).localDockerHost).toBeUndefined();
+  for (const value of [null, true, 1, {}, [], "", "PRIVATE_CREDENTIAL", "tcp://localhost:2375", "ssh://user@host", "default",
+    "unix://localhost/run/docker.sock", "unix:///run/docker.sock?token=PRIVATE_CREDENTIAL", "unix:///run/docker.sock#fragment",
+    "unix:///run/%2fescape.sock", "unix:///run/../docker.sock", "unix:///run/./docker.sock", "unix:////run/docker.sock",
+    "unix:///run//docker.sock", "unix:///run/docker.sock/", "unix:///run/docker.sock\n", "unix:///run/docker.sock\0", "unix:///run/docker sock"]) {
+    const { warnings, warn } = collect();
+    expect(readParallelCfg({ localDockerHost: value }, warn)).toEqual(parallelDefaults);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("parallel.localDockerHost");
+    expect(warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
+  }
+});
+
+test("bundle and tool limits remain bounded independently and never echo invalid input", () => {
+  const { warnings, warn } = collect();
+  expect(readParallelCfg({ maxBundleBytes: 123, tools: { maxFileBytes: 456, maxSearchHits: 7 } }, warn))
+    .toEqual({ ...parallelDefaults, maxBundleBytes: 123, tools: { maxFileBytes: 456, maxSearchHits: 7 } });
+  expect(warnings).toEqual([]);
+  for (const value of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, true, "PRIVATE_CREDENTIAL", {}, []]) {
+    for (const field of ["maxBundleBytes", "maxFileBytes", "maxSearchHits"]) {
+      const invalid = collect();
+      const raw = field === "maxBundleBytes" ? { [field]: value } : { tools: { [field]: value } };
+      expect(readParallelCfg(raw, invalid.warn)).toEqual(parallelDefaults);
+      expect(invalid.warnings).toHaveLength(1);
+      expect(invalid.warnings[0]).toContain(field);
+      expect(invalid.warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
+    }
+  }
+  const a = readParallelCfg(undefined, () => {});
+  a.tools.maxFileBytes = 1;
+  expect(readParallelCfg(undefined, () => {})).toEqual(parallelDefaults);
+  for (const value of [null, true, [], "PRIVATE_CREDENTIAL"]) {
+    const invalid = collect();
+    expect(readParallelCfg({ tools: value }, invalid.warn)).toEqual(parallelDefaults);
+    expect(invalid.warnings).toHaveLength(1);
+    expect(invalid.warnings[0]).toContain("parallel.tools");
+    expect(invalid.warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
+  }
 });

@@ -8,7 +8,7 @@ export type MainPlacementReason =
   | "interactive_reserve" | "handoff" | "commit_finish" | "unsupported_state"
   | "invalid_facts" | "fifo_head" | "exclusive_run" | "exclusive_drain"
   | "owned_retry_exclusive" | "canonical_session" | "project_capacity" | "host_capacity"
-  | "unsupported_provider" | "git_unavailable" | "sandbox_unavailable"
+  | "unsupported_provider" | "git_unavailable" | "sealed_profile_unavailable" | "local_executor_unavailable"
   | "check_image_missing" | "check_image_unavailable" | "docker_unavailable"
   | "frozen_checks_unavailable" | "port_range_unavailable";
 
@@ -46,7 +46,10 @@ export interface MainPlacementFacts {
   ownedRetry: boolean;
   provider: Provider;
   gitAvailable: boolean;
-  sdkSandboxAvailable: boolean;
+  /** Native SDK tools are absent and only the engine-owned façade can be called. */
+  sealedProfileAvailable: boolean;
+  /** Explicit validated local endpoint and container execution policy are available. */
+  localExecutorAvailable: boolean;
   /** Caller verified that cfg.checkImages[project] exists locally; never pull to satisfy this. */
   checkImageLocal: boolean;
   dockerAvailable: boolean;
@@ -105,7 +108,8 @@ export function decideMainPlacement(f: MainPlacementFacts, cfg: ParallelCfg): Ma
   if (hostRuns >= f.hostCap) return wait("host_capacity");
   if (f.provider !== "subscription") return wait("unsupported_provider");
   if (!f.gitAvailable) return wait("git_unavailable");
-  if (!f.sdkSandboxAvailable) return wait("sandbox_unavailable");
+  if (!f.sealedProfileAvailable) return wait("sealed_profile_unavailable");
+  if (!f.localExecutorAvailable) return wait("local_executor_unavailable");
   if (!Object.hasOwn(cfg.checkImages, f.project) || !cfg.checkImages[f.project]) return wait("check_image_missing");
   if (!f.dockerAvailable) return wait("docker_unavailable");
   if (!f.checkImageLocal) return wait("check_image_unavailable");

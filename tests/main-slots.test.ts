@@ -8,7 +8,7 @@ const facts = (patch: Partial<MainPlacementFacts> = {}): MainPlacementFacts => (
   project: "neo", projectFolder: "/projects/neo", configuredSlots: 1,
   activeProjectRuns: 0, reservedProjectRuns: 0, activeHostRuns: 0, reservedHostRuns: 0, hostCap: 3,
   canonicalSession: "none", isQueueHead: true, exclusiveHead: false, exclusiveRunActive: false,
-  ownedRetry: false, provider: "subscription", gitAvailable: true, sdkSandboxAvailable: true,
+  ownedRetry: false, provider: "subscription", gitAvailable: true, sealedProfileAvailable: true, localExecutorAvailable: true,
   checkImageLocal: true, dockerAvailable: true, frozenChecksAvailable: true,
   paused: false, conflict: false, draining: false, cooldown: false, reserve: false,
   handoff: false, commitFinish: false, unsupported: false,
@@ -71,7 +71,7 @@ test("unsupported provider and non-Git never fall back", () => {
 
 test("serial default preserves provider, non-Git, idle-session and host behavior", () => {
   for (const provider of ["subscription", "codex", "gemini"] as const) {
-    expect(decideMainPlacement(facts({ provider, gitAvailable: false, sdkSandboxAvailable: false,
+    expect(decideMainPlacement(facts({ provider, gitAvailable: false, sealedProfileAvailable: false,
       dockerAvailable: false, frozenChecksAvailable: false, checkImageLocal: false,
       canonicalSession: "idle", activeHostRuns: 3 }), readParallelCfg(undefined, () => {})))
       .toEqual({ kind: "canonical" });
@@ -88,7 +88,8 @@ test("exclusive FIFO head prevents overtaking", () => {
 
 test("mandatory parallel containment and frozen check prerequisites fail closed", () => {
   const cases: [Partial<MainPlacementFacts>, MainPlacementReason][] = [
-    [{ sdkSandboxAvailable: false }, "sandbox_unavailable"],
+    [{ sealedProfileAvailable: false }, "sealed_profile_unavailable"],
+    [{ localExecutorAvailable: false }, "local_executor_unavailable"],
     [{ dockerAvailable: false }, "docker_unavailable"],
     [{ checkImageLocal: false }, "check_image_unavailable"],
     [{ frozenChecksAvailable: false }, "frozen_checks_unavailable"],
@@ -104,7 +105,7 @@ test("mandatory parallel containment and frozen check prerequisites fail closed"
 
 test("exclusive canonical work retains legacy provider and check prerequisites", () => {
   expect(decideMainPlacement(facts({ configuredSlots: 2, exclusiveHead: true, provider: "codex",
-    sdkSandboxAvailable: false, checkImageLocal: false, dockerAvailable: false, frozenChecksAvailable: false }),
+    sealedProfileAvailable: false, checkImageLocal: false, dockerAvailable: false, frozenChecksAvailable: false }),
     { ...cfg, checkImages: {} })).toEqual({ kind: "canonical" });
   expect(decideMainPlacement(facts({ configuredSlots: 2, exclusiveHead: true, reservedHostRuns: 3 }), cfg))
     .toEqual(wait("host_capacity"));
@@ -121,7 +122,7 @@ test("project and host counts include reservations at exact boundaries", () => {
 
 test("legacy holds precede capacity and missing parallel prerequisites", () => {
   const unavailable = { configuredSlots: 2, activeProjectRuns: 2, activeHostRuns: 3,
-    provider: "codex" as const, gitAvailable: false, sdkSandboxAvailable: false };
+    provider: "codex" as const, gitAvailable: false, sealedProfileAvailable: false };
   for (const [field, reason] of [["paused", "queue_paused"], ["conflict", "writer_conflict"],
     ["draining", "engine_draining"], ["cooldown", "api_cooldown"], ["reserve", "interactive_reserve"],
     ["handoff", "handoff"], ["commitFinish", "commit_finish"]] as const) {
@@ -152,4 +153,12 @@ test("placement is deterministic and does not mutate facts or config", () => {
   Object.freeze(config);
   expect(decideMainPlacement(f, config)).toEqual({ kind: "worktree" });
   expect(decideMainPlacement(f, config)).toEqual({ kind: "worktree" });
+});
+
+
+test("sealed tools and local executor permit parallel work without an SDK shell sandbox", () => {
+  expect(decideMainPlacement(facts({ configuredSlots: 2, sealedProfileAvailable: true, localExecutorAvailable: true }), cfg))
+    .toEqual({ kind: "worktree" });
+  expect(decideMainPlacement(facts({ sealedProfileAvailable: false, localExecutorAvailable: false }), cfg))
+    .toEqual({ kind: "canonical" });
 });

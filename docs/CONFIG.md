@@ -895,3 +895,28 @@ bun tools/verify-codex-workspace.ts --read-only --network=public --dns-host=exam
 `NEO_NETWORK_SMOKE_TIMEOUT_S` sets the HTTPS limit and Git low-speed limit window (positive whole seconds; default `30`). The diagnostic suppresses credential-bearing command output, rejects URL credentials/query/fragment and prints separate `RAW_DNS_PASS`, `RAW_DNS_UNAVAILABLE` or `RAW_DNS_TOOL_UNAVAILABLE`, `HTTPS_PASS` and `GIT_REMOTE_PASS` evidence. Raw libc DNS and proxy-resolved HTTPS are distinct capabilities; HTTPS/Git success does not establish raw DNS access. No external call is made without explicit targets. Disabled mode's filesystem smoke is not proof of an external denial without a known-working host control.
 
 The diagnostic checks a disposable native sandbox, not a newly launched SDK worker or live daemon. Its public read-only component profile is not the engine’s governed read-only provider selection. Exit `77` means the executor cannot nest that sandbox and no pass is claimed. Actual activation additionally requires fresh primary and read-only SDK workers to demonstrate network access while forbidden filesystem/private-socket operations remain denied. Never clear a gate using an unavailable result or cached remote ref. See the [implementation spec](superpowers/specs/2026-11-08-own-work-public-internet.md).
+
+## Dormant parallel-main configuration (WCCA W8)
+
+These readers are built on dev; the main-workspace execution path is still under construction.
+The defaults preserve one canonical main slot per project and do not expose batch submission.
+Setting these values alone is not an activation or publication instruction.
+
+| Key | Default | Validation and purpose |
+| --- | --- | --- |
+| `parallelSlots` | `{}` | Project map; integers 1 through `parallel.maxSlotsPerProject`. A missing project uses 1. |
+| `parallel.maxSlotsPerProject` | `8` | Positive safe integer; bounds configured project slots, never enables them. |
+| `parallel.portRange` | `[40000,49999]` | Ordered integers in 1024…65535; container-internal labels, reusable across network-isolated containers. No host binding or port lease. |
+| `parallel.portsPerSlot` | `4` | Positive safe integer; placement refuses a range smaller than one label block. |
+| `parallel.localDockerHost` | unset | Explicit `unix:///absolute/socket` URI only. No host, credentials, query, fragment, percent encoding, path aliases or ambient Docker host/context fallback. Unset disables isolated execution. Runtime must separately validate socket ownership/locality. |
+| `parallel.checkImages` | `{}` | Project map of fully qualified digest-pinned image references. The execution path must prove the image is already local; no automatic pull. |
+| `parallel.checkResources` | `{memoryMb:1024,cpus:1,pids:256,tmpMb:256}` | Positive resource bounds; integer bounds except finite positive fractional CPUs. |
+| `parallel.recoveryFinalizationsPerPass` | `100` | Positive safe integer; pending-order recovery batch size, not a work deadline. |
+| `parallel.maxBundleBytes` | `268435456` | Positive safe integer; bounds source/result bundles before clone/import. |
+| `parallel.tools.maxFileBytes` | `1048576` | Positive safe integer; bounds owned-file operations. |
+| `parallel.tools.maxSearchHits` | `200` | Positive safe integer; bounds non-executing search results. |
+
+Invalid values retain the individual default and emit one sanitized field warning; warnings never
+include supplied values. Parallel placement requires the sealed engine-tool profile and validated
+local executor/image capability. SDK shell-sandbox availability is not a prerequisite because the
+profile exposes no native shell. The ordinary one-slot path retains its existing behavior.
