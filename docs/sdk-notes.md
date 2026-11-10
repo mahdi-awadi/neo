@@ -439,8 +439,10 @@ confirms `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` restricts native 1M models to a 200k
 removing `[1m]` alone does not. SDK 0.3.316's installed `sdk.mjs` declares the flag via
 `u.bool()` (`DSe`), whose `i7` parser calls `Oe`; its true allowlist is `1`, `true`, `yes`,
 `on` after trimming/lowercasing. Both `0` and `false` parse false. Neo sends `0` for an
-explicit big 1M launch, overriding an ambient disabling value. Installed CLI 2.1.319 also
-contains the flag. No credential-bearing settings were inspected for this verification.
+explicit big 1M launch, overriding an ambient disabling value. The separate PATH CLI 2.1.319
+also contains the flag. SDK 0.3.316 resolves its own native CLI; its package manifest identifies
+that binary as 2.1.316. Neither binary was used for a live query probe in this work. No
+credential-bearing settings were inspected for this verification.
 
 The final `runConfig` environment applies this flag after environment filtering and billing
 preparation. Injected-query tests capture the actual `query({ options })` environment and
