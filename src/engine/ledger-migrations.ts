@@ -983,6 +983,55 @@ CREATE TABLE dispatch_batch_members (
     : "CREATE INDEX idx_orders_pending_finalization ON orders(finalization_required, finalization_result, id)");
 }
 
+/** Durable source readers; committed migrations above remain unchanged. */
+function workspaceConsumers(db: Database): void {
+    db.run(`CREATE TABLE workspace_consumers (
+    id TEXT PRIMARY KEY, root_todo_id INTEGER NOT NULL REFERENCES todo_workspaces(root_todo_id),
+    source_todo_id INTEGER NOT NULL REFERENCES project_todos(id), source_generation INTEGER NOT NULL CHECK(source_generation>0),
+    requested_todo_id INTEGER NOT NULL REFERENCES project_todos(id), requested_order_id TEXT NOT NULL REFERENCES orders(id),
+    kind TEXT NOT NULL CHECK(kind IN ('reverify','plan-source')),
+    expected_source_state TEXT NOT NULL CHECK(expected_source_state IN ('retained','released')),
+    plan_id INTEGER REFERENCES plans(id), plan_version INTEGER, plan_sha256 TEXT,
+    storage_root TEXT NOT NULL UNIQUE CHECK(substr(storage_root,1,1)='/'),
+    revision TEXT CHECK(revision IS NULL OR (length(revision) IN (40,64) AND revision NOT GLOB '*[^a-f0-9]*')),
+    state TEXT NOT NULL CHECK(state IN ('reserved','active','finalizing','quarantined','released')),
+    container_json TEXT CHECK(container_json IS NULL OR json_valid(container_json)),
+    result TEXT CHECK(result IN ('complete','unavailable','cancelled')),
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, released_at INTEGER,
+    effect_todo_id INTEGER REFERENCES project_todos(id), effect_payload_hash TEXT,
+    CHECK((kind='plan-source' AND plan_id IS NOT NULL AND plan_version IS NOT NULL AND plan_sha256 IS NOT NULL)
+      OR (kind='reverify' AND plan_id IS NULL AND plan_version IS NULL AND plan_sha256 IS NULL)),
+    CHECK((state='released' AND result IS NOT NULL AND released_at IS NOT NULL AND container_json IS NULL)
+      OR (state!='released' AND result IS NULL AND released_at IS NULL)),
+    CHECK(state!='active' OR revision IS NOT NULL),
+    CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND replace(id,'-','') NOT GLOB '*[^a-f0-9]*'),
+    CHECK(plan_sha256 IS NULL OR (length(plan_sha256)=64 AND plan_sha256 NOT GLOB '*[^a-f0-9]*')),
+    CHECK(plan_version IS NULL OR plan_version>=0),
+    CHECK((kind='plan-source' AND state='released' AND result='complete' AND effect_todo_id IS NOT NULL
+      AND effect_payload_hash IS NOT NULL AND length(effect_payload_hash)=64 AND effect_payload_hash NOT GLOB '*[^a-f0-9]*')
+      OR (effect_todo_id IS NULL AND effect_payload_hash IS NULL))
+  );
+  CREATE UNIQUE INDEX workspace_consumers_open_root ON workspace_consumers(root_todo_id) WHERE state!='released';
+  CREATE INDEX workspace_consumers_recovery ON workspace_consumers(updated_at,id) WHERE state!='released';
+  CREATE INDEX workspace_consumers_order ON workspace_consumers(requested_order_id);
+  CREATE INDEX workspace_consumers_plan ON workspace_consumers(plan_id);`);
+    for (const event of ['INSERT', 'UPDATE OF container_json'])
+        db.run(`CREATE TRIGGER workspace_consumers_container_${event === 'INSERT' ? 'insert' : 'update'} BEFORE ${event} ON workspace_consumers
+    WHEN NEW.container_json IS NOT NULL AND (
+      json_type(NEW.container_json)!='object' OR
+      coalesce(json_type(NEW.container_json,'$.opId'),'missing')!='text' OR
+      coalesce(json_type(NEW.container_json,'$.name'),'missing')!='text' OR
+      coalesce(json_type(NEW.container_json,'$.state'),'missing')!='text' OR
+      json_extract(NEW.container_json,'$.state') NOT IN ('reserved','created','running','removed','unknown') OR
+      (json_type(NEW.container_json,'$.containerId') IS NOT NULL AND json_type(NEW.container_json,'$.containerId')!='text') OR
+      (json_extract(NEW.container_json,'$.state') IN ('created','running') AND json_type(NEW.container_json,'$.containerId') IS NULL) OR
+      EXISTS(SELECT 1 FROM json_each(NEW.container_json) WHERE key NOT IN ('opId','name','containerId','state')) OR
+      (SELECT count(*) FROM json_each(NEW.container_json))!=(SELECT count(DISTINCT key) FROM json_each(NEW.container_json)) OR
+      length(json_extract(NEW.container_json,'$.opId')) NOT BETWEEN 1 AND 256 OR
+      length(json_extract(NEW.container_json,'$.name')) NOT BETWEEN 1 AND 256
+    ) BEGIN SELECT RAISE(ABORT,'invalid consumer container'); END`);
+}
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "baseline", up: baseline },
   { version: 2, name: "message ids and threads", up: messageIdsAndThreads },
@@ -1012,6 +1061,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 26, name: "card actions", up: cardActions },
   { version: 27, name: "tainted decisions", up: taintedDecisions },
   { version: 28, name: "main workspaces and batches", up: mainWorkspacesAndBatches },
+  { version: 29, name: "durable workspace consumers", up: workspaceConsumers },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

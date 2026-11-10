@@ -28,3 +28,25 @@ export interface MainWorkspaceExecution {
   rootTodoId: number; currentTodoId: number; generation: number; projectFolder: string;
   path: string; branch: string; baseSha: string; env: Record<string, string>;
 }
+
+export type WorkspaceConsumerKind = "reverify" | "plan-source";
+export type WorkspaceConsumerState = "reserved" | "active" | "finalizing" | "quarantined" | "released";
+export type WorkspaceConsumerResult = "complete" | "unavailable" | "cancelled";
+export interface WorkspaceConsumerToken {
+  id: string; rootTodoId: number; sourceTodoId: number; sourceGeneration: number;
+  requestedTodoId: number; requestedOrderId: string;
+}
+export interface WorkspaceConsumer extends WorkspaceConsumerToken {
+  kind: WorkspaceConsumerKind; expectedSourceState: "retained" | "released";
+  planId?: number; planVersion?: number; planSha256?: string; revision?: string;
+  storageRoot: string; state: WorkspaceConsumerState; container?: GenericOwnedContainerRecord;
+  /** Immutable completion receipt for the atomic plan continuation effect. */
+  effectTodoId?: number; effectPayloadHash?: string;
+  result?: WorkspaceConsumerResult; createdAt: number; updatedAt: number; releasedAt?: number;
+}
+export interface WorkspaceConsumerReservation extends WorkspaceConsumerToken {
+  kind: WorkspaceConsumerKind; expectedSourceState: "retained" | "released";
+  planId?: number; planVersion?: number; planSha256?: string; storageRoot: string; at: number;
+  projectCapacity: number; hostCapacity: number; activeProjectRuns: number; activeHostRuns: number;
+}
+export interface WorkspaceConsumerCursor { updatedAt: number; id: string }

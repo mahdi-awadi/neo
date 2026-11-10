@@ -1,3 +1,4 @@
+import { isReverifyEligible } from "./reverify-eligibility";
 // The per-project todo queue (ADR-0008). Every brief the company dispatches becomes a durable todo
 // in the ledger. A brief for a FREE project runs now through dispatchToProject; a brief for a BUSY
 // project (or one whose queue is non-empty or paused) waits in order. The queue is RELEASED when the
@@ -1298,8 +1299,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     async reverify(id, by) {
       const t = ledger.todoById(id);
       if (!t) return `No todo #${id}.`;
-      const failedVerify = t.status === "failed" && (t.failure === "verify_unavailable" || t.failure?.startsWith("verdict:") === true);
-      if (!failedVerify && t.status !== "awaiting-acceptance") {
+      if (!isReverifyEligible(t)) {
         return `#${id} cannot be re-verified: it is ${t.status}${t.status === "failed" && t.failure ? ` (${t.failure})` : ""}. Only a todo that failed verification, or waits for your check, can.`;
       }
       // The outcome keeps the claim; the events table is pruned, so it is only the fallback.

@@ -4,7 +4,7 @@ import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelC
 
 const collect = () => { const warnings: string[] = []; return { warnings, warn: (m: string) => warnings.push(m) }; };
 const parallelDefaults: ParallelCfg = {
-  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, maxBundleBytes: 268435456,
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, recoveryConsumersPerPass: 100, maxBundleBytes: 268435456,
   tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
@@ -27,7 +27,7 @@ test("valid explicit config preserves independent fields and slots including one
   const { warnings, warn } = collect();
   const cfg = readParallelCfg({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
-  expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100,
+  expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100, recoveryConsumersPerPass: 100,
     maxBundleBytes: 268435456, tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG },
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
@@ -280,4 +280,13 @@ test('public research limits validate independently and preserve zero timeout/re
   expect(cfg.tools.maxFetchAddresses).toBe(DEFAULT_WORKSPACE_TOOLS_CFG.maxFetchAddresses);
   expect(cfg.tools.maxFetchMetadataBytes).toBe(DEFAULT_WORKSPACE_TOOLS_CFG.maxFetchMetadataBytes);
   expect(cfg.tools.maxFetchTrustBytes).toBe(99);expect(cfg.tools.maxFetchOutputChars).toBe(44);expect(warnings).toHaveLength(2);
+});
+
+test("consumer recovery pacing defaults independently and rejects invalid counts safely", () => {
+  for(const value of [0,-1,1.5,Infinity,"secret",null,Number.MAX_SAFE_INTEGER+1]) {
+    const {warnings,warn}=collect();
+    expect(readParallelCfg({recoveryConsumersPerPass:value},warn).recoveryConsumersPerPass).toBe(100);
+    expect(warnings).toHaveLength(1);expect(warnings[0]).not.toContain("secret");
+  }
+  expect(readParallelCfg({recoveryConsumersPerPass:1},()=>{}).recoveryConsumersPerPass).toBe(1);
 });

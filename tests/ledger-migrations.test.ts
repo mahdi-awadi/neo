@@ -385,5 +385,19 @@ test("v28 preserves v27 todo rows, defaults and migration rollback", () => {
   migrate(db, {path:":memory:"});
   expect(db.query(`SELECT id,brief,status FROM project_todos ORDER BY id`).all()).toEqual(original);
   expect(db.query(`SELECT execution,continuation_of FROM project_todos ORDER BY id`).all()).toEqual(Array(3).fill({execution:"auto",continuation_of:null}));
-  expect(migrate(db, {path:":memory:"}).from).toBe(28);
+  expect(migrate(db, {path:":memory:"}).from).toBe(29);
+});
+
+test("v29 upgrades v27 and v28 and preserves migration rollback",()=>{
+ for(const from of [27,28]) {
+  const db=new Database(":memory:");
+  migrate(db,{path:":memory:",migrations:MIGRATIONS.filter(m=>m.version<=from)});
+  const before=db.query(`SELECT name,sql FROM sqlite_master ORDER BY name`).all();
+  const migration=MIGRATIONS.find(m=>m.version===29)!;
+  expect(()=>migrate(db,{path:":memory:",migrations:[{...migration,up:d=>{migration.up(d);throw Error("rollback29")}}]})).toThrow("rollback29");
+  expect(version(db)).toBe(from);expect(db.query(`SELECT name,sql FROM sqlite_master ORDER BY name`).all()).toEqual(before);
+  expect(migrate(db,{path:":memory:"}).to).toBe(29);
+  expect(db.query(`SELECT count(*) n FROM workspace_consumers`).get()).toEqual({n:0});
+  expect(db.query(`PRAGMA foreign_key_list(workspace_consumers)`).all()).toHaveLength(6);
+ }
 });

@@ -1,3 +1,6 @@
+import { isAbsolute, resolve } from "node:path";
+import { isReverifyEligible } from "./reverify-eligibility";
+import type { WorkspaceConsumer, WorkspaceConsumerToken, WorkspaceConsumerReservation, WorkspaceConsumerResult, WorkspaceConsumerCursor, GenericOwnedContainerRecord } from "./main-workspace-types";
 import { createHash } from "node:crypto";
 import type { MainWorkspace, WorkspaceAttempt, WorkspaceState, TodoAttempt, FinalizationResult, WorkspaceResourceAttempt, WorkspaceContainer, ContainerState } from "./main-workspace-types";
 import type { BatchCaller, ChildOutcome, BatchResult } from "./dispatch-batch-types";
@@ -1064,6 +1067,21 @@ export interface Ledger {
   unfinishedDispatches(since: number): Array<{ orderId: string; folder?: string; project?: string; at: number; cause?: Cause }>;
   /** Todo queue (ADR-0008): add one todo at the END of its project's queue. */
   addTodo(rec: NewTodo, at?: number): TodoRow;
+  /** After positive consumer storage cleanup, atomically continue the pinned plan and release last. */
+  continueWorkspaceConsumerPlan(token: WorkspaceConsumerToken, next: NewTodo, at: number): TodoRow;
+  reserveWorkspaceConsumer(input: WorkspaceConsumerReservation): WorkspaceConsumer | { refused: string };
+  workspaceConsumer(id: string): WorkspaceConsumer | undefined;
+  workspaceConsumerByRoot(rootTodoId: number): WorkspaceConsumer | undefined;
+  activateWorkspaceConsumer(token: WorkspaceConsumerToken, revision: string, at: number): boolean;
+  beginWorkspaceConsumerFinalization(token: WorkspaceConsumerToken, at: number): boolean;
+  quarantineWorkspaceConsumer(token: WorkspaceConsumerToken, at: number): boolean;
+  releaseWorkspaceConsumer(token: WorkspaceConsumerToken, result: WorkspaceConsumerResult, at: number): boolean;
+  reserveWorkspaceConsumerContainer(token: WorkspaceConsumerToken, opId: string, name: string, at: number): boolean;
+  transitionWorkspaceConsumerContainer(token: WorkspaceConsumerToken, opId: string, expected: ContainerState, next: ContainerState, containerId?: string): boolean;
+  /** Trusted cleanup only: inspected labels and exact resource identity were proved by the caller. */
+  adoptWorkspaceConsumerContainerForCleanup(token: WorkspaceConsumerToken, opId: string, expected: ContainerState, name: string, containerId: string): boolean;
+  clearWorkspaceConsumerContainer(token: WorkspaceConsumerToken, opId: string): boolean;
+  listPendingWorkspaceConsumers(limit: number, after?: WorkspaceConsumerCursor): WorkspaceConsumer[];
   reserveMainWorkspace(input: WorkspaceReservation): MainWorkspace | {refused: string};
   reserveWorkspaceContainer(attempt: WorkspaceResourceAttempt, opId: string, name: string, at: number): boolean;
   transitionWorkspaceContainer(attempt: WorkspaceResourceAttempt, opId: string, expected: ContainerState, next: ContainerState, containerId?: string): boolean;
@@ -1729,9 +1747,7 @@ export interface DispatchBatch {
     currentTodoId: number;
   }>;
 }
-/** Stable content identity is computed by the engine, never delegated to a caller's claimed hash. */
-function admissionDigest(input: BatchAdmission): string {
-  const canonical = (value: unknown): unknown => {
+function canonical(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(canonical);
     if (!value || typeof value !== "object") return value;
     const entries = Object.entries(value)
@@ -1739,7 +1755,22 @@ function admissionDigest(input: BatchAdmission): string {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, item]) => [key, canonical(item)]);
     return Object.fromEntries(entries);
+}
+/** Hash the NewTodo semantics addTodo actually persists, including its defaults. */
+function consumerEffectPayloadHash(t: NewTodo): string {
+  const payload = {
+    project:t.project,folder:t.folder,brief:t.brief,team:t.team??null,workClass:t.workClass,createdBy:t.createdBy,
+    cause:{msgId:t.cause?.msgId??null,threadId:t.cause?.threadId??null},planId:t.planId??null,
+    execution:t.execution??'auto',lane:t.lane==='side'&&t.laneKind?'side':'main',
+    laneKind:t.lane==='side'&&t.laneKind?t.laneKind:null,summary:t.summary??null,
+    size:isOrderSize(t.size)?t.size:'big',sizeBy:t.sizeBy??null,workKind:t.workKind??'feature',
+    acceptance:t.acceptance?.length?t.acceptance:null,incidentId:t.incidentId??null,prLinkId:t.prLinkId??null,
+    prRound:t.prRound??null,prCont:!!t.prCont,changesetLegId:t.changesetLegId??null
   };
+  return createHash('sha256').update(JSON.stringify(canonical(payload))).digest('hex');
+}
+/** Stable content identity is computed by the engine, never delegated to a caller's claimed hash. */
+function admissionDigest(input: BatchAdmission): string {
   const normalized = (t: NewTodo) => ({
     ...t, execution: t.execution ?? "auto"
   });
@@ -2130,6 +2161,8 @@ export function openLedger(
          AND id NOT IN (SELECT root_todo_id FROM todo_workspaces UNION SELECT current_todo_id FROM todo_workspaces UNION SELECT next_todo_id FROM todo_workspaces WHERE next_todo_id IS NOT NULL
            UNION SELECT root_todo_id FROM dispatch_batch_members UNION SELECT current_todo_id FROM dispatch_batch_members UNION SELECT synthesis_todo_id FROM dispatch_batches
            UNION SELECT id FROM project_todos WHERE continuation_of IS NOT NULL UNION SELECT continuation_of FROM project_todos WHERE continuation_of IS NOT NULL
+           UNION SELECT source_todo_id FROM workspace_consumers UNION SELECT requested_todo_id FROM workspace_consumers
+           UNION SELECT effect_todo_id FROM workspace_consumers WHERE effect_todo_id IS NOT NULL
            UNION SELECT finalization_todo_id FROM orders WHERE finalization_todo_id IS NOT NULL
            UNION SELECT finalization_workspace_root FROM orders WHERE finalization_workspace_root IS NOT NULL)`,
     ).run(TODOS_KEEP);
@@ -2166,13 +2199,54 @@ export function openLedger(
     const r = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id=?`).get(root) as WorkspaceDbRow | null;
     return r ? mapWorkspace(r) : undefined;
   };
+  const consumerById = (id: string): WorkspaceConsumer | undefined => {
+      const r = db.query(`SELECT * FROM workspace_consumers WHERE id=?`).get(id) as Record<string, unknown> | null;
+      if (!r)
+          return undefined;
+      const c = { id: r.id, rootTodoId: r.root_todo_id, sourceTodoId: r.source_todo_id, sourceGeneration: r.source_generation,
+          requestedTodoId: r.requested_todo_id, requestedOrderId: r.requested_order_id, kind: r.kind, expectedSourceState: r.expected_source_state,
+          storageRoot: r.storage_root, state: r.state, createdAt: r.created_at, updatedAt: r.updated_at } as WorkspaceConsumer;
+      for (const [key, col] of Object.entries({ planId: 'plan_id', planVersion: 'plan_version', planSha256: 'plan_sha256', revision: 'revision', result: 'result', releasedAt: 'released_at', effectTodoId:'effect_todo_id', effectPayloadHash:'effect_payload_hash' }))
+          if (r[col] !== null)
+              Object.assign(c, { [key]: r[col] });
+      if (r.container_json)
+          c.container = JSON.parse(r.container_json as string) as GenericOwnedContainerRecord;
+      return c;
+  };
+  const openConsumer = (root: number): boolean => !!db.query(`SELECT 1 FROM workspace_consumers WHERE root_todo_id=? AND state!='released'`).get(root);
+  const consumerToken = (t: WorkspaceConsumerToken): WorkspaceConsumer | undefined => {
+      const c = consumerById(t.id);
+      return c && (['id', 'rootTodoId', 'sourceTodoId', 'sourceGeneration', 'requestedTodoId', 'requestedOrderId'] as const).every(k => c[k] === t[k]) ? c : undefined;
+  };
+  const consumerSource = (c: WorkspaceConsumer): MainWorkspace | undefined => {
+      const w = workspaceByRoot(c.rootTodoId);
+      return w && w.currentTodoId === c.sourceTodoId && w.generation === c.sourceGeneration && w.state === c.expectedSourceState &&
+          !w.orderId && !w.container && !w.pendingImportSha && !w.nextTodoId &&
+          (w.state !== 'released' || !!w.importedSha) ? w : undefined;
+  };
+  const consumerPlanLink = (c: WorkspaceConsumer, w: MainWorkspace, p: PlanRow): boolean => {
+    if(p.folder!==w.path || p.todoId!==c.requestedTodoId || p.orderId!==c.requestedOrderId) return false;
+    const order=db.query(`SELECT source,folder,todo_id,finalization_todo_id FROM orders WHERE id=?`).get(c.requestedOrderId) as {
+      source:string;folder:string;todo_id:number|null;finalization_todo_id:number|null
+    }|null;
+    if(!order || order.source!=='neo' || order.folder!==w.projectFolder || order.finalization_todo_id===null ||
+      (order.todo_id!==null && order.todo_id!==order.finalization_todo_id)) return false;
+    const writer=todoById(order.finalization_todo_id), execution=todoById(c.requestedTodoId);
+    if(!writer || !execution || writer.folder!==w.projectFolder || execution.folder!==w.projectFolder || writer.project!==execution.project) return false;
+    const ancestors=db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION SELECT t.id,t.continuation_of FROM project_todos t JOIN chain c ON t.id=c.continuation_of) SELECT id FROM chain`).all(w.currentTodoId) as {id:number}[];
+    return [w.rootTodoId,writer.id,execution.id].every(id=>ancestors.some(a=>a.id===id));
+  };
+  const containerEdges: Record<ContainerState, readonly ContainerState[]> = {
+      reserved: ['created', 'removed', 'unknown'], created: ['running', 'removed', 'unknown'], running: ['removed', 'unknown'],
+      unknown: ['created', 'running', 'removed'], removed: []
+  };
   const matchesAttempt = (attempt: WorkspaceAttempt, orderId: string, requireOrder: boolean): boolean => {
     const w = workspaceByRoot(attempt.rootTodoId);
     return !!w && w.currentTodoId === attempt.currentTodoId && w.generation === attempt.generation && (requireOrder ? w.orderId === orderId : !w.orderId || w.orderId === orderId);
   };
   const resourceWorkspace = (attempt: WorkspaceResourceAttempt): MainWorkspace | undefined => {
     const w = workspaceByRoot(attempt.rootTodoId);
-    if (!w || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation || (w.orderId ?? null) !== attempt.expectedOrderId)
+    if (!w || openConsumer(w.rootTodoId) || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation || (w.orderId ?? null) !== attempt.expectedOrderId)
       return undefined;
     return w;
   };
@@ -2205,10 +2279,249 @@ export function openLedger(
       } : {}), members: batchMembers(id)
     };
   };
+  // The consumer parameter is private to the atomic plan effect below; normal callers never bypass holds.
+  const continueTodo = (oldId: number, next: NewTodo, at: number, attempt?: WorkspaceAttempt, consumer?: WorkspaceConsumer): TodoRow => {
+      const old = todoById(oldId);
+      if (!old)
+          throw new Error("missing todo");
+      if (old.folder !== next.folder || old.project !== next.project)
+          throw new Error("continuation must preserve project");
+      const ws = ledger.mainWorkspaceForTodo(oldId);
+      if (ws && openConsumer(ws.rootTodoId) && (!consumer || consumer.rootTodoId !== ws.rootTodoId || ledger.workspaceConsumerByRoot(ws.rootTodoId)?.id !== consumer.id))
+          throw Error("workspace held by consumer");
+      if (ws && (!attempt ||
+          ws.rootTodoId !== attempt.rootTodoId ||
+          ws.currentTodoId !== oldId ||
+          ws.currentTodoId !== attempt.currentTodoId ||
+          ws.generation !== attempt.generation ||
+          (ws.orderId !== undefined && old.orderId !== ws.orderId)))
+          throw new Error("stale workspace attempt");
+      const existing = db.query(`SELECT * FROM project_todos WHERE continuation_of=?`).get(oldId) as TodoDbRow | null;
+      if (existing) {
+          const expected = {
+              ...next, execution: next.execution ?? "auto"
+          };
+          const actual = mapTodoRow(existing);
+          for (const [key, value] of Object.entries(expected))
+              if (JSON.stringify(actual[key as keyof TodoRow]) !== JSON.stringify(value))
+                  throw new Error("contradictory continuation");
+          return actual;
+      }
+      const child = addTodo(next, at);
+      db.query(`UPDATE project_todos SET continuation_of=? WHERE id=?`).run(oldId, child.id);
+      db.query(`UPDATE dispatch_batch_members SET current_todo_id=? WHERE current_todo_id=?`).run(child.id, oldId);
+      if (ws)
+          db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
+      return todoById(child.id)!;
+  };
    const ledger: Ledger = {
+    continueWorkspaceConsumerPlan(token, next, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || c.kind !== 'plan-source')
+                throw Error('plan consumer unavailable');
+            if (Object.hasOwn(next, 'continuationOf') || Object.hasOwn(next, 'rootTodoId')) throw Error('plan consumer effect mismatch');
+            const effectPayloadHash=consumerEffectPayloadHash(next);
+            if (c.state === 'released' && c.result === 'complete') {
+                if(c.effectTodoId===undefined || c.effectPayloadHash===undefined) throw Error('plan consumer completed without continuation');
+                if(c.effectPayloadHash!==effectPayloadHash) throw Error('contradictory continuation');
+                const child=c.effectTodoId===undefined?undefined:todoById(c.effectTodoId);
+                if(!child) throw Error('plan continuation missing');
+                return child;
+            }
+            const w = consumerSource(c), p = c.planId === undefined ? undefined : ledger.planById(c.planId), source = w ? todoById(w.currentTodoId) : undefined;
+            if (c.state !== 'finalizing' || c.container || !c.revision || !w || !source || !p ||
+                ['executing', 'done', 'abandoned'].includes(p.status) || p.version !== c.planVersion || p.sha256 !== c.planSha256 || !consumerPlanLink(c,w,p) ||
+                next.project !== source.project || next.folder !== w.projectFolder || next.planId !== p.id || next.createdBy === 'customer' || next.lane === 'side' ||
+                Object.hasOwn(next, 'continuationOf') || Object.hasOwn(next, 'rootTodoId'))
+                throw Error('plan consumer effect mismatch');
+            const child = continueTodo(w.currentTodoId, next, at, w, c);
+            db.query(`UPDATE todo_workspaces SET current_todo_id=?,next_todo_id=NULL,updated_at=? WHERE root_todo_id=?`).run(child.id, at, w.rootTodoId);
+            const changed = db.query(`UPDATE plans SET status='executing',todo_id=?,held_at=NULL,updated_at=? WHERE id=? AND version=? AND sha256=?`).run(child.id, at, p.id, c.planVersion!, c.planSha256!);
+            if (!changed.changes)
+                throw Error('stale plan');
+            // Effect and release share this transaction. A failure in either rolls back the new todo and transfer.
+            db.query(`UPDATE workspace_consumers SET state='released',result='complete',effect_todo_id=?,effect_payload_hash=?,released_at=?,updated_at=? WHERE id=?`).run(child.id,effectPayloadHash,at,at,c.id);
+            return child;
+        })();
+    },
+    workspaceConsumer: consumerById,
+    workspaceConsumerByRoot(root) {
+        const row = db.query(`SELECT id FROM workspace_consumers WHERE root_todo_id=? AND state!='released'`).get(root) as {
+            id: string;
+        } | null;
+        return row ? consumerById(row.id) : undefined;
+    },
+    reserveWorkspaceConsumer(input) {
+        try {
+            return db.transaction(() => {
+                if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.id) || input.id.length !== 36 || !Number.isSafeInteger(input.at) || input.at < 0 ||
+                    !isAbsolute(input.storageRoot) || resolve(input.storageRoot) !== input.storageRoot || input.storageRoot === '/' || input.storageRoot.includes('\0') ||
+                    ![input.rootTodoId, input.sourceTodoId, input.sourceGeneration, input.requestedTodoId].every(n => Number.isSafeInteger(n) && n > 0))
+                    throw Error('invalid consumer identity');
+                const previous = consumerById(input.id);
+                if (previous) {
+                    const keys = ['id', 'rootTodoId', 'sourceTodoId', 'sourceGeneration', 'requestedTodoId', 'requestedOrderId', 'kind', 'expectedSourceState', 'planId', 'planVersion', 'planSha256', 'storageRoot'] as const;
+                    if (!keys.every(k => previous[k] === input[k]))
+                        throw Error('contradictory consumer');
+                    return previous;
+                }
+                const c: WorkspaceConsumer = { ...input, state: 'reserved', createdAt: input.at, updatedAt: input.at };
+                const w = consumerSource(c), t = todoById(input.requestedTodoId);
+                if (!w || openConsumer(input.rootTodoId) || !t || t.folder !== w.projectFolder || (input.kind === 'reverify' && t.orderId !== input.requestedOrderId) || (t.lane === 'side' && t.laneKind === 'code'))
+                    throw Error('consumer source or request mismatch');
+                const ancestry = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION SELECT p.id,p.continuation_of FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT id FROM chain`).all(t.id) as {
+                    id: number;
+                }[];
+                if (!ancestry.some(a => a.id === w.rootTodoId))
+                    throw Error('consumer lineage mismatch');
+                const order = db.query(`SELECT source,folder,todo_id,finalization_todo_id FROM orders WHERE id=?`).get(input.requestedOrderId) as {
+                    source: string;
+                    folder: string;
+                    todo_id: number | null;
+                    finalization_todo_id: number | null;
+                } | null;
+                if (!order || order.source !== 'neo' || order.folder !== w.projectFolder || (input.kind==='reverify' && order.todo_id !== null && order.todo_id !== t.id))
+                    throw Error('consumer requires own-work order');
+                if (db.query(`WITH RECURSIVE lineage(id) AS (SELECT ? UNION SELECT t.id FROM project_todos t JOIN lineage l ON t.continuation_of=l.id) SELECT 1 FROM orders WHERE finalization_required=1 AND finalization_result IS NULL AND (finalization_workspace_root=? OR finalization_todo_id IN (SELECT id FROM lineage))`).get(w.rootTodoId, w.rootTodoId))
+                    throw Error('source finalization pending');
+                if (input.kind === 'reverify') {
+                    const claim = ledger.orderFacts(input.requestedOrderId).claim ?? ledger.latestClaim(input.requestedOrderId);
+                    if (!isReverifyEligible(t) || !claim || !['ready', 'no_change_needed'].includes(claim.status) || input.planId !== undefined || input.planVersion !== undefined || input.planSha256 !== undefined)
+                        throw Error('reverify ineligible');
+                }
+                else if (input.kind === 'plan-source') {
+                    const p = input.planId === undefined ? undefined : ledger.planById(input.planId);
+                    if (!p || !consumerPlanLink(c,w,p) || p.version !== input.planVersion || p.sha256 !== input.planSha256)
+                        throw Error('plan source mismatch');
+                }
+                else
+                    throw Error('invalid consumer kind');
+                if (![input.projectCapacity, input.hostCapacity].every(n => Number.isSafeInteger(n) && n > 0) || ![input.activeProjectRuns, input.activeHostRuns].every(n => Number.isSafeInteger(n) && n >= 0) || input.activeProjectRuns > input.activeHostRuns)
+                    throw Error('invalid consumer capacity');
+                const counts = db.query(`SELECT count(*) host,coalesce(sum(folder=?),0) project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(w.projectFolder) as {
+                    host: number;
+                    project: number;
+                };
+                if (counts.host + input.activeHostRuns >= input.hostCapacity || counts.project + input.activeProjectRuns >= input.projectCapacity)
+                    throw Error('consumer capacity');
+                db.query(`INSERT INTO workspace_consumers(id,root_todo_id,source_todo_id,source_generation,requested_todo_id,requested_order_id,kind,expected_source_state,plan_id,plan_version,plan_sha256,storage_root,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)`).run(input.id, input.rootTodoId, input.sourceTodoId, input.sourceGeneration, input.requestedTodoId, input.requestedOrderId, input.kind, input.expectedSourceState, input.planId ?? null, input.planVersion ?? null, input.planSha256 ?? null, input.storageRoot, input.at, input.at);
+                return consumerById(input.id)!;
+            })();
+        }
+        catch (e) {
+            return { refused: e instanceof Error ? e.message : String(e) };
+        }
+    },
+    activateWorkspaceConsumer(token, revision, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || !consumerSource(c) || (c.expectedSourceState === 'released' && consumerSource(c)?.importedSha !== revision) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) || ![40, 64].includes(revision.length) || (c.state !== 'reserved' && c.state !== 'active') || (c.revision !== undefined && c.revision !== revision))
+                return false;
+            db.query(`UPDATE workspace_consumers SET state='active',revision=?,updated_at=? WHERE id=?`).run(revision, at, c.id);
+            return true;
+        })();
+    },
+    beginWorkspaceConsumerFinalization(token, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || !['reserved', 'active', 'quarantined', 'finalizing'].includes(c.state) || (c.state === 'quarantined' && c.container))
+                return false;
+            db.query(`UPDATE workspace_consumers SET state='finalizing',updated_at=? WHERE id=?`).run(at, c.id);
+            return true;
+        })();
+    },
+    quarantineWorkspaceConsumer(token, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || c.state === 'released')
+                return false;
+            db.query(`UPDATE workspace_consumers SET state='quarantined',updated_at=? WHERE id=?`).run(at, c.id);
+            return true;
+        })();
+    },
+    releaseWorkspaceConsumer(token, result, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || !['complete', 'unavailable', 'cancelled'].includes(result))
+                return false;
+            if (c.state === 'released')
+                return c.result === result;
+            if (c.state !== 'finalizing' || c.container || (result === 'complete' && (!consumerSource(c) || !c.revision)))
+                return false;
+            if (result === 'complete') {
+                const t = todoById(c.requestedTodoId);
+                if (!t || (c.kind === 'reverify' && t.orderId !== c.requestedOrderId))
+                    return false;
+                if (c.kind === 'plan-source') {
+                    const p = ledger.planById(c.planId!);
+                    if (!p || p.version !== c.planVersion || p.sha256 !== c.planSha256 || !consumerPlanLink(c,consumerSource(c)!,p))
+                        return false;
+                }
+            }
+            db.query(`UPDATE workspace_consumers SET state='released',result=?,released_at=?,updated_at=? WHERE id=?`).run(result, at, at, c.id);
+            return true;
+        })();
+    },
+    reserveWorkspaceConsumerContainer(token, opId, name, at) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || !consumerSource(c) || !['reserved', 'active'].includes(c.state) || c.container || !validIdentity(opId) || !validIdentity(name))
+                return false;
+            db.query(`UPDATE workspace_consumers SET container_json=?,updated_at=? WHERE id=?`).run(JSON.stringify({ opId, name, state: 'reserved' }), at, c.id);
+            return true;
+        })();
+    },
+    transitionWorkspaceConsumerContainer(token, opId, expected, next, containerId) {
+        return db.transaction(() => {
+            const c = consumerToken(token), r = c?.container;
+            if (!c || c.state === 'released' || !r || r.opId !== opId || r.state !== expected || !containerEdges[expected]?.includes(next))
+                return false;
+            if (next !== 'removed' && next !== 'unknown' && (!consumerSource(c) || !['reserved', 'active'].includes(c.state)))
+                return false;
+            if (containerId !== undefined && (!validIdentity(containerId) || (r.containerId !== undefined && r.containerId !== containerId)))
+                return false;
+            const id = r.containerId ?? containerId;
+            if (['created', 'running'].includes(next) && !id)
+                return false;
+            db.query(`UPDATE workspace_consumers SET container_json=? WHERE id=?`).run(JSON.stringify({ ...r, state: next, ...(id ? { containerId: id } : {}) }), c.id);
+            return true;
+        })();
+    },
+    adoptWorkspaceConsumerContainerForCleanup(token, opId, expected, name, containerId) {
+      return db.transaction(() => {
+        const c = consumerToken(token), resource = c?.container;
+        if (!c || c.state === "released" || !resource || resource.opId !== opId || resource.name !== name ||
+            resource.state !== expected || (expected !== "reserved" && expected !== "unknown") ||
+            !validIdentity(containerId) || (resource.containerId !== undefined && resource.containerId !== containerId)) return false;
+        // Adoption conveys removal authority only. Close execution even when cleanup began before finalization.
+        const state = c.state === "reserved" || c.state === "active" ? "quarantined" : c.state;
+        db.query(`UPDATE workspace_consumers SET state=?,container_json=? WHERE id=?`).run(state,
+          JSON.stringify({ ...resource, state: "created", containerId }), c.id);
+        return true;
+      })();
+    },
+    clearWorkspaceConsumerContainer(token, opId) {
+        return db.transaction(() => {
+            const c = consumerToken(token);
+            if (!c || c.state === 'released' || c.container?.opId !== opId || c.container.state !== 'removed')
+                return false;
+            db.query(`UPDATE workspace_consumers SET container_json=NULL WHERE id=?`).run(c.id);
+            return true;
+        })();
+    },
+    listPendingWorkspaceConsumers(limit, after) {
+        if (!Number.isSafeInteger(limit) || limit < 1)
+            throw Error('invalid recovery limit');
+        const rows = (after ? db.query(`SELECT id FROM workspace_consumers WHERE state!='released' AND (updated_at>? OR (updated_at=? AND id>?)) ORDER BY updated_at,id LIMIT ?`).all(after.updatedAt, after.updatedAt, after.id, limit) : db.query(`SELECT id FROM workspace_consumers WHERE state!='released' ORDER BY updated_at,id LIMIT ?`).all(limit)) as {
+            id: string;
+        }[];
+        return rows.map(r => consumerById(r.id)!);
+    },
     reserveMainWorkspace(input) {
       try {
         return db.transaction(() => {
+          if(openConsumer(input.rootTodoId)) throw Error("workspace held by consumer");
           const old = db.query(`SELECT * FROM todo_workspaces WHERE root_todo_id = ?`).get(input.rootTodoId) as WorkspaceDbRow | null;
           if (old && (["reserved", "running", "finalizing", "quarantined"].includes(old.state) ||
             old.current_todo_id !== input.currentTodoId ||
@@ -2218,8 +2531,9 @@ export function openLedger(
             old.base_branch !== input.baseBranch ||
             old.base_sha !== input.baseSha))
             throw new Error("workspace already owned");
-          if (old && (old.container_json || old.pending_import_sha))
+          if (old && (old.container_json || old.pending_import_sha || old.order_id || old.next_todo_id))
             throw new Error("workspace has outstanding resources or import");
+          if(db.query(`SELECT 1 FROM orders WHERE finalization_required=1 AND finalization_result IS NULL AND (finalization_workspace_root=? OR finalization_todo_id=?)`).get(input.rootTodoId,input.currentTodoId)) throw Error('workspace finalization pending');
           const t = todoById(input.currentTodoId);
           const ancestry = db.query(`WITH RECURSIVE chain(id,continuation_of) AS (SELECT id,continuation_of FROM project_todos WHERE id=? UNION ALL SELECT p.id,p.continuation_of FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT id FROM chain`).all(input.currentTodoId) as Array<{
             id: number;
@@ -2240,7 +2554,7 @@ export function openLedger(
             p < 1 ||
             p > 65535))
             throw new Error("invalid todo ownership");
-          const counts = db.query(`SELECT count(*) AS host, sum(folder = ?) AS project FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL`).get(input.projectFolder) as {
+          const counts = db.query(`SELECT count(*) AS host, coalesce(sum(folder = ?),0) AS project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(input.projectFolder) as {
             host: number;
             project: number;
           };
@@ -2266,6 +2580,7 @@ export function openLedger(
           const bound = "workspace" in attempt ? attempt : undefined;
           const identity = bound?.workspace ?? attempt as WorkspaceAttempt;
           const row = workspaceByRoot(identity.rootTodoId);
+          if (openConsumer(identity.rootTodoId)) return false;
           if (!row || row.currentTodoId !== identity.currentTodoId ||
               row.generation !== identity.generation || row.state !== expected) return false;
           const wrongBoundOrder = bound && (bound.todoId !== identity.currentTodoId ||
@@ -2293,7 +2608,7 @@ export function openLedger(
     reserveWorkspaceContainer(attempt, opId, name, at) {
       return db.transaction(() => {
         const w = resourceWorkspace(attempt);
-        if (!w || w.container || w.pendingImportSha || !validIdentity(opId) || !validIdentity(name) || !["reserved", "running", "finalizing"].includes(w.state))
+        if (!w || openConsumer(w.rootTodoId) || w.container || w.pendingImportSha || !validIdentity(opId) || !validIdentity(name) || !["reserved", "running", "finalizing"].includes(w.state))
           return false;
         const container: WorkspaceContainer = {
           opId, name, state: "reserved", generation: w.generation, todoId: w.currentTodoId, expectedOrderId: attempt.expectedOrderId
@@ -2306,9 +2621,7 @@ export function openLedger(
       return db.transaction(() => {
         const w = resourceWorkspace(attempt);
         const c = w?.container;
-        const edges: Record<ContainerState, readonly ContainerState[]> = {
-          reserved: ["created", "removed", "unknown"], created: ["running", "removed", "unknown"], running: ["removed", "unknown"], unknown: ["created", "running", "removed"], removed: []
-        };
+        const edges = containerEdges;
         if (!w || !c || c.opId !== opId || c.state !== expected || !edges[expected]?.includes(next))
           return false;
         if (containerId !== undefined && (!validIdentity(containerId) || (c.containerId !== undefined && c.containerId !== containerId)))
@@ -2336,7 +2649,7 @@ export function openLedger(
     beginWorkspaceImport(attempt, expected, next, at) {
       return db.transaction(() => {
         const w = boundWorkspace(attempt);
-        if (!w ||
+        if (!w || openConsumer(w.rootTodoId) ||
           !["running", "finalizing", "quarantined"].includes(w.state) ||
           w.container ||
           !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(next) ||
@@ -2350,7 +2663,7 @@ export function openLedger(
     completeWorkspaceImport(attempt, sha, at) {
       return db.transaction(() => {
         const w = boundWorkspace(attempt);
-        if (!w || w.container || !["running", "finalizing", "quarantined"].includes(w.state))
+        if (!w || openConsumer(w.rootTodoId) || w.container || !["running", "finalizing", "quarantined"].includes(w.state))
           return false;
         if (!w.pendingImportSha)
           return w.importedSha === sha;
@@ -2402,47 +2715,20 @@ export function openLedger(
       })();
     },
     continueTodo(oldId, next, at, attempt) {
-      return db.transaction(() => {
-        const old = todoById(oldId);
-        if (!old)
-          throw new Error("missing todo");
-        if (old.folder !== next.folder || old.project !== next.project)
-          throw new Error("continuation must preserve project");
-        const ws = ledger.mainWorkspaceForTodo(oldId);
-        if (ws && (!attempt ||
-          ws.rootTodoId !== attempt.rootTodoId ||
-          ws.currentTodoId !== oldId ||
-          ws.currentTodoId !== attempt.currentTodoId ||
-          ws.generation !== attempt.generation ||
-          (ws.orderId !== undefined && old.orderId !== ws.orderId)))
-          throw new Error("stale workspace attempt");
-        const existing = db.query(`SELECT * FROM project_todos WHERE continuation_of=?`).get(oldId) as TodoDbRow | null;
-        if (existing) {
-          const expected = {
-            ...next, execution: next.execution ?? "auto"
-          };
-          const actual = mapTodoRow(existing);
-          for (const [key, value] of Object.entries(expected))
-            if (JSON.stringify(actual[key as keyof TodoRow]) !== JSON.stringify(value))
-              throw new Error("contradictory continuation");
-          return actual;
-        }
-        const child = addTodo(next, at);
-        db.query(`UPDATE project_todos SET continuation_of=? WHERE id=?`).run(oldId, child.id);
-        db.query(`UPDATE dispatch_batch_members SET current_todo_id=? WHERE current_todo_id=?`).run(child.id, oldId);
-        if (ws)
-          db.query(`UPDATE todo_workspaces SET next_todo_id=?,updated_at=? WHERE root_todo_id=?`).run(child.id, at, ws.rootTodoId);
-        return todoById(child.id)!;
-      })();
+      return db.transaction(()=>continueTodo(oldId,next,at,attempt))();
     },
     requireTodoFinalization(attempt, _at) {
-      const workspace = ledger.mainWorkspaceForTodo(attempt.todoId);
-      if (workspace && (!attempt.workspace || attempt.workspace.currentTodoId !== attempt.todoId || !matchesAttempt(attempt.workspace, attempt.orderId, false)))
-        return false;
-      if (attempt.workspace && (!workspace || attempt.workspace.currentTodoId !== attempt.todoId))
-        return false;
-      const r = db.query(`UPDATE orders SET finalization_todo_id=?, finalization_required=1, finalization_workspace_root=?, finalization_workspace_generation=? WHERE id=? AND (finalization_todo_id IS NULL OR (finalization_todo_id=? AND finalization_workspace_root IS ? AND finalization_workspace_generation IS ?)) AND finalization_result IS NULL`).run(attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null, attempt.orderId, attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null);
-      return r.changes > 0;
+        return db.transaction(() => {
+            const workspace = ledger.mainWorkspaceForTodo(attempt.todoId);
+            if (workspace && openConsumer(workspace.rootTodoId))
+                return false;
+            if (workspace && (!attempt.workspace || attempt.workspace.currentTodoId !== attempt.todoId || !matchesAttempt(attempt.workspace, attempt.orderId, false)))
+                return false;
+            if (attempt.workspace && (!workspace || attempt.workspace.currentTodoId !== attempt.todoId))
+                return false;
+            const r = db.query(`UPDATE orders SET finalization_todo_id=?, finalization_required=1, finalization_workspace_root=?, finalization_workspace_generation=? WHERE id=? AND (finalization_todo_id IS NULL OR (finalization_todo_id=? AND finalization_workspace_root IS ? AND finalization_workspace_generation IS ?)) AND finalization_result IS NULL`).run(attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null, attempt.orderId, attempt.todoId, attempt.workspace?.rootTodoId ?? null, attempt.workspace?.generation ?? null);
+            return r.changes > 0;
+        })();
     },
     finalizeTodoAttempt(attempt, result, at) {
       return db.transaction(() => {
@@ -2529,7 +2815,7 @@ export function openLedger(
         // Preparation has no order/verification lifetime. Never use this path
         // to retire a bound attempt or to transfer a continuation's identity.
         const w = workspaceByRoot(attempt.rootTodoId);
-        if (!w || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation ||
+        if (!w || openConsumer(w.rootTodoId) || w.currentTodoId !== attempt.currentTodoId || w.generation !== attempt.generation ||
             w.state !== expected || (expected !== "reserved" && expected !== "quarantined") ||
             (disposition !== "retained" && disposition !== "released") ||
             w.orderId !== undefined || w.container || w.pendingImportSha || w.nextTodoId !== undefined) return false;
@@ -2551,7 +2837,7 @@ export function openLedger(
     settleWorkspaceAttempt(attempt, disposition, at) {
       return db.transaction(() => {
         const w = workspaceByRoot(attempt.workspace.rootTodoId);
-        if (!w ||
+        if (!w || openConsumer(w.rootTodoId) ||
           w.currentTodoId !== attempt.todoId ||
           w.currentTodoId !== attempt.workspace.currentTodoId ||
           w.generation !== attempt.workspace.generation ||
@@ -2598,6 +2884,7 @@ export function openLedger(
           }>;
           if (chain.at(-1)?.id !== member.rootTodoId || JSON.stringify(out.todoIds) !== JSON.stringify(chain.map(c => c.id).reverse()))
             return false;
+          if(openConsumer(member.rootTodoId)) return false;
           const ws = workspaceByRoot(member.rootTodoId);
           if (ws && (["reserved", "running", "finalizing", "quarantined"].includes(ws.state) || ws.nextTodoId !== undefined))
             return false;
@@ -4320,20 +4607,27 @@ export function openLedger(
       return rows.map(mapTodoRow);
     },
     updateTodo(id, patch) {
-      const cols: Record<string, string> = {
-        status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
-        attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
-        lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes", acceptance: "acceptance",
-      };
-      const sets = Object.entries(patch)
-        .filter(([k, v]) => k in cols && v !== undefined)
-        .map(([k, v]): [string, unknown] => [k, (k === "sizeUp" || k === "passes" || k === "acceptance") && v !== null ? JSON.stringify(v) : v]);
-      if (sets.length === 0) return;
-      db.query(`UPDATE project_todos SET ${sets.map(([k]) => `${cols[k]} = ?`).join(", ")} WHERE id = ?`).run(
-        ...sets.map(([, v]) => v as string | number | null),
-        id,
-      );
-      if (patch.status === "done" || patch.status === "cancelled") pruneTodos();
+        return db.transaction(() => {
+            const ws = ledger.mainWorkspaceForTodo(id), current = todoById(id);
+            if (ws && openConsumer(ws.rootTodoId) && ((patch.orderId !== undefined && patch.orderId !== current?.orderId) || patch.status === 'running' || patch.status === 'retry' || patch.status === 'queued'))
+                throw Error('workspace held by consumer');
+            const cols: Record<string, string> = {
+                status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
+                attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
+                lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes", acceptance: "acceptance",
+            };
+            const sets = Object.entries(patch)
+                .filter(([k, v]) => k in cols && v !== undefined)
+                .map(([k, v]): [
+                string,
+                unknown
+            ] => [k, (k === "sizeUp" || k === "passes" || k === "acceptance") && v !== null ? JSON.stringify(v) : v]);
+            if (sets.length === 0)
+                return;
+            db.query(`UPDATE project_todos SET ${sets.map(([k]) => `${cols[k]} = ?`).join(", ")} WHERE id = ?`).run(...sets.map(([, v]) => v as string | number | null), id);
+            if (patch.status === "done" || patch.status === "cancelled")
+                pruneTodos();
+        })();
     },
     openDecisionsForOrder(orderId) {
       const rows = db
