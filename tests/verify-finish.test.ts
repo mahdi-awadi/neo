@@ -75,7 +75,7 @@ test("AC 1.3.4: a non-success claim closes with no verification", async () => {
   r.state.claim = claim("failed");
   expect(await r.finish.atSettle()).toBeUndefined();
   expect(r.inputs).toHaveLength(0);
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "failed" });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "failed" });
 });
 
 test("AC 1.4.4: a failing check sends failureBrief attempt 1 of 2, then 2 of 2, then closes failed", async () => {
@@ -89,7 +89,7 @@ test("AC 1.4.4: a failing check sends failureBrief attempt 1 of 2, then 2 of 2, 
   expect(b?.brief).toContain("attempt 2 of 2");
   expect(await r.finish.atSettle()).toBeUndefined();
   expect(r.inputs).toHaveLength(3);
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "failed", reason: "check failed: test" });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "failed", reason: "check failed: test" });
 });
 
 test("a worker-fixable blocked result is retried; a policy block is not", async () => {
@@ -102,7 +102,7 @@ test("a worker-fixable blocked result is retried; a policy block is not", async 
   const u = rig([ver({ result: "unavailable", reason: "git down" })]);
   u.state.claim = claim();
   expect(await u.finish.atSettle()).toBeUndefined();
-  expect(u.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "blocked", unavailable: true });
+  expect((await u.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "blocked", unavailable: true });
 });
 
 test("AC 1.4.8: HEAD moved → one more verification at the new HEAD; moving again → stale", async () => {
@@ -111,7 +111,7 @@ test("AC 1.4.8: HEAD moved → one more verification at the new HEAD; moving aga
   r.state.heads = ["aaaaaaa1", "bbbbbbb2", "ccccccc3"]; // start, after verify 1 (moved), after verify 2 (moved again)
   expect(await r.finish.atSettle()).toBeUndefined();
   expect(r.inputs.map((x) => x.trigger)).toEqual(["settle", "stale"]);
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "stale" });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "stale" });
 });
 
 test("a result that ends while a turn is in flight is kept but not acted on", async () => {
@@ -124,10 +124,17 @@ test("a result that ends while a turn is in flight is kept but not acted on", as
 
 test("busy is true while a verification runs", async () => {
   let release!: () => void;
-  const r = rig([() => new Promise<Verification>((res) => (release = () => res(ver())))]);
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const r = rig([() => new Promise<Verification>((res) => {
+    release = () => res(ver());
+    entered();
+  })]);
   r.state.claim = claim();
   expect(r.finish.busy()).toBe(false);
   const p = r.finish.atSettle();
+  expect(r.finish.busy()).toBe(true);
+  await started;
   expect(r.finish.busy()).toBe(true);
   release();
   await p;
@@ -139,25 +146,25 @@ test("a verify that throws fails closed: no follow-up, no pass", async () => {
   r.state.claim = claim();
   expect(await r.finish.atSettle()).toBeUndefined();
   expect(r.finish.busy()).toBe(false);
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "blocked", reason: "not verified" });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "blocked", reason: "not verified" });
 });
 
 test("a pass at the head gives ready; the end returns claim, last and head", async () => {
   const r = rig([ver({ evidence: [{ kind: "check", name: "t", source: "engine", ok: true }] })]);
   r.state.claim = claim();
   await r.finish.atSettle();
-  const e = r.finish.end({ kind: "settled" });
+  const e = (await r.finish.end({ kind: "settled" }));
   expect(e.verdict).toMatchObject({ verdict: "ready", reason: "1 checks passed at aaaaaaa" });
   expect(e.claim?.status).toBe("ready");
   expect(e.last?.result).toBe("pass");
   expect(e.headSha).toBe("aaaaaaa1");
 });
 
-test("end: a cut run with a pass at the head and a clean tree keeps the claim; a dirty tree is blocked", () => {
+test("end: a cut run with a pass at the head and a clean tree keeps the claim; a dirty tree is blocked", async () => {
   const r = rig([ver()]);
   r.state.claim = claim();
-  expect(r.finish.end({ kind: "cut", failure: "stall" }).verdict).toMatchObject({ verdict: "blocked" });
-  expect(r.finish.end({ kind: "no_task_end", why: "delivered" }).verdict).toBeUndefined();
+  expect((await r.finish.end({ kind: "cut", failure: "stall" })).verdict).toMatchObject({ verdict: "blocked" });
+  expect((await r.finish.end({ kind: "no_task_end", why: "delivered" })).verdict).toBeUndefined();
 });
 
 // --- the Stop hook (AC 1.6.2 to 1.6.5) ---
@@ -185,7 +192,7 @@ test("AC 1.6.3: after maxContinues blocks it lets the turn stop; the settle veri
   expect(await r.finish.atStop({ backgroundTasks: 0, stopHookActive: true })).toBeUndefined();
   expect(r.inputs).toHaveLength(2); // the cap is checked before verifying
   expect(await r.finish.atSettle()).toBeUndefined(); // the Stop hook owns retries: no verification_failed follow-up
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "failed" });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "failed" });
 });
 
 test("AC 1.6.4: an internal error returns undefined, records stop_hook_error, and the settle verification fails closed", async () => {
@@ -195,7 +202,7 @@ test("AC 1.6.4: an internal error returns undefined, records stop_hook_error, an
   expect(r.events.find(([k]) => k === "stop_hook_error")?.[1]).toMatchObject({ error: "boom" });
   const s = await r.finish.atSettle();
   expect(s?.why).toBe("verification_failed"); // the hook is broken, so settle keeps its own retries
-  expect(r.finish.end({ kind: "settled" }).verdict?.verdict).not.toBe("ready");
+  expect((await r.finish.end({ kind: "settled" })).verdict?.verdict).not.toBe("ready");
 });
 
 test("AC 1.6.5: atSettle passes the same head to the hub, which reuses its cached row (one verify call per trigger)", async () => {
@@ -215,7 +222,7 @@ test("observe: atSettle is undefined at once; end returns the background verific
   expect(await r.finish.atSettle()).toBeUndefined();
   expect(await r.finish.atStop({ backgroundTasks: 0, stopHookActive: false })).toBeUndefined();
   expect(r.inputs).toHaveLength(0);
-  const e = r.finish.end({ kind: "settled" });
+  const e = (await r.finish.end({ kind: "settled" }));
   expect(e.verdict).toBeUndefined();
   const o = await e.observe;
   expect(r.inputs[0]?.trigger).toBe("observe");
@@ -224,17 +231,17 @@ test("observe: atSettle is undefined at once; end returns the background verific
 
 test("observe: no claim → verdict unreported with no verification; no_task_end → nothing", async () => {
   const r = rig([ver()], { mode: "observe" });
-  const o = await r.finish.end({ kind: "settled" }).observe;
+  const o = await (await r.finish.end({ kind: "settled" })).observe;
   expect(o?.verdict).toMatchObject({ verdict: "unreported" });
   expect(r.inputs).toHaveLength(0);
   const n = rig([ver()], { mode: "observe" });
-  expect(n.finish.end({ kind: "no_task_end", why: "delivered" }).observe).toBeUndefined();
+  expect((await n.finish.end({ kind: "no_task_end", why: "delivered" })).observe).toBeUndefined();
 });
 
 test("observe: a verification that throws resolves with no verdict (never a pass)", async () => {
   const r = rig([new Error("x")], { mode: "observe" });
   r.state.claim = claim();
-  const o = await r.finish.end({ kind: "settled" }).observe;
+  const o = await (await r.finish.end({ kind: "settled" })).observe;
   expect(o?.verdict).toMatchObject({ verdict: "blocked" });
 });
 
@@ -249,14 +256,14 @@ test("finding 7: a settled success with an unreadable HEAD is blocked + unavaila
   r.state.claim = claim();
   r.state.heads = [undefined as unknown as string];
   await r.finish.atSettle();
-  expect(r.finish.end({ kind: "settled" }).verdict).toMatchObject({ verdict: "blocked", reason: expect.stringContaining("HEAD unreadable"), unavailable: true });
+  expect((await r.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "blocked", reason: expect.stringContaining("HEAD unreadable"), unavailable: true });
 });
 
 test("finding 6: observe pins the end head and tree for the background verification", async () => {
   const r = rig([ver()], { mode: "observe" });
   r.state.claim = claim();
   r.state.heads = ["eeeeeee5"];
-  const end = r.finish.end({ kind: "settled" });
+  const end = (await r.finish.end({ kind: "settled" }));
   await end.observe;
   expect(r.inputs[0]).toMatchObject({ trigger: "observe", endHead: "eeeeeee5", endClean: true });
 });

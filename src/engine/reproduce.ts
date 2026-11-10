@@ -12,7 +12,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { causeLine } from "./cause";
 import { parseDiff } from "./diff-lint";
 import type { Evidence } from "./verdict";
-import type { ProducerOut, VerifyGit, VerifyInput } from "./verify";
+import type { Awaitable, ProducerOut, VerifyGit, VerifyInput } from "./verify";
 import type { VerifyCfg } from "./verify-cfg";
 import type { ReproduceSpec, ResolvedPolicy } from "./verify-policy";
 
@@ -139,7 +139,7 @@ export interface ReproduceCtx {
   execOut(name: string, argv: string[], timeoutMs: number | undefined, cwd: string): Promise<{ ev: Evidence; output: string }>;
   /** A worktree at `sha` with the frozen policy files written over it and the frozen setup run there. */
   prepare(sha: string, key: string): Promise<{ ok: true; path: string; evidence: Evidence[] } | { ok: false; reason: string; evidence: Evidence[] }>;
-  release(path: string): void;
+  release(path: string): Awaitable<void>;
 }
 
 function firstErrorLine(output: string): string {
@@ -179,7 +179,7 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
     const classifier = classifierFor(spec, ctx.cfg.bug);
 
     // 3. Test-only change.
-    const diff = ctx.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, ctx.testGlobs.map((g) => `:(glob)${g}`), true);
+    const diff = await ctx.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, ctx.testGlobs.map((g) => `:(glob)${g}`), true);
     if (diff === undefined) return unavailable("cannot read the test-only diff");
     const { files } = testOnlyChange(diff);
     if (files.length === 0) return blocked(`missing evidence: no regression test in the change (test paths: ${ctx.testGlobs.join(", ")})`);
@@ -213,7 +213,12 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
     };
 
     // 5. Control run: the test files that already exist at the base must pass there.
-    const present = ctx.cfg.bug.controlRun ? files.filter((f) => ctx.git.show(ctx.input.folder, ctx.baseSha, f) !== undefined) : [];
+    const present: string[] = [];
+    if (ctx.cfg.bug.controlRun) {
+      for (const file of files) {
+        if (await ctx.git.show(ctx.input.folder, ctx.baseSha, file) !== undefined) present.push(file);
+      }
+    }
     if (ctx.cfg.bug.controlRun) {
       if (present.length > 0) {
         const r = await runOnce("control", basePath, present, "pass");
@@ -224,7 +229,7 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
     }
 
     // 6. Apply the test-only diff.
-    if (!ctx.git.apply(basePath, diff)) return unavailable("the test-only change does not apply at the base commit");
+    if (!await ctx.git.apply(basePath, diff)) return unavailable("the test-only change does not apply at the base commit");
 
     // 7. Experiment on base.
     const runs = Math.max(1, ctx.cfg.bug.reproRuns);
@@ -260,7 +265,7 @@ export async function reproduce(ctx: ReproduceCtx): Promise<ProducerOut> {
   } finally {
     // 10. The base worktree always goes.
     if (basePath !== undefined) {
-      try { ctx.release(basePath); } catch { /* verify's finally and the boot sweep catch the rest */ }
+      try { await ctx.release(basePath); } catch { /* verify's finally and the boot sweep catch the rest */ }
     }
   }
 }

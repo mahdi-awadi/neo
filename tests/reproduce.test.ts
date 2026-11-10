@@ -441,3 +441,46 @@ describe("reproduce: JUnit", () => {
 });
 
 afterEach(() => {});
+
+// W8's container-backed Git adapter is asynchronous; reproduction must use the same seam.
+test("reproduction awaits async Git apply refusal and cleanup", async () => {
+  const h = harness();
+  h.ctx.git = {
+    ...h.ctx.git,
+    diff: async () => DIFF_NEW,
+    show: async () => undefined,
+    apply: async () => false,
+  };
+  h.ctx.release = async (path) => { await Promise.resolve(); h.released.push(path); };
+  const out = await reproduce(h.ctx);
+  expect(out.unavailable).toBe("reproduction: the test-only change does not apply at the base commit");
+  expect(h.calls).toHaveLength(0);
+  expect(h.released).toEqual(["/wt-base"]);
+});
+
+test("reproduction awaits async control facts and release before returning evidence", async () => {
+  const h = harness({ diff: DIFF_MOD, baseHas: ["tests/r.test.ts"], runs: [PASS, FAIL, FAIL, PASS, PASS] });
+  const original = h.ctx.git;
+  h.ctx.git = {
+    ...original,
+    diff: async (...args) => original.diff(...args),
+    show: async (...args) => original.show(...args),
+    apply: async (...args) => original.apply(...args),
+  };
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const removed = new Promise<void>((resolve) => { release = resolve; });
+  h.ctx.release = async (path) => { entered(); await removed; h.released.push(path); };
+  let finished = false;
+  const pending = reproduce(h.ctx).then((result) => { finished = true; return result; });
+  await started;
+  expect(finished).toBe(false);
+  expect(h.released).toEqual([]);
+  release();
+  const out = await pending;
+  expect(out.unavailable).toBeUndefined();
+  expect(out.blocked).toBeUndefined();
+  expect(out.evidence.at(-1)).toMatchObject({ name: "reproduced", ok: true });
+  expect(h.calls.map((call) => call.name)).toEqual(["control", "base-1", "base-2", "head-1", "head-2"]);
+  expect(h.released).toEqual(["/wt-base"]);
+});

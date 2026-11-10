@@ -12,7 +12,7 @@ import { REPORT_FINISH } from "./brief-sections";
 import type { LaneKind } from "./lanes";
 import type { OrderSize } from "./order-size";
 import { assignVerdict, type Claim, type OrderVerdict, type RunEnd, type Verification, type VerificationTrigger, type WorkKind } from "./verdict";
-import { failureBrief } from "./verify";
+import { failureBrief, type Awaitable } from "./verify";
 import type { VerifyHub } from "./verify-hub";
 import type { Frozen } from "./verify-policy";
 
@@ -47,16 +47,16 @@ export interface VerifyFinish {
   busy(): boolean;
   /** After the run. Enforce: the verdict from the last verification. Observe: starts the background
    *  verification and returns its promise. */
-  end(run: RunEnd): {
+  end(run: RunEnd): Promise<{
     verdict?: VerifyFinishVerdict;
     claim?: Claim; last?: Verification; headSha?: string;
     observe?: Promise<{ verdict?: VerifyFinishVerdict; last?: Verification }>;
-  };
+  }>;
 }
 
 export interface VerifyFinishDeps {
   hub: VerifyHub;
-  headOf: (folder: string) => string | undefined;
+  headOf: (folder: string) => Awaitable<string | undefined>;
   /** Dispatch's facts at call time: a reason the finish must not act (wrap-up sent, draining, checkpoint
    *  armed, plan watch, blocked on the operator, an open decision of this order). */
   skip: () => RunEnd | undefined;
@@ -98,6 +98,14 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
   let stopErrored = false;
   let last: Verification | undefined;
 
+  // Revision reads may use the isolated asynchronous Git adapter. They are work too:
+  // hold the same busy signal as verification so dispatch's stall clock cannot expire mid-read.
+  async function readHead(): Promise<string | undefined> {
+    running++;
+    try { return await deps.headOf(order.folder); }
+    finally { running--; }
+  }
+
   /** One verification through the hub. Counted as busy while it runs. A throw is turned into undefined
    *  (the caller treats "no verification" as not verified). */
   async function runVerify(trigger: VerificationTrigger, claim: Claim, pin?: { endHead: string; endClean: boolean }): Promise<Verification | undefined> {
@@ -138,12 +146,12 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
         }
         if (!isSuccess(claim)) return undefined;
 
-        deps.event("verify_started", { headSha: deps.headOf(order.folder) ?? "", claim: claim as unknown as Record<string, unknown> });
+        deps.event("verify_started", { headSha: await readHead() ?? "", claim: claim as unknown as Record<string, unknown> });
         let v = await runVerify("settle", claim);
         if (!v) return undefined;
         // The head moved while it verified: verify the new head, up to staleRetries; still moving → close (stale).
         for (let n = 0; v.result === "pass" && n < hub.cfg().staleRetries; n++) {
-          const now = deps.headOf(order.folder);
+          const now = await readHead();
           if (!now || now === v.headSha) break;
           const again = await runVerify("stale", claim);
           if (!again) return undefined;
@@ -183,9 +191,9 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
 
     busy: () => running > 0,
 
-    end(run) {
+    async end(run) {
       const claim = hub.latestClaim(order.id);
-      const headNow = deps.headOf(order.folder);
+      const headNow = await readHead();
       const treeClean = deps.treeClean?.(order.folder) === true;
       // A settled success with no readable HEAD cannot be tied to a revision: never `ready` (fail closed).
       const headUnreadable = (l: Verification | undefined): VerifyFinishVerdict | undefined =>

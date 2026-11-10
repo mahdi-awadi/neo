@@ -170,14 +170,14 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
     if (!suite) return { evidence: [] }; // no suite: the profile would not have asked for it; nothing to prove
     const root = join(ctx.cfg.heldOut.root, HELD_OUT_WORK);
     const key = `ho-${ctx.input.orderId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24) || "x"}-${Date.now().toString(36)}${(++heldSeq).toString(36)}`;
-    const made = d.git.worktreeAdd(ctx.input.repoFolder, ctx.baseSha, root, key);
+    const made = await d.git.worktreeAdd(ctx.input.repoFolder, ctx.baseSha, root, key);
     if ("error" in made) return unavailable(`held-out: cannot make the worktree: ${made.error}`);
     try {
       const excludes = (ctx.policy?.paths.tests ?? []).map((g) => `:(exclude,glob)${g}`);
       // Full context: `git apply` needs it to place a hunk in a MODIFIED file.
-      const patch = d.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, [".", ...excludes], true);
+      const patch = await d.git.diff(ctx.input.folder, ctx.baseSha, ctx.head, [".", ...excludes], true);
       if (patch === undefined) return unavailable("held-out: cannot read the code-only patch");
-      if (patch !== "" && !d.git.apply(made.path, patch)) return unavailable("held-out: the code-only patch does not apply at the base commit");
+      if (patch !== "" && !await d.git.apply(made.path, patch)) return unavailable("held-out: the code-only patch does not apply at the base commit");
       if (suite.overlayDir) {
         try {
           cpSync(suite.overlayDir, made.path, { recursive: true, force: true });
@@ -194,7 +194,7 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
       }
       return { evidence };
     } finally {
-      try { d.git.worktreeRemove(ctx.input.repoFolder, made.path); } catch { /* the boot sweep removes what is left */ }
+      try { await d.git.worktreeRemove(ctx.input.repoFolder, made.path); } catch { /* the boot sweep removes what is left */ }
     }
   };
 }

@@ -2361,7 +2361,11 @@ export async function dispatchToProject(
           : deps.ledger.openDecisionsForOrder(order.id).length > 0
             ? { kind: "no_task_end", why: "decision_open" }
             : good ? { kind: "settled" } : { kind: "cut", failure: failure ?? "error" };
-    const vEnd = finish ? faults.guard("dispatch.verifyEnd", () => finish.end(runEnd), { folder }) : undefined;
+    const pendingVerifyEnd = finish ? faults.guard("dispatch.verifyEnd", () => finish.end(runEnd), { folder }) : undefined;
+    const vEnd = await pendingVerifyEnd?.catch((error) => {
+      faults.report("dispatch.verifyEnd", error, { folder });
+      return undefined;
+    });
     // Fail closed: a verifying order whose finish could not be made or ended never reads as verified.
     const verifyFault = verifying && !vEnd && verifyMode === "enforce" && runEnd.kind !== "no_task_end";
     const enforceVerdict =

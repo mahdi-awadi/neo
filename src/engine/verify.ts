@@ -75,21 +75,23 @@ export interface CellInput { consumer: string; folder: string; sha: string; api:
 /** The result of `checkTrailers` over the run's own, unpushed, non-merge commits. */
 export interface TrailerCheck { ok: string[]; carried: string[]; missing: string[] }
 
+export type Awaitable<T> = T | Promise<T>;
+
 export interface VerifyGit {
-  head(folder: string): string | undefined;
+  head(folder: string): Awaitable<string | undefined>;
   /** Uncommitted paths minus `verify.scratchGlobs`; undefined when git cannot say. */
-  dirtyOwn(folder: string): string[] | undefined;
+  dirtyOwn(folder: string): Awaitable<string[] | undefined>;
   /** `base...head` at `-U0` (lint); with `full` a `base head` diff with full context, for `git apply`. */
-  diff(folder: string, base: string, head: string, pathspec?: string[], full?: boolean): string | undefined;
-  isAncestor(folder: string, a: string, b: string): boolean;
+  diff(folder: string, base: string, head: string, pathspec?: string[], full?: boolean): Awaitable<string | undefined>;
+  isAncestor(folder: string, a: string, b: string): Awaitable<boolean>;
   /** `git show <sha>:<path>`; undefined when absent. */
-  show(folder: string, sha: string, path: string): string | undefined;
+  show(folder: string, sha: string, path: string): Awaitable<string | undefined>;
   /** A detached worktree of `repoFolder` at `sha` under `root`, named from `key`. */
-  worktreeAdd(repoFolder: string, sha: string, root: string, key: string): { path: string } | { error: string };
+  worktreeAdd(repoFolder: string, sha: string, root: string, key: string): Awaitable<{ path: string } | { error: string }>;
   /** `--force` removal; true when it is gone. */
-  worktreeRemove(repoFolder: string, path: string): boolean;
+  worktreeRemove(repoFolder: string, path: string): Awaitable<boolean>;
   /** `git apply --binary` of `patch` in `worktree`. */
-  apply(worktree: string, patch: string): boolean;
+  apply(worktree: string, patch: string): Awaitable<boolean>;
 }
 
 /** What an evidence producer sees. `exec` runs one engine command in the worktree like a check. */
@@ -107,7 +109,7 @@ export interface ProducerCtx {
    *  `verify` removes it at the end if the producer did not (`release`). */
   prepare(sha: string, key: string): Promise<{ ok: true; path: string; evidence: Evidence[] } | { ok: false; reason: string; evidence: Evidence[] }>;
   /** Force-remove a worktree made by `prepare`. */
-  release(path: string): void;
+  release(path: string): Awaitable<void>;
 }
 export interface ProducerOut {
   evidence: Evidence[];
@@ -119,7 +121,7 @@ export interface ProducerOut {
   /** Acceptance item ids whose auto check passed (the caller writes the engine passes). */
   acceptancePasses?: string[];
   /** Run by verify() only after an OVERALL pass (e.g. delete the capture inbox). */
-  cleanup?: () => void;
+  cleanup?: () => Awaitable<void>;
 }
 export type EvidenceProducer = (ctx: ProducerCtx) => Promise<ProducerOut>;
 export type ProducerKind = Exclude<RequiredKind, "checks">;
@@ -128,7 +130,7 @@ export interface VerifyDeps {
   cfg: VerifyCfg;
   run: typeof runCommand;
   git: VerifyGit;
-  policyAtHead: (folder: string, sha: string) => PolicyRead; // for drift lint
+  policyAtHead: (folder: string, sha: string) => Awaitable<PolicyRead>; // for drift lint
   /** A held-out suite exists for the project (profile step 4). */
   heldOutAvailable?: (project: string) => boolean;
   producers?: Partial<Record<ProducerKind, EvidenceProducer>>;
@@ -189,7 +191,7 @@ function gitBig(cfg: Pick<VerifyCfg, "gitTimeoutMs" | "gitMaxBytes">, folder: st
   }
 }
 
-export function realVerifyGit(cfg: VerifyCfg): VerifyGit {
+export function realVerifyGit(cfg: VerifyCfg) {
   return {
     head: (folder) => git(folder, ["rev-parse", "HEAD"])?.trim() || undefined,
     dirtyOwn(folder) {
@@ -209,7 +211,7 @@ export function realVerifyGit(cfg: VerifyCfg): VerifyGit {
     worktreeAdd: (repo, sha, root, key) => createDetachedWorktree(repo, sha, root, key, gitWrite),
     worktreeRemove: (repo, path) => removeWorktree(repo, path, { force: true }, gitWrite),
     apply: (worktree, patch) => gitBig(cfg, worktree, ["apply", "--binary", "-"], patch) !== undefined,
-  };
+  } satisfies VerifyGit;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -251,18 +253,18 @@ function scriptsOf(text: string | undefined): Record<string, unknown> {
 }
 
 /** Policy changes between the frozen policy and the revision (policyDiff lines, plus the package.json scripts a command uses). */
-function policyChangesOf(i: VerifyInput, d: VerifyDeps, frozen: ResolvedPolicy | undefined, base: string, head: string): string[] {
+async function policyChangesOf(i: VerifyInput, d: VerifyDeps, frozen: ResolvedPolicy | undefined, base: string, head: string): Promise<string[]> {
   if (!frozen) return [];
   const out: string[] = [];
-  const at = d.policyAtHead(i.folder, head);
+  const at = await d.policyAtHead(i.folder, head);
   if (at.kind === "ok") out.push(...policyDiff(frozen, at.policy));
   else if (at.kind === "none") out.push("file .neo/checks.json removed");
   else out.push(`file .neo/checks.json invalid: ${at.error}`);
   const aliases = new Set<string>();
   for (const c of [...frozen.setup, ...frozen.checks, ...frozen.groups.migration, ...frozen.groups.contract]) if (c.alias) aliases.add(c.alias);
   if (aliases.size > 0) {
-    const before = scriptsOf(d.git.show(i.folder, base, "package.json"));
-    const after = scriptsOf(d.git.show(i.folder, head, "package.json"));
+    const before = scriptsOf(await d.git.show(i.folder, base, "package.json"));
+    const after = scriptsOf(await d.git.show(i.folder, head, "package.json"));
     for (const a of [...aliases].sort()) if (before[a] !== after[a]) out.push(`package.json scripts.${a}`);
   }
   return out;
@@ -299,7 +301,7 @@ interface State {
   /** Extra worktrees made by `prepare`; removed in `verify`'s finally if still there. */
   extraWts: Set<string>;
   /** The claim and the capture inbox at the start: part of the cache key (a fixed inbox must not replay a block). */
-  inputSig: string; cleanups: Array<() => void>;
+  inputSig: string; cleanups: Array<() => Awaitable<void>>;
 }
 
 const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract", "trailers"];
@@ -321,15 +323,15 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
     out = { result: "unavailable", reason: `internal error: ${e instanceof Error ? e.message : String(e)}` };
   } finally {
     if (s.wt) {
-      try { d.git.worktreeRemove(i.repoFolder, s.wt); } catch { /* the sweep at boot removes what is left */ }
+      try { await d.git.worktreeRemove(i.repoFolder, s.wt); } catch { /* the sweep at boot removes what is left */ }
     }
     for (const w of s.extraWts) {
-      try { d.git.worktreeRemove(i.repoFolder, w); } catch { /* the sweep at boot removes what is left */ }
+      try { await d.git.worktreeRemove(i.repoFolder, w); } catch { /* the sweep at boot removes what is left */ }
     }
     release?.();
   }
   if (s.cached) return s.cached;
-  if (out.result === "pass") for (const c of s.cleanups) { try { c(); } catch { /* a leftover is a scratch path */ } }
+  if (out.result === "pass") for (const c of s.cleanups) { try { await c(); } catch { /* a leftover is a scratch path */ } }
   const v: VerifyOutcome = {
     orderId: i.orderId, trigger: i.trigger, workKind: i.workKind, required: s.required,
     result: out.result, reason: out.reason, evidence: s.evidence, findings: s.findings,
@@ -398,12 +400,12 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
 
   // 2. HEAD and the tree.
   // Observe pins the end state (`endHead`, `endClean`): the live folder is not read again.
-  const head = i.endHead ?? d.git.head(i.folder);
+  const head = i.endHead ?? await d.git.head(i.folder);
   if (!head) return unavailable(`cannot read HEAD of ${i.folder}`);
   s.head = head;
   if (i.endClean === false) return blocked("uncommitted changes at the end of the run");
   if (i.endClean === undefined && i.ownPaths) {
-    const dirty = d.git.dirtyOwn(i.folder);
+    const dirty = await d.git.dirtyOwn(i.folder);
     if (dirty === undefined) return unavailable("cannot read the working tree state");
     const own = i.ownPaths;
     const mine = dirty.filter((p) => own.some((o) => p === o || p.endsWith(`/${o}`) || o.endsWith(`/${p}`)));
@@ -413,9 +415,9 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   // 3. Diff, profile, lint.
   const base = i.baseSha;
   if (!base) return unavailable("no base commit to compare with");
-  const diff = d.git.diff(i.folder, base, head);
+  const diff = await d.git.diff(i.folder, base, head);
   if (diff === undefined) return unavailable(`cannot read the diff ${base.slice(0, 7)}...${head.slice(0, 7)}`);
-  const historyRewritten = !d.git.isAncestor(i.folder, base, head);
+  const historyRewritten = !await d.git.isAncestor(i.folder, base, head);
   const touched = [...new Set(parseDiff(diff).flatMap((f) => [f.newPath, f.oldPath]).filter((p) => p !== "" && p !== "/dev/null"))].sort();
   const policy = i.frozen.kind === "frozen" ? i.frozen.policy : undefined;
   s.policyHash = i.frozen.kind === "frozen" ? i.frozen.hash : undefined;
@@ -433,7 +435,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     diff,
     testGlobs: policy?.paths.tests ?? [],
     docGlobs: policy && policy.paths.docs.length > 0 ? policy.paths.docs : cfg.pathKinds.docs,
-    policyChanges: policyChangesOf(i, d, policy, base, head),
+    policyChanges: await policyChangesOf(i, d, policy, base, head),
     historyRewritten,
   }));
   if (s.required.length === 0) return { result: "pass", reason: "no change to verify" };
@@ -459,7 +461,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const needsWt = s.required.some((k) => k !== "captures");
   let wt: string | undefined;
   if (needsWt) {
-    const made = d.git.worktreeAdd(i.repoFolder, head, cfg.worktreeRoot, worktreeKey(i.orderId));
+    const made = await d.git.worktreeAdd(i.repoFolder, head, cfg.worktreeRoot, worktreeKey(i.orderId));
     if ("error" in made) return unavailable(`cannot make the verification worktree: ${made.error}`);
     wt = made.path;
     s.wt = wt;
@@ -492,17 +494,19 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   };
   const exec: ProducerCtx["exec"] = async (kind, name, argv, timeoutMs, cwd) => (await execOut(kind, name, argv, timeoutMs, cwd)).ev;
 
-  const release: ProducerCtx["release"] = (path) => {
-    s.extraWts.delete(path);
-    d.git.worktreeRemove(i.repoFolder, path);
+  const release: ProducerCtx["release"] = async (path) => {
+    if (await d.git.worktreeRemove(i.repoFolder, path)) s.extraWts.delete(path);
   };
   const prepare: ProducerCtx["prepare"] = async (sha, key) => {
     const evidence: Evidence[] = [];
-    const made = d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key);
+    const made = await d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key);
     if ("error" in made) return { ok: false, reason: `cannot make the worktree: ${made.error}`, evidence };
     const path = made.path;
     s.extraWts.add(path);
-    const fail = (reason: string): { ok: false; reason: string; evidence: Evidence[] } => { release(path); return { ok: false, reason, evidence }; };
+    const fail = async (reason: string): Promise<{ ok: false; reason: string; evidence: Evidence[] }> => {
+      await release(path);
+      return { ok: false, reason, evidence };
+    };
     if (policy) {
       const restored = restoreFrozenFiles(path, policy, cfg.policyFiles);
       if (typeof restored === "string") return fail(restored);
