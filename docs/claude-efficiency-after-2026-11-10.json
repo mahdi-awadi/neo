@@ -1,0 +1,110 @@
+{
+  "kind": "Cumulative Claude audit after local implementation work; not a savings experiment",
+  "capturedAtCommit": "655574a16070bf6b93aec39dc15a7a0b08d8df37",
+  "coverage": {
+    "since": "2026-11-06T00:00:00.000Z",
+    "until": "2026-11-10T14:15:50.622Z",
+    "filesRead": 2261,
+    "malformedLines": 0,
+    "invalidTimestamps": 0
+  },
+  "command": "bun --no-env-file tools/claude-token-audit.ts --since 2026-11-06T00:00:00Z --json",
+  "exitCode": 0,
+  "statistics": {
+    "total": {
+      "responses": 28146,
+      "input": 58958,
+      "cacheRead": 6112216396,
+      "cacheWrite": 151165515,
+      "write1h": 27606011,
+      "write5m": 123559504,
+      "inputSide": 6263440869,
+      "cacheReadShare": 0.9758560069197006,
+      "contextP50": 150393,
+      "contextP90": 498915,
+      "contextMax": 966780,
+      "responsesOver200k": 10514,
+      "inputShareOver200k": 0.6937163707420322
+    },
+    "byBucket": {
+      "main": {
+        "responses": 8944,
+        "input": 20557,
+        "cacheRead": 2964114473,
+        "cacheWrite": 47826752,
+        "write1h": 27606011,
+        "write5m": 20220741,
+        "inputSide": 3011961782,
+        "cacheReadShare": 0.9841142376752774,
+        "contextP50": 256738,
+        "contextP90": 734492,
+        "contextMax": 966780,
+        "responsesOver200k": 5207,
+        "inputShareOver200k": 0.8554984881942967
+      },
+      "helper": {
+        "responses": 19202,
+        "input": 38401,
+        "cacheRead": 3148101923,
+        "cacheWrite": 103338763,
+        "write1h": 0,
+        "write5m": 103338763,
+        "inputSide": 3251479087,
+        "cacheReadShare": 0.9682061113622658,
+        "contextP50": 129881,
+        "contextP90": 350764,
+        "contextMax": 894303,
+        "responsesOver200k": 5307,
+        "inputShareOver200k": 0.54385178858141
+      }
+    },
+    "byModel": {
+      "claude-opus-5-5": {
+        "responses": 15326,
+        "input": 33037,
+        "cacheRead": 4634523784,
+        "cacheWrite": 89489234,
+        "write1h": 27341747,
+        "write5m": 62147487,
+        "inputSide": 4724046055,
+        "cacheReadShare": 0.9810496616760863,
+        "contextP50": 251668,
+        "contextP90": 627936,
+        "contextMax": 966780,
+        "responsesOver200k": 9117,
+        "inputShareOver200k": 0.8422319047437822
+      },
+      "claude-sonnet-5-5": {
+        "responses": 12761,
+        "input": 25385,
+        "cacheRead": 1476850861,
+        "cacheWrite": 61287070,
+        "write1h": 0,
+        "write5m": 61287070,
+        "inputSide": 1538163316,
+        "cacheReadShare": 0.9601391774447962,
+        "contextP50": 104396,
+        "contextP90": 205776,
+        "contextMax": 507754,
+        "responsesOver200k": 1397,
+        "inputShareOver200k": 0.2381471181828653
+      },
+      "claude-haiku-4-5-20251001": {
+        "responses": 59,
+        "input": 536,
+        "cacheRead": 841751,
+        "cacheWrite": 389211,
+        "write1h": 264264,
+        "write5m": 124947,
+        "inputSide": 1231498,
+        "cacheReadShare": 0.6835179594282735,
+        "contextP50": 19581,
+        "contextP90": 28273,
+        "contextMax": 41092,
+        "responsesOver200k": 0,
+        "inputShareOver200k": 0
+      }
+    }
+  },
+  "comparison": "Counters identical to baseline: no new audited Claude model responses. Local efficiency changes have not been activated. No measured savings, verified-order cost, allowance conversion or quality parity is established."
+}

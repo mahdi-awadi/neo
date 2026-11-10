@@ -161,3 +161,59 @@ Stored this host's `spend.windowGuard=observe` through an opaque atomic targeted
 Converted the existing enabled `disk-cleanup` definition through `bun --no-env-file tools/create-loop.ts /tmp/neo-efficiency-disk-cleanup-active.json --update --ledger /home/neo/data/ledger.db`. The host copy enables the definition and omits the example's `observe:false`, which CRUD correctly reserves for the operator live control. Verified schema 27 before/after, exact reviewed `["sh","-c",gateCommand]`, hourly interval, empty AI prompt, unlimited gate timeout and no disabled-state override. Installed cleanup source hash matches the reviewed repository tool. The scheduler reads definitions on each tick; no model wrapper remains in this definition. No cleanup was forced as a test, and Tier B deletion was not enabled.
 
 Prepared replay cohort `efficiency-carrier-2026-11-10` through the existing replay CLI. Of 30 completed Neo candidates, two met recorded verdict/policy requirements; 23 lacked a recorded verdict and five lacked policy. No paired batch was run: replay is disabled and the supported admin runner is not exposed here. Resource consultation #991 could not answer because its configured API credit balance was too low; no billing mode was changed. Carrier stays `brief`, and `system` must remain off until representative paired verdicts match. This preserves ADR-0091 instead of treating missing evidence as a pass.
+
+A later executor probe successfully bound `127.0.0.1` on an ephemeral port. Focused verification can now use an isolated writable `HOME=/tmp/neo-efficiency-test-home` without filtering the protected-home fixtures. This supersedes the initial localhost limitation for subsequent checks, not the recorded interrupted baseline. Docker is installed, but `docker info --format '{{.ServerVersion}}'` reports permission denied connecting to `unix:///var/run/docker.sock`. Security commit hooks warn that scanning was skipped; a successful commit is not scanner clearance. Supported-executor consultation #992 also returned `api: billing_error — Credit balance is too low`; no callable host executor was supplied. No socket permissions, sandbox restrictions, hooks or security baselines were changed.
+
+## Preload inventory and proposed project sets
+
+The read-only `tools/claude-preload-audit.ts` inventory distinguishes metadata from bodies. At the November 10 inventory, discovered user and cached plugin skill manifests contained **62,323 bytes of name/description metadata**, approximately **15,635 tokens** using a character/4 heuristic. Their full bodies contained **1,622,997 bytes**, approximately 402,516 heuristic tokens, available on demand. Cached plugin versions can repeat a skill: these totals are neither an enabled-plugin list nor proof of SDK preload. Symlinks, settings, credentials and linked memory notes were not read. The local artifact is `/tmp/neo-efficiency-preload-final.json`.
+
+| Explicitly inspected material | Bytes | Lines | Heuristic tokens |
+|---|---:|---:|---:|
+| Global and Neo instructions | 16,180 | 229 | 4,021 |
+| Neo MEMORY loaded prefix | 19,839 | 148 | 4,907 |
+| Discovered skill name/description metadata | 62,323 | 349 | 15,635 |
+
+MEMORY fits the engine defaults of 200 lines and 25,000 bytes; this inventory does not prove the running SDK's effective settings. Instructions and MEMORY total roughly 8,928 heuristic tokens. The larger 1.62 MB of on-demand skill bodies must not be added to that startup estimate. Effective SDK prompt measurement remains unavailable.
+
+Proposals only; **no skills, plugins, settings sources or MEMORY were changed**:
+
+- **Neo engine:** brainstorming, domain-modeling, codebase-design, systematic-debugging, writing-plans, test-driven-development, verification-before-completion, requesting-code-review, receiving-code-review and secrets-management. The selected descriptions total 1,858 bytes, approximately 468 heuristic tokens.
+- **Frontend projects such as eticket-v3:** the engine set plus frontend-design, responsive-design, accessibility-compliance and web-component-design: 2,882 bytes, approximately 725 heuristic tokens.
+- **Operations work:** the engine set plus deployment-pipeline-design, github-actions-templates, incident-runbook-templates and connectivity-triage: 3,344 bytes, approximately 840 heuristic tokens.
+
+These use the largest discovered representative description for each name. Compare them only as inventory scenarios, not measured savings from disabling plugins. Keep mandatory security review and existing hooks; discover specialized payment, auth, upload, database or release skills on demand when the work needs them. A future separately authorized skill-set implementation must preserve those requirements and confirm actual supported SDK discovery behavior.
+
+## Per-size input-cost scenarios
+
+The requested audit rerun completed with exit 0 at **2026-11-10 14:15:50.622 UTC**, inspecting 2,261 files with zero malformed lines or invalid timestamps. Its 28,146 unique responses and 6,263,440,869 input-side tokens are identical to the baseline; two additional files added no counted response. Main/helper totals, medians, model shares and cache counters also match. See [the durable after-audit aggregate](claude-efficiency-after-2026-11-10.json). These local changes have not been activated for audited Claude work, so this establishes **no measured before/after saving**. It also supplies no matched quality verdicts.
+
+Matched verified-order costs are unavailable. The following is an **illustrative input-traffic budget**, including cached input, not a forecast, measured saving, dollar quote or conversion to subscription allowance. It assumes the same accepted outcome and verification requirements. Context means the average input-side tokens per model response; fewer calls are not assumed except removing the mandatory quick implementer. Output/reasoning cost and model-specific cache prices remain unmeasured.
+
+| Size | Assumed calls, before → after | Before input | After input |
+|---|---|---:|---:|
+| Quick | Lead 4 at 250k → 60k; implementer 4 at 130k → none; final review 2 at 150k → 100k | 1.82M | 0.44M |
+| Standard | Lead 8 at 250k → 90k; implementer 8 at 130k → 80k; review 2 at 150k unchanged; handoff 1 at 250k → 200k; retry/recovery 2 at 130k → 80k | 3.85M | 2.02M |
+| Big | Lead 16 at 400k → 140k; implementer 16 at 130k → 80k; planner/review 8 at 200k → 180k; handoffs 2 at 400k → 3 at 200k; retry/recovery 4 at 130k → 80k | 11.40M | 5.88M |
+
+Quick/standard leads use Sonnet under the new defaults; big leads, planner and final review use Opus. The table counts all those inputs equally and deliberately does not infer their allowance weights. The big scenario includes an extra handoff, since earlier checkpoints can add calls. Actual calls, context, retries and recovery may differ substantially. A rejected outcome has no verified-task denominator and cannot count as a saving. Future matched cohorts must report verified-ready outcomes, failures/reopens, operator interventions and elapsed time alongside total lead/helper/handoff/retry/verification tokens. No measured per-size savings are claimed here.
+
+## Local implementation and activation
+
+The seven logical steps are separate local checkpoints on `dev`:
+
+| Step | Checkpoint | Result |
+|---|---|---|
+| 1 | `b80ff98` (fixture typing follow-up `2cbb96b`) | Baseline evidence, stored observe guard and script-only cleanup; carrier remains `brief` pending paired replay. |
+| 2 | `573123b` | Ordinary query capability 200k; trusted big capability and planner target configurable. |
+| 3 | `1697c9a` | Sonnet quick/standard, Opus big/review/planner; explicit effort and safe transitions. |
+| 4 | `abee2d9` | Absolute measured 200k checkpoint with warm durable continuity, dirty-work and helper protection. |
+| 5 | `ad45f22` | Quick implementer optional in both carriers; ADR-0083 amended. |
+| 6 | `655574a` | Actual SDK output limits, failures-only native Bun reporting and private recoverable artifacts; shared atomic local exclusion. |
+| 7 | This document/tool checkpoint | Preload audit, proposed skill sets and explicitly estimated per-size costs. |
+
+Preparation checkpoint `4ca66c9` preserved reviewed pre-existing authentication/network work separately. All profile choices remain configurable; explicit configured model/effort overrides retain documented precedence. Every nonplanner helper has a compaction target at most 200k, including team/custom definitions and direct SDK callers; this is not an independent server capacity under a big parent's process-wide 1M allowance.
+
+The operator's later **`/reload`** is needed for code, query defaults, output hooks and stored spend observation to run. New queries receive the settings; active queries retain their original launch choice. Existing large/unknown legacy sessions must finish a safe handoff with a valid durable note before a smaller or different worker resumes them; an unverifiable transition holds its existing session and queued order. The script-only cleanup definition is already stored through supported CRUD and is reread by the scheduler; no cleanup was forced as verification. No skills/MEMORY changes, publication, merge, restart or deployment were performed for this order.
+
+Final clean-worktree installation, full-suite verification and final evidence review are recorded in the execution plan after completion. Focused source checks are not a substitute for those gates. Paired live carrier verdicts and complete failed/background/helper callback coverage remain unavailable; no runtime savings are claimed. Docker scanner clearance remains unavailable because of the executor socket restriction described above.

@@ -38,7 +38,7 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 **Interfaces:** existing loop `--update`; replay cohort/report CLI and admin batch surface. No direct ledger SQL. Prefer an existing config writer; if absent, the parent’s authorized opaque atomic targeted patch must preserve every unrelated field and never emit contents.
 
 - [x] Capture `git status --short`, staged/unstaged diff inventories and base SHA. Identify unrelated WIP and record the parent-owned staging strategy.
-- [ ] Run requested baseline audit from 2026-11-06 with JSON output, dotenv autoload disabled; preserve a timestamped local artifact. Run baseline typecheck and full suite once, saving diagnostics to distinguish existing failures.
+- [x] Run requested baseline audit from 2026-11-06 with JSON output, dotenv autoload disabled; preserve a timestamped local artifact. Run baseline typecheck and full suite once, saving diagnostics to distinguish existing failures.
 - [x] Run audit and cleanup fixtures; add a failing regression only if an uncovered boundary is discovered. Required fixture assertions: skip clean; run Tier A on check exit 1; check fault never runs cleanup; propagate cleanup failure; print Tier B artifact first.
 - [x] Resolve supported secret-safe config access and live ledger/build compatibility without opening forbidden files. Set observe only when supported; otherwise record exact pending access.
 - [x] Apply an enabled host copy of cleanup input with `tools/create-loop.ts --update`; verify the effective definition and lack of an AI prompt. Do not execute arbitrary cleanup as a test.
@@ -110,12 +110,13 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 **Interfaces:** explicit input roots, metadata-only JSON output, no config loader; token estimate clearly separate from measured bytes and actual SDK prompt usage.
 
-- [ ] Write tests for duplicate/symlink files, description-only vs full skill content accounting, MEMORY loaded-prefix sizing, unreadable files and refusal to ingest secret/settings paths.
-- [ ] Run tests red; implement read-only inventory. Measure available project/global instruction and skill metadata without dumping content or changing configuration.
-- [ ] Propose concrete per-project skill sets from installed names; retain security/design/TDD/review and explain on-demand discovery. Apply nothing.
-- [ ] Repeat the exact requested transcript audit window with dotenv autoload disabled, save local JSON and compare only valid metrics. Produce per-size before/after or explicitly estimated/unavailable values, including helpers/recovery/retries/review and quality outcomes.
+- [x] Write tests for duplicate/symlink files, description-only vs full skill content accounting, MEMORY loaded-prefix sizing, unreadable files and refusal to ingest secret/settings paths.
+- [x] Run tests red; implement read-only inventory. Measure available project/global instruction and skill metadata without dumping content or changing configuration.
+- [x] Propose concrete per-project skill sets from installed names; retain security/design/TDD/review and explain on-demand discovery. Apply nothing.
+- [x] Repeat the exact requested transcript audit window with dotenv autoload disabled, save local JSON and compare only valid metrics. Produce per-size before/after or explicitly estimated/unavailable values, including helpers/recovery/retries/review and quality outcomes.
 - [ ] Run `bunx tsc --noEmit` and `bun test` on the complete final local state. Reproduce and fix genuine failures using existing code without weakening checks; parent reviews any prerequisite WIP repair before staging. Reuse passing checks unless subsequent edits invalidate them.
 - [ ] Self-review all seven requirements and inspect the staged diff; commit `docs: report Claude preload and verified-order efficiency evidence`. Final report includes seven commit IDs, commands/results, actual runtime activations and unresolved host prerequisites. State built-on-dev status and no publication/restart.
+
 
 ## Open execution facts, not permission gates
 
@@ -187,3 +188,5 @@ Step 4: 605/605 unfiltered focused tests across 17 files, 2,154 assertions, `/tm
 Step 5: 77/77 profile/brief/carrier/ceiling tests, 1,764 assertions, `/tmp/neo-efficiency-step5-focused.log`, planner approval and completed shared typecheck exit 0. SDK query captures prove quick implementer optional in both carriers, with standard/big delegation and security/publication rules intact. ADR-0083 amended by ADR-0108.
 
 Step 6: combined 775/775 unfiltered tests across 24 files and completed full typecheck exit 0, `/tmp/neo-efficiency-step6-final-{focused,typecheck}.log`. Subsequent exclusion race repair: 59/59 leaf/SDK/handoff tests, 265 assertions, independently reproduced by planner; fresh full typecheck exit 0 `/tmp/neo-efficiency-step6-exclude-concurrency-typecheck.log`. Deterministic two-process regression proves atomic append retains both patterns, private outputs cannot be staged, and source edits remain dirty. Native SDK option/callback captures prove adapter behavior, not live failure/background/helper event coverage. That live probe is unavailable and documented; no quota or allowance savings claimed. Planner source approval received.
+
+Step 7 source/evidence checkpoint: preload tool 7/7 tests, 34 assertions; source reviewed by planner and included in completed full typechecks. Final audit exit 0 at 2026-11-10T14:15:50.622Z: 2,261 files, zero malformed/invalid timestamps; all 28,146 response and 6,263,440,869 input-side counters unchanged. Skill sets remain proposals, not applied. Clean committed-tree install/full-suite checks and final evidence review remain pending below; no source completion claim substitutes for them.
