@@ -173,6 +173,80 @@ test("explicit zero timeout preserves normal output drain despite configured tim
   expect(r).toMatchObject({ exit: 0, timedOut: false, stdout: "beforeafter", stderr: "stderr", truncated: false });
 });
 
+for (const parentExits of [false, true]) {
+  test(`stop drains produced output before queued read continuations when parent ${parentExits ? "already exited" : "exits after stop"}`, async () => {
+    let resolveExit!: (code: number) => void;
+    const exited = new Promise<number>(resolve => { resolveExit = resolve; });
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const streams = [0, 1].map(() => new ReadableStream<Uint8Array>({
+      start(controller) { controllers.push(controller); },
+    }));
+    const signals: string[] = [];
+    const fake = { pid: 0, stdout: streams[0], stderr: streams[1], exited, kill: (signal: string) => { signals.push(signal); } };
+    const spawn = spyOn(Bun, "spawn").mockImplementation((() => fake) as unknown as typeof Bun.spawn);
+    // A fake pid must never signal this test process or any real process group.
+    const kill = spyOn(process, "kill").mockImplementation((() => { throw new Error("fake process group"); }) as typeof process.kill);
+    const ac = new AbortController();
+    try {
+      const pending = runCommand(["controlled-child"], { cwd, signal: ac.signal });
+      if (parentExits) {
+        resolveExit(0);
+        queueMicrotask(() => ac.abort());
+      } else {
+        ac.abort();
+        resolveExit(0);
+      }
+      // Both pipes have produced their bytes before cancellation, but the exit/abort
+      // callbacks above run before either pending reader.read() continuation.
+      controllers[0]!.enqueue(new Uint8Array([0xe2]));
+      controllers[0]!.enqueue(new Uint8Array([0x82, 0xac]));
+      controllers[0]!.enqueue(new TextEncoder().encode("stdout"));
+      controllers[1]!.enqueue(new TextEncoder().encode("stderr"));
+      const result = await pending;
+      expect(result).toMatchObject({ exit: null, timedOut: false, stdout: "€stdout", stderr: "stderr", truncated: false });
+      expect(signals).toContain("SIGKILL");
+      expect(result.durationMs).toBeLessThan(1500);
+      for (const stream of streams) expect(stream.locked).toBe(false);
+    } finally {
+      spawn.mockRestore();
+      kill.mockRestore();
+    }
+  });
+}
+
+test("continuously readable post-exit pipes cannot starve the configured stop deadline", async () => {
+  setRunCommandCfg({ ...DEFAULT_RUN_COMMAND_CFG, killGraceMs: 25 });
+  let resolveExit!: (code: number) => void;
+  const exited = new Promise<number>(resolve => { resolveExit = resolve; });
+  let pulls = 0;
+  const streams = [0, 1].map(() => new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++;
+      controller.enqueue(new TextEncoder().encode("chatty"));
+    },
+    cancel() { return new Promise<void>(() => {}); },
+  }));
+  const fake = { pid: 0, stdout: streams[0], stderr: streams[1], exited, kill: () => {} };
+  const spawn = spyOn(Bun, "spawn").mockImplementation((() => fake) as unknown as typeof Bun.spawn);
+  const kill = spyOn(process, "kill").mockImplementation((() => { throw new Error("fake process group"); }) as typeof process.kill);
+  const ac = new AbortController();
+  try {
+    const pending = runCommand(["controlled-chatty-child"], { cwd, signal: ac.signal, maxOutputChars: 4 });
+    ac.abort();
+    resolveExit(0);
+    const result = await pending;
+    expect(result).toMatchObject({ exit: null, timedOut: false, truncated: true });
+    expect(result.stdout).toBe("chat\n[output truncated at 4 chars]");
+    expect(result.stderr).toBe("chat\n[output truncated at 4 chars]");
+    expect(pulls).toBeGreaterThan(10);
+    expect(result.durationMs).toBeLessThan(1500);
+    for (const stream of streams) expect(stream.locked).toBe(false);
+  } finally {
+    spawn.mockRestore();
+    kill.mockRestore();
+  }
+});
+
 for (const cancellation of ["reject", "pending"] as const) {
   test(`stopped capture returns with preserved capped output when cancellation is ${cancellation}`, async () => {
     let resolveExit!: (code: number) => void;

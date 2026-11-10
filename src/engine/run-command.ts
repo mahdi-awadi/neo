@@ -77,19 +77,28 @@ export interface RunCommandOpts {
 }
 
 /** Drain ordinary output; a stopped child's inherited pipes cannot hold the result open. */
-function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void } {
+function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): { result: Promise<{ text: string; truncated: boolean }>; cancel: () => void; drain: (deadline: number) => void } {
   const dec = new TextDecoder();
   let text = "";
   let truncated = false;
   let finished = false;
+  let drainDeadline: number | undefined;
+  let drainTurn: ReturnType<typeof setImmediate> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let resolve!: (result: { text: string; truncated: boolean }) => void;
   const result = new Promise<{ text: string; truncated: boolean }>(done => { resolve = done; });
   const finish = (): void => {
     if (finished) return;
     finished = true;
+    if (drainTurn) clearImmediate(drainTurn);
     if (!truncated) text += dec.decode();
     resolve({ text: truncated ? `${text}\n[output truncated at ${max} chars]` : text, truncated });
+  };
+  const cancel = (): void => {
+    if (finished) return;
+    try { void reader?.cancel().catch(() => {}); } catch { /* keep already captured output */ }
+    // Cancellation can reject or never settle; neither can extend a stopped run's deadline.
+    finish();
   };
   const pump = async (): Promise<void> => {
     try {
@@ -98,6 +107,8 @@ function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): {
       while (!finished) {
         const { value, done } = await reader.read();
         if (done || finished) return;
+        // During post-exit drain, a continuously readable pipe must not starve cancellation.
+        if (drainDeadline !== undefined && Date.now() >= drainDeadline) { cancel(); return; }
         if (truncated) continue;
         text += dec.decode(value, { stream: true });
         if (text.length > max) {
@@ -113,11 +124,12 @@ function capture(stream: ReadableStream<Uint8Array> | undefined, max: number): {
     }
   };
   void pump();
-  return { result, cancel() {
-    if (finished) return;
-    try { void reader?.cancel().catch(() => {}); } catch { /* keep already captured output */ }
-    // Cancellation can reject or never settle; neither can extend a stopped run's deadline.
-    finish();
+  return { result, cancel, drain(deadline) {
+    if (finished || drainDeadline !== undefined) return;
+    drainDeadline = deadline;
+    // Give pending reads and the I/O poll phase a chance to deliver produced bytes.
+    // The check phase then closes inherited pipes without waiting for escaped EOF.
+    drainTurn = setImmediate(cancel);
   } };
 }
 
@@ -156,6 +168,7 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
   let timedOut = false;
   let stopped = false;
   let parentExited = false;
+  let stopDeadline = 0;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const stdout = capture(proc.stdout, max);
   const stderr = capture(proc.stderr, max);
@@ -163,14 +176,19 @@ export async function runCommand(cmd: string[], opts: RunCommandOpts): Promise<R
     if (!stopped || !parentExited) return;
     // Preserve final group cleanup even when pipe cancellation lets us clear the grace timer early.
     signalGroup("SIGKILL");
-    stdout.cancel();
-    stderr.cancel();
+    stdout.drain(stopDeadline);
+    stderr.drain(stopDeadline);
   };
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     signalGroup("SIGTERM");
-    killTimer = setTimeout(() => signalGroup("SIGKILL"), cfgDefault.killGraceMs);
+    stopDeadline = Date.now() + cfgDefault.killGraceMs;
+    killTimer = setTimeout(() => {
+      signalGroup("SIGKILL");
+      stdout.cancel();
+      stderr.cancel();
+    }, Math.max(0, stopDeadline - Date.now()));
     finishStoppedOutput();
   };
   const exit = proc.exited.then(code => {
