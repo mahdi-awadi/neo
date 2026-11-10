@@ -1,0 +1,153 @@
+// W8 Task 1: pure dormant config, without loading runtime files or starting workers.
+import { expect, test } from "bun:test";
+import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelCfg } from "../src/engine/parallel-cfg";
+
+const collect = () => { const warnings: string[] = []; return { warnings, warn: (m: string) => warnings.push(m) }; };
+const parallelDefaults: ParallelCfg = {
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, checkImages: {},
+  checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
+};
+const batchDefaults = { enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
+const image = `ghcr.io/neo/checks@sha256:${"a".repeat(64)}`;
+
+test("defaults preserve one slot and no batch capability", () => {
+  const { warnings, warn } = collect();
+  for (const raw of [undefined, {}]) {
+    const cfg = readParallelCfg(raw, warn);
+    expect(cfg).toEqual(parallelDefaults);
+    expect(readParallelSlots(raw, cfg, warn)).toEqual({});
+    expect(readDispatchManyCfg(raw, warn)).toEqual(batchDefaults);
+  }
+  expect(warnings).toEqual([]);
+});
+
+test("valid explicit config preserves independent fields and slots including one", () => {
+  const { warnings, warn } = collect();
+  const cfg = readParallelCfg({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
+    checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
+  expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
+    checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
+  expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
+  expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
+    .toEqual({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 });
+  expect(warnings).toEqual([]);
+});
+
+test("invalid values never enable concurrency: counts default per field with one warning", () => {
+  const badCounts = [true, false, "2", 1.5, 0, -1, Infinity, -Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, [], {}];
+  for (const value of badCounts) {
+    for (const field of ["maxSlotsPerProject", "portsPerSlot"] as const) {
+      const { warnings, warn } = collect();
+      expect(readParallelCfg({ [field]: value }, warn)).toEqual(parallelDefaults);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`parallel.${field}`);
+    }
+    for (const field of ["maxChildren", "requestKeyMaxChars", "maxBriefChars", "maxEvidenceChars"] as const) {
+      const { warnings, warn } = collect();
+      expect(readDispatchManyCfg({ [field]: value }, warn)).toEqual(batchDefaults);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`dispatchMany.${field}`);
+    }
+    const { warnings, warn } = collect();
+    expect(readParallelSlots({ neo: value }, readParallelCfg(undefined, warn), warn)).toEqual({ neo: 1 });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("parallelSlots");
+  }
+  const { warnings, warn } = collect();
+  expect(readParallelSlots({ neo: 9 }, readParallelCfg(undefined, warn), warn)).toEqual({ neo: 1 });
+  expect(warnings).toHaveLength(1);
+});
+
+test("invalid switch values cannot enable batches", () => {
+  for (const enabled of ["true", 1, {}, [], null]) {
+    const { warnings, warn } = collect();
+    expect(readDispatchManyCfg({ enabled }, warn)).toEqual(batchDefaults);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("dispatchMany.enabled");
+  }
+});
+
+test("port range validation warns once, but a too-small pool remains a launch refusal", () => {
+  for (const portRange of [[49999, 40000], [1023, 40000], [40000, 65536], [40000.5, 49999], [40000], [40000, 49999, 50000], [true, 49999], "40000-49999", null]) {
+    const { warnings, warn } = collect();
+    expect(readParallelCfg({ portRange }, warn)).toEqual(parallelDefaults);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("parallel.portRange");
+  }
+  const { warnings, warn } = collect();
+  expect(readParallelCfg({ portRange: [1024, 1024], portsPerSlot: 4 }, warn).portRange).toEqual([1024, 1024]);
+  expect(readParallelCfg({ portRange: [65535, 65535] }, warn).portRange).toEqual([65535, 65535]);
+  expect(warnings).toEqual([]);
+});
+
+test("check images require fully qualified digests and warnings never echo secrets or project keys", () => {
+  const secret = "PRIVATE_CREDENTIAL";
+  const invalidImages = ["bun", "bun:latest", `checks@sha256:${"a".repeat(64)}`, `ghcr.io/neo/checks:latest@sha256:${"a".repeat(64)}`,
+    `https://ghcr.io/neo/checks@sha256:${"a".repeat(64)}`, `user:${secret}@ghcr.io/neo/checks@sha256:${"a".repeat(64)}`,
+    `ghcr.io/neo/checks@sha256:${"A".repeat(64)}`, `ghcr.io/neo/checks@sha256:${"a".repeat(63)}`,
+    `${image}\n`, `ghcr.io/../checks@sha256:${"a".repeat(64)}`, null, true, {}];
+  for (const value of invalidImages) {
+    const { warnings, warn } = collect();
+    expect(readParallelCfg({ checkImages: { [secret]: value, valid: image } }, warn).checkImages).toEqual({ valid: image });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("parallel.checkImages");
+    expect(warnings[0]).not.toContain(secret);
+    expect(warnings[0]).not.toContain("ghcr.io");
+  }
+  const { warnings, warn } = collect();
+  for (const host of ["docker.io", "registry.example.com:5000", "localhost:5000"]) {
+    const ref = `${host}/org/checks@sha256:${"0".repeat(64)}`;
+    expect(readParallelCfg({ checkImages: { neo: ref } }, warn).checkImages).toEqual({ neo: ref });
+  }
+  expect(warnings).toEqual([]);
+});
+
+test("invalid check resources cannot remove bounds and valid siblings remain", () => {
+  for (const field of ["memoryMb", "cpus", "pids", "tmpMb"] as const) {
+    const bad = [0, -1, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, "1", true, null, {}, []];
+    if (field !== "cpus") bad.push(1.5);
+    for (const value of bad) {
+      const { warnings, warn } = collect();
+      const cfg = readParallelCfg({ checkResources: { [field]: value }, maxSlotsPerProject: 2 }, warn);
+      expect(cfg.checkResources).toEqual(parallelDefaults.checkResources);
+      expect(cfg.maxSlotsPerProject).toBe(2);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`parallel.checkResources.${field}`);
+    }
+  }
+});
+
+test("malformed blocks warn once without their raw value", () => {
+  for (const raw of [null, false, 2, "PRIVATE_CREDENTIAL", []]) {
+    const checks = [
+      { field: "parallel", run: (warn: (m: string) => void) => readParallelCfg(raw, warn), expected: parallelDefaults },
+      { field: "dispatchMany", run: (warn: (m: string) => void) => readDispatchManyCfg(raw, warn), expected: batchDefaults },
+      { field: "parallelSlots", run: (warn: (m: string) => void) => readParallelSlots(raw, readParallelCfg(undefined, warn), warn), expected: {} },
+      { field: "parallel.checkImages", run: (warn: (m: string) => void) => readParallelCfg({ checkImages: raw }, warn), expected: parallelDefaults },
+      { field: "parallel.checkResources", run: (warn: (m: string) => void) => readParallelCfg({ checkResources: raw }, warn), expected: parallelDefaults },
+    ];
+    for (const { field, run, expected } of checks) {
+      const { warnings, warn } = collect();
+      expect(run(warn)).toEqual(expected);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(field);
+      expect(warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
+    }
+  }
+});
+
+test("results are independent objects and map keys cannot mutate prototypes", () => {
+  const { warnings, warn } = collect();
+  const first = readParallelCfg(undefined, warn);
+  first.portRange[0] = 1;
+  first.checkResources.memoryMb = 0;
+  first.checkImages.neo = image;
+  expect(readParallelCfg(undefined, warn)).toEqual(parallelDefaults);
+  const cfg = readParallelCfg(undefined, warn);
+  const raw = JSON.parse('{"__proto__":2,"constructor":1}');
+  const slots = readParallelSlots(raw, cfg, warn);
+  expect(Object.hasOwn(slots, "__proto__")).toBe(true);
+  expect(slots["__proto__"]).toBe(2);
+  expect(Object.getPrototypeOf(slots)).toBe(Object.prototype);
+  expect(warnings).toEqual([]);
+});

@@ -43,6 +43,7 @@ import {
   type WhatChangedCfg, type IncidentsCfg, type ObservabilityCfg, type BisectCfg,
 } from "./engine/diagnose-cfg";
 import { readCatalogCfg, readChangesetsCfg, type CatalogCfg, type ChangesetsCfg } from "./engine/changeset-cfg";
+import { readParallelCfg, readParallelSlots, readDispatchManyCfg, type ParallelCfg, type DispatchManyCfg } from "./engine/parallel-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
 import {
   readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg, readWorkerEfficiency,
@@ -459,6 +460,12 @@ export interface NeoConfig {
   catalog?: CatalogCfg;
   /** ADR-0103 (W6): cross-project change-sets. Off by default; needs `catalog.enabled`. Read by readChangesetsCfg. */
   changesets?: ChangesetsCfg;
+  /** ADR-0109 (W8): missing project entries mean one main slot. No runtime concurrency by default. */
+  parallelSlots?: Record<string, number>;
+  /** W8 owned-worktree/check prerequisites; shares the existing lanes root and host cap. */
+  parallel?: ParallelCfg;
+  /** W8 batch tool/admission, disabled by default. */
+  dispatchMany?: DispatchManyCfg;
   /** ADR-0095: the NEO_ENV switch (default off). Read by readNeoEnvCfg. */
   neoEnv?: NeoEnvCfg;
   /** Set by the daemon at boot from the project registry (`localEnv()`), never read from a file: the value of `NEO_ENV` for workers. */
@@ -791,6 +798,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
   const workRoot = process.env.WORK_ROOT ?? fileCfg.workRoot ?? DEFAULTS.workRoot;
   const transcripts = readTranscriptsCfg(fileCfg.transcripts, dir);
   if (transcripts.refused) console.warn(`config: ${transcripts.refused}`);
+  const parallel = readParallelCfg(fileCfg.parallel, (m) => console.warn(m));
   return {
     telegramToken: process.env.TELEGRAM_TOKEN ?? "",
     claudeAuth: readClaudeAuthCfg(fileCfg.claudeAuth),
@@ -926,6 +934,9 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     neoEnv: readNeoEnvCfg(fileCfg.neoEnv),
     catalog: readCatalogCfg(fileCfg.catalog, (m) => console.warn(m)),
     changesets: readChangesetsCfg(fileCfg.changesets, (m) => console.warn(m)),
+    parallel,
+    parallelSlots: readParallelSlots(fileCfg.parallelSlots, parallel, (m) => console.warn(m)),
+    dispatchMany: readDispatchManyCfg(fileCfg.dispatchMany, (m) => console.warn(m)),
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
     stuckAfterMs: fileCfg.stuckAfterMs ?? DEFAULTS.stuckAfterMs,
     longTurnAlertMs: fileCfg.longTurnAlertMs ?? DEFAULTS.longTurnAlertMs,

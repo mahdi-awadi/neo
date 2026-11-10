@@ -1,0 +1,108 @@
+// W8 dormant parallel-main and batch config (ADR-0109). Pure readers: invalid fields retain
+// their own defaults with one warning; warnings never include raw values or map keys.
+type Raw = Record<string, unknown>;
+type Warn = (message: string) => void;
+
+export interface CheckResourcesCfg { memoryMb: number; cpus: number; pids: number; tmpMb: number }
+export interface ParallelCfg {
+  maxSlotsPerProject: number;
+  portRange: [number, number];
+  portsPerSlot: number;
+  /** Project names are resolved later; a missing image means isolated checks are unavailable. */
+  checkImages: Record<string, string>;
+  checkResources: CheckResourcesCfg;
+}
+export interface DispatchManyCfg {
+  enabled: boolean;
+  maxChildren: number;
+  requestKeyMaxChars: number;
+  maxBriefChars: number;
+  maxEvidenceChars: number;
+}
+
+export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, checkImages: {},
+  checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
+};
+export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
+  enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000,
+};
+
+const isObj = (v: unknown): v is Raw => v !== null && typeof v === "object" && !Array.isArray(v);
+const isInt1 = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+const isPositive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0 && v <= Number.MAX_SAFE_INTEGER;
+function object(raw: unknown, path: string, warn: Warn): Raw {
+  if (raw === undefined) return {};
+  if (isObj(raw)) return raw;
+  warn(`config: ${path} must be an object; using the default`);
+  return {};
+}
+function pick<T>(r: Raw, key: string, path: string, fallback: T, valid: (v: unknown) => v is T, why: string, warn: Warn): T {
+  const value = r[key];
+  if (value === undefined) return fallback;
+  if (valid(value)) return value;
+  warn(`config: ${path}.${key} ${why}; using the default`);
+  return fallback;
+}
+const INTEGER = "must be a positive safe whole number";
+const isPortRange = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2
+  && v.every((p: unknown) => isInt1(p) && p >= 1024 && p <= 65535) && v[0] <= v[1];
+
+/** Explicit registry + repository + lowercase sha256 digest. No URL, credentials or tag. */
+function isCheckImage(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  const match = /^([^/]+)\/([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)@sha256:[a-f0-9]{64}$/.exec(v);
+  if (!match || match[0] !== v) return false;
+  const registry = match[1]!;
+  const hostPort = /^([a-z0-9]+(?:[.-][a-z0-9]+)*)(?::([0-9]+))?$/.exec(registry);
+  if (!hostPort) return false;
+  const host = hostPort[1]!, port = hostPort[2];
+  if (!host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) return false;
+  return (host === "localhost" || host.includes(".") || port !== undefined)
+    && (port === undefined || (Number(port) >= 1 && Number(port) <= 65535));
+}
+
+export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
+  const r = object(raw, "parallel", warn), d = DEFAULT_PARALLEL_CFG;
+  const resources = object(r.checkResources, "parallel.checkResources", warn);
+  const images = object(r.checkImages, "parallel.checkImages", warn);
+  const checkImages = Object.fromEntries(Object.entries(images).filter(([, value]) => {
+    if (isCheckImage(value)) return true;
+    warn("config: parallel.checkImages entry must be a fully qualified digest reference without a tag or credentials; using the default");
+    return false;
+  })) as Record<string, string>;
+  const range = pick(r, "portRange", "parallel", d.portRange, isPortRange, "must be two ordered ports in 1024…65535", warn);
+  return {
+    maxSlotsPerProject: pick(r, "maxSlotsPerProject", "parallel", d.maxSlotsPerProject, isInt1, INTEGER, warn),
+    // A range smaller than one block is preserved. The launch/resource adapter must refuse it.
+    portRange: [...range],
+    portsPerSlot: pick(r, "portsPerSlot", "parallel", d.portsPerSlot, isInt1, INTEGER, warn),
+    checkImages,
+    checkResources: {
+      memoryMb: pick(resources, "memoryMb", "parallel.checkResources", d.checkResources.memoryMb, isInt1, INTEGER, warn),
+      cpus: pick(resources, "cpus", "parallel.checkResources", d.checkResources.cpus, isPositive, "must be a positive finite bounded number", warn),
+      pids: pick(resources, "pids", "parallel.checkResources", d.checkResources.pids, isInt1, INTEGER, warn),
+      tmpMb: pick(resources, "tmpMb", "parallel.checkResources", d.checkResources.tmpMb, isInt1, INTEGER, warn),
+    },
+  };
+}
+
+/** This reader does not discover/create projects or resolve aliases; the project resolver owns that. */
+export function readParallelSlots(raw: unknown, cfg: ParallelCfg, warn: Warn): Record<string, number> {
+  return Object.fromEntries(Object.entries(object(raw, "parallelSlots", warn)).map(([project, value]) => {
+    if (isInt1(value) && value <= cfg.maxSlotsPerProject) return [project, value];
+    warn("config: parallelSlots entry must be a positive whole number within parallel.maxSlotsPerProject; using the default of 1");
+    return [project, 1];
+  }));
+}
+
+export function readDispatchManyCfg(raw: unknown, warn: Warn): DispatchManyCfg {
+  const r = object(raw, "dispatchMany", warn), d = DEFAULT_DISPATCH_MANY_CFG;
+  return {
+    enabled: pick(r, "enabled", "dispatchMany", d.enabled, (v): v is boolean => typeof v === "boolean", "must be true or false", warn),
+    maxChildren: pick(r, "maxChildren", "dispatchMany", d.maxChildren, isInt1, INTEGER, warn),
+    requestKeyMaxChars: pick(r, "requestKeyMaxChars", "dispatchMany", d.requestKeyMaxChars, isInt1, INTEGER, warn),
+    maxBriefChars: pick(r, "maxBriefChars", "dispatchMany", d.maxBriefChars, isInt1, INTEGER, warn),
+    maxEvidenceChars: pick(r, "maxEvidenceChars", "dispatchMany", d.maxEvidenceChars, isInt1, INTEGER, warn),
+  };
+}
