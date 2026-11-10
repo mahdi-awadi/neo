@@ -4,7 +4,7 @@ import { readDispatchManyCfg, readParallelCfg, readParallelSlots, type ParallelC
 
 const collect = () => { const warnings: string[] = []; return { warnings, warn: (m: string) => warnings.push(m) }; };
 const parallelDefaults: ParallelCfg = {
-  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, checkImages: {},
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 const batchDefaults = { enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
@@ -25,7 +25,7 @@ test("valid explicit config preserves independent fields and slots including one
   const { warnings, warn } = collect();
   const cfg = readParallelCfg({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
-  expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2,
+  expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100,
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
   expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
@@ -64,6 +64,26 @@ test("invalid switch values cannot enable batches", () => {
     expect(readDispatchManyCfg({ enabled }, warn)).toEqual(batchDefaults);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("dispatchMany.enabled");
+  }
+});
+
+test("recovery finalizations per pass defaults to 100 and validates positive safe integer pacing", () => {
+  const { warnings, warn } = collect();
+  for (const raw of [undefined, {}, { recoveryFinalizationsPerPass: undefined }]) {
+    expect(readParallelCfg(raw, warn)).toEqual(parallelDefaults);
+  }
+  for (const value of [1, 25, 100, Number.MAX_SAFE_INTEGER]) {
+    expect(readParallelCfg({ recoveryFinalizationsPerPass: value }, warn))
+      .toEqual({ ...parallelDefaults, recoveryFinalizationsPerPass: value });
+  }
+  expect(warnings).toEqual([]);
+  for (const value of [true, false, "PRIVATE_CREDENTIAL", "100", 0, -1, 1.5, Infinity, -Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, [], {}]) {
+    const invalid = collect();
+    expect(readParallelCfg({ recoveryFinalizationsPerPass: value }, invalid.warn)).toEqual(parallelDefaults);
+    expect(invalid.warnings).toHaveLength(1);
+    expect(invalid.warnings[0]).toContain("parallel.recoveryFinalizationsPerPass");
+    expect(invalid.warnings[0]).toContain("using the default");
+    expect(invalid.warnings[0]).not.toContain("PRIVATE_CREDENTIAL");
   }
 });
 

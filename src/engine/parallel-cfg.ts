@@ -8,6 +8,8 @@ export interface ParallelCfg {
   maxSlotsPerProject: number;
   portRange: [number, number];
   portsPerSlot: number;
+  /** Maximum pending order finalizations recovered per pass; pacing, never a work deadline. */
+  recoveryFinalizationsPerPass: number;
   /** Project names are resolved later; a missing image means isolated checks are unavailable. */
   checkImages: Record<string, string>;
   checkResources: CheckResourcesCfg;
@@ -21,7 +23,7 @@ export interface DispatchManyCfg {
 }
 
 export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
-  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, checkImages: {},
+  maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
 };
 export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
@@ -77,6 +79,7 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
     // A range smaller than one block is preserved. The launch/resource adapter must refuse it.
     portRange: [...range],
     portsPerSlot: pick(r, "portsPerSlot", "parallel", d.portsPerSlot, isInt1, INTEGER, warn),
+    recoveryFinalizationsPerPass: pick(r, "recoveryFinalizationsPerPass", "parallel", d.recoveryFinalizationsPerPass, isInt1, INTEGER, warn),
     checkImages,
     checkResources: {
       memoryMb: pick(resources, "memoryMb", "parallel.checkResources", d.checkResources.memoryMb, isInt1, INTEGER, warn),
