@@ -1,6 +1,13 @@
 # The Opus lead plans and verifies; a Sonnet `implementer` subagent builds each step
 
-**Status:** accepted (2026-11-05; built on branch `feat/sonnet-implementer`, restart-gated). Related: ADR-0005
+**Status:** accepted 2026-11-05; amended 2026-11-10 by [ADR-0108](0108-claude-efficiency-is-measured-per-verified-order.md).
+The historical rationale below is retained. Current policy gives quick and standard leads Sonnet, big leads
+Opus, and keeps Opus planning/final review. Quick orders may implement and verify inline; their Sonnet
+`implementer` remains optional for a separately bounded step. The SDK agent description now reflects that
+exception, in both brief carriers. Standard/big step delegation and verification requirements remain.
+This amendment is built on dev and requires the operator's later `/reload` for new launches.
+
+Related: ADR-0005
 (pinned models), ADR-0063 (planner subagent, standing rules), ADR-0072 (order sizes), ADR-0079 (preamble budget).
 
 ## Context
@@ -41,6 +48,8 @@ get the Opus `planner` for DESIGN and the final review. If quality drops, move `
 - **`CLAUDE_CODE_SUBAGENT_MODEL=sonnet` in `workerEnv`.** One env var for every subagent. It could also move
   the `planner` to Sonnet, which the operator does not want. It does not tell the main worker to delegate, so
   the main worker would still write most of the code on Opus.
-- **Run the main worker on Sonnet.** This would save more, but planning and thinking must stay on Opus.
+- **Run the main worker on Sonnet.** Rejected under the original 2026-11-05 instruction. The newer
+  size-based policy supersedes this rejection for quick/standard leads while retaining Opus planning and
+  final review.
 - **Override the built-in `general-purpose` agent with a Sonnet copy.** It is a hidden change to a built-in
   agent and it is less clear than a named agent with its own prompt.

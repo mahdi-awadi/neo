@@ -86,9 +86,9 @@ Parent owns all commits, runtime actions and shared `src/config.ts`, `src/engine
 
 **Interfaces:** existing quick workflow and SDK agent description. No new agent framework.
 
-- [ ] Write a failing test that a quick launch has no unconditional mandatory-implementer instruction in either carrier or the helper description; standard/big ownership and review requirements remain.
-- [ ] Run tests red; amend instruction text and ADR-0083 with the newer operator decision. Preserve helper availability and all security/publication text.
-- [ ] Run all brief/rule/profile focused tests including ceilings; commit `perf: allow quick Claude orders to implement inline`.
+- [x] Write a failing test that a quick launch has no unconditional mandatory-implementer instruction in either carrier or the helper description; standard/big ownership and review requirements remain.
+- [x] Run tests red; amend instruction text and ADR-0083 with the newer operator decision. Preserve helper availability and all security/publication text.
+- [x] Run all brief/rule/profile focused tests including ceilings; commit `perf: allow quick Claude orders to implement inline`.
 
 ### Step 6 — Compact output before it reaches Claude
 
@@ -183,3 +183,5 @@ Step 2 local context checkpoint: focused 200/200, runner-context 27/27, authenti
 Step 3 review repaired strict note persistence, unknown legacy context, false zero measurements, effective forced-big model selection, delayed handoff duplication, concurrent launch ownership and late draining refusal. Isolated HOME avoids operator-home fixture writes without filtering assertions. Stable affected 29-file cohort: 702 passed and two fixture-provenance failures, subsequently corrected with 98/98 across those files. Dispatch/queue/checkpoint/runner cohort: 266/266; additional deferred concurrency cohort: 24/24. Final typecheck and planner disposition are recorded with the commit evidence. These are local checks; no SDK runtime activation or restart was performed.
 
 Step 4: 605/605 unfiltered focused tests across 17 files, 2,154 assertions, `/tmp/neo-efficiency-step4-focused.log`; fresh typecheck exit 0 and planner approval. Independent planner integration 10/10. Absolute continuity preserves queued ownership through dirty/unreadable Git and failed notes; pending helpers and event-order races defer safely. No runtime activation.
+
+Step 5: 77/77 profile/brief/carrier/ceiling tests, 1,764 assertions, `/tmp/neo-efficiency-step5-focused.log`, planner approval and completed shared typecheck exit 0. SDK query captures prove quick implementer optional in both carriers, with standard/big delegation and security/publication rules intact. ADR-0083 amended by ADR-0108.

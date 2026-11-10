@@ -37,8 +37,8 @@ export const GITHUB_PROTECTION_RULE =
 export const PUBLICATION_REVOCATION_RULE =
   "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions (#1113, WIP/branch-cleanup/policy pushes). Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; remote CI config changes need approval too. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
 
-/** ADR-0083 (operator, 2026-11-05: Neo used too many tokens): the main worker is the lead on the planning model
- *  and keeps its own context small; each build step runs on the cheaper `implementer` subagent. */
+/** ADR-0083 amended by ADR-0108: standard/big leads keep context small and delegate build steps.
+ *  Quick workflows omit this rule and may implement inline; their helper remains optional. */
 export const LEAD_RULE =
   "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
   "subagent as a small brief (files, change, tests to pass; paths, not pasted files), then check its diff and tests. " +

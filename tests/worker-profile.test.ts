@@ -1,4 +1,4 @@
-import { runConfig } from "../src/engine/session-runner";
+import { runConfig, runOrder } from "../src/engine/session-runner";
 import { test, expect } from "bun:test";
 import { profileDeps } from "../src/engine/worker-profile";
 import { configureWorkerNetwork, DEFAULT_WORKER_NETWORK_CFG } from "../src/engine/worker-network";
@@ -406,5 +406,46 @@ test("effective big workflow may lower its query capability without losing the b
   expect(profileDeps(empty, "dispatch", { orderSize: "big" }).contextTokens).toBe(1000000);
   for (const orderSize of [undefined, "quick", "standard"] as const) {
     expect(profileDeps(empty, "dispatch", { orderSize, contextTokens: 1000000 }).contextTokens).toBe(200000);
+  }
+});
+
+
+test("quick SDK launches keep the implementer optional in both brief carriers", async () => {
+  const { assembleBrief } = await import("../src/engine/brief-sections");
+  const { LEAD_RULE, PUBLICATION_REVOCATION_RULE } = await import("../src/engine/standing-rules");
+  for (const carrier of ["brief", "system"] as const) {
+    const brief = assembleBrief({ size: "quick", task: "Rename the local label and test it." }, carrier, "claude");
+    let captured: Record<string, unknown> | undefined;
+    const deps = profileDeps(pinned, "dispatch", {
+      orderSize: "quick",
+      ...(brief.systemAppend ? { systemPrompt: { append: brief.systemAppend, excludeDynamicSections: true } } : {}),
+    });
+    await runOrder({ id: `quick-${carrier}`, source: "neo", folder: "/tmp", task: brief.prompt, chatId: 1, createdAt: 0 },
+      { onMessage() {}, onEscalation: async () => "deny" }, {
+        ...deps,
+        query: ((args: { options: Record<string, unknown> }) => {
+          captured = args.options;
+          return (async function* () { yield { type: "result", subtype: "success", session_id: "quick-session", result: "done", total_cost_usd: 0 }; })();
+        }) as never,
+      });
+    const agents = captured?.agents as Record<string, { description: string; model?: string; effort?: string }>;
+    expect(agents.implementer.description.toLowerCase()).toContain("optional");
+    expect(agents.implementer.description).toContain("implement and verify inline");
+    expect(agents.implementer.description).not.toContain("Use it for every implementation step");
+    expect(agents.implementer.model).toBe(pinned.models.aliases.sonnet);
+    expect(agents.planner).toMatchObject({ model: pinned.models.aliases.opus.replace(/\[1m\]$/i, ""), effort: "max" });
+    const instructions = brief.prompt + "\n" + ((captured?.systemPrompt as { append?: string } | undefined)?.append ?? "");
+    expect(instructions).not.toContain(LEAD_RULE);
+    expect(instructions).toContain(PUBLICATION_REVOCATION_RULE);
+    expect(instructions).toContain("Never `--no-verify`");
+  }
+});
+
+test("standard, big and unsized worker profiles retain mandatory step delegation", () => {
+  for (const orderSize of [undefined, "standard", "big"] as const) {
+    const deps = profileDeps(pinned, "dispatch", { ...(orderSize ? { orderSize } : {}) });
+    expect(deps.agents?.implementer?.description).toContain("Use it for every implementation step");
+    expect(deps.agents?.planner?.model?.replace(/\[1m\]$/i, "")).toBe(pinned.models.aliases.opus.replace(/\[1m\]$/i, ""));
+    expect(deps.agents?.planner?.effort).toBe("max");
   }
 });

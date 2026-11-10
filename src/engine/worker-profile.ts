@@ -161,13 +161,13 @@ export function profileDeps(
   if (PLANNER_PATHS.has(path) && supportsRunConfigField(d.provider, "agents")) {
     const planner = readPlannerCfg(cfg.planner);
     const model = pinnedModel(cfg.models, planner.model) ?? planner.model;
-    // ADR-0083: the build steps the lead hands off run on the implementer model (Sonnet by default), so
-    // the lead's planning model only plans, decides and verifies.
+    // ADR-0083 amended by ADR-0108: quick leads may build inline; their bounded helper stays
+    // available. Standard/big leads delegate build steps and verify the results.
     const impl = readImplementerCfg(cfg.implementer);
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
       planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
-      implementer: { description: IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
+      implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
       ...(d.agents ?? {}),
     };
   }
@@ -199,6 +199,10 @@ export function profileDeps(
 /** What the main worker reads to decide when to hand a build step to the implementer (ADR-0083). */
 const IMPLEMENTER_DESCRIPTION =
   "Builds ONE small, self-contained step on a cheaper model: the code and its tests for a brief that names the files, the change and the tests to make pass. Use it for every implementation step; you plan, verify and commit.";
+
+/** Quick work avoids paying for a mandatory helper while retaining one for a separate bounded step. */
+const QUICK_IMPLEMENTER_DESCRIPTION =
+  "Optional helper for ONE small, self-contained build step: the code and its tests for a brief that names the files, the change and the tests to make pass. Quick orders may implement and verify inline; use this helper only for a separately bounded step. You review its diff and tests, and commit.";
 
 /** What the main worker reads to decide when to hand off to the planner. */
 const PLANNER_DESCRIPTION =
