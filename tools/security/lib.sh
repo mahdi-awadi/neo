@@ -11,7 +11,7 @@ sec_warn() { echo "[security] warn: $*" >&2; }
 
 # Opt-in engine authority for neutral snapshots. Legacy hook invocations retain their
 # existing defaults. These values come only from the trusted engine, never project settings.
-if [[ -n "${NEO_SECURITY_DOCKER_HOST:-}${NEO_SECURITY_DOCKER_CONFIG:-}" ]]; then
+if [[ -v NEO_SECURITY_DOCKER_HOST || -v NEO_SECURITY_DOCKER_CONFIG ]]; then
   if [[ ! "${NEO_SECURITY_DOCKER_HOST:-}" =~ ^unix:///[^[:space:]]+$ ]] ||
      [[ ! "${NEO_SECURITY_DOCKER_CONFIG:-}" = /* ]] ||
      [[ -L "$NEO_SECURITY_DOCKER_CONFIG" || ! -d "$NEO_SECURITY_DOCKER_CONFIG" ]] ||
@@ -19,9 +19,18 @@ if [[ -n "${NEO_SECURITY_DOCKER_HOST:-}${NEO_SECURITY_DOCKER_CONFIG:-}" ]]; then
      [[ -n "$(find "$NEO_SECURITY_DOCKER_CONFIG" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     sec_warn "invalid explicit engine Docker authority"; exit 2
   fi
+  # Capture authority once; later environment changes must not redirect scanner calls.
+  # Remove inherited export attributes: this capability belongs to this shell only.
+  SEC_DOCKER_HOST="$NEO_SECURITY_DOCKER_HOST"
+  SEC_DOCKER_CONFIG="$NEO_SECURITY_DOCKER_CONFIG"
+  export -n SEC_DOCKER_HOST SEC_DOCKER_CONFIG
+  readonly SEC_DOCKER_HOST SEC_DOCKER_CONFIG
   docker() {
-    command docker --host "$NEO_SECURITY_DOCKER_HOST" --config "$NEO_SECURITY_DOCKER_CONFIG" "$@"
+    command docker --host "$SEC_DOCKER_HOST" --config "$SEC_DOCKER_CONFIG" "$@"
   }
+  # Routing handshake is independent of the findings report protocol.
+  SEC_DOCKER_ROUTING_CAPABILITY=neo-security-docker-routing-v1
+  export -n SEC_DOCKER_ROUTING_CAPABILITY
 fi
 
 sec_have_docker() {

@@ -14,8 +14,22 @@
 # semgrepChunkFiles, semgrepTimeoutSec, osvMemoryMb, osvTimeoutSec, osvLockWaitSec, osvGoTags). A scan part with no result is recorded as missing
 # (ADR-0051).
 set -uo pipefail
+# An installed scan.sh can be newer than lib.sh. Require freshly established routing
+# before even probing Docker when the engine supplied either authority key.
+sec_engine_docker_requested=0
+if [[ -v NEO_SECURITY_DOCKER_HOST || -v NEO_SECURITY_DOCKER_CONFIG ]]; then
+  sec_engine_docker_requested=1
+  unset SEC_DOCKER_ROUTING_CAPABILITY SEC_DOCKER_HOST SEC_DOCKER_CONFIG
+  unset -f docker
+fi
 # shellcheck disable=SC1091
-source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+source "$(cd "$(dirname "$0")" && pwd)/lib.sh" || exit 2
+if ((sec_engine_docker_requested)) &&
+   { [[ "${SEC_DOCKER_ROUTING_CAPABILITY:-}" != neo-security-docker-routing-v1 ]] ||
+     ! declare -F docker >/dev/null; }; then
+  echo "[security] invalid or unsupported installed Docker routing capability" >&2
+  exit 2
+fi
 
 mode="${1:-}"; repo="$(cd "${2:-.}" && git rev-parse --show-toplevel 2>/dev/null || pwd)"; shift 2 2>/dev/null || shift $#
 cfg="$repo/.security/config.json"; baseline="$repo/.security/baseline.json"
