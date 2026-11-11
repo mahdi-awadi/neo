@@ -14,7 +14,8 @@ import { openTrustStore } from "../src/engine/trust";
 import { createTrace } from "../src/engine/trace";
 import { DEFAULT_DECISION_SETTLE } from "../src/engine/decision-settle";
 import type { Order } from "../src/types";
-import type { RunHandlers, RunResult } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
+import { workerSelection } from "../src/engine/context-policy";
 import { DEFAULT_VERIFY_CFG, type VerifyMode } from "../src/engine/verify-cfg";
 import type { HubVerifyInput, VerifyHub } from "../src/engine/verify-hub";
 import type { Claim, Verification } from "../src/engine/verdict";
@@ -101,10 +102,14 @@ function makeDeps(over: Partial<DispatchDeps> = {}) {
 function drivenStart() {
   const ctl: { h?: RunHandlers; runDeps?: Record<string, unknown>; order?: Order; closes: number; followUps: string[]; active: boolean; interrupts: number; resolve?: (r: RunResult) => void } =
     { closes: 0, followUps: [], active: false, interrupts: 0 };
-  const start = (o: Order, h: RunHandlers, runDeps?: Record<string, unknown>) => {
+  let didStart!: () => void;
+  const started = new Promise<void>((resolve) => (didStart = resolve));
+  const start = (o: Order, h: RunHandlers, runDeps: RunDeps = {}) => {
     ctl.h = h;
     ctl.order = o;
-    ctl.runDeps = runDeps;
+    ctl.runDeps = runDeps as Record<string, unknown>;
+    didStart();
+    let launchReported = false;
     return {
       followUp: (t: string) => void ctl.followUps.push(t),
       queued: () => 0,
@@ -112,10 +117,18 @@ function drivenStart() {
       interrupt: async () => void ctl.interrupts++,
       close: () => void ctl.closes++,
       closed: () => false,
-      done: new Promise<RunResult>((res) => (ctl.resolve = res)),
+      done: new Promise<RunResult>((res) => (ctl.resolve = (result) => {
+        if (result.sessionId && !launchReported) {
+          launchReported = true;
+          const selection = workerSelection(runDeps);
+          h.onEvent?.("worker_context_launch", { sdkSessionId: result.sessionId, ...selection,
+            orderSize: selection.contextTokens === 1000000 ? "big" : "ordinary" });
+        }
+        res(result);
+      })),
     };
   };
-  return { ctl, start };
+  return { ctl, start, started };
 }
 const wait = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 const good: RunResult = { ok: true, sessionId: "s1", summary: "all done", costUsd: 0 };
@@ -483,17 +496,22 @@ test("F1: a todo's retry verifies from the todo's FIRST order base, not the new 
   const rig = fakeHub("enforce", head);
   const { d } = makeDeps({ verify: rig.hub });
   const a = drivenStart();
-  await dispatchToProject("proj", "build it", d, 1, { start: a.start as never, root, todoId: 7 });
-  await wait();
+  let firstEnded!: () => void;
+  const firstEnd = new Promise<void>((resolve) => (firstEnded = resolve));
+  await dispatchToProject("proj", "build it", d, 1, { start: a.start as never, root, todoId: 7, hooks: { onEnd: () => firstEnded() } });
+  await a.started;
   writeFileSync(join(dir, "b.ts"), "b\n");
   sh(dir, "add", "-A");
   sh(dir, "commit", "-qm", "attempt one");
   const head2 = sh(dir, "rev-parse", "HEAD");
   a.ctl.resolve!({ ...good, ok: false, summary: "stalled" });
-  await wait();
+  await firstEnd;
   const b = drivenStart();
-  await dispatchToProject("proj", "build it again", d, 1, { start: b.start as never, root, todoId: 7 });
-  await wait();
+  let refused: string | undefined;
+  await dispatchToProject("proj", "build it again", d, 1, { start: b.start as never, root, todoId: 7,
+    hooks: { onRefused: (reason) => { refused = reason; } } });
+  expect(refused).toBeUndefined();
+  await b.started;
   expect(d.ledger.orderFacts(b.ctl.order!.id).baseSha).toBe(head);
   rig.claims.set(b.ctl.order!.id, claim("ready"));
   await finishTurn(b.ctl);

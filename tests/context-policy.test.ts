@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
 import { neoNotePath } from "../src/engine/context-policy";
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir, homedir } from "node:os";
+import { tmpdir } from "node:os";
 import {
   decideContext,
   contextBand,
@@ -54,23 +54,23 @@ const CFG = {
 };
 const POLICY = CFG;
 
-/** Writes a real transcript under the REAL ~/.claude/projects tree (sessionContext's default
- *  path — the idleMs test below calls sessionContext with no projectsDir override, so it has to
- *  exist there). Reuses one fixed folder so repeat runs just overwrite it. */
-function writeFakeTranscript(): { folder: string; id: string } {
+/** Writes a transcript in a test-owned projects directory. */
+function writeFakeTranscript(): { folder: string; id: string; projectsDir: string; transcript: string } {
   const folder = "/p/cache-ttl-fixture";
   const id = "sess-idle";
-  const dir = join(homedir(), ".claude", "projects", encodeCwd(folder));
+  const projectsDir = mkdtempSync(join(tmpdir(), "neo-ctx-idle-"));
+  const dir = join(projectsDir, encodeCwd(folder));
+  const transcript = join(dir, `${id}.jsonl`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(
-    join(dir, `${id}.jsonl`),
+    transcript,
     JSON.stringify({
       type: "assistant",
       timestamp: new Date().toISOString(),
       message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
     }),
   );
-  return { folder, id };
+  return { folder, id, projectsDir, transcript };
 }
 
 function sessionOn(folder: string, over: Partial<SessionInfo> = {}): SessionInfo {
@@ -179,10 +179,15 @@ test("decideContext: a resume idle past the cache TTL on a fat transcript hands 
 });
 
 test("sessionContext reports idleMs from the transcript mtime; 0 on any error (fail-open)", async () => {
-  const { folder, id } = writeFakeTranscript();
-  expect((await sessionContext(folder, id)).idleMs).toBeGreaterThanOrEqual(0);
-  expect((await sessionContext("/nope", "missing")).idleMs).toBe(0);
-  rmSync(join(homedir(), ".claude", "projects", encodeCwd(folder)), { recursive: true, force: true });
+  const { folder, id, projectsDir, transcript } = writeFakeTranscript();
+  try {
+    const idleMs = 123_456;
+    const now = () => statSync(transcript).mtimeMs + idleMs;
+    expect((await sessionContext(folder, id, { projectsDir, now })).idleMs).toBe(idleMs);
+    expect((await sessionContext("/nope", "missing", { projectsDir, now })).idleMs).toBe(0);
+  } finally {
+    rmSync(projectsDir, { recursive: true, force: true });
+  }
 });
 
 test("firstAssistantCacheReadAfter returns the FIRST matching turn after afterLine, not a later one", () => {

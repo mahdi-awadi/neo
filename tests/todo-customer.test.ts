@@ -8,7 +8,8 @@ import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
 import { CUSTOMER_CHAT, SUB_CHAT, type DispatchDeps } from "../src/engine/dispatch";
-import type { RunDeps, RunResult } from "../src/engine/session-runner";
+import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
+import { sessionWorkerSelection, workerSelection } from "../src/engine/context-policy";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { DEFAULT_LANES_CFG, type LanesCfg } from "../src/engine/lanes";
 import { activeTodos, todoDetail } from "../src/engine/dashboard";
@@ -33,10 +34,27 @@ function setup(over: { lanes?: Partial<LanesCfg>; maxPerProject?: number } = {})
     customerSandboxCheck: () => undefined, // the OS sandbox is "installed" here; CH.* tests cover the missing case
   };
   const runs: Array<{ task: string; folder: string; deps: RunDeps; chat: number; finish: (r: RunResult) => void }> = [];
-  const start = (order: { task: string; folder: string; chatId: number }, _h: unknown, d: RunDeps) => {
+  type FakeRun = (typeof runs)[number];
+  const started: Array<{ task: string; resolve: (run: FakeRun) => void }> = [];
+  const waitForRun = (task: string): Promise<FakeRun> => {
+    const seen = runs.find((run) => run.task.includes(task));
+    return seen ? Promise.resolve(seen) : new Promise((resolve) => started.push({ task, resolve }));
+  };
+  const start = (order: { task: string; folder: string; chatId: number }, h: RunHandlers, d: RunDeps) => {
     let finish!: (r: RunResult) => void;
     const done = new Promise<RunResult>((res) => (finish = res));
-    runs.push({ task: order.task, folder: order.folder, deps: d, chat: order.chatId, finish });
+    let launchReported = false;
+    const run: FakeRun = { task: order.task, folder: order.folder, deps: d, chat: order.chatId, finish: (result) => {
+      if (result.sessionId && !launchReported) {
+        launchReported = true;
+        const selection = workerSelection(d);
+        h.onEvent?.("worker_context_launch", { sdkSessionId: result.sessionId, ...selection,
+          orderSize: selection.contextTokens === 1000000 ? "big" : "ordinary" });
+      }
+      finish(result);
+    } };
+    runs.push(run);
+    for (const waiter of started.filter((waiter) => run.task.includes(waiter.task))) waiter.resolve(run);
     return { followUp: () => {}, queued: () => 0, active: () => true, closed: () => false, close: () => {}, interrupt: async () => {}, done };
   };
   const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, now: () => 1_000 }, lanes: () => lanes });
@@ -45,7 +63,7 @@ function setup(over: { lanes?: Partial<LanesCfg>; maxPerProject?: number } = {})
   queue.setLauncher(() => opLauncher);
   const submitCustomer = (project: string, brief: string, kind?: "read-only" | "code") =>
     queue.submit({ project, brief, workClass: "background", ...(kind ? { kind } : {}) }, cuDeps, CUSTOMER_CHAT);
-  return { root, ledger, registry, queue, runs, opDeps, cuDeps, opReplies, cuReplies, opLauncher, cuLauncher, submitCustomer };
+  return { root, ledger, registry, queue, runs, waitForRun, opDeps, cuDeps, opReplies, cuReplies, opLauncher, cuLauncher, submitCustomer };
 }
 
 test("CF.17 the ledger keeps created_by customer; operator and company read back as before", () => {
@@ -117,14 +135,31 @@ test("CF.20 a customer submit does not replace the launcher an operator todo is 
   s.queue.setCustomerLauncher(() => s.cuLauncher);
   s.queue.setLauncher(() => undefined); // only lastSeen can serve
   await s.queue.submit({ project: "waselni", brief: "op work", workClass: "interactive" }, s.opDeps, 1);
-  await settle();
+  const first = await s.waitForRun("op work");
   await s.queue.submit({ project: "waselni", brief: "op queued", workClass: "interactive" }, s.opDeps, 1);
   await s.submitCustomer("gold", "customer work"); // the LAST submit is the customer's
-  s.runs[0]!.finish(ok());
-  await settle();
-  await settle();
-  const second = s.runs.find((r) => r.task.includes("op queued"));
+  const firstTodo = s.ledger.listTodos({}).find((todo) => todo.brief === "op work")!;
+  let didReply!: (text: string) => void;
+  const completionReply = new Promise<string>((resolve) => (didReply = resolve));
+  for (const deps of [s.opDeps, s.cuDeps]) {
+    const reply = deps.reply;
+    deps.reply = (...args: Parameters<DispatchDeps["reply"]>) => {
+      const result = reply(...args);
+      if (args[1].startsWith(`waselni: done #${firstTodo.id}, starting `)) {
+        didReply(args[1]);
+      }
+      return result;
+    };
+  }
+  const successor = s.waitForRun("op queued");
+  first.finish(ok());
+  expect(sessionWorkerSelection(s.ledger, "s1")).toEqual(workerSelection(first.deps));
+  const second = await successor;
+  const completion = await completionReply;
+  expect(s.opReplies).toContain(completion);
   expect(second).toBeDefined();
+  expect(second.task).toContain("op queued");
+  expect(second.folder).toBe(join(s.root, "waselni"));
   expect(second!.chat).toBe(SUB_CHAT);
   expect(s.cuReplies.some((t) => t.includes("waselni"))).toBe(false);
 });
