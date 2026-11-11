@@ -1187,7 +1187,12 @@ export async function dispatchToProject(
         try {interrupted = Promise.resolve(liveRun!.interrupt());}
         catch (error) {interrupted = Promise.reject(error);}
       }
-      await Promise.allSettled([interrupted,liveRun!.done,draining]);
+      // A wedged worker may never settle `done` after an interrupt (that is exactly the stall case), so
+      // the wait is bounded by the wrap-up grace window; an abort must always reach its own bookkeeping.
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const bound = new Promise<void>((res) => { giveUp = setTimeout(res, deps.dispatchGraceMs ?? DISPATCH_GRACE_MS_DEFAULT); });
+      try { await Promise.race([Promise.allSettled([interrupted,liveRun!.done,draining]), bound]); }
+      finally { clearTimeout(giveUp); }
     })();
   };
   const associateTodo = (id: number): void => {

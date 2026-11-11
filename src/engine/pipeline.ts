@@ -1331,7 +1331,10 @@ function startSession(
     const pc = pendingClose;
     pendingClose = undefined;
     closing = pc;
-    if(registry.get(registryId)!==captured || registry.getControl(registryId)!==control){releaseAdmission();return;}
+    // A REMOVED entry (/kill, idle sweep) still owes its causes an answer and its final line; only a run whose
+    // entry or control now belongs to a replacement must not touch it.
+    const current = registry.get(registryId);
+    if(current && (current!==captured || registry.getControl(registryId)!==control)){releaseAdmission();return;}
     if (result.sessionId) {
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
