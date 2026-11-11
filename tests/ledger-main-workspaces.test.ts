@@ -333,6 +333,9 @@ test("quarantined outstanding containers keep project and host capacity reserved
   expect("refused" in l.reserveMainWorkspace({ ...reservation, projectCapacity: 1 })).toBe(true);
   expect(l.transitionWorkspaceContainer({ ...a, expectedOrderId: "a" }, "op", "reserved", "removed")).toBe(true);
   expect(l.clearWorkspaceContainer({ ...a, expectedOrderId: "a" }, "op")).toBe(true);
+  // Positive container cleanup is necessary, but unresolved ownership still holds the slot.
+  expect("refused" in l.reserveMainWorkspace({ ...reservation, hostCapacity: 1, projectCapacity: 1 })).toBe(true);
+  expect(l.settleWorkspaceAttempt(bound, "retained", 9)).toBe(true);
   expect("refused" in l.reserveMainWorkspace({ ...reservation, hostCapacity: 1, projectCapacity: 1 })).toBe(false);
 });
 

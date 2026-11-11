@@ -44,6 +44,8 @@ export interface MainPlacementFacts {
   exclusiveRunActive: boolean;
   /** Candidate already owns a worktree (retry or continuation), even after slots is reduced to 1. */
   ownedRetry: boolean;
+  /** Immutable ancestry proves a canonical retry; slot reload cannot move its files. */
+  canonicalRetry?: boolean;
   provider: Provider;
   gitAvailable: boolean;
   /** Native SDK tools are absent and only the engine-owned façade can be called. */
@@ -93,7 +95,7 @@ export function decideMainPlacement(f: MainPlacementFacts, cfg: ParallelCfg): Ma
 
   const projectRuns = f.activeProjectRuns + f.reservedProjectRuns;
   const hostRuns = f.activeHostRuns + f.reservedHostRuns;
-  if (f.exclusiveHead) {
+  if (f.exclusiveHead || f.canonicalRetry) {
     if (projectRuns > 0) return wait("exclusive_drain");
     if (f.configuredSlots > 1 && hostRuns >= f.hostCap) return wait("host_capacity");
     return { kind: "canonical" };

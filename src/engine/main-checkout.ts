@@ -42,7 +42,7 @@ export interface MainCheckoutDurabilityEvent {
   phase: "before" | "after"; path: string; target?: string;
 }
 export interface MainCheckoutDeps {
-  ledger: Pick<Ledger, "mainWorkspaceForTodo" | "beginWorkspaceImport" | "completeWorkspaceImport" | "setMainWorkspace" | "readTodoAttemptFinalization">;
+  ledger: Pick<Ledger, "mainWorkspaceForTodo" | "beginWorkspaceImport" | "completeWorkspaceImport" | "setMainWorkspace" | "readTodoAttemptFinalization" | "hasNonterminalWorkspacePlan">;
   lock: WorkspaceOperationLock;
   canonicalLock: CanonicalProjectLock;
   /** Fresh trusted resolution of nonsecret local/global configured hook facts. */
@@ -244,8 +244,8 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
     return fresh.directory;
   }
   async function freezeBundle(source:string,target:string):Promise<void> {await storage.freezeBundle(source,target,options.maxBundleBytes);}
-  async function exportPinnedSource(workspace: MainWorkspace, p: MainWorkspacePaths, target:string):Promise<void> {
-    await exportPinnedCanonicalSource({ projectFolder:workspace.projectFolder, revision:workspace.baseSha, control:p.control,engineRoot:options.ownedRoot,template,maxBundleBytes:options.maxBundleBytes,maxObjectEntries:options.maxObjectEntries,controlTimeoutMs:options.controlTimeoutMs,maxMetadataBytes:options.maxOutputChars,gitBinary:options.gitBinary,neutralCwd:engineRoot,gitHome:home,run:execute,neutralDirectory:(path,active)=>{if(active)neutralDirectories.add(path);else neutralDirectories.delete(path);} },target,checkedGit);
+  async function exportPinnedSource(workspace: MainWorkspace, p: MainWorkspacePaths, target:string, revision = workspace.baseSha):Promise<void> {
+    await exportPinnedCanonicalSource({ projectFolder:workspace.projectFolder, revision, ...(workspace.importedSha ? {baseRevision:workspace.baseSha} : {}), control:p.control,engineRoot:options.ownedRoot,template,maxBundleBytes:options.maxBundleBytes,maxObjectEntries:options.maxObjectEntries,controlTimeoutMs:options.controlTimeoutMs,maxMetadataBytes:options.maxOutputChars,gitBinary:options.gitBinary,neutralCwd:engineRoot,gitHome:home,run:execute,neutralDirectory:(path,active)=>{if(active)neutralDirectories.add(path);else neutralDirectories.delete(path);} },target,checkedGit);
   }
   async function verifyBundle(workspace: MainWorkspace, bundle: string, next: string, p: MainWorkspacePaths): Promise<void> {
     await ordinaryFile(bundle, options.maxBundleBytes);
@@ -316,9 +316,14 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
         ownedLayout = true;
         await ensureDirectory(p.checkout); await ensureDirectory(p.scratch);
         const source = join(p.scratch, `source-${randomUUID()}.bundle`);
-        await exportPinnedSource(workspace, p, source);
+        // A released imported checkout resumes B, while baseSha A remains its evidence baseline.
+        // The exact engine-owned canonical ref proves B; a missing/moved ref never rebuilds A.
+        const revision = workspace.importedSha ?? workspace.baseSha;
+        if (workspace.importedSha && await canonicalRef(workspace) !== revision) throw new Error("imported source moved");
+        await exportPinnedSource(workspace, p, source, revision);
         current(workspace);
-        await runPrivate(workspace, { kind: "bootstrap", sourceBundle: source, baseSha: workspace.baseSha, branch: workspace.branch });
+        if (workspace.importedSha && await canonicalRef(workspace) !== revision) throw new Error("imported source changed");
+        await runPrivate(workspace, { kind: "bootstrap", sourceBundle: source, baseSha: revision, branch: workspace.branch });
         return inspect(workspace);
       } catch { return { kind: ownedLayout ? "unavailable" : "foreign" }; }
     },
@@ -385,7 +390,7 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
           if (fresh.state !== "finalizing" || !fresh.orderId || fresh.container || fresh.pendingImportSha
             || fresh.importedSha !== expectedHead || !finalized() || facts.kind !== "ready") return { kind: "unavailable" };
           if (await metadata(fresh) !== "git" || await canonicalRef(fresh) !== expectedHead) return { kind: "unavailable" };
-          if (facts.dirty || facts.headSha !== expectedHead || fresh.nextTodoId !== undefined) {
+          if (facts.dirty || facts.headSha !== expectedHead || fresh.nextTodoId !== undefined || deps.ledger.hasNonterminalWorkspacePlan(fresh.rootTodoId)) {
             fresh = current(workspace);
             if (fresh.state !== "finalizing" || fresh.container || fresh.pendingImportSha || !finalized()) return { kind: "unavailable" };
             return settle("retained") ? { kind: "retained" } : { kind: "unavailable" };
@@ -394,10 +399,11 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
           await publishJson(receipt, JSON.stringify(retirement(fresh, expectedHead)), true);
           fresh = current(workspace);
           if (fresh.state !== "finalizing" || fresh.container || fresh.pendingImportSha || fresh.nextTodoId !== undefined
-            || fresh.importedSha !== expectedHead || !finalized() || await metadata(fresh) !== "git"
+            || fresh.importedSha !== expectedHead || !finalized() || deps.ledger.hasNonterminalWorkspacePlan(fresh.rootTodoId) || await metadata(fresh) !== "git"
             || await canonicalRef(fresh) !== expectedHead) return { kind: "unavailable" };
           current(workspace);
           await rm(fresh.path, { recursive: true });
+          storage.forgetDirectory(fresh.path);
           return settle("released") ? { kind: "removed" } : { kind: "unavailable" };
         }));
       } catch { return { kind: "unavailable" }; }

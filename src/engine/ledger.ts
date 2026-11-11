@@ -1103,7 +1103,11 @@ export interface Ledger {
   finalizeTodoAttempt(attempt: TodoAttempt, result: FinalizationResult, at: number): boolean;
   /** Durable exact-attempt proof for owners before cleanup; absence is never completion. */
   readTodoAttemptFinalization(attempt: TodoAttempt): FinalizationResult | undefined;
-  listPendingTodoFinalizations(limit: number): PendingTodoFinalization[];
+  listPendingTodoFinalizations(limit: number, after?: { orderCreatedAt: number; orderId: string }): PendingTodoFinalization[];
+  hasPendingTodoFinalization(folder: string): boolean;
+  mainAdmissionOwners(): Array<{ key: string; folder: string; durable: boolean; canonical: boolean; main: boolean }>;
+  mainTodoOrigin(todoId: number): "fresh" | "canonical" | "worktree" | "unknown";
+  hasNonterminalWorkspacePlan(rootTodoId: number): boolean;
   releaseDispatchBatch(id: number, outcomes: ChildOutcome[], brief: string, at: number): boolean;
   dispatchBatchForTodo(todoId: number): DispatchBatch | undefined;
   dispatchBatchById(id: number): DispatchBatch | undefined;
@@ -2458,7 +2462,7 @@ export function openLedger(
                     throw Error('invalid consumer kind');
                 if (![input.projectCapacity, input.hostCapacity].every(n => Number.isSafeInteger(n) && n > 0) || ![input.activeProjectRuns, input.activeHostRuns].every(n => Number.isSafeInteger(n) && n >= 0) || input.activeProjectRuns > input.activeHostRuns)
                     throw Error('invalid consumer capacity');
-                const counts = db.query(`SELECT count(*) host,coalesce(sum(folder=?),0) project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(w.projectFolder) as {
+                const counts = db.query(`SELECT count(*) host,coalesce(sum(folder=?),0) project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing','quarantined') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(w.projectFolder) as {
                     host: number;
                     project: number;
                 };
@@ -2613,7 +2617,7 @@ export function openLedger(
             p < 1 ||
             p > 65535))
             throw new Error("invalid todo ownership");
-          const counts = db.query(`SELECT count(*) AS host, coalesce(sum(folder = ?),0) AS project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(input.projectFolder) as {
+          const counts = db.query(`SELECT count(*) AS host, coalesce(sum(folder = ?),0) AS project FROM (SELECT folder FROM todo_workspaces WHERE state IN ('reserved','running','finalizing','quarantined') OR container_json IS NOT NULL UNION ALL SELECT w.folder FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released')`).get(input.projectFolder) as {
             host: number;
             project: number;
           };
@@ -2836,10 +2840,33 @@ export function openLedger(
       }
       return row.finalization_result;
     },
-    listPendingTodoFinalizations(limit) {
+    hasPendingTodoFinalization(folder) {
+      return !!db.query("SELECT 1 FROM orders o JOIN project_todos t ON t.id=o.finalization_todo_id WHERE o.finalization_required=1 AND o.finalization_result IS NULL AND o.folder=? AND t.lane='main' AND t.created_by!='customer' LIMIT 1").get(folder);
+    },
+    mainAdmissionOwners() {
+      // Indexed durable sets, never a capped recovery/listTodos page. Each order owns one slot;
+      // a consumer owns a separate slot even while its source workspace also remains active.
+      const rows = db.query(`WITH live AS (
+        SELECT 'order:'||order_id AS key,folder,0 AS durable,CASE WHEN lane='main' AND created_by!='customer' THEN 1 ELSE 0 END AS canonical,CASE WHEN lane='main' AND created_by!='customer' THEN 1 ELSE 0 END AS main FROM project_todos WHERE status='running' AND order_id IS NOT NULL
+        UNION ALL SELECT 'order:'||o.id,o.folder,0,CASE WHEN o.finalization_workspace_root IS NULL AND t.lane='main' AND t.created_by!='customer' THEN 1 ELSE 0 END,CASE WHEN t.lane='main' AND t.created_by!='customer' THEN 1 ELSE 0 END FROM orders o JOIN project_todos t ON t.id=o.finalization_todo_id WHERE o.finalization_required=1 AND o.finalization_result IS NULL
+        UNION ALL SELECT CASE WHEN order_id IS NULL THEN 'workspace:'||root_todo_id ELSE 'order:'||order_id END,folder,1,0,1 FROM todo_workspaces WHERE state IN ('reserved','running','finalizing','quarantined') OR container_json IS NOT NULL
+        UNION ALL SELECT 'consumer:'||c.id,w.folder,1,0,1 FROM workspace_consumers c JOIN todo_workspaces w ON w.root_todo_id=c.root_todo_id WHERE c.state!='released'
+      ) SELECT key,folder,max(durable) AS durable,max(main) AS main,CASE WHEN max(durable)=1 THEN 0 ELSE max(canonical) END AS canonical FROM live GROUP BY key,folder ORDER BY key`).all() as Array<{key:string;folder:string;durable:number;canonical:number;main:number}>;
+      return rows.map(r=>({...r,durable:!!r.durable,canonical:!!r.canonical,main:!!r.main}));
+    },
+    mainTodoOrigin(todoId) {
+      if (ledger.mainWorkspaceForTodo(todoId)) return 'worktree';
+      const rows=db.query(`WITH RECURSIVE chain AS (SELECT id,continuation_of,folder,order_id,started_at FROM project_todos WHERE id=? UNION ALL SELECT p.id,p.continuation_of,p.folder,p.order_id,p.started_at FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT c.started_at,c.order_id,o.folder AS order_folder,c.folder FROM chain c LEFT JOIN orders o ON o.id=c.order_id WHERE c.started_at IS NOT NULL OR c.order_id IS NOT NULL`).all(todoId) as Array<{started_at:number|null;order_id:string|null;order_folder:string|null;folder:string}>;
+      if (!rows.length) return 'fresh';
+      return rows.every(r=>r.order_id && r.order_folder===r.folder) ? 'canonical' : 'unknown';
+    },
+    hasNonterminalWorkspacePlan(rootTodoId) {
+      return !!db.query(`SELECT 1 FROM plans p WHERE p.status NOT IN ('done','abandoned') AND p.order_id IN (SELECT id FROM orders WHERE finalization_workspace_root=?) LIMIT 1`).get(rootTodoId);
+    },
+    listPendingTodoFinalizations(limit, after) {
       if (!Number.isSafeInteger(limit) || limit <= 0)
         return [];
-      const rows = db.query(`SELECT o.id,o.created_at,o.finalization_todo_id,o.finalization_workspace_root,o.finalization_workspace_generation, EXISTS(SELECT 1 FROM outcomes x WHERE x.order_id=o.id) AS end_recorded FROM orders o WHERE finalization_required=1 AND finalization_result IS NULL ORDER BY created_at,id LIMIT ?`).all(limit) as Array<{
+      const rows = db.query(`SELECT o.id,o.created_at,o.finalization_todo_id,o.finalization_workspace_root,o.finalization_workspace_generation, EXISTS(SELECT 1 FROM outcomes x WHERE x.order_id=o.id) AS end_recorded FROM orders o WHERE finalization_required=1 AND finalization_result IS NULL AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`).all(after?.orderCreatedAt ?? null,after?.orderCreatedAt ?? 0,after?.orderCreatedAt ?? 0,after?.orderId ?? "",limit) as Array<{
         id: string;
         created_at: number;
         finalization_todo_id: number;

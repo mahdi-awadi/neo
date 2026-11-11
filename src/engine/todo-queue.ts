@@ -1,3 +1,6 @@
+import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts } from "./queue-main-workspace";
+import type { TodoAttempt } from "./main-workspace-types";
+import type { PreparedMainWorkspace } from "./main-workspace";
 import { applyTodoVerdictEffects, settleTodoVerifyItems, raiseTodoAcceptance, raiseTodoVerifyFailure } from "./todo-verdict-effects";
 import { isReverifyEligible } from "./reverify-eligibility";
 // The per-project todo queue (ADR-0008). Every brief the company dispatches becomes a durable todo
@@ -82,6 +85,10 @@ export interface TodoQueueDeps {
   now?: () => number;
   /** Test seams passed through to dispatchToProject (start, now, …). */
   dispatchOpts?: Partial<DispatchOpts>;
+  /** Real shared workspace composition. Absent keeps the serial default; daemon/pipeline wiring is pending. */
+  mainWorkspace?: QueueMainWorkspace;
+  /** Reconcile dependent batches only after exact attempt settlement. */
+  onFinalized?: () => Promise<void>;
   /** The folder's uncommitted paths, read when a todo ends (spec §8.6). Default: git status. */
   uncommitted?: (folder: string) => string[] | undefined;
   /** The branch a folder is on, read when a main-queue PR round starts (ADR-0097). Default: git. */
@@ -139,6 +146,7 @@ export interface TodoQueue {
       /** The change-set leg this todo carries (W6, ledger v25); engine callers only. One open todo per leg: a second submit
        *  answers with the open one and makes none. */
       changesetLegId?: number;
+      execution?: "auto" | "exclusive";
     },
     deps: DispatchDeps,
     replyChat: number,
@@ -272,6 +280,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** Folders whose release waits for an in-flight handoff to settle (one waiter each). */
   const releasing = new Set<string>();
+  const admissionHolds = (t: TodoRow, l: TodoLauncher): QueueAdmissionFacts => ({
+    paused: !!ledger.todoPaused(t.folder), conflict: heldConflictTodo(t.folder)!==undefined,
+    draining: l.deps.lifecycle?.draining()===true, cooldown: l.deps.cooldown?.activeAt(now())===true,
+    reserve: heldByReserve(t.workClass,l.deps.meter,now()), handoff: handoffInFlight(t.folder), commitFinish: commitFinishInFlight(t.folder),
+  });
+  const attempts = new Map<string, TodoAttempt>();
+  const ends = new Map<string, TodoEnd>();
   const awaiting = new Set<string>();
   /** Folders whose release waits for a commit finish in their repository to end (ADR-0037). */
   const awaitingCommit = new Set<string>();
@@ -313,7 +328,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       : canStartSide(
       {
         sideRunning: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy !== "customer").length,
-        hostRunning: ledger.listTodos({ statuses: ["running"] }).length,
+        hostRunning: q.mainWorkspace?.hostRuns() ?? ledger.listTodos({ statuses: ["running"] }).length,
         codex: deps.providers?.ownWork === "codex",
         kind,
         hold: holdReason(deps, workClass, now()),
@@ -354,7 +369,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...customerHostFacts(folder, deps),
         gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
         running: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy === "customer").length,
-        hostRunning: ledger.listTodos({ statuses: ["running"] }).length,
+        hostRunning: q.mainWorkspace?.hostRuns() ?? ledger.listTodos({ statuses: ["running"] }).length,
         hold: heldConflictTodo(folder) !== undefined ? "session writer conflict" : holdReason(deps, workClass, now()),
       },
       deps.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG,
@@ -367,7 +382,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const op = launcher() ?? l;
     return op && op.replyChat !== CUSTOMER_CHAT ? op : undefined;
   };
-  const busy = (folder: string) => !!runningTodo(folder) || projectBusy(registry, folder);
+  const busy = (folder: string) => ledger.hasPendingTodoFinalization(folder) || !!runningTodo(folder) || projectBusy(registry, folder);
   const tag = (t: TodoRow) => `#${t.id} ${sizeTag(t)} '${todoLabel(t)}'`;
   /** A todo's size moved up during its latest run (ADR-0072). */
   const movedThisRun = (t: TodoRow): SizeUp | undefined =>
@@ -377,12 +392,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  standard, with a size up (rule `handoff`). An answered side question (`keepSize`) keeps the size. */
   const continuationOf = (t: TodoRow, brief: string, o: { keepSize?: boolean } = {}): TodoRow => {
     const handoff = t.size === "quick" && !o.keepSize;
-    const c = addTodo(
-      { project: t.project, folder: t.folder, brief, team: t.team, workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, lane: t.lane, laneKind: t.laneKind, summary: todoLabel(t), size: handoff ? "standard" : t.size, ...(t.sizeBy ? { sizeBy: t.sizeBy } : {}),
+    const next: NewTodo = { project: t.project, folder: t.folder, brief, team: t.team, workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, lane: t.lane, laneKind: t.laneKind, summary: todoLabel(t), size: handoff ? "standard" : t.size, ...(t.sizeBy ? { sizeBy: t.sizeBy } : {}),
         // A PR round's continuation stays that round's: the lane finds its link, the round stays open (ADR-0097).
-        ...(t.prLinkId !== undefined && t.prRound !== undefined ? { prLinkId: t.prLinkId, prRound: t.prRound, prCont: true } : {}) },
-      now(),
-    );
+        ...(t.prLinkId !== undefined && t.prRound !== undefined ? { prLinkId: t.prLinkId, prRound: t.prRound, prCont: true } : {}),
+        execution: t.execution, workKind: t.workKind, acceptance: t.acceptance };
+    const attempt = t.orderId ? attempts.get(t.orderId) : undefined;
+    const c = ledger.continueTodo(t.id, {...next,summary:next.summary??summarizeBrief(next.brief)}, now(), attempt?.workspace);
     const provenance = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).find((e) => e.data?.id === t.id);
     ledger.recordEvent("todo_size_set", { folder: t.folder, data: { project: t.project, id: c.id, size: c.size,
       trusted: t.sizeUp?.to === t.size || !!(provenance && (provenance.data?.chosen !== undefined || provenance.data?.override !== undefined || provenance.data?.engine !== undefined || provenance.data?.trusted === true)), continuationOf: t.id }, cause: t.cause });
@@ -500,13 +515,33 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         return { kind: "refused", reason: "pr_branch", text };
       }
     }
+    // Durable private ancestry never falls through to the canonical serial launcher on reboot.
+    if(t.lane==='main' && !q.mainWorkspace && ledger.mainWorkspaceForTodo(t.id))return {kind:'refused',reason:'main_workspace_unavailable',text:'Not started: the owned workspace adapter is unavailable.'};
+    let claim: MainClaim | undefined;
+    let prepared: PreparedMainWorkspace | undefined;
+    if(t.lane==='main' && q.mainWorkspace) {
+      const claimed=q.mainWorkspace.claim(t,admissionHolds(t,l),()=>admissionHolds(t,l));
+      if('wait' in claimed)return {kind:'refused',reason:claimed.wait,text:`Not started: ${claimed.wait}.`};
+      claim=claimed;
+      try {
+        const p=await q.mainWorkspace.prepare(claim);
+        if(p && 'wait' in p) { await q.mainWorkspace.refused(claim);return {kind:'refused',reason:p.wait,text:`Not started: ${p.wait}.`}; }
+        prepared=p;
+        const freshHold=holdReason(l.deps,t.workClass,now());
+        const check=q.mainWorkspace.recheck(claim);
+        if(freshHold || check) { await q.mainWorkspace.refused(claim);return {kind:'refused',reason:freshHold??check!.wait,text:`Not started: ${freshHold??check!.wait}.`}; }
+      } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
+    }
     waitsNoted.delete(t.id);
     let outcome: "run" | "delivered" | undefined;
     let refused = "";
     // A todo that ran before (an automatic retry, or the operator's re-run of a failed one) is told so
     // (ADR-0027); the stored brief never changes.
     const brief = t.startedAt !== undefined ? retryBrief(t, ladder().length) : t.brief;
-    const text = await dispatchToProject(t.folder, brief, l.deps, l.replyChat, {
+    const requiresFinalization=!!claim || !!ledger.dispatchBatchForTodo(t.id);
+    let captured: TodoAttempt | undefined;
+    let text: string;
+    try { text = await dispatchToProject(t.folder, brief, l.deps, l.replyChat, {
       ...q.dispatchOpts,
       root: l.deps.workRoot ?? q.dispatchOpts?.root,
       team: t.team,
@@ -518,13 +553,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       trustedSize: t.sizeUp?.to === t.size || ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).some((e) =>
         e.data?.id === t.id && (e.data.chosen !== undefined || e.data.override !== undefined || e.data.engine !== undefined || e.data.trusted === true)),
       todoId: t.id,
+      ...(prepared ? {mainWorkspace:prepared} : {}),
       workKind: dispatchWorkKind(t),
       acceptance: t.acceptance,
       hooks: {
         quietStart: quiet,
         onLaunched: (orderId, mode) => {
           outcome = mode;
-          if (mode === "run") live.add(orderId);
+          if (mode === "run") {
+            live.add(orderId);
+            captured=Object.freeze({todoId:t.id,orderId,...(prepared?{workspace:Object.freeze({rootTodoId:prepared.rootTodoId,currentTodoId:t.id,generation:prepared.generation})}:{})});
+            if(claim) q.mainWorkspace!.launched(claim,captured);
+            else if(requiresFinalization && !ledger.requireTodoFinalization(captured,now()))throw Error('todo_finalization_unavailable');
+            if(requiresFinalization)attempts.set(orderId,captured);
+          }
           ledger.updateTodo(
             t.id,
             mode === "run"
@@ -540,16 +582,32 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         },
         onRefused: (reason) => void (refused = reason),
         resultNote: (ok, failure, size) => nextNote(ledger.todoById(t.id) ?? t, ok, failure, size),
-        onEnd: (end) => finish(end, l),
+        onEnd: (end) => {
+          if(captured && (end.orderId!==captured.orderId || ledger.todoById(captured.todoId)?.orderId!==captured.orderId || ledger.todoById(captured.todoId)?.status!=="running"))return;
+          if(requiresFinalization && captured)ends.set(captured.orderId,end);
+          return finish(end, l);
+        },
+        ...(requiresFinalization ? {onFinalized:async (attempt:TodoAttempt,result:import('./main-workspace-types').FinalizationResult)=>{
+          if(!captured || attempt.orderId!==captured.orderId || attempt.todoId!==captured.todoId
+            || attempt.workspace?.generation!==captured.workspace?.generation)return;
+          const end=ends.get(attempt.orderId);
+          if(claim)await q.mainWorkspace!.finalized(captured,result,{success:end?.ok===true,
+            verified:ledger.todoById(attempt.todoId)?.status==='done' && ['ready','no_change_needed'].includes(end?.verdict?.verdict??ledger.orderFacts(attempt.orderId).verdict??''),headSha:end?.workspace?.headSha});
+          else if(!ledger.finalizeTodoAttempt(captured,result,now()))return;
+          ends.delete(attempt.orderId);attempts.delete(attempt.orderId);
+          await q.onFinalized?.();await pumpAll();
+        }} : {}),
         onHandoff: ({ orderId, next, note, size }) => afterHandoff(orderId, next, note, size),
         // ADR-0072: the row follows the order's size — a move up, or a brief that went out big (fail closed).
-        onSizeUp: (up) => ledger.updateTodo(t.id, { size: up.to, sizeUp: up }),
+        onSizeUp: (up) => { if(!captured || (ledger.todoById(t.id)?.orderId===captured.orderId && ledger.todoById(t.id)?.status==='running')) ledger.updateTodo(t.id, { size: up.to, sizeUp: up }); },
         onSizeForced: (why) => {
+          if(captured && ledger.todoById(t.id)?.orderId!==captured.orderId)return;
           ledger.updateTodo(t.id, { size: "big", sizeBy: "engine" });
           ledger.recordEvent("todo_size_forced", { folder: t.folder, data: { project: t.project, id: t.id, from: t.size, to: "big", why }, cause: t.cause });
         },
       },
-    });
+    }); } catch(e) {if(claim)await q.mainWorkspace!.refused(claim);throw e;}
+    if(claim && !captured)await q.mainWorkspace!.refused(claim);
     parents.delete(t.id);
     const o = outcome as "run" | "delivered" | undefined; // set inside the hook, so TS cannot see it
     if (o === "run") return { kind: "run", text };
@@ -579,12 +637,23 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (commitHeld(folder)) return { waits: "finishing a commit" };
     for (;;) {
       if (ledger.todoPaused(folder) || heldConflictTodo(folder) !== undefined) return { waits: "paused" };
-      if (busy(folder)) return { waits: "busy" };
-      const next = queued(folder)[0];
+      if (!q.mainWorkspace && busy(folder)) return { waits: "busy" };
+      const next = queued(folder).find(t=>{
+        if(q.mainWorkspace?.preparing(t.id))return false;
+        // This candidate's indexed membership/state is authority. A bounded recovery page
+        // cannot establish that a synthesis outside that page has no dependency hold.
+        const batch=ledger.dispatchBatchForTodo(t.id);
+        return batch?.state!=='waiting' || batch.synthesisTodoId!==t.id;
+      });
       if (!next) return {};
       const hold = holdReason(l.deps, next.workClass, now());
       if (hold) return { waits: hold };
-      const r = await launch(next, l, quiet);
+      // launch installs its synchronous claim before the first source await. Folder selection can
+      // resume immediately; the claim, rather than a project-wide await lock, owns preparation.
+      if(q.mainWorkspace)releasing.delete(folder);
+      const pending = launch(next,l,quiet);
+      if(q.mainWorkspace?.placement(next.id)==='worktree') void release(folder,l,true).catch(e=>faults.report('todo.parallelRelease',e));
+      const r = await pending;
       if (r.kind === "run") return { started: ledger.todoById(next.id) };
       if (r.kind === "delivered") return { delivered: ledger.todoById(next.id) };
       if (r.reason === "pr_branch") {
@@ -742,7 +811,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // A side lane never reports the folder's uncommitted files: they are the main task's work. A code
     // lane reports its own worktree instead, and its commits become a main-lane merge todo (ADR-0057).
     if (t.lane === "side") return finishSide(t, end, again, l);
-    const left = cont ? undefined : leftUncommitted(t);
+    const privateAttempt=attempts.get(raw.orderId)?.workspace;
+    const left = cont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t);
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`
@@ -1030,7 +1100,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const pumpAll = async (): Promise<void> => {
     const l = launcher();
     if (l) {
-      for (const folder of ledger.queuedTodoFolders()) {
+      const releaseFolder = async (folder:string):Promise<void> => {
         try {
           const r = await release(folder, l, true);
           const t = r.started ?? r.delivered;
@@ -1038,7 +1108,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         } catch {
           // one project's release must never stop the others
         }
-      }
+      };
+      const folders=ledger.queuedTodoFolders();
+      if(q.mainWorkspace)await Promise.all(folders.map(releaseFolder));
+      else for(const folder of folders)await releaseFolder(folder);
     }
     await pumpSides(l); // customer todos need no operator launcher
   };
@@ -1228,6 +1301,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (p.parentOrderId) parents.set(t.id, p.parentOrderId);
       refresh(deps, p.cause); // a queued todo is the thread's open work
       if (mustWait) {
+        if(q.mainWorkspace && !paused) void release(folder,{deps,replyChat},true).catch(e=>faults.report("todo.parallelSubmit",e));
         const position = describePosition(t);
         const heldAt = heldPlanOf(registry, folder);
         ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position, paused: !!paused }, cause: p.cause });
@@ -1250,6 +1324,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
+        if(q.mainWorkspace) return `queued as #${t.id} for ${project} — waits (${r.reason}).`;
         // A session with another guard is open (ADR-0094): the brief is kept and starts when it has ended.
         if (r.reason === "guard_mismatch") {
           ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position: describePosition(t), paused: false, why: "guard_mismatch" }, cause: p.cause });

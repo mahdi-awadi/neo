@@ -161,3 +161,21 @@ test("unbound absent preparation can retire and reserve a fresh generation", asy
   expect("wait" in next).toBe(false); if ("wait" in next) return;
   expect(next.generation).toBe(2); expect(next.baseSha).toBe("a".repeat(40));
 });
+
+test('an owned nonterminal plan beyond 1000 newer plans retains its source until terminal',async()=>{
+  const f=fixture(),w=await prepareMainWorkspace(f.todo,f.deps);if('wait'in w)throw Error(w.wait);
+  const attempt=f.bind(w);f.ledger.setMainWorkspace(attempt,'running',{state:'finalizing',updatedAt:6});
+  const plan=f.ledger.upsertPlan({project:'p',folder:w.path,path:'plan.md',title:'held',sha256:'sha',status:'sent',stepsTotal:1,stepsDone:0,orderId:attempt.orderId,updatedAt:1});
+  f.ledger.transaction(()=>{for(let i=0;i<1001;i++)f.ledger.upsertPlan({project:'p',folder:'/other',path:`plan-${i}.md`,title:'newer',sha256:'sha',status:'done',stepsTotal:1,stepsDone:1,updatedAt:10+i});});
+  expect(f.ledger.listPlans(undefined,1000).some(p=>p.id===plan.id)).toBe(false);
+  expect(f.ledger.hasNonterminalWorkspacePlan(w.rootTodoId)).toBe(true);
+  await settleMainWorkspace(attempt,{success:true,verified:true,headSha:w.baseSha},f.deps);
+  expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.state).toBe('retained');expect(f.effects).not.toContain('remove');
+  f.ledger.upsertPlan({...plan,status:'done'});expect(f.ledger.hasNonterminalWorkspacePlan(w.rootTodoId)).toBe(false);
+});
+
+test('interrupted bound recovery retains from metadata without launching a fresh private inspector',async()=>{
+ const f=fixture(),w=await prepareMainWorkspace(f.todo,f.deps);if('wait'in w)throw Error(w.wait);f.bind(w);
+ f.deps.checkout.inspect=async()=>{throw Error('fresh recovery container forbidden');};await recoverMainWorkspaces(f.deps);
+ expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.state).toBe('retained');expect(f.effects).not.toContain('inspect');expect(f.effects).not.toContain('import');expect(f.effects).not.toContain('remove');
+});

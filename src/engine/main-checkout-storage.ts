@@ -138,7 +138,12 @@ export function makeMainCheckoutStorage(options: {ownedRoot:string}, deps: {onDu
       });
     } finally { await from.close(); }
   }
-  return {ensureDirectory,publishDurableExclusive,publishJson,syncDirectory,freezeBundle};
+  // Only trusted positive removal calls this. A later owned generation must recreate and sync
+  // its path, rather than trusting a cached durability fact for an inode that was deleted.
+  function forgetDirectory(path:string):void {
+    for(const saved of durableDirectories) if(within(path,saved))durableDirectories.delete(saved);
+  }
+  return {ensureDirectory,publishDurableExclusive,publishJson,syncDirectory,freezeBundle,forgetDirectory};
 }
 export interface CanonicalStorageScanLimits { maxObjectEntries?:number; controlTimeoutMs:number; maxMetadataBytes:number; maxPathBytes:number }
 export interface CanonicalConfigParser { gitBinary:string; neutralCwd:string; gitHome:string; run?:typeof runCommand }

@@ -1062,6 +1062,15 @@ export const MIGRATIONS: Migration[] = [
   { version: 27, name: "tainted decisions", up: taintedDecisions },
   { version: 28, name: "main workspaces and batches", up: mainWorkspacesAndBatches },
   { version: 29, name: "durable workspace consumers", up: workspaceConsumers },
+  { version: 30, name: "queue workspace admission indexes", up(db) {
+    db.run("CREATE INDEX idx_plans_owned_order_status ON plans(order_id,status)");
+    db.run("CREATE INDEX idx_orders_workspace_plan_source ON orders(finalization_workspace_root,id)");
+    // Legacy migration fixtures may contain only orders.id; preserve the shipped migration
+    // chain's tolerance while indexing every complete production orders schema.
+    const orderColumns = new Set((db.query("PRAGMA table_info(orders)").all() as Array<{name:string}>).map(c=>c.name));
+    if(orderColumns.has("folder"))db.run("CREATE INDEX idx_orders_pending_finalization_folder ON orders(finalization_required,finalization_result,folder)");
+    db.run("CREATE INDEX idx_todos_running_admission ON project_todos(status,order_id,folder,lane)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

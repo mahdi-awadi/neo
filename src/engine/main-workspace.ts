@@ -10,12 +10,14 @@ export interface PreparedMainWorkspace extends MainWorkspace { sdkCwd: string; s
 export interface MainWorkspaceOutcome { success: boolean; verified: boolean; headSha?: string }
 export interface MainWorkspaceDeps {
   ledger: Pick<Ledger, "mainWorkspaceForTodo" | "listMainWorkspaces" | "reserveMainWorkspace" | "setMainWorkspace"
-    | "settleWorkspacePreparation" | "settleWorkspaceAttempt" | "readTodoAttemptFinalization">;
+    | "settleWorkspacePreparation" | "settleWorkspaceAttempt" | "readTodoAttemptFinalization" | "hasNonterminalWorkspacePlan">;
   checkout: MainCheckout;
   lock: WorkspaceOperationLock;
   cfg: ParallelCfg;
   /** Supplied/rechecked under the queue launch lock; existing workspace rows are counted by ledger. */
   capacity: { project: number; host: number; activeProjectRuns: number; activeHostRuns: number };
+  /** Rechecked synchronously after source pinning and before reservation/filesystem effects. */
+  admission?: () => MainWorkspaceDeps["capacity"] | { wait: string };
   now(): number;
   reconcileResources(attempt: WorkspaceResourceAttempt): Promise<"clear" | "quarantined">;
   attention(workspace: MainWorkspace, reason: WorkspaceReason): void | Promise<void>;
@@ -50,7 +52,7 @@ export async function prepareMainWorkspace(todo: TodoRow, deps: MainWorkspaceDep
   let workspace: MainWorkspace | undefined;
   try {
     const old = deps.ledger.mainWorkspaceForTodo(todo.id);
-    if (old && (old.currentTodoId !== todo.id || (old.state !== "retained" && !(old.state === "released" && !old.importedSha))
+    if (old && (old.currentTodoId !== todo.id || (old.state !== "retained" && old.state !== "released")
       || old.orderId || old.container || old.pendingImportSha || old.nextTodoId !== undefined)) return { wait: "workspace_busy" };
     const base = old ? { branch: old.baseBranch, sha: old.baseSha } : await deps.checkout.source(todo.folder);
     if ("error" in base) return { wait: base.error };
@@ -59,11 +61,13 @@ export async function prepareMainWorkspace(todo: TodoRow, deps: MainWorkspaceDep
     if (old && (old.projectFolder !== todo.folder || old.path !== paths.checkout || old.branch !== `neo/todo-${rootTodoId}`)) return { wait: "workspace_preparation_unavailable" };
     const cfg = deps.cfg;
     if (cfg.portRange[1] - cfg.portRange[0] + 1 < cfg.portsPerSlot) return { wait: "port_range_unavailable" };
+    const capacity = deps.admission?.() ?? deps.capacity;
+    if ("wait" in capacity) return capacity;
     const reserved = deps.ledger.reserveMainWorkspace({ rootTodoId, currentTodoId: todo.id, projectFolder: todo.folder,
       path: paths.checkout, branch: `neo/todo-${rootTodoId}`, baseBranch: base.branch, baseSha: base.sha,
       ports: Array.from({ length: cfg.portsPerSlot }, (_, i) => cfg.portRange[0] + i), namespace: `neo-todo-${rootTodoId}`, at: deps.now(),
-      projectCapacity: deps.capacity.project, hostCapacity: deps.capacity.host,
-      activeProjectRuns: deps.capacity.activeProjectRuns, activeHostRuns: deps.capacity.activeHostRuns });
+      projectCapacity: capacity.project, hostCapacity: capacity.host,
+      activeProjectRuns: capacity.activeProjectRuns, activeHostRuns: capacity.activeHostRuns });
     if ("refused" in reserved) return { wait: "workspace_capacity" };
     workspace = reserved;
     const prepared = await deps.checkout.prepare(workspace);
@@ -121,7 +125,7 @@ export async function settleMainWorkspace(attempt: BoundWorkspaceAttempt, outcom
       return;
     }
     const removable = outcome.success && outcome.verified && deps.ledger.readTodoAttemptFinalization(attempt) === "complete"
-      && !workspace.nextTodoId && facts.kind === "ready" && !facts.dirty && facts.headSha === outcome.headSha;
+      && !workspace.nextTodoId && !deps.ledger.hasNonterminalWorkspacePlan(workspace.rootTodoId) && facts.kind === "ready" && !facts.dirty && facts.headSha === outcome.headSha;
     if (removable) {
       const headSha = facts.headSha;
       if (workspace.importedSha !== headSha) {
@@ -165,8 +169,10 @@ export async function recoverMainWorkspaces(deps: MainWorkspaceDeps): Promise<vo
       if (workspace.orderId) {
         const attempt = { todoId: workspace.currentTodoId, orderId: workspace.orderId, workspace };
         if (!deps.ledger.readTodoAttemptFinalization(attempt)) throw new Error("order consumers still pending");
-        if (workspace.state === "running") {
-          if (!deps.ledger.setMainWorkspace(attempt, "running", { state: "finalizing", updatedAt: deps.now() })) throw new Error("order recovery changed");
+        // Lost process state proves no terminal tree. Metadata-only quarantine settlement
+        // preserves work without starting a fresh private inspector/check container at boot.
+        if (workspace.state !== "quarantined") {
+          if (!deps.ledger.setMainWorkspace(attempt, workspace.state, { state: "quarantined", updatedAt: deps.now() })) throw new Error("order recovery changed");
         }
         await settleMainWorkspace(attempt, { success: false, verified: false }, deps);
         continue;

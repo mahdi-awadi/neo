@@ -393,3 +393,23 @@ test("terminal seal denies late leased work and keeps an ordinary writer queued 
     .toEqual({ kind: "removed" });
   await queued; expect(writerStarted).toBe(true); expect(writerState).toBe("released"); expect(lateStarted).toBe(false);
 });
+
+test('released imported continuation bootstraps B while preserving original base A',async()=>{
+  const f=await fixture();expect((await f.checkout.prepare(f.workspace())).kind).toBe('ready');
+  const b=await f.makeResult();f.finalize();expect((await f.checkout.importResult(f.bound(),b)).ok).toBe(true);
+  const current=f.ledger.mainWorkspaceForTodo(f.todo.id)!;
+  expect(await f.checkout.remove(current,b,disposition=>f.ledger.settleWorkspaceAttempt(f.bound(),disposition,10))).toEqual({kind:'removed'});
+  const restored=f.ledger.reserveMainWorkspace({rootTodoId:current.rootTodoId,currentTodoId:current.currentTodoId,projectFolder:current.projectFolder,path:current.path,branch:current.branch,baseBranch:current.baseBranch,baseSha:current.baseSha,ports:current.ports,namespace:current.namespace,at:11,projectCapacity:2,hostCapacity:2,activeProjectRuns:0,activeHostRuns:0});
+  if('refused'in restored)throw Error(restored.refused);
+  expect(restored.baseSha).toBe(f.baseSha);expect(restored.importedSha).toBe(b);
+  expect((await f.checkout.prepare(restored)).kind).toBe('ready');
+  const bootstrap=f.operations.filter(op=>op.kind==='bootstrap').at(-1)!;expect(bootstrap.kind==='bootstrap'&&bootstrap.baseSha).toBe(b);
+});
+
+test('released imported source refuses moved B before bootstrap',async()=>{
+  const f=await fixture();await f.checkout.prepare(f.workspace());const b=await f.makeResult();f.finalize();await f.checkout.importResult(f.bound(),b);
+  const current=f.ledger.mainWorkspaceForTodo(f.todo.id)!;await f.checkout.remove(current,b,disposition=>f.ledger.settleWorkspaceAttempt(f.bound(),disposition,10));
+  const restored=f.ledger.reserveMainWorkspace({rootTodoId:current.rootTodoId,currentTodoId:current.currentTodoId,projectFolder:current.projectFolder,path:current.path,branch:current.branch,baseBranch:current.baseBranch,baseSha:current.baseSha,ports:current.ports,namespace:current.namespace,at:11,projectCapacity:2,hostCapacity:2,activeProjectRuns:0,activeHostRuns:0});if('refused'in restored)throw Error(restored.refused);
+  await f.git(f.canonical,['update-ref',`refs/heads/${current.branch}`,f.baseSha,b]);const before=f.operations.filter(op=>op.kind==='bootstrap').length;
+  expect((await f.checkout.prepare(restored)).kind).toBe('unavailable');expect(f.operations.filter(op=>op.kind==='bootstrap')).toHaveLength(before);
+});

@@ -1,0 +1,273 @@
+import { expect, test } from 'bun:test';
+import { openLedger } from '../src/engine/ledger';
+
+test('admission counts pending canonical finalization after todo ended and excludes duplicate running order', () => {
+  const l = openLedger(':memory:');
+  const t = l.addTodo({project:'p',folder:'/p',brief:'x',workClass:'background',createdBy:'company'},1);
+  l.recordOrder({id:'a',folder:'/p',task:'x',source:'neo',chatId:1,createdAt:2});
+  l.updateTodo(t.id,{status:'running',orderId:'a'});
+  expect(l.requireTodoFinalization({todoId:t.id,orderId:'a'},3)).toBe(true);
+  expect(l.mainAdmissionOwners()).toEqual([{key:'order:a',folder:'/p',durable:false,canonical:true,main:true}]);
+  l.updateTodo(t.id,{status:'done'});
+  expect(l.mainAdmissionOwners()).toHaveLength(1);
+  expect(l.finalizeTodoAttempt({todoId:t.id,orderId:'a'},'complete',4)).toBe(true);
+  expect(l.mainAdmissionOwners()).toEqual([]);
+
+});
+
+test('pending finalization keyset advances past unknown oldest order', () => {
+  const l=openLedger(':memory:');
+  for(const id of ['a','b']) {
+    const t=l.addTodo({project:'p',folder:'/p',brief:id,workClass:'background',createdBy:'company'},1);
+    l.recordOrder({id,folder:'/p',task:id,source:'neo',chatId:1,createdAt:2});
+    l.updateTodo(t.id,{orderId:id,status:'running'});
+    expect(l.requireTodoFinalization({todoId:t.id,orderId:id},3)).toBe(true);
+  }
+  const first=l.listPendingTodoFinalizations(1)[0]!;
+  expect(first.orderId).toBe('a');
+  expect(l.listPendingTodoFinalizations(1,{orderCreatedAt:first.orderCreatedAt,orderId:first.orderId})[0]?.orderId).toBe('b');
+
+});
+
+import {createQueueMainWorkspace,createQueueMainFinalizationRecovery,type QueueAdmissionFacts} from '../src/engine/queue-main-workspace';
+import {createRegistry} from '../src/engine/registry';
+import {createWorkspaceOperationLock} from '../src/engine/main-workspace-resources';
+import {readParallelCfg} from '../src/engine/parallel-cfg';
+import type {MainWorkspaceDeps} from '../src/engine/main-workspace';
+import type {MainCheckout} from '../src/engine/main-checkout';
+function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>resolve=r);return {promise,resolve};}
+const clear:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};
+function controllerFixture(){
+ const ledger=openLedger(':memory:'),registry=createRegistry();
+ let slots=2,hostCap=4,holds={...clear};
+ const sources=new Map<number,ReturnType<typeof deferred>>(),prepares:number[]=[];
+ const checkout:MainCheckout={paths:(folder,id)=>({engineRoot:'/owned',checkout:`/owned/${id}`,scratch:`/scratch/${id}`,control:`/control/${id}`,sdkRoot:`/sdk/${id}`}),
+  source:async folder=>{const id=folder==='/p'?1:2;await sources.get(id)?.promise;return {branch:'dev',sha:'a'.repeat(40)};},
+  prepare:async w=>{prepares.push(w.rootTodoId);return {kind:'ready',headSha:w.baseSha,dirty:false};},inspect:async w=>({kind:'ready',headSha:w.baseSha,dirty:true}),
+  recoveryDisposition:async()=> 'retained',importResult:async()=>({ok:false,reason:'no import'}),recoverImport:async()=>({ok:false,reason:'no import'}),remove:async()=>({kind:'unavailable'}),createSdkCwd:async w=>`/sdk/${w.rootTodoId}/${w.generation}`};
+ const cfg=readParallelCfg({checkImages:{p:'registry.example/neo/check@sha256:'+'a'.repeat(64),q:'registry.example/neo/check@sha256:'+'a'.repeat(64)}},()=>{});
+ const workspace:MainWorkspaceDeps={ledger,checkout,lock:createWorkspaceOperationLock(),cfg,capacity:{project:2,host:4,activeProjectRuns:0,activeHostRuns:0},now:()=>10,attention:()=>{},reconcileResources:async()=> 'clear'};
+ const deps={ledger,registry,workspace,facts:(t:import('../src/engine/ledger').TodoRow)=>({project:t.project,projectFolder:t.folder,configuredSlots:slots,hostCap,provider:'subscription' as const,gitAvailable:true,sealedProfileAvailable:true,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true})};
+ const controller=createQueueMainWorkspace(deps),todo=(folder='/p')=>ledger.addTodo({project:folder.slice(1),folder,brief:'work',workClass:'background',createdBy:'company'},1);
+ const claim=(t:ReturnType<typeof todo>)=>{const r=controller.claim(t,holds,()=>holds);if('wait'in r)throw Error(r.wait);return r;};
+ return {ledger,registry,workspace,deps,controller,todo,claim,sources,prepares,holds:(h:Partial<QueueAdmissionFacts>)=>holds={...holds,...h},slots:(n:number)=>slots=n,hostCap:(n:number)=>hostCap=n};
+}
+test('synchronous claims count source waits across projects and reserve without counting the token twice',async()=>{
+ const f=controllerFixture();f.hostCap(2);f.sources.set(1,deferred());f.sources.set(2,deferred());
+ const a=f.todo(),b=f.todo('/q'),c=f.todo('/q'),ca=f.claim(a),cb=f.claim(b);
+ const pa=f.controller.prepare(ca),pb=f.controller.prepare(cb);
+ expect(f.controller.claim(c,clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.prepares).toEqual([]);
+ f.sources.get(2)!.resolve();const wb=await pb;expect(wb&&'wait'in wb).toBe(false);expect(f.prepares).toEqual([b.id]);
+ f.sources.get(1)!.resolve();const wa=await pa;expect(wa&&'wait'in wa).toBe(false);expect(f.ledger.mainAdmissionOwners()).toHaveLength(2);
+ expect(f.controller.recheck(ca)).toBeUndefined();expect(f.controller.recheck(cb)).toBeUndefined();
+});
+test('pause arriving during source read refuses before reservation and checkout side effects',async()=>{
+ const f=controllerFixture();f.sources.set(1,deferred());const t=f.todo(),c=f.claim(t),p=f.controller.prepare(c);
+ f.holds({paused:true});f.sources.get(1)!.resolve();expect(await p).toEqual({wait:'queue_paused'});
+ expect(f.ledger.mainWorkspaceForTodo(t.id)).toBeUndefined();expect(f.prepares).toEqual([]);
+});
+test('canonical claim is a preparation barrier and canonical retry stays canonical after slot increase',async()=>{
+ const f=controllerFixture();f.slots(1);const a=f.todo(),b=f.todo(),ca=f.claim(a);
+ expect(ca.placement).toBe('canonical');f.slots(2);expect(f.controller.claim(b,clear,()=>clear)).toEqual({wait:'exclusive_run'});
+ await f.controller.refused(ca);f.ledger.recordOrder({id:'old',folder:a.folder,task:a.brief,source:'neo',chatId:1,createdAt:1});f.ledger.updateTodo(a.id,{startedAt:1,orderId:'old'});
+ expect(f.claim(a).placement).toBe('canonical');
+});
+test('private origin survives slot reduction; ambiguous legacy origin holds',async()=>{
+ const f=controllerFixture();const t=f.todo(),c=f.claim(t),w=await f.controller.prepare(c);if(!w||'wait'in w)throw Error('prepare');
+ await f.controller.refused(c);expect(f.ledger.settleWorkspacePreparation(w,'quarantined','retained',11)).toBe(true);
+ f.slots(1);expect(f.claim(t).placement).toBe('worktree');
+ const u=f.todo('/q');f.ledger.updateTodo(u.id,{startedAt:1,orderId:'unknown'});expect(f.controller.claim(u,clear,()=>clear)).toEqual({wait:'unsupported_state'});
+});
+test('registry and durable order are deduplicated at admission',async()=>{
+ const f=controllerFixture(),t=f.todo(),c=f.claim(t),w=await f.controller.prepare(c);if(!w||'wait'in w)throw Error('prepare');
+ const order={id:'a',folder:t.folder,task:t.brief,source:'neo' as const,chatId:1,createdAt:1};f.ledger.recordOrder(order);f.ledger.updateTodo(t.id,{status:'running',orderId:order.id});f.ledger.setMainWorkspace(w,'reserved',{state:'running',orderId:order.id,updatedAt:3});f.registry.add({...order,folder:w.path},1,{mainWorkspace:{...w,env:{}}});
+ f.controller.launched(c,{todoId:t.id,orderId:order.id,workspace:w});expect(f.ledger.mainAdmissionOwners()).toHaveLength(1);
+ const b=f.todo();expect(f.controller.claim(b,clear,()=>clear)).toHaveProperty('placement','worktree');
+});
+test('bounded recovery advances past unknown end without guessing it successful',async()=>{
+ const f=controllerFixture();f.workspace.cfg.recoveryFinalizationsPerPass=1;
+ for(const id of ['unknown','ended']){const t=f.todo();f.ledger.recordOrder({id,folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:id==='unknown'?1:2});f.ledger.updateTodo(t.id,{status:'done',orderId:id});f.ledger.requireTodoFinalization({todoId:t.id,orderId:id},3);if(id==='ended')f.ledger.recordOutcome(id,'done','done',4);}
+ const recover=createQueueMainFinalizationRecovery(f.deps);await recover();await recover();
+ const pending=f.ledger.listPendingTodoFinalizations(10);expect(pending.map(r=>r.orderId)).toEqual(['unknown']);expect(pending[0]?.endRecorded).toBe(false);
+});
+
+import {createTodoQueue} from '../src/engine/todo-queue';
+import {createMeter} from '../src/engine/budget';
+import {openTrustStore} from '../src/engine/trust';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import type {DispatchDeps} from '../src/engine/dispatch';
+import type {RunResult} from '../src/engine/session-runner';
+const turn=()=>new Promise<void>(r=>setTimeout(r,5));
+function queueFixture(f:ReturnType<typeof controllerFixture>,reply:DispatchDeps['reply']=()=>{}){
+ const root=mkdtempSync('/tmp/neo-queue-workspace-');mkdirSync(join(root,'p'));
+ const deps:DispatchDeps={ledger:f.ledger,registry:f.registry,meter:createMeter({windowBudgetUsd:100,reservePct:.2}),trust:openTrustStore(':memory:'),reply,askApproval:async()=> 'deny',workRoot:root};
+ const runs:Array<{done:(value:RunResult)=>void;orderId:string}>=[];
+ const queue=createTodoQueue({ledger:f.ledger,registry:f.registry,onFailure:()=> 'continue',mainWorkspace:f.controller,uncommitted:()=>[],dispatchOpts:{start:((order:any,handlers:any,deps:any)=>{
+  let done!:(r:RunResult)=>void;let active=true;const promise=new Promise<RunResult>(r=>done=value=>{active=false;if(value.sessionId)handlers.onEvent?.('worker_context_launch',{sdkSessionId:value.sessionId,provider:deps.provider??'subscription',model:deps.model,effort:deps.effort,orderSize:deps.orderSize,contextTokens:deps.contextTokens});r(value);});runs.push({done,orderId:order.id});return {followUp(){},queued:()=>0,active:()=>active,closed:()=>false,close(){},interrupt:async()=>{},done:promise};
+ }) as never},onFinalized:async()=>{finalized++;}});
+ let finalized=0;queue.setLauncher(()=>({deps,replyChat:1}));
+ return {root,deps,queue,runs,finalized:()=>finalized,cleanup:()=>rmSync(root,{recursive:true,force:true})};
+}
+test('real queue releases its folder selection lock while two private source reads prepare independently; missing runtime fails closed',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{
+ const gate=deferred();let reads=0;f.workspace.checkout.source=async()=>{reads++;await gate.promise;return {branch:'dev',sha:'a'.repeat(40)};};
+ for(let i=0;i<3;i++)f.ledger.addTodo({project:'p',folder:join(q.root,'p'),brief:`work ${i}`,workClass:'background',createdBy:'company'},1);
+ const pending=q.queue.pump();await turn();expect(reads).toBe(2);expect(f.prepares).toEqual([]);expect(f.ledger.mainAdmissionOwners()).toHaveLength(0);
+ gate.resolve();await pending;await turn();expect(f.prepares).toHaveLength(2);expect(q.runs).toHaveLength(0);
+ expect(f.ledger.listMainWorkspaces({states:['quarantined']})).toHaveLength(2);expect(f.ledger.listTodos({statuses:['queued']})).toHaveLength(3);
+ }finally{q.cleanup();}
+});
+test('real queue canonical lifecycle holds its next row until onEnd returns and onFinalized settles',async()=>{
+ const f=controllerFixture();f.slots(1);const gate=deferred(),ending=deferred();let hold=true;
+ const q=queueFixture(f,async(_chat,text)=>{if(hold&&text.includes('next waits')){ending.resolve();await gate.promise;}});
+ try{
+ await q.queue.submit({project:'p',brief:'one',workClass:'background'},q.deps,1);
+ await q.queue.submit({project:'p',brief:'two',workClass:'background'},q.deps,1);
+ expect(q.runs).toHaveLength(1);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(1);
+ q.runs[0]!.done({ok:true,sessionId:'one',summary:'done',costUsd:0});await ending.promise;
+ expect(f.ledger.listTodos({statuses:['done']})).toHaveLength(1);await q.queue.pump();expect(q.runs).toHaveLength(1);expect(q.finalized()).toBe(0);
+ hold=false;gate.resolve();for(let i=0;i<30&&q.runs.length<2;i++)await turn();
+ expect(q.finalized()).toBe(1);expect(q.runs).toHaveLength(2);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(1);
+ q.runs[1]!.done({ok:true,sessionId:'two',summary:'done',costUsd:0});for(let i=0;i<30&&q.finalized()<2;i++)await turn();expect(q.finalized()).toBe(2);
+ }finally{gate.resolve();q.cleanup();}
+});
+
+test('shared canonical PREPARATION and private queue claims exclude each other before any await',async()=>{
+ const f=controllerFixture(),t=f.todo();
+ const opened=f.controller.claimCanonical('/p',{...clear,hostCap:4});if('wait'in opened)throw Error(opened.wait);
+ expect(f.controller.claim(t,clear,()=>clear)).toEqual({wait:'exclusive_run'});
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.releaseCanonical({...opened})).toBe(false);expect(f.controller.releaseCanonical(opened)).toBe(true);
+ const privateClaim=f.claim(t);expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+ const prepared=await f.controller.prepare(privateClaim);expect(prepared&&'wait'in prepared).toBe(false);
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+});
+test('canonical registry association deduplicates ownership and stale release cannot clear a replacement',()=>{
+ const f=controllerFixture(),a=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in a)throw Error(a.wait);
+ expect(f.controller.bindCanonical(a,'missing')).toBe(false);
+ f.registry.add({id:'opened',folder:'/p',task:'work',source:'neo',chatId:1,createdAt:1});
+ expect(f.controller.bindCanonical(a,'opened')).toBe(true);expect(f.controller.releaseCanonical(a)).toBe(true);
+ expect(f.controller.claimCanonical('/q',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+ f.registry.remove('opened');const b=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in b)throw Error(b.wait);
+ expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'canonical_pool_active'});
+ expect(f.controller.releaseCanonical(b)).toBe(true);
+});
+test('registry side/customer/provider owners count against the same host cap',()=>{
+ const f=controllerFixture();f.hostCap(1);
+ f.registry.add({id:'side',folder:'/side/path',task:'work',source:'customer',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/other',customer:true} as never});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+});
+
+import {makeMainWorkspaceRuntime} from '../src/engine/main-workspace-runtime';
+import {runUnderLease} from '../src/engine/main-workspace-resources';
+import {DEFAULT_VERIFY_CFG} from '../src/engine/verify-cfg';
+import {compileSizeRules,DEFAULT_SIZES_CFG} from '../src/engine/order-size';
+import {DEFAULT_INSTRUCTION_FILES_CFG} from '../src/engine/instruction-files';
+import {realpathSync} from 'node:fs';
+function installFixtureRuntime(f:ReturnType<typeof controllerFixture>,q:ReturnType<typeof queueFixture>){
+ f.workspace.checkout.paths=(_folder,id)=>({engineRoot:join(q.root,'owned'),checkout:join(q.root,'owned',String(id)),scratch:join(q.root,'scratch',String(id)),control:join(q.root,'control',String(id)),sdkRoot:join(q.root,'sdk',String(id))});
+ f.workspace.checkout.createSdkCwd=async w=>join(q.root,'sdk',String(w.rootTodoId),String(w.generation));
+ q.deps.mainWorkspaceRuntime={assertVerificationSource:async()=>{throw Error('fixture verification disabled');},create:async request=>{
+  const p=request.prepared,transport=join(q.root,'transport');for(const path of [p.path,p.scratch,p.sdkCwd,transport])mkdirSync(path,{recursive:true,mode:0o700});
+  const input:any={workspace:f.ledger.mainWorkspaceForTodo(p.currentTodoId)!,leadOrder:request.order,canonicalFolder:request.canonicalFolder,sdkCwd:p.sdkCwd,scratchRoot:p.scratch,canonicalRepoKey:join(request.canonicalFolder,'.git'),cfg:{parallel:{tools:{}}},verifyCfg:DEFAULT_VERIFY_CFG,rules:compileSizeRules(DEFAULT_SIZES_CFG,p.path,[]),frozen:{kind:'none',why:'no_checks',detail:'fixture'},instructionGuard:{mode:'deny',cfg:DEFAULT_INSTRUCTION_FILES_CFG},instructionMemoryDir:false,instructionNames:['CLAUDE.md'],instructionDirectories:[],evidenceInboxes:[],trustedOverlays:[],executor:{endpoint:{uri:'unix:///engine/docker.sock',socket:'/engine/docker.sock'},dockerBinary:'/usr/bin/docker',dockerConfigDir:'/engine/config',projectFolder:request.canonicalFolder,ownedRoot:q.root,checkout:p.path,scratch:p.scratch,image:'registry.example/neo/workspace@sha256:'+'b'.repeat(64),resources:{memoryMb:512,cpus:1,pids:64,tmpMb:128},attempt:{...p,expectedOrderId:request.order.id},revision:p.baseSha,ports:p.ports,maxBundleBytes:1024,maxOutputChars:8192,controlTimeoutMs:1000}};
+  return makeMainWorkspaceRuntime(input,{ledger:f.ledger,lock:f.workspace.lock,makeWatches:request.makeWatches,
+   executorDeps:{pathFacts:async()=>{throw Error('host private Git forbidden');},lifetime:async(op:any,lease:any)=>{
+    const work=(l:any)=>runUnderLease(f.workspace.lock,p.rootTodoId,l,async()=>({ok:true as const,value:{containerId:'fixture',image:'fixture',exit:0,stdout:op.kind!=='git'?'':op.request.kind==='head'?p.baseSha+'\n':op.request.kind==='facts'?`/workspace\0${p.baseSha}\0aaaaaaa initial\0\0${1}\0`:'',stderr:'',timedOut:false,truncated:false,durationMs:0}}));
+    return lease?work(lease):f.workspace.lock.withLease(p.rootTodoId,work);
+   }},writePatch:async()=>{throw Error('unused');},isPlanPath:()=>false,approveInstruction:async()=>false,
+   fetchPolicy:{assertAllowed:()=>{},authorize:async()=>{}},fetchTransport:{executable:realpathSync('/usr/bin/curl'),cwd:transport,scratchDirectory:transport,privateRoots:[p.path,request.canonicalFolder],env:{}},security:{neutralRoot:transport,scanPath:'/trusted/scan.sh',kitIdentity:'fixture',trustedPath:'/usr/bin:/bin',endpoint:input.executor.endpoint,policy:{policyHash:'fixture',files:[]}},materializeStagedTree:async()=>{throw Error('unused');},handoff:{store:{write:async()=>{}} as never,clearContinuity:()=>{}},helpers:{admit:async()=>false,prepare:async()=>{throw Error('unused');},register:()=>()=>{},ledger:{} as never,workClass:'background'},searchBinary:'/usr/bin/rg'});
+ }};
+}
+test('real queue launches two confined fake SDK runs and finalizes each exact workspace before pumping',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{installFixtureRuntime(f,q);
+ await Promise.all([q.queue.submit({project:'p',brief:'one',workClass:'background'},q.deps,1),q.queue.submit({project:'p',brief:'two',workClass:'background'},q.deps,1),q.queue.submit({project:'p',brief:'three',workClass:'background'},q.deps,1)]);
+ for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);expect(f.ledger.listMainWorkspaces({states:['running']})).toHaveLength(2);
+ const first=q.runs[0]!,firstTodo=f.ledger.todoByOrder(first.orderId)!;first.done({ok:false,sessionId:'private-one',summary:'failed A',costUsd:0});
+ for(let i=0;i<60&&q.runs.length<3;i++)await turn();expect(q.runs).toHaveLength(3);expect(q.finalized()).toBe(1);expect(f.ledger.todoById(firstTodo.id)?.status).toBe('failed');expect(f.ledger.mainWorkspaceForTodo(firstTodo.id)?.state).toBe('retained');
+ expect(f.ledger.listMainWorkspaces({states:['running']})).toHaveLength(2);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(2);
+ for(const run of q.runs.slice(1))run.done({ok:true,sessionId:`private-${run.orderId}`,summary:'done',costUsd:0});for(let i=0;i<60&&q.finalized()<3;i++)await turn();expect(q.finalized()).toBe(3);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(0);
+ }finally{q.cleanup();}
+});
+
+test('nonreleased durable consumer blocks canonical open and consumes host capacity without an active source slot',async()=>{
+ const f=controllerFixture(),t=f.todo(),claim=f.claim(t),w=await f.controller.prepare(claim);if(!w||'wait'in w)throw Error('prepare');
+ await f.controller.refused(claim);f.ledger.settleWorkspacePreparation(w,'quarantined','retained',11);
+ f.ledger.recordOrder({id:'consumer-source',folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:1});f.ledger.updateTodo(t.id,{status:'awaiting-acceptance',orderId:'consumer-source'});f.ledger.recordEvent('claim_recorded',{orderId:'consumer-source',at:3,data:{status:'ready',summary:'done'}});
+ const consumer=f.ledger.reserveWorkspaceConsumer({id:crypto.randomUUID(),rootTodoId:t.id,sourceTodoId:t.id,sourceGeneration:w.generation,requestedTodoId:t.id,requestedOrderId:'consumer-source',kind:'reverify',expectedSourceState:'retained',storageRoot:'/consumer/one',at:12,projectCapacity:2,hostCapacity:2,activeProjectRuns:0,activeHostRuns:0});
+ expect(consumer).not.toHaveProperty('refused');expect(f.ledger.mainAdmissionOwners()).toHaveLength(1);
+ f.hostCap(1);expect(f.controller.claim(f.todo('/q'),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:4})).toEqual({wait:'canonical_pool_active'});
+});
+test('old finalizer cannot settle a same-row replacement generation',async()=>{
+ const f=controllerFixture(),t=f.todo(),claim=f.claim(t),w=await f.controller.prepare(claim);if(!w||'wait'in w)throw Error('prepare');
+ f.ledger.recordOrder({id:'first',folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:2});f.ledger.updateTodo(t.id,{status:'running',orderId:'first'});f.ledger.setMainWorkspace(w,'reserved',{state:'running',orderId:'first',updatedAt:3});const a={todoId:t.id,orderId:'first',workspace:{rootTodoId:w.rootTodoId,currentTodoId:t.id,generation:w.generation}};
+ f.controller.launched(claim,a);f.ledger.setMainWorkspace(a,'running',{state:'finalizing',updatedAt:4});f.ledger.updateTodo(t.id,{status:'queued'});await f.controller.finalized(a,'complete',{success:false,verified:false});
+ const replacement=f.claim(f.ledger.todoById(t.id)!),next=await f.controller.prepare(replacement);if(!next||'wait'in next)throw Error('prepare replacement');
+ expect(next.generation).toBe(w.generation+1);await f.controller.finalized(a,'complete',{success:true,verified:true,headSha:w.baseSha});expect(f.ledger.mainWorkspaceForTodo(t.id)?.state).toBe('reserved');expect(f.ledger.mainWorkspaceForTodo(t.id)?.generation).toBe(next.generation);expect(f.controller.preparing(t.id)).toBe(true);
+});
+
+test('exclusive submission survives real normalization and remains a FIFO canonical barrier',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{
+ q.queue.pause('p');await q.queue.submit({project:'p',brief:'exclusive',workClass:'background',execution:'exclusive'},q.deps,1);
+ const t=f.ledger.listTodos({statuses:['queued']})[0]!;expect(t.execution).toBe('exclusive');
+ f.ledger.setTodoPaused(t.folder,null);const c=f.claim(t);expect(c.placement).toBe('canonical');
+ const sibling=f.ledger.addTodo({project:'p',folder:t.folder,brief:'later',workClass:'background',createdBy:'company'},2);expect(f.controller.claim(sibling,clear,()=>clear)).toEqual({wait:'exclusive_run'});
+ }finally{q.cleanup();}
+});
+
+test('real pump prepares distinct projects concurrently through the same host claim authority',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{mkdirSync(join(q.root,'q'));f.hostCap(2);
+ const gate=deferred();const reached:string[]=[];f.workspace.checkout.source=async folder=>{reached.push(folder);await gate.promise;return {branch:'dev',sha:'a'.repeat(40)};};
+ for(const project of ['p','q'])f.ledger.addTodo({project,folder:join(q.root,project),brief:'work',workClass:'background',createdBy:'company'},1);
+ const pump=q.queue.pump();await turn();expect(reached.sort()).toEqual([join(q.root,'p'),join(q.root,'q')]);gate.resolve();await pump;
+ expect(f.prepares).toHaveLength(2);expect(q.runs).toHaveLength(0);
+ }finally{q.cleanup();}
+});
+
+test('waiting synthesis beyond the global recovery page stays held while batches are disabled',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{f.slots(1);let target:ReturnType<typeof f.ledger.admitDispatchBatch>|undefined;
+ for(let i=0;i<102;i++){
+  const folder=i===101?join(q.root,'p'):`/outside-${i}`;
+  const b=f.ledger.admitDispatchBatch({caller:{parentOrderId:'parent',source:'neo',company:true,workClass:'background'},requestKey:`overflow-${i}`,requestHash:`hash-${i}`,children:[{project:'child',folder:'/child',brief:'child',workClass:'background',createdBy:'company'}],synthesis:{project:i===101?'p':`outside-${i}`,folder,brief:'synthesis',workClass:'background',createdBy:'company'}},i);
+  if(i===101)target=b;else f.ledger.setTodoPaused(folder,'outside test',1);
+ }
+ f.ledger.setTodoPaused('/child','outside test',1);await q.queue.pump();
+ expect(q.runs).toHaveLength(0);if(!target?.ok)throw Error('batch admission');expect(f.ledger.todoById(target.synthesis)?.status).toBe('queued');expect(f.ledger.todoById(target.children[0]!)?.status).toBe('queued');expect(f.ledger.dispatchBatchById(target.id)?.state).toBe('waiting');
+ }finally{q.cleanup();}
+});
+test('side customer and independent PR review occupy the host but leave the main project slot free',()=>{
+ for(const kind of ['read-only','customer','pr'] as const){const f=controllerFixture();f.slots(1);f.hostCap(10);
+  f.registry.add({id:kind,folder:'/side/path',task:'review',source:kind==='customer'?'customer':'neo',chatId:1,createdAt:1},1,{lane:{kind:kind==='customer'?'code':kind,projectFolder:'/p',todoId:999,...(kind==='customer'?{customer:true}:{})} as never});
+  expect(f.controller.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','canonical');
+  const g=controllerFixture();g.slots(1);g.registry.add({id:kind,folder:'/side/path',task:'review',source:kind==='customer'?'customer':'neo',chatId:1,createdAt:1},1,{lane:{kind:kind==='customer'?'code':kind,projectFolder:'/p',todoId:999,...(kind==='customer'?{customer:true}:{})} as never});
+  const opened=g.controller.claimCanonical('/p',{...clear,hostCap:10});expect(opened).toHaveProperty('kind','canonical-open');
+ }
+});
+test('side host ownership still enforces capacity for main claims and canonical opens',()=>{
+ const f=controllerFixture();f.slots(1);f.hostCap(1);f.registry.add({id:'side-cap',folder:'/side/path',task:'read',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/p',todoId:999} as never});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+});
+
+test('durable side finalization and customer rows retain host-only classification after registry removal',()=>{
+ const f=controllerFixture();f.slots(1);f.hostCap(10);
+ for(const [id,createdBy] of [['side','company'],['customer','customer']] as const){
+  const t=f.ledger.addTodo({project:'p',folder:'/p',brief:'auxiliary',workClass:'background',createdBy,lane:'side',laneKind:'read-only'},1);
+  f.ledger.recordOrder({id,folder:'/p',task:t.brief,source:createdBy==='customer'?'customer':'neo',chatId:1,createdAt:2});f.ledger.updateTodo(t.id,{orderId:id,status:'running'});expect(f.ledger.requireTodoFinalization({todoId:t.id,orderId:id},3)).toBe(true);f.ledger.updateTodo(t.id,{status:'done'});
+ }
+ expect(f.ledger.mainAdmissionOwners().map(o=>({main:o.main,canonical:o.canonical}))).toEqual([{main:false,canonical:false},{main:false,canonical:false}]);expect(f.controller.hostRuns()).toBe(2);expect(f.ledger.hasPendingTodoFinalization('/p')).toBe(false);
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','canonical');
+});
+test('canonical main PR registry owner and exclusive preparation remain project barriers',()=>{
+ const f=controllerFixture();f.slots(1);f.registry.add({id:'canonical-pr-round',folder:'/p',task:'main PR round',source:'neo',chatId:1,createdAt:1});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'exclusive_run'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual({wait:'canonical_session'});
+ const g=controllerFixture(),exclusive=g.ledger.addTodo({project:'p',folder:'/p',brief:'exclusive',workClass:'background',createdBy:'company',execution:'exclusive'},1);expect(g.claim(exclusive).placement).toBe('canonical');expect(g.controller.claim(g.todo(),clear,()=>clear)).toEqual({wait:'exclusive_run'});expect(g.controller.claimCanonical('/p',{...clear,hostCap:10})).toEqual({wait:'canonical_pool_active'});
+});
+test('exact waiting synthesis guard permits its child and respects cancelled batch rows',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{f.slots(1);
+ const batch=f.ledger.admitDispatchBatch({caller:{parentOrderId:'parent',source:'neo',company:true,workClass:'background'},requestKey:'child-exact',requestHash:'hash',children:[{project:'p',folder:join(q.root,'p'),brief:'child',workClass:'background',createdBy:'company'}],synthesis:{project:'outside',folder:'/outside',brief:'synthesis',workClass:'background',createdBy:'company'}},1);if(!batch.ok)throw Error('admit');f.ledger.setTodoPaused('/outside','outside test',1);
+ await q.queue.pump();expect(q.runs).toHaveLength(1);expect(f.ledger.todoById(batch.children[0]!)?.status).toBe('running');expect(f.ledger.todoById(batch.synthesis)?.status).toBe('queued');
+ q.runs[0]!.done({ok:true,sessionId:'batch-child',summary:'done',costUsd:0});for(let i=0;i<40&&q.finalized()<1;i++)await turn();expect(q.finalized()).toBe(1);
+ expect(f.ledger.cancelDispatchBatch(batch.id,'parent',3).ok).toBe(true);await q.queue.pump();expect(q.runs).toHaveLength(1);expect(f.ledger.todoById(batch.synthesis)?.status).toBe('cancelled');expect(f.ledger.todoById(batch.children[0]!)?.status).toBe('done');
+ }finally{q.cleanup();}
+});
