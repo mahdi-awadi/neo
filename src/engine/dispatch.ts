@@ -100,7 +100,7 @@ import { DESKS_DIR, resolveProject } from "./project-folder";
 import {
   decideContext,
   checkpointSteer,
-  decideWorkerTransition, workerSelection, sessionWorkerSelection,
+  decideWorkerTransition, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection,
   sessionContext,
   contextWindows,
   recordSessionWindow,
@@ -1031,7 +1031,7 @@ export async function dispatchToProject(
           ...(deps.spendBook ? { facts: (id: string) => deps.spendBook!.sessionFacts(id) } : {}),
           ...(opts.signals ? { transcript: opts.signals } : {}),
         });
-        const previous = sessionWorkerSelection(deps.ledger, transitionResume);
+        const previous = legacyAwareWorkerSelection(deps.ledger, transitionResume, sig.contextTokens, workerSelection(selectedRunDeps));
         if (!previous && sig.contextTokens === undefined && sig.windowKnown !== false && (sig.windowTokens ?? 0) > workerSelection(selectedRunDeps).contextTokens) {
           hooks.onRefused?.("worker_transition");
           return "Not started: legacy large context requires verified continuity.";

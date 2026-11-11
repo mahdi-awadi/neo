@@ -25,7 +25,7 @@ import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, uncommitted
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
-  workerSelection, sessionWorkerSelection, decideWorkerTransition,
+  workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition,
   journalFacts,
   contextWindows,
   recordSessionWindow,
@@ -324,8 +324,8 @@ async function applyContextPolicy(
     const policy = deps.cfg.contextPolicy;
     const sig = measureSession(deps, folder, resumeId);
     const ttlMs = effectiveCacheTtlMs(deps.ledger.listCacheObservations(policy.cacheObsWindow ?? CACHE_OBS_WINDOW), policy);
-    const previous = sessionWorkerSelection(deps.ledger, resumeId);
     const targetSelection = workerSelection(targetDeps);
+    const previous = legacyAwareWorkerSelection(deps.ledger, resumeId, sig.contextTokens, targetSelection);
     const transition = decideWorkerTransition({
       previous, target: targetSelection,
       measuredContextTokens: sig.contextTokens, active: false,

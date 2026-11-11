@@ -1769,9 +1769,11 @@ for (const scenario of ["clean", "dirty", "legacy", "legacy-missing-count", "fai
         h.ledger.clearSessionsFor(dir);
       },
     });
-    const held = scenario === "dirty" || scenario === "legacy" || scenario === "legacy-missing-count" || scenario === "failed-note" || scenario === "helper-error";
+    // An old-build session with a measured context above 200k is proven 1M: it hands off like a
+    // recorded one (operator 2026-11-11). Without a measurement it is still held.
+    const held = scenario === "dirty" || scenario === "legacy-missing-count" || scenario === "failed-note" || scenario === "helper-error";
     expect(starts).toBe(held ? 0 : 1);
-    expect(handoffs).toBe(scenario === "clean" || scenario === "missing-count" || scenario === "failed-note" ? 1 : 0);
+    expect(handoffs).toBe(scenario === "clean" || scenario === "legacy" || scenario === "missing-count" || scenario === "failed-note" ? 1 : 0);
     if (held) {
       expect(result).toBeNull();
       expect(h.registry.get(live.id)?.sdkSessionId).toBe("big-old");
@@ -1899,19 +1901,19 @@ test("absolute checkpoint persistence failure keeps its SDK ID and recovers into
   } finally { setNeoNotesDir(previousRoot); }
 });
 
-test("absolute resume with explicit big target cannot warm an oversized legacy session without launch authority", async () => {
-  const dir = gitScratch(); let starts = 0; let handoffs = 0;
-  const f = fakeStart(); const h = harness({ start: (o, handlers, selected) => { starts++; return f.start(o, handlers, selected); } });
+test("absolute resume of an oversized old-build session hands off once at its proven 1M size", async () => {
+  const dir = gitScratch(); let handoffs = 0;
+  const f = fakeStart(); const h = harness({ start: f.start });
   h.base.cfg.contextPolicy.checkpointTokens = 200000;
   const s = h.registry.add({ id: "legacy-absolute", source: "neo", folder: dir, task: "unfinished legacy work", chatId: 9, createdAt: 0 }, 0);
   h.registry.setSdkSessionId(s.id, "legacy-absolute-id"); h.registry.setStatus(s.id, "idle"); h.registry.setFocus(9, s.id, "once");
-  const out = await handleMessage("/full finish legacy work", 9, { ...h.base,
+  const { handoffContextDeps } = await import("../src/engine/context-policy");
+  await handleMessage("/full finish legacy work", 9, { ...h.base,
     signals: () => ({ occupancy: .25, contextTokens: 250000, windowTokens: 1000000, turns: 1, ageMs: 0, idleMs: 0 }),
-    handoff: async () => { handoffs++; throw new Error("legacy context must not launch a warm turn"); },
+    handoff: async (_s, _cfg, d) => { handoffs++; expect(d.requireContinuity).toBe(true); },
   });
-  expect(out).toBeNull(); expect(starts).toBe(0); expect(handoffs).toBe(0);
-  expect(h.registry.get(s.id)?.sdkSessionId).toBe("legacy-absolute-id");
-  expect(h.registry.getFocus(9)?.session.id).toBe(s.id);
+  expect(handoffs).toBe(1);
+  expect(handoffContextDeps(h.ledger, "legacy-absolute-id")).toMatchObject({ orderSize: "big", contextTokens: 1000000 });
 });
 
 import {createQueueMainWorkspace,type QueueAdmissionFacts} from '../src/engine/queue-main-workspace';

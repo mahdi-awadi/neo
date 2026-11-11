@@ -27,7 +27,7 @@ import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBloc
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
 import { uncommittedIn } from "./dispatch-report";
-import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
+import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { Ledger, DecisionRow } from "./ledger";
 import { faults } from "./fault";
@@ -869,8 +869,8 @@ function loopRunExtras(
           const obs = deps.store?.listCacheObservations(cfg.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW) ?? [];
           const ttlMs = effectiveCacheTtlMs(obs, cfg.contextPolicy);
           if (target) {
-            const previous = ledger ? sessionWorkerSelection(ledger, id) : undefined;
             const targetSelection = workerSelection(target);
+            const previous = ledger ? legacyAwareWorkerSelection(ledger, id, ctx.contextTokens, targetSelection) : undefined;
             const transition = decideWorkerTransition({ previous, target: targetSelection,
               measuredContextTokens: ctx.contextTokens, active: false,
               safe: true,

@@ -14,7 +14,7 @@ import { registerDefaultProject } from "../src/engine/default-project";
 import type { Order } from "../src/types";
 import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
 import type { ContextPolicyCfg } from "../src/engine/context-policy";
-import { recordSessionContextLaunch } from "../src/engine/context-policy";
+import { recordSessionContextLaunch, handoffContextDeps } from "../src/engine/context-policy";
 
 const POLICY: ContextPolicyCfg = {
   sweetSpotPct: 0.65, checkpointPct: 0.8, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70,
@@ -161,4 +161,20 @@ test("a handoff run launched from the gate is labelled handoff with the session'
   });
   await new Promise((r) => setTimeout(r, 0));
   expect(handoffDeps?.spend?.labels).toMatchObject({ source: "handoff", workClass: "interactive", folder, project: "p1" });
+});
+
+test("an old-build session above 200k is handed off at its 1M launch size, not held forever", async () => {
+  const { root, folder } = project();
+  const { d } = makeDeps();
+  d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
+  d.ledger.recordSession("prev", "legacy-session"); // no launch record: started by the old build
+  for (const args of [["init", "-q"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]]) Bun.spawnSync(["git", ...args], { cwd: folder });
+  let called = false;
+  const handoff = async () => { called = true; };
+  await dispatchToProject("p1", "task", { ...d, contextPolicy: POLICY }, 1, {
+    start: never as never, now: () => 0, root, workClass: "interactive", handoff: handoff as never,
+    signals: () => ({ occupancy: 0.7, contextTokens: 250_000, turns: 5, ageMs: 0, idleMs: 0 }),
+  });
+  expect(called).toBe(true);
+  expect(handoffContextDeps(d.ledger, "legacy-session")).toMatchObject({ orderSize: "big", contextTokens: 1000000 });
 });

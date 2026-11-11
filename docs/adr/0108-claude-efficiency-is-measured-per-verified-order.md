@@ -44,3 +44,12 @@ Source inspection: `src/engine/worker-profile.ts` currently supplies an imperati
 Installed SDK `sdk.d.ts` documents `updatedToolOutput` at line 2767 and `bashOutputMaxChars` at line 7633. Current official [hook documentation](https://code.claude.com/docs/en/agent-sdk/hooks) confirms synchronous built-in output replacement. The [settings reference](https://code.claude.com/docs/en/settings-reference#bashoutputmaxchars) documents successful-command overflow files and a 4,000–128,000 character range. The [model configuration reference](https://code.claude.com/docs/en/model-config) documents the 200k environment control. Record actual adapter/runtime behavior in tests and SDK notes; types alone are not a live probe.
 
 Rollback restores individual config fields or disables output compaction, leaving transcripts, artifacts, ledger facts and work intact. Local commits remain “built on dev, not live” until an independently authorized release includes them. No schema migration is expected.
+
+## Amendment 2026-11-11: old-build sessions (operator decision)
+
+A session launched before launch records existed has no recorded selection. Such a session with a
+measured context above 200k could only have been launched at 1M, so `legacyAwareWorkerSelection`
+records that fact once and the existing safe handoff (clean tree, continuity note required)
+resumes it at 1M, one time. Before this, every such session held its project's new orders with no
+way out after the reload. A session without a usable measurement is still held. Used by the dispatch,
+project-resume and loop transition gates.

@@ -74,3 +74,23 @@ test("strict transition retains original ID when a complete reply cannot persist
     expect(ledger.pendingHandoff(s.order.folder)).toBeUndefined();
   } finally { setNeoNotesDir(previousRoot); }
 });
+
+// Sessions launched before 1697c9a have no launch record. A measured context above 200k proves a
+// 1M launch, so the engine records that fact once and the safe handoff can resume the session.
+import { legacyAwareWorkerSelection } from "../src/engine/context-policy";
+test("an old-build session measured above 200k is recorded as a 1M launch, once", () => {
+  const ledger = openLedger(":memory:");
+  expect(legacyAwareWorkerSelection(ledger, "old", 250000, target)).toMatchObject({ provider: "subscription", contextTokens: 1000000 });
+  expect(handoffContextDeps(ledger, "old")).toMatchObject({ orderSize: "big", contextTokens: 1000000 });
+  recordSessionContextLaunch(ledger, { sdkSessionId: "known", ...target, orderSize: "standard" });
+  expect(legacyAwareWorkerSelection(ledger, "known", 250000, target)).toEqual(sessionWorkerSelection(ledger, "known"));
+});
+for (const measured of [undefined, NaN, 199999]) test(`an old-build session is not inferred without proof (${measured})`, () => {
+  const ledger = openLedger(":memory:");
+  expect(legacyAwareWorkerSelection(ledger, "old", measured, target)).toBeUndefined();
+  expect(sessionWorkerSelection(ledger, "old")).toBeUndefined();
+});
+test("no inference for a Codex target", () => {
+  const ledger = openLedger(":memory:");
+  expect(legacyAwareWorkerSelection(ledger, "old", 250000, { ...target, provider: "codex" })).toBeUndefined();
+});

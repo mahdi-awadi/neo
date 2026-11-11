@@ -4,6 +4,7 @@
 // a measurement problem must never destroy a session.
 import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
+import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
 import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -109,6 +110,20 @@ export function sessionWorkerSelection(ledger: Pick<Ledger, "getMeta">, sessionI
   return { provider: (value.provider ?? "subscription") as Provider, contextTokens: value.contextTokens,
     ...(typeof value.model === "string" ? { model: value.model } : {}),
     ...(efforts.includes(String(value.effort)) ? { effort: value.effort as EffortLevel } : {}) };
+}
+
+/** The recorded launch selection, or, for a session launched before launch records existed, the
+ *  one its measured context proves: more than 200k tokens can only fit a 1M launch. That fact is
+ *  recorded once so the existing safe handoff resumes the session at its real size (ADR-0108
+ *  transition; before this, such sessions were held with no way out). No proof = no inference. */
+export function legacyAwareWorkerSelection(
+  ledger: Pick<Ledger, "getMeta" | "setMeta">, sessionId: string, measuredContextTokens: number | undefined, target: WorkerSelection,
+): WorkerSelection | undefined {
+  const known = sessionWorkerSelection(ledger, sessionId);
+  if (known || target.provider !== "subscription") return known;
+  if (typeof measuredContextTokens !== "number" || !Number.isFinite(measuredContextTokens) || measuredContextTokens < 200000) return undefined;
+  recordSessionContextLaunch(ledger, { sdkSessionId: sessionId, orderSize: "big", contextTokens: 1000000, provider: "subscription", model: CLAUDE_TIER_MODELS.opus });
+  return sessionWorkerSelection(ledger, sessionId);
 }
 
 /** Only a warm note in this SAME SDK session inherits its previous selection. */
