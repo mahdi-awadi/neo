@@ -38,6 +38,7 @@ export interface ReviewInput {
   diff: string; // capped at review.diffMaxChars, with a "[diff cut]" marker (the caller caps)
   evidence: Evidence[]; // names, ok, exit, one-line notes; never a private excerpt
   findings: LintFinding[]; signals?: SecuritySignals;
+  approvedCaptures?: import("./review-captures").ApprovedCaptureBatch;
   captures?: string[]; // engine-store files the reviewer may Read (images)
   acceptance: AcceptanceItem[];
   /** W2: the latest cause record of a bug brief. Quoted as data; the rubric names it (spec 3.10). */
@@ -147,7 +148,7 @@ export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg, surface?: "sealed-w
     if (i.signals.findings.length === 0) out.push("(no findings reported)");
     for (const f of i.signals.findings) out.push(`- ${f.severity} ${f.file ?? ""}${f.line ? `:${f.line}` : ""} — ${oneLine(f.text, NOTE_MAX)}`);
   }
-  if (i.captures?.length) out.push("", "## Captures (Read these files)", ...i.captures.map((c) => `- ${c}`));
+  if (surface!=="sealed-workspace" && i.captures?.length) out.push("", "## Captures (Read these files)", ...i.captures.map((c) => `- ${c}`));
   out.push("", "## Diff", i.diff);
   return out.join("\n");
 }

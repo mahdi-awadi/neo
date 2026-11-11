@@ -418,3 +418,9 @@ for (const live of [false,true]) {
     });
   }
 }
+
+test('capture authority is absent from every ordinary workspace role',()=>{
+ for(const role of ['lead','planner','reviewer','implementer'] as const){
+  expect(workspaceToolNames(binding(1,role))).not.toContain(`mcp__${MAIN_WORKSPACE_SERVER}__workspace_capture`);
+ }
+});

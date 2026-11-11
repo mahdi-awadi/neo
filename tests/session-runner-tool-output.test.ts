@@ -194,3 +194,17 @@ test("loaded output policy survives dispatch preparation into the actual SDK que
     expect(options.hooks.PostToolUse !== undefined).toBe(enabled);
   }
 });
+
+test('installed SDK PostToolUse preserves large PNG image blocks with output bounds enabled',async()=>{
+ const {folder,options}=await capture({workerToolOutput:{...DEFAULT_WORKER_TOOL_OUTPUT,maxChars:4000}});
+ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRz8AAAAASUVORK5CYII=','base64');
+ const body=Buffer.concat([Buffer.from('tEXtComment\0'),Buffer.alloc(12000,65)]);let crc=0xffffffff;
+ for(const byte of body){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+ const length=Buffer.alloc(4),checksum=Buffer.alloc(4);length.writeUInt32BE(body.length-4);checksum.writeUInt32BE((crc^0xffffffff)>>>0);
+ const png=Buffer.concat([pixel.subarray(0,-12),length,body,checksum,pixel.subarray(-12)]);
+ const response={content:[{type:'image',mimeType:'image/png',data:png.toString('base64')}]};
+ const post=options.hooks.PostToolUse![0]!.hooks[0]!;
+ expect(await post(hookInput('PostToolUse',folder,'mcp__neo_workspace__workspace_capture',{handle:'engine-handle'},response),'capture-id',signal)).toEqual({});
+ expect(Buffer.from(response.content[0]!.data,'base64')).toEqual(png);
+ expect(await Bun.file(join(folder,DEFAULT_WORKER_TOOL_OUTPUT.artifactDir)).exists()).toBe(false);
+});

@@ -8,6 +8,7 @@
  *
  * Engine commands run through `ctx.exec`, the same path as a check (worktree, env, timeout, cap, budget, abort).
  */
+import {createCaptureApprovalScope,captureLimits,type CaptureApprovalEntry} from "./review-captures";
 import { createHash } from "node:crypto";
 import { realVerifyFiles, type VerifyFiles, type CaptureFile } from "./verify-files";
 import { join } from "node:path";
@@ -24,8 +25,8 @@ import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGi
 export interface HeldOutSuite { overlayDir?: string; run: string[][]; timeoutMs?: number }
 
 export interface EvidenceStore {
-  putBytes?(orderId: string, bytes: Uint8Array): import("./verify").Awaitable<{ ref: string; sha256: string } | { error: string }>;
-  put(orderId: string, file: string): { ref: string; sha256: string } | { error: string };
+  putBytes?(orderId: string, bytes: Uint8Array): import("./verify").Awaitable<{ ref: string; sha256: string; receipt?: import("./verify-hub").PersistedCaptureReceipt } | { error: string }>;
+  put(orderId: string, file: string): { ref: string; sha256: string; receipt?: import("./verify-hub").PersistedCaptureReceipt } | { error: string };
 }
 
 export interface ProducerDeps {
@@ -250,9 +251,14 @@ function parseManifest(text: string): Capture[] | string {
   return out;
 }
 
-function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): EvidenceProducer {
+function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }, approvals:ReturnType<typeof createCaptureApprovalScope>): EvidenceProducer {
   return async (ctx) => {
+    approvals.clear(ctx.input);
     const { cfg } = ctx;
+    const {maxFiles,maxBytes}=cfg.captures;
+    const input=ctx.input,orderId=input.orderId,head=ctx.head,worktree=ctx.worktree;
+    try {captureLimits(maxFiles,maxBytes);}catch{return unavailable("capture limits unavailable");}
+    const approved:CaptureApprovalEntry[]=[];
     const none = (why: string): ProducerOut => blocked(`missing evidence: captures: ${why}`);
     const inbox = ctx.input.evidenceInbox;
     if (!inbox) return none("no evidence folder");
@@ -263,15 +269,15 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
     if (Buffer.byteLength(text) > cfg.gitMaxBytes) return none(`${MANIFEST} is over the limit of ${cfg.gitMaxBytes} bytes`);
     const caps = parseManifest(text);
     if (typeof caps === "string") return none(caps);
-    if (caps.length > cfg.captures.maxFiles) return none(`at most ${cfg.captures.maxFiles} files, got ${caps.length}`);
+    if (caps.length > maxFiles) return none(`at most ${maxFiles} files, got ${caps.length}`);
 
     const problems: string[] = [];
     const snapshots = new Map<Capture, Exclude<CaptureFile, { problem: string }>>();
     for (const c of caps) {
-      const f = await files.captureFile(inbox, c.file, cfg.captures.maxBytes);
+      const f = await files.captureFile(inbox, c.file, maxBytes);
       if ("problem" in f) { problems.push(f.problem); continue; }
       const bytes = Uint8Array.from(f.bytes);
-      if (bytes.length > cfg.captures.maxBytes) { problems.push(`${c.file} is ${bytes.length} bytes, over the limit of ${cfg.captures.maxBytes} bytes`); continue; }
+      if (bytes.length > maxBytes) { problems.push(`${c.file} is ${bytes.length} bytes, over the limit of ${maxBytes} bytes`); continue; }
       if (!hasMagic(bytes, PNG_MAGIC) && !hasMagic(bytes, JPEG_MAGIC)) { problems.push(`${c.file} is not a PNG or JPEG image`); continue; }
       if (createHash("sha256").update(bytes).digest("hex") !== f.sha256) return unavailable(`capture ${c.file}: snapshot hash mismatch`);
       snapshots.set(c, { ...f, bytes });
@@ -295,11 +301,11 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
     for (const c of caps) {
       const snapshot = snapshots.get(c)!;
       if (d.files && !d.evidenceStore.putBytes) return unavailable("cannot store private captures: evidence store putBytes unavailable", evidence);
-      const put = d.files
+      const put = d.evidenceStore.putBytes
         ? await d.evidenceStore.putBytes!(ctx.input.orderId, snapshot.bytes)
         : d.evidenceStore.put(ctx.input.orderId, snapshot.canonicalPath!);
       if ("error" in put) return unavailable(`cannot store capture ${c.file}: ${put.error}`, evidence);
-      if (d.files && put.sha256 !== snapshot.sha256) return unavailable(`cannot store capture ${c.file}: stored hash mismatch`, evidence);
+      if (d.evidenceStore.putBytes && put.sha256 !== snapshot.sha256) return unavailable(`cannot store capture ${c.file}: stored hash mismatch`, evidence);
       const ev: Evidence = { kind: "capture", name: `${c.screen} ${c.locale} ${c.phase}`, source: "worker", ok: true, ref: put.ref, sha256: put.sha256, note: `console errors ${c.consoleErrors}, failed requests ${c.failedRequests}` };
       if (c.phase === "after") {
         const before = caps.filter((b) => b.screen === c.screen && b.phase === "before");
@@ -312,6 +318,12 @@ function capturesProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): E
         }
       }
       evidence.push(ev);
+      if(put.receipt)approved.push({receipt:put.receipt,ref:put.ref,sha256:put.sha256,name:ev.name,locale:c.locale,phase:c.phase,direction:c.dir});
+    }
+    if(approved.length===caps.length&&evidence.every(e=>e.ok)) {
+      try {if(ctx.input!==input||input.orderId!==orderId||ctx.head!==head||ctx.worktree!==worktree)throw Error("capture source changed");
+        approvals.approve(input,{orderId,head,worktree:worktree!,maxFiles,maxBytes},approved);}
+      catch{return unavailable("capture approval unavailable",evidence);}
     }
     // The inbox is deleted by verify() only after an OVERALL pass: a failed run keeps it for the retry.
     return { evidence, cleanup: () => files.removeInbox(inbox) };
@@ -341,7 +353,7 @@ async function signalsOf(d: ProducerDeps, ctx: ProducerCtx, worktree: string): P
   return { signals, evidence: { kind: "signals", name: "security", source: "engine", ok: true, note } };
 }
 
-function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["review"]> }): EvidenceProducer {
+function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["review"]> }, approvals:ReturnType<typeof createCaptureApprovalScope>): EvidenceProducer {
   return async (ctx) => {
     if (!ctx.worktree) return unavailable("review: no worktree");
     const out: Evidence[] = [];
@@ -357,7 +369,8 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       evidence: ctx.evidence.filter((e) => !e.private),
       findings: ctx.findings,
       ...(sig.signals ? { signals: sig.signals } : {}),
-      captures: ctx.evidence.filter((e) => e.kind === "capture" && e.ref).map((e) => e.ref as string),
+      ...(approvals.get(ctx.input)?{approvedCaptures:approvals.get(ctx.input)}:{}),
+      captures: ctx.evidence.filter((e) => !e.private && e.kind === "capture" && e.ref).map((e) => e.ref as string),
       acceptance: ctx.input.acceptance,
       ...(ctx.input.cause ? { cause: ctx.input.cause } : {}),
     };
@@ -366,7 +379,7 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       res = await d.review(input);
     } catch (e) {
       return unavailable(`review: ${msg(e)}`, out);
-    }
+    } finally {approvals.clear(ctx.input);}
     const tokens = res.tokens ? { tokens: res.tokens } : {};
     if (!res.called) {
       // The reviewer did not run: an engine-side failure, never a task for the worker.
@@ -403,11 +416,12 @@ function reproductionProducer(d: ProducerDeps): EvidenceProducer {
 
 /** The producers `verify()` takes as `deps.producers`. A producer is present only when its dependencies are. */
 export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, EvidenceProducer>> {
+  const approvals=createCaptureApprovalScope();
   const out: Partial<Record<ProducerKind, EvidenceProducer>> = {
     acceptance, trailers, migration: group("migration"), contract: contractProducer(d), reproduction: reproductionProducer(d),
   };
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
-  if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore });
-  if (d.review) out.review = reviewProducer({ ...d, review: d.review });
+  if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore },approvals);
+  if (d.review) out.review = reviewProducer({ ...d, review: d.review },approvals);
   return out;
 }

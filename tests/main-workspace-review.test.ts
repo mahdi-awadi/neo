@@ -1,5 +1,5 @@
 import {afterEach,test,expect} from 'bun:test';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,linkSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,linkSync,symlinkSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
@@ -171,4 +171,137 @@ test('unavailable actual baseline snapshot cannot authorize a passing sealed cal
  const f=fixture(),prepare=f.deps.prepare;
  f.deps.prepare=async(...args)=>{const p=await prepare(...args);p.runDeps.instructionFs={list:()=>[],read:()=>undefined,gitFiles:()=>[],stat:()=>{throw Error('Baseline snapshot unavailable');}};return p;};
  expect((await runWorkspaceReview(f.input,f.deps)).called).toBe(false);expect(f.log).toContain('failed');
+});
+
+import {makeProducers} from '../src/engine/verify-producers';
+import {createEvidenceStore} from '../src/engine/verify-hub';
+import {DEFAULT_VERIFY_CFG} from '../src/engine/verify-cfg';
+import {realVerifyFiles} from '../src/engine/verify-files';
+import {createHash} from 'node:crypto';
+import type {ProducerCtx} from '../src/engine/verify';
+async function withCaptures(f:ReturnType<typeof fixture>,review:(input:ReviewInput)=>Promise<any>,options:{regression?:boolean;private?:boolean}={}) {
+ const inbox=join(f.root,'inbox');mkdirSync(inbox);const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(4096,7)]);
+ const jpg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(4096,9)]);
+ writeFileSync(join(inbox,'before.png'),png);writeFileSync(join(inbox,'after.jpg'),jpg);
+ writeFileSync(join(inbox,'captures.json'),JSON.stringify({captures:[
+  {screen:'home',locale:'ar',phase:'before',dir:'rtl',file:'before.png',consoleErrors:0,failedRequests:0},
+  {screen:'home',locale:'ar',phase:'after',dir:'rtl',file:'after.jpg',consoleErrors:options.regression?1:0,failedRequests:0},
+  {screen:'home',locale:'en',phase:'after',dir:'ltr',file:'after.jpg',consoleErrors:0,failedRequests:0},
+ ]}));
+ const ctx={input:{orderId:'reviewed',project:'p',brief:'UI review',workKind:'ui',evidenceInbox:inbox,acceptance:[]},cfg:{...DEFAULT_VERIFY_CFG,securitySignals:{...DEFAULT_VERIFY_CFG.securitySignals,enabled:false}},head:f.tree.revision,worktree:f.path,evidence:[],findings:[],diff:'UI diff'} as unknown as ProducerCtx;
+ const producers=makeProducers({git:{} as any,files:realVerifyFiles,evidenceStore:createEvidenceStore(()=>join(f.root,'store')),review});
+ const capture=await producers.captures!(ctx);expect(capture.unavailable).toBeUndefined();expect(capture.blocked).toBeUndefined();ctx.evidence=[...capture.evidence];if(options.private)ctx.evidence=[...ctx.evidence,{kind:'capture',name:'private',ref:'/private',sha256:'private',ok:true,source:'engine',private:true}];
+ rmSync(inbox,{recursive:true,force:true});const result=await producers.review!({...ctx});expect(result.unavailable).toBeUndefined();return {png,jpg,ctx,capture};
+}
+test('real store producer and SDK MCP deliver bounded typed images before accepting UI review',async()=>{
+ const f=fixture();let received=0;f.deps.cfg.workerToolOutput={enabled:true,maxChars:4000} as any;
+ f.body(async(client,options)=>{
+  const list=await client.listTools(),capture=list.tools.find(t=>t.name==='workspace_capture')!;
+  expect(capture.inputSchema.additionalProperties).toBe(false);expect(Object.keys(capture.inputSchema.properties!)).toEqual(['handle']);
+  expect((await options.canUseTool('mcp__neo_workspace__workspace_capture',{})).behavior).toBe('allow');
+  expect((await options.canUseTool('mcp__foreign__workspace_capture',{})).behavior).toBe('deny');
+  expect((await client.callTool({name:'review',arguments:{deficiencies:[]}})).isError).toBe(true);
+  const task=f.orders[0].o.task;expect(task).not.toContain('Read these files');expect(task).not.toContain('/store/');expect(task).not.toContain('/private');
+  const catalogue=task.split('\n').filter((line:string)=>line.startsWith('{"name":')).map((line:string)=>JSON.parse(line));expect(catalogue).toHaveLength(3);
+  const handles=[...new Set<string>(catalogue.map((e:any)=>e.handle))];expect(handles).toHaveLength(2);
+  for(const handle of handles){
+   expect((await client.callTool({name:'workspace_capture',arguments:{handle,path:'/caller'}})).isError).toBe(true);
+   const image=await client.callTool({name:'workspace_capture',arguments:{handle}});const block=(image.content as any[])[0];expect(block.type).toBe('image');
+   const hook=options.hooks.PostToolUse[0].hooks[0];
+   expect(await hook({hook_event_name:'PostToolUse',session_id:'fake-review',transcript_path:'/tmp/unused',cwd:options.cwd,tool_name:'mcp__neo_workspace__workspace_capture',tool_use_id:'capture',tool_input:{handle},tool_response:image},'capture',{signal:new AbortController().signal})).toEqual({});
+   expect(readdirSync(options.cwd)).toEqual([]);
+   const bytes=Buffer.from(block.data,'base64');expect(createHash('sha256').update(bytes).digest('hex')).toBe(catalogue.find((e:any)=>e.handle===handle).sha256);expect(block.mimeType).toBe(received===0?'image/png':'image/jpeg');received++;
+   const repeat=await client.callTool({name:'workspace_capture',arguments:{handle}});expect((repeat.content as any[])[0].type).toBe('text');
+  }
+  expect((await client.callTool({name:'review',arguments:{deficiencies:[]}})).isError).not.toBe(true);
+ });
+ await withCaptures(f,async input=>{expect(input.captures).toHaveLength(3);const r=await runWorkspaceReview(input,f.deps);expect(r.called).toBe(true);return {called:true,deficiencies:[],costUsd:0};},{private:true});
+ expect(received).toBe(2);
+});
+
+test('changed persisted capture after delivery invalidates callback and successful SDK result',async()=>{
+ const f=fixture();let input:ReviewInput|undefined,rejected=false;
+ f.body(async client=>{
+  const catalogue=f.orders[0].o.task.split('\n').filter((line:string)=>line.startsWith('{"name":')).map((line:string)=>JSON.parse(line));
+  for(const handle of new Set<string>(catalogue.map((e:any)=>e.handle)))await client.callTool({name:'workspace_capture',arguments:{handle}});
+  writeFileSync(input!.captures![0]!,Buffer.from([137,80,78,71,13,10,26,10,0]));
+  rejected=(await client.callTool({name:'review',arguments:{deficiencies:[]}})).isError===true;
+ });
+ await withCaptures(f,async value=>{input=value;expect((await runWorkspaceReview(value,f.deps)).called).toBe(false);return {called:true,deficiencies:[],costUsd:0};});
+ expect(rejected).toBe(true);
+});
+
+test('cloned capabilities, changed order/tree/hash/ref and unapproved evidence refuse before SDK',async()=>{
+ for(const mutation of ['clone','order','tree','hash','ref','extra'] as const){const f=fixture();
+  await withCaptures(f,async value=>{
+   const input={...value,evidence:value.evidence.map(e=>({...e})),captures:[...value.captures!]};
+   if(mutation==='clone')input.approvedCaptures={...value.approvedCaptures!};
+   if(mutation==='order')input.orderId='other';
+   if(mutation==='tree')input.worktree=f.canonical;
+   if(mutation==='hash')input.evidence[0]!.sha256='0'.repeat(64);
+   if(mutation==='ref')input.captures![0]='/caller/selected.png';
+   if(mutation==='extra')input.evidence.push({...input.evidence[0]!,name:'unapproved'});
+   expect((await runWorkspaceReview(input,f.deps)).called).toBe(false);
+   return {called:true,deficiencies:[],costUsd:0};
+  });expect(f.calls).toHaveLength(0);
+ }
+});
+
+test('retained producer capability is revoked after the awaited complete review',async()=>{
+ const f=fixture();let retained:ReviewInput|undefined;
+ await withCaptures(f,async input=>{retained=input;expect(input.approvedCaptures).toBeDefined();return {called:true,deficiencies:[],costUsd:0};});
+ expect((await runWorkspaceReview(retained!,f.deps)).called).toBe(false);expect(f.calls).toHaveLength(0);
+});
+
+test('feature captures retry with fresh child handles, serialize concurrent delivery and reject stale handles',async()=>{
+ const f=fixture(2);let attempt=0,oldHandle='',earlyRejected=false,staleRejected=false,parallelTypes:string[]=[];
+ f.body(async client=>{
+  const catalogue=f.orders[attempt++].o.task.split('\n').filter((line:string)=>line.startsWith('{"name":')).map((line:string)=>JSON.parse(line));
+  const handles=[...new Set<string>(catalogue.map((e:any)=>e.handle))];
+  if(attempt===1){oldHandle=handles[0]!;await client.callTool({name:'workspace_capture',arguments:{handle:oldHandle}});
+   earlyRejected=(await client.callTool({name:'review',arguments:{deficiencies:[]}})).isError===true;return;}
+  staleRejected=(await client.callTool({name:'workspace_capture',arguments:{handle:oldHandle}})).isError===true;
+  const pair=await Promise.all([client.callTool({name:'workspace_capture',arguments:{handle:handles[0]!}}),client.callTool({name:'workspace_capture',arguments:{handle:handles[0]!}})]);
+  parallelTypes=pair.map(response=>(response.content as any[])[0].type).sort();
+  await client.callTool({name:'workspace_capture',arguments:{handle:handles[1]!}});await client.callTool({name:'review',arguments:{deficiencies:[]}});
+ });
+ await withCaptures(f,async input=>{input.workKind='feature';expect((await runWorkspaceReview(input,f.deps)).called).toBe(true);return {called:true,deficiencies:[],costUsd:0};});
+ expect(earlyRejected).toBe(true);expect(staleRejected).toBe(true);expect(parallelTypes).toEqual(['image','text']);expect(f.calls).toHaveLength(2);
+});
+
+test('regressed capture production never issues an approved batch',async()=>{
+ const f=fixture();await withCaptures(f,async input=>{expect(input.approvedCaptures).toBeUndefined();expect((await runWorkspaceReview(input,f.deps)).called).toBe(false);return {called:true,deficiencies:[],costUsd:0};},{regression:true});expect(f.calls).toHaveLength(0);
+});
+
+test('capture owner invalidation, transport failure and post-callback disposal failure never pass',async()=>{
+ for(const failure of ['owner','transport','dispose'] as const){const f=fixture();let images=0;
+  if(failure==='dispose'){const prepare=f.deps.prepare;f.deps.prepare=async(...args)=>{const p=await prepare(...args);return {...p,dispose:async()=>{await p.dispose();throw Error('disposal failure');}};};}
+  f.body(async client=>{
+   const catalogue=f.orders[0].o.task.split('\n').filter((line:string)=>line.startsWith('{"name":')).map((line:string)=>JSON.parse(line));
+   for(const handle of new Set<string>(catalogue.map((e:any)=>e.handle))){const response=await client.callTool({name:'workspace_capture',arguments:{handle}});if((response.content as any[])[0].type==='image')images++;}
+   await client.callTool({name:'review',arguments:{deficiencies:[]}});
+   if(failure==='owner')f.setLive(false);if(failure==='transport')throw Error('SDK rejected image');
+  });
+  await withCaptures(f,async input=>{expect((await runWorkspaceReview(input,f.deps)).called).toBe(false);return {called:true,deficiencies:[],costUsd:0};});
+  expect(images).toBe(2);expect(f.log).toContain('failed');expect(f.log).toContain('dispose');expect(f.log).toContain('revoke');
+ }
+});
+
+test('same B path with a different public revision cannot authorize approved images',async()=>{
+ const f=fixture(),tree={...f.tree,revision:'c'.repeat(40)};
+ const issuer=createWorkspaceReadViewIssuer({owner:{},assertOwner:()=>{},registeredTrees:()=>[tree],projectFolder:f.canonical,reviewedOrderId:'reviewed',publicRevision:tree.revision,publicTree:tree});
+ f.deps.issueView=()=>{const view=issuer.issue();return {view,revoke:()=>issuer.revoke(view)};};
+ await withCaptures(f,async input=>{expect((await runWorkspaceReview(input,f.deps)).called).toBe(false);return {called:true,deficiencies:[],costUsd:0};});
+ expect(f.calls).toHaveLength(0);expect(f.log).not.toContain('prepare');
+});
+
+test('owner revocation during queued capture refuses bytes and drains before unregister',async()=>{
+ const f=fixture();let image=false,rejected=false;
+ f.body(async client=>{
+  const line=f.orders[0].o.task.split('\n').find((line:string)=>line.startsWith('{"name":'));
+  const pending=client.callTool({name:'workspace_capture',arguments:{handle:JSON.parse(line).handle}});f.setLive(false);
+  const response=await pending;rejected=response.isError===true;image=(response.content as any[]).some(block=>block.type==='image');
+ });
+ await withCaptures(f,async input=>{expect((await runWorkspaceReview(input,f.deps)).called).toBe(false);return {called:true,deficiencies:[],costUsd:0};});
+ expect(rejected).toBe(true);expect(image).toBe(false);expect(f.log.indexOf('dispose')).toBeLessThan(f.log.indexOf('revoke'));expect(f.log.indexOf('revoke')).toBeLessThan(f.log.indexOf('unregister'));
 });

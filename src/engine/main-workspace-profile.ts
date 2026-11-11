@@ -20,6 +20,7 @@ export interface MainWorkspaceRunBinding extends MainWorkspaceExecution {
 export interface SealedReviewRunBinding {
   kind: "sealed-review"; role: "reviewer"; source: "neo"; orderId: string;
   path: string; projectFolder: string; sdkCwd: string;
+  captureSession?:import("./review-captures").ReviewCaptureSession;
   view: WorkspaceReadView; outputArtifacts?: WorkspaceOutputArtifacts;
 }
 export type WorkspaceTransportBinding = MainWorkspaceRunBinding | SealedReviewRunBinding;
@@ -38,14 +39,14 @@ const ROLE_TOOLS: Record<MainWorkspaceRole, readonly string[]> = {
   implementer: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "report"],
 };
 
-export function workspaceToolNames(binding: Pick<MainWorkspaceRunBinding, "role"> & {kind?: "sealed-review"}): string[] {
-  if (binding.kind === "sealed-review") return ["workspace_read", "workspace_search", "workspace_fetch", "review"].map(name => `mcp__${MAIN_WORKSPACE_SERVER}__${name}`);
+export function workspaceToolNames(binding: Pick<MainWorkspaceRunBinding, "role"> & {kind?: "sealed-review";captureSession?:import("./review-captures").ReviewCaptureSession}): string[] {
+  if (binding.kind === "sealed-review") return ["workspace_read", "workspace_search", "workspace_fetch", "review",...(binding.captureSession?["workspace_capture"]:[])].map(name => `mcp__${MAIN_WORKSPACE_SERVER}__${name}`);
   return (Object.hasOwn(ROLE_TOOLS, binding.role) ? ROLE_TOOLS[binding.role] : []).map((name) => `mcp__${MAIN_WORKSPACE_SERVER}__${name}`);
 }
 export function workspaceToolAllowed(tool: string, binding: WorkspaceTransportBinding, source?: string): boolean {
   if ("kind" in binding) {
     try {
-      const facts=assertWorkspaceReadView(binding.view);
+      const facts=assertWorkspaceReadView(binding.view);binding.captureSession?.assertCurrent();
       if(binding.kind!=="sealed-review"||facts.path!==binding.path||facts.projectFolder!==binding.projectFolder)return false;
     } catch {return false;}
   }

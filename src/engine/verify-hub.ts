@@ -12,7 +12,7 @@ import type { WorkspaceVerificationBundle, WorkspaceVerificationRef } from "./wo
 import { readSecuritySignals, UNAVAILABLE_SECURITY_SIGNALS } from "./security-signals";
 import { ltrIsolate } from "./bidi";
 import { createHash } from "node:crypto";
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileKind } from "./file-kind";
@@ -171,9 +171,55 @@ const absPath = (p: string, neoFolder: string): string => {
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const safeName = (s: string): boolean => SAFE_NAME.test(s) && !s.includes("..");
 
+/** Opaque, non-serializable authority issued by the real persisted store only. */
+export interface PersistedCaptureReceipt { readonly kind: 'persisted-capture' }
+interface CaptureReceiptEntry {
+ store: object; folder: string; name: string; orderId: string; sha256: string; byteLength: number;
+ mimeType: 'image/png'|'image/jpeg'; identities: readonly {path:string;dev:number;ino:number}[];
+ file: {dev:number;ino:number;mtimeMs:number;ctimeMs:number};
+}
+const captureReceipts=new WeakMap<object,CaptureReceiptEntry>();
+export function assertPersistedCaptureReceipt(receipt:PersistedCaptureReceipt) {
+ const entry=captureReceipts.get(receipt);if(!entry)throw Error('Unissued persisted capture');
+ for(const identity of entry.identities){const st=lstatSync(identity.path);if(!st.isDirectory()||st.dev!==identity.dev||st.ino!==identity.ino)throw Error('Capture directory changed');}
+ const st=lstatSync(join(entry.folder,entry.name));
+ if(!st.isFile()||st.nlink!==1||st.dev!==entry.file.dev||st.ino!==entry.file.ino||st.size!==entry.byteLength
+  ||st.mtimeMs!==entry.file.mtimeMs||st.ctimeMs!==entry.file.ctimeMs)throw Error('Capture file changed');
+ return Object.freeze({orderId:entry.orderId,sha256:entry.sha256,byteLength:entry.byteLength,mimeType:entry.mimeType,ref:join(entry.folder,entry.name)});
+}
+/** Read the exact issued file, never a reference selected by a caller. No descriptor survives this call. */
+export function readPersistedCaptureReceipt(receipt:PersistedCaptureReceipt,limit:number):Buffer {
+ const entry=captureReceipts.get(receipt);
+ if(!entry||!Number.isSafeInteger(limit)||limit<=0||!Number.isSafeInteger(limit+1)||entry.byteLength>limit)throw Error('Capture read unavailable');
+ const descriptors:number[]=[];
+ try {
+  let fd=openSync('/',constants.O_RDONLY|constants.O_DIRECTORY);descriptors.push(fd);
+  const current=()=>{for(const identity of entry.identities){const st=lstatSync(identity.path);
+   if(!st.isDirectory()||st.dev!==identity.dev||st.ino!==identity.ino)throw Error('Capture directory changed');}};
+  current();
+  for(const part of entry.folder.split('/').filter(Boolean)){
+   fd=openSync(`/proc/self/fd/${fd}/${part}`,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);descriptors.push(fd);
+  }
+  const name=`/proc/self/fd/${fd}/${entry.name}`;
+  const file=openSync(name,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);descriptors.push(file);
+  const check=()=>{current();const st=fstatSync(file),named=lstatSync(name);
+   for(const stat of [st,named])if(!stat.isFile()||stat.nlink!==1||stat.dev!==entry.file.dev||stat.ino!==entry.file.ino
+    ||stat.size!==entry.byteLength||stat.mtimeMs!==entry.file.mtimeMs||stat.ctimeMs!==entry.file.ctimeMs)throw Error('Capture file changed');
+  };
+  check();const buffer=Buffer.alloc(entry.byteLength+1);let length=0;
+  while(length<buffer.length){const n=readSync(file,buffer,length,buffer.length-length,null);if(n===0)break;length+=n;}
+  check();if(length!==entry.byteLength)throw Error('Capture length changed');
+  const bytes=buffer.subarray(0,length);
+  if(createHash('sha256').update(bytes).digest('hex')!==entry.sha256
+   ||fileKind(entry.mimeType==='image/png'?'capture.png':'capture.jpg',bytes).mime!==entry.mimeType)throw Error('Capture content changed');
+  return bytes;
+ }finally{for(const fd of descriptors.reverse())closeSync(fd);}
+}
+
 /** `<evidenceDir>/<orderId>/<file>`, with the sha256 of the content. A name clash with other content gets a sha prefix. */
 export function createEvidenceStore(dir: () => string): EvidenceStore {
-  type Result = { ref: string; sha256: string } | { error: string };
+  type Result = { ref: string; sha256: string; receipt?: PersistedCaptureReceipt } | { error: string };
+  const storeIdentity=Object.freeze({});
   const persist = (orderId: string, bytes: Uint8Array, originalName?: string): Result => {
     if (!safeName(orderId)) return { error: `unsafe order id ${JSON.stringify(orderId)}` };
     const descriptors: number[] = [];
@@ -241,7 +287,20 @@ export function createEvidenceStore(dir: () => string): EvidenceStore {
         if (same(name) !== true) throw new Error("evidence destination content mismatch");
       }
       verifyFolder();
-      return { ref: join(root, orderId, name), sha256 };
+      const result: Exclude<Result,{error:string}>={ ref: join(root, orderId, name), sha256 };
+      if(ext==='png'||ext==='jpg') {
+        const identities:CaptureReceiptEntry['identities'][number][]=[];let current='';
+        for(const part of folder.split('/').filter(Boolean)){current+=`/${part}`;const st=lstatSync(current);
+          if(!st.isDirectory())throw Error('Unsafe evidence directory');identities.push({path:current,dev:st.dev,ino:st.ino});}
+        const st=lstatSync(`${anchored}/${name}`);
+        if(!st.isFile()||st.nlink!==1||st.size!==bytes.length)throw Error('Unsafe evidence file');
+        const receipt=Object.freeze({kind:'persisted-capture' as const});
+        captureReceipts.set(receipt,{store:storeIdentity,folder,name,orderId,sha256,byteLength:bytes.length,
+          mimeType:ext==='png'?'image/png':'image/jpeg',identities,
+          file:{dev:st.dev,ino:st.ino,mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs}});
+        Object.defineProperty(result,'receipt',{value:receipt,enumerable:false});
+      }
+      return result;
     } catch (e) {
       return { error: e instanceof Error ? e.message : String(e) };
     } finally {

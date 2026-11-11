@@ -371,3 +371,17 @@ describe("sealed workspace output registry", () => {
     }
   });
 });
+
+test('large capture image MCP result preserves exact bytes and never writes a text artifact',async()=>{
+ // A valid 1px PNG with a large ancillary tEXt chunk before IEND.
+ const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRz8AAAAASUVORK5CYII=','base64');
+ const body=Buffer.concat([Buffer.from('tEXtComment\0'),Buffer.alloc(12000,65)]);let crc=0xffffffff;
+ for(const byte of body){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+ const length=Buffer.alloc(4),checksum=Buffer.alloc(4);length.writeUInt32BE(body.length-4);checksum.writeUInt32BE((crc^0xffffffff)>>>0);
+ const png=Buffer.concat([pixel.subarray(0,-12),length,body,checksum,pixel.subarray(-12)]);
+ const response={content:[{type:'image',mimeType:'image/png',data:png.toString('base64')}]};let writes=0;
+ const hook=createWorkerToolOutputHook(cfg,{cwd:root(),writeArtifact:async()=>{writes++;throw Error('image must not become text');}});
+ expect(response.content[0]!.data.length).toBeGreaterThan(cfg.maxChars*3);
+ expect(await hook(event(response,'mcp__neo_workspace__workspace_capture'),'capture-id',opts)).toEqual({});
+ expect(Buffer.from(response.content[0]!.data,'base64')).toEqual(png);expect(writes).toBe(0);
+});
