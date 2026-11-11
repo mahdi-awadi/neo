@@ -146,7 +146,7 @@ test('shared canonical PREPARATION and private queue claims exclude each other b
 test('canonical registry association deduplicates ownership and stale release cannot clear a replacement',()=>{
  const f=controllerFixture(),a=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in a)throw Error(a.wait);
  expect(f.controller.bindCanonical(a,'missing')).toBe(false);
- f.registry.add({id:'opened',folder:'/p',task:'work',source:'neo',chatId:1,createdAt:1});
+ const order={id:'opened',folder:'/p',task:'work',source:'neo' as const,chatId:1,createdAt:1};f.registry.add(order);f.ledger.recordOrder(order);
  expect(f.controller.bindCanonical(a,'opened')).toBe(true);expect(f.controller.releaseCanonical(a)).toBe(true);
  expect(f.controller.claimCanonical('/q',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
  f.registry.remove('opened');const b=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in b)throw Error(b.wait);
@@ -270,4 +270,117 @@ test('exact waiting synthesis guard permits its child and respects cancelled bat
  q.runs[0]!.done({ok:true,sessionId:'batch-child',summary:'done',costUsd:0});for(let i=0;i<40&&q.finalized()<1;i++)await turn();expect(q.finalized()).toBe(1);
  expect(f.ledger.cancelDispatchBatch(batch.id,'parent',3).ok).toBe(true);await q.queue.pump();expect(q.runs).toHaveLength(1);expect(f.ledger.todoById(batch.synthesis)?.status).toBe('cancelled');expect(f.ledger.todoById(batch.children[0]!)?.status).toBe('done');
  }finally{q.cleanup();}
+});
+
+test('early controller admits canonical and host claims, holds private work until exact resource attachment',async()=>{
+ const f=controllerFixture();
+ const early=createQueueMainWorkspace({...f.deps,workspace:undefined,cfg:f.workspace.cfg,now:f.workspace.now});
+ const c=early.claimCanonical('/early',{...clear,hostCap:4});expect(c).toHaveProperty('kind','canonical-open');
+ const h=early.claimHost('/side',{hostCap:4,lane:'side',projectCap:1});expect(h).toHaveProperty('kind','host');
+ expect(early.hostRuns()).toBe(2);
+ expect(early.claim(f.todo(),clear,()=>clear)).toEqual({wait:'main_workspace_unavailable'});expect(f.prepares).toEqual([]);
+ expect(()=>early.attachWorkspace({...f.workspace,ledger:openLedger(':memory:')})).toThrow('foreign_workspace_resources');
+ early.attachWorkspace(f.workspace);expect(early.hostRuns()).toBe(2);expect(()=>early.attachWorkspace(f.workspace)).toThrow();
+ expect(early.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','worktree');
+});
+test('resume binds the exact stable session and deduplicates a distinct new order against ledger ownership',()=>{
+ const f=controllerFixture();const old={id:'stable',folder:'/p',task:'old',source:'neo' as const,chatId:1,createdAt:1};
+ const s=f.registry.add(old);f.registry.setStatus(s.id,'idle');
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:2},{...s})).toEqual({wait:'stale_resume_session'});
+ const c=f.controller.claimCanonical('/p',{...clear,hostCap:2},s);if('wait'in c)throw Error(c.wait);
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:2},s)).toHaveProperty('wait');
+ const t=f.todo();f.ledger.recordOrder({...old,id:'new'});f.ledger.updateTodo(t.id,{status:'running',orderId:'new'});f.ledger.requireTodoFinalization({todoId:t.id,orderId:'new'},2);
+ f.registry.setStatus(s.id,'running');expect(f.controller.bindCanonical({...c},'new',s.id)).toBe(false);
+ expect(f.controller.bindCanonical(c,'new',s.id)).toBe(true);expect(f.controller.hostRuns()).toBe(1);
+ expect(f.controller.releaseCanonical({...c})).toBe(false);expect(f.controller.releaseCanonical(c)).toBe(true);expect(f.controller.releaseCanonical(c)).toBe(false);
+});
+test('host preparation claims reserve final capacity and reject forged release or binding',()=>{
+ const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:1,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
+ expect(f.controller.claimHost('/q',{hostCap:1,lane:'customer'})).toEqual({wait:'host_capacity'});
+ expect(f.controller.releaseHost({...a})).toBe(false);expect(f.controller.bindHost(a,'missing')).toBe(false);
+ expect(f.controller.releaseHost(a)).toBe(true);expect(f.controller.hostRuns()).toBe(0);
+});
+
+test('shared host project cap includes side plus PR preparations and bound closing ownership',()=>{
+ const f=controllerFixture();const a=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
+ expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual({wait:'project_capacity'});
+ const s=f.registry.add({id:'side',folder:'/private-side',task:'x',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'code',projectFolder:'/p'}});
+ f.ledger.recordOrder(s.order);expect(f.controller.bindHost(a,s.id)).toBe(true);expect(f.controller.hostRuns()).toBe(1);
+ f.registry.setStatus(s.id,'idle');expect(f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:1})).toEqual({wait:'project_capacity'});
+ f.registry.remove(s.id);expect(f.controller.recheckHost(a)).toEqual({wait:'stale_host_session'});expect(f.controller.hostRuns()).toBe(1);
+ f.controller.releaseHost(a);expect(f.controller.hostRuns()).toBe(0);
+});
+test('canonical resume rechecks exact captured session after an await and stale release cannot free its successor',()=>{
+ const f=controllerFixture(),old={id:'stable',folder:'/p',task:'x',source:'neo' as const,chatId:1,createdAt:1};
+ const s=f.registry.add(old);f.registry.setStatus(s.id,'idle');const a=f.controller.claimCanonical('/p',{...clear,hostCap:4},s);if('wait'in a)throw Error(a.wait);
+ f.registry.remove(s.id);const replacement=f.registry.add(old);f.registry.setStatus(replacement.id,'idle');
+ expect(f.controller.recheckCanonical(a)).toEqual({wait:'stale_resume_session'});expect(f.controller.bindCanonical(a,'new',replacement.id)).toBe(false);
+ f.controller.releaseCanonical(a);const b=f.controller.claimCanonical('/p',{...clear,hostCap:4},replacement);if('wait'in b)throw Error(b.wait);
+ expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.hostRuns()).toBe(1);
+});
+import {REPLAY_CHAT} from '../src/engine/chats';
+test('trusted isolated replay binds actual replay provenance and occupies host without main-slot exclusivity',()=>{
+ const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:4,lane:'replay'});if('wait'in a)throw Error(a.wait);
+ const bad=f.registry.add({id:'wrong',folder:'/isolated',task:'x',source:'neo',chatId:1,createdAt:1});
+ expect(f.controller.bindHost(a,bad.id)).toBe(false);f.registry.remove(bad.id);
+ const s=f.registry.add({id:'replay',folder:'/isolated',task:'x',source:'neo',chatId:REPLAY_CHAT,createdAt:1});
+ f.ledger.recordOrder(s.order);expect(f.controller.bindHost(a,s.id)).toBe(true);expect(f.controller.hostRuns()).toBe(1);
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','worktree');
+});
+
+test('queue canonical adoption validates actual todo association and exact captured stable session through startup',()=>{
+ const f=controllerFixture();f.slots(1);
+ const old={id:'stable-q',folder:'/p',task:'old',source:'neo' as const,chatId:1,createdAt:1};
+ const s=f.registry.add(old);f.registry.setStatus(s.id,'idle');const t=f.todo(),c=f.claim(t);
+ expect(f.controller.adopt(c,'new',s.id)).toBe(false);
+ f.ledger.recordOrder({...old,id:'new'});f.ledger.updateTodo(t.id,{orderId:'new',status:'running'});f.registry.setStatus(s.id,'running');
+ expect(f.controller.adopt({...c},'new',s.id)).toBe(false);expect(f.controller.adopt(c,'new',s.id)).toBe(true);
+ expect(f.controller.hostRuns()).toBe(1);expect(f.controller.recheckAdopted(c,'new',s.id)).toBeUndefined();
+ f.holds({draining:true});expect(f.controller.recheckAdopted(c,'new',s.id)).toEqual({wait:'engine_draining'});
+ f.registry.remove(s.id);f.registry.add(old);expect(f.controller.recheckAdopted(c,'new',s.id)).toEqual({wait:'stale_workspace_claim'});
+});
+test('canonical binding requires persisted exact canonical order/source and rejects arbitrary attempt ids',()=>{
+ const f=controllerFixture(),order={id:'stable',folder:'/p',task:'old',source:'neo' as const,chatId:1,createdAt:1};const s=f.registry.add(order);f.registry.setStatus(s.id,'idle');
+ const c=f.controller.claimCanonical('/p',{...clear,hostCap:4},s);if('wait'in c)throw Error(c.wait);f.registry.setStatus(s.id,'running');
+ expect(f.controller.bindCanonical(c,'missing',s.id)).toBe(false);
+ f.ledger.recordOrder({...order,id:'foreign',folder:'/q'});expect(f.controller.bindCanonical(c,'foreign',s.id)).toBe(false);
+ f.ledger.recordOrder({...order,id:'customer',source:'customer'});expect(f.controller.bindCanonical(c,'customer',s.id)).toBe(false);
+ f.ledger.recordOrder({...order,id:'actual'});expect(f.controller.bindCanonical(c,'actual',s.id)).toBe(true);
+});
+test('host binding rejects fabricated shared order ids before ownership deduplication',()=>{
+ const f=controllerFixture();
+ const a=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:1}),b=f.controller.claimHost('/q',{hostCap:4,lane:'side',projectCap:1});if('wait'in a||'wait'in b)throw Error('claim');
+ const s=f.registry.add({id:'side-a',folder:'/private-a',task:'x',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'code',projectFolder:'/p'}});
+ const t=f.registry.add({id:'side-b',folder:'/private-b',task:'x',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'code',projectFolder:'/q'}});
+ expect(f.controller.bindHost(a,'fabricated',s.id)).toBe(false);expect(f.controller.bindHost(b,'fabricated',t.id)).toBe(false);expect(f.controller.hostRuns()).toBe(4);
+ f.ledger.recordOrder(s.order);f.ledger.recordOrder(t.order);
+ expect(f.controller.bindHost(a,t.order.id,s.id)).toBe(false);expect(f.controller.bindHost(a,s.order.id,t.id)).toBe(false);expect(f.controller.bindHost({...a},s.id)).toBe(false);
+ expect(f.controller.bindHost(a,s.id)).toBe(true);expect(f.controller.bindHost(b,t.id)).toBe(true);expect(f.controller.hostRuns()).toBe(2);
+});
+test('bound host recheck excludes only its own exact Registry identity at project capacity one',()=>{
+ const f=controllerFixture(),a=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:1});if('wait'in a)throw Error(a.wait);
+ const order={id:'exact-side',folder:'/side',task:'x',source:'neo' as const,chatId:1,createdAt:1};f.ledger.recordOrder(order);const s=f.registry.add(order,1,{lane:{kind:'code',projectFolder:'/p'}});
+ expect(f.controller.bindHost(a,order.id,s.id)).toBe(true);expect(f.controller.recheckHost(a)).toBeUndefined();
+ const second=f.registry.add({...order,id:'other-side'},1,{lane:{kind:'pr',projectFolder:'/p'}});expect(f.controller.recheckHost(a)).toEqual({wait:'project_capacity'});
+ f.registry.remove(second.id);expect(f.controller.recheckHost(a)).toBeUndefined();
+ const c=f.controller.claimHost('/p',{hostCap:4,lane:'pr',projectCap:2});if('wait'in c)throw Error(c.wait);expect(f.controller.recheckHost(a)).toEqual({wait:'project_capacity'});f.controller.releaseHost(c);
+ const duplicate=f.controller.claimHost('/p',{hostCap:4,lane:'side',projectCap:2});if('wait'in duplicate)throw Error(duplicate.wait);
+ expect(f.controller.bindHost(duplicate,order.id,s.id)).toBe(false);f.controller.releaseHost(duplicate);expect(f.controller.recheckHost(a)).toBeUndefined();
+});
+test('host binding validates persisted identity and actual side/customer/PR/replay provenance before deduplication',()=>{
+ for(const lane of ['side','customer','pr','replay'] as const){
+  const f=controllerFixture(),claim=f.controller.claimHost('/p',{hostCap:4,lane,projectCap:1});if('wait'in claim)throw Error(claim.wait);
+  const order={id:`host-${lane}`,folder:'/isolated',task:'actual',source:'neo' as const,chatId:lane==='replay'?REPLAY_CHAT:1,createdAt:1};
+  const session=f.registry.add(order,1,lane==='replay'?undefined:{lane:{kind:lane==='pr'?'pr':'code',projectFolder:'/p',...(lane==='customer'?{customer:true as const}:{})}});
+  expect(f.controller.bindHost(claim,order.id,session.id)).toBe(false);
+  f.ledger.recordOrder({...order,folder:'/different'});expect(f.controller.bindHost(claim,order.id,session.id)).toBe(false);
+  // A separate real ledger/session pair proves the valid path; persisted identity is immutable.
+  const g=controllerFixture(),valid=g.controller.claimHost('/p',{hostCap:4,lane,projectCap:1});if('wait'in valid)throw Error(valid.wait);
+  g.ledger.recordOrder(order);const actual=g.registry.add(order,1,lane==='replay'?undefined:{lane:{kind:lane==='pr'?'pr':'code',projectFolder:'/p',...(lane==='customer'?{customer:true as const}:{})}});
+  expect(g.controller.bindHost(valid,order.id,actual.id)).toBe(true);expect(g.controller.recheckHost(valid)).toBeUndefined();expect(g.controller.hostRuns()).toBe(1);
+  expect(g.controller.bindHost({...valid},order.id,actual.id)).toBe(false);
+ }
+ const f=controllerFixture(),pr=f.controller.claimHost('/p',{hostCap:4,lane:'pr'});if('wait'in pr)throw Error(pr.wait);
+ const order={id:'side-only',folder:'/isolated',task:'x',source:'neo' as const,chatId:1,createdAt:1};f.ledger.recordOrder(order);f.registry.add(order,1,{lane:{kind:'code',projectFolder:'/p'}});expect(f.controller.bindHost(pr,order.id)).toBe(false);
+ const customer=f.controller.claimHost('/p',{hostCap:4,lane:'customer'});if('wait'in customer)throw Error(customer.wait);expect(f.controller.bindHost(customer,order.id)).toBe(false);
 });

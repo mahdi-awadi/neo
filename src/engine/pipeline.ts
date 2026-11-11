@@ -3,8 +3,10 @@
 // Frontends (Telegram, later email/WhatsApp) supply `reply` and `askApproval`; the engine
 // owns the logic + the live-session registry + the budget meter, so it's all testable
 // without any channel.
+import type { QueueMainWorkspace, CanonicalOpenClaim, QueueAdmissionFacts } from "./queue-main-workspace";
+import { DEFAULT_LANES_CFG } from "./lanes";
 import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
 import type { FollowUpTiming, Order, OrderSource, SessionInfo } from "../types";
@@ -191,6 +193,8 @@ export interface PipelineDeps {
   codebaseMemory?: CodebaseMemoryIndexer;
   /** The per-project todo queue (ADR-0008): the company's `dispatch` tool hands briefs to it. */
   todo?: TodoQueue;
+  /** The daemon's single early launch authority, shared with queue and dispatch. */
+  admission?: QueueMainWorkspace;
   /** The cause seam (ADR-0015): every recorded line is filed under its cause and the channel copy
    *  carries the ref. Absent → lines are recorded without ids or refs, exactly as before. */
   trace?: Trace;
@@ -423,7 +427,7 @@ export async function handleMessage(
   // (ADR 0001). Default priority keeps it in their own chat — a rejected window lasts hours, and an
   // "alert" would repost this line into the unmuted Decisions channel on every message.
   const exhausted = apiExhaustionWarning(deps.usage?.rateLimits(), now());
-  if (exhausted) await deps.reply(chatId, exhausted);
+  const warn = async ():Promise<void> => { if(exhausted)await deps.reply(chatId,exhausted); };
 
   // 1. Plain-text follow-up. The DEFAULT target is the always-on company (source:"neo"), which
   //    decides what to do with the order. A project is addressed EXPLICITLY and ONE-SHOT: a chat's
@@ -444,6 +448,7 @@ export async function handleMessage(
     const out = await deliverToSession(addressed, text, chatId, deps, cause, {
       now,
       start,
+      beforeResume: warn,
       deliver,
       // A message to the company carries any dispatch results still waiting in the dispatcher inbox
       // (e.g. runs cut short by a reload), so the dispatcher sees them before it acts (ADR-0007).
@@ -458,6 +463,7 @@ export async function handleMessage(
         await deps.reply(chatId, `↩︎ resuming ${live.name}…`, undefined, undefined, { kind: "ack" });
       },
     });
+    if (out.kind === "steered") await warn();
     if (out.kind === "refused") {
       await deps.reply(chatId, out.text);
       return null;
@@ -502,6 +508,24 @@ export async function handleMessage(
     return null;
   }
 
+  // Canonical source identity is resolved before reserving; private SDK paths never reach Git here.
+  try { parsed.folder = realpathSync(parsed.folder); } catch { await deps.reply(chatId,"refused: project folder unavailable"); return null; }
+  if(ledger.listMainWorkspaces({}).some(w=>parsed.folder===w.path||parsed.folder.startsWith(w.path+'/'))){await deps.reply(chatId,'⏸ owned workspace paths cannot be opened as canonical projects');return null;}
+  const existing = registry.findByFolder(parsed.folder);
+  if(existing) {
+    const out=await deliverToSession(existing,parsed.task,chatId,deps,cause,{now,start,deliver,beforeResume:warn});
+    if(out.kind==='resumed')return out.run;
+    if(out.kind==='steered'){await warn();return null;}
+    await deps.reply(chatId,out.kind==='refused'?out.text:'⏸ worker transition held — the existing session and focus are preserved');
+    return null;
+  }
+  const admitted=claimInteractive(deps,parsed.folder);
+  if(admitted && 'wait'in admitted){await deps.reply(chatId,`⏸ ${admitted.wait} — this order was not started`);return null;}
+  let transferred=false;
+  let created:SessionInfo|undefined;
+  try {
+    await warn();
+
   // 4. NO budget gate here — this is the operator's own interactive turn. The interactive reserve
   //    is a ceiling on BACKGROUND work (the scheduler and scheduler-fired dispatches read it), held
   //    FOR this turn; applying it here refused the very thing it protects (ADR 0001). The rate-limit
@@ -535,9 +559,12 @@ export async function handleMessage(
   await deps.reply(chatId, `opening ${parsed.folder} (${decision.provider})${resume ? " — resuming" : ""}…`, undefined, undefined, { kind: "ack" });
 
   // 6. Register the project and start its live session (control handle for follow-up/kill/idle).
+  if(realpathSync(parsed.folder)!==parsed.folder || deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
   const session = registry.add(parsed, now());
+  created=session;
+  if(admitted&&!deps.admission!.bindCanonical(admitted,parsed.id,session.id))return null;
   deliver(session.id);
-  return startSession(
+  const launched = startSession(
     parsed,
     session.id,
     chatId,
@@ -553,7 +580,21 @@ export async function handleMessage(
     gate.idleMs,
     gate.preLines,
     cause,
+    admitted,
   );
+  transferred=true;
+  return launched;
+  } finally {
+    if(!transferred) {
+      if(created&&registry.get(created.id)===created)registry.remove(created.id);
+      if(admitted)deps.admission!.releaseCanonical(admitted);
+    }
+  }
+}
+
+const interactiveHolds:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};
+function claimInteractive(deps:PipelineDeps,folder:string,resume?:SessionInfo):CanonicalOpenClaim|{wait:string}|undefined {
+  return deps.admission?.claimCanonical(folder,{...interactiveHolds,draining:deps.lifecycle?.draining()??false,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost},resume);
 }
 
 /** What delivering a message into an open session did (ADR-0061): steered into a live run (`midTurn`: seen at
@@ -605,6 +646,7 @@ export async function deliverToSession(
     closingNotice?: (name: string, why: string) => unknown;
     /** Runs once a resume is under way (e.g. the operator's "resuming…" line). */
     onResume?: (live: SessionInfo) => Promise<void>;
+    beforeResume?:()=>Promise<void>;
   },
 ): Promise<DeliverOutcome> {
   const { registry } = deps;
@@ -615,7 +657,8 @@ export async function deliverToSession(
     const why = handoffInFlight(addressed.order.folder) ? "is handing off its context" : "is closing";
     await hooks.closingNotice?.(addressed.name, why);
   }
-  const live = await pastClose(registry, addressed, handoffHoldMs(deps.cfg.contextPolicy));
+  const live = registry.getControl(addressed.id)?.closed?.()===true
+    ? await pastClose(registry, addressed, handoffHoldMs(deps.cfg.contextPolicy)) : addressed;
   if (!live) return { kind: "closing" };
   const control = registry.getControl(live.id);
   const body = (): string => hooks.body?.(live, control) ?? text.trim();
@@ -647,7 +690,7 @@ export async function deliverToSession(
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
   if (resuming.has(live.id)) return { kind: "reopening", live };
-  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size);
+  const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
       const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
@@ -689,13 +732,19 @@ async function resumeSession(
   /** The operator message this resume answers (the caller already delivered it to the session). */
   cause?: Cause,
   orderSize?: RunDeps["orderSize"],
+  beforeResume?:()=>Promise<void>,
 ): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
+  if(resuming.has(live.id)||registry.get(live.id)!==live)return null;
+  const admitted=claimInteractive(deps,live.order.folder,live);
+  if(admitted&&'wait'in admitted)return null;
+  let transferred=false, marked=false;
   const resumed: Order = { ...live.order, id: crypto.randomUUID(), task: typeof task === "string" ? task : "", createdAt: now() };
   // Guard BEFORE the first await: anything arriving meanwhile (a second operator message, a
   // dispatcher wake) must see this entry as reopening, never resume it a second time.
   resuming.add(live.id);
   try {
+    await beforeResume?.();
     const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize);
     // Resume only under the SDK that minted the id — after `/sdk claude` a Codex thread id (or
     // vice versa) is not a resume target, it is a dead session that kills the run.
@@ -707,9 +756,13 @@ async function resumeSession(
     if (typeof task === "function") resumed.task = task();
     ledger.recordOrder(resumed, cause ? { cause } : undefined);
     recordRunHeads.start(ledger, resumed.id, resumed.folder);
+    if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
     registry.setStatus(live.id, "running");
+    marked=true;
+    if(admitted&&!deps.admission!.bindCanonical(admitted,resumed.id,live.id))return null;
     registry.touch(live.id, now());
     await announce?.();
+    if(deps.lifecycle?.draining() || admitted&&deps.admission!.recheckCanonical(admitted,{...interactiveHolds,hostCap:(deps.cfg.lanes??DEFAULT_LANES_CFG).maxDispatchesHost}))return null;
     const run = startSession(
       resumed,
       live.id,
@@ -721,11 +774,17 @@ async function resumeSession(
       gate.idleMs,
       gate.preLines,
       cause,
+      admitted,
     );
+    transferred=true;
     // The company is live again: hand it any dispatch result turned away while it was reopening.
     if (live.id === registry.getDefault()?.id) faults.contain("pipeline.flushDispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, deps.lifecycle), now()));
     return run;
   } finally {
+    if(!transferred){
+      if(marked&&registry.get(live.id)===live)registry.setStatus(live.id,'idle');
+      if(admitted)deps.admission!.releaseCanonical(admitted);
+    }
     resuming.delete(live.id);
   }
 }
@@ -777,6 +836,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
   const pipeline = deps;
   return {
     ...deps,
+    ...{mainWorkspaceAdmission:deps.admission},
     verify: deps.verify, // WCCA W1: the hub reaches dispatch (and the todo queue's launcher) here
     changesets: deps.changesets, // W6 T17 (ADR-0103): the company's `change_set` tool; absent/off = no tool
     whatChangedGraph: deps.whatChangedGraph, // W6 T16: the dependencies section of `what_changed`
@@ -893,11 +953,14 @@ function startSession(
   resumePreLines?: number,
   /** The operator message the run's first input carries (ADR-0015); none for engine input. */
   initialCause?: Cause,
+  admitted?:CanonicalOpenClaim,
 ): SessionRun {
   // Every line this run sends belongs to this session: its cause files it (spec §4.2).
   const reply = deps.reply;
   deps = { ...deps, reply: (c, t, p, pr, meta) => reply(c, t, p, pr, { session: registryId, ...meta }) };
   const { registry, ledger } = deps;
+  const captured=registry.get(registryId);
+  const releaseAdmission=():void=>{if(admitted)deps.admission!.releaseCanonical(admitted);};
   const project = registry.get(registryId)?.name; // tag worker output with the project name
   let runRef: SessionRun | undefined; // set below — the retry pushes the brief back into this run
   let apiRetries = 0;
@@ -1268,6 +1331,7 @@ function startSession(
     const pc = pendingClose;
     pendingClose = undefined;
     closing = pc;
+    if(registry.get(registryId)!==captured || registry.getControl(registryId)!==control){releaseAdmission();return;}
     if (result.sessionId) {
       // Tag the id with the SDK that minted it — a later resume under a different worker SDK must
       // start fresh instead of feeding it an id it has never heard of.
@@ -1351,9 +1415,10 @@ function startSession(
       () =>
         handoffWork
           .finally(() => pc?.release())
+          .then(() => {releaseAdmission();})
           .then(async () => {
             const entry = registry.get(registryId);
-            if (pc?.kind !== "checkpoint" || !entry || deps.lifecycle?.draining()) return;
+            if (pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;
             if (pc.decision.reason === "absolute-checkpoint" && entry.sdkSessionId) return; // the durable note failed; retain ownership for a later resume
             if (registry.getControl(registryId) || resuming.has(registryId)) return; // the operator already reopened it
             await resumeSession(entry, continuationBrief(), chatId, deps, now, start);

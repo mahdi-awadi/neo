@@ -682,6 +682,11 @@ export interface TodoReplayFacts {
   minutes?: number;
 }
 
+interface StoredOrderIdentity {id:string;source:string;folder:string;task:string;chat_id:number;created_at:number}
+function orderIdentity(row:StoredOrderIdentity):Order {
+  return {id:row.id,source:row.source as OrderSource,folder:row.folder,task:row.task,chatId:row.chat_id,createdAt:row.created_at};
+}
+
 export interface Ledger {
   /** `cause` links the order to the message that started it; `parentOrderId` is the company order
    *  that dispatched it (spec §3.3). Both optional: an order without them stores NULL. */
@@ -706,6 +711,8 @@ export interface Ledger {
    *  recorded). For a fork, which must know the SDK (ADR-0050): an unknown owner is never forked. */
   lastSessionRow(folder: string, chatId: number): { sessionId: string; provider?: Provider } | undefined;
   listRecent(limit?: number): Order[];
+  /** Exact persisted order identity, independent of the recent-history page. */
+  orderById(id:string):Order|undefined;
   /** Every distinct folder an order was ever recorded for, sorted (the projects Neo has seen). */
   folders(): string[];
   /** A folder named `name` (its basename) that the ledger has orders for, else a queued or running
@@ -3123,22 +3130,12 @@ export function openLedger(
           `SELECT id, source, folder, task, chat_id, created_at
            FROM orders ORDER BY created_at DESC LIMIT ?`,
         )
-        .all(limit) as Array<{
-        id: string;
-        source: string;
-        folder: string;
-        task: string;
-        chat_id: number;
-        created_at: number;
-      }>;
-      return rows.map((r) => ({
-        id: r.id,
-        source: r.source as OrderSource,
-        folder: r.folder,
-        task: r.task,
-        chatId: r.chat_id,
-        createdAt: r.created_at,
-      }));
+        .all(limit) as StoredOrderIdentity[];
+      return rows.map(orderIdentity);
+    },
+    orderById(id) {
+      const row=db.query(`SELECT id, source, folder, task, chat_id, created_at FROM orders WHERE id=?`).get(id) as StoredOrderIdentity|null;
+      return row?orderIdentity(row):undefined;
     },
     recordAutoApproval(orderId, reason) {
       db.query(`INSERT INTO auto_approvals (order_id, reason, at) VALUES (?, ?, ?)`).run(orderId, reason, Date.now());

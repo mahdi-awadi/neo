@@ -302,7 +302,7 @@ export function createTelegramBot(
   /** Engine-control hooks (daemon-injected): the reload drain gate, the /reload trigger, and the
    *  shared API-throttle gate that holds background work while Anthropic is rate-limiting us. */
   /** `postPlan`: the daemon's one plan poster (ADR-0019) — every run this bot starts sends its plans through it. */
-  reload?: { desk?: EscalationDesk; cards?: CardActions; lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
+  reload?: { desk?: EscalationDesk; cards?: CardActions; lifecycle?: { draining(): boolean }; requestReload?: () => void; cooldown?: ApiCooldown; apiWaits?: ApiWaits; todo?: TodoQueue; admission?:import("../engine/queue-main-workspace").QueueMainWorkspace; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; trace?: Trace; postPlan?: PostPlan; editPlan?: EditPlanCard; neoFolder?: string; gitRead?: CommandDeps["gitRead"]; notes?: ProjectNotes; tools?: Catalogue; toolNotices?: ToolNotices; history?: TaskHistory; memory?: CommandDeps["memory"]; verify?: VerifyHub; consult?: ConsultRunner; pr?: PrWiring; efficiency?: EfficiencyWiring; deploy?: { runner: Pick<DeployRunner, "answer">; cards?: Pick<TelegramDeployCards, "heal"> }; deployFront?: DeployFrontendDeps; deployTools?: import("../engine/pipeline").PipelineDeps["deploy"] },
   /** Operator-channel broadcast bus — mirror this surface to the web console and vice-versa. */
   bus?: OperatorBus,
   opts: { botInfo?: UserFromGetMe; client?: ApiClientOptions } = {},
@@ -583,6 +583,7 @@ export function createTelegramBot(
     apiWaits: reload?.apiWaits,
     codebaseMemory: sharedCodebaseMemoryIndexer(cfg, ledgerIndexStore(ledger)),
     todo: reload?.todo,
+    admission:reload?.admission,
     trace,
     reply: (cid, text, project, priority, meta?: ReplyMeta) => {
       const ids = knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId });

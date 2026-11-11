@@ -1,6 +1,7 @@
 // Neo engine — entry point. Loads config, opens the ledger, owns the shared live-session
 // registry + budget meter + idle watchdog + admin store, and starts the operator frontends:
 // the Telegram bot and the web console (both drive the same source:"neo" SDK pipeline).
+import { bootLaunchAdmission } from "./engine/launch-admission";
 import { createWorkerSdkSelection } from "./engine/sdk-choice";
 import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
@@ -57,7 +58,7 @@ import { openTrustStore } from "./engine/trust";
 import { openInbox } from "./engine/inbox";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
-import { createLifecycle, drainAndPersist, restoreSessions, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
+import { createLifecycle, drainAndPersist, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
 import { flushDispatcherInbox, liveCompanyLink, recoverInterruptedDispatches } from "./engine/dispatch-report";
 import { nextRetry } from "./engine/todo-retry";
 import { setDeployFacts, setNeoNotesDir } from "./engine/context-policy";
@@ -92,7 +93,6 @@ import { configureFaults, createFaultReporter, faults, installSafetyNet } from "
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
 import { startTelegram, createEscalationPoster, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
-import { registerDefaultProject } from "./engine/default-project";
 import { createOperatorBus } from "./engine/operator-bus";
 import { createEscalationDesk } from "./engine/escalation";
 import { createCardActions, currentAttentionStamp } from "./engine/card-actions";
@@ -163,6 +163,8 @@ async function main(): Promise<void> {
   console.log(`  dispatch  -> ${interrupted} interrupted dispatch(es) queued for the company; no wall-clock limit, digest every ${cfg.dispatchProgressMs / 60_000}m`);
   const admin = openAdminStore("data/admin.db", { busyTimeoutMs });
   const registry = createRegistry();
+  const launchAdmission=bootLaunchAdmission({ledger,registry,cfg,now:Date.now});
+  const admission=launchAdmission.admission;
   // The project registry (W5, ADR-0095): hosts and environments from the config alone. Every dropped entry is one
   // `registry_problem` item. With `neoEnv` on, workers get the engine host's own environment (read from `cfg.localEnv`).
   const projectRegistry = bootRegistry({ cfg, ledger, now: Date.now });
@@ -184,7 +186,7 @@ async function main(): Promise<void> {
   // Held API waits (ADR-0060): one registry for dispatch and the queue, so `todo retry` ends a limit wait now.
   const apiWaits = createApiWaits({ ledger });
   const todo = createTodoQueue({
-    ledger, registry, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, apiWaits,
+    ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, apiWaits,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
     // Claude only (a Codex own-work setup has no Claude model to ask); it waits while the reserve is held or the
     // API is throttled; the runner books its cost under the `summary` label (both built below, read when a todo is made).
@@ -198,6 +200,7 @@ async function main(): Promise<void> {
     onDone: (t) => void notes.onTodoEnd(t, Date.now()).catch((e) => faults.report("notes.onTodoEnd", e, { todo: t.id })),
   });
   const cutTodos = todo.recover({ now: bootAt });
+  await launchAdmission.recover();
   // A todo parked on a decision that already closed is never left waiting (ADR-0054).
   faults.guard("boot.releaseOrphans", () => todo.releaseOrphans());
   const engineProducerDeps: EngineProducerDeps = {
@@ -882,6 +885,7 @@ async function main(): Promise<void> {
           ["dispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, lifecycle), Date.now())],
           // Release todo queues a hold, a resume or the restart left waiting (ADR-0008). Completions
           // release their own project at once; this tick is the backstop.
+          ["mainFinalization", () => launchAdmission.recover()],
           ["todo", () => todo.pump()],
           // The action journal and the posted-card records are kept for their configured days; the prune runs once a day.
           ["cardsPrune", () => void pruneCards(ledger, cfg.cards ?? DEFAULT_CARDS_CFG, Date.now())],
@@ -972,7 +976,7 @@ async function main(): Promise<void> {
   const replayRunner = createReplayRunner({
     ledger,
     dispatchDeps: () => dispatchDepsFrom({
-      cfg, ledger, registry, meter, usage, trust, trace, lifecycle, cooldown, apiWaits, verify: verifyHub, consult: consultRunner, history,
+      cfg, ledger, registry, meter, usage, trust, trace, admission, lifecycle, cooldown, apiWaits, verify: verifyHub, consult: consultRunner, history,
       archive, spendBook: spend.book, contextCfg, reply: () => {}, askApproval: async () => "deny",
     }),
     cfg: replayCfg,
@@ -1008,7 +1012,7 @@ async function main(): Promise<void> {
     inbox: createCardInbox({
       inbox,
       briefDeps: (actor) => ({
-        cfg, ledger, registry, meter, usage, trust, trace,
+        cfg, ledger, registry, meter, usage, trust, trace, admission,
         reply: (_cid, text, project) =>
           draftReplyLine({ bus, ...(operatorApi ? { sendToChat: (chatId, line, proj) => faults.contain("inbox.draftReply", () => sendOperatorLine(operatorApi, chatId, line, proj, { toolSteps: cfg.telegramToolSteps }), { project: proj }) } : {}) }, actor, text, project),
         askApproval: async () => "deny",
@@ -1021,7 +1025,8 @@ async function main(): Promise<void> {
     }),
   });
   if (cfg.telegramToken) {
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, cards, lifecycle, requestReload, cooldown, apiWaits, todo, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
+    const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, cards, lifecycle, requestReload, cooldown, apiWaits, todo, admission, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -1031,8 +1036,7 @@ async function main(): Promise<void> {
     const sessions = createSessionStore({
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
-    const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon
@@ -1068,16 +1072,8 @@ async function main(): Promise<void> {
     }),
   );
 
-  // The always-on default project ("the company"): a pinned, idle fallback for free-text orders
-  // with no active project. No SDK turn at startup — the first order starts/resumes its session
-  // with the calling channel's reply, so the worker's output goes back to whoever asked.
-  registerDefaultProject(registry, ledger, cfg.companyFolder);
   console.log(`  company   -> default project registered at ${cfg.companyFolder} (always-on, idle)`);
-
-  // Re-register the sessions that were open at the last graceful shutdown as idle+resumable
-  // entries — a follow-up or dispatch to their folder resumes them (fresh CLAUDE.md injection).
-  const restored = restoreSessions(registry, ledger);
-  console.log(`  sessions  -> restored ${restored.length} open session(s) from the last shutdown (idle, resumable)`);
+  console.log(`  sessions  -> restored ${launchAdmission.restored.length} open session(s) from the last shutdown (idle, resumable)`);
 
   // The self-health check (ADR-0010): event-loop lag, memory, ledger reachability — reported once on
   // a change, never every minute.

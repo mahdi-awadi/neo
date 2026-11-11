@@ -1,6 +1,6 @@
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import { test, expect } from "bun:test";
-import { neoNotePath, recordSessionWindow, contextWindows, recordSessionContextLaunch } from "../src/engine/context-policy";
+import { sessionContext, neoNotePath, recordSessionWindow, contextWindows, recordSessionContextLaunch } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { tmpdir, homedir } from "node:os";
@@ -741,13 +741,12 @@ test("pre-resume: handoff verdict runs the handoff first, then starts fresh", as
   expect(calls[1]).toBe("start:fresh");
 });
 
-test("pre-resume gate: a configured windowTokensByModel flips the verdict (real sessionContext, no `signals` seam — proves the cfg override actually reaches this gate, not just sessionContext's own math)", async () => {
+test("pre-resume gate: a configured windowTokensByModel flips the verdict (real sessionContext with an isolated transcript root — proves the cfg override actually reaches this gate, not just sessionContext's own math)", async () => {
   const dir = scratch();
   const sdkId = "sdk-window-override";
-  // A REAL transcript under sessionContext's default path (~/.claude/projects/<encodeCwd(dir)>/...)
-  // — deliberately NOT using a `signals` test seam, so applyContextPolicy calls the real
-  // sessionContext(folder, resumeId, { windowTokensByModel: deps.cfg.contextPolicy.windowTokensByModel }).
-  const transcriptDir = join(homedir(), ".claude", "projects", encodeCwd(dir));
+  // Measure a real isolated transcript; preserve the pipeline-supplied window options.
+  const projectsDir=scratch();
+  const transcriptDir = join(projectsDir, encodeCwd(dir));
   mkdirSync(transcriptDir, { recursive: true });
   writeFileSync(
     join(transcriptDir, `${sdkId}.jsonl`),
@@ -768,6 +767,7 @@ test("pre-resume gate: a configured windowTokensByModel flips the verdict (real 
     const cfg1 = { ...h1.base.cfg, contextPolicy: { ...h1.base.cfg.contextPolicy, windowTokensByModel: { "big-model": 200_000 } } };
     await handleMessage(`/open ${dir} continue`, 9, {
       ...h1.base,
+      signals:(folder,id,opts)=>sessionContext(folder,id,{...opts,projectsDir}),
       cfg: cfg1,
       handoff: async (s) => {
         calls.push("handoff");
@@ -784,7 +784,7 @@ test("pre-resume gate: a configured windowTokensByModel flips the verdict (real 
     h2.ledger.recordOrder({ id: "d2", source: "neo", folder: dir, task: "x", chatId: 10, createdAt: 0 });
     h2.ledger.recordSession("d2", sdkId);
     const cfg2 = { ...h2.base.cfg, contextPolicy: { ...h2.base.cfg.contextPolicy, windowTokensByModel: { "big-model": 1_000_000 } } };
-    await handleMessage(`/open ${dir} continue`, 10, { ...h2.base, cfg: cfg2 });
+    await handleMessage(`/open ${dir} continue`, 10, { ...h2.base, cfg: cfg2,signals:(folder,id,opts)=>sessionContext(folder,id,{...opts,projectsDir}) });
     expect(f2.resumeSeen()).toBe(sdkId); // kept — actually resumed with the persisted sdk session id
   } finally {
     rmSync(transcriptDir, { recursive: true, force: true });
@@ -796,7 +796,8 @@ test("pre-resume gate: a configured windowTokensByModel flips the verdict (real 
 test("pre-resume gate: the SDK-reported 1M window avoids emergency clear before a safe ordinary-profile transition", async () => {
   const dir = scratch();
   const sdkId = "sdk-reported-window";
-  const transcriptDir = join(homedir(), ".claude", "projects", encodeCwd(dir));
+  const projectsDir=scratch();
+  const transcriptDir = join(projectsDir, encodeCwd(dir));
   mkdirSync(transcriptDir, { recursive: true });
   writeFileSync(
     join(transcriptDir, `${sdkId}.jsonl`),
@@ -816,9 +817,10 @@ test("pre-resume gate: the SDK-reported 1M window avoids emergency clear before 
     let handoffs = 0;
     await handleMessage(`/open ${dir} continue`, 9, {
       ...h.base,
+      signals:(folder,id,opts)=>sessionContext(folder,id,{...opts,projectsDir}),
       handoff: async (prior, _policy, deps) => {
         handoffs++;
-        const measured = (await import("../src/engine/context-policy")).sessionContext(dir, sdkId, { windowTokensByModel: contextWindows(h.ledger, undefined, sdkId) });
+        const measured = (await import("../src/engine/context-policy")).sessionContext(dir, sdkId, { projectsDir, windowTokensByModel: contextWindows(h.ledger, undefined, sdkId) });
         expect(measured.contextTokens).toBe(547719);
         expect(measured.occupancy).toBeCloseTo(0.547719);
         expect(deps.decision).toMatchObject({ verdict: "handoff", reason: "context-downgrade" });
@@ -1910,4 +1912,63 @@ test("absolute resume with explicit big target cannot warm an oversized legacy s
   expect(out).toBeNull(); expect(starts).toBe(0); expect(handoffs).toBe(0);
   expect(h.registry.get(s.id)?.sdkSessionId).toBe("legacy-absolute-id");
   expect(h.registry.getFocus(9)?.session.id).toBe(s.id);
+});
+
+import {createQueueMainWorkspace,type QueueAdmissionFacts} from '../src/engine/queue-main-workspace';
+import {readParallelCfg} from '../src/engine/parallel-cfg';
+const admissionClear:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};
+function admissionHarness(){
+ const f=fakeStart(),h=harness({start:f.start});
+ const admission=createQueueMainWorkspace({ledger:h.ledger,registry:h.registry,cfg:readParallelCfg({},()=>{}),now:()=>10,
+ facts:t=>({project:t.project,projectFolder:t.folder,configuredSlots:2,hostCap:3,provider:'subscription',gitAvailable:true,sealedProfileAvailable:true,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true})});
+ return {...h,f,admission,base:{...h.base,admission,reply:h.base.reply as import('../src/engine/pipeline').PipelineDeps['reply']}};
+}
+test('shared launch admission holds a new open before its opening acknowledgement await',async()=>{
+ const h=admissionHarness(),folder=scratch();let release!:()=>void;
+ const waiting=new Promise<void>(r=>release=r);let opening=false;
+ h.base.reply=(_c,t)=>{if(t.startsWith('opening')){opening=true;return waiting;}h.replies.push(t);};
+ const launch=handleMessage(`/open ${folder} first`,1,h.base);
+ expect(h.admission.hostRuns()).toBe(1);await tick();expect(opening).toBe(true);
+ expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3})).toHaveProperty('wait');
+ const second=await handleMessage(`/open ${folder} second`,1,h.base);expect(second).toBeNull();expect(h.registry.list()).toHaveLength(0);
+ release();const run=await launch;expect(run).not.toBeNull();expect(h.admission.hostRuns()).toBe(1);
+ h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+});
+test('held canonical open preserves focus and starts no session; rejected reply releases only its preparation',async()=>{
+ const h=admissionHarness(),folder=scratch();const claim=h.admission.claimCanonical(folder,{...admissionClear,hostCap:3});if('wait'in claim)throw Error(claim.wait);
+ const run=await handleMessage(`/open ${folder} held`,1,h.base);expect(run).toBeNull();expect(h.registry.list()).toHaveLength(0);expect(h.admission.hostRuns()).toBe(1);
+ h.admission.releaseCanonical(claim);h.base.reply=()=>Promise.reject(Error('reply unavailable'));
+ await expect(handleMessage(`/open ${folder} reject`,1,h.base)).rejects.toThrow('reply unavailable');expect(h.admission.hostRuns()).toBe(0);expect(h.registry.list()).toHaveLength(0);
+});
+test('idle seeded company reserves synchronously before context or announcement and reuses its exact identity',async()=>{
+ const h=admissionHarness(),folder=scratch();const s=h.registry.add({id:'stable-company',folder,task:'',source:'neo',chatId:1,createdAt:1});h.registry.setStatus(s.id,'idle');h.registry.setDefault(s.id);
+ let release!:()=>void;const wait=new Promise<void>(r=>release=r);h.base.reply=()=>wait;
+ const launch=handleMessage('wake up',1,h.base);expect(h.admission.hostRuns()).toBe(1);expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3},s)).toHaveProperty('wait');
+ release();const run=await launch;expect(run).not.toBeNull();expect(h.registry.list()).toHaveLength(1);expect(h.registry.get(s.id)).toBe(s);expect(h.admission.hostRuns()).toBe(1);
+ h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+});
+
+test('canonical admission precedes the advisory exhaustion reply and a real queue claim sees that reservation',async()=>{
+ const h=admissionHarness(),folder=scratch();let release!:()=>void;const wait=new Promise<void>(r=>release=r);let warned=false;
+ const usage=createUsageMeter({projectsDir:scratch()});usage.noteRateLimit({status:'rejected',rateLimitType:'five_hour',resetsAt:Date.now()/1000+3600});
+ const deps={...h.base,usage,reply:(_c:number,t:string)=>{if(t.includes('rate-limit')){warned=true;return wait;}}};
+ const launch=handleMessage(`/open ${folder} interactive`,1,deps);expect(warned).toBe(true);expect(h.admission.hostRuns()).toBe(1);
+ const todo=h.ledger.addTodo({project:'p',folder,brief:'background',workClass:'background',createdBy:'company'},1);
+ expect(h.admission.claim(todo,admissionClear,()=>admissionClear)).toHaveProperty('wait');expect(h.registry.list()).toHaveLength(0);
+ release();const run=await launch;expect(run).not.toBeNull();h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+});
+test('context-policy handoff wait retains early canonical ownership before a session exists',async()=>{
+ const h=admissionHarness(),folder=scratch();let release!:()=>void;const wait=new Promise<void>(r=>release=r);
+ h.ledger.recordOrder({id:'prior',folder,task:'x',source:'neo',chatId:1,createdAt:1});h.ledger.recordSession('prior','fat');
+ recordSessionContextLaunch(h.ledger,{sdkSessionId:'fat',...profileDeps(h.base.cfg,'project')});
+ const launch=handleMessage(`/open ${folder} continue`,1,{...h.base,signals:()=>({occupancy:0.7,turns:10,ageMs:0,idleMs:0}),handoff:async s=>{await wait;h.ledger.clearSessionsFor(s.order.folder);}});
+ expect(h.admission.hostRuns()).toBe(1);await tick();expect(h.registry.list()).toHaveLength(0);
+ expect(h.admission.claimCanonical(folder,{...admissionClear,hostCap:3})).toHaveProperty('wait');release();const run=await launch;expect(run).not.toBeNull();
+ h.f.finish({ok:true,sessionId:'sdk',summary:'done',costUsd:0});await run!.done;await tick();expect(h.admission.hostRuns()).toBe(0);
+});
+test('a failed idle resume startup restores SDK identity and focus while releasing exact preparation',async()=>{
+ const h=admissionHarness(),folder=scratch();const s=h.registry.add({id:'idle-stable',folder,task:'old',source:'neo',chatId:1,createdAt:1});h.registry.setStatus(s.id,'idle');h.registry.setSdkSessionId(s.id,'old-sdk','subscription');recordSessionContextLaunch(h.ledger,{sdkSessionId:'old-sdk',...profileDeps(h.base.cfg,'project')});h.registry.setFocus(1,s.id,'pinned');
+ const deps={...h.base,start:()=>{throw Error('SDK startup unavailable');}};
+ await expect(handleMessage('continue',1,deps)).rejects.toThrow('SDK startup unavailable');
+ expect(h.registry.get(s.id)).toBe(s);expect(s.status).toBe('idle');expect(s.sdkSessionId).toBe('old-sdk');expect(h.registry.getFocus(1)?.session).toBe(s);expect(h.admission.hostRuns()).toBe(0);
 });
