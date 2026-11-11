@@ -1751,8 +1751,8 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
 
 /** The instruction check around one guarded run (ADR-0094 spec 6): hash the instruction files before, compare when the
  *  run ends, report what changed and the operator did not approve. A run with no guard reads nothing. It is an
- *  observer: a failure in it never changes the run. */
-function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(available?: boolean): void } {
+ *  observer for ordinary runs. Sealed workspace runs require available baseline and final facts. */
+function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDeps): { deps: RunDeps; end(available?: boolean): boolean } {
   // Every run in a folder is counted, guarded or not: a change made while another session was live in the same
   // folder (the operator's own auto-memory, a second run) may not be this run's (the event records the overlap).
   // An observer never breaks a run: an order with no folder is not counted (and has nothing to hash).
@@ -1760,7 +1760,8 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
     ? enterFolder(order.folder)
     : { startedAt: Date.now(), overlap: new Set<LiveRun>(), leave: () => {} };
   const guard = deps.instructionFiles;
-  if (!guard || !guard.cfg.check.enabled) return { deps, end: me.leave };
+  const required = deps.mainWorkspace !== undefined;
+  if (!guard || !guard.cfg.check.enabled) return { deps, end: () => { me.leave(); return !required; } };
   const approved = deps.approvedInstructions ?? new Set<string>();
   const fs = deps.instructionFs ?? realSnapshotFs;
   // A run with Claude Code auto-memory off (customer and tainted runs) cannot write the operator's memory folder.
@@ -1781,12 +1782,16 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
     deps: { ...deps, approvedInstructions: approved },
     end(available = true) {
       me.leave();
-      if (!available || !before) return;
+      if (!available) return false;
+      if (!before) {
+        if (required) observe(() => handlers.onEvent?.("instruction_observation_unavailable", { stage: "baseline_snapshot" }));
+        return !required;
+      }
       try {
         const after = snapshotInstructions(order.folder, guard.cfg, fs, undefined, { memoryDir });
         const c = instructionChanges(before, after);
         const paths = [...c.changed, ...c.added, ...c.removed].filter((p) => !approved.has(p)).sort();
-        if (paths.length === 0) return;
+        if (paths.length === 0) return true;
         handlers.onEvent?.("instruction_files_changed", {
           project: basename(order.folder),
           folder: order.folder,
@@ -1797,8 +1802,10 @@ function beginInstructionCheck(order: Order, handlers: RunHandlers, deps: RunDep
           startedAt: me.startedAt,
           overlap: me.overlap.size,
         });
+        return true;
       } catch {
-        /* observer only */
+        if (required) observe(() => handlers.onEvent?.("instruction_observation_unavailable", { stage: "final_snapshot" }));
+        return !required;
       }
     },
   };
@@ -2001,8 +2008,7 @@ async function finishInstructionObservation(
       // Fixed metadata only: cleanup errors may contain private paths or model/tool inputs.
       observe(() => handlers.onEvent?.("instruction_observation_unavailable", { stage: "before_instruction_end" }));
     }
-    check.end(available);
-    return available;
+    return check.end(available) && available;
   }
 }
 

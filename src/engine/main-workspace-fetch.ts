@@ -14,14 +14,14 @@ export interface PinnedResearchRequest {
   limits: Readonly<WorkspaceToolsCfg>;
 }
 export interface ResearchResponse {status:number;contentType:string;text:string;location?:string}
-export interface WorkspaceFetchDeps {
+export interface WorkspaceFetchDeps<Binding extends {source: string} = WorkspaceToolBinding> {
   limits: Partial<WorkspaceToolsCfg>;
   /** Required engine policy checks include enabled/source/network restrictions and exact domain/admin rules.
    * A general public-network classification must never override an explicit destination denial. */
-  assertAllowed(binding: WorkspaceToolBinding, url: URL): void;
-  assertCurrent(binding: WorkspaceToolBinding): void;
+  assertAllowed(binding: Binding, url: URL): void;
+  assertCurrent(binding: Binding): void;
   /** Composition root invokes the ordinary canonical WebFetch governor, including approval timeout. */
-  authorize(binding:WorkspaceToolBinding, request:{tool:'WebFetch';input:{url:string}}, signal:AbortSignal):Promise<void>;
+  authorize(binding:Binding, request:{tool:'WebFetch';input:{url:string}}, signal:AbortSignal):Promise<void>;
   request(input:PinnedResearchRequest):Promise<ResearchResponse>;
   lookup?: (hostname:string)=>Promise<readonly {address:string;family:number}[]>;
 }
@@ -70,9 +70,9 @@ function publicUrl(raw:string,max:number):URL {
   if(isIP(host) && !isPublicResearchAddress(host)) throw Error('Private research destination');
   return url;
 }
-export function createWorkspaceFetch(deps:WorkspaceFetchDeps) {
+export function createWorkspaceFetch<Binding extends {source: string} = WorkspaceToolBinding>(deps:WorkspaceFetchDeps<Binding>) {
   const limits=readWorkspaceToolsCfg(deps.limits,message=>{throw Error(message);});
-  return {async fetch(binding:WorkspaceToolBinding,raw:string,signal?:AbortSignal) {
+  return {async fetch(binding:Binding,raw:string,signal?:AbortSignal) {
     const controller=new AbortController();
     const onAbort=()=>controller.abort();
     if(signal?.aborted) controller.abort(); else signal?.addEventListener('abort',onAbort,{once:true});

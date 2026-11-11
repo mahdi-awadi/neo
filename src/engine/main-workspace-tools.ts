@@ -2,6 +2,7 @@
 // none of the worker's JSON can select lineage, a command, a model or a filesystem root.
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type {WorkspaceOutputArtifacts} from './worker-tool-output';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { MAIN_WORKSPACE_SERVER, workspaceToolNames, type MainWorkspaceRunBinding } from './main-workspace-profile';
 import type { MainWorkspace } from './main-workspace-types';
@@ -67,7 +68,7 @@ export interface MainWorkspaceToolsDeps {
   /** Successful byte effects only, including published destinations of partial renames.
    * Delete effects invalidate prior scan evidence; they never constitute a clean scan.
    * Trusted ephemeral governance input: never persist/log content or include it in tool replies. */
-  onMutation?(binding: WorkspaceToolBinding, event: WorkspaceMutationIntent): Promise<void>;
+  onMutation?(binding: WorkspaceToolBinding, event: WorkspaceMutationIntent, lease?: WorkspaceOperationLease): Promise<void>;
   /** Reuses the trusted neutral snapshot scanner; callback must not acquire the workspace lock. */
   scanEdit(binding: WorkspaceToolBinding, input: {path: string; sha256: string; content: string}): Promise<WorkspaceEditScan>;
   /** Frozen engine policy IDs, never model-provided executable/argv/image/env. */
@@ -102,7 +103,7 @@ return z.union([
     z.object({operation:z.literal('rename'),path:relative,expectedSha256:z.string().regex(/^[a-f0-9]{64}$/),to:relative,expectedDestinationSha256:z.null()}).strict(),
   ]);
 }
-function workspaceSchemas(limits: WorkspaceToolsCfg) {
+export function workspaceSchemas(limits: WorkspaceToolsCfg) {
 const relative = z.string().min(1).max(limits.maxPathChars);
 return {
   workspace_read: z.object({path: relative, offset: range.optional(), limit: range.positive().optional()}).strict(),
@@ -130,39 +131,16 @@ return {
 export type WorkspaceToolResult = {content: Array<{type:'text';text:string}>;isError?:boolean};
 const reply = (value: unknown, isError = false): WorkspaceToolResult => ({ content:[{type:'text',text:JSON.stringify(value)}], ...(isError ? {isError:true} : {}) });
 
-export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps: MainWorkspaceToolsDeps) {
-  if (inputBinding.role === 'lead' && typeof deps.handoff?.write !== 'function') throw new Error('Lead workspace requires a managed handoff writer');
-  const binding: WorkspaceToolBinding = Object.freeze({...inputBinding, env:Object.freeze({...inputBinding.env}),ownedPaths:inputBinding.ownedPaths ? Object.freeze([...inputBinding.ownedPaths]) : undefined});
-  const allowed = new Set(workspaceToolNames(binding).map(s=>s.slice(`mcp__${MAIN_WORKSPACE_SERVER}__`.length)));
-  const checkIds = new Set(deps.checkIds);
-  const limits = readWorkspaceToolsCfg(deps.limits, message => { throw new Error(message); });
-  const shapes = workspaceSchemas(limits);
-  const {maxFileBytes,maxSearchHits} = limits;
-  if (![maxFileBytes,maxSearchHits].every(n=>Number.isSafeInteger(n)&&n>0)) throw new Error('Invalid workspace tool limits');
-  if (!isAbsolute(deps.searchBinary) || resolve(deps.searchBinary) !== deps.searchBinary
-    || [binding.path,binding.projectFolder].some(root => deps.searchBinary === root || deps.searchBinary.startsWith(root + sep))) throw new Error('Search requires an engine-owned binary');
-  const files = new WorkspaceFiles(binding.path,maxFileBytes);
-  binding.ownedPaths?.forEach(path => workspaceRelativePath(path,limits.maxPathChars));
-  if (binding.role === 'implementer' && !binding.ownedPaths?.length) throw new Error('Implementer requires explicit owned files');
-  const pending = new Set<Promise<unknown>>();
-  const calls = new Set<Promise<unknown>>();
-  const blockedEdits = deps.sharedBlockedEdits ?? new Set<string>();
-  const ownership = new Set<string>();
-  const cancellation = new AbortController();
-  let closed = false;
-  function assertCurrent(): void {
-    const row = deps.ledger.mainWorkspaceForTodo(binding.currentTodoId);
-    if (closed || binding.source !== 'neo' || !binding.orderId || !row || row.rootTodoId !== binding.rootTodoId
-      || row.currentTodoId !== binding.currentTodoId || row.generation !== binding.generation || row.orderId !== binding.orderId
-      || row.path !== binding.path || row.projectFolder !== binding.projectFolder || row.branch !== binding.branch
-      || row.baseSha !== binding.baseSha || row.state !== 'running') throw new Error('Stale or unauthorized workspace attempt');
-  }
-  const guardPath = (path: string, write = false) => {
-    workspaceRelativePath(path,limits.maxPathChars);
-    if (binding.role === 'implementer' && !binding.ownedPaths?.includes(path)) throw new Error('Path outside helper ownership');
-    if (write && ownership.has(path)) throw new Error('Path belongs to an active helper');
-  };
-  const currentAfter = async <T>(work: Promise<T>): Promise<T> => {const result = await work; assertCurrent(); return result;};
+/** The writable facade and sealed verification facade share exactly these bounded descriptors/searches. */
+export function createWorkspaceReads(binding: {path:string;projectFolder:string;ownedPaths?:readonly string[];outputArtifacts?:WorkspaceOutputArtifacts},
+ deps: Pick<MainWorkspaceToolsDeps,'searchBinary'|'run'|'searchOpenFile'>, limits:WorkspaceToolsCfg,
+ assertCurrent:()=>void, cancellation:AbortController) {
+ const {maxFileBytes,maxSearchHits}=limits;
+ if (!isAbsolute(deps.searchBinary) || resolve(deps.searchBinary) !== deps.searchBinary
+   || [binding.path,binding.projectFolder].some(root=>deps.searchBinary===root||deps.searchBinary.startsWith(root+sep))) throw Error('Search requires an engine-owned binary');
+ const files=new WorkspaceFiles(binding.path,maxFileBytes);
+ const guardPath=(path:string)=>{workspaceRelativePath(path,limits.maxPathChars);if(binding.ownedPaths&&!binding.ownedPaths.includes(path))throw Error('Path outside helper ownership');};
+ const currentAfter=async<T>(work:Promise<T>)=>{const value=await work;assertCurrent();return value;};
   async function search(raw: z.infer<ReturnType<typeof workspaceSchemas>['workspace_search']>) {
     const started = performance.now();
     const deadline = limits.searchTimeoutMs === 0 ? Infinity : started + limits.searchTimeoutMs;
@@ -252,6 +230,52 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       binaryPolicy:'Unclassified files include no-match text and binary content skipped by rg; omissions and truncation do not prove no matches.'};
   }
 
+ return {search, async read(raw:{path:string;offset?:number;limit?:number}) {
+  assertCurrent();const {path,offset,limit}=raw;
+  if(path.startsWith('neo-output:')) {
+   if(!/^neo-output:[0-9a-f-]{36}$/.test(path)||!binding.outputArtifacts?.has(path))throw Error('Unknown output reference');
+   if(limit!==undefined&&limit>maxFileBytes)throw Error('Read limit exceeds maxFileBytes');
+   return currentAfter(binding.outputArtifacts.read(path,{offset,limit:limit??maxFileBytes}));
+  }
+  guardPath(path);const value=files.read(path,offset,limit);assertCurrent();return value;
+ }};
+}
+
+export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps: MainWorkspaceToolsDeps) {
+  if (inputBinding.role === 'lead' && typeof deps.handoff?.write !== 'function') throw new Error('Lead workspace requires a managed handoff writer');
+  const binding: WorkspaceToolBinding = Object.freeze({...inputBinding, env:Object.freeze({...inputBinding.env}),ownedPaths:inputBinding.ownedPaths ? Object.freeze([...inputBinding.ownedPaths]) : undefined});
+  const allowed = new Set(workspaceToolNames(binding).map(s=>s.slice(`mcp__${MAIN_WORKSPACE_SERVER}__`.length)));
+  const checkIds = new Set(deps.checkIds);
+  const limits = readWorkspaceToolsCfg(deps.limits, message => { throw new Error(message); });
+  const shapes = workspaceSchemas(limits);
+  const {maxFileBytes,maxSearchHits} = limits;
+  if (![maxFileBytes,maxSearchHits].every(n=>Number.isSafeInteger(n)&&n>0)) throw new Error('Invalid workspace tool limits');
+  if (!isAbsolute(deps.searchBinary) || resolve(deps.searchBinary) !== deps.searchBinary
+    || [binding.path,binding.projectFolder].some(root => deps.searchBinary === root || deps.searchBinary.startsWith(root + sep))) throw new Error('Search requires an engine-owned binary');
+  const files = new WorkspaceFiles(binding.path,maxFileBytes);
+  binding.ownedPaths?.forEach(path => workspaceRelativePath(path,limits.maxPathChars));
+  if (binding.role === 'implementer' && !binding.ownedPaths?.length) throw new Error('Implementer requires explicit owned files');
+  const pending = new Set<Promise<unknown>>();
+  const calls = new Set<Promise<unknown>>();
+  const blockedEdits = deps.sharedBlockedEdits ?? new Set<string>();
+  const ownership = new Set<string>();
+  const cancellation = new AbortController();
+  let closed = false;
+  function assertCurrent(): void {
+    const row = deps.ledger.mainWorkspaceForTodo(binding.currentTodoId);
+    if (closed || binding.source !== 'neo' || !binding.orderId || !row || row.rootTodoId !== binding.rootTodoId
+      || row.currentTodoId !== binding.currentTodoId || row.generation !== binding.generation || row.orderId !== binding.orderId
+      || row.path !== binding.path || row.projectFolder !== binding.projectFolder || row.branch !== binding.branch
+      || row.baseSha !== binding.baseSha || row.state !== 'running') throw new Error('Stale or unauthorized workspace attempt');
+  }
+  const guardPath = (path: string, write = false) => {
+    workspaceRelativePath(path,limits.maxPathChars);
+    if (binding.role === 'implementer' && !binding.ownedPaths?.includes(path)) throw new Error('Path outside helper ownership');
+    if (write && ownership.has(path)) throw new Error('Path belongs to an active helper');
+  };
+  const currentAfter = async <T>(work: Promise<T>): Promise<T> => {const result = await work; assertCurrent(); return result;};
+  const reads=createWorkspaceReads(binding,deps,limits,assertCurrent,cancellation);
+
   type Edit = z.infer<ReturnType<typeof mutationSchema>>;
   const mutationPaths = (edit: Edit) => 'to' in edit ? [edit.path,edit.to] : [edit.path];
   function prepareMutation(edit: Edit): WorkspaceMutationIntent {
@@ -281,7 +305,7 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
     const actual = prepareMutation(edit);
     if (JSON.stringify(actual) !== JSON.stringify(authorized)) throw new Error('Mutation changed during approval');
     const notify = async (intent:WorkspaceMutationIntent) => {
-      try {await currentAfter(deps.onMutation?.(binding,intent) ?? Promise.resolve());return undefined;}
+      try {await currentAfter(deps.onMutation?.(binding,intent,lease) ?? Promise.resolve());return undefined;}
       catch (error) {return `Mutation observer incomplete: ${error instanceof Error ? error.message : 'unavailable'}`;}
     };
     if ('operation' in edit && edit.operation === 'delete') {
@@ -376,15 +400,9 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       switch(name) {
         case 'workspace_read': {
           await before({kind:'read'},lease);
-          const {path,offset,limit} = parsed as z.infer<typeof shapes.workspace_read>;
-          if (path.startsWith('neo-output:')) {
-            if (!/^neo-output:[0-9a-f-]{36}$/.test(path) || !binding.outputArtifacts?.has(path)) throw new Error('Unknown output reference');
-            if (limit !== undefined && limit > maxFileBytes) throw new Error('Read limit exceeds maxFileBytes');
-            return currentAfter(binding.outputArtifacts.read(path,{offset,limit:limit ?? maxFileBytes}));
-          }
-          guardPath(path); return files.read(path,offset,limit);
+          return reads.read(parsed as z.infer<typeof shapes.workspace_read>);
         }
-        case 'workspace_search': await before({kind:'search'},lease);return search(parsed as z.infer<typeof shapes.workspace_search>);
+        case 'workspace_search': await before({kind:'search'},lease);return reads.search(parsed as z.infer<typeof shapes.workspace_search>);
         case 'workspace_edit': {
           return mutate(parsed as Edit,authorized!,lease);
         }

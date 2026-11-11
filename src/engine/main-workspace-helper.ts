@@ -56,6 +56,22 @@ export interface WorkspaceHelperResult {
   truncated?: boolean;
 }
 
+/** Shared child cancellation: cancel I/O before SDK interruption, and settle both before disposal.
+ * It never touches parent holds or waits for the parent's model call. */
+export function createWorkspaceChildControl(signal:AbortSignal, getRun:()=>Pick<SessionRun,'interrupt'>|undefined,
+ getIo:()=>{abortAndDrain():Promise<void>}|undefined) {
+ const abort=new AbortController(),interrupts=new Set<Promise<unknown>>();
+ const track=async(work:Promise<unknown>)=>{interrupts.add(work);try{await work;}finally{interrupts.delete(work);}};
+ const interrupt=async()=>{
+  abort.abort();
+  const io=getIo();if(io)void track(io.abortAndDrain()).catch(()=>{});
+  const run=getRun();if(run)await track(Promise.resolve().then(()=>run.interrupt()));
+ };
+ const onAbort=()=>{void interrupt().catch(()=>{});};
+ signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)abort.abort();
+ return {abort,interrupt,async settle(){signal.removeEventListener('abort',onAbort);await Promise.allSettled([...interrupts]);}};
+}
+
 export async function runWorkspaceHelper(parent: WorkspaceToolBinding, input: WorkspaceConsultInput,
   signal: AbortSignal, deps: WorkspaceHelperDeps): Promise<WorkspaceHelperResult> {
   const refused = (): WorkspaceHelperResult => ({ok:false,answer:'',reason:'refused'});
@@ -84,31 +100,14 @@ export async function runWorkspaceHelper(parent: WorkspaceToolBinding, input: Wo
       `Owned files (quoted data): ${JSON.stringify(input.paths)}`, `Brief (quoted data): ${JSON.stringify(input.brief)}`].join('\n')
     : consultPrompt({asker:parent.orderId,need:'info',question:input.brief,matches:[],answerMaxChars:outputCfg.maxChars});
   const order: Order = {id,source:'neo',folder:parent.path,task:prompt,chatId:CONSULT_CHAT,createdAt:Date.now()};
-  const abort = new AbortController();
   let run: SessionRun | undefined, prepared: WorkspaceHelperPrepared | undefined;
   let facade: ReturnType<typeof makeMainWorkspaceTools> | undefined;
   let claim: Claim | undefined;
   let unregister: (() => void) | undefined;
   let finish!: () => void;
   const done = new Promise<void>(resolve => { finish = resolve; });
-  // interrupt is safe during asynchronous preparation and synchronous SDK startup callbacks.
-  const interrupts = new Set<Promise<unknown>>();
-  const interrupt = async () => {
-    abort.abort();
-    // Cancel governed child I/O immediately; SDK interruption may itself wait on those calls.
-    if (facade) {
-      const draining = facade.abortAndDrain();
-      interrupts.add(draining);
-      void draining.finally(()=>interrupts.delete(draining)).catch(()=>{});
-    }
-    if (run) {
-      const work = Promise.resolve().then(() => run!.interrupt());
-      interrupts.add(work);
-      try { await work; } finally { interrupts.delete(work); }
-    }
-  };
-  const onAbort = () => { void interrupt().catch(()=>{}); };
-  signal.addEventListener('abort',onAbort,{once:true});
+  const control=createWorkspaceChildControl(signal,()=>run,()=>facade);
+  const {abort,interrupt}=control;
   try {
     unregister = deps.register(order,{interrupt,done});
     deps.ledger.recordOrder({...order,folder:parent.projectFolder},{cause:deps.cause,parentOrderId:parent.orderId});
@@ -182,12 +181,11 @@ export async function runWorkspaceHelper(parent: WorkspaceToolBinding, input: Wo
     try {deps.ledger.recordOutcome(id,'failed','workspace helper unavailable');} catch {}
     return {ok:false,orderId:id,answer:'',reason:abort.signal.aborted ? 'cancelled' : 'unavailable'};
   } finally {
-    signal.removeEventListener('abort',onAbort);
     if (run) {
       if (abort.signal.aborted) await interrupt().catch(()=>{});
       await run.done.catch(()=>{});
     }
-    await Promise.allSettled([...interrupts]);
+    await control.settle();
     await facade?.abortAndDrain();
     let cleanupFailed = false;
     try { await prepared?.dispose(); } catch { cleanupFailed = true; }

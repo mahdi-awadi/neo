@@ -17,11 +17,19 @@ export interface MainWorkspaceRunBinding extends MainWorkspaceExecution {
   /** Shared with the facade read handler; engine-issued handles only, scoped to this launch. */
   outputArtifacts?: WorkspaceOutputArtifacts;
 }
-export interface MainWorkspaceRunContext extends MainWorkspaceRunBinding {
+export interface SealedReviewRunBinding {
+  kind: "sealed-review"; role: "reviewer"; source: "neo"; orderId: string;
+  path: string; projectFolder: string; sdkCwd: string;
+  view: WorkspaceReadView; outputArtifacts?: WorkspaceOutputArtifacts;
+}
+export type WorkspaceTransportBinding = MainWorkspaceRunBinding | SealedReviewRunBinding;
+export type MainWorkspaceRunContext = WorkspaceTransportBinding & {
   outputArtifacts: WorkspaceOutputArtifacts;
   /** The engine-created in-process SDK server; never accepted from tool JSON. */
   server: unknown;
 }
+
+import { assertWorkspaceReadView, type WorkspaceReadView } from "./main-workspace-read-view";
 
 const ROLE_TOOLS: Record<MainWorkspaceRole, readonly string[]> = {
   lead: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "workspace_commit", "workspace_fetch", "workspace_consult", "workspace_handoff", "report", "cause", "ask_operator", "plan"],
@@ -30,19 +38,26 @@ const ROLE_TOOLS: Record<MainWorkspaceRole, readonly string[]> = {
   implementer: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "report"],
 };
 
-export function workspaceToolNames(binding: Pick<MainWorkspaceRunBinding, "role">): string[] {
+export function workspaceToolNames(binding: Pick<MainWorkspaceRunBinding, "role"> & {kind?: "sealed-review"}): string[] {
+  if (binding.kind === "sealed-review") return ["workspace_read", "workspace_search", "workspace_fetch", "review"].map(name => `mcp__${MAIN_WORKSPACE_SERVER}__${name}`);
   return (Object.hasOwn(ROLE_TOOLS, binding.role) ? ROLE_TOOLS[binding.role] : []).map((name) => `mcp__${MAIN_WORKSPACE_SERVER}__${name}`);
 }
-export function workspaceToolAllowed(tool: string, binding: MainWorkspaceRunBinding, source?: string): boolean {
+export function workspaceToolAllowed(tool: string, binding: WorkspaceTransportBinding, source?: string): boolean {
+  if ("kind" in binding) {
+    try {
+      const facts=assertWorkspaceReadView(binding.view);
+      if(binding.kind!=="sealed-review"||facts.path!==binding.path||facts.projectFolder!==binding.projectFolder)return false;
+    } catch {return false;}
+  }
   return (source === undefined || source === "sdk") && workspaceToolNames(binding).includes(tool);
 }
 
 /** Pure construction. Filesystem/attempt ownership and the confined instruction snapshot are
  * validated by the launch boundary, and each tool independently enforces its bound attempt. */
-export function mainWorkspaceRunProfile(binding: MainWorkspaceRunBinding, server: unknown): Pick<RunDeps,
+export function mainWorkspaceRunProfile(binding: WorkspaceTransportBinding, server: unknown): Pick<RunDeps,
   "mainWorkspace" | "tools" | "settingSources" | "skills" | "plugins" | "strictMcpConfig" | "mcpServers" | "agents"
 > {
-  const context = Object.freeze({ ...binding, env: { ...binding.env }, server,
+  const context = Object.freeze({ ...binding, ...("env" in binding ? {env: { ...binding.env }} : {}), server,
     outputArtifacts: binding.outputArtifacts ?? createWorkspaceOutputArtifacts(binding.sdkCwd) });
   return {
     mainWorkspace: context,
@@ -77,7 +92,7 @@ function isBoundSdkServer(server: unknown): boolean {
 /** No Git subprocess is used to validate a transport directory. Its private parent protects it
  * from replacement. Git markers inside the owned boundary are forbidden; an explicit Git ceiling
  * prevents Git commands discovering repositories above it. This is not a claim about all SDK reads. */
-function assertNeutralSdkCwd(binding: MainWorkspaceRunBinding): void {
+function assertNeutralSdkCwd(binding: WorkspaceTransportBinding): void {
   const path = binding.sdkCwd;
   if (!validAbsolute(path) || path === sep || under(path, binding.path) || under(path, binding.projectFolder)) fail();
   const uid = process.getuid?.();
@@ -104,6 +119,19 @@ function assertNeutralSdkCwd(binding: MainWorkspaceRunBinding): void {
 export function assertMainWorkspaceLaunch(order: Order, deps: RunDeps): void {
   const binding = deps.mainWorkspace;
   if (!binding) return;
+  if ("kind" in binding && binding.kind === "sealed-review") {
+    const facts = assertWorkspaceReadView(binding.view);
+    if (order.source !== "neo" || binding.source !== "neo" || order.id !== binding.orderId
+      || order.folder !== facts.path || binding.path !== facts.path || binding.projectFolder !== facts.projectFolder
+      || deps.lane || deps.restrictedWorkerNetwork || deps.resume || deps.forkSession
+      || (deps.provider !== undefined && deps.provider !== "subscription")
+      || (deps.requestedProvider !== undefined && deps.requestedProvider !== "subscription")
+      || !isBoundSdkServer(binding.server) || !isWorkspaceOutputArtifacts(binding.outputArtifacts,binding.sdkCwd)
+      || !deps.instructionFiles || !deps.instructionFs || deps.instructionFs === realSnapshotFs
+      || deps.instructionMemoryDir !== false) fail();
+    assertNeutralSdkCwd(binding); return;
+  }
+  if ("kind" in binding) fail();
   if (order.source !== "neo" || deps.lane || deps.restrictedWorkerNetwork || deps.resume || deps.forkSession
     || (deps.provider !== undefined && deps.provider !== "subscription")
     || (deps.requestedProvider !== undefined && deps.requestedProvider !== "subscription")
@@ -120,7 +148,7 @@ export function assertMainWorkspaceLaunch(order: Order, deps: RunDeps): void {
 
 /** Repository overrides are meaningless for neutral transport and can redirect SDK startup Git.
  * Keep model/auth transport env intact; no ambient or per-run Git routing survives. */
-export function workspaceSdkEnv(env: Record<string, string>, binding: MainWorkspaceRunBinding): Record<string, string> {
+export function workspaceSdkEnv(env: Record<string, string>, binding: WorkspaceTransportBinding): Record<string, string> {
   const directoryOverrides = new Set(["OLDPWD", "CDPATH", "INIT_CWD", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_PROJECT_DIR", "CLAUDE_CODE_CWD", "CLAUDE_CODE_WORKING_DIRECTORY", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES"]);
   return {
     ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/i.test(key) && !directoryOverrides.has(key))),

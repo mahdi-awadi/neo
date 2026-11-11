@@ -7,7 +7,7 @@
 import { closeSync, constants, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
-import { workspaceToolAllowed, type MainWorkspaceRunBinding } from "./main-workspace-profile";
+import { workspaceToolAllowed, type WorkspaceTransportBinding } from "./main-workspace-profile";
 import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk";
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
 import { publicationAction, type PublicationAction } from "./github-actions-policy";
@@ -81,7 +81,7 @@ export interface ProjectFence {
 /** Per-session context the governor judges against (the worker's project folder = SDK cwd). */
 export interface GovernorCtx {
   /** A sealed main profile; no unknown/native/foreign tool may escalate out of it. */
-  mainWorkspace?: MainWorkspaceRunBinding;
+  mainWorkspace?: WorkspaceTransportBinding;
   folder: string;
   /** Absent or anything but "allow" = "ask" (fails closed). */
   outOfFolderWrites?: OutOfFolderWrites;

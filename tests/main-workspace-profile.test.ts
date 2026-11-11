@@ -398,3 +398,23 @@ test("handoff is an explicit lead-only sealed SDK capability", () => {
     expect(decide(tool,{}, {folder:helper.path,mainWorkspace:helper})).toHaveProperty('deny');
   }
 });
+
+for (const live of [false,true]) {
+  for (const stage of ['baseline','final'] as const) {
+    test(`actual snapshot failure is unavailable only for sealed runs (${stage}, ${live?'stream':'query'})`,async()=>{
+      for (const sealed of [false,true]) {
+        const b=binding(),{query}=capture();let refreshed=false;
+        const fs:SnapshotFs={list:()=>[],read:()=>undefined,gitFiles:()=>[],stat:()=>{
+          if(stage==='baseline'||refreshed)throw Error('Snapshot unavailable');return undefined;
+        }};
+        const deps:RunDeps={...(sealed?profile(b,facadeServer()):{}),query,
+          instructionFiles:{cfg:DEFAULT_INSTRUCTION_FILES_CFG,mode:'deny'},instructionFs:fs,instructionMemoryDir:false,
+          beforeInstructionEnd:async()=>{refreshed=true;}};
+        const run=live?startOrder(order(b),handlers,deps):undefined;
+        run?.close();const result=await(run?.done??runOrder(order(b),handlers,deps));
+        expect(result.ok).toBe(!sealed);
+        expect(result.instructionObservation).toBe(sealed?'unavailable':undefined);
+      }
+    });
+  }
+}

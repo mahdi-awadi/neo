@@ -633,3 +633,19 @@ for(const cancel of [false,true]) test(`handoff admitted writes drain before ${c
     expect(writes).toBe(1);release();await closing;expect((await call).isError).toBe(true);
   } finally {release();await facade.abortAndDrain();f.cleanup();}
 });
+
+test('every mutation observer receives the actual held operation lease',async()=>{
+ const {runUnderLease}=await import('../src/engine/main-workspace-resources');
+ const f=fixture();const observed:string[]=[];let lastLease:import('../src/engine/main-workspace-resources').WorkspaceOperationLease|undefined;
+ f.deps.onMutation=async(_binding,event,lease)=>{expect(lease).toBeDefined();lastLease=lease;
+  await runUnderLease(f.deps.lock,f.binding.rootTodoId,lease!,async()=>{observed.push(event.operation);});};
+ const facade=makeMainWorkspaceTools(f.binding,f.deps);
+ try {
+  const created=await facade.invoke('workspace_edit',{path:'lease.ts',expectedSha256:null,content:'safe'});expect(created.isError).not.toBe(true);
+  const hash=JSON.parse(created.content[0]!.text).sha256;
+  expect((await facade.invoke('workspace_edit',{operation:'rename',path:'lease.ts',expectedSha256:hash,to:'moved.ts',expectedDestinationSha256:null})).isError).not.toBe(true);
+  expect((await facade.invoke('workspace_edit',{operation:'delete',path:'moved.ts',expectedSha256:hash})).isError).not.toBe(true);
+  expect(observed).toEqual(['replace','rename','delete']);
+  await expect(runUnderLease(f.deps.lock,f.binding.rootTodoId,lastLease!,async()=>{})).rejects.toThrow('invalid or expired');
+ } finally {await facade.abortAndDrain();f.cleanup();}
+});

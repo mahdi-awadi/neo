@@ -92,10 +92,10 @@ const BUG_RUBRIC = "- For a bug: does the change fix the cause the record names,
 const oneLine = (s: string, max: number): string => s.replace(/\s+/g, " ").trim().slice(0, max);
 
 /** The reviewer's whole brief. Pure; the data is quoted facts, the rubric is fixed text. */
-export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg): string {
+export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg, surface?: "sealed-workspace"): string {
   const out: string[] = [
     "You are a fresh, independent, READ-ONLY reviewer. You have not seen how this change was made, only its result.",
-    `Project: ${i.project}. Work kind: ${i.workKind}. You are in a fresh checkout of the change; use Read, Grep and Glob only.`,
+    `Project: ${i.project}. Work kind: ${i.workKind}. You are in a fresh checkout of the change; ${surface === "sealed-workspace" ? "use mcp__neo_workspace__workspace_read and mcp__neo_workspace__workspace_search only" : "use Read, Grep and Glob only"}.`,
     "",
     "Rubric:",
     "- Does the diff do what the brief asks, and what the claim says?",
@@ -116,7 +116,7 @@ export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg): string {
   }
   out.push(
     "",
-    `Answer ONLY by calling the tool mcp__neo__review once, with at most ${cfg.review.maxDeficiencies} deficiencies (each: severity, file, line, text up to ${TEXT_MAX} characters). An empty list means the change is acceptable. Prose is ignored.`,
+    `Answer ONLY by calling the tool ${surface === "sealed-workspace" ? "mcp__neo_workspace__review" : "mcp__neo__review"} once, with at most ${cfg.review.maxDeficiencies} deficiencies (each: severity, file, line, text up to ${TEXT_MAX} characters). An empty list means the change is acceptable. Prose is ignored.`,
     "",
     "## Brief",
     i.brief,
@@ -152,11 +152,18 @@ export function reviewPrompt(i: ReviewInput, cfg: VerifyCfg): string {
   return out.join("\n");
 }
 
+export interface ReviewAttempt {
+  order: Order; prompt: string; signal: AbortSignal; runDeps: RunDeps;
+  onReview(deficiencies:Deficiency[]):void;
+}
 /** Up to `review.attempts` fresh runs until the review tool is called. Never throws. */
 export async function reviewChange(
   i: ReviewInput,
   d: {
-    run: typeof runOrder; cfg: NeoConfig; workClass: WorkClass;
+    run: typeof runOrder;
+    /** Engine-only sealed adapter. A callback is accepted only after its child fully succeeds. */
+    execution?: {surface:"sealed-workspace";runAttempt(input:ReviewAttempt):Promise<RunResult>};
+    cfg: NeoConfig; workClass: WorkClass;
     /** Test seam: builds the `neo` server around the review callback. Default: a real in-process server. */
     server?: (onReview: (d: Deficiency[]) => void) => unknown;
     /** The verification's abort signal (`/kill`, a reload drain): it stops the running review. */
@@ -167,21 +174,25 @@ export async function reviewChange(
 ): Promise<ReviewResult> {
   const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
   const rc = vcfg.review;
-  const prompt = reviewPrompt(i, vcfg);
+  const prompt = reviewPrompt(i, vcfg,d.execution?.surface);
   let tokens: RunTokens | undefined;
   let costUsd = 0;
   let error: string | undefined;
   let got: Deficiency[] | undefined;
-  const onReview = (list: Deficiency[]): void => { got ??= list; };
+
 
   for (let attempt = 0; attempt < Math.max(1, rc.attempts) && got === undefined && d.signal?.aborted !== true; attempt++) {
+    let attemptGot: Deficiency[] | undefined;
+    const onReview = (list: Deficiency[]): void => {
+      if(d.execution) attemptGot ??= list; else got ??= list;
+    };
     const order: Order = { id: crypto.randomUUID(), source: "neo", folder: i.worktree, task: prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
     const abort = new AbortController();
     let timedOut = false;
     const onAbort = (): void => abort.abort();
     d.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = startLimitTimer(rc.timeoutMs, () => { timedOut = true; abort.abort(); }); // 0 = no limit
-    const server = d.server
+    const server = d.execution ? undefined : d.server
       ? d.server(onReview)
       : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
     const base: RunDeps = {
@@ -195,7 +206,10 @@ export async function reviewChange(
     let result: RunResult | undefined;
     try {
       const onEvent = instructionEventSink(d.ledger, { orderId: order.id, folder: order.folder });
-      result = await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny", ...(onEvent ? { onEvent } : {}) }, profileDeps(d.cfg, "review", base));
+      const configured=profileDeps(d.cfg,"review",base);
+      result = d.execution ? await d.execution.runAttempt({order,prompt,signal:abort.signal,runDeps:configured,onReview}) : await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny", ...(onEvent ? { onEvent } : {}) }, configured);
+      if(d.execution && (!result.ok || result.instructionObservation === "unavailable")) error="sealed review unavailable";
+      if(d.execution && result.ok && result.instructionObservation !== "unavailable" && !abort.signal.aborted) got=attemptGot;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
