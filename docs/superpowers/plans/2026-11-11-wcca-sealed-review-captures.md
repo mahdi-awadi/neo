@@ -1,6 +1,6 @@
 # W8 checkpoint: approved capture images for sealed verification review
 
-Design only, 2026-11-11. ADR-0111 extends ADR-0110 and the sealed-review producer plan of 2026-11-10.
+Built locally in `d4d915f`, 2026-11-11. ADR-0111 extends ADR-0110 and the sealed-review producer plan of 2026-11-10.
 Read source directly; no index, models, network, publication, CI launch, daemon wiring or restart.
 Inspected working HEAD `84dbc48` (parent brief named the earlier `03707d4` checkpoint).
 
@@ -144,3 +144,14 @@ is required. Review must examine the real producer-to-SDK chain, not callback-on
 Open after this checkpoint: actual W8 runtime/consumer production preparation, scanner/materializer,
 contract/held-out/fetch composition and complete hub attachment. Their missing implementations remain
 unavailable. This plan authorizes local source/tests only; publication and activation remain separate.
+
+## Completed local checkpoint
+
+- [x] Store-issued opaque capture receipt and bounded descriptor read.
+- [x] Producer-only approved batch, exact order/public-B/evidence binding and revocation.
+- [x] Fresh child handles, typed MCP image content and required-delivery callback gate.
+- [x] Bounded distinct delivery, retries, cancellation, freshness and final observer/disposal checks.
+- [x] Installed output-hook preservation and canonical/text-only compatibility.
+- [x] Failing-first regressions, configured planner final approval and root local checkpoint `d4d915f`.
+
+Worker207 tests/1,225 assertions and full typecheck0; independent reviewer65 tests/590 assertions; root230 tests/1,535 assertions across10 files and full typecheck0. Logs `/tmp/neo-wcca-capture-lead-tests.log` and `/tmp/neo-wcca-capture-lead-tsc.log`. Diff check0. Commit hook reports Docker unavailable, not scanner clearance. Full suite and actual production source/factory attachment remain open. No publication/activation.

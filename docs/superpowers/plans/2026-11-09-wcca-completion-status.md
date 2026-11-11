@@ -48,6 +48,8 @@ W8 is **not dropped**. W8.1 isolated main slots and W8.2 dispatch-many are missi
 
 ## Additional reviewed local prerequisites (2026-11-10–11)
 
+- `d4d915f`: real evidence-store receipts and producer-approved public image batches reach sealed reviewers as bounded typed MCP images; exact-source and all-required-delivery callback gates, retry/abort/final-lifetime checks. Configured planner approved; root230 tests/1,535 assertions and full typecheck0. Recorded boot ancestry exit1. Actual source issuers/production factory remain open; Docker scanner unavailable, no whole-suite clearance.
+
 - `fd0b92d`: six faithful SDK/query interruption fixture repairs retain every assertion/deadline after real drain-before-finalization. Configured planner approved; root313 tests/1,446 assertions across10 affected dispatcher/customer/lane/queue/verification/replay files and completed full typecheck0; recorded boot ancestry exit1. This clears those six fixture failures, not the whole suite or scanner.
 
 - `cac5afc`: real main dispatch consumes the atomic sealed runtime, retains canonical policy/history, drains SDK/tools/helpers before exact durable finalization, and preserves ordinary no-hook behavior. Configured planner final rereview approved all four reproduced fixes; reviewer70 tests/460 assertions plus4 independent probes and completed typecheck0.

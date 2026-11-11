@@ -1,6 +1,6 @@
 # ADR 0111: sealed review captures use store-issued handles
 
-Status: designed, 2026-11-11; no implementation or runtime activation. Extends ADR-0110.
+Status: built locally in `d4d915f`, 2026-11-11; no runtime activation. Extends ADR-0110.
 
 The sealed reviewer refuses image-dependent reviews. Its text-only MCP wrapper cannot deliver images,
 and `ReviewInput.captures` contains file references, not authority. The existing capture producer
