@@ -343,6 +343,10 @@ and `effort`. Models must be nonblank strings; effort accepts `low`, `medium`, `
 `xhigh`, or `max`. Invalid cost fields are dropped independently without discarding other
 profile controls. Unrelated W4 fields keep their validated merge behavior.
 
+`skills` absent = every discovered skill (`"all"`). A non-empty list shows the model only those
+skills plus the worker folder's own `.claude/skills/` (added at launch, ADR-0112); `[]` turns
+skills off. Restart-gated.
+
 `profileDeps(cfg, path, base)` resolves each Claude cost field independently, in this order:
 explicit caller field, configured `bySize` field, configured path field, shipped size default,
 then shipped role/model default. Shipped cost defaults are immutable resolver fallbacks;

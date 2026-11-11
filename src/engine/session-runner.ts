@@ -37,6 +37,7 @@ import type { SessionLane } from "./lanes";
 import { basename, resolve } from "node:path";
 import { homedir } from "node:os";
 import { autoMemoryDir } from "./memory-dir";
+import { withProjectSkills } from "./skill-set";
 import { assertMainWorkspaceLaunch, mainWorkspaceOutputOptions, sealMainWorkspaceDeps, workspaceSdkEnv, type MainWorkspaceRunContext } from "./main-workspace-profile";
 import { repoOf } from "./plan-execute";
 import { createShellFolderLog, type ShellFolderLog } from "./shell-folder";
@@ -1696,6 +1697,11 @@ function resolvedRunDeps(deps: RunDeps, provider: WorkerModelProvider, handlers?
   return { ...deps, ...(provider === "subscription" ? { claudeAuth: { ...(deps.claudeAuth ?? currentClaudeAuth()) } } : {}), model: model.model, effort: model.effort, env: { ...(deps.env ?? {}), ...WORKER_ENV, ...shellTimeoutEnv(deps.workerShell), ...(provider === "subscription" ? efficiencyEnv(deps) : {}) } };
 }
 
+/** A configured skill list keeps the worker folder's own project skills (ADR-0112). */
+function withLaunchSkills(config: Record<string, unknown>, cwd: string): Record<string, unknown> {
+  return Array.isArray(config.skills) ? { ...config, skills: withProjectSkills(config.skills as string[], cwd) } : config;
+}
+
 // Only-defined keys survive into the SDK options (so absent fields aren't sent as undefined).
 export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "subscription"): Record<string, unknown> {
   const resolved = resolveModelSelection(provider, deps);
@@ -1901,7 +1907,7 @@ async function runClaudeOrder(
     handlers.onEvent?.("session_start", { folder: order.folder, resume: !!d.resume });
     const shells = createShellFolderLog();
     const h = withShellFolders(handlers, shells, order.folder);
-    const options = sdkOptions(order, h, runConfig(d), d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
+    const options = sdkOptions(order, h, withLaunchSkills(runConfig(d), d.mainWorkspace?.sdkCwd ?? order.folder),d.outOfFolderWrites, d.projectFence, d.lane, d.causeGate, { shells, blockOutsideWrites: d.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, d), ...runExtras(d), ...(d.instructionFiles ? { instructionFiles: d.instructionFiles, approvedInstructions: d.approvedInstructions } : {}) });
     if (d.abortController) options.abortController = d.abortController;
     return consumeStream(query({ prompt: order.task, options }), h, d);
   };
@@ -2123,7 +2129,7 @@ function startClaudeOrder(
     // Long-running sessions need the CLI's settled signal (see tracked.onSessionState above).
     const withState: RunDeps = { ...d, env: { ...(d.env ?? {}), [SESSION_STATE_EVENTS_ENV]: "1" } };
     shells = createShellFolderLog();
-    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, runConfig(withState), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
+    queryObj = query({ prompt: channel.iterator, options: sdkOptions(order, tracked, withLaunchSkills(runConfig(withState), withState.mainWorkspace?.sdkCwd ?? order.folder), withState.outOfFolderWrites, withState.projectFence, withState.lane, withState.causeGate, { shells, blockOutsideWrites: withState.blockOutsideWrites, sandbox: claudeWorkerSandbox(order, withState), ...runExtras(withState), ...(withState.instructionFiles ? { instructionFiles: withState.instructionFiles, approvedInstructions: withState.approvedInstructions } : {}) }) });
     return consumeStream(queryObj, tracked, d);
   };
 
