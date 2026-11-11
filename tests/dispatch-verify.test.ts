@@ -114,7 +114,10 @@ function drivenStart() {
       followUp: (t: string) => void ctl.followUps.push(t),
       queued: () => 0,
       active: () => ctl.active,
-      interrupt: async () => void ctl.interrupts++,
+      interrupt: async () => {
+        ctl.interrupts++;
+        ctl.resolve?.({ ...good, ok: false, summary: "interrupted" });
+      },
       close: () => void ctl.closes++,
       closed: () => false,
       done: new Promise<RunResult>((res) => (ctl.resolve = (result) => {

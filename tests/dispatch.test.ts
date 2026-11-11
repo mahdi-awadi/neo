@@ -645,13 +645,16 @@ test("a silent sub-run is aborted by the STALL limit and the result names the st
   mkdirSync(join(root, "eticket-v3"));
   const { d } = makeDeps();
   let interrupted = false;
+  let settleSDK!: (result: RunResult) => void;
+  const done = new Promise<RunResult>((resolve) => { settleSDK = resolve; });
   const fakeStart = () => ({
     followUp: () => {},
     queued: () => 0,
     interrupt: async () => {
       interrupted = true;
+      settleSDK({ ok: false, sessionId: "", summary: "interrupted", costUsd: 0 });
     },
-    done: new Promise<RunResult>(() => {}),
+    done,
   });
   const replies: string[] = [];
   await dispatchToProject(
@@ -748,13 +751,16 @@ test("a sub-run that goes truly silent after init IS stall-aborted after the gra
   let interrupted = false;
   // init, then GENUINE silence — no further SDK events at all (a hung worker).
   const q = (_args: { prompt: AsyncIterable<unknown>; options: unknown }) => {
+    let stopGeneration!: () => void;
+    const stopped = new Promise<void>((resolve) => { stopGeneration = resolve; });
     const gen = (async function* () {
       yield { type: "system", subtype: "init", session_id: "sub-1" };
-      await new Promise(() => {}); // hang forever — true silence
+      await stopped; // true silence until the SDK interrupt cancels the producer
     })();
     return Object.assign(gen, {
       interrupt: async () => {
         interrupted = true;
+        stopGeneration();
       },
     });
   };
@@ -832,12 +838,16 @@ test("a timed-out dispatch is removed from the registry, and the next dispatch r
   const root = mkdtempSync(join(tmpdir(), "neo-disp-"));
   mkdirSync(join(root, "waselni"));
   const { d } = makeDeps();
-  const hangingStart = () => ({
-    followUp: () => {},
-    queued: () => 0,
-    interrupt: async () => {},
-    done: new Promise<RunResult>(() => {}),
-  });
+  const hangingStart = () => {
+    let settleSDK!: (result: RunResult) => void;
+    const done = new Promise<RunResult>((resolve) => { settleSDK = resolve; });
+    return {
+      followUp: () => {},
+      queued: () => 0,
+      interrupt: async () => { settleSDK({ ok: false, sessionId: "", summary: "interrupted", costUsd: 0 }); },
+      done,
+    };
+  };
   const fast = { ...d, dispatchStallMs: 5, dispatchGraceMs: 5 };
   const completion = () => {
     let onEnd!: (end: { failure?: string }) => void;
@@ -1654,7 +1664,7 @@ function drivenStart() {
       followUp: (t: string) => void ctl.followUps.push(t),
       queued: () => 0,
       active: () => false,
-      interrupt: async () => {},
+      interrupt: async () => { ctl.resolve?.({ ok: false, sessionId: "", summary: "interrupted", costUsd: 0 }); },
       close: () => void ctl.closes++,
       done: new Promise<RunResult>((res, rej) => {
         ctl.resolve = (r) => {
