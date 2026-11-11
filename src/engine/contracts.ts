@@ -9,6 +9,7 @@ import { type ApiType, CATALOG_NAME_RE, type CatalogEntry } from "./catalog";
 import type { LegRole } from "./changeset-types";
 import { ENVIRONMENTS, type Environment } from "./deploy-types";
 import { fencedDir, nodeFenceFs } from "./path-fence";
+import type { Awaitable } from "./verify";
 
 export const CONTRACT_PLACEHOLDERS = ["{base}", "{head}", "{contract}", "{env}", "{api}", "{sha}"] as const;
 export type ContractSide = "provider" | "consumer";
@@ -130,7 +131,7 @@ export interface ContractCtxDeps {
   /** The project that provides an API (name -> project, its folder and the API's catalogue row), if any. */
   providerOf(api: string): { project: string; folder: string; type: ApiType; path: string } | undefined;
   /** `git show <sha>:<path>`, bounded; undefined when absent. */
-  show(folder: string, sha: string, path: string): string | undefined;
+  show(folder: string, sha: string, path: string): Awaitable<string | undefined>;
   /** The commit a project runs in an environment; undefined = unknown. Never throws. */
   liveSha(project: string, env: Environment): Promise<string | undefined>;
   maxFileBytes: number;
@@ -138,7 +139,7 @@ export interface ContractCtxDeps {
 }
 export interface BaselineDeps {
   liveSha(project: string, env: Environment): Promise<string | undefined>;
-  show(folder: string, sha: string, path: string): string | undefined;
+  show(folder: string, sha: string, path: string): Awaitable<string | undefined>;
   maxFileBytes: number;
   /** A change-set `contract` leg in the range live..rangeHead whose gate covered `env`: the commit of that leg's own contract. */
   sanctioned(i: { provider: string; api: string; env: Environment; liveSha: string | undefined; rangeHead: string }): Promise<string | undefined>;
@@ -146,8 +147,8 @@ export interface BaselineDeps {
   providerOf(api: string): { project: string; folder: string; type: ApiType; path: string } | undefined;
 }
 
-function readContract(d: { show: ContractCtxDeps["show"]; maxFileBytes: number }, i: { api: string; type: ApiType; project: string; folder: string; sha: string; path: string }): ContractText | Missing {
-  const text = d.show(i.folder, i.sha, i.path);
+async function readContract(d: { show: ContractCtxDeps["show"]; maxFileBytes: number }, i: { api: string; type: ApiType; project: string; folder: string; sha: string; path: string }): Promise<ContractText | Missing> {
+  const text = await d.show(i.folder, i.sha, i.path);
   if (text === undefined) return missing(`contract file ${i.path} does not exist at ${i.sha.slice(0, 12)}`);
   if (Buffer.byteLength(text, "utf8") > d.maxFileBytes) return missing(`contract file ${i.path} is over ${d.maxFileBytes} bytes`);
   return { api: i.api, type: i.type, project: i.project, sha: i.sha, path: i.path, text, hash: sha256(text) };
@@ -193,14 +194,14 @@ export async function buildContractCtx(
       for (const env of envs) {
         if (i.mode === "order") {
           base[env] = i.baseSha && SHA_RE.test(i.baseSha)
-            ? readContract(d, { api: a.name, type: a.type, project: i.project, folder: i.folder, sha: i.baseSha, path: a.contract })
+            ? await readContract(d, { api: a.name, type: a.type, project: i.project, folder: i.folder, sha: i.baseSha, path: a.contract })
             : missing("the base commit of the order is unknown");
         } else if (i.mode === "revision") {
           base[env] = await contractBaseline({ provider: i.project, folder: i.folder, api: a.name, env, rangeHead: i.sha }, { ...d.baseline, providerOf: (n) => (n === a.name ? { project: i.project, folder: i.folder, type: a.type, path: a.contract } : d.providerOf(n)) });
         } else {
           const sha = await d.liveSha(i.project, env);
           base[env] = sha && SHA_RE.test(sha)
-            ? readContract(d, { api: a.name, type: a.type, project: i.project, folder: i.folder, sha, path: a.contract })
+            ? await readContract(d, { api: a.name, type: a.type, project: i.project, folder: i.folder, sha, path: a.contract })
             : missing(`the live version of ${i.project} in ${env} is unknown`);
         }
       }

@@ -49,7 +49,7 @@ Write failing tests before implementation, using the actual source factories, ac
 - [ ] Initial and final instruction observations use independently refreshed public-tree facts. Exercise late instruction mutation, stale owner while refreshing, unreadable/over-limit facts, and simultaneous lead/reviewer snapshots without cross-contamination.
 - [ ] Block a governed fetch, search and child preparation in turn; source disposal interrupts and waits, no tree/source cleanup runs early, and an early valid callback cannot pass. Exercise failed neutral cleanup, failed registry unregister, repeated close, retry with fresh view/cwd, and consumer finalization-lease ordering.
 
-Run focused new/existing runtime, consumer source, read-view, review, private Git, verify producer and capture tests, then `bunx tsc --noEmit` and `bun test`. Record results and review the diff. No push, merge, CI trigger, publication or restart is authorized. Missing runtime Docker is a later operations gate, not a reason to leave the authorized local implementation half-built.
+Run focused new/existing runtime, consumer source, read-view, review, private Git, verify producer and capture tests, then complete `bunx tsc --noEmit`. The required whole `bun test` gate remains open until a supported executor can run the local MCP/socket fixtures (#995); do not repeat the unchanged blocked whole-suite execution. Obtain that full gate once final changes warrant it. Record results and review the diff. No push, merge, CI trigger, publication or restart is authorized. Missing runtime Docker is a later operations gate, not a reason to leave the authorized local implementation half-built.
 
 ## 5. Small independent contract prerequisite
 

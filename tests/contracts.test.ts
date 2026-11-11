@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CatalogEntry } from "../src/engine/catalog";
 import {
   buildContractCtx, contractBaseline, contractExitResult, contractFilePath, fillArgv, placeholderProblem, writeContractFile,
-  type ContractCtxDeps,
+  type ContractCtxDeps, type ContractMode,
 } from "../src/engine/contracts";
 
 const SHA = "a".repeat(40);
@@ -93,6 +94,94 @@ function deps(over: Partial<ContractCtxDeps> = {}): ContractCtxDeps {
   return { entry: (p) => (p === "shop" ? entry() : undefined), providerOf, show, liveSha, maxFileBytes: 100, baseline: { liveSha, show, maxFileBytes: 100, providerOf, sanctioned: async () => undefined }, ...over };
 }
 const base = { project: "shop", folder: "/shop", sha: SHA2, baseSha: SHA };
+
+describe("private asynchronous contract readers", () => {
+  const live = "c".repeat(40);
+  const sanctioned = "d".repeat(40);
+  const modes: ContractMode[] = ["order", "leg", "revision", "cell"];
+  const textAt = (folder: string, sha: string, path: string) => `${folder}@${sha}:${path}`;
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+  test.each(modes)("%s awaits private reads and preserves selected provider/consumer bytes and hashes", async (mode) => {
+    const d = deps();
+    const reads: string[] = [];
+    d.maxFileBytes = d.baseline.maxFileBytes = 200;
+    d.liveSha = d.baseline.liveSha = async (project, env) => project === "auth" ? SHA2 : env === "prod" ? live : SHA;
+    d.show = d.baseline.show = async (folder, sha, path) => {
+      await Bun.sleep(1);
+      const text = textAt(folder, sha, path);
+      reads.push(text);
+      return text;
+    };
+    d.baseline.sanctioned = async (i) => {
+      expect(i).toMatchObject({ provider: "shop", api: "shop-api", rangeHead: SHA2 });
+      expect(i.liveSha).toBe(i.env === "prod" ? live : SHA);
+      return i.env === "prod" ? sanctioned : undefined;
+    };
+    const c = await buildContractCtx({ ...base, mode, envs: ["dev", "prod", "dev"], leg: { changesetId: 1, role: "provider" } }, d);
+    expect(c.envs).toEqual(["dev", "prod"]);
+    const expectedReads: string[] = [];
+    if (mode === "cell") expect(c.provides).toEqual([]);
+    else for (const env of c.envs) {
+      const sha = mode === "order" || env === "dev" ? SHA : mode === "revision" ? sanctioned : live;
+      const text = textAt("/shop", sha, "api/openapi.yaml");
+      expectedReads.push(text);
+      expect(c.provides[0]!.base[env]).toEqual({ api: "shop-api", type: "openapi", project: "shop", sha, path: "api/openapi.yaml", text, hash: hash(text) });
+    }
+    for (const env of c.envs) {
+      const text = textAt("/auth", SHA2, "spec.json");
+      expectedReads.push(text);
+      expect(c.consumes[0]!.contract[env]).toEqual({ api: "auth-api", type: "openapi", project: "auth", sha: SHA2, path: "spec.json", text, hash: hash(text) });
+    }
+    expect(reads).toEqual(expectedReads);
+  });
+
+  test.each([undefined, "ééé", "éé"])("delayed missing and bounded UTF-8 bytes: %s", async (text) => {
+    const d = deps();
+    d.maxFileBytes = d.baseline.maxFileBytes = 4;
+    d.show = d.baseline.show = async () => { await Bun.sleep(1); return text; };
+    const expected = (path: string, sha: string) => text === undefined
+      ? { unavailable: `contract file ${path} does not exist at ${sha.slice(0, 12)}` }
+      : text === "ééé" ? { unavailable: `contract file ${path} is over 4 bytes` } : { text, hash: hash(text) };
+    const c = await buildContractCtx({ ...base, mode: "order", envs: [] }, d);
+    expect(c.provides[0]!.base.dev).toMatchObject(expected("api/openapi.yaml", SHA));
+    expect(c.consumes[0]!.contract.dev).toMatchObject(expected("spec.json", SHA2));
+    expect(await contractBaseline({ provider: "shop", folder: "/shop", api: "shop-api", env: "dev", rangeHead: SHA2 }, d.baseline)).toMatchObject(expected("api/openapi.yaml", SHA));
+  });
+
+  test.each(modes)("%s propagates rejected private reads", async (mode) => {
+    const error = new Error("private read revoked");
+    const d = deps();
+    d.show = d.baseline.show = async () => { await Bun.sleep(1); throw error; };
+    await expect(buildContractCtx({ ...base, mode, envs: [] }, d)).rejects.toBe(error);
+  });
+
+  test("invalid commit selections never reach the asynchronous reader", async () => {
+    const d = deps({ entry: () => entry({ consumes: [] }) });
+    const reads: string[] = [];
+    d.show = d.baseline.show = async (_folder, sha) => { reads.push(sha); await Bun.sleep(1); return "unexpected"; };
+    d.liveSha = d.baseline.liveSha = async () => "invalid";
+    const order = await buildContractCtx({ ...base, baseSha: "invalid", mode: "order", envs: [] }, d);
+    expect(order.provides[0]!.base.dev).toEqual({ unavailable: "the base commit of the order is unknown" });
+    const leg = await buildContractCtx({ ...base, mode: "leg", envs: [] }, d);
+    expect(leg.provides[0]!.base.dev).toEqual({ unavailable: "the live version of shop in dev is unknown" });
+    const revision = await buildContractCtx({ ...base, mode: "revision", envs: [] }, d);
+    expect(revision.provides[0]!.base.dev).toEqual({ unavailable: "the live version of shop in dev is unknown" });
+    d.baseline.liveSha = async () => SHA;
+    d.baseline.sanctioned = async () => "invalid";
+    const invalidSanctioned = await buildContractCtx({ ...base, mode: "revision", envs: [] }, d);
+    expect(invalidSanctioned.provides[0]!.base.dev).toEqual({ unavailable: "the commit of the allowed contract leg for shop-api is not valid" });
+    expect(reads).toEqual([]);
+  });
+
+  test("canonical synchronous readers preserve bytes/hash and propagate throws", async () => {
+    const c = await buildContractCtx({ ...base, mode: "order", envs: [] }, deps());
+    expect(c.provides[0]!.base.dev).toMatchObject({ text: "base", hash: hash("base") });
+    expect(c.consumes[0]!.contract.dev).toMatchObject({ text: "{}", hash: hash("{}") });
+    const error = new Error("canonical read failed");
+    await expect(buildContractCtx({ ...base, mode: "order", envs: [] }, deps({ show: () => { throw error; } }))).rejects.toBe(error);
+  });
+});
 
 describe("buildContractCtx (6.4.4, 6.4.5)", () => {
   test("order: base at the base commit, consumed contract live; envs default to dev", async () => {

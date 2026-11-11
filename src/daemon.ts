@@ -1012,7 +1012,7 @@ async function main(): Promise<void> {
     inbox: createCardInbox({
       inbox,
       briefDeps: (actor) => ({
-        cfg, ledger, registry, meter, usage, trust, trace, admission,
+        cfg, ledger, registry, meter, usage, trust, trace, mainWorkspaceAdmission: admission,
         reply: (_cid, text, project) =>
           draftReplyLine({ bus, ...(operatorApi ? { sendToChat: (chatId, line, proj) => faults.contain("inbox.draftReply", () => sendOperatorLine(operatorApi, chatId, line, proj, { toolSteps: cfg.telegramToolSteps }), { project: proj }) } : {}) }, actor, text, project),
         askApproval: async () => "deny",

@@ -35,3 +35,7 @@ Keep SQLite as the single durable effect/hold boundary and the existing queue/pa
 Production complete bundles remain a separate dependency: compose actual sealed review, security, held-out and contract producers. `daemon.ts` currently supplies canonical callbacks; a typed interface or test stub is not production completion.
 
 Run focused ledger/source/hub/todo/plan/checkout tests, then `bunx tsc --noEmit` and `bun test`; configured planner reviews the completed seam before its local checkpoint. This design inspection ran read-only `cat`, `sed`, `rg` and `git status`; no tests, network, model/runtime execution or activation were performed.
+
+## Integration probe required before the orchestration checkpoint
+
+Inspect the real hub `record` path (`verify-hub.ts`, acceptancePasses handling): it currently writes todo passes when evidence is recorded. A consumer acquisition/orchestration test must prove enforce and observe do not apply acceptance effects before the cleanup receipt and atomic completion. Test actual hub-generated acceptance passes, cleanup failure and transaction rollback, rather than constructing verification rows directly in ledger-only fixtures. If reproduced, defer the consumer todo effect into the existing atomic completion while retaining canonical behavior; evidence alone is not an applied verdict. This is an open integration candidate, not a completed fix.
