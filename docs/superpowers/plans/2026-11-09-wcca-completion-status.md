@@ -48,6 +48,8 @@ W8 is **not dropped**. W8.1 isolated main slots and W8.2 dispatch-many are missi
 
 ## Additional reviewed local prerequisites (2026-11-10–11)
 
+- `fd0b92d`: six faithful SDK/query interruption fixture repairs retain every assertion/deadline after real drain-before-finalization. Configured planner approved; root313 tests/1,446 assertions across10 affected dispatcher/customer/lane/queue/verification/replay files and completed full typecheck0; recorded boot ancestry exit1. This clears those six fixture failures, not the whole suite or scanner.
+
 - `cac5afc`: real main dispatch consumes the atomic sealed runtime, retains canonical policy/history, drains SDK/tools/helpers before exact durable finalization, and preserves ordinary no-hook behavior. Configured planner final rereview approved all four reproduced fixes; reviewer70 tests/460 assertions plus4 independent probes and completed typecheck0.
 - `a997c3b`: existing queue adopts owned attempt selection, indexed exact synthesis holds, honest project/host classification, pinned-B continuation restore, nonterminal-plan retention and metadata-only fair recovery; configured planner final rereview approved. Root coupled dispatcher/queue/runtime/source/migration cohort237 tests/1,601 assertions, full typecheck and diff-check exit0. Whole canonical lifecycle fixture follow-on remains separate; daemon/shared admission, production bundles, global plan resolver and full W8 acceptance remain open. Both checkpoints are absent from recorded boot (fresh ancestry exit1). No scanner clearance: commit hook reports Docker unavailable.
 

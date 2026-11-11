@@ -103,3 +103,12 @@ unknown legacy sessions must retain missing history and assert refusal.
 - [x] Isolate idle-time transcripts through existing projectsDir/now seams; no HOME writes.
 - [x] Configured planner final review and root focused checks.
 - [ ] Whole frozen installation/typecheck/test gate in a supported executor; current localhost MCP policy blocker remains separate.
+
+## Dispatcher settlement fixture follow-on
+
+The caller safety fix in `cac5afc` now waits for SDK completion before releasing ownership. Six old interrupt mocks never settled their original `done` promise. Their original no-drain baseline passed6 cases; after the real drain fix they failed6. Corrected only their fake cancellation lifecycle, including the silent async generator; all assertions/deadlines remain unchanged. Frozen two-file patch SHA256 `bffb77b433f1961629d3180e13400770a0756275a9e0a2d7da75e8e4df553e6f` received configured planner final approval. Worker and reviewer full two-file suite156pass/570assertions; reviewer retained delayed SDK/live-fetch ownership test1pass/12assertions; root broader dispatcher/customer/lanes/queue/verification/replay cohort313pass/1,446assertions. Root full typecheck exited0 (`/tmp/neo-wcca-dispatch-regression-lead-tsc.log`). The two-file checkpoint is `fd0b92d`; no whole-suite/scanner clearance.
+
+- [x] Reproduce six stale mock failures after the real drain fix.
+- [x] Correct SDK/query cancellation lifecycle without removing assertions or changing deadlines.
+- [x] Planner final review and root broader regression suite.
+- [x] Read root typecheck result, commit the two-file fixture checkpoint and record its SHA (`fd0b92d`).
