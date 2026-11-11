@@ -1059,7 +1059,8 @@ export async function dispatchToProject(
           await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, {
             registry: deps.registry, ledger: deps.ledger, requireContinuity: true,
             decision: transition.kind === "handoff" ? { verdict: "handoff", band: "healthy", reason: transition.reason } : checkpointDecision,
-            runDeps: profileDeps(providerCfg, "handoff", handoffGuardBase(workClass, customer, providerCfg)), boundary: "resume",
+            // Labelled like every other handoff; the order is not recorded yet, so no orderId.
+            runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: { source: customer ? "ingress" : "handoff", workClass, folder, project, ...(todoId !== undefined ? { todoId } : {}) } } }), boundary: "resume",
           });
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
           if (remains || !deps.ledger.pendingHandoff(folder)) {

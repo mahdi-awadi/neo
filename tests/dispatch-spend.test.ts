@@ -14,6 +14,7 @@ import { registerDefaultProject } from "../src/engine/default-project";
 import type { Order } from "../src/types";
 import type { RunDeps, RunHandlers, RunResult } from "../src/engine/session-runner";
 import type { ContextPolicyCfg } from "../src/engine/context-policy";
+import { recordSessionContextLaunch } from "../src/engine/context-policy";
 
 const POLICY: ContextPolicyCfg = {
   sweetSpotPct: 0.65, checkpointPct: 0.8, handoffNoteMaxChars: 20_000, handoffOrientationMaxSteps: 70,
@@ -147,11 +148,16 @@ test("a handoff run launched from the gate is labelled handoff with the session'
   const { d } = makeDeps();
   d.ledger.recordOrder({ id: "prev", source: "neo", folder, task: "x", chatId: SUB_CHAT, createdAt: 0 });
   d.ledger.recordSession("prev", "fat-session");
+  // A clean work tree: the transition gate never hands off over uncommitted work.
+  for (const args of [["init", "-q"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]]) Bun.spawnSync(["git", ...args], { cwd: folder });
+  // A session this build launched (1M big): legacy sessions without this record are held, not handed off.
+  recordSessionContextLaunch(d.ledger, { sdkSessionId: "fat-session", orderSize: "big", contextTokens: 1000000, provider: "subscription", model: "claude-opus-5-5" });
   let handoffDeps: RunDeps | undefined;
   const handoff = async (_t: unknown, _p: unknown, hd: { runDeps?: RunDeps }) => { handoffDeps = hd.runDeps; };
   await dispatchToProject("p1", "task", { ...d, contextPolicy: POLICY }, 1, {
     start: never as never, now: () => 0, root, workClass: "interactive", handoff: handoff as never,
-    signals: () => ({ occupancy: 0.7, turns: 5, ageMs: 0, idleMs: 0 }),
+    // A measured context: an unmeasured legacy session is held, never handed off blind (1697c9a).
+    signals: () => ({ occupancy: 0.7, contextTokens: 250_000, turns: 5, ageMs: 0, idleMs: 0 }),
   });
   await new Promise((r) => setTimeout(r, 0));
   expect(handoffDeps?.spend?.labels).toMatchObject({ source: "handoff", workClass: "interactive", folder, project: "p1" });
