@@ -309,3 +309,14 @@ describe("attempt-bound private Git adapter", () => {
   });
 
 });
+
+test('actual Git registry preserves frozen engine classification across uncertain and ready replacement',async()=>{
+ const f=fixture();let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+ f.reply(async request=>{if(request.kind==='prepareTree'){entered();await gate;}return result();});
+ const metadata={purpose:'verification-public' as const,reviewedOrderId:'order'};
+ const creating=f.git.worktreeAdd(ROOT,SHA,`${SCRATCH}/trees`,'B',metadata);await ready;
+ const uncertain=f.registeredTrees()[0]!;expect(uncertain.state).toBe('uncertain');expect(uncertain.metadata).toEqual(metadata);metadata.reviewedOrderId='attacker';expect(uncertain.metadata?.purpose==='verification-public'&&uncertain.metadata.reviewedOrderId).toBe('order');
+ release();const made=await creating;if('error'in made)throw Error(made.error);const published=f.registeredTrees()[0]!;expect(published).not.toBe(uncertain);expect(published.metadata).toBe(uncertain.metadata);expect(Object.isFrozen(published.metadata)).toBe(true);
+ expect(await f.git.worktreeRemove(ROOT,made.path)).toBe(true);expect(f.registeredTrees()).toHaveLength(0);
+ const before=f.calls.length;expect(await f.git.worktreeAdd(ROOT,SHA,`${SCRATCH}/trees`,'bad',{purpose:'wrong'} as any)).toHaveProperty('error');expect(f.calls.length).toBe(before);
+});

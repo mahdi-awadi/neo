@@ -1,3 +1,4 @@
+import {createMainWorkspaceReviewSource,type WorkspaceReviewServices,type WorkspaceReviewCapability} from './main-workspace-review-source';
 // Durable readers own an independent pinned checkout. The borrowed source is always read-only.
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile, readFile, readdir, realpath } from 'node:fs/promises';
@@ -20,6 +21,7 @@ import type { WorkspaceToolsCfg } from './parallel-cfg';
 
 type SourceLedger = Pick<Ledger,'reserveWorkspaceConsumer'|'workspaceConsumer'|'mainWorkspaceForTodo'|'activateWorkspaceConsumer'|'beginWorkspaceConsumerFinalization'|'releaseWorkspaceConsumer'|'quarantineWorkspaceConsumer'|'planById'|'todoById'>;
 export interface ConsumerSourceDeps {
+ review?: WorkspaceReviewServices;
  ledger: SourceLedger; lock: WorkspaceOperationLock; canonicalLock: CanonicalProjectLock;
  ownedRoot:string; gitBinary:string; maxBundleBytes:number; maxOutputChars:number; controlTimeoutMs:number;
  cfg:VerifyCfg; tools:WorkspaceToolsCfg; maxFileBytes:number; maxPlanGraphBytes:number; maxPlanGraphFiles:number;
@@ -30,7 +32,7 @@ export interface ConsumerSourceDeps {
  evidenceInboxes:readonly string[]; trustedOverlays:readonly string[];
  now():number; run?:typeof runCommand; onDurabilityEvent?(event:MainCheckoutDurabilityEvent):void|Promise<void>;
 }
-export interface ConsumerSourceInput extends Omit<WorkspaceConsumerReservation,'id'|'storageRoot'|'at'> { source:MainWorkspace }
+export interface ConsumerSourceInput extends Omit<WorkspaceConsumerReservation,'id'|'storageRoot'|'at'> { source:MainWorkspace; reviewRequired?:boolean }
 const receipts = new WeakMap<object,{token:WorkspaceConsumerToken;revision:string;lease:WorkspaceOperationLease;deps:ConsumerSourceDeps}>();
 declare const receiptBrand: unique symbol;
 export interface ConsumerFinalizationReceipt { readonly [receiptBrand]:true }
@@ -46,6 +48,7 @@ export async function withConsumerFinalizationReceipt<T>(receipt:ConsumerFinaliz
 export interface PreparedConsumerSource {
  token:Readonly<WorkspaceConsumerToken>;kind:WorkspaceConsumer['kind'];canonicalProjectFolder:string;sourceFolder:string;repoFolder:string;baseA:string;revisionB:string;sourceDirty:boolean;
  run:typeof runCommand;git:ReturnType<typeof createMainWorkspaceGit>['git'];files:ReturnType<typeof createMainWorkspaceFiles>['files'];policyAtHead:ReturnType<typeof createMainWorkspaceGit>['policyAtHead'];readPlan:PlanReader;planFileFacts:PlanFileFacts;
+ reviewCapability:WorkspaceReviewCapability;
  closeAndDrain():Promise<void>;
  inboxMappings:readonly Readonly<{sourcePath:string;snapshotPath:string}>[];
  prepareFinalization(lease:WorkspaceOperationLease):Promise<ConsumerFinalizationReceipt>;
@@ -106,12 +109,14 @@ export async function reserveAndPrepareConsumerSource(input:ConsumerSourceInput,
  const source=Object.freeze({...input.source}),id=randomUUID();
  let c:WorkspaceConsumer|undefined;
  try {
+  if(input.reviewRequired&&!deps.review)return {refused:'Required review services unavailable'};
+  if(deps.review&&(input.kind==='plan-source'||deps.review.parentOrder.id!==input.requestedOrderId||deps.review.parentOrder.folder!==source.projectFolder))return {refused:'Review parent order unavailable'};
   const storageRoot=consumerStorageRoot(deps.ownedRoot,source.projectFolder,id);
   if(!isSha(source.baseSha) || source.branch!==`neo/todo-${source.rootTodoId}` || !absolute(source.path)
    || !deps.executorOptions.hookPlan || ![deps.maxFileBytes,deps.maxPlanGraphBytes,deps.maxPlanGraphFiles,deps.maxBundleBytes].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('invalid consumer source');
   return await deps.lock.withLease(input.rootTodoId,async lease=>{
    if(!sourceSame(deps.ledger.mainWorkspaceForTodo(input.sourceTodoId),source,input))return {refused:'stale consumer source'};
-   const {source:_source,...reservation}=input;
+   const {source:_source,reviewRequired:_reviewRequired,...reservation}=input;
    const row=deps.ledger.reserveWorkspaceConsumer({...reservation,id,storageRoot,at:deps.now()});if('refused' in row)return row;c=row;
    const consumer=row,token=Object.freeze(tokenOf(row)),p=paths(row,deps,source),storage=makeMainCheckoutStorage({ownedRoot:deps.ownedRoot},deps);
    const current=()=>{
@@ -225,12 +230,15 @@ export async function reserveAndPrepareConsumerSource(input:ConsumerSourceInput,
     removeInbox:(path:string,l?:WorkspaceOperationLease)=>files.files.removeInbox(inbox(path),l)};
    const publicFiles=new Proxy(mappedFiles,{get(target,key,receiver){const method=Reflect.get(target,key,receiver);return typeof method==='function'?(...args:unknown[])=>admitted(()=>Promise.resolve(Reflect.apply(method,target,args))):method;}});
    const publicGit=new Proxy(git.git,{get(target,key,receiver){const method=Reflect.get(target,key,receiver);return typeof method==='function'?(...args:unknown[])=>admitted(()=>Promise.resolve(Reflect.apply(method,target,args))):method;}});
+   let reviewer:ReturnType<typeof createMainWorkspaceReviewSource<WorkspaceConsumerToken>>|undefined;
+   if(deps.review){const sdkParent=join(p.root,'sdk');await storage.ensureDirectory(sdkParent);reviewer=createMainWorkspaceReviewSource({owner:token,assertOwner:()=>{if(!guard())throw Error('Consumer closed');},git,path:p.checkout,scratchRoot:p.scratch,projectFolder:source.projectFolder,sdkParent,lock:deps.lock,revisionB,instructionNames:deps.instructionNames,instructionDirectories:deps.instructionDirectories,limits:deps.tools,gitMaxBytes:deps.cfg.gitMaxBytes,services:deps.review});}
+   const reviewCapability:WorkspaceReviewCapability=reviewer?.capability??{kind:'unavailable',reason:'Review services unavailable'};
    const readPlan:PlanReader=(folder,path,max)=>{if(!guard() || folder!==p.checkout)return undefined;const file=manifest.get(path);return file && file.bytes.length<=max?file.bytes.toString('utf8'):undefined;};
    const planFileFacts:PlanFileFacts=(folder,path,max)=>{if(!guard() || folder!==p.checkout)return undefined;const file=manifest.get(path);return file && file.bytes.length<=max?{exists:true,mtimeMs:file.mtimeMs}:{exists:false};};
    return {token,kind:consumer.kind,canonicalProjectFolder:source.projectFolder,sourceFolder:source.path,repoFolder:p.checkout,baseA:source.baseSha,revisionB,sourceDirty,
-    run:(argv,opts)=>admitted(()=>executor.run(argv,opts)),git:publicGit,files:publicFiles,policyAtHead:(folder,revision)=>admitted(()=>git.policyAtHead(folder,revision)),readPlan,planFileFacts,
+    reviewCapability,run:(argv,opts)=>admitted(()=>executor.run(argv,opts)),git:publicGit,files:publicFiles,policyAtHead:(folder,revision)=>admitted(()=>git.policyAtHead(folder,revision)),readPlan,planFileFacts,
     inboxMappings:Object.freeze([...inboxAliases].map(([sourcePath,snapshotPath])=>Object.freeze({sourcePath,snapshotPath}))),
-    closeAndDrain(){closed=true;return draining??=(async()=>{await Promise.allSettled([...pending]);drained=true;})();},
+    closeAndDrain(){closed=true;return draining??=(async()=>{await reviewer?.closeAndDrain();await Promise.allSettled([...pending]);drained=true;})();},
     async prepareFinalization(l){
      if(!drained){closed=true;deps.ledger.quarantineWorkspaceConsumer(token,deps.now());throw Error('closeAndDrain must finish before acquiring finalization lease');}
      try {

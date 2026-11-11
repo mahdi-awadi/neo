@@ -16,7 +16,7 @@ function fixture(attempts=1){
  const root=mkdtempSync('/tmp/neo-review-test-');roots.push(root);
  const canonical=join(root,'A'),path=join(root,'B');for(const p of [canonical,path])mkdirSync(p,{mode:0o700});
  writeFileSync(join(canonical,'code.ts'),'canonical A');writeFileSync(join(path,'code.ts'),'owned B needle');
- const tree=Object.freeze({path,key:'b-tree',revision:'b'.repeat(40),state:'ready' as const});let trees=[tree],live=true;
+ const tree=Object.freeze({path,key:'b-tree',revision:'b'.repeat(40),state:'ready' as const,metadata:{purpose:'verification-public' as const,reviewedOrderId:'reviewed'}});let trees=[tree],live=true;
  const log:string[]=[],orders:any[]=[],calls:any[]=[],cwds:string[]=[];
  let body=async(client:Client,_options:any)=>{await client.callTool({name:'review',arguments:{deficiencies:[]}});};
  const issuer=createWorkspaceReadViewIssuer({owner:{rootTodoId:1},assertOwner:()=>{if(!live)throw Error('Owner ended');},registeredTrees:()=>trees,

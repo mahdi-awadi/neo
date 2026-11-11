@@ -250,3 +250,14 @@ export async function exportPinnedCanonicalSource(input: { projectFolder:string;
       if (await checkedGit(exporter, ["bundle", "list-heads", target]) !== `${revision} HEAD`) throw new Error("source bundle identity changed");
     } finally {try{await rm(exporter, { recursive: true });}finally{input.neutralDirectory?.(exporter,false);}}
 }
+
+/** Allocate within a proven engine storage parent and retain exact cleanup authority. */
+export async function allocateNeutralSdkDirectory(parent:string,prefix:string) {
+ if(!absolute(parent)||!/^[-a-zA-Z0-9_]+$/.test(prefix))throw Error('invalid neutral SDK allocation');
+ await directory(parent);const parentIdentity=await lstat(parent);
+ const assertParent=async()=>{await directory(parent);const now=await lstat(parent);if(now.dev!==parentIdentity.dev||now.ino!==parentIdentity.ino)throw Error('neutral SDK parent replaced');};
+ const path=await mkdtemp(join(parent,prefix));const identity=await lstat(path);let removed=false;
+ const assertCurrent=async()=>{await assertParent();await directory(path);const now=await lstat(path);if(now.dev!==identity.dev||now.ino!==identity.ino)throw Error('neutral SDK directory replaced');};
+ try{await assertCurrent();if(!await empty(path))throw Error('neutral SDK directory not empty');}catch(error){throw error;}
+ return {path,assertCurrent,async cleanup(){if(removed)return;await assertCurrent();await rm(path,{recursive:true});await assertParent();removed=true;}};
+}

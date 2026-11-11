@@ -78,6 +78,7 @@ export interface TrailerCheck { ok: string[]; carried: string[]; missing: string
 
 export type Awaitable<T> = T | Promise<T>;
 
+export type VerificationTreeMetadata = { readonly purpose: 'verification-public'; readonly reviewedOrderId: string } | { readonly purpose: 'reproduction' | 'held-out' };
 export interface VerifyGit {
   head(folder: string): Awaitable<string | undefined>;
   /** Uncommitted paths minus `verify.scratchGlobs`; undefined when git cannot say. */
@@ -88,7 +89,7 @@ export interface VerifyGit {
   /** `git show <sha>:<path>`; undefined when absent. */
   show(folder: string, sha: string, path: string): Awaitable<string | undefined>;
   /** A detached worktree of `repoFolder` at `sha` under `root`, named from `key`. */
-  worktreeAdd(repoFolder: string, sha: string, root: string, key: string): Awaitable<{ path: string } | { error: string }>;
+  worktreeAdd(repoFolder: string, sha: string, root: string, key: string, metadata?: VerificationTreeMetadata): Awaitable<{ path: string } | { error: string }>;
   /** `--force` removal; true when it is gone. */
   worktreeRemove(repoFolder: string, path: string): Awaitable<boolean>;
   /** `git apply --binary` of `patch` in `worktree`. */
@@ -448,7 +449,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   const needsWt = s.required.some((k) => k !== "captures");
   let wt: string | undefined;
   if (needsWt) {
-    const made = await d.git.worktreeAdd(i.repoFolder, head, cfg.worktreeRoot, worktreeKey(i.orderId));
+    const made = await d.git.worktreeAdd(i.repoFolder, head, cfg.worktreeRoot, worktreeKey(i.orderId), {purpose: 'verification-public', reviewedOrderId: i.orderId});
     if ("error" in made) return unavailable(`cannot make the verification worktree: ${made.error}`);
     wt = made.path;
     s.wt = wt;
@@ -487,7 +488,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   };
   const prepare: ProducerCtx["prepare"] = async (sha, key) => {
     const evidence: Evidence[] = [];
-    const made = await d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key);
+    const made = await d.git.worktreeAdd(i.repoFolder, sha, cfg.worktreeRoot, key, {purpose: 'reproduction'});
     if ("error" in made) return { ok: false, reason: `cannot make the worktree: ${made.error}`, evidence };
     const path = made.path;
     registerWorktree(path);

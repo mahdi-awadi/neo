@@ -71,7 +71,7 @@ async function sourceFixture(kind:'retained'|'released'='retained',plan=false) {
    }
    if(op.kind!=='git')throw Error('unexpected fixture operation');const r=op.request;
    if(r.kind==='branch')sourceRead=true;
-   const cwd=sourceRead?original:checkout??original;let out='';
+   const cwd='treeKey'in r&&r.treeKey?join(dirname(checkout!),'scratch/trees',r.treeKey):sourceRead?original:checkout??original;let out='';
    if(r.kind==='prepareTree'){const target=join(dirname(checkout!),'scratch/trees',r.key);await mkdir(dirname(target),{recursive:true,mode:0o700});out=await git(checkout!,['worktree','add','--detach',target,r.revision]);}
    else if(r.kind==='removeTree')out=await git(checkout!,['worktree','remove','--force',join(dirname(checkout!),'scratch/trees',r.key)]);
    else if(r.kind==='applyPatch')out=await git(join(dirname(checkout!),'scratch/trees',r.key),['apply','--binary',r.patchFile]);
@@ -374,4 +374,42 @@ test('MainCheckout rejects the actual consumer clone as a canonical source befor
   {ledger:f.ledger,lock:f.deps.lock,canonicalLock:f.deps.canonicalLock,readCanonicalHooks:async()=>undefined,approveImport:async()=>undefined,privateRun:async()=>{throw Error('unexpected private run');},now:()=>10,run:async(argv,options)=>{host.push(argv);return runCommand(argv,options);}});
  expect(()=>main.paths(prepared.repoFolder,f.todo.id)).toThrow('invalid checkout identity');expect(await main.source(prepared.repoFolder)).toEqual({error:'canonical_base_unavailable'});expect(host).toEqual([]);
  expect(await recoverConsumerSource(prepared.token,f.deps)).toBe('clear');
+});
+
+import {services as reviewServices,request as reviewRequest} from './fixtures/workspace-review/services';
+for(const state of ['retained','released'] as const)test(`actual ${state} consumer reviews its own public B through MCP while canonical stays A`,async()=>{
+ const f=await sourceFixture(state),before=await f.fingerprint();
+ try{
+  const services=reviewServices({id:'order',source:'neo',folder:f.canonical,task:'review',chatId:1,createdAt:1},f.root,async(client,options)=>{
+   expect(options.tools).toEqual([]);expect(options.cwd).not.toBe(f.original);expect(options.cwd).not.toBe(f.canonical);
+   expect(JSON.stringify(await client.callTool({name:'workspace_read',arguments:{path:'result.txt'}}))).toContain('B');
+   expect(JSON.stringify(await client.callTool({name:'workspace_read',arguments:{path:'dirty.txt'}}))).toContain('unavailable');
+   expect(JSON.stringify(await client.callTool({name:'workspace_search',arguments:{pattern:'B',paths:['result.txt']}}))).toContain('result.txt');
+   await client.callTool({name:'review',arguments:{deficiencies:[]}});
+  });f.deps.review=services.value;
+  const prepared=await reserveAndPrepareConsumerSource({...f.input,reviewRequired:true},f.deps);if('refused'in prepared)throw Error(prepared.refused);
+  if(prepared.reviewCapability.kind!=='available')throw Error('Review unavailable');
+  const b=await prepared.git.worktreeAdd(prepared.repoFolder,f.revisionB,DEFAULT_VERIFY_CFG.worktreeRoot,'public',{purpose:'verification-public',reviewedOrderId:'order'});if('error'in b)throw Error(b.error);
+  const reviewed=await prepared.reviewCapability.review(reviewRequest('order',b.path));expect(reviewed).toMatchObject({called:true,deficiencies:[]});expect(reviewed.error).toBeUndefined();
+  expect(services.orders[0].o.folder).toBe(f.canonical);expect(services.orders[0].lineage.parentOrderId).toBe('order');expect(services.searches[0].opts.cwd).toBe(services.calls[0].options.cwd);
+  expect(await f.git(f.canonical,['rev-parse','HEAD'])).toBe(f.baseA);expect(await f.fingerprint()).toEqual(before);expect(prepared.baseA).toBe(f.baseA);
+  await prepared.closeAndDrain();await f.deps.lock.withLease(f.todo.id,async lease=>{const receipt=await prepared.prepareFinalization(lease);await withConsumerFinalizationReceipt(receipt,lease,token=>f.ledger.releaseWorkspaceConsumer(token,'complete',11));});
+  expect(await f.fingerprint()).toEqual(before);
+ }finally{f.db.close();}
+});
+test('review-required consumers refuse missing services before reservation',async()=>{
+ const f=await sourceFixture();try{expect(await reserveAndPrepareConsumerSource({...f.input,reviewRequired:true},f.deps)).toEqual({refused:'Required review services unavailable'});expect(f.operations).toHaveLength(0);}finally{f.db.close();}
+});
+test('consumer close waits for complete later review after interruption before finalization lease',async()=>{
+ const f=await sourceFixture();let entered!:()=>void,release!:()=>void;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+ try{
+  const s=reviewServices({id:'order',source:'neo',folder:f.canonical,task:'review',chatId:1,createdAt:1},f.root,async client=>{await client.callTool({name:'review',arguments:{deficiencies:[]}});entered();await gate;});f.deps.review=s.value;
+  const prepared=await reserveAndPrepareConsumerSource({...f.input,reviewRequired:true},f.deps);if('refused'in prepared)throw Error(prepared.refused);if(prepared.reviewCapability.kind!=='available')throw Error('missing');
+  const b=await prepared.git.worktreeAdd(prepared.repoFolder,f.revisionB,DEFAULT_VERIFY_CFG.worktreeRoot,'public',{purpose:'verification-public',reviewedOrderId:'order'});if('error'in b)throw Error(b.error);
+  const review=prepared.reviewCapability.review(reviewRequest('order',b.path));await ready;let closed=false;const close=prepared.closeAndDrain().then(()=>{closed=true;});await Promise.resolve();expect(closed).toBe(false);
+  // A root lease remains available while close drains; close never holds it across the SDK.
+  await f.deps.lock.withLease(f.todo.id,async()=>{});expect(await stat(prepared.repoFolder)).toBeDefined();release();expect((await review).error).toBeDefined();await close;expect(closed).toBe(true);expect(prepared.closeAndDrain()).toBe(prepared.closeAndDrain());
+  expect((await prepared.reviewCapability.review(reviewRequest('order',b.path))).error).toBeDefined();
+  await f.deps.lock.withLease(f.todo.id,async lease=>{await prepared.prepareFinalization(lease);});
+ }finally{release?.();f.db.close();}
 });

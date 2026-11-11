@@ -22,7 +22,7 @@ export function createWorkspaceReadViewIssuer<Owner extends object>(deps:{owner:
    const path=tree.path,key=tree.key,revision=tree.revision;
    const assertCurrent=()=>{
     if(closed)throw Error('Read view issuer disposed');assertOwner(owner);
-    if(tree.state!=='ready'||tree.path!==path||tree.key!==key||tree.revision!==revision||revision!==publicRevision
+    if(tree.metadata?.purpose!=='verification-public'||tree.metadata.reviewedOrderId!==reviewedOrderId||tree.state!=='ready'||tree.path!==path||tree.key!==key||tree.revision!==revision||revision!==publicRevision
      ||!registeredTrees().includes(tree))throw Error('Stale or foreign verification tree');
    };
    assertCurrent();

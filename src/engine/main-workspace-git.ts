@@ -1,7 +1,7 @@
 // Attempt-bound private Git reads. No host Git or private-checkout filesystem access.
 import { randomUUID } from "node:crypto";
 import { resolve, join, relative } from "node:path";
-import type { VerifyGit } from "./verify";
+import type { VerifyGit, VerificationTreeMetadata } from "./verify";
 import type { VerifyCfg } from "./verify-cfg";
 import { CHECKS_PATH, parseChecksFile, resolvePolicy, type PolicyRead } from "./verify-policy";
 import type { CommitFinishGit } from "./commit-finish";
@@ -57,6 +57,7 @@ export interface RegisteredWorkspaceTree {
   readonly key: string;
   readonly revision: string;
   readonly state: "ready" | "uncertain";
+  readonly metadata?: Readonly<VerificationTreeMetadata>;
 }
 
 export function createMainWorkspaceGit<Owner extends { rootTodoId: number } = WorkspaceResourceAttempt>(deps: MainWorkspaceGitDeps<Owner>): {
@@ -114,12 +115,14 @@ export function createMainWorkspaceGit<Owner extends { rootTodoId: number } = Wo
     async diff(folder, base, head, paths, full) { try { if (!sha(base) || !sha(head) || (paths !== undefined && !pathspecs(paths, deps.cfg.gitMaxBytes))) return undefined; return await text(folder, { kind: "diff", base, head, ...(paths ? { paths: [...paths] } : {}), ...(full !== undefined ? { full } : {}) }); } catch { return undefined; } },
     async isAncestor(folder, base, head) { try { if (!sha(base) || !sha(head)) return false; const r = await read({ kind: "ancestor", base, head, ...tree(folder) }, undefined, [0, 1]); return r.exit === 0 && r.stdout === ""; } catch { return false; } },
     async show(folder, revision, p) { try { return await blob(folder, revision, p, await inventory(folder, revision)); } catch { return undefined; } },
-    async worktreeAdd(folder, revision, root, _key) {
+    async worktreeAdd(folder, revision, root, _key, classification) {
       try {
         if (resolve(folder) !== path || (resolve(root) !== scratchRoot && resolve(root) !== heldOutRoot && resolve(root) !== verificationRoot) || !sha(revision)) throw Error("invalid scratch binding"); tree(folder);
+        const metadata = classification === undefined ? undefined : Object.freeze({...classification});
+        if(metadata && (!(metadata.purpose==='reproduction'||metadata.purpose==='held-out'||metadata.purpose==='verification-public') || metadata.purpose==='verification-public' && (typeof metadata.reviewedOrderId!=='string'||!metadata.reviewedOrderId)))throw Error('Invalid tree classification');
         const key = `verify-${randomUUID()}`; const target = join(scratchRoot, key);
         // Register before dispatch so uncertain creation remains removable through the exact key.
-        const preparing = Object.freeze({ path: target, key, revision, state: "uncertain" as const });
+        const preparing = Object.freeze({ path: target, key, revision, metadata, state: "uncertain" as const });
         trees.set(target, preparing);
         try { await read({ kind: "prepareTree", revision, key }); }
         catch {
@@ -134,7 +137,7 @@ export function createMainWorkspaceGit<Owner extends { rootTodoId: number } = Wo
         // Removal may have taken ownership while preparation waited on the shared queue.
         // Never turn its uncertain cleanup evidence back into a usable tree.
         if (trees.get(target) !== preparing) throw Error("private scratch preparation superseded");
-        trees.set(target, Object.freeze({ path: target, key, revision, state: "ready" }));
+        trees.set(target, Object.freeze({ path: target, key, revision, metadata, state: "ready" }));
         return { path: target };
       } catch { return { error: "private scratch preparation unavailable" }; }
     },

@@ -474,7 +474,12 @@ describe("held-out (AC 1.10.1, 1.10.2, 1.10.4)", () => {
       suite: mkSuite(),
       seeWhen: (c) => c.argv[0] === "held-run" && existsSync(join(c.cwd, "src.ts")) && existsSync(join(c.cwd, "suite.test.ts")) && !existsSync(join(c.cwd, "tests/own.test.ts")),
     });
+    const creations:unknown[]=[];const add=g.deps.git.worktreeAdd;
+    g.deps.git.worktreeAdd=(...args)=>{creations.push(args[4]);return add(...args);};
     const v = await verify(input(r, g), g.deps);
+    expect(creations[0]).toEqual({purpose:'verification-public',reviewedOrderId:input(r,g).orderId});
+    expect(creations.slice(1).every((m:any)=>m?.purpose==='held-out')).toBe(true);
+    expect(creations.length).toBeGreaterThan(1);
     expect(v.result).toBe("pass");
     expect(v.required).toContain("heldout");
     const held = g.calls.filter((c) => c.argv[0] === "held-run");
@@ -701,7 +706,12 @@ describe("reproduction (T22)", () => {
   test("a fix with a regression test: pass with a reproduced item, before the review; the reviewer sees the cause; no worktree is left", async () => {
     const r = bugRepo();
     const { g } = realRig();
+    const creations:unknown[]=[];const add=g.deps.git.worktreeAdd;
+    g.deps.git.worktreeAdd=(...args)=>{creations.push(args[4]);return add(...args);};
     const v = await verify(bugInput(r, g), g.deps);
+    expect(creations[0]).toEqual({purpose:'verification-public',reviewedOrderId:bugInput(r,g).orderId});
+    expect(creations.slice(1).every((m:any)=>m?.purpose==='reproduction')).toBe(true);
+    expect(creations.length).toBeGreaterThan(1);
     expect(v.result).toBe("pass");
     expect(v.required).toContain("reproduction");
     const names = v.evidence.map((e) => `${e.kind}:${e.name}`);

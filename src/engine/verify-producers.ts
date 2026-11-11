@@ -174,7 +174,7 @@ function heldOutProducer(d: ProducerDeps & { heldOut: NonNullable<ProducerDeps["
     if (!suite) return { evidence: [] }; // no suite: the profile would not have asked for it; nothing to prove
     const root = join(ctx.cfg.heldOut.root, HELD_OUT_WORK);
     const key = `ho-${ctx.input.orderId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 24) || "x"}-${Date.now().toString(36)}${(++heldSeq).toString(36)}`;
-    const made = await d.git.worktreeAdd(ctx.input.repoFolder, ctx.baseSha, root, key);
+    const made = await d.git.worktreeAdd(ctx.input.repoFolder, ctx.baseSha, root, key, {purpose: 'held-out'});
     if ("error" in made) return unavailable(`held-out: cannot make the worktree: ${made.error}`);
     ctx.registerWorktree(made.path);
     try {

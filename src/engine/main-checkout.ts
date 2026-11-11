@@ -1,6 +1,6 @@
 // W8 private checkout adapter. Host Git sees only canonical/engine-owned repositories and bounded
 // bundles; every Git operation that opens the private checkout crosses the isolated executor.
-import { makeMainCheckoutStorage, exportPinnedCanonicalSource, preflightCanonicalRepository, isSha, within, absolute, exists, directory, empty, ordinaryFile } from "./main-checkout-storage";
+import { allocateNeutralSdkDirectory, makeMainCheckoutStorage, exportPinnedCanonicalSource, preflightCanonicalRepository, isSha, within, absolute, exists, directory, empty, ordinaryFile } from "./main-checkout-storage";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -412,7 +412,7 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
       current(workspace); const p = await ownership(workspace);
       if (!["lead", "planner", "reviewer", "implementer"].includes(role)) throw new Error("invalid workspace helper role");
       await ensureDirectory(p.sdkRoot);
-      return mkdtemp(join(p.sdkRoot, `${workspace.generation}-${role}-`));
+      return (await allocateNeutralSdkDirectory(p.sdkRoot, `${workspace.generation}-${role}-`)).path;
     },
   };
 }

@@ -1,5 +1,6 @@
+import {createMainWorkspaceReviewSource,type WorkspaceReviewServices,type WorkspaceReviewCapability} from './main-workspace-review-source';
 // Atomic composition of the confined main-workspace services. No SDK is started here.
-import { join, isAbsolute, resolve, sep } from 'node:path';
+import { dirname, join, isAbsolute, resolve, sep } from 'node:path';
 import type { NeoConfig } from '../config';
 import type { Order } from '../types';
 import type { MainWorkspace, WorkspaceResourceAttempt } from './main-workspace-types';
@@ -84,6 +85,7 @@ export interface MainWorkspaceRuntimeDeps {
   materializeStagedTree(input: Parameters<WorkspaceSecurityDeps['materializeStagedTree']>[0], lease: WorkspaceOperationLease): ReturnType<WorkspaceSecurityDeps['materializeStagedTree']>;
   handoff: Pick<ManagedWorkspaceHandoffDeps,'store'|'clearContinuity'>;
   helpers: Omit<WorkspaceHelperDeps,'cfg'|'parentOrder'|'sharedBlockedEdits'|'approvedInstructions'>;
+  review?: Omit<WorkspaceReviewServices,'cfg'|'parentOrder'>;
   searchBinary: string;
 }
 const isSha = (s: string) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s);
@@ -222,6 +224,8 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
         finally{clearance=undefined;}
       }};
     facade=makeMainWorkspaceTools(binding,toolsDeps);
+    const reviewer=deps.review?createMainWorkspaceReviewSource({owner:attempt,assertOwner,git,path:owner.path,scratchRoot:input.scratchRoot,projectFolder:owner.projectFolder,sdkParent:dirname(input.sdkCwd),lock:deps.lock,instructionNames:input.instructionNames,instructionDirectories:input.instructionDirectories,limits,gitMaxBytes:verifyCfg.gitMaxBytes,services:{...deps.review,cfg,parentOrder:order}}):undefined;
+    const reviewCapability:WorkspaceReviewCapability=reviewer?.capability??{kind:'unavailable',reason:'Review services unavailable'};
     let draining:Promise<void>|undefined, disposing:Promise<void>|undefined;
     function drain(mode:'complete'|'abort'='complete') {
       closing=true;if(mode==='abort'){abort.abort();handoff!.revoke();void facade!.abortAndDrain();}
@@ -235,7 +239,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       try{return await executor.run(argv,options);}finally{await refresh();}
     };
     return Object.freeze({binding,owner,startSha,baseline:publishedBaseline,frozen,runDeps,git:git.git,commitFinishGit,files:files.files,
-      policyAtHead:git.policyAtHead,run,readPlan,planFileFacts,changeFacts,provenance,handoff,refresh,drain,
-      dispose:()=>disposing??=(async()=>{await drain('abort');disposed=true;facts=undefined;files.invalidate();})()});
+      reviewCapability,policyAtHead:git.policyAtHead,run,readPlan,planFileFacts,changeFacts,provenance,handoff,refresh,drain,
+      dispose:()=>disposing??=(async()=>{await reviewer?.closeAndDrain();await drain('abort');disposed=true;facts=undefined;files.invalidate();})()});
   }catch(error){await facade?.abortAndDrain();handoff?.revoke();await handoff?.drain();files.invalidate();disposed=true;throw error;}
 }

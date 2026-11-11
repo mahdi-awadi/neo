@@ -167,3 +167,76 @@ test('publishes the same readonly provenance and plan facts, preserving finalizi
  await runtime.dispose();expect(()=>runtime.changeFacts.head(f.root)).toThrow();await expect(runtime.provenance.source.head(f.root)).rejects.toThrow();
  }finally{f.cleanup();}
 });
+
+import {services as reviewServices,reviewConfig,request as reviewRequest} from './fixtures/workspace-review/services';
+import {readdirSync,existsSync} from 'node:fs';
+test('actual runtime reviews classified B after cached model drain and waits for later child cleanup',async()=>{
+ const f=fixture();let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+ try {
+  f.input.cfg={...reviewConfig,parallel:{tools:{}}} as any;
+  const s=reviewServices({...f.input.leadOrder,folder:f.canonical},f.cwd,async(client,options)=>{
+   expect(options.tools).toEqual([]);expect(options.settingSources).toEqual([]);expect(options.model).toBe('claude-opus-5-5');
+   expect(JSON.stringify(await client.callTool({name:'workspace_read',arguments:{path:'sentinel.txt'}}))).toContain('B sentinel');
+   expect(JSON.stringify(await client.callTool({name:'workspace_search',arguments:{pattern:'B sentinel'}}))).toContain('sentinel.txt');
+   await client.callTool({name:'review',arguments:{deficiencies:[]}});entered();await gate;
+  });f.deps.review=s.value;
+  const runtime=await makeMainWorkspaceRuntime(f.input,f.deps);
+  const b=await runtime.git.worktreeAdd(f.root,'b'.repeat(40),DEFAULT_VERIFY_CFG.worktreeRoot,'B',{purpose:'verification-public',reviewedOrderId:'lead'});if('error'in b)throw Error(b.error);
+  mkdirSync(b.path,{recursive:true,mode:0o700});writeFileSync(join(b.path,'sentinel.txt'),'B sentinel');writeFileSync(join(b.path,'CLAUDE.md'),'B rules');writeFileSync(join(b.path,'plan.md'),'B plan');
+  await runtime.drain();f.row.state='finalizing';
+  if(runtime.reviewCapability.kind!=='available')throw Error('missing review');const reviewing=runtime.reviewCapability.review(reviewRequest('lead',b.path));await ready;
+  expect(f.context()!.snapshotFs.read(join(f.root,'CLAUDE.md'),100)?.toString()).toBe('instruction');
+  expect(s.searches[0].opts.cwd).toBe(s.calls[0].options.cwd);expect(s.calls[0].options.cwd).not.toBe(b.path);
+  let disposed=false;const dispose=runtime.dispose().then(()=>{disposed=true;});await Promise.resolve();expect(disposed).toBe(false);release();
+  expect((await reviewing).error).toBeDefined();await dispose;expect(existsSync(s.calls[0].options.cwd)).toBe(false);expect(s.events).toContain('unregister');
+ }finally{release?.();f.cleanup();}
+});
+test('actual runtime refuses finalizing before model drain, wrong tree class, and held budget before allocation',async()=>{
+ const f=fixture();try {
+  f.input.cfg={...reviewConfig,parallel:{tools:{}}} as any;const s=reviewServices({...f.input.leadOrder,folder:f.canonical},f.cwd,async()=>{});f.deps.review=s.value;
+  const runtime=await makeMainWorkspaceRuntime(f.input,f.deps);if(runtime.reviewCapability.kind!=='available')throw Error('missing review');
+  for(const metadata of [{purpose:'reproduction' as const},{purpose:'held-out' as const},undefined,{purpose:'verification-public' as const,reviewedOrderId:'other'}]){
+   const b=await runtime.git.worktreeAdd(f.root,SHA,DEFAULT_VERIFY_CFG.worktreeRoot,'B',metadata);if('error'in b)throw Error(b.error);expect((await runtime.reviewCapability.review(reviewRequest('lead',b.path))).error).toBeDefined();
+  }
+  const b=await runtime.git.worktreeAdd(f.root,SHA,DEFAULT_VERIFY_CFG.worktreeRoot,'B',{purpose:'verification-public',reviewedOrderId:'lead'});if('error'in b)throw Error(b.error);
+  f.row.state='finalizing';expect((await runtime.reviewCapability.review(reviewRequest('lead',b.path))).error).toBeDefined();f.row.state='running';
+  const before=readdirSync(join(f.cwd,'..'));s.hold();expect((await runtime.reviewCapability.review(reviewRequest('lead',b.path))).error).toBeDefined();expect(readdirSync(join(f.cwd,'..'))).toEqual(before);expect(s.calls).toHaveLength(0);await runtime.dispose();
+ }finally{f.cleanup();}
+});
+
+for(const failure of ['none','owner','instructions','cleanup','unregister'] as const)test(`concrete runtime review observes public B instructions and fails closed for ${failure}`,async()=>{
+ const f=fixture();try{
+  f.input.cfg={...reviewConfig,parallel:{tools:{}}} as any;let publicPath='';
+  const s=reviewServices({...f.input.leadOrder,folder:f.canonical},f.cwd,async(client,options)=>{
+   await client.callTool({name:'review',arguments:{deficiencies:[]}});
+   if(failure==='owner')f.row.generation++;
+   if(failure==='instructions')writeFileSync(join(publicPath,'CLAUDE.md'),'late B mutation');
+   if(failure==='cleanup'){const {renameSync}=await import('node:fs');renameSync(options.cwd,options.cwd+'-original');mkdirSync(options.cwd,{mode:0o700});}
+  });if(failure==='unregister')s.value.register=()=>()=>{throw Error('registry unavailable');};f.deps.review=s.value;
+  const runtime=await makeMainWorkspaceRuntime(f.input,f.deps);const tree=await runtime.git.worktreeAdd(f.root,'b'.repeat(40),DEFAULT_VERIFY_CFG.worktreeRoot,'B',{purpose:'verification-public',reviewedOrderId:'lead'});if('error'in tree)throw Error(tree.error);publicPath=tree.path;
+  mkdirSync(tree.path,{recursive:true,mode:0o700});writeFileSync(join(tree.path,'CLAUDE.md'),'initial B rules');writeFileSync(join(tree.path,'plan.md'),'B plan');
+  if(runtime.reviewCapability.kind!=='available')throw Error('missing');const result=await runtime.reviewCapability.review(reviewRequest('lead',tree.path));
+  if(failure==='none'){expect(result).toMatchObject({called:true,deficiencies:[]});expect(result.error).toBeUndefined();expect(f.context()!.snapshotFs.read(join(f.root,'CLAUDE.md'),100)?.toString()).toBe('instruction');}else expect(result.error).toBeDefined();
+  if(failure==='cleanup'||failure==='unregister')await expect(runtime.dispose()).rejects.toThrow('cleanup uncertain');else await runtime.dispose();
+ }finally{f.cleanup();}
+});
+test('concrete review retries get independent instruction observers, views and neutral directories',async()=>{
+ const f=fixture();try{
+  f.input.cfg={...reviewConfig,parallel:{tools:{}},verify:{review:{...reviewConfig.verify!.review,attempts:2}}} as any;let attempt=0;
+  const s=reviewServices({...f.input.leadOrder,folder:f.canonical},f.cwd,async client=>{if(++attempt===2)await client.callTool({name:'review',arguments:{deficiencies:[]}});});f.deps.review=s.value;
+  const runtime=await makeMainWorkspaceRuntime(f.input,f.deps);const tree=await runtime.git.worktreeAdd(f.root,SHA,DEFAULT_VERIFY_CFG.worktreeRoot,'B',{purpose:'verification-public',reviewedOrderId:'lead'});if('error'in tree)throw Error(tree.error);mkdirSync(tree.path,{recursive:true,mode:0o700});writeFileSync(join(tree.path,'CLAUDE.md'),'B');writeFileSync(join(tree.path,'plan.md'),'plan');
+  if(runtime.reviewCapability.kind!=='available')throw Error('missing');expect((await runtime.reviewCapability.review(reviewRequest('lead',tree.path))).error).toBeUndefined();expect(s.calls).toHaveLength(2);expect(s.calls[0].options.cwd).not.toBe(s.calls[1].options.cwd);for(const call of s.calls)expect(existsSync(call.options.cwd)).toBe(false);await runtime.dispose();
+ }finally{f.cleanup();}
+});
+
+for(const tool of ['search','fetch'] as const)test(`review disposal interrupts governed ${tool} and waits before owner teardown`,async()=>{
+ const f=fixture();let entered!:()=>void,release!:()=>void;const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);let cancelled=false;
+ try{
+  f.input.cfg={...reviewConfig,parallel:{tools:{}}} as any;
+  const s=reviewServices({...f.input.leadOrder,folder:f.canonical},f.cwd,async client=>{await client.callTool({name:'review',arguments:{deficiencies:[]}});await client.callTool(tool==='search'?{name:'workspace_search',arguments:{pattern:'B'}}:{name:'workspace_fetch',arguments:{url:'https://example.com/public'}});});
+  const blocked=async(_argv:string[],opts:any)=>{entered();opts.signal.addEventListener('abort',()=>{cancelled=true;},{once:true});await gate;return {stdout:'',stderr:'',exit:1,timedOut:false,truncated:false,durationMs:0};};
+  if(tool==='search')s.value.searchRun=blocked;else{s.value.fetchPolicy={assertAllowed:()=>{},authorize:async()=>{},lookup:async()=>[{address:'93.184.216.34',family:4}]};s.value.fetchTransport.run=blocked;}
+  f.deps.review=s.value;const runtime=await makeMainWorkspaceRuntime(f.input,f.deps);const tree=await runtime.git.worktreeAdd(f.root,SHA,DEFAULT_VERIFY_CFG.worktreeRoot,'B',{purpose:'verification-public',reviewedOrderId:'lead'});if('error'in tree)throw Error(tree.error);mkdirSync(tree.path,{recursive:true,mode:0o700});writeFileSync(join(tree.path,'CLAUDE.md'),'B');writeFileSync(join(tree.path,'plan.md'),'B');
+  if(runtime.reviewCapability.kind!=='available')throw Error('missing');const reviewing=runtime.reviewCapability.review(reviewRequest('lead',tree.path));await ready;let disposed=false;const dispose=runtime.dispose().then(()=>{disposed=true;});await new Promise(r=>setImmediate(r));expect(cancelled).toBe(true);expect(disposed).toBe(false);release();expect((await reviewing).error).toBeDefined();await dispose;expect(existsSync(s.calls[0].options.cwd)).toBe(false);
+ }finally{release?.();f.cleanup();}
+});
