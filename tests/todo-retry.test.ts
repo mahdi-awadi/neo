@@ -51,7 +51,8 @@ function setup(opts: { onFailure?: "continue" | "pause"; lanes?: boolean } = {})
     onFailure: () => opts.onFailure ?? "continue",
     retryBackoffMs: () => LADDER,
     ...(opts.lanes ? { lanes: () => ({ ...DEFAULT_LANES_CFG, enabled: true }) } : {}),
-    dispatchOpts: { start: start as never, now: () => clock.t },
+    // A resumed session needs a measured small context, like a real one; otherwise the transition gate holds the run.
+    dispatchOpts: { start: start as never, now: () => clock.t, signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }) },
   });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
   const folder = join(root, "eticket-v3");

@@ -134,6 +134,8 @@ test("an idle session resumed by an operator message gets the frame in front of 
   await handleMessage("resume please", 5, {
     cfg, ledger: r.ledger, registry: r.registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: 0.2 }), trust: openTrustStore(":memory:"),
     reply: () => {}, askApproval: async () => "allow" as const, notes: r.notes, start,
+    // A real resumed session has a measured small context; without one the transition gate holds the run.
+    signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }),
   });
   expect(task.startsWith(LIVE_FRAME_HEAD)).toBe(true);
   expect(task).toContain("resume please");

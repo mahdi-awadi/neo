@@ -314,7 +314,8 @@ test("a resume that throws before the run starts leaves no cause delivered (thre
   await tick();
   const id = h.registry.list()[0]!.id;
   h.registry.setFocus(7, id, "pinned");
-  const deps = { ...h.deps, reply: (_c: number, t: string) => { if (t.startsWith("↩︎ resuming")) throw new Error("channel down"); h.sent.push(t); } };
+  // The resumed session needs a measured small context, like a real one; otherwise the transition gate holds the run.
+  const deps = { ...h.deps, signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }), reply: (_c: number, t: string) => { if (t.startsWith("↩︎ resuming")) throw new Error("channel down"); h.sent.push(t); } };
   const c = inbound(h, "again");
   await expect(handleMessage("again", 7, deps, "neo", c)).rejects.toThrow("channel down");
   expect(h.registry.causeOf(id)).toBeUndefined();

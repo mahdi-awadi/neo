@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { hostEnvAt, secretTargets } from "../tools/security/guard";
 
 const bash = (command: string) => secretTargets("Bash", { command });
@@ -210,7 +210,8 @@ test("a private key in a .ssh folder is a secret whatever its name; its public f
 // 2026-10-30 (ADR-0070, note #570, decision #74622e42): an allowed key may be the IDENTITY of
 // ssh/scp in its allowed project folder; every read of it stays blocked, everywhere.
 describe("security guard: an allowed ssh identity", () => {
-  const KEY = "/root/.ssh/prod_server_key";
+  // The guard expands `~` with the real home directory, so the allowed key lives there too (not a fixed /root).
+  const KEY = join(homedir(), ".ssh/prod_server_key");
   const allow = [{ key: KEY, cwd: "/home/prod-ops" }];
   const sh = (command: string, cwd = "/home/prod-ops", sshIdentities = allow) =>
     secretTargets("Bash", { command }, { cwd, hostEnv: "dev", sshIdentities });

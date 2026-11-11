@@ -54,7 +54,10 @@ function producerRig() {
     head: "a".repeat(40), baseSha: "b".repeat(40), worktree: "/absent/tree", touched: ["a.ts", "deleted.ts"], diff: "", findings: [], evidence: [],
     exec: async (kind: string, name: string) => { events.push("exec"); return {kind, name, ok: true, source: "engine", exit: 0}; },
   } as unknown as ProducerCtx;
-  const deps: ProducerDeps = { files, git: {worktreeAdd: async () => ({path: "/absent/held"}), diff: async () => "", worktreeRemove: async () => {events.push("remove-tree"); return true;}} as unknown as VerifyDeps["git"] };
+  const git = {worktreeAdd: async () => ({path: "/absent/held"}), diff: async () => "", worktreeRemove: async () => {events.push("remove-tree"); return true;}} as unknown as VerifyDeps["git"];
+  // The engine's ctx owns tree bookkeeping: producers register a tree they made and release it (removal) when done.
+  Object.assign(ctx, { registerWorktree: () => {}, release: async (path: string) => { await git.worktreeRemove("/absent/private", path); } });
+  const deps: ProducerDeps = { files, git };
   return {events, files, ctx, deps};
 }
 

@@ -65,7 +65,7 @@ function setup(opts: { progressMs?: number } = {}) {
   const files: string[] = [];
   const posts: Array<{ id: string; project?: string; folder?: string; ref?: string }> = [];
   const { runs, start } = fakeRuns();
-  const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, root } });
+  const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: { start: start as never, root, signals: () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 }) } }); // measured small context: the transition gate holds unmeasured resumes
   const pipeline: PipelineDeps = {
     cfg,
     ledger,

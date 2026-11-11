@@ -170,7 +170,9 @@ describe("the hint in dispatchToProject", () => {
     const existing = d.registry.add(prior, 0);
     d.registry.setSdkSessionId(existing.id, "sdk-existing");
     d.registry.setStatus(existing.id, "idle");
-    await dispatchToProject("waselni", BRIEF, d, 99, { start: start as never, now: () => 1, root });
+    // A real resumed session has a measured small context; without one the transition gate holds the run.
+    const signals = () => ({ occupancy: 0.1, contextTokens: 50_000, turns: 1, ageMs: 0, idleMs: 0 });
+    await dispatchToProject("waselni", BRIEF, d, 99, { start: start as never, now: () => 1, root, signals });
     expect(tasks.at(-1)).not.toContain("Ask tools_for");
   });
 
