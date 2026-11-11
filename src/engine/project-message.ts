@@ -91,6 +91,8 @@ export async function sendProjectMessage(
       ? `delivered to ${project}: its idle session woke with your message (its replies go to the operator's stream, not back to you)`
       : held
         ? `delivered to ${project}: it was held in a ${held.kind === "rate_limit" ? "limit wait" : "API retry wait"} — your message starts a turn now`
+        : out.kind === "joined"
+          ? `delivered to ${project}: it is handing off its context; the fresh session starts with your message`
         : out.midTurn
           ? `delivered to ${project}: it sees your message at its next step`
           : `delivered to ${project}: it runs your message after its current turn`;

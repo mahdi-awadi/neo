@@ -875,7 +875,7 @@ test("no memory snapshot: a leftover memory/MEMORY.md is never injected into the
   expect(seenTask).toBe("continue the work");
 });
 
-test("a second message during a slow pre-resume handoff is queued, not a double-resume", async () => {
+test("a second message during a slow pre-resume handoff joins the one resume, not a double-resume", async () => {
   const dir = scratch();
   const f = fakeStart();
   const h = harness({ start: f.start });
@@ -895,8 +895,10 @@ test("a second message during a slow pre-resume handoff is queued, not a double-
     releaseHandoff = res;
   });
   let startCount = 0;
+  const tasks: string[] = [];
   const countingStart: typeof f.start = (o, hn, d) => {
     startCount++;
+    tasks.push(o.task);
     return f.start(o, hn, d);
   };
   const base = {
@@ -912,13 +914,16 @@ test("a second message during a slow pre-resume handoff is queued, not a double-
   await new Promise((r) => setTimeout(r, 0)); // let it reach the await
   await handleMessage("second message while resuming", 4, base);
 
-  expect(h.replies.some((r) => r.toLowerCase().includes("reopening"))).toBe(true);
+  expect(h.replies.some((r) => r.includes("fresh session gets this too"))).toBe(true);
+  expect(h.replies.some((r) => r.toLowerCase().includes("try again") || r.includes("send that again"))).toBe(false);
   expect(startCount).toBe(0); // no start yet — still blocked on handoff
 
   releaseHandoff();
   await first;
   await new Promise((r) => setTimeout(r, 0));
   expect(startCount).toBe(1); // exactly one start, once the handoff released
+  expect(tasks[0]).toContain("continue please");
+  expect(tasks[0]).toContain("second message while resuming");
 });
 
 test("post-completion handoff fires when the finished session is fat", async () => {
@@ -1973,4 +1978,77 @@ test('a failed idle resume startup restores SDK identity and focus while releasi
  const deps={...h.base,start:()=>{throw Error('SDK startup unavailable');}};
  await expect(handleMessage('continue',1,deps)).rejects.toThrow('SDK startup unavailable');
  expect(h.registry.get(s.id)).toBe(s);expect(s.status).toBe('idle');expect(s.sdkSessionId).toBe('old-sdk');expect(h.registry.getFocus(1)?.session).toBe(s);expect(h.admission.hostRuns()).toBe(0);
+});
+
+test("with launch admission wired, a message during the settle handoff goes straight into the fresh session", async () => {
+  const dir = gitScratch();
+  const { f, h, base } = sweetHarness(0.7);
+  const admission = createQueueMainWorkspace({ ledger: h.ledger, registry: h.registry, cfg: readParallelCfg({}, () => {}), now: () => 10,
+    facts: (t) => ({ project: t.project, projectFolder: t.folder, configuredSlots: 2, hostCap: 3, provider: "subscription", gitAvailable: true, sealedProfileAvailable: true, localExecutorAvailable: true, checkImageLocal: true, dockerAvailable: true, frozenChecksAvailable: true }) });
+  let release!: () => void;
+  const slow = new Promise<void>((r) => (release = r));
+  const replies: string[] = [];
+  const b = {
+    ...base,
+    admission,
+    reply: (_c: number, t: string) => void replies.push(t),
+    handoff: async (s: { id: string; order: { folder: string } }) => {
+      await slow;
+      h.registry.setSdkSessionId(s.id, "");
+      h.ledger.clearSessionsFor(s.order.folder);
+    },
+  } as typeof base;
+  await handleMessage(`/open ${dir} work`, 9, b);
+  h.registry.setFocus(9, h.registry.list()[0].id, "pinned");
+  f.runs[0].h.onTurnComplete?.(ok("s1"));
+  f.runs[0].h.onSettled?.();
+  f.runs[0].finish(ok("s1"));
+  await tick();
+  const sent = handleMessage("next thing", 9, b);
+  await tick();
+  release();
+  await sent;
+  for (let i = 0; i < 10; i++) await tick();
+  expect(replies.filter((r) => r.includes("held") || r.includes("not delivered"))).toEqual([]);
+  expect(f.runs).toHaveLength(2);
+  expect(f.runs[1].resume).toBeUndefined();
+  expect(f.runs[1].task).toContain("next thing");
+});
+
+test("with launch admission wired, every message sent during the settle handoff lands in the one fresh session, in order", async () => {
+  const dir = gitScratch();
+  const { f, h, base } = sweetHarness(0.7);
+  const admission = createQueueMainWorkspace({ ledger: h.ledger, registry: h.registry, cfg: readParallelCfg({}, () => {}), now: () => 10,
+    facts: (t) => ({ project: t.project, projectFolder: t.folder, configuredSlots: 2, hostCap: 3, provider: "subscription", gitAvailable: true, sealedProfileAvailable: true, localExecutorAvailable: true, checkImageLocal: true, dockerAvailable: true, frozenChecksAvailable: true }) });
+  let release!: () => void;
+  const slow = new Promise<void>((r) => (release = r));
+  const replies: string[] = [];
+  const b = {
+    ...base,
+    admission,
+    reply: (_c: number, t: string) => void replies.push(t),
+    handoff: async (s: { id: string; order: { folder: string } }) => {
+      await slow;
+      h.registry.setSdkSessionId(s.id, "");
+      h.ledger.clearSessionsFor(s.order.folder);
+    },
+  } as typeof base;
+  await handleMessage(`/open ${dir} work`, 9, b);
+  h.registry.setFocus(9, h.registry.list()[0].id, "pinned");
+  f.runs[0].h.onTurnComplete?.(ok("s1"));
+  f.runs[0].h.onSettled?.();
+  f.runs[0].finish(ok("s1"));
+  await tick();
+  const first = handleMessage("first words", 9, b);
+  await tick();
+  await handleMessage("second words", 9, b);
+  release();
+  await first;
+  for (let i = 0; i < 10; i++) await tick();
+  expect(replies.some((r) => r.includes("handing off") && r.includes("will follow"))).toBe(true);
+  expect(replies.filter((r) => r.includes("held") || r.includes("send that again"))).toEqual([]);
+  expect(f.runs).toHaveLength(2);
+  const got = [f.runs[1].task, ...f.runs[1].followUps.map((x: unknown) => String(typeof x === "string" ? x : (x as { text?: string }).text ?? x))].join("\n");
+  expect(got.indexOf("first words")).toBeGreaterThanOrEqual(0);
+  expect(got.indexOf("second words")).toBeGreaterThan(got.indexOf("first words"));
 });

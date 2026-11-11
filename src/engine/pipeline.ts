@@ -101,6 +101,9 @@ type StartFn = (order: Order, handlers: RunHandlers, deps?: RunDeps) => SessionR
 // a second inbound message during that window sees status "running" + no control and takes
 // the SAME idle-resume branch again, starting a second concurrent resume of the same entry.
 const resuming = new Set<string>();
+// Operator words for a session whose resume is waiting out a context handoff, keyed by registry id:
+// the resume adds them to the fresh session's brief (or as follow-ups once it is live).
+const joinable = new Map<string, string[]>();
 
 // Registry id → a promise that settles once that entry's current run has ENDED and its completion
 // bookkeeping ran (including starting any context handoff). A message that finds the run's channel
@@ -464,6 +467,10 @@ export async function handleMessage(
       },
     });
     if (out.kind === "steered") await warn();
+    if (out.kind === "joined") {
+      await deps.reply(chatId, `↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`, undefined, undefined, { kind: "ack" });
+      return null;
+    }
     if (out.kind === "refused") {
       await deps.reply(chatId, out.text);
       return null;
@@ -516,6 +523,7 @@ export async function handleMessage(
     const out=await deliverToSession(existing,parsed.task,chatId,deps,cause,{now,start,deliver,beforeResume:warn});
     if(out.kind==='resumed')return out.run;
     if(out.kind==='steered'){await warn();return null;}
+    if(out.kind==='joined'){await deps.reply(chatId,`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`,undefined,undefined,{kind:'ack'});return null;}
     await deps.reply(chatId,out.kind==='refused'?out.text:'⏸ worker transition held — the existing session and focus are preserved');
     return null;
   }
@@ -606,6 +614,8 @@ export type DeliverOutcome =
   | { kind: "held"; live: SessionInfo }
   | { kind: "closing" }
   | { kind: "reopening"; live: SessionInfo }
+  /** Added to a resume that is waiting out the folder's context handoff: the fresh session gets it too. */
+  | { kind: "joined"; live: SessionInfo }
   /** A customer session (ADR-0093): operator input never goes into it. Nothing was delivered, resumed or started. */
   | { kind: "refused"; text: string };
 
@@ -689,7 +699,11 @@ export async function deliverToSession(
     return { kind: "steered", live, midTurn: control.steersMidTurn === true };
   }
   // Idle/ended project — resume the SAME registry entry, carrying its sdk session id.
+  const joining = joinable.get(live.id);
+  if (joining) { joining.push(text.trim()); return { kind: "joined", live }; }
   if (resuming.has(live.id)) return { kind: "reopening", live };
+  // The run ended but its context handoff is still writing the note: the resume below waits for it.
+  if (handoffInFlight(live.order.folder)) await hooks.closingNotice?.(live.name, "is handing off its context");
   const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
@@ -736,14 +750,23 @@ async function resumeSession(
 ): Promise<SessionRun | null> {
   const { registry, ledger } = deps;
   if(resuming.has(live.id)||registry.get(live.id)!==live)return null;
-  const admitted=claimInteractive(deps,live.order.folder,live);
-  if(admitted&&'wait'in admitted)return null;
+  let admitted:ReturnType<typeof claimInteractive>;
   let transferred=false, marked=false;
   const resumed: Order = { ...live.order, id: crypto.randomUUID(), task: typeof task === "string" ? task : "", createdAt: now() };
   // Guard BEFORE the first await: anything arriving meanwhile (a second operator message, a
-  // dispatcher wake) must see this entry as reopening, never resume it a second time.
+  // dispatcher wake) must see this entry as reopening, never resume it a second time. Operator
+  // words that arrive meanwhile join this resume (`joinable`) instead of being turned away.
   resuming.add(live.id);
+  const joined: string[] = [];
+  joinable.set(live.id, joined);
   try {
+    // A settle handoff keeps the ended run's admission slot until its note is written, so claiming
+    // first would refuse the operator's own message (canonical_pool_active). Wait the handoff out,
+    // then claim: the message goes straight into the fresh session the handoff prepared.
+    if (handoffInFlight(live.order.folder)) await awaitHandoff(live.order.folder);
+    if (registry.get(live.id)!==live) return null;
+    admitted=claimInteractive(deps,live.order.folder,live);
+    if(admitted&&'wait'in admitted){admitted=undefined;return null;}
     await beforeResume?.();
     const targetDeps = runConfigFor(live.id, registry, deps, chatId, "", resumed.id, orderSize);
     // Resume only under the SDK that minted the id — after `/sdk claude` a Codex thread id (or
@@ -754,6 +777,7 @@ async function resumeSession(
       : { resumeId: "", idleMs: 0 };
     if (gate.held) return null;
     if (typeof task === "function") resumed.task = task();
+    if (joined.length) resumed.task = [resumed.task, ...joined.splice(0)].filter(Boolean).join("\n\n");
     ledger.recordOrder(resumed, cause ? { cause } : undefined);
     recordRunHeads.start(ledger, resumed.id, resumed.folder);
     if(registry.get(live.id)!==live||deps.lifecycle?.draining())return null;
@@ -777,13 +801,19 @@ async function resumeSession(
       admitted,
     );
     transferred=true;
+    // Words that joined after the brief was built reach the now-live session as follow-ups.
+    joinable.delete(live.id);
+    for (const words of joined.splice(0)) registry.getControl(live.id)?.followUp(words, "steer", cause);
     // The company is live again: hand it any dispatch result turned away while it was reopening.
     if (live.id === registry.getDefault()?.id) faults.contain("pipeline.flushDispatcherInbox", () => flushDispatcherInbox(ledger, liveCompanyLink(registry, deps.lifecycle), now()));
     return run;
   } finally {
+    if (joinable.get(live.id) === joined) joinable.delete(live.id);
+    // The resume did not happen: words that joined it are never dropped silently.
+    if (!transferred && joined.length) void deps.reply(chatId, `⚠️ not delivered to ${live.name} — please send again: "${joined.splice(0).join(" / ").slice(0, 300)}"`, live.name, "alert");
     if(!transferred){
       if(marked&&registry.get(live.id)===live)registry.setStatus(live.id,'idle');
-      if(admitted)deps.admission!.releaseCanonical(admitted);
+      if(admitted&&!('wait'in admitted))deps.admission!.releaseCanonical(admitted);
     }
     resuming.delete(live.id);
   }
