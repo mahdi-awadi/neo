@@ -214,7 +214,7 @@ describe("replayToolDeps (R.4)", () => {
     }
   });
   test("the side-effect deps are gone", () => {
-    for (const k of ["notes", "projectMessage", "sendFile", "postPlan", "editPlan", "todo", "postDecision", "companyFolder", "governor"]) expect(out[k]).toBeUndefined();
+    for (const k of ["mainWorkspaceRuntime", "notes", "projectMessage", "sendFile", "postPlan", "editPlan", "todo", "postDecision", "companyFolder", "governor"]) expect(out[k]).toBeUndefined();
   });
   test("escalations are denied and counted", async () => {
     const before = s.interventions;

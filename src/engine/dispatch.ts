@@ -1,3 +1,11 @@
+import type { PreparedMainWorkspace } from './main-workspace';
+import type { BoundWorkspaceAttempt, TodoAttempt, FinalizationResult } from './main-workspace-types';
+import type { MainWorkspaceRuntimeDeps, MainWorkspaceWatchContext, makeMainWorkspaceRuntime } from './main-workspace-runtime';
+import { parseDiff } from './diff-lint';
+import { assertMainWorkspaceLaunch } from './main-workspace-profile';
+import { makeWarmWorkspaceHandoff } from './main-workspace-handoff';
+import type { ExistingWorkspaceHandler } from './main-workspace-tools';
+import type { WorkspaceVerificationRef } from './workspace-verification';
 // The `dispatch` tool — given ONLY to the default project ("the company"). It lets the
 // chief-of-staff open one of the operator's projects and run a self-contained brief in it, as a
 // tracked, governed Neo sub-project (registry → dashboard, escalations → operator, metered),
@@ -133,7 +141,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { canResumeWith } from "./sdk-choice";
 import { createPlanWatch } from "./plan-watch";
 import { commitFinishLine, createCommitFinish, readRunBaseline, realCommitFinishGit, type BaselineRead, type CommitFinishCfg, type RunBaseline } from "./commit-finish";
-import { applyPlanAction, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
+import { applyPlanAction, reviewHash, offerPlanFile, onRunEndPlans, changedPlanFiles, headSha, planDepsFrom, planState, DEFAULT_PLANS_CFG, type PlanDeps, type PlanRun, type PlansCfg, type PostPlan, type EditPlanCard } from "./plans";
 import { supportsRunConfigField } from "./model-resolver";
 import { formatToolsReply, type Catalogue } from "./tools-catalogue";
 import type { TaskHistory } from "./history/index";
@@ -190,7 +198,16 @@ export interface ReplyMeta {
 }
 
 /** Everything dispatch needs — a structural subset of the pipeline's deps. */
+type MainWorkspaceRuntime = Awaited<ReturnType<typeof makeMainWorkspaceRuntime>>;
+/** Engine-only producer. Construction must seal the complete production composition. */
+export interface DispatchMainWorkspaceRuntimeProducer {
+  create(input: { prepared: PreparedMainWorkspace; order: Order; canonicalFolder: string; workClass: WorkClass;
+    cause?: Cause; parentOrderId?: string; makeWatches: MainWorkspaceRuntimeDeps['makeWatches'] }): Promise<MainWorkspaceRuntime>;
+  /** Proves the hub has the complete confined source resolver before accepting private work. */
+  assertVerificationSource(input: { runtime: MainWorkspaceRuntime; ref: WorkspaceVerificationRef; order: Order; canonicalFolder: string; project: string; mode: 'observe' | 'enforce' }): Promise<void>;
+}
 export interface DispatchDeps {
+  mainWorkspaceRuntime?: DispatchMainWorkspaceRuntimeProducer;
   ledger: Ledger;
   registry: Registry;
   meter: Meter;
@@ -443,6 +460,9 @@ const guardKey = (g: { mode: string } | null): string => g?.mode ?? "none";
  *  failed to start) or `api:<kind>` (the SDK's error kind). Absent on a bad end = the worker reported
  *  failure, or the operator stopped it. */
 export interface TodoEnd {
+  attempt?: TodoAttempt;
+  workspaceSource?: WorkspaceVerificationRef;
+  workspace?: {attempt:BoundWorkspaceAttempt;headSha?:string;dirty?:string[]};
   orderId: string;
   ok: boolean;
   summary: string;
@@ -606,6 +626,8 @@ export interface DispatchHooks {
    *  `continuation` means the run was handed off at a safe checkpoint (ADR-0021): the task is NOT
    *  finished, and this brief continues it in a fresh session. */
   onEnd?: (end: TodoEnd) => void | Promise<void>;
+  /** Runs after durable finalization and every source consumer has settled. Required for private work. */
+  onFinalized?: (attempt: TodoAttempt, result: FinalizationResult) => void | Promise<void>;
   /** After a handoff at the "task done" boundary (ADR-0029): act on what happens next — queue the
    *  continuation, or park it on the decision this run raised — and return the notice's tail
    *  ("continuing as #12"). Absent (no queue): dispatch says it itself. */
@@ -634,6 +656,29 @@ function handoffGuardBase(workClass: WorkClass, customer: boolean, cfg: { govern
   return { restrictedWorkerNetwork: customer, ...(instructionGuardFor({ path: "dispatch", workClass, customer }, cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG) === null ? { instructionFiles: null } : {}) };
 }
 
+/** Shared report/cause domain handlers. Private dispatch supplies confined facts and canonical recording identity. */
+async function workerReport(raw: unknown, ctx: {
+  hub: Pick<VerifyHub,'recordClaim'>; orderId: string; folder: string; frozen: Frozen; mode:'observe'|'enforce'; now():number;
+  head(): string | undefined | Promise<string | undefined>; hasCommit(commit:string): boolean | Promise<boolean>;
+}) {
+  const refuse=(problems:string[])=>({isError:true,content:[{type:'text' as const,text:problems.map(p=>`- ${p}`).join('\n')}]});
+  const normalized=normalizeClaim(raw);if(!normalized.ok)return refuse(normalized.problems);
+  const commit=normalized.claim.ref?.commit;
+  if(commit!==undefined && !await ctx.hasCommit(commit))return refuse([`ref.commit ${commit} is not a commit in this repository`]);
+  ctx.hub.recordClaim(ctx.orderId,ctx.folder,normalized.claim,ctx.now());
+  const checks=ctx.frozen.kind==='frozen'?ctx.frozen.policy.checks.map(c=>c.name):[];
+  return {content:[{type:'text' as const,text:reportReply(normalized.claim,{headSha:await ctx.head(),checks,mode:ctx.mode})}]};
+}
+async function workerCause(raw: unknown, ctx: {
+  check: Parameters<typeof normalizeCause>[1];mode:'observe'|'enforce';head():string|undefined|Promise<string|undefined>;
+  record(cause:Extract<ReturnType<typeof normalizeCause>,{ok:true}>['cause'],head:string|undefined):ReturnType<VerifyHub['recordCause']>;
+}) {
+  const normalized=normalizeCause(raw,ctx.check);
+  if(!normalized.ok)return {isError:true,content:[{type:'text' as const,text:normalized.problems.map(p=>`- ${p}`).join('\n')}]};
+  const row=ctx.record(normalized.cause,await ctx.head());
+  return {content:[{type:'text' as const,text:causeReply(row,{mode:ctx.mode})}]};
+}
+
 // Reserve preparation before the first await without claiming the todo has started.
 // Registry scoping keeps independent engines/test ledgers independent.
 const dispatchPreparing = new WeakMap<DispatchDeps["registry"], Set<string>>();
@@ -644,6 +689,7 @@ export async function dispatchToProject(
   deps: DispatchDeps,
   replyChat: number,
   opts: {
+    mainWorkspace?: PreparedMainWorkspace;
     start?: typeof startOrder;
     run?: RunFn;
     now?: () => number;
@@ -765,6 +811,25 @@ export async function dispatchToProject(
     hooks.onRefused?.("not_found");
     return `No project or desk named "${project}" was found — check the name.`;
   }
+  const prepared = opts.mainWorkspace;
+  if (prepared) {
+    let reason: string | undefined;
+    if (!deps.mainWorkspaceRuntime || typeof deps.mainWorkspaceRuntime.create !== 'function') reason = 'main_workspace_runtime';
+    else if (!hooks.onFinalized || !hooks.onEnd || !hooks.onLaunched) reason = 'main_workspace_lifecycle';
+    else if (replyChat === CUSTOMER_CHAT || replyChat === REPLAY_CHAT || opts.replay || opts.lane || opts.forkFrom || opts.team || (ownWork !== undefined && ownWork !== 'subscription')) reason = 'main_workspace_mode';
+    else {
+      const row = deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId);
+      const todo = deps.ledger.todoById(prepared.currentTodoId);
+      const keys = ['rootTodoId','currentTodoId','generation','projectFolder','path','branch','baseBranch','baseSha','namespace'] as const;
+      if (!row || !todo || todo.folder !== folder || opts.todoId !== row.currentTodoId || row.state !== 'reserved' || row.orderId || row.container || row.nextTodoId !== undefined
+        || prepared.state !== 'reserved' || prepared.orderId || keys.some(key => row[key] !== prepared[key]) || JSON.stringify(row.ports) !== JSON.stringify(prepared.ports)
+        || row.projectFolder !== folder || row.path === folder || row.branch !== `neo/todo-${row.rootTodoId}`) reason = 'main_workspace_identity';
+    }
+    if (reason) {
+      event('dispatch_refused', {folder, data:{project,workClass,reason}});hooks.onRefused?.(reason);
+      return `Not started: private workspace admission refused (${reason}).`;
+    }
+  }
   const replay = opts.replay;
   // A replay is its own kind of run: on the replay chat and in no lane (fail closed, so it can never ride a customer or side path).
   if (replay && (replyChat !== REPLAY_CHAT || opts.lane || opts.forkFrom || opts.team)) {
@@ -877,16 +942,17 @@ export async function dispatchToProject(
   const preparing = dispatchPreparing.get(deps.registry) ?? new Set<string>();
   dispatchPreparing.set(deps.registry, preparing);
   const reservePreparation = !sideKind && !replay;
-  if (reservePreparation && preparing.has(folder)) {
+  const preparationKey = prepared ? `main-workspace:${prepared.rootTodoId}` : folder;
+  if (reservePreparation && preparing.has(preparationKey)) {
     hooks.onRefused?.("worker_transition");
     return "Not started: this project's worker launch is already being prepared.";
   }
-  if (reservePreparation) preparing.add(folder);
+  if (reservePreparation) preparing.add(preparationKey);
   try {
   // Reuse an already-open session for this folder (resume it) instead of duplicating it as
   // "<name>-2"; only register a fresh entry when nothing is open for the folder.
   // A side lane never reuses the main session: it is a fresh, single-brief session of its own.
-  const existing = sideKind || replay ? undefined : deps.registry.findByFolder(folder);
+  const existing = prepared || sideKind || replay ? undefined : deps.registry.findByFolder(folder);
   const wasRunning = existing?.status === "running";
   // The order's size (ADR-0072). Only a Claude worker can be guarded (the PreToolUse hook), and a team
   // order is big by rule: those, and sizes turned off, run big with no guard — today's flow. A brief for a
@@ -912,15 +978,15 @@ export async function dispatchToProject(
   const sharesFolder = !!sideKind && sideKind !== "code";
   const finishOn = !!deps.commitFinish?.enabled && !sideKind && !replay;
   const needsBaseline = !wasRunning && (finishOn || (verifyOn && !!verifyHub) || (guardOn && !sharesFolder));
-  const read: BaselineRead | undefined = needsBaseline
+  const read: BaselineRead | undefined = !prepared && needsBaseline
     ? faults.guard("dispatch.runBaseline", () => readRunBaseline(laneWt?.path ?? folder), { folder }) ?? { kind: "failed", error: "an engine fault, reported" }
     : undefined;
-  const baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
+  let baseline: RunBaseline | undefined = read?.kind === "ok" ? read.baseline : undefined;
   let setupForced: string | undefined;
   let guard: SizeGuard | undefined;
   let planWatch: ReturnType<typeof createPlanWatch> | undefined;
   let onSizeUp = (_up: SizeUp): void => {};
-  if (!wasRunning && guardOn) {
+  if (!prepared && !wasRunning && guardOn) {
     if (!sharesFolder && read?.kind === "failed") {
       if (size !== "big") {
         setupForced = `Neo could not read git at the start (${read.error}), so its size cannot be measured`;
@@ -949,7 +1015,7 @@ export async function dispatchToProject(
     ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
   });
   let transitionResume: string | undefined;
-  if (!sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
+  if (!prepared && !sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
     try {
       // An earlier end-of-run handoff still owns the old SDK session. Wait before measuring
       // or starting another handoff, then reread the ID that its durable note cleared.
@@ -1083,7 +1149,7 @@ export async function dispatchToProject(
   const order: Order = {
     id: orderId,
     source: "neo",
-    folder: laneWt?.path ?? folder,
+    folder: prepared?.path ?? laneWt?.path ?? folder,
     task: "",
     chatId: customer ? CUSTOMER_CHAT : replay ? REPLAY_CHAT : sideKind ? SIDE_CHAT : SUB_CHAT,
     createdAt: now(),
@@ -1095,20 +1161,106 @@ export async function dispatchToProject(
     systemAppend = a.systemAppend;
   };
   assemble();
-  deps.ledger.recordOrder(order, { cause, parentOrderId: opts.parentOrderId });
-  recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
+  if (prepared) for (const key of ['id','source','folder','chatId','createdAt'] as const) Object.defineProperty(order,key,{writable:false,configurable:false});
+  const recordDispatchOrder = () => deps.ledger.recordOrder(prepared ? {...order,folder} : order, {cause,parentOrderId:opts.parentOrderId});
+  let privateAttempt: BoundWorkspaceAttempt | undefined;
+  let privateRuntime: MainWorkspaceRuntime | undefined;
+  let pendingObservation: Promise<unknown> | undefined;
+  let privateContext: Readonly<MainWorkspaceWatchContext> | undefined;
+  let privateEnded = false;
+  let endDelivered = false;
+  let privateConsumerFailed = false;
+  let liveRun: ReturnType<typeof startOrder> | undefined;
+  let sdkSettled = false;
+  let abortVerification = (): void => {};
+  let stoppingRun: Promise<void> | undefined;
+  const stopLiveRun = (): Promise<void> => {
+    if (!liveRun) return Promise.resolve();
+    return stoppingRun ??= (async () => {
+      abortVerification();
+      // Signal facade/helper cancellation before interrupting the SDK. Its final instruction
+      // observer can itself be waiting for those operations, so settle both concurrently.
+      const draining = privateRuntime?.drain('abort');
+      let interrupted: Promise<unknown> = Promise.resolve();
+      if (!sdkSettled) {
+        try {interrupted = Promise.resolve(liveRun!.interrupt());}
+        catch (error) {interrupted = Promise.reject(error);}
+      }
+      await Promise.allSettled([interrupted,liveRun!.done,draining]);
+    })();
+  };
+  const associateTodo = (id: number): void => {
+    const todo = deps.ledger.todoById(id);
+    if (!todo || todo.folder !== folder || (todo.status !== 'queued' && todo.status !== 'retry')) throw Error('todo is no longer available for dispatch');
+    deps.ledger.updateTodo(id,{orderId:order.id,status:'running',startedAt:now(),retryAt:null});
+    const bound = deps.ledger.todoById(id);
+    if (bound?.orderId !== order.id || bound.status !== 'running') throw Error('todo association was not recorded');
+  };
+
+  if (prepared) {
+    privateAttempt = {todoId:prepared.currentTodoId,orderId:order.id,workspace:{rootTodoId:prepared.rootTodoId,currentTodoId:prepared.currentTodoId,generation:prepared.generation}};
+    try {
+      deps.ledger.transaction(() => {
+        recordDispatchOrder();
+        deps.ledger.setOrderStart(order.id,{todoId:prepared.currentTodoId});
+        associateTodo(prepared.currentTodoId);
+        if (!deps.ledger.setMainWorkspace(prepared,'reserved',{state:'running',orderId:order.id,updatedAt:now()})
+          || !deps.ledger.requireTodoFinalization(privateAttempt!,now())) throw Error('private binding refused');
+      });
+    } catch {
+      hooks.onRefused?.('main_workspace_binding');
+      return 'Not started: private workspace binding could not be recorded.';
+    }
+  } else recordDispatchOrder();
+  const dispatchAttempt: TodoAttempt | undefined = privateAttempt ?? (!wasRunning && !replay && todoId !== undefined && hooks.onFinalized ? {todoId,orderId:order.id} : undefined);
+  if (!prepared) recordRunHeads.start(deps.ledger, order.id, order.folder); // the start HEAD of the run's folder (a lane: its worktree), ADR-0097
   // Run commits (W7 spec §8.1): contained inside; marked at the run's end below. Customer lanes keep out of the operator's history.
-  const runCommits = customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
+  let runCommits = prepared || customer || replay ? undefined : faults.guard("dispatch.runCommits", () => createRunCommitsRecorder(deps.ledger, runCommitsEnv(deps.historyCfg, basename(folder)), { orderId: order.id, folder: order.folder, ...(todoId !== undefined ? { todoId } : {}) }), { folder });
   // Verified done (WCCA W1, spec §2 and §6.1): the mode is read ONCE, here, and recorded on the order, so a config
   // change during the run never changes it. No hub (the customer/ingress path strips it) or a customer chat → off.
   if (todoId !== undefined) faults.guard("dispatch.orderStart", () => deps.ledger.setOrderStart(order.id, { todoId }), { folder });
   /** Released once the todo queue has heard the end: an observe-mode verification starts only then. */
   let releaseObserve: () => void = () => {};
   const observeGate = new Promise<void>((res) => (releaseObserve = res));
+  let privateFinalization: Promise<void> | undefined;
+  const settleAttempt = (result: FinalizationResult, consumer?: Promise<unknown>): Promise<void> => {
+    if (!dispatchAttempt) return Promise.resolve();
+    return privateFinalization ??= (async () => {
+      let final = result;
+      try { await (consumer ?? pendingObservation); await runCommits?.mark(cause); await runCommits?.drain(); } catch { final='unavailable'; }
+      if (privateConsumerFailed) final='unavailable';
+      await runCommits?.dispose();
+      try { if (!deps.ledger.finalizeTodoAttempt(dispatchAttempt,final,now())) return;try {await hooks.onFinalized!(dispatchAttempt,final);} catch(error) {faults.report('dispatch.onFinalized',error,{folder,orderId:order.id});} }
+      finally { await privateRuntime?.dispose(); }
+    })();
+  };
+  const privateSourceFacts = (): Pick<TodoEnd,'attempt'|'workspaceSource'|'workspace'> => {
+    if (!privateAttempt) return dispatchAttempt ? {attempt:dispatchAttempt} : {};
+    let facts: {headSha?:string;dirty?:string[]} = {};
+    try {if(privateRuntime)facts={headSha:privateRuntime.commitFinishGit.head(order.folder),dirty:privateRuntime.commitFinishGit.status(order.folder)};}
+    catch {privateConsumerFailed=true;}
+    return {attempt:privateAttempt,workspaceSource:{kind:'running',attempt:privateAttempt},workspace:{attempt:privateAttempt,...facts}};
+  };
+  const deliverEnd = async (end: TodoEnd): Promise<void> => {
+    if (endDelivered) return;
+    if (dispatchAttempt && deps.ledger.todoById(dispatchAttempt.todoId)?.orderId !== order.id) throw Error('dispatch end no longer owns todo');
+    if (privateAttempt) {
+      if (privateEnded) return;
+      if (!deps.ledger.setMainWorkspace(privateAttempt,'running',{state:'finalizing',updatedAt:now()})) throw Error('private end no longer owns attempt');
+      privateEnded=true;
+    }
+    endDelivered=true;
+    try { await hooks.onEnd?.({...end,...privateSourceFacts()}); } catch (error) { if (dispatchAttempt) privateConsumerFailed=true;throw error; }
+  };
   // A project's first sight: trusted by default when `trustNewProjects` is on (the customer path
   // passes denyAllTrust, whose noteProject never trusts).
-  noteProjectStart(deps, order);
-  const session = existing ?? deps.registry.add(order, now(), sessionLane ? { lane: sessionLane } : undefined);
+  noteProjectStart(deps, prepared ? {...order,folder} : order);
+  let registrationError: unknown;
+  let registrationFailed=false;
+  const session = existing ?? (() => {
+    try {return deps.registry.add(order,now(),prepared?{mainWorkspace:{...prepared,env:{}}}:sessionLane?{lane:sessionLane}:undefined);}
+    catch(error) {if(!privateAttempt)throw error;registrationFailed=true;registrationError=error;return {id:order.id,name:`${basename(folder)}-todo-${prepared!.rootTodoId}`,order,status:'running',sdkSessionId:'',startedAt:now(),lastActivityAt:now()} as SessionInfo;}
+  })();
   // A customer session is marked customer-driven at birth (registry.add, ADR-0093): the operator's
   // own tools (project_message, ADR-0061) never speak into it, and no operator session is ever marked.
   const name = session.name;
@@ -1240,16 +1392,25 @@ export async function dispatchToProject(
   // run ends (spec §5), and later briefs delivered into the run bring their own.
   if (cause) deps.registry.setCause(session.id, cause);
   if (forcedWhy) forceBig(forcedWhy, name);
-  hooks.onLaunched?.(order.id, "run");
+  if (dispatchAttempt && !prepared) {
+    try {deps.ledger.transaction(()=>{associateTodo(dispatchAttempt.todoId);if(!deps.ledger.requireTodoFinalization(dispatchAttempt,now()))throw Error('order finalization unavailable');});}
+    catch {if(existing)deps.registry.setStatus(existing.id,'idle');else deps.registry.remove(session.id);hooks.onRefused?.('order_finalization');return 'Not started: order finalization could not be recorded.';}
+  }
+  let launchHookError: unknown;
+  let launchHookFailed=false;
+  try { hooks.onLaunched?.(order.id, "run"); } catch(error) { if (!dispatchAttempt) throw error;launchHookFailed=true;launchHookError=error; }
   refreshThread(deps, cause?.threadId);
-  if (!hooks.quietStart) await say(`→ dispatching to ${name}${startTag}: ${task}`, undefined, { kind: "ack", cause });
+  if (!hooks.quietStart) {
+    if (dispatchAttempt) {try {await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});} catch { /* Accepted work still owns its finalization during a channel outage. */ }}
+    else await say(`→ dispatching to ${name}${startTag}: ${task}`,undefined,{kind:'ack',cause});
+  }
 
   // Only ever resume an id this worker SDK minted — a Codex thread id fed to Claude (or vice
   // versa) is rejected outright, and before the ownership check that read as an API failure.
   const worker = ownWork;
   // A `pr` lane may fork the PR owner's session (ADR-0097 §5.4): a side copy, only an id this worker SDK minted.
   const forkResume = sideKind === "pr" && opts.forkFrom && canResumeWith(opts.forkFrom.provider, worker) ? opts.forkFrom.sessionId : undefined;
-  const resume = sideKind || replay
+  const resume = prepared ? undefined : sideKind || replay
     ? forkResume // any other side lane always starts fresh — never the main session's context
     : (canResumeWith(existing?.sdkProvider, worker) ? existing?.sdkSessionId : undefined) ||
       deps.ledger.lastSessionFor(folder, SUB_CHAT, worker) ||
@@ -1265,7 +1426,7 @@ export async function dispatchToProject(
   const progressMs = deps.dispatchProgressMs ?? DISPATCH_PROGRESS_MS_DEFAULT;
   const readCommit = opts.lastCommit ?? lastCommitIn;
   // The HEAD this run starts from: at its end, plan files changed since then are sent (ADR-0019).
-  const planStart = deps.postPlan ? headSha(folder) : undefined;
+  let planStart = !prepared && deps.postPlan ? headSha(folder) : undefined;
   const dispatcher = customer ? NO_DISPATCHER : (deps.dispatcher ?? liveCompanyLink(deps.registry, deps.lifecycle));
   const graceMs = deps.dispatchGraceMs ?? DISPATCH_GRACE_MS_DEFAULT;
   const retryLadder = deps.apiRetryLadderMs && deps.apiRetryLadderMs.length > 0 ? deps.apiRetryLadderMs : [...API_RETRY_DELAYS_MS];
@@ -1277,6 +1438,7 @@ export async function dispatchToProject(
   // the gate's occasional real await (the "handoff" verdict runs a bounded worker turn) never
   // delays the string this function returns to the calling company session.
   void (async () => {
+    if (launchHookFailed || registrationFailed) throw launchHookFailed ? launchHookError : registrationError;
     /** The gate's reading (ADR-0090): the journal's facts first, then the transcript (the test seam `opts.signals`). */
     const measureGate = (sid: string, p: ContextPolicyCfg) =>
       measureContext(folder, sid, {
@@ -1285,14 +1447,14 @@ export async function dispatchToProject(
         ...(opts.signals ? { transcript: opts.signals } : {}),
       });
     // A side lane is a short, single brief: no context gate, checkpoint or end-of-run handoff.
-    const policy = sideKind || replay ? undefined : deps.contextPolicy;
+    const policy = prepared || sideKind || replay ? undefined : deps.contextPolicy;
     const notify = (t: string, pr?: "alert") => void say(t, pr, { cause: liveCause() });
     // Never measure (or resume) a folder another gate is handing off — e.g. the previous dispatch's
     // end-of-run handoff. Its resume id is read again AFTER the wait: the handoff clears it.
     let gatedResume = resume;
     // Index using the SDK accepted with this order. Later SDK selections apply to later orders.
     let indexingPrefix: string | undefined;
-    if (deps.codebaseMemory && !sideKind && !replay) {
+    if (deps.codebaseMemory && !prepared && !sideKind && !replay) {
       let index: IndexResult = {};
       try {
         index = await deps.codebaseMemory.ensureIndexed(folder, () =>
@@ -1356,7 +1518,7 @@ export async function dispatchToProject(
     if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume)) {
       parts.resumedCodexThread = true;
       assemble();
-      deps.ledger.recordOrder(order);
+      recordDispatchOrder();
     }
     if (gatedResume === undefined) {
       // The notes block (ADR-0043): the target's open notes and the state of the ones it sent, on a
@@ -1365,7 +1527,7 @@ export async function dispatchToProject(
       if (notesBlock) {
         parts.notes = notesBlock;
         assemble();
-        deps.ledger.recordOrder(order);
+        recordDispatchOrder();
       }
       // The tools hint (ADR-0044): up to a few catalogue lines that match the raw brief, only on the worker
       // paths in `hintPaths`. No deps.tools (ingress) → none. Recorded so the ledger equals what the worker gets.
@@ -1376,7 +1538,7 @@ export async function dispatchToProject(
       if (toolsHint) {
         parts.tools = toolsHint;
         assemble();
-        deps.ledger.recordOrder(order);
+        recordDispatchOrder();
       }
     } else {
       // A kept resume is a delivery point (ADR-0050 §4): notes from main and answers held while the
@@ -1385,7 +1547,7 @@ export async function dispatchToProject(
       if (held) {
         parts.notes = held;
         assemble();
-        deps.ledger.recordOrder(order);
+        recordDispatchOrder();
       }
     }
 
@@ -1397,7 +1559,7 @@ export async function dispatchToProject(
       if (pre) {
         parts.handoff = pre.text;
         assemble();
-        deps.ledger.recordOrder(order);
+        recordDispatchOrder();
         probe = createResumeProbe((r) => deps.ledger.updateContextEventDetail(pre.eventId, { ...r, success: r.steps <= policy.handoffOrientationMaxSteps }));
       }
     }
@@ -1405,7 +1567,7 @@ export async function dispatchToProject(
     // Safe checkpoints (ADR-0021) need somewhere to continue: only a todo-queue dispatch has one
     // (onEnd), and only a Claude worker can be steered (the PreToolUse hook).
     let noteAtArm: string | undefined;
-    const watch =
+    let watch =
       policy && hooks.onEnd && worker !== "codex"
         ? createCheckpointWatch({
             folder,
@@ -1431,7 +1593,7 @@ export async function dispatchToProject(
     // where a card can be posted, and only a Claude worker can be steered (the PreToolUse hook).
     // A quick run's watch sends a plan but never holds; a standard run held by its own plan is big now.
     planWatch =
-      deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
+      !prepared && deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send && worker !== "codex" && !sideKind && !replay
         ? createPlanWatch(planDepsFrom(deps, deps.plans), () => ({ project: name, folder, startSha: planStart, cause: liveCause(), orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) }), {
             onHold: (p) => {
               deps.registry.noteBlocked(session.id, { kind: "decision", label: `plan approval: ${p.title}`, since: now() });
@@ -1446,7 +1608,72 @@ export async function dispatchToProject(
       const availableIndex = worker === "codex" ? codebaseMemoryLine({}) : indexingPrefix;
       parts.codebaseLine = availableIndex;
       assemble();
-      faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
+      faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
+    }
+
+    if (prepared) {
+      const row = deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId);
+      const todo = deps.ledger.todoById(prepared.currentTodoId);
+      if (!row || row.orderId !== order.id || row.state !== 'running' || todo?.orderId !== order.id || todo.status !== 'running') throw Error('private todo association changed before construction');
+      const createdRuntime = await deps.mainWorkspaceRuntime!.create({prepared:{...prepared,...row},order,canonicalFolder:folder,workClass,cause,parentOrderId:opts.parentOrderId,
+        makeWatches:ctx => {
+          if (privateContext) throw Error('private watches constructed more than once');
+          if (ctx.executionFolder !== prepared.path || ctx.canonicalFolder !== folder || ctx.binding.orderId !== order.id || ctx.binding.rootTodoId !== prepared.rootTodoId
+            || ctx.binding.currentTodoId !== prepared.currentTodoId || ctx.binding.generation !== prepared.generation || ctx.binding.branch !== prepared.branch
+            || ctx.binding.baseSha !== prepared.baseSha || ctx.binding.source !== 'neo' || ctx.binding.role !== 'lead' || ctx.baseline.root !== order.folder) throw Error('private watch identity mismatch');
+          privateContext = ctx;baseline=ctx.baseline;planStart=ctx.startSha;
+          guard = createSizeGuard({size,folder:order.folder,project:name,cfg:sizesCfg,planPaths:(deps.plans ?? DEFAULT_PLANS_CFG).paths,
+            baseline:ctx.baseline,startSha:ctx.startSha,files:ctx.guardFiles,measure:ctx.measure,planApproved:()=>planWatch?.approvedHeld() ?? false,onUp:up=>onSizeUp(up),now});
+          const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
+          if (deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
+            onHold:p=>{deps.registry.noteBlocked(session.id,{kind:'decision',label:`plan approval: ${p.title}`,since:now()});guard!.raise('big',{rule:'plan'});},mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
+          if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:deps.contextPolicy,windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
+            uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
+            launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,
+            onArm:a=>event('context_checkpoint_armed',{orderId:order.id,folder,data:{project:name,occupancy:a.occupancy,reason:a.decision.reason}})});
+          probe=createResumeProbe();
+          const observePlan = (path:string):void => {
+            if (!planWatch) return;
+            const content=ctx.readPlan(order.folder,path,(deps.plans ?? DEFAULT_PLANS_CFG).maxBytes);
+            if(content===undefined)throw Error('Private plan observation unavailable');
+            planWatch.written(path);
+            if(deps.ledger.planByPath(order.folder,path)?.sha256!==reviewHash(content))throw Error('Private plan observation was not registered');
+          };
+          const unavailable=(name:string):ExistingWorkspaceHandler=>({schema:z.object({}).passthrough(),handler:async()=>{throw Error(`${name} unavailable for this dispatch`);}});
+          const handlers:ReturnType<MainWorkspaceRuntimeDeps['makeWatches']>['handlers'] = {
+            report:unavailable('report'),cause:unavailable('cause'),ask_operator:unavailable('ask_operator'),
+            plan:{schema:z.object({path:z.string()}),handler:async raw=>{const {path}=raw as {path:string};observePlan(path);await planWatch?.settled();return {registered:!!planWatch};}},
+          };
+          if (verifyOn && verifyHub) {
+            handlers.report={schema:z.object(REPORT_ARGS),handler:raw=>workerReport(raw,{hub:verifyHub,orderId:order.id,folder,frozen:ctx.frozen,mode:verifyMode as 'observe'|'enforce',now,
+              head:()=>ctx.git.head(order.folder),hasCommit:async commit=>ctx.git.isAncestor(order.folder,commit,(await ctx.git.head(order.folder)) ?? ctx.startSha)})};
+            const causeHub=bugHubOf(verifyHub), cfg=verifyHub.cfg();
+            if (causeHub && (opts.workKind ?? 'feature')==='bug' && causeHub.bugFor(verifyProject)) handlers.cause={schema:z.object(CAUSE_ARGS),handler:async raw=>{
+              const tests=ctx.frozen.kind==='frozen'&&ctx.frozen.policy.paths.tests.length ? ctx.frozen.policy.paths.tests : cfg.bug.testGlobs;
+              return workerCause(raw,{mode:verifyMode as 'observe'|'enforce',head:()=>ctx.git.head(order.folder),
+                check:{folder:order.folder,testGlobs:tests,scratchGlobs:cfg.scratchGlobs,projectFolder:()=>undefined,isFile:p=>ctx.guardFiles.exists(p),
+                  lineCount:p=>{const text=ctx.guardFiles.read(p,cfg.bug.causeFileMaxBytes);return text===undefined?undefined:text.split('\n').length;}},
+                record:(c,headSha)=>causeHub.recordCause({orderId:order.id,todoId,project:verifyProject,folder,kind:'noDefectFound' in c?'no_defect':'suspected',...('noDefectFound' in c?{}:{file:c.file,line:c.line}),body:c,...(headSha?{headSha}:{})})});
+            }};
+          }
+          if (deps.postDecision) {
+            const ask=askOperatorTool({raise:p=>raiseOperatorDecision(deps,p),replyChat,folder,projectName:name,orderId:order.id,sessionId:session.id,causeFor:()=>liveCause()});
+            handlers.ask_operator={schema:z.object(ask.inputSchema),handler:raw=>ask.handler(raw as Record<string,unknown>,{})};
+          }
+          return {sizeGuard:guard,planWatch:{steerAction:a=>planWatch?.steerAction(a),written:observePlan},checkpoint:{steer:(t,i,c)=>watch?.steer(t,i,c),onSafeBoundary:()=>watch?.onSafeBoundary()},resume:probe,handlers,
+            runDeps:{...selectedRunDeps,instructionFiles:runInstructionGuard,spend:{labels:spendLabels('dispatch')},...(systemAppend!==undefined?{systemPrompt:{append:systemAppend,excludeDynamicSections:briefsCfg.excludeDynamicSections}}:{})}};
+        }});
+      if (!privateContext || createdRuntime.binding !== privateContext.binding || createdRuntime.owner.orderId !== order.id) throw Error('private runtime did not construct exact dispatch watches');
+      privateRuntime=createdRuntime;
+      assertMainWorkspaceLaunch(order,privateRuntime.runDeps);
+      if (verifyOn && verifyHub) {
+        if (typeof deps.mainWorkspaceRuntime!.assertVerificationSource !== 'function') throw Error('complete private verification source unavailable');
+        await deps.mainWorkspaceRuntime!.assertVerificationSource({runtime:privateRuntime,ref:{kind:'running',attempt:privateAttempt!},order,canonicalFolder:folder,project:verifyProject,mode:verifyMode as 'observe'|'enforce'});
+      }
+      const env=runCommitsEnv(deps.historyCfg,basename(folder),privateRuntime.provenance.read,now);env.source=privateRuntime.provenance.source;
+      runCommits=createRunCommitsRecorder(deps.ledger,env,{orderId:order.id,folder:order.folder,todoId});await runCommits.drain();
+      deps.ledger.setOrderStart(order.id,{todoId,baseSha:privateRuntime.startSha});
+      if (deps.ledger.todoById(prepared.currentTodoId)?.orderId !== order.id || deps.ledger.mainWorkspaceForTodo(prepared.currentTodoId)?.orderId !== order.id) throw Error('private association changed before SDK launch');
     }
 
     // Verified done (WCCA W1, spec §6.1): the start facts, the frozen policy and the brief's sections. A Codex read-only
@@ -1458,13 +1685,13 @@ export async function dispatchToProject(
     let frozen: Frozen = { kind: "none", why: "invalid", detail: "not frozen" };
     let verifyBase: string | undefined;
     if (verifyOn && verifyHub) {
-      const startHead = laneWt?.baseSha ?? headOf(order.folder);
+      const startHead = privateRuntime?.startSha ?? laneWt?.baseSha ?? headOf(order.folder);
       // A todo's retry or checkpoint continuation verifies from the todo's FIRST base, so work an earlier attempt
       // already committed is still checked (review F1). Only when that base is still an ancestor of this start.
       const earlier = todoId !== undefined ? faults.guard("dispatch.todoBase", () => deps.ledger.todoBaseSha(todoId), { folder }) : undefined;
-      verifyBase = earlier && startHead && (earlier === startHead || isAncestor(order.folder, earlier, startHead)) ? earlier : startHead;
+      verifyBase = earlier && startHead && (earlier === startHead || (privateRuntime ? await privateRuntime.git.isAncestor(order.folder, earlier, startHead) : isAncestor(order.folder, earlier, startHead))) ? earlier : startHead;
       const hubNow = verifyHub;
-      frozen =
+      frozen = privateRuntime?.frozen ??
         (startHead
           ? faults.guard("dispatch.freeze", () => (replay ? hubNow.freezeHash(folder, replay.policyHash, verifyProject) : hubNow.freeze(folder, startHead, verifyProject)), { folder })
           : undefined) ??
@@ -1494,7 +1721,7 @@ export async function dispatchToProject(
       const vcfg = verifyHub.cfg();
       // What the run already changed (a retry's earlier commits) counts; at a first start nothing changed yet, so the
       // kinds the frozen policy's paths imply are listed too (spec §6.4): the worker cannot know in advance what it touches.
-      const touchedNow = verifyBase ? (git(order.folder, ["diff", "--name-only", `${verifyBase}..HEAD`]) ?? "").split("\n").filter(Boolean) : [];
+      const touchedNow = verifyBase ? (privateRuntime ? [...new Set(parseDiff(await privateRuntime.git.diff(order.folder,verifyBase,privateRuntime.startSha) ?? "").flatMap(f=>[f.newPath,f.oldPath]).filter(p=>p!=="" && p!=="/dev/null"))] : (git(order.folder, ["diff", "--name-only", `${verifyBase}..HEAD`]) ?? "").split("\n").filter(Boolean)) : [];
       const required = new Set<RequiredKind>(requiredEvidence({
         workKind, size, claim: "ready", ...(sideKind ? { laneKind: sideKind } : {}), touched: touchedNow,
         ...(frozen.kind === "frozen" ? { policy: frozen.policy } : {}), heldOutAvailable: false,
@@ -1553,23 +1780,23 @@ export async function dispatchToProject(
       if (verbatim) parts.verbatim = verbatim;
       if (sections.length > 0) parts.verification = sections.join("\n\n");
       assemble();
-      faults.guard("dispatch.recordOrder", () => deps.ledger.recordOrder(order));
+      faults.guard("dispatch.recordOrder", () => recordDispatchOrder());
     }
 
     // The commit finish (ADR-0037) records the folder's dirty paths NOW, before the worker starts, so
     // only the run's own changes count at its end. Best-effort: a git fault costs only the check.
     // One baseline for the run (ADR-0072), shared by the commit finish and the size guard.
-    const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(folder, deps.commitFinish!, realCommitFinishGit, baseline, trailerSet), { folder }) : undefined;
+    const commitFinish = finishOn ? faults.guard("dispatch.commitFinish", () => createCommitFinish(order.folder, deps.commitFinish!, privateRuntime?.commitFinishGit ?? realCommitFinishGit, baseline, trailerSet), { folder }) : undefined;
     // The trailer finish (W7 spec §8.4): reads the run's own, unpushed commits against the trailer set. Same rules as
     // the commit finish: one follow-up per run, never on a customer lane (the set is undefined there).
-    const trailerStart = trailerSet ? faults.guard("dispatch.trailerStart", () => laneWt?.baseSha ?? headOf(order.folder), { folder }) : undefined;
+    const trailerStart = trailerSet ? faults.guard("dispatch.trailerStart", () => privateRuntime?.startSha ?? laneWt?.baseSha ?? headOf(order.folder), { folder }) : undefined;
     const trailerSince = now() - (deps.historyCfg?.runCommits ?? RUN_COMMITS_DEFAULTS).clockSkewMs;
-    const trailerRead = trailerSet && trailerStart ? createGitRead({ timeoutMs: engineTimeouts().gitReadMs }) : undefined;
+    const trailerRead = privateRuntime?.provenance.read ?? (trailerSet && trailerStart ? createGitRead({ timeoutMs: engineTimeouts().gitReadMs }) : undefined);
     /** The run's own commits against the set; undefined when there is nothing to check or git cannot say. Never throws. */
     const trailerCheck = async (): Promise<ReturnType<typeof checkTrailers> | undefined> => {
       try {
         if (!trailerSet || !trailerStart || !trailerRead) return undefined;
-        const end = headOf(order.folder);
+        const end = privateRuntime ? await privateRuntime.provenance.source.head(order.folder) : headOf(order.folder);
         if (!end) return undefined;
         const commits = await ownCommits(trailerRead, order.folder, { start: trailerStart, end, since: trailerSince, notPushed: true });
         return commits ? checkTrailers(commits, trailerSet) : undefined;
@@ -1616,19 +1843,20 @@ export async function dispatchToProject(
     }
     /** Is the run's own tree free of uncommitted changes? undefined → git could not tell (fail closed). */
     const treeClean = (f: string): boolean | undefined => {
-      const dirty = realCommitFinishGit.status(f);
+      const dirty = (privateRuntime?.commitFinishGit ?? realCommitFinishGit).status(f);
       if (!dirty || !baseline) return undefined;
       const scratch = (verifyCfgNow?.scratchGlobs ?? []).map((g) => new Bun.Glob(g));
-      return !dirty.some((p) => baseline.own(p) && !scratch.some((m) => m.match(p)));
+      return !dirty.some((p) => baseline!.own(p) && !scratch.some((m) => m.match(p)));
     };
     /** The paths this run changed since its start (dirty and not dirty-the-same at the start): foreign dirty files never block. */
     const ownPaths = (f: string): string[] | undefined => {
-      const dirty = realCommitFinishGit.status(f);
+      const dirty = (privateRuntime?.commitFinishGit ?? realCommitFinishGit).status(f);
       if (!dirty || !baseline) return undefined;
-      return dirty.filter((p) => baseline.own(p));
+      return dirty.filter((p) => baseline!.own(p));
     };
     /** Aborts a running verification: `/kill` and the reload drain interrupt the run's control (review F6). */
     const verifyAbort = new AbortController();
+    abortVerification=()=>verifyAbort.abort();
     /** A reason the verify finish must not act: the run is cut, handed off, held or waits on the operator. */
     const verifySkip = (): RunEnd | undefined => {
       if (wrappingUp) return { kind: "cut", failure: "wrapup" };
@@ -1647,7 +1875,7 @@ export async function dispatchToProject(
       void faults.guard("dispatch.noProgress", () => {
         void (async () => {
           let diagnosis: string | undefined;
-          if (npCfg.consult && deps.consult && replyChat !== CUSTOMER_CHAT) {
+          if (!prepared && npCfg.consult && deps.consult && replyChat !== CUSTOMER_CHAT) {
             try {
               const stat = (verifyBase ? git(folder, ["diff", "--stat", `${verifyBase}..HEAD`]) : undefined) ?? "";
               const r = await deps.consult({
@@ -1680,7 +1908,9 @@ export async function dispatchToProject(
             const i: HubVerifyInput = legOrder
               ? { ...withTrailers, leg: true, legInfo: { changesetId: legOrder.cs.id, role: legOrder.row.role }, envs: legOrder.cs.envs }
               : withTrailers;
-            const out = await (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(i)) : verifyHub.verify(i));
+            const boundInput = privateAttempt ? {...i,folder:order.folder,repoFolder:order.folder,policyFolder:folder,workspaceSource:{kind:"running" as const,attempt:privateAttempt}} : i;
+            const out = await (i.trigger === "observe" ? observeGate.then(() => verifyHub.verify(boundInput)) : verifyHub.verify(boundInput)).catch(error=>{privateConsumerFailed=true;throw error;});
+            if(out.result==='unavailable')privateConsumerFailed=true;
             // A failed verification feeds the same counter as a worker's own failing check (spec §6.7).
             const sig = noProgress ? failureSignature(out) : undefined;
             if (noProgress && sig) {
@@ -1703,7 +1933,7 @@ export async function dispatchToProject(
             checkRetries: projectCfg.checkRetries,
             ...(stopHookOn ? { stopHook: { maxContinues: verifyCfgNow.stopHook.maxContinues } } : {}),
           }, {
-            hub: finishHub, headOf: (f) => headOf(f), skip: verifySkip, now,
+            hub: finishHub, headOf: (f) => privateRuntime?.commitFinishGit.head(f) ?? (prepared ? undefined : headOf(f)), skip: verifySkip, now,
             event: (kind, data) => event(kind, { orderId: order.id, folder, data }),
             inFlight: () => runRef?.active?.() === true || (runRef?.queued?.() ?? 0) > 0,
             treeClean, ownPaths, workClass, signal: verifyAbort.signal,
@@ -1786,7 +2016,7 @@ export async function dispatchToProject(
     let lastNote: string | undefined; // the worker's latest prose line — never a tool line
     let lastActivity: string | undefined; // the worker's latest activity label
     let lastDigestAt = startedAt;
-    const stopPoint = (): StopPoint => ({ lastCommit: readCommit(folder), lastNote, lastActivity });
+    const stopPoint = (): StopPoint => ({ lastCommit: privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(folder), lastNote, lastActivity });
     // Spinning (spec §8.1): active, but nothing changes — counted, never judged by AI.
     const spinDigests = Math.max(2, deps.dispatchSpinDigests ?? DISPATCH_SPIN_DIGESTS_DEFAULT);
     const loopLimit = Math.max(2, deps.toolLoopLimit ?? TOOL_LOOP_LIMIT_DEFAULT);
@@ -1865,7 +2095,23 @@ export async function dispatchToProject(
       return true;
     };
     /** The settle sequence after the follow-ups of the engine: enforce verification, else close. */
+    let privateWarm: ReturnType<typeof makeWarmWorkspaceHandoff> | undefined;
+    let privateWarmComplete = false;
+    let privateTaskEnd: RunResult | undefined;
+    let privateTurns = 0;
     const settleTail = (): void => {
+      if (privateRuntime && deps.contextPolicy && runRef && lastSessionId && !wrappingUp && lastTurn?.ok && !watch?.pending()) {
+        if (privateWarm) return;
+        const armed=watch?.armed();
+        const occupancy=watch?.occupancy();
+        const decision=armed?.decision ?? (occupancy === undefined ? undefined : decideContext({occupancy,turns:privateTurns,ageMs:now()-startedAt,idleMs:0},deps.contextPolicy,effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW),deps.contextPolicy),{boundary:'settled'}));
+        if (decision?.verdict==='handoff' && decision.reason && privateRuntime.commitFinishGit.status(order.folder)?.length === 0) {
+          privateTaskEnd=lastTurn;
+          privateWarm=makeWarmWorkspaceHandoff({handoff:privateRuntime.handoff,run:runRef,sessionId:lastSessionId,reason:decision.reason,handoffTimeoutMs:deps.contextPolicy.handoffTimeoutMs,
+            facts:async()=>{await privateRuntime!.refresh();return {branch:prepared!.branch,head:privateRuntime!.commitFinishGit.head(order.folder),uncommitted:privateRuntime!.commitFinishGit.status(order.folder),occupancy:occupancy ?? armed?.occupancy ?? 0,at:now(),boundary:armed?'checkpoint':'settled'};}});
+          privateWarm.start();void privateWarm.done.then(outcome=>{privateWarmComplete=outcome.complete;});return;
+        }
+      }
       // Enforce (spec §6.3): the verification may send one more follow-up; observe never holds the run.
       if (finish && verifyMode === "enforce" && lastTurn?.ok && !lastTurn.apiError) {
         faults.contain("dispatch.verifySettle", settleVerify(), { folder });
@@ -1985,8 +2231,8 @@ export async function dispatchToProject(
           if (!isWait) lastWaitOutput = undefined;
           noProgress?.onToolUse(id, toolName, input);
           watch?.onToolUse(id, toolName, input, mainThread);
-          planWatch?.onToolUse(id, toolName, input, shellFolder);
-          guard?.onToolUse(id, toolName, input, shellFolder);
+          if (!prepared) { planWatch?.onToolUse(id, toolName, input, shellFolder);
+          guard?.onToolUse(id, toolName, input, shellFolder); }
           probe?.onToolUse(id, toolName, input);
         },
         onToolResult: (id, isError, text, mainThread) => {
@@ -2005,8 +2251,8 @@ export async function dispatchToProject(
           const hit = noProgress?.onToolResult(id, isError, text);
           if (hit) onNoProgress(hit);
           watch?.onToolResult(id, isError, mainThread, text);
-          planWatch?.onToolResult(id, isError);
-          guard?.onToolResult(id, isError);
+          if (!prepared) { planWatch?.onToolResult(id, isError);
+          guard?.onToolResult(id, isError); }
         },
         // A held plan speaks first (ADR-0036), then the size guard (ADR-0072), then an armed context
         // checkpoint (ADR-0021). The commit finish's turn is the task's tail: a checkpoint that arms in it
@@ -2017,6 +2263,7 @@ export async function dispatchToProject(
             ? (tool, input, call) => (modelTransitionPending && !watch && !steerAllows(folder, tool, input, call?.shellFolder) ? checkpointSteer(0, folder) : undefined) ?? (commitBrief || trailerBrief ? undefined : watch?.steer(tool, input, call)) ?? planWatch?.steer(tool, input, call) ?? steering?.steer(tool, input, call)
             : undefined,
         onTurnComplete: (result) => {
+          privateTurns++;privateWarm?.onTurnComplete(result);
           lastActivityAt = now();
           spin.turnEnd();
           pendingCalls.clear();
@@ -2084,12 +2331,13 @@ export async function dispatchToProject(
               deps.apiWaits.limitCleared(runProvider, order.id, () => Math.floor((opts.rand ?? Math.random)() * jitterMs));
             }
           }
+          if (!result.ok && !retryPending) void privateRuntime?.drain('abort');
         },
         // The brief is done only when the session is settled (no background work left) and nothing
         // is queued — and not while an API retry is about to re-send it.
         onSettled: () => {
           lastActivityAt = now();
-          if (retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
+          if (privateWarm || retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
           if (trailerSet && !trailerSent) {
             // The trailer finish reads git (async), then either follows up or goes on to the verification / close.
@@ -2112,7 +2360,7 @@ export async function dispatchToProject(
           noteRegistry(() => deps.registry.noteActivity(session.id, label, now()));
         },
       },
-      {
+      privateRuntime ? privateRuntime.runDeps : {
         ...selectedRunDeps,
         ...(requestedOwnWork === "codex" && worker === "subscription" ? { requestedProvider: requestedOwnWork } : {}),
         resume: gatedResume,
@@ -2141,7 +2389,8 @@ export async function dispatchToProject(
         ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true, ...(customerSandboxOpt ? { sandbox: customerSandboxOpt } : {}) } : {}),
       },
     );
-    runRef = run;
+    runRef = run;liveRun=run;
+    void run.done.then(()=>{sdkSettled=true;},()=>{sdkSettled=true;});
     // The registry's handle delivers a brief's cause with it (spec §4.2), like the pipeline's own.
     const control = {
       ...run,
@@ -2154,8 +2403,7 @@ export async function dispatchToProject(
       },
       held: () => planWatch?.held(),
       interrupt: async () => {
-        verifyAbort.abort();
-        return run.interrupt();
+        await stopLiveRun();
       },
       closed: () => sdkSwitchRequested || run.closed?.() === true,
       switchProvider: () => {
@@ -2192,7 +2440,8 @@ export async function dispatchToProject(
         // did something since the last one, so a quiet run sends nothing.
         if (progressMs > 0 && t - lastDigestAt >= progressMs) {
           if (lastActivityAt > lastDigestAt) {
-            const lastCommit = readCommit(folder);
+            if (privateRuntime) await privateRuntime.refresh();
+            const lastCommit = privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(folder);
             const counts = workSinceDigest && !deps.registry.get(session.id)?.blockedOn && t >= retryingUntil && !finish?.busy();
             workSinceDigest = false;
             const fp = counts ? spin.digest(digestFingerprint(lastActivity, lastNote, lastCommit, lastWaitOutput)) : { changed: false, spinning: false };
@@ -2270,19 +2519,24 @@ export async function dispatchToProject(
           break;
         }
         timedOut = true;
-        await run.interrupt();
+        await stopLiveRun();
         event("dispatch_abort", { orderId: order.id, folder, data: { project: name, workClass, limit } });
         const detail = `no activity for ${Math.round(stallMs / 60000)}m (stall limit)`;
         result = { ok: false, sessionId: "", summary: `timed out: ${detail} — asked to wrap up, then aborted`, costUsd: 0 };
         break;
       }
     } catch (e) {
-      result = { ok: false, sessionId: "", summary: e instanceof Error ? e.message : String(e), costUsd: 0 };
+      privateConsumerFailed=true;
+      await stopLiveRun();
+      result = {ok:false,sessionId:'',summary:e instanceof Error?e.message:String(e),costUsd:0,instructionObservation:'unavailable'};
     }
+    if (result.instructionObservation === 'unavailable') privateConsumerFailed=true;
     // The run is over: a hold it still has can never re-send into it (ADR-0060).
     deps.apiWaits?.drop(order.id);
     // The commit finish's outcome (ADR-0037 §5): the run's end is its FIRST end — the follow-up only
     // adds one line, and a stall or failure inside the follow-up never turns the finished task bad.
+    if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
+    if (privateRuntime) { await privateRuntime.drain(result.ok ? 'complete' : 'abort'); await privateRuntime.runDeps.beforeInstructionEnd?.(); await privateRuntime.refresh(); }
     const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
     // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
     const verifyFollowed = verifyBrief !== undefined;
@@ -2324,7 +2578,7 @@ export async function dispatchToProject(
     const armed = tailFollowed ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
     const atCheckpoint =
       !!armed && result.ok && !timedOut && !reloading && !watch?.pending() &&
-      !handoffDeferred(folder, armed.decision, { ledger: deps.ledger, boundary: "checkpoint", occupancy: armed.occupancy, sessionId: result.sessionId || lastSessionId });
+      (prepared ? privateWarmComplete : !handoffDeferred(folder, armed.decision, { ledger: deps.ledger, boundary: "checkpoint", occupancy: armed.occupancy, sessionId: result.sessionId || lastSessionId }));
     // Armed, but the checkpoint could not complete (work appeared after it): the worker was told to
     // stop part-way, so this is NOT a finished task — it ends as a failure that says why.
     const checkpointLost = !!armed && !atCheckpoint && result.ok && !timedOut && !reloading;
@@ -2332,9 +2586,10 @@ export async function dispatchToProject(
     const stop = timedOut || !ok || reloading ? stopPoint() : undefined;
     // Why it ended badly, from facts only (ADR-0027) — the todo queue decides retry vs failed from this.
     const good = ok && !timedOut && !reloading;
+    const finalObservationUnavailable = !!dispatchAttempt && result.instructionObservation === 'unavailable';
     const failure = good
       ? undefined
-      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : !result.ok && result.resumeMissing && forkResume ? "resume_missing" : undefined;
+      : result.sessionConflict ? SESSION_CONFLICT_FAILURE : finalObservationUnavailable ? 'observation' : reloading ? "reload" : timedOut ? "stall" : checkpointLost ? "checkpoint" : !result.ok && result.apiError ? `api:${result.apiError}` : !result.ok && result.resumeMissing && forkResume ? "resume_missing" : undefined;
     const sized = (text: string): string => (good && sizeEnd?.planWaits ? `${text}\n${PLAN_WAITS_TEXT}` : text);
     const summary = atCheckpoint
       ? `handed off at a safe checkpoint (${Math.round(armed!.occupancy * 100)}% of the context window) — the task continues in a fresh session`
@@ -2366,11 +2621,14 @@ export async function dispatchToProject(
       faults.report("dispatch.verifyEnd", error, { folder });
       return undefined;
     });
+    if (dispatchAttempt && vEnd?.observe) pendingObservation=vEnd.observe;
+    if(verifying && (!vEnd || vEnd.verdict?.unavailable || vEnd.last?.result==='unavailable'))privateConsumerFailed=true;
+    if(verifying && verifyMode==='enforce' && runEnd.kind==='settled' && (vEnd?.claim?.status==='ready' || vEnd?.claim?.status==='no_change_needed') && !vEnd.last)privateConsumerFailed=true;
     // Fail closed: a verifying order whose finish could not be made or ended never reads as verified.
-    const verifyFault = verifying && !vEnd && verifyMode === "enforce" && runEnd.kind !== "no_task_end";
+    const verifyFault = verifying && verifyMode === "enforce" && (finalObservationUnavailable || (!vEnd && runEnd.kind !== "no_task_end"));
     const enforceVerdict =
       verifyMode !== "enforce" ? undefined
-        : verifyFault ? { verdict: "blocked" as OrderVerdict, reason: "verification could not run (an engine fault, reported)", unavailable: true as const }
+        : verifyFault ? { verdict: "blocked" as OrderVerdict, reason: finalObservationUnavailable ? "final engine observations unavailable" : "verification could not run (an engine fault, reported)", unavailable: true as const }
           : vEnd?.verdict;
     const claimNow = vEnd?.claim;
     const todoVerdict: TodoVerdictEnd | undefined = enforceVerdict
@@ -2397,8 +2655,9 @@ export async function dispatchToProject(
         if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash() } });
       }
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
-      recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
-      runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
+      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
+      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
+      if (!privateRuntime) runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
       // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
       if (verifying) {
         deps.ledger.setOrderEnd(order.id, {
@@ -2440,7 +2699,7 @@ export async function dispatchToProject(
         deps.registry.remove(session.id);
       } else {
         // A side lane is single-brief: it closes with its run and frees its name (ADR-0057).
-        if (sideKind) deps.registry.remove(session.id);
+        if (prepared || sideKind) deps.registry.remove(session.id);
         else deps.registry.setStatus(session.id, "idle");
         deps.registry.touch(session.id, now());
         deps.registry.noteBlocked(session.id, undefined); // the run is over — nothing is blocked
@@ -2451,7 +2710,7 @@ export async function dispatchToProject(
     }
     // The run ended at a task boundary: hand the session off now, while its cache is warm, if it is
     // above the sweet spot — tracked, so the todo queue's next release waits for it (ADR-0021).
-    let continuation: string | undefined;
+    let continuation: string | undefined = prepared && atCheckpoint ? continuationBrief(task) : undefined;
     if (policy && !reloading && !timedOut) {
       try {
         const entry = deps.registry.get(session.id);
@@ -2506,10 +2765,11 @@ export async function dispatchToProject(
     if (deps.postPlan) {
       const run = { project: name, folder, startSha: planStart, cause, orderId: order.id, chatId: replyChat, ...(movedToBig() ? { forceApproval: true } : {}) };
       // After the cards the run already started posting (ADR-0036), so a run end never races them.
-      faults.contain("dispatch.plans", async () => {
+      const plansWork = async () => {
         await planWatch?.settled();
-        await onRunEndPlans(planDepsFrom(deps, deps.plans), run, { paths: planWatch?.paths() ?? [] });
-      }, { project: name, orderId: order.id, folder });
+        await onRunEndPlans(privateContext ? planDepsFrom({...deps,readPlan:privateContext.readPlan,planFileFacts:privateContext.planFileFacts,changeFacts:privateContext.changeFacts},deps.plans) : planDepsFrom(deps, deps.plans), {...run,folder:order.folder}, { paths: planWatch?.paths() ?? [] });
+      };
+      if (prepared) await plansWork(); else faults.contain("dispatch.plans",plansWork,{project:name,orderId:order.id,folder});
     }
     try {
       // A dispatched job's finish is a RESULT the operator wants notified (Decisions group); a failure
@@ -2534,7 +2794,7 @@ export async function dispatchToProject(
     cleanScratch();
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
-      await hooks.onEnd?.({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}) });
+      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}) });
     } catch {
       // observer only
     }
@@ -2543,8 +2803,10 @@ export async function dispatchToProject(
     releaseObserve();
     if (vEnd?.observe) {
       const pending = vEnd.observe;
-      faults.contain("dispatch.observeEnd", async () => {
-        const o = await pending;
+      const observeWork = (async () => {
+        const observed = await pending;
+        const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
+        if (o.verdict?.unavailable || o.last?.result==='unavailable') privateConsumerFailed=true;
         if (!o.verdict) return;
         deps.ledger.setOrderEnd(order.id, {
           verdict: o.verdict.verdict, verdictReason: o.verdict.reason,
@@ -2552,20 +2814,25 @@ export async function dispatchToProject(
         });
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
         if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
-      }, { folder, orderId: order.id });
-    }
+      })();
+      if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete',observeWork);
+      else faults.contain("dispatch.observeEnd",observeWork,{folder,orderId:order.id});
+    } else if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete');
   })().catch(async (e) => {
-    releaseObserve(); // nothing waits on an observe-mode verification of a run that never ended
+    await stopLiveRun();
+    if (endDelivered) {faults.report('dispatch.finalization',e,{folder,orderId:order.id});return;}
     // A throw BEFORE the run produced a result (start() failing to launch the worker, a ledger write
     // before the supervised wait). Every step after the result is guarded, so this runs at most once
     // and never after onEnd. Without it the session stays "running" with no handle and the todo stays
     // "running", so the project — and its whole queue — is wedged until a restart. Close it out as a
     // failed run through the same exits a normal end uses.
+    if (privateRuntime) { try { await privateRuntime.drain('abort');await privateRuntime.refresh(); } catch {} }
     const summary = `failed to start: ${e instanceof Error ? e.message : String(e)}`;
     const failure = runProvider === "codex" && isCodexWriterConflict(summary) ? SESSION_CONFLICT_FAILURE : "launch";
     try {
       deps.ledger.recordOutcome(order.id, "error", summary);
-      recordRunHeads.end(deps.ledger, order.id, order.folder);
+      if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
+      else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder);
       event("dispatch_end", { orderId: order.id, folder, data: { project: name, workClass, ok: false, timedOut: false, costUsd: 0 } });
       if (!customer) deps.ledger.queueDispatcherReport(name, dispatchResultText({ project: name, ok: false, summary, ref: resultRef(deps, cause) }), now(), cause);
     } catch {
@@ -2588,10 +2855,12 @@ export async function dispatchToProject(
     const laneEnd = closeWorktree();
     cleanScratch();
     try {
-      await hooks.onEnd?.({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
+      await deliverEnd({ orderId: order.id, ok: false, summary, failure, ...(laneEnd ? { lane: laneEnd } : {}) });
     } catch {
       // observer only
     }
+    releaseObserve();
+    if (dispatchAttempt) await settleAttempt('unavailable');
   });
 
   if (customer) {
@@ -2605,7 +2874,7 @@ export async function dispatchToProject(
   }
   return `dispatched to ${name} — running in the background with no time limit; its output streams to the operator, you get a progress digest every few minutes, and you will receive its result as a follow-up message when it ends.`;
   } finally {
-    if (reservePreparation) preparing.delete(folder);
+    if (reservePreparation) preparing.delete(preparationKey);
   }
 }
 
@@ -2997,15 +3266,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         REPORT_ARGS,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         async (args: any) => {
-          const refuse = (problems: string[]) => ({ isError: true, content: [{ type: "text" as const, text: problems.map((p) => `- ${p}`).join("\n") }] });
-          const n = normalizeClaim(args);
-          if (!n.ok) return refuse(n.problems);
-          const commit = n.claim.ref?.commit;
-          if (commit !== undefined && !hasCommit(opts.folder, commit)) return refuse([`ref.commit ${commit} is not a commit in this repository`]);
-          hub.recordClaim(orderId, opts.folder, n.claim, Date.now());
-          const checks = verifyOpts.frozen.kind === "frozen" ? verifyOpts.frozen.policy.checks.map((c) => c.name) : [];
-          const text = reportReply(n.claim, { headSha: headOf(verifyOpts.headFolder ?? opts.folder), checks, mode: verifyOpts.mode });
-          return { content: [{ type: "text" as const, text }] };
+          return workerReport(args,{hub,orderId,folder:opts.folder,frozen:verifyOpts.frozen,mode:verifyOpts.mode,now:Date.now,
+            head:()=>headOf(verifyOpts.headFolder ?? opts.folder),hasCommit:commit=>hasCommit(opts.folder,commit)});
         },
       ),
     );
@@ -3023,19 +3285,11 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         CAUSE_ARGS,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         async (args: any) => {
-          const n = normalizeCause(args, fsCauseCheck({ folder: opts.folder, workRoot: deps.workRoot ?? "/home", ...bug }));
-          if (!n.ok) return { isError: true, content: [{ type: "text" as const, text: n.problems.map((p) => `- ${p}`).join("\n") }] };
-          const c = n.cause;
-          const headSha = headOf(verifyOpts.headFolder ?? opts.folder);
-          const row = causeHub.recordCause({
-            orderId, ...(verifyOpts.todoId !== undefined ? { todoId: verifyOpts.todoId } : {}),
-            project: opts.projectName ?? basename(opts.folder), folder: opts.folder,
-            kind: "noDefectFound" in c ? "no_defect" : "suspected",
-            ...("noDefectFound" in c ? {} : { file: c.file, line: c.line }),
-            ...(!("noDefectFound" in c) && c.project ? { causeProject: c.project } : {}),
-            body: c, ...(headSha ? { headSha } : {}),
-          });
-          return { content: [{ type: "text" as const, text: causeReply(row, { mode: verifyOpts.mode }) }] };
+          return workerCause(args,{check:fsCauseCheck({folder:opts.folder,workRoot:deps.workRoot ?? '/home',...bug}),mode:verifyOpts.mode,
+            head:()=>headOf(verifyOpts.headFolder ?? opts.folder),record:(c,headSha)=>causeHub.recordCause({
+              orderId,...(verifyOpts.todoId!==undefined?{todoId:verifyOpts.todoId}:{}),project:opts.projectName ?? basename(opts.folder),folder:opts.folder,
+              kind:'noDefectFound' in c?'no_defect':'suspected',...('noDefectFound' in c?{}:{file:c.file,line:c.line}),
+              ...(!('noDefectFound' in c)&&c.project?{causeProject:c.project}:{}),body:c,...(headSha?{headSha}:{})})});
         },
       ),
     );

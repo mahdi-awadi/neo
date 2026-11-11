@@ -90,3 +90,18 @@ test('final leased mutation fence refreshes and rechecks holds established durin
   expect(()=>fence()).toThrow(policy+' hold');expect(approvals).toBe(1);expect(refreshes).toBe(2);
  }
 });
+test('post-mutation refresh uses held lease and a failed observation is flushed before the next work authorization',async()=>{
+ const touches:any[]=[],plans:string[]=[],leases:unknown[]=[];let unavailable=true,held=false,productive=0,reads=0;
+ const lease={} as import('../src/engine/main-workspace-resources').WorkspaceOperationLease;
+ const guard=makeMainWorkspaceGovernance({sizeGuard:{steerTouch:()=>undefined,recordTouch:t=>{touches.push(t);}},
+  planWatch:{steerAction:access=>held&&access==='work'?'plan held':undefined,written:path=>{expect(reads).toBeGreaterThan(0);plans.push(path);held=true;}},
+  checkpoint:{steer:()=>undefined,onSafeBoundary:()=>{}},resume:{onProductive:()=>{productive++;}},
+  refresh:async(_b,l)=>{leases.push(l);if(unavailable)throw Error('post-publication facts unavailable');reads++;return {measure:{files:new Map(),created:new Set<string>(),services:new Set<string>(),lines:0,ignored:new Set<string>()},snapshotGuardFiles:{exists:()=>true,read:()=> 'fresh plan'}};},
+  isPlanPath:p=>p==='plans/a.md',instructionGuard:null,approvedInstructions:new Set(),approveInstruction:async()=>false});
+ const published:WorkspaceMutationIntent={operation:'replace',partial:false,effects:[effect('plans/a.md',null,'# approval plan')]};
+ await expect(guard.onMutation(binding,published,lease)).rejects.toThrow('post-publication facts unavailable');expect(leases).toEqual([lease]);expect(touches).toHaveLength(0);expect(plans).toHaveLength(0);
+ unavailable=false;const source:WorkspaceMutationIntent={operation:'replace',partial:false,effects:[effect('src.ts',null,'source')]};
+ await expect(guard.authorizeEdit(binding,{...source.effects[0]!,mutation:source},new AbortController().signal)).rejects.toThrow('plan held');
+ expect(touches).toHaveLength(1);expect(plans).toEqual(['plans/a.md']);expect(productive).toBe(1);
+ await guard.beforeAction(binding,{kind:'read'});await guard.onMutation(binding,published,lease);expect(touches).toHaveLength(1);expect(plans).toHaveLength(1);expect(productive).toBe(1);
+});

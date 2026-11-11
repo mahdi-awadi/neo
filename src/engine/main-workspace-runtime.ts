@@ -228,7 +228,7 @@ export async function makeMainWorkspaceRuntime(input: MainWorkspaceRuntimeInput,
       return draining??= (async()=>{await facade!.drain();await Promise.allSettled([...helpers]);await handoff!.drain();handoff!.revoke();fullyDrained=true;})();
     }
     const runDeps:RunDeps=Object.freeze({...watches.runDeps,instructionFiles:instructionGuard,instructionFs:snapshotFs,instructionMemoryDir:input.instructionMemoryDir,
-      approvedInstructions,beforeInstructionEnd:async()=>{await drain();await refresh();},...mainWorkspaceRunProfile(binding,facade.server)});
+      approvedInstructions,beforeInstructionEnd:async()=>{await drain();await deps.lock.withLease(owner.rootTodoId,lease=>governance.observePendingMutations(binding,lease));},...mainWorkspaceRunProfile(binding,facade.server)});
     assertMainWorkspaceLaunch(order,runDeps);assertOwner();
     const run:typeof executor.run=async(argv,options)=>{
       assertOwner();facts=undefined;files.invalidate();

@@ -36,12 +36,27 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
  const authorized=new WeakMap<WorkspaceMutationIntent,string>();
  const digest=(m:WorkspaceMutationIntent)=>createHash('sha256').update(JSON.stringify(m)).digest('hex');
  const deny=(reason:string|undefined)=>{if(reason) throw new Error(reason);};
+ // Successful bytes are observed only against refreshed facts. Retain the small derived
+ // receipt across a refresh failure so a later call cannot step past an unseen plan hold.
+ const observed=new WeakSet<WorkspaceMutationIntent>();
+ const pending:Array<{touch:Touch;plans:string[];productive:boolean;recorded:boolean;nextPlan:number}>=[];
+ function flushObservations() {
+  while(pending.length) {
+   const observation=pending[0]!;
+   if(!observation.recorded){deps.sizeGuard.recordTouch(observation.touch);observation.recorded=true;}
+   while(observation.nextPlan<observation.plans.length){deps.planWatch.written(observation.plans[observation.nextPlan]!);observation.nextPlan++;}
+   if(observation.productive)deps.resume.onProductive();
+   pending.shift();
+  }
+ }
+
  async function refresh(binding:WorkspaceToolBinding,lease?:WorkspaceOperationLease) {
   const facts=await deps.refresh(binding,lease);
   if(!facts || !(facts.measure.files instanceof Map) || !(facts.measure.created instanceof Set)
    || !(facts.measure.services instanceof Set) || !(facts.measure.ignored instanceof Set)
    || !Number.isFinite(facts.measure.lines) || typeof facts.snapshotGuardFiles?.exists!=='function'
    || typeof facts.snapshotGuardFiles?.read!=='function') throw new Error('Fresh complete workspace governance facts unavailable');
+  flushObservations();
  }
  function steer(touch:Touch,access:'read'|'plan'|'control'|'work',contextSafe=false) {
   deny(deps.sizeGuard.steerTouch(touch,access));deny(deps.planWatch.steerAction(access));
@@ -49,11 +64,13 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
   deny(deps.checkpoint.steer(contextSafe?'Read':'Write',{}));
  }
  return {
+  /** End-of-run consumers call after model/helper admission has closed. */
+  observePendingMutations(binding:WorkspaceToolBinding,lease?:WorkspaceOperationLease) {return refresh(binding,lease);},
   async authorizeEdit(binding:WorkspaceToolBinding,input:WorkspaceEditAuthorization,signal:AbortSignal) {
    const mutation=input.mutation, hash=digest(mutation);
-   if(authorized.get(mutation)===hash) return;
    mutation.effects.forEach(effect=>workspaceRelativePath(effect.path));
    await refresh(binding);
+   if(authorized.get(mutation)===hash) return;
    const plans=mutation.effects.every(e=>deps.isPlanPath(e.path));
    steer(mutationTouch(mutation),plans?'plan':'work');
    for(const effect of mutation.effects) {
@@ -84,10 +101,12 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
     steer(mutationTouch(mutation),plans?'plan':'work');
    };
   },
-  async onMutation(_binding:WorkspaceToolBinding,mutation:WorkspaceMutationIntent) {
-   deps.sizeGuard.recordTouch(mutationTouch(mutation));
-   for(const effect of mutation.effects) if(effect.newContent!==null && deps.isPlanPath(effect.path)) deps.planWatch.written(effect.path);
-   if(mutation.effects.length) deps.resume.onProductive();
+  async onMutation(binding:WorkspaceToolBinding,mutation:WorkspaceMutationIntent,lease?:WorkspaceOperationLease) {
+   if(!observed.has(mutation)) {
+    pending.push({touch:mutationTouch(mutation),plans:mutation.effects.filter(e=>e.newContent!==null && deps.isPlanPath(e.path)).map(e=>e.path),productive:mutation.effects.length>0,recorded:false,nextPlan:0});
+    observed.add(mutation);
+   }
+   await refresh(binding,lease);
   },
   async beforeAction(binding:WorkspaceToolBinding,action:WorkspaceGovernanceAction,lease?:WorkspaceOperationLease) {
    await refresh(binding,lease);
