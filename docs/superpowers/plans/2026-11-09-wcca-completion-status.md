@@ -17,7 +17,7 @@ Generated 2026-11-10T15:59:53.376698+00:00. Base source `961c37a9e4457cf4f071e40
 | W7 | 34 | 32 | 2 | 0 | 0 |
 | W7.5 | 7 | 6 | 1 | 0 | 0 |
 
-W8 is **not dropped**. W8.1 isolated main slots and W8.2 dispatch-many are missing as completed products at the base SHA; local design/build is in progress independently. W8.3 company board/goals requires its own product specification and operator review: do not invent metrics, accounting or goal semantics. Current checkpoint: pure dormant configuration, domain types, placement and recovery pacing are committed; queue/workspace/batch integration remains incomplete. The W8 companion plan tracks every new task and acceptance test separately.
+W8 is **not dropped**. W8.1 isolated main slots and W8.2 dispatch-many are missing as completed products at the base SHA; local design/build is in progress independently. W8.3 company board/goals requires its own product specification and operator review: do not invent metrics, accounting or goal semantics. Current checkpoint: dormant ownership, private checkout/executor, consumer source, hub selection, atomic reverify effects and sealed review producers are committed; actual dispatcher/queue, production composition, consumer effect orchestration and batch tool/surface integration remain incomplete. The W8 companion plan tracks every new task and acceptance test separately.
 
 ## Current local checkpoints
 
@@ -46,7 +46,9 @@ W8 is **not dropped**. W8.1 isolated main slots and W8.2 dispatch-many are missi
 - **W8 verifier file boundary:** `e801b3e53e17e4172eeb9113a9e7dfb3f586aeb6`, configured planner approved; worker232 tests/644 assertions, lead226 tests/653 assertions and both typechecks0. Restores, producers, cache, captures and JUnit use the injected awaited service. Concrete private implementation/composition is still pending. All four commits are absent from the recorded boot, fresh ancestry exit1.
 - **W8 containment correction:** source inspection of pinned SDK 0.3.316 disproved exact linked-worktree shell isolation (additive common Git metadata allowances and independent trusted command exclusions). The superseding spec/ADR, committed `7447ee3f2049bd5a5f7e365bab14ae34db49574f` after fresh planner approval, uses independent private clones, sealed engine tools and explicit-local container execution. The earlier sandbox helper patch is withdrawn, not integrated. Container integration and supported-host proof remain open. All W8 source checkpoints above are absent from the recorded boot (ancestry exit 1).
 
-## Additional reviewed local prerequisites (2026-11-10)
+## Additional reviewed local prerequisites (2026-11-10–11)
+
+- `84dbc48`: hermetic lifecycle/context test fixtures preserve customer launcher isolation and original retry base; configured planner final review approved. Root complete three-file suite102 tests/382 assertions, full typecheck and diff-check exit0. Canonical production behavior unchanged. Recorded boot ancestry exit1. Whole-suite and scanner gates remain open.
 
 Each checkpoint below has a configured planner review and a completed full TypeScript check. These are source prerequisites; dispatch/queue/verification-bundle wiring and complete W8 acceptance remain open. No runtime activation or scanner clearance follows from injected-controller tests.
 
@@ -76,6 +78,12 @@ Each checkpoint below has a configured planner review and a completed full TypeS
 - `74191c89d60bec85976dc4eeb2908272d35bce49`: existing evidence store accepts immutable private capture bytes, preserving canonical basename behavior and refusing alias/collision overwrites. Configured planner final review approved; lead90 tests/385 assertions; completed full typecheck0. Recorded boot ancestry exit1.
 - `7fd126d4467b9b9465ac25f6c6c3ab542375c925`: consumer checkout accepts only frozen B and explicitly engine-proved baseline A; source-read stays restricted. Configured planner final review approved; lead86 tests/522 assertions; completed full typecheck0. Recorded boot ancestry exit1.
 - `4278510e80c7ccbfe1b896f62a2974ef0527bd1b`: confined fixed commit-log producer and complete private provenance source with awaited recording/draining; canonical worktree-retirement and authority-exception regressions fixed. Configured planner final review approved; lead120 tests/749 assertions; completed full typecheck0. Recorded boot ancestry exit1.
+
+- `30c35031ca149b50ec4a8198bc5eff412c91ed51`: complete private hub selection, authoritative ownership checks, canonical policy identity and held-out cleanup tracking. Configured planner final review approved; shared source/bundle integration475 tests/2,407 assertions across13 files; completed full typecheck0. Recorded boot ancestry exit1.
+- `eeeee8a7b8b5b17a2bcd68bafee18bebddea8b0c`: durable consumer source snapshots, imported B with original A, exact capture/plan graph copies, drain-before-lease and complete canonical metadata/config confinement. Configured planner final review approved; shared source/bundle integration475 tests/2,407 assertions across13 files; completed full typecheck0. Recorded boot ancestry exit1.
+- `15cf3e350da2a25e9a9a47167f534b95720eabb3`: closed provenance and semantic asynchronous plan change discovery; spec enumeration avoids host-private Git. Configured planner final review approved; lead266 tests/1,720 assertions across8 files; completed full typecheck0. Recorded boot ancestry exit1.
+- `8eaefd8493a1ff34874402e714ca2910492b02a3`: atomic reverify verdict/attention/order effects and release-last CAS using shared canonical durable effects. Configured planner final review approved; lead92 tests/1,303 assertions across5 files; completed full typecheck0. Recorded boot ancestry exit1.
+- `03707d48fcd36c7fca5006f01d2bb2d500e3ab0d`: issued sealed verification read views and real review protocol; actual snapshot and post-disposal authority failures invalidate callback. Configured planner final review approved; lead335 tests/1,962 assertions across10 files; completed full typecheck0. Recorded boot ancestry exit1.
 
 Current schema27 runtime evidence predates ownership migration28 and proposed consumer migration29. Both migrations remain unactivated. New source defaults remain one main slot and batch dispatch off; effective runtime config remains unknown.
 
