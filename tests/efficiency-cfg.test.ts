@@ -2,9 +2,10 @@
 import { expect, test } from "bun:test";
 import { isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
+import { HARNESS_SECTIONS, applyCandidate, harnessCfgHash } from "../src/engine/efficiency-boot";
 import {
   readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg,
-  readWorkerEfficiency, SPEND_DEFAULTS, BRIEFS_DEFAULTS, CONTEXT_DEFAULTS, DOCS_AUDIT_DEFAULTS,
+  readChangeGateCfg, readWorkerEfficiency, SPEND_DEFAULTS, BRIEFS_DEFAULTS, CONTEXT_DEFAULTS, DOCS_AUDIT_DEFAULTS,
 } from "../src/engine/efficiency-cfg";
 
 const NEO = "/neo";
@@ -27,7 +28,7 @@ test("defaults for undefined and non-objects", () => {
       claudeMdMaxLines: 200, adrDir: "docs/adr", rulesDir: ".claude/rules",
       checkLinks: true, lookbackHours: 24, maxFiles: 0, maxFileBytes: 1_048_576,
     });
-    expect(readReplayCfg(j)).toEqual({ enabled: false, worktreeRoot: join(tmpdir(), "neo-replay") });
+    expect(readReplayCfg(j)).toMatchObject({ enabled: false, worktreeRoot: join(tmpdir(), "neo-replay"), candidates: {} });
   }
   expect(SPEND_DEFAULTS.windowGuard).toBe("off");
   expect(BRIEFS_DEFAULTS.carrier).toBe("brief");
@@ -108,7 +109,7 @@ test("docsAudit: good kept, bad keeps default, 0 = none for the caps", () => {
 });
 
 test("replay: enabled flag, absolute worktreeRoot kept, relative or bad = tmpdir default", () => {
-  expect(readReplayCfg({ enabled: true, worktreeRoot: "/var/r" })).toEqual({ enabled: true, worktreeRoot: "/var/r" });
+  expect(readReplayCfg({ enabled: true, worktreeRoot: "/var/r" })).toMatchObject({ enabled: true, worktreeRoot: "/var/r" });
   for (const bad of ["rel/r", "", 4, null]) expect(isAbsolute(readReplayCfg({ worktreeRoot: bad }).worktreeRoot)).toBe(true);
   expect(readReplayCfg({ worktreeRoot: "rel" }).worktreeRoot).toBe(join(tmpdir(), "neo-replay"));
   expect(readReplayCfg({ enabled: "yes" }).enabled).toBe(false);
@@ -121,4 +122,54 @@ test("worker efficiency fields: subagentCacheTtl, maxConcurrentSubagents, taskBu
   for (const bad of ["2h", "", 5, null]) expect(readWorkerEfficiency({ subagentCacheTtl: bad })).toEqual({});
   for (const bad of [-1, 1.5, "3", null]) expect(readWorkerEfficiency({ maxConcurrentSubagents: bad })).toEqual({});
   for (const bad of [0, -1, 1.5, "3", null]) expect(readWorkerEfficiency({ taskBudgetTokens: bad })).toEqual({});
+});
+
+test("golden defaults keep golden runs off (caps 0, enabled false)", () => {
+  const g = readReplayCfg({}).golden;
+  expect(g).toMatchObject({
+    enabled: false, cohort: "golden-v1", cron: "15 2 * * *", runsPerEntry: 3, entriesPerNight: 4, nightTokens: 0, weekTokens: 0,
+    paceSource: "pace", proofRuns: 2, maxOverlayFiles: 10, maxDiffLines: 2000, projectChecks: true, allowUnnamedSymbols: false,
+  });
+  expect(g.candidate).toBeUndefined();
+  expect(g.symbolPatterns.length).toBeGreaterThan(0);
+  expect("Export named 'foo' not found in module".match(g.symbolPatterns[0]!)?.[1]).toBe("foo");
+  expect(g.symbolPatterns.some((re) => re.exec("Cannot find module './x'")?.[1] === "./x")).toBe(true);
+});
+
+test("a bad golden value keeps its default", () => {
+  const g = readReplayCfg({ golden: { enabled: "yes", runsPerEntry: 0, nightTokens: -1, paceSource: "x", cohort: "", candidate: 4, cron: 3 } }).golden;
+  expect(g).toMatchObject({ enabled: false, runsPerEntry: 3, nightTokens: 0, paceSource: "pace", cohort: "golden-v1", cron: "15 2 * * *" });
+  expect(g.candidate).toBeUndefined();
+  const ok = readReplayCfg({ golden: { enabled: true, nightTokens: 5, paceSource: "guard", candidate: "c1" } }).golden;
+  expect(ok).toMatchObject({ enabled: true, nightTokens: 5, paceSource: "guard", candidate: "c1" });
+});
+
+test("symbolPatterns drops a bad regex", () => {
+  const g = readReplayCfg({ golden: { symbolPatterns: ["(unclosed", "No (\\w+) here", 5] } }).golden;
+  expect(g.symbolPatterns.map((r) => r.source)).toEqual(["No (\\w+) here"]);
+});
+
+test("readChangeGateCfg defaults to auto", () => {
+  expect(readChangeGateCfg(undefined)).toEqual({ mode: "auto" });
+  expect(readChangeGateCfg({ mode: "bad" })).toEqual({ mode: "auto" });
+  expect(readChangeGateCfg({ mode: "warn" })).toEqual({ mode: "warn" });
+  expect(readChangeGateCfg({ mode: "off" })).toEqual({ mode: "off" });
+});
+
+test("harnessCfgHash changes when workerContext changes", () => {
+  for (const k of ["workerContext", "sizes", "workerToolOutput"]) {
+    expect(HARNESS_SECTIONS as readonly string[]).toContain(k);
+    expect(harnessCfgHash({ [k]: { a: 1 } })).not.toBe(harnessCfgHash({ [k]: { a: 2 } }));
+  }
+});
+
+test("applyCandidate refuses a key outside the harness sections", () => {
+  const cfg = { port: 1, workerContext: { a: 1, b: { x: 1, y: 2 } }, replay: { candidates: { ok: { workerContext: { b: { x: 9 } } }, bad: { port: 2 } } } };
+  const before = JSON.stringify(cfg);
+  const r = applyCandidate(cfg, "ok") as Record<string, unknown>;
+  expect(r.workerContext).toEqual({ a: 1, b: { x: 9, y: 2 } });
+  expect(r.port).toBe(1);
+  expect(JSON.stringify(cfg)).toBe(before);
+  expect(applyCandidate(cfg, "bad")).toHaveProperty("error");
+  expect(applyCandidate(cfg, "nope")).toHaveProperty("error");
 });

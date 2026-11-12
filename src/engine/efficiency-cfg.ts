@@ -171,19 +171,104 @@ export function readDocsAuditCfg(raw: unknown): DocsAuditCfg {
 }
 
 // ---- replay ---------------------------------------------------------------------------------------------------
+export const GOLDEN_PACE_SOURCES = ["pace", "guard"] as const;
+export type GoldenPaceSource = (typeof GOLDEN_PACE_SOURCES)[number];
+
+/** Defaults of `replay.golden.symbolPatterns` (group 1 = the name): Bun, TS and ESM missing-export and missing-module texts. */
+export const GOLDEN_SYMBOL_PATTERN_DEFAULTS: readonly string[] = [
+  "Export named '(\\w+)' not found",
+  "SyntaxError: .*?export named '(\\w+)'",
+  "Module '\"[^\"]*\"' has no exported member '(\\w+)'",
+  "Cannot find module '([^']+)'",
+  "Could not resolve:? \"?([^\"\\s]+)\"?",
+];
+
+export interface GoldenCfg {
+  /** Golden runs may start (with `replay.enabled`). */
+  enabled: boolean;
+  cohort: string;
+  /** The loop trigger. */
+  cron: string;
+  runsPerEntry: number;
+  entriesPerNight: number;
+  /** Token caps from the spend journal; 0 = no golden run. */
+  nightTokens: number;
+  weekTokens: number;
+  paceSource: GoldenPaceSource;
+  proofRuns: number;
+  maxOverlayFiles: number;
+  maxDiffLines: number;
+  projectChecks: boolean;
+  allowUnnamedSymbols: boolean;
+  /** Compiled; group 1 = the name. A string that is not a valid regex is dropped. */
+  symbolPatterns: RegExp[];
+  /** The loop's candidate name (a key of `replay.candidates`); unset = none. */
+  candidate?: string;
+}
+
+function readSymbolPatterns(v: unknown): RegExp[] {
+  const src = Array.isArray(v) ? v : GOLDEN_SYMBOL_PATTERN_DEFAULTS;
+  const out: RegExp[] = [];
+  for (const p of src) {
+    if (typeof p !== "string" || p === "") continue;
+    try { out.push(new RegExp(p)); } catch { /* a bad regex is dropped */ }
+  }
+  return out;
+}
+
+export function readGoldenCfg(raw: unknown): GoldenCfg {
+  const r = obj(raw);
+  const g: GoldenCfg = {
+    enabled: bool(r.enabled, false),
+    cohort: str(r.cohort, "golden-v1"),
+    cron: str(r.cron, "15 2 * * *"),
+    runsPerEntry: posInt(r.runsPerEntry, 3),
+    entriesPerNight: posInt(r.entriesPerNight, 4),
+    nightTokens: nonNegCount(r.nightTokens, 0),
+    weekTokens: nonNegCount(r.weekTokens, 0),
+    paceSource: oneOf(r.paceSource, GOLDEN_PACE_SOURCES, "pace"),
+    proofRuns: posInt(r.proofRuns, 2),
+    maxOverlayFiles: posInt(r.maxOverlayFiles, 10),
+    maxDiffLines: posInt(r.maxDiffLines, 2000),
+    projectChecks: bool(r.projectChecks, true),
+    allowUnnamedSymbols: bool(r.allowUnnamedSymbols, false),
+    symbolPatterns: readSymbolPatterns(r.symbolPatterns),
+  };
+  if (typeof r.candidate === "string" && r.candidate.trim() !== "") g.candidate = r.candidate;
+  return g;
+}
+
 export interface ReplayCfg {
   enabled: boolean;
   /** Absolute. */
   worktreeRoot: string;
+  golden: GoldenCfg;
+  /** Named patches over the harness hash sections (ADR-0114 §10); checked by `applyCandidate`. */
+  candidates: Record<string, Record<string, unknown>>;
 }
 
 export function readReplayCfg(raw: unknown): ReplayCfg {
   const r = obj(raw);
+  const candidates: Record<string, Record<string, unknown>> = {};
+  for (const [name, patch] of Object.entries(obj(r.candidates))) {
+    if (patch && typeof patch === "object" && !Array.isArray(patch)) candidates[name] = patch as Raw;
+  }
   return {
     enabled: bool(r.enabled, false),
     // Read time: the process TMPDIR now, not at module load.
     worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : join(tmpdir(), "neo-replay"),
+    golden: readGoldenCfg(r.golden),
+    candidates,
   };
+}
+
+// ---- changeGate -----------------------------------------------------------------------------------------------
+export const CHANGE_GATE_MODES = ["auto", "warn", "off"] as const;
+export type ChangeGateMode = (typeof CHANGE_GATE_MODES)[number];
+
+/** `auto` = warn until a baseline exists, then block; `warn`; `off`. A bad value is `auto`. */
+export function readChangeGateCfg(raw: unknown): { mode: ChangeGateMode } {
+  return { mode: oneOf(obj(raw).mode, CHANGE_GATE_MODES, "auto") };
 }
 
 // ---- workers.<path> additions ---------------------------------------------------------------------------------

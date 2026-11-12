@@ -159,10 +159,40 @@ export function bootReplay(d: {
   return cut;
 }
 
+/** The config sections that make up a harness (spec §10.2); a candidate patch may touch only these. */
+export const HARNESS_SECTIONS = ["models", "workers", "planner", "implementer", "subagents", "briefs", "verify", "contextPolicy", "workerContext", "sizes", "workerToolOutput"] as const;
+
 /** The hash of the harness config sections a replay is run under (spec §10.2). */
 export function harnessCfgHash(cfg: Record<string, unknown>): string {
-  const sections = ["models", "workers", "planner", "implementer", "subagents", "briefs", "verify", "contextPolicy"];
   const picked: Record<string, unknown> = {};
-  for (const k of sections) picked[k] = cfg[k] ?? null;
+  for (const k of HARNESS_SECTIONS) picked[k] = cfg[k] ?? null;
   return createHash("sha256").update(JSON.stringify(picked)).digest("hex");
+}
+
+const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Plain objects merge key by key; anything else (array, scalar) in the patch replaces. Never mutates. */
+function deepMerge(base: unknown, patch: unknown): unknown {
+  if (!isPlain(base) || !isPlain(patch)) return structuredClone(patch);
+  const out: Record<string, unknown> = { ...structuredClone(base) };
+  for (const [k, v] of Object.entries(patch)) out[k] = deepMerge(base[k], v);
+  return out;
+}
+
+/**
+ * The raw config with `replay.candidates[name]` applied (spec §6). Pure; changes only harness sections, each
+ * deep-merged (plain objects merge, arrays and scalars replace). Unknown name or a key outside HARNESS_SECTIONS
+ * is an error (fail closed).
+ */
+export function applyCandidate(cfg: Record<string, unknown>, name: string): Record<string, unknown> | { error: string } {
+  const candidates = isPlain(cfg.replay) && isPlain(cfg.replay.candidates) ? cfg.replay.candidates : {};
+  if (!Object.prototype.hasOwnProperty.call(candidates, name)) return { error: `unknown candidate "${name}"` };
+  const patch = candidates[name];
+  if (!isPlain(patch)) return { error: `candidate "${name}" is not an object` };
+  for (const k of Object.keys(patch)) {
+    if (!(HARNESS_SECTIONS as readonly string[]).includes(k)) return { error: `candidate "${name}" patches "${k}", which is not a harness section` };
+  }
+  const out: Record<string, unknown> = { ...cfg };
+  for (const [k, v] of Object.entries(patch)) out[k] = deepMerge(cfg[k], v);
+  return out;
 }

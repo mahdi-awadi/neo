@@ -41,7 +41,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/ledger-migrations.test.ts tests/ledger-golden.test.ts`.
   - Depends: none.
 
-- [ ] **T2 — Knobs, harness hash and candidate patches** (standard; restart-gated)
+- [x] **T2 — Knobs, harness hash and candidate patches** (standard; restart-gated)
   - Goal: every knob of spec §12; `harnessCfgHash` gains `workerContext`, `sizes`, `workerToolOutput`; a pure
     `applyCandidate(cfg, patch)` that changes only the hash sections.
   - Owns: `src/engine/efficiency-cfg.ts`, `src/engine/efficiency-boot.ts`, `src/config.ts`, `docs/CONFIG.md`,

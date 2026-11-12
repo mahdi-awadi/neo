@@ -46,7 +46,7 @@ import { readCatalogCfg, readChangesetsCfg, type CatalogCfg, type ChangesetsCfg 
 import { readParallelCfg, readParallelSlots, readDispatchManyCfg, type ParallelCfg, type DispatchManyCfg } from "./engine/parallel-cfg";
 import { readVerifyCfg, readNoProgressCfg, readVerbatimOrderCfg, type VerifyCfg, type NoProgressCfg, type VerbatimOrderCfg } from "./engine/verify-cfg";
 import {
-  readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg, readWorkerEfficiency,
+  readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg, readChangeGateCfg, readWorkerEfficiency,
   type SpendCfg, type BriefsCfg, type ContextCfg, type TranscriptsCfg, type SubagentsCfg, type DocsAuditCfg, type ReplayCfg,
   type SubagentCacheTtl,
 } from "./engine/efficiency-cfg";
@@ -434,6 +434,8 @@ export interface NeoConfig {
   subagents?: SubagentsCfg;
   docsAudit?: DocsAuditCfg;
   replay?: ReplayCfg;
+  /** Golden-set change gate (ADR-0114): `auto` | `warn` | `off`. */
+  changeGate?: { mode: "auto" | "warn" | "off" };
   /** Verified-done (W1 spec §10): modes, retries, clean-checkout verification. Default mode `off`. */
   verify?: VerifyCfg;
   /** Repeated-failing-command detector (W1 spec §10). Off by default. */
@@ -926,6 +928,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     subagents: readSubagentsCfg(fileCfg.subagents),
     docsAudit: readDocsAuditCfg(fileCfg.docsAudit),
     replay: readReplayCfg(fileCfg.replay),
+    changeGate: readChangeGateCfg(fileCfg.changeGate),
     verify: readVerifyCfg(fileCfg.verify, dir, (m) => console.warn(m)),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),

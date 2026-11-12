@@ -866,3 +866,10 @@ test("workerToolOutput refuses malformed policy instead of silently weakening ou
     expect(() => loadConfig(d)).toThrow("workerToolOutput");
   }
 });
+
+test("changeGate is read from config.json", () => {
+  const d = mkdtempSync(join(tmpdir(), "neo-cg-"));
+  expect(loadConfig(d).changeGate).toEqual({ mode: "auto" });
+  writeFileSync(join(d, "config.json"), JSON.stringify({ changeGate: { mode: "warn" } }));
+  expect(loadConfig(d).changeGate).toEqual({ mode: "warn" });
+});

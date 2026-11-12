@@ -9,7 +9,7 @@ import { openLedger } from "../src/engine/ledger";
 import { createReplayRunner, replayDispatcher } from "../src/engine/replay-runner";
 import { configureRateLimitSamples, configureSpend, rateLimitSampleSink, spendSink } from "../src/engine/spend-book";
 import type { RateLimitInfo } from "../src/engine/usage";
-import { readTranscriptsCfg } from "../src/engine/efficiency-cfg";
+import { readTranscriptsCfg, readReplayCfg } from "../src/engine/efficiency-cfg";
 
 const daemon = readFileSync(new URL("../src/daemon.ts", import.meta.url), "utf8");
 const T0 = Date.UTC(2026, 10, 7, 10, 0, 0);
@@ -202,14 +202,14 @@ describe("the replay runner", () => {
       orderTokens: () => undefined,
     } as never;
     const r = createReplayRunner({
-      ledger, dispatchDeps: () => ({ ledger: {} }) as never, cfg: () => ({ enabled: true, worktreeRoot: "/tmp/r" }), harness: () => ({ sha: "s", cfgHash: "h" }),
+      ledger, dispatchDeps: () => ({ ledger: {} }) as never, cfg: () => readReplayCfg({ enabled: true, worktreeRoot: "/tmp/r" }), harness: () => ({ sha: "s", cfgHash: "h" }),
       now: () => T0, heldByReserve: () => false, holdPollMs: () => 1, announce: (l) => void lines.push(l), report: () => {}, sleep: async () => {}, ...over,
     });
     return { r, lines };
   }
 
   test("off: refused with the reason; and the command's enabled reads the config", () => {
-    const { r } = runnerWith({ cfg: () => ({ enabled: false, worktreeRoot: "/tmp/r" }) });
+    const { r } = runnerWith({ cfg: () => readReplayCfg({ enabled: false, worktreeRoot: "/tmp/r" }) });
     expect(r.enabled()).toBe(false);
     expect(r.run("c")).toEqual({ refused: "replay is off (set replay.enabled)" });
   });
@@ -261,7 +261,7 @@ describe("the replay runner", () => {
       return "Not started";
     }) as never;
     const out = await replayDispatcher({
-      ledger: { orderTokens: () => undefined } as never, dispatchDeps: () => ({ ledger: {} }) as never, cfg: () => ({ enabled: true, worktreeRoot: "/r" }), harness: () => ({ sha: "", cfgHash: "" }),
+      ledger: { orderTokens: () => undefined } as never, dispatchDeps: () => ({ ledger: {} }) as never, cfg: () => readReplayCfg({ enabled: true, worktreeRoot: "/r" }), harness: () => ({ sha: "", cfgHash: "" }),
       now: () => T0, heldByReserve: () => false, holdPollMs: () => 1, announce: () => {}, report: () => {}, dispatch,
     })!({ project: "p", brief: "b", size: "standard", workKind: "bug", acceptance: [], todoId: 1, baseSha: "a", policyHash: "p", verifyMode: "enforce" } as never, { runId: 1, batch: "b" });
     expect(out).toEqual({ state: "failed", detail: "not started: replay_worktree" });
