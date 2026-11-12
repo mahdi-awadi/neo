@@ -26,7 +26,7 @@ const PLACEHOLDER_DIRS = "{dirs}";
 const EXCERPT_LINE_CHARS = 200;
 const SHA_SHORT = 7;
 /** A name git quotes (control bytes, quotes, backslashes) is never a test file we run. */
-const ODD_NAME = /[\x00-\x1f\x7f"\\]/;
+export const ODD_NAME = /[\x00-\x1f\x7f"\\]/;
 
 // ---------------------------------------------------------------------------------------------------------
 // Pure parts

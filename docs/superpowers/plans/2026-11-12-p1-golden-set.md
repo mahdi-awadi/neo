@@ -73,7 +73,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/sealed-clone.test.ts tests/governor-sealed.test.ts tests/governor-heldout.test.ts tests/lanes.test.ts`.
   - Depends: none.
 
-- [ ] **T4 — Golden core: source, split, proof, overlay store** (big)
+- [x] **T4 — Golden core: source, split, proof, overlay store** (big)
   - Goal: `src/engine/golden.ts` per spec §5-§6: `findSource`, `splitChange`, `baseFailure`, `proveEntry`
     (seams: git, exec through `runCommand` with verify's env and caps, prepare/release like `verify.ts:489-510`),
     `storeOverlay`, `readOverlay`, `goldenFromRow`, `entryToGoldenRow`, `comparisonId`, `parseComparisonId`,
