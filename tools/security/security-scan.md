@@ -5,7 +5,8 @@ argument-hint: "[commit range, default: upstream..HEAD]"
 Check the security of this branch's changes in two passes (ADR-0024 in /home/neo).
 
 1. **Scanners.** From the repo root, run
-   `bash ~/.claude/security/scan.sh push "$(git rev-parse --show-toplevel)" $ARGUMENTS`.
+   `NEO_PUSH_SCAN=deep bash ~/.claude/security/scan.sh push "$(git rev-parse --show-toplevel)" $ARGUMENTS`
+   (`NEO_PUSH_SCAN=deep`: every layer, whatever the host's `pushScan` setting is).
    It scans the changed files, the commit range for secrets, the dependencies, the Dockerfiles, and
    runs the project's security tests (`testCmd` in `.security/config.json`). It can take minutes and
    prints nothing until it ends, so start it in the background

@@ -52,3 +52,24 @@ The deep layers (push, nightly) use the same merged files plus `security-audit`.
   time: the next scan starts it again.
 - Findings name repo-relative paths and rule ids without the config's directory prefix, so a
   baseline gives the same fingerprints in every checkout and worktree.
+
+
+## Amendment 2026-11-12 — how much a push scans is the operator's host setting
+
+Operator order: "it is not right to run the security check for every small change I code and publish; I decide to
+run security or not." A push of two small eticket-v3 commits waited about 25 minutes: 10 on the host's single
+Go-analysis lock (a second scan held it) and the rest in the whole-repo Go dependency analysis, which every push
+ran even when no dependency changed.
+
+- `pushScan` in the kit's `host.json` sets the push layer for the host: `deep` (unset, or any other value) is every
+  layer as before; `quick` is gitleaks on the pushed commits and semgrep on their changed files; `off` scans nothing
+  and the push goes on. The file is the host's own: the installer keeps it, and `--host-env` now keeps its other keys.
+- The deep scan is on demand: `/security-scan` runs `scan.sh push` with `NEO_PUSH_SCAN=deep`, every layer whatever
+  the host says. The environment can only raise the level; no variable lowers it, so a worker cannot switch a deep
+  host off for one push.
+- Unchanged: the write-time hook and the pre-commit scan (semgrep and gitleaks on every edited and committed file),
+  the nightly sweep (every repo, dependencies included) and the baseline.
+
+Consequence with `quick` or `off`: a dependency with a known vulnerability, a Dockerfile or misconfiguration finding,
+a newly reachable Go vulnerability and a failing project security test are found by `/security-scan` or the nightly
+sweep, not at `git push`. With `off`, a secret in a commit made without the pre-commit hook is not caught at push.

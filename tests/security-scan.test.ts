@@ -424,3 +424,86 @@ describe("push Trivy committed tree", () => {
     expect(s.run("baseline",s.repo).exitCode).toBe(0); expect(s.scopes().at(-1).source).toBe(s.repo);
   });
 });
+
+// Operator order 2026-11-12: "it is not right to run the security check for every small change I publish; I decide
+// to run security or not". What a push scans is the host's own setting, host.json "pushScan" next to the kit
+// (ADR-0024 amendment): deep (unset) = every layer, quick = the pushed commits' secrets and changed files, off =
+// nothing. The deep scan stays one command away (/security-scan sets NEO_PUSH_SCAN=deep) and the nightly sweep and
+// the baseline are not affected.
+describe("push scan level is the operator's host setting (ADR-0024 amendment 2026-11-12)", () => {
+  // The setting lives next to the kit, so each case runs its own copy of the kit with its own host.json.
+  const hostSetup = (host: Record<string, unknown> | null, extraEnv: Record<string, string> = {}) => {
+    const s = setup(["src/a.ts"], { testCmd: "echo ran-security-tests" }, extraEnv);
+    const kit = mkdtempSync(join(tmpdir(), "neo-sec-kit-"));
+    require("node:fs").cpSync(join(import.meta.dir, "..", "tools", "security"), kit, { recursive: true, filter: (f: string) => !f.endsWith("host.json") });
+    if (host) writeFileSync(join(kit, "host.json"), JSON.stringify(host));
+    const run = (...args: string[]) => Bun.spawnSync(["bash", join(kit, "scan.sh"), ...args], {
+      env: { ...process.env, PATH: `${join(s.lock, "..")}:${process.env.PATH}`, FAKE_DOCKER_LOG: join(s.lock, "..", "log"), NEO_SEC_OSV_LOCK: s.lock, ...extraEnv },
+    });
+    return { ...s, run };
+  };
+  const lines = (log: string) => log.split("\n");
+  const osvRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && (l.includes("/kit/osv-go.sh") || l.includes("scan source")));
+  const trivyRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && l.includes(" fs "));
+  const secretsRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && l.includes("--log-opts"));
+  const text = (r: { stdout: Buffer; stderr: Buffer }) => r.stdout.toString() + r.stderr.toString();
+
+  test("no setting: a push scans every layer, as before", () => {
+    const s = hostSetup({ hostEnv: "dev" });
+    const r = s.run("push", s.repo);
+    expect(osvRun(s.log())).toBeDefined();
+    expect(trivyRun(s.log())).toBeDefined();
+    expect(text(r)).toContain("ran-security-tests");
+  });
+
+  test("off: a push scans nothing, passes, and says how to run the deep scan", () => {
+    const s = hostSetup({ hostEnv: "dev", pushScan: "off" });
+    const r = s.run("push", s.repo);
+    expect(r.exitCode).toBe(0);
+    expect(lines(s.log()).filter((l) => l.startsWith("run ") || l.startsWith("exec ") || l.startsWith("part "))).toEqual([]);
+    expect(text(r)).toContain("push scan is off");
+    expect(text(r)).toContain("/security-scan");
+    expect(text(r)).not.toContain("ran-security-tests");
+  });
+
+  test("quick: a push scans the pushed commits' secrets and changed files, and nothing else", () => {
+    const s = hostSetup({ hostEnv: "dev", pushScan: "quick" });
+    const r = s.run("push", s.repo);
+    expect(secretsRun(s.log())).toBeDefined();
+    expect(parts(s.log())).toHaveLength(1); // semgrep on the changed file
+    expect(osvRun(s.log())).toBeUndefined();
+    expect(trivyRun(s.log())).toBeUndefined();
+    expect(text(r)).toContain("quick push scan");
+    expect(text(r)).not.toContain("ran-security-tests");
+    expect(r.exitCode).toBe(1); // the fake semgrep reports a new finding in the changed file: quick still blocks on it
+  });
+
+  test("NEO_PUSH_SCAN=deep (the /security-scan command) scans every layer whatever the host setting", () => {
+    for (const pushScan of ["off", "quick"]) {
+      const s = hostSetup({ hostEnv: "dev", pushScan }, { NEO_PUSH_SCAN: "deep" });
+      const r = s.run("push", s.repo);
+      expect(osvRun(s.log())).toBeDefined();
+      expect(text(r)).toContain("ran-security-tests");
+    }
+  });
+
+  test("the environment can only ask for more: NEO_PUSH_SCAN=off does not turn a deep host off", () => {
+    const s = hostSetup({ hostEnv: "dev" }, { NEO_PUSH_SCAN: "off" });
+    s.run("push", s.repo);
+    expect(osvRun(s.log())).toBeDefined();
+  });
+
+  test("a value that is not off or quick, or an unreadable file, means deep", () => {
+    for (const host of [{ pushScan: "never" }, { pushScan: 0 }, null]) {
+      const s = hostSetup(host);
+      s.run("push", s.repo);
+      expect(osvRun(s.log())).toBeDefined();
+    }
+  });
+
+  test("the nightly baseline scan ignores the setting", () => {
+    const s = hostSetup({ hostEnv: "dev", pushScan: "off" });
+    expect(s.run("baseline", s.repo).exitCode).toBe(0);
+    expect(osvRun(s.log())).toBeDefined();
+  });
+});

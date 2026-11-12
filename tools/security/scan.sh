@@ -4,7 +4,9 @@
 #   scan.sh file   <repo> <file>...   write-time (Claude Code hook): semgrep + gitleaks on the files
 #   scan.sh staged <repo>             pre-commit: staged files only, < ~10 s
 #   scan.sh push   <repo> [log-opts]  pre-push: the commits not yet pushed (default "HEAD --not --remotes"),
-#                                     their files, deps, Dockerfiles, security tests
+#                                     their files, deps, Dockerfiles, security tests. The host's host.json
+#                                     "pushScan" lowers it: quick = secrets + changed files, off = nothing;
+#                                     NEO_PUSH_SCAN=deep always runs every layer
 #   scan.sh full   <repo>             nightly: everything, full git history, images, SBOM, DAST on dev
 #   scan.sh baseline <repo>           record today's findings as the baseline (tracked, not blocking)
 #
@@ -257,6 +259,17 @@ tracked_inventory() {
 list_dockerfiles() { local f; for f in "$@"; do is_dockerfile "$f" && printf '%s\0' "$f"; done; }
 scannable() { local f; for f in "$@"; do sec_scannable "$src/$f" && printf '%s\0' "$f"; done; }
 
+# push_scan_level → deep | quick | off: what a push scans on this host. It is the operator's setting, host.json
+# "pushScan" next to the kit (the host's own file: the installer never overwrites it). Unset, unreadable or any
+# other value is deep, which is every layer. The environment can only ask for more: NEO_PUSH_SCAN=deep (the
+# /security-scan command) scans every layer whatever the host says; no variable lowers the level.
+push_scan_level() {
+  local v=""
+  if [[ "${NEO_PUSH_SCAN:-}" == deep ]]; then echo deep; return; fi
+  [[ -f "$SEC_KIT/host.json" ]] && v="$(bun -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pushScan;if(typeof v==="string")console.log(v)}catch{}' "$SEC_KIT/host.json" 2>/dev/null)"
+  case "$v" in quick|off) echo "$v" ;; *) echo deep ;; esac
+}
+
 case "$mode" in
   file)
     rel=(); for f in "$@"; do f="$(realpath -m "$f")"; [[ "$f" == "$repo/"* ]] && rel+=("${f#"$repo"/}"); done
@@ -282,8 +295,25 @@ case "$mode" in
     run_semgrep "${files[@]}"; run_gitleaks_files "${staged[@]}"; run_hadolint "${dfs[@]}"
     report commit ;;
   push)
+    # How much a push scans is the operator's call (host.json pushScan, ADR-0024 amendment 2026-11-12).
+    push_scan="$(push_scan_level)"
+    if [[ "$push_scan" == off ]]; then
+      echo "[security] push scan is off on this host (host.json pushScan) — run /security-scan for the deep scan"
+      exit 0
+    fi
     # The commits not yet on any remote. The pre-push hook passes "<local sha>... --not --remotes".
     range="${1:-HEAD --not --remotes}"; read -ra logargs <<<"$range"
+    if [[ "$push_scan" == quick ]]; then
+      echo "[security] quick push scan (host.json pushScan): secrets and changed files only — run /security-scan for dependencies, Dockerfiles and security tests"
+      if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
+        missing_part inventory "could not list publication changes"; report push; exit $?
+      fi
+      mapfile -d '' -t raw_changed < <(sort -zu "$work/changed.paths")
+      changed=(); for f in "${raw_changed[@]}"; do [[ -n "$f" ]] && changed+=("$f"); done
+      mapfile -d '' -t files < <(scannable "${changed[@]}")
+      SEC_DEEP=1 run_semgrep "${files[@]}"; run_gitleaks_git "$range"
+      report push; exit $?
+    fi
     # Resolve and materialize before starting any scanner; a bad publication subject blocks.
     bun "$SEC_KIT/push-snapshots.ts" "$repo" "$work/push-trees" "${logargs[@]}" > "$work/push-trees.manifest" || exit 1
     if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then

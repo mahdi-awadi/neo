@@ -66,7 +66,17 @@ export function installKit(opts: { src: string; claudeDir: string; hostEnv?: Hos
   // force: Bun drops Node's default (overwrite) when a filter is given, and a re-install must update the kit
   cpSync(opts.src, dest, { recursive: true, force: true, filter: (from) => !NOT_INSTALLED.has(basename(from)) });
   const hostFile = join(dest, "host.json");
-  if (opts.hostEnv) writeFileSync(hostFile, `${JSON.stringify({ hostEnv: opts.hostEnv })}\n`);
+  if (opts.hostEnv) {
+    // Only hostEnv is the installer's: the operator's other host settings (pushScan) are kept.
+    let kept: Record<string, unknown> = {};
+    try {
+      const old: unknown = JSON.parse(readFileSync(hostFile, "utf8"));
+      if (old && typeof old === "object" && !Array.isArray(old)) kept = old as Record<string, unknown>;
+    } catch {
+      // no host file yet, or an unreadable one: written fresh
+    }
+    writeFileSync(hostFile, `${JSON.stringify({ ...kept, hostEnv: opts.hostEnv })}\n`);
+  }
   const command = join(opts.src, "security-scan.md");
   if (existsSync(command)) {
     mkdirSync(join(opts.claudeDir, "commands"), { recursive: true });

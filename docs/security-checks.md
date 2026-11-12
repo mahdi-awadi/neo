@@ -83,6 +83,12 @@ warn and still run any hook they chain. A chained hook (for example `.githooks/p
 that is missing or not executable fails the hook with exit 1 (ADR-0051): commit it, or re-run
 `init.ts`, which drops a chained hook that is gone.
 
+**How much a push scans is the operator's host setting** (ADR-0024 amendment 2026-11-12). `pushScan` in
+`~/.claude/security/host.json` (the host's own file, kept by the installer): unset or `"deep"` runs every push
+layer; `"quick"` scans only the pushed commits for secrets and their changed files; `"off"` scans nothing at
+`git push`. The write-time and pre-commit layers and the nightly sweep do not change. `/security-scan` sets
+`NEO_PUSH_SCAN=deep` and always runs every layer; no variable lowers the level.
+
 `/security-scan` (a Claude Code command) runs the push layer on the branch, triages, then the
 built-in `/security-review`.
 

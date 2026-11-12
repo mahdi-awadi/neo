@@ -104,6 +104,10 @@ describe("security kit install", () => {
     installKit({ src, claudeDir: claude, hostEnv: "prod" });
     expect(JSON.parse(readFileSync(host, "utf8"))).toEqual({ hostEnv: "prod" });
     expect(() => installKit({ src, claudeDir: claude, hostEnv: "staging" as never })).toThrow(/host-env/);
+    // The operator's other host settings (pushScan, ADR-0024 amendment 2026-11-12) survive a new --host-env.
+    writeFileSync(host, JSON.stringify({ hostEnv: "prod", pushScan: "off" }));
+    installKit({ src, claudeDir: claude, hostEnv: "dev" });
+    expect(JSON.parse(readFileSync(host, "utf8"))).toEqual({ hostEnv: "dev", pushScan: "off" });
   });
 
   // ADR-0070: the allowed ssh identities are host-local; a stray copy in the source never replaces them.
