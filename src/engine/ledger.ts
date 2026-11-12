@@ -691,6 +691,9 @@ export interface TodoReplayFacts {
   minutes?: number;
 }
 
+/** One order of a todo as the golden builder reads it; absent fields were not recorded. */
+export interface TodoOrderSpan { orderId: string; source: string; createdAt: number; baseSha?: string; headSha?: string; endedAt?: number }
+
 interface StoredOrderIdentity {id:string;source:string;folder:string;task:string;chat_id:number;created_at:number}
 function orderIdentity(row:StoredOrderIdentity):Order {
   return {id:row.id,source:row.source as OrderSource,folder:row.folder,task:row.task,chatId:row.chat_id,createdAt:row.created_at};
@@ -1083,6 +1086,8 @@ export interface Ledger {
   cutRunningReplays(at: number): number;
   /** What a todo's orders tell a replay entry. */
   todoReplayFacts(todoId: number): TodoReplayFacts;
+  /** Each order of a todo, oldest first: its source, start, base, and the outcome's head and time (ADR-0114 golden source). */
+  todoOrderSpans(todoId: number): TodoOrderSpan[];
   /** Interventions on these orders: `decision` rows, `approval_timeout` events and approved plans linked to them. */
   interventionsFor(orderIds: string[]): number;
   /** Pending (undelivered) dispatcher reports, oldest first. */
@@ -4527,6 +4532,21 @@ export function openLedger(
       const ends = orders.map((o) => o.ended_at).filter((e): e is number => e !== null);
       if (ends.length) out.minutes = (Math.max(...ends) - first.created_at) / 60_000;
       return out;
+    },
+    todoOrderSpans(todoId) {
+      const rows = db
+        .query(
+          `SELECT o.id, o.source, o.created_at, o.base_sha, x.head_sha, x.at AS ended_at
+           FROM orders o LEFT JOIN outcomes x ON x.order_id = o.id
+           WHERE o.todo_id = ? ORDER BY o.created_at, o.rowid`,
+        )
+        .all(todoId) as Array<{ id: string; source: string; created_at: number; base_sha: string | null; head_sha: string | null; ended_at: number | null }>;
+      return rows.map((r) => ({
+        orderId: r.id, source: r.source, createdAt: r.created_at,
+        ...(r.base_sha !== null ? { baseSha: r.base_sha } : {}),
+        ...(r.head_sha !== null ? { headSha: r.head_sha } : {}),
+        ...(r.ended_at !== null ? { endedAt: r.ended_at } : {}),
+      }));
     },
     interventionsFor(orderIds) {
       if (orderIds.length === 0) return 0;

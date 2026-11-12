@@ -63,3 +63,22 @@ test("cutRunningReplays leaves grade empty", () => {
   expect(r.grade).toBeUndefined();
   expect(r.gradeJson).toBeUndefined();
 });
+
+test("todoOrderSpans lists each order of a todo with base, start, head and end, oldest first", () => {
+  const led = mem();
+  const order = (id: string, at: number, source = "operator") =>
+    led.recordOrder({ id, source: source as never, folder: "/f", task: "composed", chatId: 1, createdAt: at });
+  order("o2", 200);
+  order("o1", 100, "customer");
+  order("x", 150);
+  led.setOrderStart("o1", { todoId: 9, baseSha: "a".repeat(40) });
+  led.setOrderStart("o2", { todoId: 9 });
+  led.setOrderStart("x", { todoId: 8, baseSha: "c".repeat(40) });
+  led.recordOutcome("o1", "done", "s", 180);
+  led.setOrderEnd("o1", { headSha: "b".repeat(40) });
+  expect(led.todoOrderSpans(9)).toEqual([
+    { orderId: "o1", source: "customer", createdAt: 100, baseSha: "a".repeat(40), headSha: "b".repeat(40), endedAt: 180 },
+    { orderId: "o2", source: "operator", createdAt: 200 },
+  ]);
+  expect(led.todoOrderSpans(7)).toEqual([]);
+});
