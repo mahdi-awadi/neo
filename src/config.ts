@@ -271,6 +271,9 @@ export interface NeoConfig {
    *  number of automatic retries is DERIVED from its length. `[]` turns automatic retries off. Any value
    *  that is not an array of positive numbers fails closed to the default. */
   todoRetryBackoffMs: readonly number[];
+  /** A queued todo that has waited this long (ms) without starting raises ONE attention item that says why
+   *  (bug 2026-11-12). `0` turns the alert off; a value that is not a number >= 0 fails closed to the default. */
+  todoWaitAlertMs: number;
   /** Where Neo keeps its handoff notes (ADR-0029) — OUTSIDE every project repo, so Neo never writes a
    *  project's own HANDOFF.md. A relative path resolves against the daemon's working folder (/home/neo).
    *  Default data/handoffs. */
@@ -618,6 +621,7 @@ const DEFAULTS = {
   dispatchRecoverWindowMs: 24 * 60 * 60 * 1000,
   todoOnFailure: "continue" as TodoFailurePolicy,
   todoRetryBackoffMs: TODO_RETRY_BACKOFF_MS_DEFAULT,
+  todoWaitAlertMs: 10 * 60 * 1000,
   handoffNotesDir: "data/handoffs",
   // API-throttle recovery policy (see api-retry.ts). These reproduce the pre-config constants
   // exactly, so behavior is byte-identical until an operator overrides them.
@@ -862,6 +866,10 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       Array.isArray(fileCfg.todoRetryBackoffMs) && fileCfg.todoRetryBackoffMs.every((x) => typeof x === "number" && Number.isFinite(x) && x > 0)
         ? (fileCfg.todoRetryBackoffMs as number[])
         : DEFAULTS.todoRetryBackoffMs,
+    todoWaitAlertMs:
+      typeof fileCfg.todoWaitAlertMs === "number" && Number.isFinite(fileCfg.todoWaitAlertMs) && fileCfg.todoWaitAlertMs >= 0
+        ? fileCfg.todoWaitAlertMs
+        : DEFAULTS.todoWaitAlertMs,
     apiRetryLadderMs: fileCfg.apiRetryLadderMs ?? DEFAULTS.apiRetryLadderMs,
     apiRetryJitterFrac: fileCfg.apiRetryJitterFrac ?? DEFAULTS.apiRetryJitterFrac,
     apiLimitWakeEarly: typeof fileCfg.apiLimitWakeEarly === "boolean" ? fileCfg.apiLimitWakeEarly : DEFAULTS.apiLimitWakeEarly,

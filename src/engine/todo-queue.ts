@@ -26,6 +26,7 @@ import { normalizeTodoSubmission } from "./todo-admission";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
+import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitWords } from "./todo-wait";
 import { msgRef } from "./trace";
 import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
 import { faults } from "./fault";
@@ -96,6 +97,9 @@ export interface TodoQueueDeps {
   /** The retry backoff ladder (ms per retry; its length = the number of automatic retries), read live
    *  so a config reload applies (ADR-0027). Default TODO_RETRY_BACKOFF_MS_DEFAULT. */
   retryBackoffMs?: () => readonly number[];
+  /** How long a queued todo may wait before ONE attention item says it is stuck (ms, read live;
+   *  config `todoWaitAlertMs`). Absent or 0 = no alert. The wait itself is always recorded and shown. */
+  waitAlertMs?: () => number;
   /** A todo ended done — finished, not handed on as a continuation (project notes resolve on it,
    *  ADR-0043). Contained: a throw here never breaks the queue. */
   onDone?: (todo: TodoRow) => void;
@@ -487,6 +491,26 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     };
   };
 
+  /** A refused start keeps its reason (bug 2026-11-12): written in plain words to the todo's wait record,
+   *  with one event when it changes, so the reply, `todo list`, `sessions` and the long-wait alert all say
+   *  why. Contained: a ledger fault costs the note, never the refusal itself. */
+  const refusedWait = (t: TodoRow, reason: string, text: string): LaunchOutcome => {
+    faults.guard("todo.waitNote", () => {
+      const r = noteTodoWait(ledger, t.id, reason, text, now());
+      if (r.changed) ledger.recordEvent("todo_wait", { folder: t.folder, data: { project: t.project, id: t.id, reason, text: r.wait.text }, cause: t.cause });
+    }, { todo: t.id });
+    return { kind: "refused", reason, text };
+  };
+  /** The todo started, ended or was cancelled: forget its wait and close its long-wait alert. */
+  const settleWait = (t: TodoRow): void => {
+    faults.guard("todo.waitSettle", () => {
+      clearTodoWait(ledger, t.id);
+      for (const row of ledger.attentionRows(t.project, "verify")) {
+        if (row.kind === "todo_wait" && row.key === `todo:${t.id}` && row.resolvedAt === undefined) ledger.updateAttention(row.id, { resolvedAt: now() });
+      }
+    }, { todo: t.id });
+  };
+
   /** Start one todo through dispatchToProject, recording what happened on the row. */
   const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean): Promise<LaunchOutcome> => {
     // The origin check (ADR-0093): a customer todo starts only with the customer launcher, any other todo
@@ -525,11 +549,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       claim=claimed;
       try {
         const p=await q.mainWorkspace.prepare(claim);
-        if(p && 'wait' in p) { await q.mainWorkspace.refused(claim);return {kind:'refused',reason:p.wait,text:`Not started: ${p.wait}.`}; }
+        if(p && 'wait' in p) { await q.mainWorkspace.refused(claim);return refusedWait(t,p.wait,`Not started: ${p.wait}.`); }
         prepared=p;
         const freshHold=holdReason(l.deps,t.workClass,now());
         const check=q.mainWorkspace.recheck(claim);
-        if(freshHold || check) { await q.mainWorkspace.refused(claim);return {kind:'refused',reason:freshHold??check!.wait,text:`Not started: ${freshHold??check!.wait}.`}; }
+        if(freshHold || check) { await q.mainWorkspace.refused(claim);return refusedWait(t,freshHold??check!.wait,`Not started: ${freshHold??check!.wait}.`); }
       } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
     }
     waitsNoted.delete(t.id);
@@ -610,14 +634,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if(claim && !captured)await q.mainWorkspace!.refused(claim);
     parents.delete(t.id);
     const o = outcome as "run" | "delivered" | undefined; // set inside the hook, so TS cannot see it
+    if (o === "run" || o === "delivered") settleWait(t);
     if (o === "run") return { kind: "run", text };
     if (o === "delivered") return { kind: "delivered", text };
-    return { kind: "refused", reason: refused || "unknown", text };
+    return refusedWait(t, refused || "unknown", text);
   };
 
   /** Release one folder: start its next todo if it is free, unpaused and not held. Returns the
    *  todo it started, or why it did not. Fails a todo whose folder vanished and tries the next. */
-  const release = async (folder: string, l: TodoLauncher, quiet: boolean): Promise<{ started?: TodoRow; delivered?: TodoRow; waits?: string }> => {
+  type Released = { started?: TodoRow; delivered?: TodoRow; waits?: string };
+  const releaseOnce = async (folder: string, l: TodoLauncher, quiet: boolean): Promise<Released> => {
     if (releasing.has(folder)) return { waits: "preparing" };
     releasing.add(folder);
     try {
@@ -663,6 +689,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       if (r.reason === "not_found") {
         ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
+        settleWait(next);
         parents.delete(next.id);
         refresh(l.deps, next.cause);
         continue;
@@ -672,6 +699,21 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     } finally {
       releasing.delete(folder);
     }
+  };
+
+  /** `releaseOnce`, plus the reason it did not start the head todo: a folder-level wait (busy, paused, a
+   *  handoff, a held cooldown) is recorded for the todo at the head of the queue in plain words, unless the
+   *  launch already recorded a more exact one for the same reason. */
+  const release = async (folder: string, l: TodoLauncher, quiet: boolean): Promise<Released> => {
+    const r = await releaseOnce(folder, l, quiet);
+    if (r.waits && !r.started && !r.delivered) {
+      faults.guard("todo.waitNote", () => {
+        const head = queued(folder)[0];
+        if (!head || readTodoWait(ledger, head.id)?.reason === r.waits) return;
+        refusedWait(head, r.waits!, waitWords(r.waits!));
+      }, { folder });
+    }
+    return r;
   };
 
   /** Work a finished todo left uncommitted (spec §8.6): a high `dirty` item for the git producer to
@@ -1114,6 +1156,29 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       else for(const folder of folders)await releaseFolder(folder);
     }
     await pumpSides(l); // customer todos need no operator launcher
+    waitAlerts();
+  };
+  /** One attention item per todo that has waited longer than `todoWaitAlertMs` (bug 2026-11-12). It names
+   *  the reason (with the dirty files), is idempotent per todo, and closes when the todo starts or is
+   *  cancelled (`settleWait`). A queue paused by the operator, or behind a running task, is not stuck. */
+  const waitAlerts = (): void => {
+    const limit = q.waitAlertMs?.() ?? 0;
+    if (!(limit > 0)) return;
+    faults.guard("todo.waitAlert", () => {
+      const t0 = now();
+      for (const folder of ledger.queuedTodoFolders()) {
+        for (const t of queued(folder)) {
+          const w = readTodoWait(ledger, t.id);
+          if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
+          const mins = Math.round((t0 - w.since) / 60_000);
+          raise(ledger, {
+            project: t.project, folder: t.folder, source: "verify", kind: "todo_wait", key: `todo:${t.id}`, severity: "high",
+            title: `#${t.id} has waited ${mins} min and has not started`,
+            detail: w.text, facts: { todo: t.id, reason: w.reason, minutes: mins, text: w.text },
+          }, t0);
+        }
+      }
+    });
   };
 
   const describePosition = (t: TodoRow): number => queued(t.folder).findIndex((x) => x.id === t.id) + 1;
@@ -1137,7 +1202,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           : `  ▶ #${t.id} ${sizeTag(t)} running ${Math.max(0, Math.round((t0 - (t.startedAt ?? t0)) / 60_000))}m — ${label(t)}`,
       );
     }
-    all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}`));
+    all.filter((t) => t.status === "queued" && t.lane === "main").forEach((t, i) => {
+      const w = readTodoWait(ledger, t.id); // why it has not started, in plain words (bug 2026-11-12)
+      lines.push(`  ${i + 1}. #${t.id} ${sizeTag(t)} ${label(t)}${w ? `\n     ⏳ ${w.text} (/todo retry ${t.id} re-checks now)` : ""}`);
+    });
     // Parked continuations (ADR-0029): each waits on one decision.
     for (const t of ledger.listTodos({ folder, statuses: ["waiting"] })) {
       lines.push(`  ⏸ #${t.id} ${sizeTag(t)} waiting on decision #${(t.waitingOn ?? "?").slice(0, 8)} — ${label(t)}`);
@@ -1324,7 +1392,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
-        if(q.mainWorkspace) return `queued as #${t.id} for ${project} — waits (${r.reason}).`;
+        if(q.mainWorkspace) return `queued as #${t.id} for ${project} — ${readTodoWait(ledger, t.id)?.text ?? waitWords(r.reason)}`;
         // A session with another guard is open (ADR-0094): the brief is kept and starts when it has ended.
         if (r.reason === "guard_mismatch") {
           ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position: describePosition(t), paused: false, why: "guard_mismatch" }, cause: p.cause });
@@ -1575,6 +1643,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           return `#${id} is running — stop it with /kill ${t.project}; cancel only removes queued todos.`;
         }
         ledger.updateTodo(id, { status: "cancelled", endedAt: now(), result: "cleared: no live run" });
+        settleWait(t);
         parents.delete(id);
         refresh(launcher()?.deps, t.cause);
         void this.pump();
@@ -1583,6 +1652,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // A failed todo waits for the operator (ADR-0027); cancel is giving up on it (ADR-0065).
       if (t.status !== "queued" && t.status !== "retry" && t.status !== "waiting" && t.status !== "failed") return `#${id} is already ${t.status}.`;
       ledger.updateTodo(id, { status: "cancelled", endedAt: now(), result: "cancelled", retryAt: null, waitingOn: null });
+      settleWait(t);
       parents.delete(id);
       ledger.recordEvent("todo_cancelled", { folder: t.folder, data: { project: t.project, id }, cause: t.cause });
       refresh(launcher()?.deps, t.cause);
@@ -1603,7 +1673,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         }
         return `#${id} is running and working (not held in a limit wait) — nothing to retry; it reports when it ends.`;
       }
-      if (t.status !== "failed" && t.status !== "retry") return `#${id} is ${t.status} — only a failed, waiting-retry or limit-held todo can be retried.`;
+      if (t.status === "queued") {
+        // A queued todo that has not started waits for something. Retry asks again now, instead of at the
+        // next heartbeat; the checks stay the same, so a dirty tree still refuses it (fail closed).
+        const last = readTodoWait(ledger, id);
+        ledger.recordEvent("todo_retried", { folder: t.folder, data: { project: t.project, id, from: "queued" }, cause: t.cause });
+        void this.pump();
+        return `↻ #${id} re-check started for ${t.project}: it starts now if nothing blocks it. ${last ? `Last check: ${last.text}` : "No wait was recorded for it."} Run \`todo list\` for the result.`;
+      }
+      if (t.status !== "failed" && t.status !== "retry") return `#${id} is ${t.status} — only a failed, waiting-retry, limit-held or queued todo can be retried.`;
       const conflict = t.status === "failed" && t.failure === SESSION_CONFLICT_FAILURE;
       ledger.transaction(() => {
         if (conflict && ledger.todoPaused(t.folder)?.reason === writerConflictPause(id)) {

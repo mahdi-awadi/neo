@@ -4,6 +4,7 @@
  *  tool all read it. Git facts are read LIVE through git-read (bounded, never throws); everything else
  *  comes from the ledger and the registry. Each part is its own unit (ADR-0010): a part that fails is
  *  reported and left empty — projectView never throws. Plain code, no AI. */
+import { readTodoWait } from "./todo-wait";
 import type { StructuredAsk } from "./structured-question";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -292,6 +293,8 @@ export interface ProjectSummary {
   state?: SessionState;
   line?: string;
   queue: number;
+  /** Why the first queued todo has not started, in plain words (bug 2026-11-12); absent when none waits. */
+  waits?: string;
   attention: Record<AttentionSeverity, number>;
   /** ADR-0065: what needs the operator (the badge's count) and the housekeeping items. */
   needs: number;
@@ -401,11 +404,13 @@ export function projectSummary(d: Omit<ProjectViewDeps, "read">, name: string, n
   const c = common(d, name, folder, now, all);
   const attention: Record<AttentionSeverity, number> = { high: 0, normal: 0, low: 0 };
   for (const r of c.open) attention[r.severity]++;
+  const waits = part("waits", name, () => c.queue.filter((q) => q.status === "queued").map((q) => readTodoWait(d.ledger, q.id)?.text).find((x) => x !== undefined), undefined);
   return {
     name,
     folder,
     ...(c.session ? sessionNow(d.registry, c.session, now, name) : {}),
     queue: c.queue.filter((q) => q.status === "running" || q.status === "queued").length,
+    ...(waits ? { waits } : {}),
     attention,
     needs: c.needs.length,
     housekeeping: c.open.filter((r) => attentionClass(r.kind) === "housekeeping").length,
@@ -702,7 +707,7 @@ const SEVERITIES = ["high", "normal", "low"] as const;
 /** One line per project — `/project` with no name and the company's `sessions` tool. */
 export function summaryLine(s: ProjectSummary): string {
   const att = [s.needs ? `${s.needs} needs you` : "nothing needs you", ...(s.housekeeping ? [`${s.housekeeping} housekeeping`] : [])];
-  return [`${s.name} · ${HEALTH_ICON[s.health]} ${s.health}`, s.state ?? "no session", `queue ${s.queue}`, ...att].join(" · ");
+  return [`${s.name} · ${HEALTH_ICON[s.health]} ${s.health}`, s.state ?? "no session", `queue ${s.queue}`, ...(s.waits ? [`waits: ${s.waits}`] : []), ...att].join(" · ");
 }
 
 /** The console link that opens one project's dashboard (the Projects tab reads `#project=`). */

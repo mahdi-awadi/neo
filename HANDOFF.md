@@ -6,6 +6,19 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-12: a queued todo says why it waits, and `todo retry` re-checks it (local on `dev`, restart-gated)
+
+Bug: waselni #1325 (also gold #1324) sat "queued — waits (worker_transition)" after the dirty tree was committed;
+`todo retry` refused it. Cause found in code: a refused start left no record. `dispatch.ts` (worker-transition guard,
+~1044) returned a generic text, `todo-queue.ts` `release` kept only the code, `retry` accepted only failed/retry todos,
+and nothing raised an alert. The heartbeat pump does re-check (tests prove a todo starts once the tree is clean), so
+the exact prod trigger of #1325 is NOT proven; the stall was invisible and un-retryable.
+Fix: `src/engine/todo-wait.ts` keeps a ledger-meta wait record per todo (`todo-wait:<id>`); the refusal text names the
+dirty files; the submit reply, `todo list` and the `sessions` project line show it; `todo retry <id>` on a queued
+todo re-checks now (still fails closed on a dirty tree); one `todo_wait` attention item after `todoWaitAlertMs`
+(default 10 min, `0` = off; `busy` and `paused` never alert). Tests: `tests/todo-wait-recheck.test.ts`.
+Related: the #1316 note (prod-ops stuck "worker_transition") is the same dirty-tree gate. Not pushed, not restarted.
+
 # HANDOFF — 2026-11-08: the world-class roadmap is built on `dev`, not live
 
 W7, W4, W5, W6, console card actions and W2 T31/T32 are committed locally, ledger code v27. The console now has every

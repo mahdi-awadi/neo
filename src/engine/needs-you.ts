@@ -71,6 +71,7 @@ const CLASS: Record<string, AttentionClass> = {
   policy_changed: "needs_you", // verification policy: only the operator accepts it (ADR-0085)
   acceptance: "needs_you", // a todo ready but waiting for your check
   verify_unavailable: "needs_you",
+  todo_wait: "needs_you", // a queued todo waited too long without starting; the item says why (bug 2026-11-12)
   verdict_stale: "needs_you",
   loop_observing: "needs_you", // an observed loop waits for your go-live (ADR-0086)
   pr_paused: "needs_you", // a PR hit the round limit: only the operator resumes it (ADR-0097)

@@ -60,6 +60,7 @@ function cfg(): NeoConfig {
     dispatchRecoverWindowMs: 86_400_000,
     todoOnFailure: "continue",
     todoRetryBackoffMs: [],
+    todoWaitAlertMs: 0,
     handoffNotesDir: "data/handoffs",
     apiRetryLadderMs: [30_000, 120_000, 480_000],
     apiRetryJitterFrac: 0.2,

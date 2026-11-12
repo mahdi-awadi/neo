@@ -1,6 +1,7 @@
 import type { PreparedMainWorkspace } from './main-workspace';
 import type { BoundWorkspaceAttempt, TodoAttempt, FinalizationResult } from './main-workspace-types';
 import type { MainWorkspaceRuntimeDeps, MainWorkspaceWatchContext, makeMainWorkspaceRuntime } from './main-workspace-runtime';
+import { transitionWaitText } from "./todo-wait";
 import { parseDiff } from './diff-lint';
 import { assertMainWorkspaceLaunch } from './main-workspace-profile';
 import { makeWarmWorkspaceHandoff } from './main-workspace-handoff';
@@ -1043,7 +1044,9 @@ export async function dispatchToProject(
         if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
-          return "Not started: worker selection transition is waiting for a safe handoff.";
+          return transition.kind === "wait"
+            ? transitionWaitText(transition.reason, folder, dirty)
+            : "Not started: worker selection transition is waiting for a safe handoff.";
         }
         const checkpointDecision = transition.kind === "keep" && deps.contextPolicy
           ? decideContext(sig, deps.contextPolicy, effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW), deps.contextPolicy), { boundary: "resume" })
