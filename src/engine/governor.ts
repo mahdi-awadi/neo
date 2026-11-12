@@ -197,6 +197,9 @@ function insideFolder(filePath: string, folder: string): boolean {
   }
 }
 
+/** Why a worker is refused a sealed root: the live project folder during a golden replay (ADR-0114 §7). */
+export const SEALED_DENY = "This folder is sealed for the replay: only the clone you were started in may be used.";
+
 /** Why a worker is refused the held-out suite folder (ADR-0085 §9.6). */
 export const HELD_OUT_DENY = "The held-out suite is engine-only: workers may not read or write it.";
 
@@ -208,17 +211,24 @@ export function setHeldOutRoots(roots: string[]): void {
   heldOutRoots = roots.filter((r) => r.trim() !== "").map((r) => realish(resolve(r)));
 }
 
-/** True when `p` (resolved against `base`) lies at or under a held-out root. */
-function underHeldOut(p: string, base: string): boolean {
+/** True when `p` (resolved against `base`) lies at or under one of `roots` (already resolved with `realish`). */
+function underRoots(p: string, base: string, roots: readonly string[]): boolean {
   const t = realish(resolve(resolve(base), p));
-  return heldOutRoots.some((r) => t === r || t.startsWith(r + sep));
+  return roots.some((r) => t === r || t.startsWith(r + sep));
 }
 
 /** True when this tool call reaches the held-out suite folder: a file tool's path, or any path-like word,
  *  redirect or current folder of a Bash segment (through the shared shell reader). Inert with no roots.
  *  Tool level only (ADR-0085): code that reads the folder indirectly is not caught. Fails closed. */
 export function heldOutHit(tool: string, input: Record<string, unknown>, folder: string): boolean {
-  if (heldOutRoots.length === 0) return false;
+  return rootsHit(tool, input, folder, heldOutRoots);
+}
+
+/** The shared path walk behind `heldOutHit` and the sealed-root check (ADR-0114): true when the call reaches any of
+ *  `roots`. Inert with no roots; fails closed. */
+export function rootsHit(tool: string, input: Record<string, unknown>, folder: string, roots: readonly string[]): boolean {
+  if (roots.length === 0) return false;
+  const underHeldOut = (p: string, base: string): boolean => underRoots(p, base, roots);
   const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
   try {
     switch (tool) {
@@ -480,6 +490,8 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
   // The held-out suite is engine-only (ADR-0085 §9.6): checked before the lane rule and the safe-tool
   // allow, so no worker path reads or writes it. It only ever makes a decision stricter.
   if (heldOutHit(tool, input, startOf(ctx))) return { deny: HELD_OUT_DENY };
+  // Sealed roots (ADR-0114): the live project folder is off limits to a replay session. Stricter only.
+  if (ctx.lane?.sealed?.length && rootsHit(tool, input, startOf(ctx), ctx.lane.sealed.filter((r) => r.trim() !== "").map((r) => realish(resolve(r))))) return { deny: SEALED_DENY };
 
   // A side lane (ADR-0057) never interferes with its project's main task: denied, never escalated —
   // the answer is always no. The normal rules below still apply to what the lane allows.

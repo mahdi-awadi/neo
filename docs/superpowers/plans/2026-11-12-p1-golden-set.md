@@ -57,7 +57,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/efficiency-cfg.test.ts tests/config.test.ts`.
   - Depends: none. Note in `docs/CONFIG.md`: each knob, its default, restart-gated.
 
-- [ ] **T3 — Sealed clone and sealed roots** (standard; restart-gated)
+- [x] **T3 — Sealed clone and sealed roots** (standard; restart-gated)
   - Goal: `createSealedClone`, `removeSealedClone`, `sweepSealedClones` (spec §5, §7); `SessionLane.sealed`
     denied to every tool by the governor, reusing the `heldOutHit` path walk (generalise it to
     `rootsHit(tool, input, folder, roots)`; `heldOutHit` keeps its behaviour and tests).

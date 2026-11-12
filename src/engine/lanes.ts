@@ -34,6 +34,8 @@ export interface SessionLane {
   customer?: true;
   /** A `pr` lane (ADR-0097): the PR's head branch and the remote it lives on; the only push it may ask for. */
   pr?: { branch: string; remote: string; linkId: number };
+  /** Folders every tool is denied (ADR-0114 §7): a golden replay's live project folder and memory folder. */
+  sealed?: string[];
 }
 
 /** The `lanes` config block (docs/CONFIG.md). */
