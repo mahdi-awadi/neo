@@ -25,7 +25,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
 
 ## Tasks
 
-- [ ] **T1 — Ledger v31 and golden reads** (standard; restart-gated)
+- [x] **T1 — Ledger v31 and golden reads** (standard; restart-gated)
   - Goal: migration v31 exactly as spec §4.1; ledger methods for golden rows, grades and replay spend.
   - Owns: `src/engine/ledger-migrations.ts`, `src/engine/ledger.ts`, `tests/ledger-migrations.test.ts`,
     `tests/ledger-golden.test.ts` (new).

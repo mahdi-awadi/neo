@@ -1071,6 +1071,14 @@ export const MIGRATIONS: Migration[] = [
     if(orderColumns.has("folder"))db.run("CREATE INDEX idx_orders_pending_finalization_folder ON orders(finalization_required,finalization_result,folder)");
     db.run("CREATE INDEX idx_todos_running_admission ON project_todos(status,order_id,folder,lane)");
   } },
+  { version: 31, name: "golden entries", up(db) {
+    db.run("ALTER TABLE replay_entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'recorded'"); // recorded | golden
+    db.run("ALTER TABLE replay_entries ADD COLUMN head_sha TEXT");                          // golden: the real change's head
+    db.run("ALTER TABLE replay_entries ADD COLUMN overlay TEXT");                           // golden: JSON GoldenOverlay
+    db.run("ALTER TABLE replay_runs ADD COLUMN grade TEXT");                                // pass | fail | unavailable
+    db.run("ALTER TABLE replay_runs ADD COLUMN grade_json TEXT");                           // JSON GoldenGrade
+    db.run("CREATE INDEX idx_replay_runs_harness ON replay_runs (cohort, harness_sha, harness_cfg, todo_id)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

@@ -409,3 +409,24 @@ test('v30 adds indexed owned plan and queue admission reads atomically without r
  expect(version(db)).toBe(29);expect(db.query('SELECT name,sql FROM sqlite_master ORDER BY name').all()).toEqual(before);
  migrate(db,{path:':memory:'});for(const name of ['idx_plans_owned_order_status','idx_orders_workspace_plan_source','idx_todos_running_admission','idx_orders_pending_finalization_folder'])expect(db.query('SELECT name FROM sqlite_master WHERE type=\'index\' AND name=?').get(name)).toEqual({name});db.close();
 });
+
+test("v31 upgrades v30 and rolls back on an injected error",()=>{
+ const db=new Database(":memory:");migrate(db,{path:":memory:",migrations:MIGRATIONS.filter(m=>m.version<=30)});
+ const migration=MIGRATIONS.find(m=>m.version===31)!,before=db.query("SELECT name,sql FROM sqlite_master ORDER BY name").all();
+ expect(()=>migrate(db,{path:":memory:",migrations:[{...migration,up:d=>{migration.up(d);throw Error("rollback31");}}]})).toThrow("rollback31");
+ expect(version(db)).toBe(30);expect(db.query("SELECT name,sql FROM sqlite_master ORDER BY name").all()).toEqual(before);
+ migrate(db,{path:":memory:"});
+ const cols=(t:string)=>(db.query(`PRAGMA table_info(${t})`).all() as Array<{name:string}>).map(c=>c.name);
+ expect(cols("replay_entries")).toEqual(expect.arrayContaining(["kind","head_sha","overlay"]));
+ expect(cols("replay_runs")).toEqual(expect.arrayContaining(["grade","grade_json"]));
+ expect(db.query("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_replay_runs_harness'").get()).toEqual({name:"idx_replay_runs_harness"});
+ db.close();
+});
+
+test("v31 keeps old replay rows as recorded",()=>{
+ const db=new Database(":memory:");migrate(db,{path:":memory:",migrations:MIGRATIONS.filter(m=>m.version<=30)});
+ db.run("INSERT INTO replay_entries (cohort,todo_id,label,project,folder,work_kind,size,brief,base_sha,policy_hash,verify_mode,recorded,added_at) VALUES ('c',1,'l','p','/f','k','s','b','sha','ph','m','{}',1)");
+ migrate(db,{path:":memory:"});
+ expect(db.query("SELECT kind,head_sha,overlay FROM replay_entries").get()).toEqual({kind:"recorded",head_sha:null,overlay:null});
+ db.close();
+});

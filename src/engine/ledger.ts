@@ -640,7 +640,13 @@ export interface ReplayEntry {
   verifyMode: string;
   recorded: unknown;
   addedAt: number;
+  /** `recorded` (default) or `golden` (migration v31); `headSha` and `overlay` (JSON text) are golden only. */
+  kind?: "recorded" | "golden";
+  headSha?: string;
+  overlay?: string;
 }
+/** A golden entry as `putGoldenEntry` and `goldenEntries` carry it. */
+export type GoldenEntryRow = ReplayEntry & { kind: "golden" };
 export type ReplayRunState = "queued" | "running" | "done" | "skipped" | "unavailable" | "failed";
 export interface ReplayRunStart {
   batch: string;
@@ -667,6 +673,9 @@ export interface ReplayRun extends Omit<ReplayRunStart, "startedAt">, Partial<Om
   id: number;
   state: ReplayRunState;
   startedAt?: number;
+  /** Golden grade (`pass` | `fail` | `unavailable`) and its JSON text; empty until graded. */
+  grade?: string;
+  gradeJson?: string;
 }
 /** What the ledger knows about a todo's orders, for a replay entry. */
 export interface TodoReplayFacts {
@@ -1052,7 +1061,16 @@ export interface Ledger {
   archivesBefore(at: number): ArchiveRow[];
   /** Add a replay entry, or replace the one with the same (cohort, todo). */
   putReplayEntry(e: ReplayEntry): void;
+  /** Recorded entries only; golden rows come from `goldenEntries`. */
   replayEntries(cohort: string): ReplayEntry[];
+  /** Add a golden entry, or replace the one with the same (cohort, todo). */
+  putGoldenEntry(e: GoldenEntryRow): void;
+  goldenEntries(cohort: string): GoldenEntryRow[];
+  gradeReplayRun(id: number, grade: string, gradeJson: string): void;
+  /** Sum of `spend.total` of replay rows booked at or after `since` (epoch ms, the spend `at` column). */
+  replaySpendSince(since: number): number;
+  /** Every run of a cohort, ordered by id (the harness index serves the per-harness reads). */
+  replayRunsByHarness(cohort: string): ReplayRun[];
   removeReplayEntry(cohort: string, todoId: number): void;
   /** Every cohort with its entry count. */
   cohorts(): Array<{ cohort: string; entries: number }>;
@@ -2050,6 +2068,36 @@ function spendTokens(r: unknown): RunTokens | undefined {
   const x = r as { n: number; i: number | null; o: number | null; r: number | null; w: number | null } | null;
   if (!x || x.n === 0) return undefined;
   return { input: x.i ?? 0, output: x.o ?? 0, cacheRead: x.r ?? 0, cacheCreation: x.w ?? 0 };
+}
+
+/** Row mappers shared by the replay reads. */
+function entryRow(r: Record<string, string | number | null>): ReplayEntry {
+  return {
+    cohort: r.cohort as string, todoId: r.todo_id as number, label: r.label as string, project: r.project as string,
+    folder: r.folder as string, workKind: r.work_kind as string, size: r.size as string, brief: r.brief as string,
+    baseSha: r.base_sha as string, policyHash: r.policy_hash as string,
+    ...(r.acceptance !== null ? { acceptance: r.acceptance as string } : {}),
+    verifyMode: r.verify_mode as string, recorded: parseJson<unknown>(r.recorded as string), addedAt: r.added_at as number,
+  };
+}
+function replayRunRows(rows: Array<Record<string, string | number | null>>): ReplayRun[] {
+  return rows.map((r) => ({
+        id: r.id as number, batch: r.batch as string, cohort: r.cohort as string, todoId: r.todo_id as number,
+        ...(r.label !== null ? { label: r.label as string } : {}),
+        harnessSha: r.harness_sha as string, harnessCfg: r.harness_cfg as string, state: r.state as ReplayRunState,
+        ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),
+        ...(r.verdict !== null ? { verdict: r.verdict as string } : {}),
+        ...(r.tokens !== null ? { tokens: r.tokens as number } : {}),
+        ...(r.interventions !== null ? { interventions: r.interventions as number } : {}),
+        ...(r.minutes !== null ? { minutes: r.minutes as number } : {}),
+        ...(r.fresh_cache_read !== null ? { freshCacheRead: r.fresh_cache_read as number } : {}),
+        ...(r.fresh_input_side !== null ? { freshInputSide: r.fresh_input_side as number } : {}),
+        ...(r.detail !== null ? { detail: r.detail as string } : {}),
+        ...(r.started_at !== null ? { startedAt: r.started_at as number } : {}),
+        ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
+        ...(r.grade !== null ? { grade: r.grade as string } : {}),
+        ...(r.grade_json !== null ? { gradeJson: r.grade_json as string } : {}),
+  }));
 }
 
 export function openLedger(
@@ -4385,15 +4433,40 @@ export function openLedger(
         e.acceptance ?? null, e.verifyMode, JSON.stringify(e.recorded ?? null), e.addedAt,
       );
     },
+    putGoldenEntry(e) {
+      db.query(
+        `INSERT INTO replay_entries (cohort, todo_id, label, project, folder, work_kind, size, brief, base_sha, policy_hash, acceptance, verify_mode, recorded, added_at, kind, head_sha, overlay)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'golden', ?, ?)
+         ON CONFLICT (cohort, todo_id) DO UPDATE SET label = excluded.label, project = excluded.project, folder = excluded.folder,
+           work_kind = excluded.work_kind, size = excluded.size, brief = excluded.brief, base_sha = excluded.base_sha,
+           policy_hash = excluded.policy_hash, acceptance = excluded.acceptance, verify_mode = excluded.verify_mode,
+           recorded = excluded.recorded, added_at = excluded.added_at, kind = 'golden', head_sha = excluded.head_sha, overlay = excluded.overlay`,
+      ).run(
+        e.cohort, e.todoId, e.label, e.project, e.folder, e.workKind, e.size, e.brief, e.baseSha, e.policyHash,
+        e.acceptance ?? null, e.verifyMode, JSON.stringify(e.recorded ?? null), e.addedAt, e.headSha ?? null, e.overlay ?? null,
+      );
+    },
     replayEntries(cohort) {
-      const rows = db.query(`SELECT * FROM replay_entries WHERE cohort = ? ORDER BY todo_id`).all(cohort) as Array<Record<string, string | number | null>>;
+      const rows = db.query(`SELECT * FROM replay_entries WHERE cohort = ? AND kind = 'recorded' ORDER BY todo_id`).all(cohort) as Array<Record<string, string | number | null>>;
+      return rows.map(entryRow) as ReplayEntry[];
+    },
+    goldenEntries(cohort) {
+      const rows = db.query(`SELECT * FROM replay_entries WHERE cohort = ? AND kind = 'golden' ORDER BY todo_id`).all(cohort) as Array<Record<string, string | number | null>>;
       return rows.map((r) => ({
-        cohort: r.cohort as string, todoId: r.todo_id as number, label: r.label as string, project: r.project as string,
-        folder: r.folder as string, workKind: r.work_kind as string, size: r.size as string, brief: r.brief as string,
-        baseSha: r.base_sha as string, policyHash: r.policy_hash as string,
-        ...(r.acceptance !== null ? { acceptance: r.acceptance as string } : {}),
-        verifyMode: r.verify_mode as string, recorded: parseJson<unknown>(r.recorded as string), addedAt: r.added_at as number,
+        ...entryRow(r), kind: "golden" as const,
+        ...(r.head_sha !== null ? { headSha: r.head_sha as string } : {}),
+        ...(r.overlay !== null ? { overlay: r.overlay as string } : {}),
       }));
+    },
+    gradeReplayRun(id, grade, gradeJson) {
+      db.query(`UPDATE replay_runs SET grade = ?, grade_json = ? WHERE id = ?`).run(grade, gradeJson, id);
+    },
+    replaySpendSince(since) {
+      const r = db.query(`SELECT COALESCE(SUM(total), 0) AS t FROM spend WHERE replay_run_id IS NOT NULL AND at >= ?`).get(since) as { t: number };
+      return r.t;
+    },
+    replayRunsByHarness(cohort) {
+      return replayRunRows(db.query(`SELECT * FROM replay_runs WHERE cohort = ? ORDER BY id`).all(cohort) as Array<Record<string, string | number | null>>);
     },
     removeReplayEntry(cohort, todoId) {
       db.query(`DELETE FROM replay_entries WHERE cohort = ? AND todo_id = ?`).run(cohort, todoId);
@@ -4421,26 +4494,11 @@ export function openLedger(
       );
     },
     replayRuns(cohort, batch) {
-      const rows = (
-        batch === undefined
+      return replayRunRows(
+        (batch === undefined
           ? db.query(`SELECT * FROM replay_runs WHERE cohort = ? ORDER BY id`).all(cohort)
-          : db.query(`SELECT * FROM replay_runs WHERE cohort = ? AND batch = ? ORDER BY id`).all(cohort, batch)
-      ) as Array<Record<string, string | number | null>>;
-      return rows.map((r) => ({
-        id: r.id as number, batch: r.batch as string, cohort: r.cohort as string, todoId: r.todo_id as number,
-        ...(r.label !== null ? { label: r.label as string } : {}),
-        harnessSha: r.harness_sha as string, harnessCfg: r.harness_cfg as string, state: r.state as ReplayRunState,
-        ...(r.order_id !== null ? { orderId: r.order_id as string } : {}),
-        ...(r.verdict !== null ? { verdict: r.verdict as string } : {}),
-        ...(r.tokens !== null ? { tokens: r.tokens as number } : {}),
-        ...(r.interventions !== null ? { interventions: r.interventions as number } : {}),
-        ...(r.minutes !== null ? { minutes: r.minutes as number } : {}),
-        ...(r.fresh_cache_read !== null ? { freshCacheRead: r.fresh_cache_read as number } : {}),
-        ...(r.fresh_input_side !== null ? { freshInputSide: r.fresh_input_side as number } : {}),
-        ...(r.detail !== null ? { detail: r.detail as string } : {}),
-        ...(r.started_at !== null ? { startedAt: r.started_at as number } : {}),
-        ...(r.ended_at !== null ? { endedAt: r.ended_at as number } : {}),
-      }));
+          : db.query(`SELECT * FROM replay_runs WHERE cohort = ? AND batch = ? ORDER BY id`).all(cohort, batch)) as Array<Record<string, string | number | null>>,
+      );
     },
     cutRunningReplays(at) {
       return db
