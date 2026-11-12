@@ -156,6 +156,27 @@ describe("runBatch (R.3, R.6)", () => {
     expect(h.runs.length).toBe(0);
     expect(b.stopped).toBe(true);
   });
+  test("repeat runs each entry n times", async () => {
+    const h = batchHarness({ todos: [1, 2] });
+    const b = await runBatch("c", h.d, { repeat: 2 });
+    expect(h.runs.map((r) => r.todoId)).toEqual([1, 1, 2, 2]);
+    expect(b.counts.done).toBe(4);
+  });
+  test("allowNext no ends the batch before the next run", async () => {
+    const h = batchHarness();
+    let asked = 0;
+    h.d.allowNext = () => (++asked > 2 ? { ok: false, reason: "budget" } : { ok: true, reason: "" });
+    const b = await runBatch("c", h.d);
+    expect(h.runs.map((r) => r.todoId)).toEqual([1, 2]);
+    expect(b.stopped).toBe(true);
+    expect(b.stopReason).toBe("budget");
+  });
+  test("allowNext absent keeps today's order", async () => {
+    const h = batchHarness();
+    const b = await runBatch("c", h.d);
+    expect(h.runs.map((r) => r.todoId)).toEqual([1, 2, 3]);
+    expect(b.stopReason).toBeUndefined();
+  });
   test("a throw gives a failed row with the reason, and the batch goes on", async () => {
     let n = 0;
     const h = batchHarness({ dispatch: async () => { if (++n === 1) throw new Error("boom"); return { state: "done", verdict: "ready" } as ReplayOutcome; } });
@@ -199,6 +220,32 @@ function fullDeps(): DispatchDeps {
   raw.ledger = { queueDispatcherReport: () => 9, other: () => "kept" };
   return raw as unknown as DispatchDeps;
 }
+
+describe("replayToolDeps seams (T5)", () => {
+  test("historyUntil drops a later hit and a hit with no time", async () => {
+    const seen: Array<{ until?: number }> = [];
+    const deps = fullDeps();
+    (deps as unknown as { history: unknown }).history = {
+      search: async (q: { until?: number }) => { seen.push(q); return { ok: true, mode: { meaning: "off" }, hits: [{ at: 5 }, { at: 50 }, {}] }; },
+    };
+    const out = replayToolDeps(deps, sinkOf().sink, { historyUntil: 10 });
+    const r = (await out.history!.search({ query: "x", until: 99 })) as { hits: Array<{ at?: number }> };
+    expect(r.hits).toEqual([{ at: 5 }]);
+    expect(seen[0]!.until).toBe(10);
+    await out.history!.search({ query: "x", until: 3 });
+    expect(seen[1]!.until).toBe(3);
+  });
+  test("noCodebaseMemory removes the codebaseMemory dep", () => {
+    const deps = fullDeps();
+    expect(replayToolDeps(deps, sinkOf().sink).codebaseMemory).toBeDefined();
+    expect(replayToolDeps(deps, sinkOf().sink, { noCodebaseMemory: true }).codebaseMemory).toBeUndefined();
+  });
+  test("REPLAY_DEPS_CLASS still covers every DispatchDeps key", () => {
+    expect(REPLAY_DEPS_CLASS.codebaseMemory).toBeDefined();
+    const out = replayToolDeps(fullDeps(), sinkOf().sink, { noCodebaseMemory: true }) as unknown as Record<string, unknown>;
+    for (const k of Object.keys(REPLAY_DEPS_CLASS)) expect(k in out).toBe(true);
+  });
+});
 
 describe("replayToolDeps (R.4)", () => {
   const deps = fullDeps();

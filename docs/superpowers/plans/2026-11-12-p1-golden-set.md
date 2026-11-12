@@ -92,7 +92,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/golden.test.ts tests/golden-proof.test.ts`.
   - Depends: T1, T2.
 
-- [ ] **T5 — Replay seams: repeat, allowNext, sealed tool deps** (quick)
+- [x] **T5 — Replay seams: repeat, allowNext, sealed tool deps** (quick)
   - Goal: `runBatch` gains `opts.repeat` (runs each entry n times in a row) and `d.allowNext` (asked before each
     run; a no ends the batch with `stopped`, never waits). `replayToolDeps(deps, sink, opts?)` gains
     `historyUntil` (clamps `until`, drops later or timeless hits) and `noCodebaseMemory`.

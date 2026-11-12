@@ -139,6 +139,8 @@ export interface ReplayBatch {
   refused?: string;
   /** True when a stop request or a held-then-stopped wait ended it early. */
   stopped: boolean;
+  /** Why `allowNext` ended the batch (set only then). */
+  stopReason?: string;
   counts: Record<ReplayRunState, number>;
 }
 export interface ReplayDeps {
@@ -153,13 +155,15 @@ export interface ReplayDeps {
   sleep: (ms: number) => Promise<void>;
   /** The pause between two checks of a hold (the daemon passes the scheduler tick). */
   holdPollMs: number;
+  /** Asked before each run; a no ends the batch (`stopped`, with the reason), it never waits. */
+  allowNext?: () => { ok: boolean; reason: string };
 }
 
 const zeroCounts = (): Record<ReplayRunState, number> => ({ queued: 0, running: 0, done: 0, skipped: 0, unavailable: 0, failed: 0 });
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Run a cohort's entries one at a time. Never throws. */
-export async function runBatch(cohort: string, d: ReplayDeps, opts: { label?: string; only?: number[] } = {}): Promise<ReplayBatch> {
+export async function runBatch(cohort: string, d: ReplayDeps, opts: { label?: string; only?: number[]; repeat?: number } = {}): Promise<ReplayBatch> {
   const batch = `${cohort}-${d.now().toString(36)}`;
   const out: ReplayBatch = { batch, cohort, stopped: false, counts: zeroCounts() };
   try {
@@ -169,11 +173,16 @@ export async function runBatch(cohort: string, d: ReplayDeps, opts: { label?: st
       .filter((r) => (opts.label === undefined || r.label === opts.label) && (opts.only === undefined || opts.only.includes(r.todoId)));
     if (rows.length === 0) return { ...out, refused: `no entries in cohort "${cohort}"` };
     const harness = d.harness();
-    for (const row of rows) {
-      while (!d.stopRequested() && d.heldByReserve()) await d.sleep(d.holdPollMs);
-      if (d.stopRequested()) { out.stopped = true; break; }
-      const state = await runOne(row, batch, cohort, harness, d);
-      out.counts[state]++;
+    const repeat = Math.max(1, Math.floor(opts.repeat ?? 1));
+    runs: for (const row of rows) {
+      for (let i = 0; i < repeat; i++) {
+        while (!d.stopRequested() && d.heldByReserve()) await d.sleep(d.holdPollMs);
+        if (d.stopRequested()) { out.stopped = true; break runs; }
+        const next = d.allowNext?.();
+        if (next && !next.ok) { out.stopped = true; out.stopReason = next.reason; break runs; }
+        const state = await runOne(row, batch, cohort, harness, d);
+        out.counts[state]++;
+      }
     }
   } catch (e) {
     return { ...out, refused: `replay failed: ${msg(e)}` };
@@ -237,10 +246,17 @@ export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" |
   github: "kept", neoFolder: "kept", codebaseMemory: "kept", companyFolder: "stripped", todo: "stripped", trace: "kept",
 };
 
-function readOnlyHistory(h: TaskHistory): TaskHistory {
+function readOnlyHistory(h: TaskHistory, until?: number): TaskHistory {
   const refused = "memory is read-only in a replay";
   return new Proxy(h, {
     get(t, k) {
+      // Only what existed at the base commit: clamp `until`, drop a later or timeless hit.
+      if (k === "search" && until !== undefined) {
+        return async (q: Parameters<TaskHistory["search"]>[0], o?: Parameters<TaskHistory["search"]>[1]) => {
+          const r = await t.search({ ...q, until: Math.min(q.until ?? until, until) }, o);
+          return { ...r, hits: (r.hits ?? []).filter((x) => typeof x.at === "number" && Number.isFinite(x.at) && x.at <= until) };
+        };
+      }
       if (k === "remember") return () => ({ ok: false, error: refused });
       if (k === "forget") return async () => ({ ok: false, error: refused, chunks: 0, points: 0 });
       const v = Reflect.get(t, k) as unknown;
@@ -251,7 +267,7 @@ function readOnlyHistory(h: TaskHistory): TaskHistory {
 
 /** The deps a replay run builds its tools from, the way `ingressToolDeps` does for a customer run: side effects
  *  stripped, escalations denied and counted, output routed to the sink. */
-export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDeps {
+export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink, opts: { historyUntil?: number; noCodebaseMemory?: boolean } = {}): DispatchDeps {
   const real = deps.ledger;
   const ledger = new Proxy(real, {
     get(t, k) {
@@ -274,7 +290,8 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink): DispatchDe
     postDecision: undefined,
     replayHooks: { ask: () => replayAskStub(sink), plans: (count) => { for (let i = 0; i < count; i++) sink.intervention(); } },
     // A run searches the history but saves and forgets nothing.
-    history: history && readOnlyHistory(history),
+    history: history && readOnlyHistory(history, opts.historyUntil),
+    ...(opts.noCodebaseMemory ? { codebaseMemory: undefined } : {}),
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
     corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, projectMessage: undefined,
