@@ -1716,3 +1716,27 @@ The following changes are committed locally; activation in the running daemon an
   push; other scan layers retain their existing scope. Installed-kit activation remains a separate requirement.
   See [ADR-0104](adr/0104-push-trivy-scans-the-complete-committed-trees-being-published.md) and
   [security checks](security-checks.md).
+
+## 2026-11-12 — Golden set build starts, a waiting todo says why, push scan level (ADR-0114, ADR-0024, ledger v31)
+
+All of this is on `dev` and not in the running build (boot `06f0132`); the engine parts need a reload.
+
+- **Golden set, tasks T1-T5 of 12** ([ADR-0114](adr/0114-a-golden-entry-is-graded-by-held-out-tests-in-a-sealed-clone.md),
+  [plan](superpowers/plans/2026-11-12-p1-golden-set.md)). Ledger v31 adds golden replay rows, grades and replay
+  spend; `replayEntries` still returns only recorded rows, so `/replay run` and the W4 report do not change.
+  New knobs `replay.golden.*` and `changeGate.mode` (see [CONFIG](CONFIG.md)); golden runs stay off by default
+  (caps 0). `harnessCfgHash` now also covers `workerContext`, `sizes` and `workerToolOutput`, and
+  `applyCandidate` refuses a key outside those sections. `sealed-clone.ts` makes a clone at a base commit with
+  no remote; the governor denies every tool access to a lane's sealed roots. `golden.ts` finds a source todo,
+  splits code from tests, proves an entry (fails on base, passes at head) and stores a checked overlay.
+  `runBatch` gains `repeat` and `allowNext`; replay tool deps gain `historyUntil` and `noCodebaseMemory`.
+  T6-T12 (CLI, candidate finder, sealed dispatch, change gate, grader, reports, nightly loop) are not built.
+- **A queued todo says why it waits** (bug, waselni #1325). A refused start now leaves a record
+  (`src/engine/todo-wait.ts`, ledger meta `todo-wait:<id>`) that names the dirty files. The dispatch reply,
+  `/todo list` and `sessions` show it. `/todo retry <id>` on a queued todo checks again now and still fails
+  closed on a dirty tree. One `todo_wait` attention item comes after `todoWaitAlertMs` (default 10 min, `0` =
+  off); a paused or busy queue never alerts. Tests: `tests/todo-wait-recheck.test.ts`.
+- **Push scan level is the operator's host setting** (ADR-0024 amendment). `pushScan` in `host.json`: `deep`
+  (unset, every layer), `quick` (secrets in the pushed commits and their changed files) or `off`.
+  `/security-scan` always runs every layer. Write-time, pre-commit and nightly layers do not change. See
+  [security checks](security-checks.md).

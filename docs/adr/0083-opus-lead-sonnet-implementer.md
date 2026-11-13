@@ -1,6 +1,6 @@
 # The Opus lead plans and verifies; a Sonnet `implementer` subagent builds each step
 
-**Status:** accepted 2026-11-05; amended 2026-11-10 by [ADR-0108](0108-claude-efficiency-is-measured-per-verified-order.md).
+**Status:** accepted 2026-11-05; partly superseded 2026-11-10 by [ADR-0108](0108-claude-efficiency-is-measured-per-verified-order.md) (only the ban on Sonnet leads for quick and standard orders; the rest stands).
 The historical rationale below is retained. Current policy gives quick and standard leads Sonnet, big leads
 Opus, and keeps Opus planning/final review. Quick orders may implement and verify inline; their Sonnet
 `implementer` remains optional for a separately bounded step. The SDK agent description now reflects that

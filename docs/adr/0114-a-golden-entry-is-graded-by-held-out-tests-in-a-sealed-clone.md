@@ -1,6 +1,8 @@
 # A golden entry is graded by held-out tests in a sealed clone
 
-**Status:** accepted (operator order, 2026-11-12). Design only; nothing is built yet.
+**Status:** accepted (operator order, 2026-11-12). Partly built on dev, not live: plan tasks T1-T5
+(`6277dcb`..`1cb677a`: ledger v31, knobs, sealed clone, golden core, replay seams). T6-T12 are not built yet;
+the golden loop does not run.
 
 **Spec:** `docs/superpowers/specs/2026-11-12-p1-golden-set-design.md`.
 **Plan:** `docs/superpowers/plans/2026-11-12-p1-golden-set.md`.
