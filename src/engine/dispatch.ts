@@ -120,6 +120,7 @@ import {
   describeContextReset,
   noteStamp,
   nextAfterHandoff,
+  WIP_NOTE_LINE,
   type ContextPolicyCfg,
   type HandoffNext,
 } from "./context-policy";
@@ -509,7 +510,7 @@ export const DISPATCH_GRACE_MS_DEFAULT = 75_000;
 export function wrapUpBrief(why: string, graceMs: number): string {
   return (
     `⏱ Neo ${why} — stop working now. ` +
-    `Commit any green work and write a brief WIP note (plan doc or WIP.md) so a follow-up run can resume. ` +
+    WIP_NOTE_LINE + " " +
     `You have ~${Math.round(graceMs / 1000)}s before this session is aborted.`
   );
 }

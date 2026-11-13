@@ -922,6 +922,13 @@ export const FACTS_LINE =
   "project's, never a secret. The state of the work goes in the handoff note. A rule goes to CLAUDE.md or " +
   "`.claude/rules/` only through the operator.";
 
+/** How a worker writes its WIP note at a wrap-up (stall limit or reload). A WIP.md may already hold an earlier
+ *  run's resume state and is often untracked, so a blind overwrite loses it for good (operator, 2026-11-13). */
+export const WIP_NOTE_LINE =
+  "Commit any green work and write a brief WIP note (plan doc or WIP.md) so a follow-up run can resume. " +
+  "If the note already exists, read it first and append a new dated section under it; never replace or " +
+  "overwrite its content (drop an item only when you verified it is done).";
+
 /** A short, DETERMINISTIC state-of-work note (no worker/AI) for HANDOFF.md, written when a quiet
  *  session is idle-closed — so the next run knows where it left off even when no context-boundary
  *  handoff (the richer, worker-written HANDOFF_PROMPT above) fired. Reuses the SAME single HANDOFF.md

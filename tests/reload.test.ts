@@ -334,3 +334,12 @@ test("drainAndPersist never snapshots a side-lane session", async () => {
   await drainAndPersist({ registry, ledger, lifecycle: createLifecycle(), drainMs: 10, pollMs: 1, sleep: async () => {} });
   expect(ledger.takeOpenSessions().map((r) => r.sdkSessionId)).toEqual(["sdk-gold"]);
 });
+
+test("wrap-up texts never let a worker overwrite an existing WIP note", () => {
+  const { wrapUpBrief } = require("../src/engine/dispatch");
+  for (const text of [wrapUpFollowUp(90_000), wrapUpBrief("hit the stall limit", 75_000)]) {
+    expect(text).toContain("read it first");
+    expect(text).toContain("append");
+    expect(text).toContain("never replace");
+  }
+});

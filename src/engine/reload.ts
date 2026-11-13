@@ -10,7 +10,7 @@ import type { SessionInfo } from "../types";
 import type { Ledger, OpenSessionRow } from "./ledger";
 import { engineTimeouts, MAX_TIMER_MS, startLimitTimer } from "./limits";
 import type { Registry } from "./registry";
-import { FACTS_LINE } from "./context-policy";
+import { FACTS_LINE, WIP_NOTE_LINE } from "./context-policy";
 
 /** Gate shared by the pipeline and dispatch: once draining, no new orders/sub-runs start. */
 export interface Lifecycle {
@@ -35,7 +35,7 @@ export function wrapUpFollowUp(drainMs: number): string {
   return (
     FACTS_LINE + "\n\n" +
     `♻️ Neo is restarting for an engine reload — stop working now. ` +
-    `Commit any green work and write a brief WIP note (plan doc or WIP.md) so a follow-up run can resume. ` +
+    WIP_NOTE_LINE + " " +
     `You have ~${Math.round(drainMs / 1000)}s before this session is closed; it will be resumed after the restart.`
   );
 }
