@@ -40,7 +40,7 @@ function setup(withAdmission = false) {
   const todo = ledger.addTodo({ project: "project", folder, brief: "next request", workClass: "interactive", createdBy: "operator", size: "standard" }, 2);
   const state = { started: 0, handoffs: 0, now: 10_000 };
   const admission = withAdmission ? createQueueMainWorkspace({ ledger, registry, cfg: readParallelCfg(undefined, () => {}), now: () => state.now, facts: (t: import("../src/engine/ledger").TodoRow) => ({ project: t.project, projectFolder: t.folder, configuredSlots: 1, hostCap: 4, provider: "subscription" as const, gitAvailable: false, sealedProfileAvailable: false, localExecutorAvailable: false, checkImageLocal: false, dockerAvailable: false, frozenChecksAvailable: false }) } as never) : undefined;
-  const queue = createTodoQueue({ ledger, registry, now: () => state.now, ...(admission ? { mainWorkspace: admission } : {}), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
+  const makeQueue = () => { const q = createTodoQueue({ ledger, registry, now: () => state.now, ...(admission ? { mainWorkspace: admission } : {}), waitAlertMs: () => 10 * 60_000, onFailure: () => "continue", dispatchOpts: {
     root,
     signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
     start: (_order, _handlers, _selected: RunDeps = {}) => {
@@ -52,8 +52,9 @@ function setup(withAdmission = false) {
       await runHandoff(session, policy, { ...handoffDeps, run: async () => ({ ok: true, sessionId: "big-original", summary: note, costUsd: 0 }) });
     },
   } });
-  queue.setLauncher(() => ({ deps, replyChat: 1 }));
-  return { root, folder, ledger, registry, deps, queue, todo, state, replies, admission };
+  q.setLauncher(() => ({ deps, replyChat: 1 })); return q; };
+  const queue = makeQueue();
+  return { root, folder, ledger, registry, deps, queue, makeQueue, todo, state, replies, admission };
 }
 
 test("a todo that waited on a dirty tree starts from the pump alone once the tree is clean", async () => {
@@ -159,4 +160,23 @@ test("todo retry on a queued waiting todo re-checks it now, never starts it on a
   expect(second).toContain("re-check");
   await tick(); await tick();
   expect(state.started).toBe(1);
+});
+
+test("operator messages held by a transition keep their order across a restart and start without a new send", async () => {
+  const { folder, ledger, deps, makeQueue, state } = setup();
+  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits"); // the transition is blocked
+  const first = makeQueue();
+  await first.submit({ project: "project", brief: "message one", workClass: "interactive", lane: "queue" }, deps, 1);
+  await first.submit({ project: "project", brief: "message two", workClass: "interactive", lane: "queue" }, deps, 1);
+  await first.pump(); await tick();
+  expect(state.started).toBe(0); // nothing was dropped and nothing ran: still saved
+  const saved = () => ledger.listTodos({}).filter((t) => t.status === "queued" && t.brief.startsWith("message")).map((t) => t.brief);
+  expect(saved()).toEqual(["message one", "message two"]);
+  const restarted = makeQueue(); // a daemon restart: the queue is rebuilt from the ledger alone
+  rmSync(join(folder, "owned-wip.txt")); // the transition can now finish
+  await restarted.pump(); await tick();
+  expect(state.started).toBe(1);
+  const running = ledger.listTodos({}).filter((t) => t.status === "running").map((t) => t.brief);
+  expect(running).toEqual(["next request"]); // the older queued request goes first, then each message in order
+  expect(saved()).toEqual(["message one", "message two"]);
 });

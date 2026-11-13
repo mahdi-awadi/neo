@@ -1827,9 +1827,11 @@ test("held company resume retains dispatcher inbox and reports an undelivered wa
   h.ledger.queueDispatcherReport("project", "pending owned result", 1);
   const base = { ...h.base, handoff: async () => { throw new Error("legacy hold must not launch a handoff"); }, signals: () => ({ contextTokens: 250000, occupancy: 0.25, turns: 5, ageMs: 0, idleMs: 0 }) };
   expect(await handleMessage("status please", 9, base)).toBeNull();
-  expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+  // The held operator message is saved behind the pending report, never dropped, and the operator is told.
+  expect(h.ledger.pendingDispatcherReports().map((r) => r.text)).toEqual(["pending owned result", "[operator message, held while the company switched sessions] status please"]);
+  expect(h.replies.join("\n")).toContain("your message is saved");
   expect(await deliverToCompany("new report", 9, base, { wake: true })).toBe(false);
-  expect(h.ledger.pendingDispatcherReports()).toHaveLength(1);
+  expect(h.ledger.pendingDispatcherReports()).toHaveLength(2);
   expect(h.registry.get(company.id)?.sdkSessionId).toBe("sdk-def");
   expect(h.registry.get(company.id)?.status).toBe("idle");
   expect(starts).toBe(0);
@@ -2052,4 +2054,50 @@ test("with launch admission wired, every message sent during the settle handoff 
   const got = [f.runs[1].task, ...f.runs[1].followUps.map((x: unknown) => String(typeof x === "string" ? x : (x as { text?: string }).text ?? x))].join("\n");
   expect(got.indexOf("first words")).toBeGreaterThanOrEqual(0);
   expect(got.indexOf("second words")).toBeGreaterThan(got.indexOf("first words"));
+});
+
+// A message that meets a held worker transition is never dropped: it is saved in the todo queue (durable, FIFO per
+// project) and the operator is told it will be sent by itself.
+function idleProjectHeldByTransition(h: ReturnType<typeof harness>) {
+  const s = h.registry.add({ id: "proj-1", source: "neo", folder: "/home/neo/agent/held-proj", task: "init", chatId: 77, createdAt: 1 }, 1);
+  h.registry.setStatus(s.id, "idle");
+  h.registry.setSdkSessionId(s.id, "sdk-proj"); // no launch provenance recorded: the resume gate holds it
+  const base = { ...h.base, handoff: async () => { throw new Error("a held transition must not launch a handoff"); }, signals: () => ({ contextTokens: 250000, occupancy: 0.25, turns: 5, ageMs: 0, idleMs: 0 }) };
+  return { s, base };
+}
+
+test("a message held by a worker transition is saved in the todo queue and the operator is told", async () => {
+  const h = harness();
+  const { s, base } = idleProjectHeldByTransition(h);
+  h.registry.setFocus(77, s.id, "once");
+  const queued: Array<Record<string, unknown>> = [];
+  const cause = { msgId: 5, threadId: 6 };
+  const todo = { submit: async (p: Record<string, unknown>) => { queued.push(p); return `queued as #${queued.length} for ${p.project}`; } } as never;
+  expect(await handleMessage("ship the fix", 77, { ...base, todo }, "neo", cause)).toBeNull();
+  expect(queued).toEqual([{ project: s.name, brief: "ship the fix", workClass: "interactive", lane: "queue", cause }]);
+  const said = h.replies.join("\n");
+  expect(said).toContain("saved");
+  expect(said).not.toContain("not delivered");
+  expect(h.registry.getFocus(77)?.session.id).toBe(s.id); // focus stays: nothing was consumed
+  expect(h.registry.get(s.id)?.sdkSessionId).toBe("sdk-proj");
+});
+
+test("two messages held by a worker transition are saved in the order they were sent", async () => {
+  const h = harness();
+  const { s, base } = idleProjectHeldByTransition(h);
+  const queued: string[] = [];
+  const todo = { submit: async (p: { brief: string }) => { queued.push(p.brief); return `queued as #${queued.length}`; } } as never;
+  for (const words of ["first", "second"]) {
+    h.registry.setFocus(77, s.id, "once");
+    await handleMessage(words, 77, { ...base, todo }, "neo");
+  }
+  expect(queued).toEqual(["first", "second"]);
+});
+
+test("with no todo queue a held message is quoted back, never dropped silently", async () => {
+  const h = harness();
+  const { s, base } = idleProjectHeldByTransition(h);
+  h.registry.setFocus(77, s.id, "once");
+  await handleMessage("keep these words", 77, base, "neo");
+  expect(h.replies.join("\n")).toContain("keep these words");
 });

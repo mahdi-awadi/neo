@@ -6,6 +6,22 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-13: a held worker transition no longer drops the operator's message
+
+Bug: the operator sent a task while a project's worker was switching sessions and got "⏸ worker transition held — your
+message was not delivered". Cause: `src/engine/pipeline.ts` (`deliverToSession` returns `held` when `resumeSession`
+returns null: admission wait, context gate held) and the three reply sites (`handleMessage` follow-up, `/open` on an
+existing session, `gate.held` on a new order) only printed that line. The words were gone.
+Fix: `holdMessage` in `pipeline.ts`. A project's message goes to the todo queue (`interactive`, lane `queue`): durable in
+the ledger, first in first out per project, with `todo retry`/`cancel` and the long-wait alert (`todoWaitAlertMs`). The
+operator reads "worker is switching sessions — your message is saved and will be sent automatically when it is ready".
+The company's message goes to the dispatcher inbox (it reads it with its next wake or message; no idle-company wake
+exists, so that path is not instant). With no todo queue the words are quoted back. Chief-of-staff `project_message` is
+unchanged. Tests: `tests/pipeline.test.ts` (saved, order, quote-back, company inbox), `tests/todo-wait-recheck.test.ts`
+(order across a restart, starts by itself once the transition clears). Engine reply lines are English literals today (no
+engine-reply catalogue exists); the Arabic and English console text covers the `todo_wait` alert. Not pushed, not live
+until the operator reloads Neo (ADR-0054).
+
 # HANDOFF — 2026-11-12: a queued todo says why it waits, and `todo retry` re-checks it (local on `dev`, restart-gated)
 
 Bug: waselni #1325 (also gold #1324) sat "queued — waits (worker_transition)" after the dirty tree was committed;

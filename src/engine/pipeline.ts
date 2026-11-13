@@ -476,7 +476,7 @@ export async function handleMessage(
       return null;
     }
     if (out.kind === "held") {
-      await deps.reply(chatId, "⏸ worker transition held — your message was not delivered; the existing session and focus are preserved");
+      await deps.reply(chatId, await holdMessage(out.live, text, chatId, deps, cause, now()));
       return null;
     }
     if (out.kind === "closing") {
@@ -524,7 +524,7 @@ export async function handleMessage(
     if(out.kind==='resumed')return out.run;
     if(out.kind==='steered'){await warn();return null;}
     if(out.kind==='joined'){await deps.reply(chatId,`↩︎ added — ${out.live.name} is handing off its context; the fresh session gets this too`,undefined,undefined,{kind:'ack'});return null;}
-    await deps.reply(chatId,out.kind==='refused'?out.text:'⏸ worker transition held — the existing session and focus are preserved');
+    await deps.reply(chatId,out.kind==='refused'?out.text:await holdMessage(existing,parsed.task,chatId,deps,cause,now()));
     return null;
   }
   const admitted=claimInteractive(deps,parsed.folder);
@@ -556,7 +556,7 @@ export async function handleMessage(
   if (gate.held) {
     const text = deps.todo
       ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
-      : "⏸ worker transition held — this order was not delivered; the existing session is preserved";
+      : `⏸ worker is switching sessions — this order was not delivered; please send it again: "${parsed.task.trim().slice(0, 300)}"`;
     await deps.reply(chatId, text);
     return null;
   }
@@ -598,6 +598,22 @@ export async function handleMessage(
       if(admitted)deps.admission!.releaseCanonical(admitted);
     }
   }
+}
+
+/** The operator's message met a worker transition that is held. It is never dropped (operator, 2026-11-12): a
+ *  project's words are saved in the todo queue (durable in the ledger, first in first out per project, with its
+ *  retry, cancel and long-wait alert) and start by themselves once the project can take them; the company's go into
+ *  the dispatcher inbox, which the company reads with its next wake or message. Without a queue the words are quoted
+ *  back so the operator can send them again. Returns the line to tell the operator. */
+async function holdMessage(live: SessionInfo, text: string, chatId: number, deps: PipelineDeps, cause: Cause | undefined, at: number): Promise<string> {
+  const words = text.trim();
+  if (live.id === deps.registry.getDefault()?.id) {
+    deps.ledger.queueDispatcherReport("operator", `[operator message, held while the company switched sessions] ${words}`, at, cause);
+    return "⏸ worker is switching sessions — your message is saved and will reach the company with its next wake or message";
+  }
+  if (!deps.todo) return `⏸ worker is switching sessions — not delivered; please send it again: "${words.slice(0, 300)}"`;
+  const queued = await deps.todo.submit({ project: live.name, brief: words, workClass: "interactive", lane: "queue", ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+  return `⏸ worker is switching sessions — your message is saved and will be sent automatically when it is ready\n${queued}`;
 }
 
 const interactiveHolds:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};
