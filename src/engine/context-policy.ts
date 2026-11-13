@@ -882,22 +882,42 @@ const NO_WORK_RE =
 /** A "Next steps" line without its list marker, checkbox and markdown emphasis. */
 const bare = (l: string) => l.trim().replace(/^(\d+[.)]|[-*•])\s+/, "").replace(/^\[[ xX]\]\s*/, "").replace(/[*_()[\]`]/g, "").trim();
 
-/** Blocked beats more work (never spin on an open question); more work = the note's Next steps list
- *  something; otherwise idle. `openDecisions`: the decisions THIS run raised that are still open. */
-export function nextAfterHandoff(p: { note: string; openDecisions: Array<{ id: string; question: string; plan?: boolean }> }): HandoffNext {
-  const ask = p.openDecisions.find((d) => !d.plan);
-  if (ask) return { kind: "blocked", decision: { id: ask.id, question: ask.question } };
-  const plan = p.openDecisions.find((d) => d.plan);
-  if (plan) return { kind: "plan", decision: { id: plan.id, question: plan.question } };
-  const lines = p.note.split("\n");
+/** A "Next steps" line that waits for the operator, not for the engine: it is conditional on the operator or says
+ *  to ask first. Queueing a continuation for it only spins (bug 2026-11-13: four copies of a finished brief). */
+const OPERATOR_GATED_RE = /\bonly if (?:the )?(?:operator|neo|asked|requested|needed)|\bif the operator\b|\b(?:ask|wait for|waiting for|confirm with) (?:the )?operator\b|\boutside (?:this|the) (?:brief|task|order)\b/i;
+
+/** The lines of the note's "Next steps" section, bare; undefined when the note has none. */
+function nextStepLines(note: string): string[] | undefined {
+  const lines = note.split("\n");
   const at = lines.findIndex((l) => /^#{2,4}\s+(?:\d+[.)]\s*)?next steps\b/i.test(l.trim()));
-  if (at < 0) return { kind: "idle" };
+  if (at < 0) return undefined;
   const section: string[] = [];
   for (const l of lines.slice(at + 1)) {
     if (/^#{1,4}\s/.test(l.trim())) break;
     section.push(bare(l));
   }
-  return section.some((l) => l && !NO_WORK_RE.test(l)) ? { kind: "continue" } : { kind: "idle" };
+  return section;
+}
+
+/** A stable fingerprint of the note's work lines (letters only, lower case). A continuation whose note has the same
+ *  fingerprint as the note it started from made no progress: the engine stops the chain (bug 2026-11-13). */
+export function nextStepsKey(note: string): string {
+  return (nextStepLines(note) ?? [])
+    .filter((l) => l && !NO_WORK_RE.test(l) && !OPERATOR_GATED_RE.test(l))
+    .map((l) => l.toLowerCase().replace(/[^\p{L}]+/gu, " ").trim())
+    .join("|");
+}
+
+/** Blocked beats more work (never spin on an open question); more work = the note's Next steps list
+ *  something the engine can start; otherwise idle. `openDecisions`: the decisions THIS run raised that are still open. */
+export function nextAfterHandoff(p: { note: string; openDecisions: Array<{ id: string; question: string; plan?: boolean }> }): HandoffNext {
+  const ask = p.openDecisions.find((d) => !d.plan);
+  if (ask) return { kind: "blocked", decision: { id: ask.id, question: ask.question } };
+  const plan = p.openDecisions.find((d) => d.plan);
+  if (plan) return { kind: "plan", decision: { id: plan.id, question: plan.question } };
+  const section = nextStepLines(p.note);
+  if (!section) return { kind: "idle" };
+  return section.some((l) => l && !NO_WORK_RE.test(l) && !OPERATOR_GATED_RE.test(l)) ? { kind: "continue" } : { kind: "idle" };
 }
 
 export function describeContextReset(

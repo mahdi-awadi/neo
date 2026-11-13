@@ -6,6 +6,20 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-13: a finished dispatch no longer re-runs as new todos
+
+Bug (live): waselni todo #1348 finished, then the engine ran copies #1349, #1351, #1352, #1353 (each "Continue this
+task…") and todo #1350 never started. Cause: each settled run hands off (the fresh session already sits at about 43%
+occupancy, above the sweet spot). `nextAfterHandoff` (`src/engine/context-policy.ts`) read the note's "Next steps" as
+more work even when every line only waited for the operator ("only if the operator wants", "ask the operator before
+starting it"). `afterHandoff` (`src/engine/todo-queue.ts`) then queued a continuation at the head of the queue, ran
+it, and repeated. The head todo (#1350) was starved, and the result line said "starts now", which was false.
+Fix: (1) lines that wait for the operator are no work (`OPERATOR_GATED_RE`); (2) a continuation whose note lists the
+same next steps as the note it started from changed nothing, so the chain stops (`nextStepsKey`, event
+`todo_continued.nextKey`, new event `todo_continuation_stopped`); (3) the result line says "starts next (a continuation
+of this run, if its handoff queues one, runs first)". Tests: `tests/handoff-next.test.ts` (last three tests).
+Built on `dev`, not live: needs an operator reload (ADR-0054).
+
 # HANDOFF — 2026-11-13: a held worker transition no longer drops the operator's message
 
 Bug: the operator sent a task while a project's worker was switching sessions and got "⏸ worker transition held — your

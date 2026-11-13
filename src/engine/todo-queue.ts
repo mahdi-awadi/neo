@@ -34,7 +34,7 @@ import { classifyEnd, nextRetry, retryBrief } from "./todo-retry";
 import { apiWait } from "./api-retry";
 import { conflictPausedTodo, SESSION_CONFLICT_FAILURE, writerConflictPause } from "./codex-session-conflict";
 import { heldText, resumeClock, type ApiWaits } from "./api-wait";
-import { awaitHandoff, continuationBrief, handoffInFlight, type HandoffNext } from "./context-policy";
+import { awaitHandoff, continuationBrief, handoffInFlight, nextStepsKey, type HandoffNext } from "./context-policy";
 import { awaitCommitFinish, commitFinishInFlight } from "./commit-finish";
 import { DEFAULT_SIZES_CFG, resolveSize, sizeNote, sizeReason, sizeTag, type OrderSize, type SizeUp } from "./order-size";
 import type { SizeEnd } from "./size-guard";
@@ -466,7 +466,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return join(`[todo] queue paused: ${waiting.length} waiting — resume it with the todo tool when ready.`);
     }
     const more = waiting.length - 1;
-    return join(`[todo] next: ${tag(waiting[0])} starts now${more ? ` (${more} more queued)` : ""} — no need to dispatch it again.`);
+    // The run's handoff may still queue a continuation of it at the head, and the report goes out before that is
+    // known: so the head only "starts next" (bug 2026-11-13: "starts now" was false for four runs in a row).
+    const when = handoffInFlight(folder)
+      ? "starts once the project's handoff note is written (a continuation of this run may run first)"
+      : "starts next (a continuation of this run, if its handoff queues one, runs first)";
+    return join(`[todo] next: ${tag(waiting[0])} ${when}${more ? ` (${more} more queued)` : ""} — no need to dispatch it again.`);
   };
 
   type LaunchOutcome =
@@ -1115,6 +1120,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (requeuesBig(t, { ok: true, size })) return "re-queued as big — it runs again with the full flow: plan first";
     const answers = takeAnswers(orderId); // answered while the note was being written: continue with it
     if (!answers && next.kind === "idle") return "done, idle";
+    // A continuation whose note lists the same work as the note it started from changed nothing: another copy
+    // would only spin and starve the queue behind it (bug 2026-11-13). Stop; the operator decides what is next.
+    const nextKey = nextStepsKey(note);
+    if (!answers && next.kind === "continue" && t.continuationOf !== undefined) {
+      const from = ledger.listEvents({ kind: "todo_continued", limit: 100000 }).find((e) => e.data?.continuation === t.id);
+      if (from?.data?.nextKey === nextKey) {
+        ledger.recordEvent("todo_continuation_stopped", { folder: t.folder, orderId, data: { project: t.project, id: t.id, why: "same next steps as the note it started from" }, cause: t.cause });
+        return "done, idle — the continuation changed nothing (same next steps); not continued again";
+      }
+    }
     if (!answers && next.kind === "plan") return planWaitTail(next.decision);
     const parking = !answers && next.kind === "blocked";
     // A parked continuation may run hours later, after other todos: it carries the note itself, and
@@ -1124,7 +1139,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     carryLinks(t.id, cont.id);
     if (!parking) {
       ledger.moveTodo(cont.id, 1);
-      ledger.recordEvent("todo_continued", { folder: t.folder, orderId, data: { project: t.project, id: t.id, continuation: cont.id }, cause: t.cause });
+      ledger.recordEvent("todo_continued", { folder: t.folder, orderId, data: { project: t.project, id: t.id, continuation: cont.id, nextKey }, cause: t.cause });
       refresh(launcher()?.deps, t.cause);
       return `continuing as #${cont.id}${answers ? " (with your answer)" : ""}`;
     }

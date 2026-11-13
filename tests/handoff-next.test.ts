@@ -156,7 +156,8 @@ function rig() {
   // The fake handoff turn: the worker "writes" `note`, then the engine completes the handoff.
   const tails: Array<string | undefined> = [];
   let note = NOTE_MORE;
-  const handoff = async (_s: unknown, _c: unknown, hd: { next?: (n: string) => string | undefined }) => void tails.push(hd.next?.(note));
+  let lag = 0; // a real handoff takes minutes to write its note; the end report goes out meanwhile
+  const handoff = async (_s: unknown, _c: unknown, hd: { next?: (n: string) => string | undefined }) => { if (lag) await new Promise((r) => setTimeout(r, lag)); tails.push(hd.next?.(note)); };
   const queue = createTodoQueue({
     ledger,
     registry,
@@ -165,7 +166,7 @@ function rig() {
     dispatchOpts: { start: start as never, now: () => 1_000, signals: () => ({ occupancy: 0.41, turns: 5, ageMs: 0, idleMs: 0 }), handoff: handoff as never },
   });
   queue.setLauncher(() => ({ deps, replyChat: 1 }));
-  return { folder, ledger, registry, deps, queue, runs, replies, tails, setNote: (n: string) => (note = n) };
+  return { folder, ledger, registry, deps, queue, runs, replies, tails, setNote: (n: string) => (note = n), slowHandoff: (ms: number) => (lag = ms) };
 }
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const done = (summary = "Phase 4 is finished."): RunResult => ({ ok: true, sessionId: "s1", summary, costUsd: 0 });
@@ -338,4 +339,53 @@ test("a handoff turn that could not write the file replies with the note, and th
   const fakeRun = async () => ({ ok: true, sessionId: "x", summary: NOTE_MORE, costUsd: 0 });
   await runHandoff(s, cfg, { registry, ledger, run: fakeRun as never, facts: () => ({}) });
   expect(readFileSync(neoNotePath(f), "utf8")).toContain("Phase 5: wallet ledger");
+});
+
+// --- Bug 2026-11-13: a finished dispatch re-ran as new todos and starved the project queue -----------------------
+
+// The real note of /home/waselni after todo #1348 (the brief was done; the rest waits for the operator).
+const NOTE_WASELNI =
+  "## Goal\nRelease dev to main\n## Done\nall\n## Next steps\n" +
+  "1. Nothing is uncommitted. The original brief is complete.\n" +
+  "2. Check CI run 43462609451 only if the operator wants the result.\n" +
+  "3. Bug-fix todo #1350 is next in the queue. It is outside this brief: ask the operator before starting it.\n" +
+  "4. The project HANDOFF.md already holds the state. Add one only if the operator asks.\n## Open decisions\nnone\n";
+
+test("nextAfterHandoff: next steps that only wait for the operator are not work for the engine", () => {
+  expect(nextAfterHandoff({ note: NOTE_WASELNI, openDecisions: [] })).toEqual({ kind: "idle" });
+  // a real work line next to them still continues
+  expect(nextAfterHandoff({ note: NOTE_WASELNI.replace("1. Nothing", "1. Run the migration.\n2. Nothing"), openDecisions: [] })).toEqual({ kind: "continue" });
+});
+
+test("a continuation whose handoff note lists the same next steps changed nothing: it does not chain again", async () => {
+  const { queue, ledger, runs, tails, replies, slowHandoff } = rig();
+  slowHandoff(80);
+  await queue.submit({ project: "eticket-v3", brief: "Execute Phase 4", workClass: "interactive" }, queue.launcher()!.deps, 1);
+  await queue.submit({ project: "eticket-v3", brief: "later", workClass: "interactive" }, queue.launcher()!.deps, 1);
+  runs[0]!.finish(done());
+  await settle(20);
+  // The end report goes out while the note is still being written: the head todo does not "start now" —
+  // the handoff queues the continuation of this run in front of it.
+  expect(ledger.pendingDispatcherReports().map((r) => r.text).join("\n")).not.toContain("starts now");
+  for (let i = 0; i < 100 && runs.length < 2; i++) await settle();
+  expect(runs[1]!.task).toContain("Continue this task");
+  runs[1]!.finish({ ...done(), sessionId: "s2" }); // the continuation ends with the very same note (NOTE_MORE)
+  for (let i = 0; i < 100 && tails.filter(Boolean).length < 2; i++) await settle();
+  expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(1);
+  expect(tails.filter(Boolean)[1]).toMatch(/^done, idle/);
+  for (let i = 0; i < 100 && runs.length < 3; i++) await settle();
+  expect(runs[2]!.task).toContain("later"); // the queued todo runs next, not a third copy
+  expect(replies.join("\n")).not.toContain("starts now");
+});
+
+test("a continuation whose note shows new next steps still continues (real progress is not a loop)", async () => {
+  const { queue, ledger, runs, tails, setNote } = rig();
+  await queue.submit({ project: "eticket-v3", brief: "Execute Phase 4", workClass: "interactive" }, queue.launcher()!.deps, 1);
+  runs[0]!.finish(done());
+  await settle();
+  setNote("## Next steps\n1. Phase 6: reports\n");
+  runs[1]!.finish({ ...done(), sessionId: "s2" });
+  for (let i = 0; i < 100 && tails.filter(Boolean).length < 2; i++) await settle();
+  expect(ledger.listTodos({}).filter((t) => t.brief.startsWith("Continue this task"))).toHaveLength(2);
+  expect(tails.filter(Boolean)[1]).toMatch(/^continuing as #/);
 });
