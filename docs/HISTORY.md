@@ -1740,3 +1740,24 @@ All of this is on `dev` and not in the running build (boot `06f0132`); the engin
   (unset, every layer), `quick` (secrets in the pushed commits and their changed files) or `off`.
   `/security-scan` always runs every layer. Write-time, pre-commit and nightly layers do not change. See
   [security checks](security-checks.md).
+
+## 2026-11-13 — Held messages are saved, finished runs stop re-queueing, WIP notes are appended (ADR-0029)
+
+All of this is on `dev` and not in the running build (boot `06f0132`); it needs a reload (ADR-0054).
+
+- **A message held by a worker transition is saved, not dropped.** Before, the operator only read "worker
+  transition held — your message was not delivered". `holdMessage` (`src/engine/pipeline.ts`) now puts a
+  project's message in the todo queue (`interactive`, lane `queue`: durable, first in first out, with
+  `todo retry`/`cancel` and the `todoWaitAlertMs` alert). It starts by itself when the transition clears. A
+  message to the company goes to the dispatcher inbox; the company reads it with its next wake or message.
+  With no todo queue, the reply quotes the words back so the operator can send them again. Tests:
+  `tests/pipeline.test.ts`, `tests/todo-wait-recheck.test.ts`.
+- **A finished run no longer re-queues itself** (bug, waselni #1348 ran four more times and #1350 never
+  started). "Next steps" lines that wait for the operator are no work; a continuation whose next steps did not
+  change stops (event `todo_continuation_stopped`); the queue line says "starts next", not "starts now". See
+  the [ADR-0029 amendment](adr/0029-a-handoff-always-says-what-happens-next-and-neo-keeps-its-note-out-of-the-repo.md).
+  Tests: `tests/handoff-next.test.ts`.
+- **Wrap-up never overwrites a WIP note.** The stall-limit and reload wrap-up text (`WIP_NOTE_LINE` in
+  `src/engine/context-policy.ts`, used by `wrapUpBrief` and `wrapUpFollowUp`) tells the worker to read an
+  existing WIP note and append a dated section. It drops an item only when it verified the item is done.
+  Tests: `tests/reload.test.ts`.

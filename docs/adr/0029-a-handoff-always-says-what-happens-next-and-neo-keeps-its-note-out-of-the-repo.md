@@ -89,3 +89,24 @@ read the line as "Neo is continuing" and then thought Neo was stuck.
   from when Neo wrote the file. It is kept so that projects whose `HANDOFF.md` changes all the time
   (eticket-v3) do not hold every handoff back.
 - Restart-gated.
+
+## Amendment 2026-11-13 — a continuation that changes nothing stops
+
+Bug: waselni todo #1348 finished, then ran again as #1349, #1351, #1352 and #1353. Todo #1350 never
+started. Each run handed off, and its "Next steps" only waited for the operator ("only if the operator
+wants", "ask the operator before starting it"). The engine read those lines as more work.
+
+- **A line that waits for the operator is no work.** `nextAfterHandoff` also skips lines that are
+  conditional on the operator, say to ask or wait for the operator, or are outside the brief
+  (`OPERATOR_GATED_RE` in `src/engine/context-policy.ts`).
+- **A continuation with no progress stops.** `nextStepsKey` makes a fingerprint of the note's work
+  lines. The `todo_continued` event stores it as `nextKey`. When a continuation's note has the same
+  fingerprint as the note it started from, the engine records `todo_continuation_stopped` and says
+  "done, idle — the continuation changed nothing (same next steps); not continued again". An answer
+  from the operator still continues.
+- **The queue line no longer says "starts now".** A handoff can still queue a continuation at the
+  head after the result line goes out. The line now says the next todo "starts next (a continuation of
+  this run, if its handoff queues one, runs first)", or, while the handoff is in flight, "starts once
+  the project's handoff note is written".
+
+Tests: `tests/handoff-next.test.ts`. Restart-gated (ADR-0054).
