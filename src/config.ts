@@ -669,6 +669,8 @@ const DEFAULTS = {
     maxTurns: 100,
     maxAgeMs: 7 * 24 * 3600 * 1000,
     handoffTimeoutMs: 180_000,
+    handoffFailureLimit: 2,
+    handoffFailureWindowMs: 1_800_000,
     // ratio: occupancy above which a resume idle past the effective cache TTL is stale enough to
     // hand off (see context-policy.ts ContextPolicyCfg.staleResumePct).
     staleResumePct: 0.35,

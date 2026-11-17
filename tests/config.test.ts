@@ -173,6 +173,8 @@ test("contextPolicy defaults per spec", () => {
     maxTurns: 100,
     maxAgeMs: 604_800_000,
     handoffTimeoutMs: 180_000,
+    handoffFailureLimit: 2,
+    handoffFailureWindowMs: 1_800_000,
     staleResumePct: 0.35,
     cacheTtlFallbackMs: 3_600_000,
     cacheTtlMinObservations: 5,

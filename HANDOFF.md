@@ -6,6 +6,22 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-17: a failing worker-transition handoff no longer repeats for ever
+
+Bug (live): every waselni todo (#1401-#1405) read "the project's session is writing its handoff note" while `sessions`
+showed no session. Cause: the transition handoff in `src/engine/dispatch.ts` (the `transition.kind === "handoff"`
+branch) resumes the old 1M session (about 777k tokens) and waits up to `handoffTimeoutMs` (180 s) for a note. When the
+turn timed out or wrote no note, `runHandoff` (`src/engine/context-policy.ts`) returned without a record and kept the
+old session. The queue pumped again when the in-flight hold ended and started the same handoff again: a 3-minute
+cycle (failures logged at 06:21:49 and 06:24:49 UTC, exactly 180 s apart), each one resuming the fat session. The wait text was true
+while a handoff ran, but nothing ever ended the loop. A dirty tree earlier (#1396-#1402) only started it.
+Fix: (1) `runHandoff` records a `handoff-failed` context event on the session when a required handoff wrote no note;
+(2) `handoffFailureBlock` counts them (ledger only, so it survives a restart): after `contextPolicy.handoffFailureLimit`
+(2) failures inside `handoffFailureWindowMs` (30 min) the dispatch refuses at once with a plain message, no new handoff;
+(3) `todo retry` on a queued todo writes `handoff-failed-reset`, which allows one more try. Tests:
+`tests/handoff-failure-loop.test.ts`. Built on `dev`, not live: needs an operator reload (ADR-0054).
+Not fixed here: WHY the handoff turn of the big waselni session writes no note (no transcript of it was read).
+
 # HANDOFF — 2026-11-13: a finished dispatch no longer re-runs as new todos
 
 Bug (live): waselni todo #1348 finished, then the engine ran copies #1349, #1351, #1352, #1353 (each "Continue this

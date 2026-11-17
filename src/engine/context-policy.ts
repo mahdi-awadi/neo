@@ -219,6 +219,12 @@ export interface ContextPolicyCfg {
   maxAgeMs: number;
   /** ms; engine guard, default 180000: a stuck handoff must not hold the folder. 0 = no limit (the operator's choice). */
   handoffTimeoutMs: number;
+  /** A required (worker-transition or absolute-checkpoint) handoff that wrote no note this many times on one
+   *  session is not tried again by itself (default 2): each try resumes the fat session for up to
+   *  `handoffTimeoutMs`. `todo retry` or the window below allows another try. */
+  handoffFailureLimit?: number;
+  /** ms, default 1800000: failures older than this stop counting, so the block never lasts for ever. */
+  handoffFailureWindowMs?: number;
   /** RATIO (0-1): occupancy above which a resume idle past the effective cache TTL is treated as
    *  stale enough to hand off (avoids paying a cold, unwarmed-cache resume on a fat transcript). */
   staleResumePct: number;
@@ -1042,10 +1048,39 @@ export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, de
   }
   const work = handoffTurnThenComplete(session, cfg, deps);
   trackHandoff(session.order.folder, work, handoffHoldMs(cfg));
-  await work;
+  const done = await work;
+  // A required handoff that wrote no note leaves the old session as it was. Record that, so the next
+  // attempt can see it and the queue does not repeat the same failing turn for ever.
+  if (!done && deps.requireContinuity && session.sdkSessionId) {
+    try { deps.ledger.recordContextEvent(session.order.folder, "handoff-failed", 0, (deps.now ?? (() => Date.now()))(), { sessionId: session.sdkSessionId, ...(deps.decision?.reason ? { reason: deps.decision.reason } : {}) }); } catch {}
+  }
 }
 
-async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
+const DEFAULT_HANDOFF_FAILURE_LIMIT = 2;
+const DEFAULT_HANDOFF_FAILURE_WINDOW_MS = 1_800_000;
+
+/** Whether more handoffs of `sessionId` must wait: it failed `handoffFailureLimit` times within the window and
+ *  no `todo retry` (a `handoff-failed-reset` row) came after. Reads only the ledger, so it survives a restart. */
+export function handoffFailureBlock(
+  ledger: Pick<Ledger, "listContextEvents">,
+  folder: string,
+  sessionId: string,
+  cfg: Pick<ContextPolicyCfg, "handoffFailureLimit" | "handoffFailureWindowMs">,
+  nowMs: number,
+): { blocked: boolean; failures: number; lastAt?: number; windowMs: number } {
+  const limit = cfg.handoffFailureLimit ?? DEFAULT_HANDOFF_FAILURE_LIMIT;
+  const windowMs = cfg.handoffFailureWindowMs ?? DEFAULT_HANDOFF_FAILURE_WINDOW_MS;
+  const rows = ledger.listContextEvents({ folder, limit: 200 }); // newest first
+  let failures = 0; let lastAt: number | undefined;
+  for (const r of rows) {
+    if (r.at < nowMs - windowMs) break;
+    if (r.verdict === "handoff-failed-reset") break;
+    if (r.verdict === "handoff-failed" && r.sessionId === sessionId) { failures++; lastAt ??= r.at; }
+  }
+  return { blocked: limit > 0 && failures >= limit, failures, ...(lastAt !== undefined ? { lastAt } : {}), windowMs };
+}
+
+async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<boolean> {
   const now = deps.now ?? (() => Date.now());
   const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel, session.sdkSessionId), now });
   const before = noteStamp(session.order.folder);
@@ -1092,9 +1127,9 @@ async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyC
     const written = noteStamp(session.order.folder) !== undefined && noteStamp(session.order.folder) !== before;
     let complete = false;
     try { complete = written && missingSections(readFileSync(neoNotePath(session.order.folder), "utf8")).length === 0; } catch {}
-    if (!complete && !(reply && missingSections(reply).length === 0)) return;
+    if (!complete && !(reply && missingSections(reply).length === 0)) return false;
   }
-  completeHandoff(session, cfg, deps, { before, occupancy: sig.occupancy, reply });
+  return completeHandoff(session, cfg, deps, { before, occupancy: sig.occupancy, reply });
 }
 
 /** The end of every handoff, with or without a handoff turn (a safe checkpoint's worker already
@@ -1106,18 +1141,18 @@ export function completeHandoff(
   cfg: ContextPolicyCfg,
   deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next" | "requireContinuity">,
   opts: { before: string | undefined; occupancy: number; reply?: string },
-): void {
+): boolean {
   const now = deps.now ?? (() => Date.now());
   const folder = session.order.folder;
   const boundary = deps.boundary ?? "resume";
   const reason = deps.decision?.reason;
   const sessionId = session.sdkSessionId || undefined; // read before the reset below clears the entry
   const strict = deps.requireContinuity === true || reason === "absolute-checkpoint";
-  if (reason === "absolute-checkpoint" && handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary, occupancy: opts.occupancy, sessionId })) return;
+  if (reason === "absolute-checkpoint" && handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary, occupancy: opts.occupancy, sessionId })) return false;
   if (strict) {
     let valid = false;
     try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}
-    if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return;
+    if (!valid && !(opts.reply && missingSections(opts.reply).length === 0)) return false;
   }
   let detail: Record<string, unknown> = {};
   let noteText = "";
@@ -1134,12 +1169,12 @@ export function completeHandoff(
     );
     // A required transition may clear its only resume ID only after a complete note is
     // persisted at the canonical path. A valid in-memory reply alone is insufficient.
-    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return;
+    if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return false;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
     detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length };
   } catch {
-    if (strict) return;
+    if (strict) return false;
     // Ordinary historical handoffs keep their best-effort reset contract.
   }
   try {
@@ -1161,6 +1196,7 @@ export function completeHandoff(
   } catch {
     // a failed notice never undoes the handoff
   }
+  return true;
 }
 
 /** Adapt a legacy single-shot `runOrder`-shaped function into the `startOrder` SessionRun shape,

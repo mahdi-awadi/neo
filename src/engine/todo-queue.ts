@@ -1693,6 +1693,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         // next heartbeat; the checks stay the same, so a dirty tree still refuses it (fail closed).
         const last = readTodoWait(ledger, id);
         ledger.recordEvent("todo_retried", { folder: t.folder, data: { project: t.project, id, from: "queued" }, cause: t.cause });
+        // An explicit retry allows one more worker-transition handoff after repeated failures (dispatch.ts handoffFailureBlock).
+        try { ledger.recordContextEvent(t.folder, "handoff-failed-reset", 0, now(), {}); } catch {}
         void this.pump();
         return `↻ #${id} re-check started for ${t.project}: it starts now if nothing blocks it. ${last ? `Last check: ${last.text}` : "No wait was recorded for it."} Run \`todo list\` for the result.`;
       }
