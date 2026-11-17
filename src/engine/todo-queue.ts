@@ -11,7 +11,7 @@ import { isReverifyEligible } from "./reverify-eligibility";
 // A run that ends for a passing reason keeps its todo as `retry` and re-runs it after a backoff; a
 // failed todo is never dropped and can be retried (ADR-0027, rules in todo-retry.ts).
 // Deterministic: no AI decides anything here.
-import { canStartSide, DEFAULT_LANES_CFG, mergeBrief, type LaneKind, type LanesCfg } from "./lanes";
+import { canStartSide, DEFAULT_LANES_CFG, isSharedFolderKind, mergeBrief, type LaneKind, type LanesCfg } from "./lanes";
 import { sweepLaneWorktrees } from "./lane-worktree";
 import { basename } from "node:path";
 import { PAGE_MAX, type Cause, type Ledger, type NewTodo, type TodoRow } from "./ledger";
@@ -1330,7 +1330,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // in the main lane: a big order needs the plan gate, which a side lane does not have (ADR-0072).
       // A PR round is always its own lane, free project or not, whatever its size: the main folder is on another branch.
       let sideNote = sideKind && sideKind !== "pr" && sized.size === "big" ? " (not as a side lane: a big order runs in the main lane, where its plan waits for the operator's approval)" : "";
-      if (sideKind && (sideKind === "pr" || (sized.size !== "big" && mustWait))) {
+      // A shared-folder kind (read-only, ops, test) never edits the folder, so it is a side lane even for a free project:
+      // in the main lane the clean-tree rule of the big-session handoff would hold it (prod-ops #1418, 2026-11-17).
+      // A free project under a hold is still refused by dispatch below, as before.
+      if (sideKind && (sideKind === "pr" || (sized.size !== "big" && (mustWait || (isSharedFolderKind(sideKind) && !holdReason(deps, p.workClass, now())))))) {
         const can = sideCheck(folder, deps, p.workClass, sideKind);
         if ("queue" in can && sideKind === "pr") return `PR round not queued: it needs a side lane of its own, and ${can.queue}.`;
         if ("queue" in can) {

@@ -6,6 +6,17 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-17: a read-only side todo on a free project starts at once
+
+Bug: prod-ops #1418 (side lane, `read-only`, size quick) never started: "Not started: /home/prod-ops has uncommitted
+changes (... +50 more) ... needs a clean tree". Cause: `submit` in `src/engine/todo-queue.ts` made a side lane only
+when the project was busy (`mustWait`); for a free project the side brief became a main-lane todo (the ledger row
+shows lane `main`, no lane kind), and the main-lane worker transition wants a clean tree before it hands off the old
+big session. Fix: `isSharedFolderKind` (`src/engine/lanes.ts`): `read-only`, `ops` and `test` are side lanes even on a
+free project (unless a hold refuses them), so they start in a fresh session with no handoff. Main lane, `queue` lane and
+`code` keep the clean-tree rule. ADR-0057 amendment records the choice and the rejected option. Test:
+`tests/side-lane-free-project.test.ts`. Built on `dev`, not live: needs an operator reload (ADR-0054).
+
 # HANDOFF — 2026-11-17: a failing worker-transition handoff no longer repeats for ever
 
 Bug (live): every waselni todo (#1401-#1405) read "the project's session is writing its handoff note" while `sessions`

@@ -75,13 +75,22 @@ test("canStartSide: off, provider, per-project cap, host cap and hold each say w
   expect(canStartSide({ ...base, hold: "interactive reserve" }, DEFAULT_LANES_CFG)).toEqual({ wait: "interactive reserve" });
 });
 
-test("a side brief for a FREE project runs in the main lane, as today", async () => {
+test("a code side brief for a FREE project runs in the main lane, as today", async () => {
   const s = setup();
-  await s.submit("eticket-v3", "check docker status", "side", "ops");
+  await s.submit("eticket-v3", "fix the docker status page", "side", "code");
   await settle();
   const [t] = s.ledger.listTodos({});
   expect(t).toMatchObject({ status: "running", lane: "main" });
   expect(s.runs[0]!.deps.lane).toBeUndefined();
+});
+
+test("an ops side brief for a FREE project is a side lane too (no clean-tree handoff, prod-ops #1418)", async () => {
+  const s = setup();
+  await s.submit("eticket-v3", "check docker status", "side", "ops");
+  await settle();
+  const [t] = s.ledger.listTodos({});
+  expect(t).toMatchObject({ status: "running", lane: "side", laneKind: "ops" });
+  expect(s.runs[0]!.deps.lane).toMatchObject({ kind: "ops" });
 });
 
 test("a side brief for a BUSY project starts now as a side lane; the main run goes on", async () => {

@@ -106,3 +106,24 @@ Fixed after the independent reviews (2026-10-28):
   and `code` work is isolated physically in a worktree.
 - A `code` side lane cannot run a dockerized test stack bound to the main folder. It suits small code
   changes checked by unit tests.
+
+## Amendment 2026-11-17: shared-folder kinds are side lanes on a free project too
+
+Bug: a `read-only` side todo for `/home/prod-ops` (#1418) never started. The project had no running or queued
+work, and the rule "a free project simply runs in the main lane" turned the side brief into a main-lane todo.
+The main lane then applied the worker transition: the project's earlier 1M session must be handed off before a
+200k worker starts, and a handoff needs a clean tree. `/home/prod-ops` is an ops workspace with 50+ uncommitted
+files that belong to the operator, so the todo waited for ever.
+
+Decision: a side brief of a shared-folder kind (`read-only`, `ops`, `test`: `isSharedFolderKind` in `lanes.ts`)
+is a side lane even when the project is free (`todo-queue.ts`, `submit`). These kinds never write the project's
+files, so they need no clean tree and no handoff, and they start in their own fresh session at once. A `code`
+lane, a `queue` lane and an unlaned brief keep the clean-tree rule. A free project under a hold (reload,
+cooldown, reserve) is still refused by dispatch, as before. If a side lane cannot start (lanes off, Codex), the
+todo still joins the main lane, so its work is never lost.
+
+Rejected: letting the handoff of a large session proceed without a clean tree when the next todo is non-editing.
+The handoff exists to keep uncommitted work out of a lossy switch and to give the next worker a note that
+matches the tree; relaxing it for one kind of todo would need a second rule inside the transition and would
+still resume the fat session for no reason. The lane route needs no handoff at all.
+Test: `tests/side-lane-free-project.test.ts`.

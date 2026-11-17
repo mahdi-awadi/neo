@@ -21,6 +21,12 @@ export function isChiefLaneKind(x: unknown): x is ChiefLaneKind {
   return typeof x === "string" && (CHIEF_LANE_KINDS as readonly string[]).includes(x);
 }
 
+/** The shared-folder kinds: they never write the project's files (ADR-0057), so they need no clean tree and no
+ *  handoff of the project's earlier session. A free project runs them as a side lane too, not in the main lane. */
+export function isSharedFolderKind(x: unknown): x is "read-only" | "ops" | "test" {
+  return x === "read-only" || x === "ops" || x === "test";
+}
+
 /** A todo's lane: the project's one main session, or a side lane of a declared kind. */
 export type Lane = { lane: "main" } | { lane: "side"; kind: LaneKind };
 
