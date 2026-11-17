@@ -272,7 +272,13 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
     async finalized(attempt,result,outcome) {
       const e=[...claims.values()].find((e):e is Entry=>e.kind==='todo'&&e.attempt?.orderId===attempt.orderId&&e.attempt.todoId===attempt.todoId);
       if(e && (e.attempt?.workspace?.rootTodoId!==attempt.workspace?.rootTodoId || e.attempt?.workspace?.generation!==attempt.workspace?.generation || e.attempt?.workspace?.currentTodoId!==attempt.workspace?.currentTodoId))return;
-      if(!ledger.finalizeTodoAttempt(attempt,result,now()))return;
+      if(!ledger.finalizeTodoAttempt(attempt,result,now())) {
+        // Recovery may have finalized this ended order first (as 'unavailable'). The attempt is then
+        // closed in the ledger, so the in-memory claim must not outlive it: a stale claim holds the
+        // folder's exclusive run for ever (#1427). Workspace attempts keep the recovery path.
+        if(e && !attempt.workspace && ledger.readTodoAttemptFinalization(attempt)!==undefined)claims.delete(e.claim.token);
+        return;
+      }
       if(attempt.workspace)await settleMainWorkspace({...attempt,workspace:attempt.workspace},outcome,workspace!);
       if(e)claims.delete(e.claim.token);
     },

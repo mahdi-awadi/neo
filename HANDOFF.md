@@ -6,6 +6,21 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-17: a stale "exclusive run" claim no longer blocks a project's queue for ever
+
+Bug (live, todo #1427): waselni #1414 and #1426 showed "Waiting: exclusive run" while the waselni session was idle;
+`todo retry` did not help. The gate is per project: `exclusiveRunActive` is true while an in-memory todo claim (kind
+`todo`, canonical) exists for the folder (`src/engine/queue-main-workspace.ts`). Cause: the 60 s recovery pass
+(`createQueueMainFinalizationRecovery`) finalized todo #1417's ended order as `unavailable` while the run itself was still
+finalizing (ledger: order 803dc77b, `finalization_result='unavailable'`, finalized 12:17:00.008; todo done 12:17:46). The
+run's own `finalizeTodoAttempt` then returned false (a different result), `settleAttempt` in `src/engine/dispatch.ts`
+returned before `onFinalized`, and the claim was never deleted. Not proven by a memory dump (the 22:19 reload cleared the
+claim); it matches all ledger evidence. Fix: (1) `settleAttempt` still calls `onFinalized` for a canonical attempt when
+the ledger already holds a recorded result; (2) `finalized` in the controller drops the claim when the attempt is
+already closed; (3) `pipeline.ts` releases the canonical-open claim even when a handoff rejects. 4e490cb does not cover
+this. Tests: `tests/queue-main-workspace.test.ts` ("a claim is released when recovery already finalized..." and
+"real queue: an order finalized by recovery first..."). Built on `dev`, not live: needs an operator reload (ADR-0054).
+
 # HANDOFF — 2026-11-17: a read-only side todo on a free project starts at once
 
 Bug: prod-ops #1418 (side lane, `read-only`, size quick) never started: "Not started: /home/prod-ops has uncommitted

@@ -90,6 +90,17 @@ test('bounded recovery advances past unknown end without guessing it successful'
  const recover=createQueueMainFinalizationRecovery(f.deps);await recover();await recover();
  const pending=f.ledger.listPendingTodoFinalizations(10);expect(pending.map(r=>r.orderId)).toEqual(['unknown']);expect(pending[0]?.endRecorded).toBe(false);
 });
+test('a claim is released when recovery already finalized the order before the run did (stale exclusive_run gate, #1427)',async()=>{
+ const f=controllerFixture();f.slots(1);
+ const t=f.todo(),c=f.claim(t);
+ f.ledger.recordOrder({id:'o1',folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:2});f.ledger.updateTodo(t.id,{status:'running',orderId:'o1'});
+ f.controller.launched(c,{todoId:t.id,orderId:'o1'});f.ledger.recordOutcome('o1','done','x',4);
+ await createQueueMainFinalizationRecovery(f.deps)();
+ expect(f.ledger.readTodoAttemptFinalization({todoId:t.id,orderId:'o1'})).toBe('unavailable');
+ await f.controller.finalized({todoId:t.id,orderId:'o1'},'not_required',{success:true,verified:false});
+ f.ledger.updateTodo(t.id,{status:'done'});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','canonical');
+});
 
 import {createTodoQueue} from '../src/engine/todo-queue';
 import {createMeter} from '../src/engine/budget';
@@ -131,6 +142,20 @@ test('real queue canonical lifecycle holds its next row until onEnd returns and 
  expect(q.finalized()).toBe(1);expect(q.runs).toHaveLength(2);expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(1);
  q.runs[1]!.done({ok:true,sessionId:'two',summary:'done',costUsd:0});for(let i=0;i<30&&q.finalized()<2;i++)await turn();expect(q.finalized()).toBe(2);
  }finally{gate.resolve();q.cleanup();}
+});
+
+test('real queue: an order finalized by recovery first still releases its claim and starts the next row (#1427)',async()=>{
+ const f=controllerFixture();f.slots(1);const q=queueFixture(f);
+ try{
+ await q.queue.submit({project:'p',brief:'one',workClass:'background'},q.deps,1);
+ await q.queue.submit({project:'p',brief:'two',workClass:'background'},q.deps,1);
+ expect(q.runs).toHaveLength(1);
+ const attempt={todoId:f.ledger.listTodos({statuses:['running']})[0]!.id,orderId:q.runs[0]!.orderId};
+ expect(f.ledger.finalizeTodoAttempt(attempt,'unavailable',5)).toBe(true); // recovery got there first
+ q.runs[0]!.done({ok:true,sessionId:'one',summary:'done',costUsd:0});
+ for(let i=0;i<30&&q.runs.length<2;i++)await turn();
+ expect(q.finalized()).toBe(1);expect(q.runs).toHaveLength(2);
+ }finally{q.cleanup();}
 });
 
 test('shared canonical PREPARATION and private queue claims exclude each other before any await',async()=>{

@@ -1464,7 +1464,7 @@ function startSession(
       () =>
         handoffWork
           .finally(() => pc?.release())
-          .then(() => {releaseAdmission();})
+          .finally(() => {releaseAdmission();}) // also after a rejected handoff, so a failed handoff never leaves the folder's claim behind (#1427)
           .then(async () => {
             const entry = registry.get(registryId);
             if (pc?.kind !== "checkpoint" || !entry || entry!==captured || deps.lifecycle?.draining()) return;

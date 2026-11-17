@@ -1248,7 +1248,15 @@ export async function dispatchToProject(
       try { await (consumer ?? pendingObservation); await runCommits?.mark(cause); await runCommits?.drain(); } catch { final='unavailable'; }
       if (privateConsumerFailed) final='unavailable';
       await runCommits?.dispose();
-      try { if (!deps.ledger.finalizeTodoAttempt(dispatchAttempt,final,now())) return;try {await hooks.onFinalized!(dispatchAttempt,final);} catch(error) {faults.report('dispatch.onFinalized',error,{folder,orderId:order.id});} }
+      try {
+        if (!deps.ledger.finalizeTodoAttempt(dispatchAttempt,final,now())) {
+          // Recovery may have finalized an ended run first. A canonical attempt (no private workspace) still tells the
+          // queue, so its claim is released and the queue pumps; a private one settles through its recorded path (#1427).
+          const recorded = privateAttempt ? undefined : deps.ledger.readTodoAttemptFinalization(dispatchAttempt);
+          if (recorded === undefined) return;
+          final = recorded;
+        }
+        try {await hooks.onFinalized!(dispatchAttempt,final);} catch(error) {faults.report('dispatch.onFinalized',error,{folder,orderId:order.id});} }
       finally { await privateRuntime?.dispose(); }
     })();
   };
