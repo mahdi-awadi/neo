@@ -1761,3 +1761,30 @@ All of this is on `dev` and not in the running build (boot `06f0132`); it needs 
   `src/engine/context-policy.ts`, used by `wrapUpBrief` and `wrapUpFollowUp`) tells the worker to read an
   existing WIP note and append a dated section. It drops an item only when it verified the item is done.
   Tests: `tests/reload.test.ts`.
+
+## 2026-11-17 — Handoff loops stop, side todos start on a free project, stale exclusive-run claims clear
+
+The service restarted at 22:19 UTC on 17 Nov from the working tree at `4e490cb`. So the first two fixes are live;
+the third (`9717c6e`) is on `dev` only and needs a reload (ADR-0054).
+
+- **A failing worker-transition handoff no longer repeats for ever** (`1d692f5`, live). Bug: every waselni todo
+  (#1401-#1405) read "the project's session is writing its handoff note" with no session. The handoff resumed the
+  old 1M session, timed out after `handoffTimeoutMs` (180 s) with no note, and the queue started it again every
+  3 minutes. Now `runHandoff` (`src/engine/context-policy.ts`) records a `handoff-failed` context event. After
+  `contextPolicy.handoffFailureLimit` (2) failures inside `handoffFailureWindowMs` (30 min), dispatch refuses at
+  once with a plain message. `todo retry` writes `handoff-failed-reset` and allows one more try. The count is in
+  the ledger, so it survives a restart. Open: why that big session writes no note. Tests:
+  `tests/handoff-failure-loop.test.ts`, `tests/config.test.ts`. Config: `docs/CONFIG.md` (`contextPolicy`).
+- **A read-only, ops or test side todo on a free project runs as a side lane** (`4e490cb`, live). Bug: prod-ops
+  #1418 never started. A free project turned the side brief into a main-lane todo, and the main-lane transition
+  wanted a clean tree. `isSharedFolderKind` (`src/engine/lanes.ts`) now keeps these kinds as side lanes in
+  `submit` (`src/engine/todo-queue.ts`). They start in a fresh session with no handoff. `code`, `queue` and
+  unlaned briefs keep the clean-tree rule. See the
+  [ADR-0057 amendment](adr/0057-side-lanes-small-tasks-run-beside-the-main-task.md). Tests:
+  `tests/side-lane-free-project.test.ts`, `tests/todo-lanes.test.ts`.
+- **A stale "exclusive run" claim no longer blocks a project's queue** (`9717c6e`, not live, #1427). Bug: waselni
+  #1414 and #1426 waited on "exclusive run" while the session was idle. The 60 s recovery pass finalized a run
+  before the run did, so the run's own `settleAttempt` (`src/engine/dispatch.ts`) returned early and the in-memory
+  claim was never deleted. Now `settleAttempt` still calls `onFinalized` when the ledger already holds a result,
+  `finalized` (`src/engine/queue-main-workspace.ts`) drops the claim of a closed attempt, and `pipeline.ts`
+  releases the claim when a handoff rejects. Tests: `tests/queue-main-workspace.test.ts`.
