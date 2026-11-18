@@ -5,7 +5,7 @@
  *  (meta `waitingSweep.judged`), so a web request never runs git. */
 import { basename } from "node:path";
 import type { Ledger } from "./ledger";
-import { decisionText, escalationShape, keepsOpen } from "./decision-settle";
+import { decisionText, escalationShape, hasOwnCardEditor, keepsOpen } from "./decision-settle";
 import { JUDGED_KEY, type Judged } from "./waiting-sweep";
 
 /** Who moves it next: the operator (answer, approve), the waiting sweep (judge it against the repo),
@@ -32,6 +32,9 @@ export interface WaitingItem {
   since: number;
   /** Matches `decisionSettle.keepPatterns`: prod, irreversible, money or access. */
   keep: boolean;
+  /** True when the console may withdraw it with a dismiss (order #1436): an alert, or an ordinary question that
+   *  has an order and no card editor of its own. A deploy card, a plan card and an approval are not. */
+  dismissable?: boolean;
 }
 
 /** Every waiting item, oldest first. */
@@ -55,7 +58,7 @@ export function waitingWork(
       continue;
     }
     if (d.kind === "alert") {
-      items.push({ ...base, kind: "decision", owner: "operator", next: "acknowledge", ask: d.question });
+      items.push({ ...base, kind: "decision", owner: "operator", next: "acknowledge", ask: d.question, dismissable: true });
       continue;
     }
     // A governor escalation (ADR-0102) is the operator's: only Allow or Deny releases the waiting tool call.
@@ -68,7 +71,7 @@ export function waitingWork(
     // yet judged, and not prod work (that one stays the operator's to answer, though the sweep may
     // still close it on evidence that it happened).
     const sweep = !ask && !keep && d.folder !== undefined;
-    items.push({ ...base, kind: "decision", owner: sweep ? "sweep" : "operator", next: sweep ? "judge" : "answer", ask: ask || d.question });
+    items.push({ ...base, kind: "decision", owner: sweep ? "sweep" : "operator", next: sweep ? "judge" : "answer", ask: ask || d.question, dismissable: Boolean(d.orderId) && !hasOwnCardEditor(d.question) });
   }
   for (const t of ledger.listTodos({ statuses: ["waiting"] })) {
     if (!t.waitingOn || !openIds.has(t.waitingOn)) continue; // an orphan: released at boot (releaseOrphans)

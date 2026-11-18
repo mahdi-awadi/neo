@@ -656,7 +656,7 @@ function todoAct(action: string, arg: number | string, btn: Element | null): Pro
 /** A question the operator may close without answering (order #1436): an ordinary question or an alert. An approval
  *  (allow) and a plan card have their own buttons; a parked todo resumes by itself. */
 function canDismissWaiting(i: Any): boolean {
-  return i.kind === "decision" && (i.next === "answer" || i.next === "judge" || i.next === "acknowledge");
+  return i.kind === "decision" && i.dismissable === true && (i.next === "answer" || i.next === "judge" || i.next === "acknowledge");
 }
 /** Close a question without answering it: the engine's one card-action path, then the lists reload. Asks first. */
 function dismissDecision(id: string, btn: Element | null, done: () => void): void {

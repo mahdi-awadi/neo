@@ -94,6 +94,17 @@ describe("decisions", () => {
     expect(await f.cards.apply({ kind: "decision", id, answer: { dismiss: true } }, telegram)).toMatchObject({ ok: false, outcome: "already" });
   });
 
+  test("dismiss cancels a todo parked on the question, so it does not wait for ever", async () => {
+    const f = cardsFixture();
+    const id = openWorkerQuestion(f, { question: "Make @SouqGold the price channel?" });
+    const todo = f.ledger.addTodo({ project: "p", folder: "/home/p", brief: "continue", workClass: "interactive", createdBy: "operator" }, 10);
+    f.ledger.updateTodo(todo.id, { status: "waiting", waitingOn: id });
+    expect((await f.cards.apply({ kind: "decision", id, answer: { dismiss: true } }, web)).ok).toBe(true);
+    expect(f.ledger.listTodos({ statuses: ["waiting"] }).map((t) => t.id)).not.toContain(todo.id);
+    expect(f.ledger.todoById(todo.id)).toMatchObject({ status: "cancelled" });
+    expect(f.ledger.todoById(todo.id)!.result).toContain("dismissed");
+  });
+
   test("dismiss on an alert acknowledges it; on an approval or a plan card it is refused and the row stays open", async () => {
     const f = cardsFixture();
     const alert = f.ledger.openDecision({ kind: "alert", question: "Disk 95% full", orderId: "o2" });

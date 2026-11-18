@@ -189,6 +189,7 @@ test("a waiting question and its sheet can be dismissed: one dismiss card action
   expect(q).toContain("canDismissWaiting(i)");
   expect(fn("canDismissWaiting")).toContain('i.next === "answer"');
   expect(fn("canDismissWaiting")).not.toContain('"allow"');
+  expect(fn("canDismissWaiting")).toContain("i.dismissable === true");
   expect(fn("decisionBlock")).toContain("dismissDecision(");
   expect(fn("dismissDecision")).toContain("{ dismiss: true }");
   expect(APP).toContain('"dismiss-waiting"');

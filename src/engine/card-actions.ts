@@ -375,6 +375,10 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     if (withdraw) {
       if (refusal === "plan") return fail("refused", "usePlanButtons");
       if (!ledger.dismissDecision(row.id, { via: actor.surface, operatorId: actor.operatorId })) return alreadyFrom(ledger.decisionById(row.id) ?? row);
+      // A todo parked on it would wait for ever (only a boot releases orphans): cancel it now, as the boot does.
+      for (const t of ledger.todosWaitingOn(row.id)) {
+        ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `its decision #${row.id.slice(0, 8)} closed (dismissed)`, waitingOn: null });
+      }
       return { outcome: "applied", code: "dismissed", drop: true, answer: { subject: `dec:${row.id}`, action: "dismiss", via: actor.surface, at: now() } };
     }
     // A plan card follows its plan: only a typed text (a change request) closes it here; Task 4 hands that

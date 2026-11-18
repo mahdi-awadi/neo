@@ -76,6 +76,21 @@ test("the next action is never empty, and the owner follows the facts", () => {
   expect(by(`#${parked.id}`)).toMatchObject({ kind: "parked_todo", owner: "engine", next: "resumes", on: plain.slice(0, 8) });
 });
 
+// Order #1436: the console shows Dismiss only on what the engine will close: an ordinary question with an order.
+test("dismissable: an ordinary question yes; a deploy card and an order-less escalation no; an alert yes", () => {
+  const { led } = setup();
+  const plain = led.openDecision({ kind: "decision", question: "Which bank?", folder: "/home/p", project: "p", orderId: "o-1" }, 1_000);
+  const deploy = led.openDecision({ kind: "decision", question: "Deploy #12: ship it?", folder: "/home/p", project: "p", orderId: "o-1" }, 1_001);
+  const orderless = led.openDecision({ kind: "decision", question: "Which colour?", folder: "/home/p", project: "p" }, 1_002);
+  const alert = led.openDecision({ kind: "alert", question: "Disk is nearly full", folder: "/home/p", project: "p" }, 1_003);
+  const items = waitingWork(led, { keepPatterns: KEEP });
+  const by = (id: string) => items.find((i) => i.id === id)!;
+  expect(by(plain).dismissable).toBe(true);
+  expect(by(deploy).dismissable).toBe(false);
+  expect(by(orderless).dismissable).not.toBe(true); // an escalation: only Allow or Deny
+  expect(by(alert).dismissable).toBe(true);
+});
+
 test("releaseOrphans: a todo parked on a closed decision is resumed with the answer, or cancelled with the reason", () => {
   const { led, registry, t } = setup();
   const root = t.inbound({ chatId: 7, text: "work", surface: "telegram" });
