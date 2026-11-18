@@ -42,7 +42,8 @@ const tEn = translator(EN);
 /** Who pressed. `operatorId`: the admin's Telegram id (the console session's user, or ctx.from.id). */
 export interface CardActor { surface: Surface; operatorId: number; chatId?: number; channelMsgId?: number }
 
-export type DecisionAnswer = { text: string } | { option: number } | { picks: number[][] } | { acknowledge: true };
+/** `dismiss`: close a question without answering it (the operator withdraws it); nothing is resumed and nothing is approved. */
+export type DecisionAnswer = { text: string } | { option: number } | { picks: number[][] } | { acknowledge: true } | { dismiss: true };
 
 export type CardAction =
   | { kind: "escalation"; id: string; verdict: "allow" | "deny" }
@@ -162,7 +163,7 @@ export function inboxStamp(i: { draftVersion: number }): string {
 function actionName(a: CardAction): string {
   switch (a.kind) {
     case "escalation": return a.verdict;
-    case "decision": return "acknowledge" in a.answer ? "acknowledge" : "option" in a.answer ? "option" : "picks" in a.answer ? "picks" : "text";
+    case "decision": return "dismiss" in a.answer ? "dismiss" : "acknowledge" in a.answer ? "acknowledge" : "option" in a.answer ? "option" : "picks" in a.answer ? "picks" : "text";
     case "tool": return a.action;
     default: return a.action;
   }
@@ -186,14 +187,15 @@ function fieldProblem(a: CardAction): string | undefined {
       if (!isId(a.id)) return "id";
       const x = a.answer as Record<string, unknown> | undefined;
       if (typeof x !== "object" || x === null) return "answer";
-      const keys = ["text", "option", "picks", "acknowledge"].filter((k) => k in x);
-      if (keys.length !== 1) return "answer: exactly one of text, option, picks, acknowledge";
+      const keys = ["text", "option", "picks", "acknowledge", "dismiss"].filter((k) => k in x);
+      if (keys.length !== 1) return "answer: exactly one of text, option, picks, acknowledge, dismiss";
       if ("text" in x) {
         const t = typeof x.text === "string" ? x.text.trim() : "";
         return !t || t.length > TELEGRAM_MAX ? `an answer is 1–${TELEGRAM_MAX} characters` : undefined;
       }
       if ("option" in x) return Number.isInteger(x.option) && (x.option as number) >= 0 ? undefined : "option";
       if ("picks" in x) return Array.isArray(x.picks) && x.picks.length <= MAX_PICK_QUESTIONS && x.picks.every((q) => Array.isArray(q) && q.length <= MAX_PICK_OPTIONS && q.every((o) => Number.isInteger(o))) ? undefined : "picks";
+      if ("dismiss" in x) return x.dismiss === true ? undefined : "dismiss";
       return x.acknowledge === true ? undefined : "acknowledge";
     }
     case "plan": {
@@ -232,7 +234,7 @@ export function parseCardAction(body: unknown): CardAction | { error: string } {
       if (typeof x !== "object" || x === null || Array.isArray(x)) return { error: "answer" };
       const a = x as Record<string, unknown>;
       const picked: Record<string, unknown> = {};
-      for (const k of ["text", "option", "picks", "acknowledge"]) if (k in a) picked[k] = a[k];
+      for (const k of ["text", "option", "picks", "acknowledge", "dismiss"]) if (k in a) picked[k] = a[k];
       built = { kind: "decision", id: b.id as string, answer: picked as DecisionAnswer };
       break;
     }
@@ -290,7 +292,7 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
       const row = ledger.decisionById(e.id);
       if (!row || isEscalationRow(row, ledger)) return;
       // A close by the engine (a thread closed, a sweep) is "closed", never an operator's acknowledgement.
-      const action = row.status === "answered" ? "answered" : row.status === "dismissed" && row.answeredVia !== "engine" ? "acknowledge" : "closed";
+      const action = row.status === "answered" ? "answered" : row.status === "dismissed" && row.answeredVia !== "engine" ? (row.kind === "alert" ? "acknowledge" : "dismiss") : "closed";
       announce({ subject: `dec:${row.id}`, event: row.status === "answered" ? "answered" : "closed", answer: factOf(row, action), ...(row.project ? { project: row.project } : {}) });
     } catch (err) {
       faults.report("cards.announce", err, { decision: e.id });
@@ -360,13 +362,21 @@ export function createCardActions(deps: CardActionsDeps): CardActions {
     // card's Allow/Deny, an alert by its OK, a plan card by its plan.
     const refusal = textAnswerRefusal(row, ledger);
     const ack = "acknowledge" in a.answer;
+    const withdraw = "dismiss" in a.answer;
     if (refusal === "alert") {
-      if (!ack) return fail("refused", "ackOnly");
+      if (!ack && !withdraw) return fail("refused", "ackOnly");
       if (!ledger.dismissDecision(row.id, { via: actor.surface, operatorId: actor.operatorId })) return alreadyFrom(ledger.decisionById(row.id) ?? row);
       return { outcome: "applied", code: "acknowledged", drop: true, answer: { subject: `dec:${row.id}`, action: "acknowledge", via: actor.surface, at: now() } };
     }
     if (ack) return fail("invalid", "invalid", "acknowledge applies to an alert only");
     if (refusal === "approval") return fail("refused", "useAllowDeny");
+    // The operator withdraws an ordinary question (order #1436): closed as dismissed, no answer text, so nothing is
+    // routed, resumed or approved. A plan card is dropped with its plan's own button, never here.
+    if (withdraw) {
+      if (refusal === "plan") return fail("refused", "usePlanButtons");
+      if (!ledger.dismissDecision(row.id, { via: actor.surface, operatorId: actor.operatorId })) return alreadyFrom(ledger.decisionById(row.id) ?? row);
+      return { outcome: "applied", code: "dismissed", drop: true, answer: { subject: `dec:${row.id}`, action: "dismiss", via: actor.surface, at: now() } };
+    }
     // A plan card follows its plan: only a typed text (a change request) closes it here; Task 4 hands that
     // text to the plan's `changes` action.
     if (refusal === "plan" && !("text" in a.answer)) return fail("refused", "usePlanButtons");

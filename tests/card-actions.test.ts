@@ -81,6 +81,40 @@ describe("decisions", () => {
     expect(f.ledger.decisionById(alert)).toMatchObject({ status: "dismissed", answeredVia: "telegram" });
   });
 
+  test("dismiss closes an ordinary question without an answer: nobody is resumed, nothing is approved", async () => {
+    const f = cardsFixture();
+    const id = openWorkerQuestion(f, { question: "Make @SouqGold the price channel?" });
+    const r = await f.cards.apply({ kind: "decision", id, answer: { dismiss: true } }, web);
+    expect(r).toMatchObject({ ok: true, outcome: "applied", code: "dismissed", answer: { action: "dismiss", via: "web" } });
+    expect(f.ledger.decisionById(id)).toMatchObject({ status: "dismissed", answeredVia: "web", answeredBy: 7 });
+    expect(f.ledger.decisionById(id)!.answer).toBeUndefined();
+    await f.idle();
+    expect(f.resumes).toHaveLength(0);
+    // A second tap loses to the first: already, never a second close.
+    expect(await f.cards.apply({ kind: "decision", id, answer: { dismiss: true } }, telegram)).toMatchObject({ ok: false, outcome: "already" });
+  });
+
+  test("dismiss on an alert acknowledges it; on an approval or a plan card it is refused and the row stays open", async () => {
+    const f = cardsFixture();
+    const alert = f.ledger.openDecision({ kind: "alert", question: "Disk 95% full", orderId: "o2" });
+    expect((await f.cards.apply({ kind: "decision", id: alert, answer: { dismiss: true } }, web)).ok).toBe(true);
+    expect(f.ledger.decisionById(alert)!.status).toBe("dismissed");
+    const approval = f.ledger.openDecision({ kind: "decision", question: "risky shell command: git push" });
+    expect(await f.cards.apply({ kind: "decision", id: approval, answer: { dismiss: true } }, web)).toMatchObject({ outcome: "refused", code: "useAllowDeny" });
+    expect(f.ledger.decisionById(approval)!.status).toBe("open");
+    const card = f.ledger.openDecision({ kind: "decision", question: "Plan waiting for your approval: docs/p.md — P", folder: "/home/p", project: "p" });
+    f.ledger.upsertPlan({ project: "p", folder: "/home/p", path: "docs/p.md", title: "P", sha256: "x", stepsTotal: 1, stepsDone: 0, status: "sent", gate: "approval", decisionId: card } as never);
+    expect(await f.cards.apply({ kind: "decision", id: card, answer: { dismiss: true } }, web)).toMatchObject({ outcome: "refused", code: "usePlanButtons" });
+    expect(f.ledger.decisionById(card)!.status).toBe("open");
+  });
+
+  test("a dismiss is one key: a body that also carries a text is invalid", async () => {
+    const f = cardsFixture();
+    const id = openWorkerQuestion(f);
+    expect(await f.cards.apply({ kind: "decision", id, answer: { dismiss: true, text: "yes" } as never }, web)).toMatchObject({ outcome: "invalid" });
+    expect(f.ledger.decisionById(id)!.status).toBe("open");
+  });
+
   test("a text on an escalation is useAllowDeny and the row stays open", async () => {
     const f = cardsFixture();
     const id = f.ledger.openDecision({ kind: "decision", question: "risky shell command: git push" });
@@ -256,7 +290,7 @@ describe("the core", () => {
 
 describe("resultText", () => {
   const t = translator(EN);
-  const codes = ["allowed", "denied", "answered", "resuming", "acknowledged", "done", "drafting", "sendAsked", "already", "busy", "changed", "gone", "notWaiting", "useAllowDeny", "usePlanButtons", "ackOnly", "refused", "unavailable", "invalid"] as const;
+  const codes = ["allowed", "denied", "answered", "resuming", "acknowledged", "dismissed", "done", "drafting", "sendAsked", "already", "busy", "changed", "gone", "notWaiting", "useAllowDeny", "usePlanButtons", "ackOnly", "refused", "unavailable", "invalid"] as const;
 
   test("every code has an EN and an AR line", () => {
     for (const code of codes) {

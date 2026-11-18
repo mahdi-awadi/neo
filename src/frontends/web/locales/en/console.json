@@ -505,7 +505,11 @@
     },
     "keep": "prod / irreversible",
     "more": "+{{n}} more",
-    "since": "waiting {{age}}"
+    "since": "waiting {{age}}",
+    "dismiss": "Dismiss",
+    "dismissHint": "Close this question without answering it. Nothing is approved and nobody is resumed.",
+    "dismissed": "Dismissed",
+    "dismissConfirm": "Dismiss this question without answering it? Nothing is approved and the project is not told an answer."
   },
   "deploy": {
     "gap": "{{integration}} {{n}} not running · {{days}}d",
@@ -914,6 +918,7 @@
       "answered": "✅ Answered — {{how}} · {{when}}",
       "answeredText": "✅ Answered — {{how}} · {{when}}: {{text}}",
       "acknowledged": "✅ Acknowledged — {{how}} · {{when}}",
+      "dismissed": "⏹ Dismissed — {{how}} · {{when}}",
       "engineDenied": "⌛ Denied — {{text}}",
       "closed": "⏹ Closed — {{text}}",
       "closedBare": "⏹ Closed",
@@ -929,6 +934,7 @@
       "answered": "Answered",
       "resuming": "Answered — resuming {{project}}",
       "acknowledged": "Acknowledged",
+      "dismissed": "Dismissed",
       "done": "Done",
       "drafting": "Drafting a reply",
       "sendAsked": "Waiting for Allow or Deny to send",

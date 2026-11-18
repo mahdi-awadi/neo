@@ -56,6 +56,7 @@ describe("answerLine", () => {
     expect(answerLine({ action: "closed", text: "replaced by a newer card", via: "engine", at: AT }, tEn, { now: AT, style: "telegram" })).toBe("⏹ Closed — replaced by a newer card");
     expect(answerLine({ action: "deny", text: "no answer in time", via: "engine", at: AT }, tEn, { now: AT, style: "telegram" })).toBe("⌛ Denied — no answer in time");
     expect(answerLine({ action: "acknowledge", via: "telegram", at: AT }, tEn, { now: AT, style: "telegram" })).toBe("✅ Acknowledged — on Telegram · 14:02 UTC");
+    expect(answerLine({ action: "dismiss", via: "web", at: AT }, tEn, { now: AT, style: "telegram" })).toBe("⏹ Dismissed — on the console · 14:02 UTC");
   });
 });
 

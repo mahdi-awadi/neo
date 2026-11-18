@@ -12,7 +12,7 @@ import ar from "../src/frontends/web/locales/ar/console.json";
 const WEB = join(import.meta.dir, "../src/frontends/web");
 const APP = readFileSync(join(WEB, "app.ts"), "utf8");
 const CODES: ResultCode[] = [
-  "allowed", "denied", "answered", "resuming", "acknowledged", "done", "drafting", "sendAsked", "already", "busy", "changed", "gone",
+  "allowed", "denied", "answered", "resuming", "acknowledged", "dismissed", "done", "drafting", "sendAsked", "already", "busy", "changed", "gone",
   "notWaiting", "useAllowDeny", "usePlanButtons", "ackOnly", "refused", "unavailable", "invalid",
 ];
 const VIAS = ["telegram", "web", "company", "engine"];

@@ -653,6 +653,19 @@ function todoAct(action: string, arg: number | string, btn: Element | null): Pro
     return r;
   });
 }
+/** A question the operator may close without answering (order #1436): an ordinary question or an alert. An approval
+ *  (allow) and a plan card have their own buttons; a parked todo resumes by itself. */
+function canDismissWaiting(i: Any): boolean {
+  return i.kind === "decision" && (i.next === "answer" || i.next === "judge" || i.next === "acknowledge");
+}
+/** Close a question without answering it: the engine's one card-action path, then the lists reload. Asks first. */
+function dismissDecision(id: string, btn: Element | null, done: () => void): void {
+  if (!confirm(tx("waiting.dismissConfirm"))) return;
+  void cardAct(btn, { kind: "decision", id, answer: { dismiss: true } }, tx("waiting.dismissed")).then((r) => {
+    if (r.ok) done();
+    else loadPins();
+  });
+}
 function renderTodos(): void {
   const v = $("vtodos");
   const T: Any[] = S.todos || [];
@@ -667,7 +680,9 @@ function renderTodos(): void {
       W.map(
         (i) =>
           `<div class="rrow"><div style="flex:1;min-width:0"><div class="tw">${waitingLine(i)}</div>` +
-          `<div class="tm">${ltr("#" + String(i.id).slice(0, 8))}${i.project ? " · " + iso(i.project) : ""} · ${t("waiting.since", { age: age(Date.now() - i.since) })}</div></div></div>`,
+          `<div class="tm">${ltr("#" + String(i.id).slice(0, 8))}${i.project ? " · " + iso(i.project) : ""} · ${t("waiting.since", { age: age(Date.now() - i.since) })}</div></div>` +
+          (canDismissWaiting(i) ? `<button type="button" class="pinact" data-act="dismiss-waiting" data-id="${esc(i.id)}" title="${esc(tx("waiting.dismissHint"))}">${t("waiting.dismiss")}</button>` : "") +
+          `</div>`,
       ).join("") +
       `</div>`
     : "";
@@ -2219,6 +2234,8 @@ function decisionBlock(dec: Any, done: () => void): HTMLElement {
       openThread(dec.threadId);
     });
   }
+  // An ordinary question can be closed without an answer (order #1436); the engine refuses an approval and a plan card.
+  if (dec.closedBy === "text") button(tx("waiting.dismiss"), "chip", (b) => dismissDecision(dec.id, b, done));
   box.appendChild(acts);
   if (dec.closedBy === "text") {
     const form = document.createElement("form");
@@ -2497,6 +2514,8 @@ document.addEventListener("click", (ev) => {
       return sendReply(id, el);
     case "inbox-delete":
       return deleteInbox(id);
+    case "dismiss-waiting":
+      return dismissDecision(id, el, () => (void loadState(), loadPins()));
     case "thread-project":
       TH.project = el.dataset.project ?? "";
       document.querySelectorAll(".tp").forEach((x) => x.classList.toggle("on", x === el));

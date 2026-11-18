@@ -4,7 +4,7 @@
 
 /** The code of an action result: a key under `card.result.` in both console catalogues (spec §3.5). */
 export type ResultCode =
-  | "allowed" | "denied" | "answered" | "resuming" | "acknowledged" | "done" | "drafting" | "sendAsked"
+  | "allowed" | "denied" | "answered" | "resuming" | "acknowledged" | "dismissed" | "done" | "drafting" | "sendAsked"
   | "already" | "busy" | "changed" | "gone" | "notWaiting" | "useAllowDeny" | "usePlanButtons" | "ackOnly"
   | "refused" | "unavailable" | "invalid";
 
@@ -79,6 +79,7 @@ export function answerLine(
     case "deny": return fact.via === "engine" ? t("card.tg.engineDenied", { text: text ?? how }) : t("card.tg.denied", { how, when });
     case "closed": return text ? t("card.tg.closed", { text }) : t("card.tg.closedBare");
     case "acknowledge": return t("card.tg.acknowledged", { how, when });
+    case "dismiss": return t("card.tg.dismissed", { how, when });
     default: return text ? t("card.tg.answeredText", { how, when, text }) : t("card.tg.answered", { how, when });
   }
 }

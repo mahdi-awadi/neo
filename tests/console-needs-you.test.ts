@@ -179,3 +179,22 @@ test("numbers stay left-to-right runs in Arabic: counts, ids, positions and time
   expect(fn("renderTodoSheet")).toContain("ltr(clock(at))");
   expect(fn("todoRowHtml")).toContain('ltr("#" + x.id)');
 });
+
+// Order #1436: the operator could not take a question off "Waiting on someone" (no control) and had no way to close a
+// plain question in its sheet. Both now send one dismiss action; the engine closes the row without an answer.
+test("a waiting question and its sheet can be dismissed: one dismiss card action, in AR and EN", () => {
+  const q = fn("renderTodos");
+  expect(q).toContain('data-act="dismiss-waiting"');
+  expect(q).toContain('t("waiting.dismiss")');
+  expect(q).toContain("canDismissWaiting(i)");
+  expect(fn("canDismissWaiting")).toContain('i.next === "answer"');
+  expect(fn("canDismissWaiting")).not.toContain('"allow"');
+  expect(fn("decisionBlock")).toContain("dismissDecision(");
+  expect(fn("dismissDecision")).toContain("{ dismiss: true }");
+  expect(APP).toContain('"dismiss-waiting"');
+  for (const key of ["waiting.dismiss", "waiting.dismissConfirm", "waiting.dismissHint", "waiting.dismissed", "card.result.dismissed", "card.tg.dismissed"]) {
+    expect(typeof get(en, key)).toBe("string");
+    expect(typeof get(ar, key)).toBe("string");
+    expect(get(ar, key)).not.toBe(get(en, key));
+  }
+});

@@ -6,6 +6,20 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-18: the console can close a waiting question (todo #1436)
+
+Bug: the operator could not remove items from the Queue tab. "Waiting on someone" listed every open decision with no
+control, and the card actions had no way to close an ordinary question (`dismiss` existed for alerts only, as `acknowledge`).
+The Pinned strip's × works (checked on a copy of the ledger: `pin()` hides att:1071 and att:1067 at once; the last pin write
+was 7 days ago, so no × tap reached the server; why the phone taps did not is not proven). A hide never closes the item: it
+hides one occurrence. Fix: card action `decision` with `answer: { dismiss: true }` (`src/engine/card-actions.ts`) calls
+`ledger.dismissDecision` (status `dismissed`, no answer text), never routes or resumes, refuses an approval (`useAllowDeny`)
+and a plan card (`usePlanButtons`); result code `dismissed`, answer line `card.tg.dismissed`. Console: a Dismiss button on each
+"Waiting on someone" row that is a question or alert (`canDismissWaiting`) and in a plain question's sheet, with a confirm;
+keys `waiting.dismiss*`, `card.result.dismissed`, `card.tg.dismissed` in EN and AR. The 8 items in the screenshot were closed
+through `attention.dismiss` and `ledger.dismissDecision` (full text kept in `agent/removed-console-items-2026-11-18.json`).
+Built on `dev`, not live: needs an operator reload (ADR-0054).
+
 # HANDOFF — 2026-11-17: a stale "exclusive run" claim no longer blocks a project's queue for ever
 
 Bug (live, todo #1427): waselni #1414 and #1426 showed "Waiting: exclusive run" while the waselni session was idle;

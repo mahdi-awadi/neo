@@ -37,3 +37,7 @@ test("a csrf refusal body reads as words, never the bare code", () => {
   expect(actOutcome(403, body).text).not.toBe("csrf");
   expect(actOutcome(403, body).text).toContain("session changed");
 });
+
+test("the console's dismiss body parses to a dismiss and nothing else is copied", () => {
+  expect(parseCardAction({ kind: "decision", id: "d1", answer: { dismiss: true, extra: 1 } })).toEqual({ kind: "decision", id: "d1", answer: { dismiss: true } });
+});
