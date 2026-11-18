@@ -512,7 +512,7 @@ test("only an explicitly sized big dispatch grants the 1M context capability", a
   }
 });
 
-test("250k warm big session holds the same queued launch while dirty, before onLaunched", async () => {
+test("250k warm big session holds the same queued launch while dirty when no context policy can hand off, before onLaunched", async () => {
   const { root, dir } = project();
   const { d } = makeDeps();
   const s = d.registry.add({ id: "prior", source: "neo", folder: dir, task: "prior", chatId: 1, createdAt: 0 }, 0);
@@ -528,6 +528,38 @@ test("250k warm big session holds the same queued launch while dirty, before onL
   expect(launched).toBe(false);
   expect(d.registry.get(s.id)?.sdkSessionId).toBe("warm-big");
   expect(d.registry.get(s.id)?.status).toBe("idle");
+});
+
+test("dirty idle 250k warm 1M session still hands off once and the new todo starts (never waits for ever, 2026-11-18)", async () => {
+  // An idle session reaches no later boundary, so a clean-tree wait at todo start would hold the queue for ever
+  // (eticket-v3 #1423, prod-ops #1420). The handoff runs; its note records the uncommitted files.
+  const { root, dir } = project();
+  const { d } = makeDeps({ contextPolicy: { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 100, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 } });
+  const s = d.registry.add({ id: "prior", source: "neo", folder: dir, task: "prior", chatId: 1, createdAt: 0 }, 0);
+  d.registry.setSdkSessionId(s.id, "warm-big");
+  d.registry.setStatus(s.id, "idle");
+  d.ledger.setMeta("worker-context-launch:warm-big", { provider: "subscription", model: "claude-opus-5-5", effort: "high", contextTokens: 1000000, orderSize: "big" }, 0);
+  writeFileSync(join(dir, "a.ts"), "dirty\n");
+  const { ctl, start } = drivenStart();
+  let handoffs = 0;
+  let allowed: boolean | undefined;
+  await dispatchToProject("proj", "small new task", d, 1, { root, size: "quick", start: start as never,
+    signals: (_folder, sid) => ({ occupancy: sid === "warm-big" ? .25 : 0, contextTokens: sid === "warm-big" ? 250000 : 0, turns: 1, ageMs: 1, idleMs: 0 }),
+    handoff: async (prior, _cfg, hd) => {
+      handoffs++;
+      allowed = hd.allowUncommitted;
+      d.registry.setSdkSessionId(prior.id, "");
+      d.ledger.clearSessionsFor(dir);
+      d.ledger.recordContextEvent(dir, "handoff", .25, 1000, { boundary: "resume", reason: "context-downgrade" });
+    },
+  });
+  await settle();
+  expect(handoffs).toBe(1);
+  expect(allowed).toBe(true);
+  expect(ctl.deps?.resume).toBeUndefined();
+  expect(ctl.deps?.contextTokens).toBe(200000);
+  ctl.resolve!(good());
+  await settle();
 });
 
 test("a direct quick upgrade cannot begin big implementation under its old Sonnet query", async () => {

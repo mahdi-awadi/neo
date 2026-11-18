@@ -1040,9 +1040,12 @@ export async function dispatchToProject(
           return "Not started: legacy large context requires verified continuity.";
         }
         const dirty = uncommittedIn(folder);
+        // The old session is idle here (a running one waits as "active"), so no later boundary will come: a dirty
+        // tree must not hold the todo for ever (eticket-v3 #1423, prod-ops #1420, 2026-11-18). Git must be readable;
+        // the handoff note lists the uncommitted files for the next worker (ADR-0021 amendment).
         const transition = decideWorkerTransition({ previous, target: workerSelection(selectedRunDeps),
           measuredContextTokens: sig.contextTokens, active: wasRunning,
-          safe: dirty !== undefined && dirty.length === 0, canResumeOldForHandoff: previous !== undefined });
+          safe: dirty !== undefined, canResumeOldForHandoff: previous !== undefined });
         if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
@@ -1054,7 +1057,7 @@ export async function dispatchToProject(
           ? decideContext(sig, deps.contextPolicy, effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW), deps.contextPolicy), { boundary: "resume" })
           : undefined;
         const absolute = checkpointDecision?.reason === "absolute-checkpoint";
-        if (absolute && (wasRunning || dirty === undefined || dirty.length > 0 || !previous)) {
+        if (absolute && (wasRunning || dirty === undefined || !previous)) {
           hooks.onRefused?.("worker_transition");
           return "Not started: the absolute context checkpoint is waiting for a safe continuity note.";
         }
@@ -1069,7 +1072,7 @@ export async function dispatchToProject(
             return `Not started: the project's earlier large session could not write its handoff note ${failed.failures} times (last ${new Date(failed.lastAt ?? now()).toISOString()}), so Neo stopped trying. It tries once more after ${Math.round(failed.windowMs / 60_000)} minutes, or at once when you run \`todo retry\` on this todo.`;
           }
           await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, {
-            registry: deps.registry, ledger: deps.ledger, requireContinuity: true,
+            registry: deps.registry, ledger: deps.ledger, requireContinuity: true, allowUncommitted: true,
             decision: transition.kind === "handoff" ? { verdict: "handoff", band: "healthy", reason: transition.reason } : checkpointDecision,
             // Labelled like every other handoff; the order is not recorded yet, so no orderId.
             runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: { source: customer ? "ingress" : "handoff", workClass, folder, project, ...(todoId !== undefined ? { todoId } : {}) } } }), boundary: "resume",

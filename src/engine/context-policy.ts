@@ -1001,6 +1001,9 @@ export function writeIdleStateNote(session: SessionInfo, opts: WriteNoteOpts = {
 export interface HandoffDeps {
   /** Required policy changes preserve the old ID unless a complete worker note was obtained. */
   requireContinuity?: boolean;
+  /** The old session is idle at a todo start: no later boundary will come, so a dirty tree must not defer
+   *  this handoff for ever (ADR-0021 amendment, 2026-11-18). Git must still be readable; the note lists the files. */
+  allowUncommitted?: boolean;
   registry: Registry;
   ledger: Ledger;
   /** Preferred seam: a live, interruptible run (so a timed-out handoff can be aborted instead
@@ -1043,7 +1046,10 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
  *  handoff for its whole length (awaitHandoff). */
 export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
   if (deps.decision?.reason === "absolute-checkpoint") {
-    if (!sessionWorkerSelection(deps.ledger, session.sdkSessionId) || handoffDeferred(session.order.folder, deps.decision, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy: 0, sessionId: session.sdkSessionId })) return;
+    const held = deps.allowUncommitted
+      ? uncommittedIn(session.order.folder) === undefined
+      : handoffDeferred(session.order.folder, deps.decision, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy: 0, sessionId: session.sdkSessionId });
+    if (!sessionWorkerSelection(deps.ledger, session.sdkSessionId) || held) return;
     deps = { ...deps, requireContinuity: true };
   }
   const work = handoffTurnThenComplete(session, cfg, deps);

@@ -65,3 +65,16 @@ leaves room for the handoff turn itself.
   0.85 to 0.90.
 - A worker in the heavy band that keeps calling tools after the steer only gets denials. A task
   that never commits never reaches a safe checkpoint. The emergency band covers both cases.
+
+## Amendment 2026-11-18: an idle session at a todo start hands off with a dirty tree
+
+Rule 4 defers a handoff to a *later* boundary. A session that is idle when a new todo starts never
+reaches a later boundary, so the deferral became a wait for ever: the todo queue's head (and every
+todo behind it) never started (eticket-v3 #1423 and prod-ops #1420, 2026-11-17/18). The leftover
+files were often the engine's own uncommitted plan.
+
+When a todo start needs a worker transition (model change, context downgrade or absolute checkpoint)
+and the old session is idle, the handoff now runs with uncommitted files present
+(`HandoffDeps.allowUncommitted`). Git must still be readable. The continuity note lists the
+uncommitted files, so the next worker knows about them. A running session still waits
+("active"), and mid-task boundaries keep rule 4 unchanged.
