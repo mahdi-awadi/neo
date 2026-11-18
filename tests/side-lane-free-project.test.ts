@@ -68,13 +68,13 @@ for (const kind of ["read-only", "ops", "test"] as const) {
   });
 }
 
-test("the clean-tree rule still holds for main-lane work and for a code side lane", async () => {
+test("main-lane work and a code side lane on a dirty tree hand off the idle big session and start (ADR-0021 amendment, 2026-11-18)", async () => {
   for (const extra of [{}, { lane: "queue" }, { lane: "side", kind: "code" }]) {
     const r = rig();
     const out = await submit(r, extra);
     await tick();
-    expect(r.state.started).toBe(0);
-    expect(r.state.handoffs).toBe(0);
-    expect(out).toContain("uncommitted changes");
+    expect(r.state.handoffs).toBe(1);
+    expect(r.state.started).toBe(1);
+    expect(out).not.toContain("uncommitted changes");
   }
 });

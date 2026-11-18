@@ -1050,7 +1050,7 @@ export async function dispatchToProject(
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
           return transition.kind === "wait"
-            ? transitionWaitText(transition.reason, folder, dirty)
+            ? transitionWaitText(transition.reason, folder)
             : "Not started: worker selection transition is waiting for a safe handoff.";
         }
         const checkpointDecision = transition.kind === "keep" && deps.contextPolicy

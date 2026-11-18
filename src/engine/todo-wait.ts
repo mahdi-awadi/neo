@@ -19,7 +19,6 @@ export interface TodoWait {
 type WaitLedger = Pick<Ledger, "getMeta" | "setMeta" | "deleteMeta">;
 const key = (id: number): string => `todo-wait:${id}`;
 const TEXT_MAX = 400;
-const FILES_SHOWN = 5;
 
 export function readTodoWait(ledger: Pick<Ledger, "getMeta">, id: number): TodoWait | undefined {
   const v = ledger.getMeta(key(id))?.value as Partial<TodoWait> | undefined;
@@ -42,19 +41,10 @@ export function clearTodoWait(ledger: Pick<Ledger, "deleteMeta">, id: number): v
   ledger.deleteMeta(key(id));
 }
 
-/** The dirty files as one short list: the first few, then how many more. */
-export function filesList(files: readonly string[]): string {
-  return files.slice(0, FILES_SHOWN).join(", ") + (files.length > FILES_SHOWN ? ` (+${files.length - FILES_SHOWN} more)` : "");
-}
-
-/** Why a worker transition cannot start yet, in plain words, with what the operator must do. `dirty` is
- *  the folder's uncommitted files, or undefined when git could not be read. */
-export function transitionWaitText(reason: "active" | "unsafe" | "legacy-context", folder: string, dirty: readonly string[] | undefined): string {
-  if (reason === "unsafe") {
-    return dirty === undefined
-      ? `Not started: git could not be read in ${folder}, and the project's earlier large session must be handed off to a smaller worker first, which needs a clean tree. It starts by itself once git can be read.`
-      : `Not started: ${folder} has uncommitted changes (${filesList(dirty)}). The project's earlier large session must be handed off to a smaller worker first, and that needs a clean tree. Commit or clean these files; it then starts by itself.`;
-  }
+/** Why a worker transition cannot start yet, in plain words, with what the operator must do. */
+export function transitionWaitText(reason: "active" | "unsafe" | "legacy-context", folder: string): string {
+  // A dirty but readable tree no longer holds a todo start (ADR-0021 amendment, 2026-11-18): "unsafe" means git could not be read.
+  if (reason === "unsafe") return `Not started: git could not be read in ${folder}, and the project's earlier large session must be handed off to a smaller worker first, which needs a readable tree. It starts by itself once git can be read.`;
   if (reason === "active") return "Not started: the project's session is still working, so its worker cannot be switched yet. It starts by itself when that session is idle.";
   return "Not started: the project's earlier session has no verified size record, so it cannot be handed off safely. Neo keeps the todo and tries again; an operator may need to look at it.";
 }

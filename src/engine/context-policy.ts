@@ -1039,6 +1039,13 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
   };
 }
 
+/** Whether an absolute-checkpoint handoff must wait. An idle session at a todo start (`allowUncommitted`) needs only a
+ *  readable git tree; otherwise ADR-0021 rule 4 defers it on uncommitted work. */
+function absoluteHeld(folder: string, deps: HandoffDeps, occupancy: number, sessionId: string | undefined): boolean {
+  if (deps.allowUncommitted) return uncommittedIn(folder) === undefined;
+  return handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy, ...(sessionId ? { sessionId } : {}) });
+}
+
 /** Run the handoff turn against the fat session (bounded), then ALWAYS complete the handoff (see
  *  completeHandoff). If the turn doesn't finish within `cfg.handoffTimeoutMs`, it is INTERRUPTED (not
  *  abandoned) — an abandoned handoff would leave an unbounded worker running on the folder, which
@@ -1046,10 +1053,7 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
  *  handoff for its whole length (awaitHandoff). */
 export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<void> {
   if (deps.decision?.reason === "absolute-checkpoint") {
-    const held = deps.allowUncommitted
-      ? uncommittedIn(session.order.folder) === undefined
-      : handoffDeferred(session.order.folder, deps.decision, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy: 0, sessionId: session.sdkSessionId });
-    if (!sessionWorkerSelection(deps.ledger, session.sdkSessionId) || held) return;
+    if (!sessionWorkerSelection(deps.ledger, session.sdkSessionId) || absoluteHeld(session.order.folder, deps, 0, session.sdkSessionId)) return;
     deps = { ...deps, requireContinuity: true };
   }
   const work = handoffTurnThenComplete(session, cfg, deps);
@@ -1154,7 +1158,7 @@ export function completeHandoff(
   const reason = deps.decision?.reason;
   const sessionId = session.sdkSessionId || undefined; // read before the reset below clears the entry
   const strict = deps.requireContinuity === true || reason === "absolute-checkpoint";
-  if (reason === "absolute-checkpoint" && handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary, occupancy: opts.occupancy, sessionId })) return false;
+  if (reason === "absolute-checkpoint" && absoluteHeld(folder, deps, opts.occupancy, sessionId)) return false;
   if (strict) {
     let valid = false;
     try { valid = noteStamp(folder) !== undefined && noteStamp(folder) !== opts.before && missingSections(readFileSync(neoNotePath(folder), "utf8")).length === 0; } catch {}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
@@ -16,7 +16,7 @@ import type { RunDeps, SessionRun } from "../src/engine/session-runner";
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-for (const fault of ["dirty", "note-persistence", "git-unavailable"] as const) test(`absolute resume checkpoint preserves identical queued todo through ${fault} and recovers once`, async () => {
+for (const fault of ["note-persistence", "git-unavailable"] as const) test(`absolute resume checkpoint preserves identical queued todo through ${fault} and recovers once`, async () => {
   const root = mkdtempSync(join(tmpdir(), "neo-absolute-queue-"));
   const folder = join(root, "project"); mkdirSync(folder);
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
@@ -46,8 +46,7 @@ for (const fault of ["dirty", "note-persistence", "git-unavailable"] as const) t
     },
   } });
   const previousNotes = dirname(neoNotePath(folder));
-  if (fault === "dirty") writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
-  else if (fault === "git-unavailable") renameSync(join(folder, ".git"), join(folder, ".git-paused"));
+  if (fault === "git-unavailable") renameSync(join(folder, ".git"), join(folder, ".git-paused"));
   else { const blocker = join(root, "not-a-directory"); writeFileSync(blocker, "blocks canonical note persistence"); setNeoNotesDir(join(blocker, "nested")); }
   try {
     await queue._launchForTest(todo.id, { deps, replyChat: 1 });
@@ -56,8 +55,7 @@ for (const fault of ["dirty", "note-persistence", "git-unavailable"] as const) t
     expect(registry.get(s.id)?.sdkSessionId).toBe("big-original");
     expect(registry.get(s.id)?.status).toBe("idle");
     expect(ledger.listContextEvents({ folder }).filter((event) => event.verdict === "handoff")).toHaveLength(0);
-    if (fault === "dirty") rmSync(join(folder, "owned-wip.txt"));
-    else if (fault === "git-unavailable") renameSync(join(folder, ".git-paused"), join(folder, ".git"));
+    if (fault === "git-unavailable") renameSync(join(folder, ".git-paused"), join(folder, ".git"));
     else setNeoNotesDir(previousNotes);
     await queue._launchForTest(todo.id, { deps, replyChat: 1 }); await tick();
     expect(started).toBe(1);
@@ -66,6 +64,42 @@ for (const fault of ["dirty", "note-persistence", "git-unavailable"] as const) t
     expect(handoffs).toBe(fault === "note-persistence" ? 2 : 1);
     await queue.pump(); expect(started).toBe(1);
   } finally { setNeoNotesDir(previousNotes); }
+});
+
+test("absolute resume checkpoint on a dirty tree hands off the idle session once and starts the todo (ADR-0021 amendment, 2026-11-18)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-absolute-dirty-"));
+  const folder = join(root, "project"); mkdirSync(folder);
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
+  git("init", "-q"); writeFileSync(join(folder, "base.txt"), "clean"); git("add", "."); git("commit", "-qm", "fixture");
+  const cfg = loadConfig(root);
+  cfg.contextPolicy.checkpointTokens = 200000;
+  const ledger = openLedger(":memory:"); const registry = createRegistry();
+  const deps: DispatchDeps = { models: cfg.models, workers: cfg.workers, providers: cfg.providers, workerContext: cfg.workerContext, workerEnv: cfg.workerEnv, workerShell: cfg.workerShell, contextPolicy: cfg.contextPolicy, sizes: cfg.sizes, governor: cfg.governor, ledger, registry, meter: createMeter({ windowBudgetUsd: 100, reservePct: .2 }), trust: openTrustStore(":memory:"), workRoot: root, reply: () => {}, askApproval: async () => "deny" };
+  const prior = { id: "absolute-dirty", source: "neo" as const, folder, task: "earlier task", chatId: SUB_CHAT, createdAt: 1 };
+  const s = registry.add(prior, 1); registry.setStatus(s.id, "idle"); registry.setSdkSessionId(s.id, "big-original", "subscription");
+  ledger.recordOrder(prior); ledger.recordSession(prior.id, "big-original", "subscription");
+  recordSessionContextLaunch(ledger, { sdkSessionId: "big-original", ...profileDeps(cfg, "dispatch", { orderSize: "big" }) });
+  const todo = ledger.addTodo({ project: "project", folder, brief: "next big request", workClass: "interactive", createdBy: "operator", size: "big" }, 2);
+  ledger.recordEvent("todo_size_set", { folder, data: { id: todo.id, override: "big" } });
+  let started = 0; let handoffs = 0;
+  const queue = createTodoQueue({ ledger, registry, onFailure: () => "continue", dispatchOpts: {
+    root,
+    signals: (_folder, id) => ({ occupancy: id === "big-original" ? .25 : 0, contextTokens: id === "big-original" ? 250000 : 0, turns: 1, ageMs: 0, idleMs: 0 }),
+    start: (_order, _handlers, selected: RunDeps = {}) => {
+      started++; expect(selected.resume).toBeUndefined();
+      return { followUp() {}, queued: () => 0, active: () => true, closed: () => false, close() {}, interrupt: async () => {}, done: new Promise(() => {}) } as SessionRun;
+    },
+    handoff: async (session, policy, handoffDeps) => {
+      handoffs++; expect(handoffDeps.decision?.reason).toBe("absolute-checkpoint"); expect(handoffDeps.allowUncommitted).toBe(true);
+      await runHandoff(session, policy, { ...handoffDeps, run: async () => ({ ok: true, sessionId: "big-original", summary: note, costUsd: 0 }) });
+    },
+  } });
+  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+  await queue._launchForTest(todo.id, { deps, replyChat: 1 }); await tick();
+  expect(handoffs).toBe(1);
+  expect(started).toBe(1);
+  expect(ledger.todoById(todo.id)?.status).toBe("running");
+  expect(ledger.listContextEvents({ folder }).filter((event) => event.verdict === "handoff")).toHaveLength(1);
 });
 
 test("late resume measurements preserve the accepted compatible query and checkpoint at its next settled boundary", async () => {

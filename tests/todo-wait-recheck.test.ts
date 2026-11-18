@@ -1,7 +1,9 @@
 // Bug (2026-11-12): a queued todo that waited on a worker transition (a dirty tree blocks the
 // 1M -> 200k handoff) was never started once the tree was clean, and nobody was told why it waited.
+// Since 2026-11-18 a dirty but readable tree no longer holds the handoff (ADR-0021 amendment), so these tests
+// block the transition with an unreadable git folder instead; the wait machinery they check is the same.
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
@@ -54,28 +56,30 @@ function setup(withAdmission = false) {
   } });
   q.setLauncher(() => ({ deps, replyChat: 1 })); return q; };
   const queue = makeQueue();
-  return { root, folder, ledger, registry, deps, queue, makeQueue, todo, state, replies, admission };
+  const block = () => renameSync(join(folder, ".git"), join(folder, ".git-paused"));
+  const unblock = () => renameSync(join(folder, ".git-paused"), join(folder, ".git"));
+  return { root, folder, ledger, registry, deps, queue, makeQueue, todo, state, replies, admission, block, unblock };
 }
 
-test("a todo that waited on a dirty tree starts from the pump alone once the tree is clean", async () => {
-  const { folder, ledger, queue, todo, state } = setup();
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+test("a todo that waited on a blocked transition starts from the pump alone once it clears", async () => {
+  const { folder, ledger, queue, todo, state, block, unblock } = setup();
+  block();
   await queue.pump(); await tick();
   expect(state.started).toBe(0);
   expect(ledger.todoById(todo.id)?.status).toBe("queued");
-  rmSync(join(folder, "owned-wip.txt")); // the operator commits or cleans the tree
+  unblock(); // git can be read again
   await queue.pump(); await tick();
   expect(state.started).toBe(1);
   expect(ledger.todoById(todo.id)?.status).toBe("running");
 });
 
 test("the same, with the production main-workspace admission", async () => {
-  const { folder, ledger, queue, todo, state } = setup(true);
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+  const { folder, ledger, queue, todo, state, block, unblock } = setup(true);
+  block();
   await queue.pump(); await tick();
   expect(state.started).toBe(0);
   expect(ledger.todoById(todo.id)?.status).toBe("queued");
-  rmSync(join(folder, "owned-wip.txt"));
+  unblock();
   await queue.pump(); await tick();
   expect(state.started).toBe(1);
   expect(ledger.todoById(todo.id)?.status).toBe("running");
@@ -84,78 +88,75 @@ test("the same, with the production main-workspace admission", async () => {
 
 const ADMITTED = true;
 
-test("a todo submitted while the tree is dirty is kept, the reply names the dirty file, and the pump starts it once clean", async () => {
-  const { folder, ledger, queue, deps, state, todo } = setup(ADMITTED);
+test("a todo submitted while the transition is blocked is kept, the reply says why, and the pump starts it once clear", async () => {
+  const { folder, ledger, queue, deps, state, todo, block, unblock } = setup(ADMITTED);
   ledger.updateTodo(todo.id, { status: "cancelled" });
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+  block();
   const out = await queue.submit({ project: "project", brief: "second request", workClass: "interactive", engineSize: "standard" }, deps, 1);
-  expect(out).toContain("owned-wip.txt");
-  expect(out).toContain("uncommitted");
+  expect(out).toContain("git could not be read");
   expect(out).toContain("starts by itself");
   const row = ledger.listTodos({ folder, statuses: ["queued"] })[0]!;
   expect(state.started).toBe(0);
-  rmSync(join(folder, "owned-wip.txt"));
+  unblock();
   await queue.pump(); await tick();
   expect(state.started).toBe(1);
   expect(ledger.todoById(row.id)?.status).toBe("running");
   expect(readTodoWait(ledger, row.id)).toBeUndefined();
 });
 
-test("a waiting todo shows its reason, with the dirty files, in `todo list` and in the sessions project line", async () => {
-  const { folder, ledger, registry, queue, todo, state } = setup(ADMITTED);
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+test("a waiting todo shows its reason in `todo list` and in the sessions project line", async () => {
+  const { folder, ledger, registry, queue, todo, state, block, unblock } = setup(ADMITTED);
+  block();
   await queue.pump(); await tick();
   const wait = readTodoWait(ledger, todo.id)!;
   expect(wait.reason).toBe("worker_transition");
-  expect(wait.text).toContain("owned-wip.txt");
-  expect(queue.list("project")).toContain("owned-wip.txt");
+  expect(wait.text).toContain("git could not be read");
+  expect(queue.list("project")).toContain("git could not be read");
   const d = projectDeps({ ledger, registry, cfg: {}, neoFolder: folder });
   const line = projectSummaries(d, state.now, 10).rows.map(summaryLine).join("\n");
-  expect(line).toContain("owned-wip.txt");
-  expect(sessionsReport(registry, state.now, undefined, { lines: [line], total: 1 })).toContain("owned-wip.txt");
+  expect(line).toContain("git could not be read");
+  expect(sessionsReport(registry, state.now, undefined, { lines: [line], total: 1 })).toContain("git could not be read");
 });
 
-test("the dirty files are re-read at each check: the reason follows the tree, and a clean tree clears it", async () => {
-  const { folder, ledger, queue, todo } = setup(ADMITTED);
-  writeFileSync(join(folder, "a.txt"), "x");
+test("a dirty but readable tree no longer holds the todo: the idle session hands off and the todo starts (2026-11-18)", async () => {
+  const { folder, ledger, queue, todo, state } = setup(ADMITTED);
+  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
   await queue.pump(); await tick();
-  expect(readTodoWait(ledger, todo.id)?.text).toContain("a.txt");
-  rmSync(join(folder, "a.txt")); writeFileSync(join(folder, "b.txt"), "y");
-  await queue.pump(); await tick();
-  const text = readTodoWait(ledger, todo.id)?.text ?? "";
-  expect(text).toContain("b.txt");
-  expect(text).not.toContain("a.txt");
+  expect(state.handoffs).toBe(1);
+  expect(state.started).toBe(1);
+  expect(ledger.todoById(todo.id)?.status).toBe("running");
+  expect(readTodoWait(ledger, todo.id)).toBeUndefined();
 });
 
 test("a wait longer than the configured time raises ONE attention item; starting resolves it", async () => {
-  const { folder, ledger, queue, todo, state } = setup(ADMITTED);
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+  const { folder, ledger, queue, todo, state, block, unblock } = setup(ADMITTED);
+  block();
   await queue.pump(); await tick();
   const open = () => ledger.attentionRows("project", "verify").filter((r) => r.kind === "todo_wait" && r.resolvedAt === undefined);
   state.now += 9 * 60_000; await queue.pump(); await tick();
   expect(open()).toHaveLength(0);
   state.now += 2 * 60_000; await queue.pump(); await tick();
   expect(open()).toHaveLength(1);
-  expect(open()[0]!.detail ?? open()[0]!.title).toContain("owned-wip.txt");
+  expect(open()[0]!.detail ?? open()[0]!.title).toContain("git could not be read");
   await queue.pump(); await queue.pump(); await tick();
   expect(open()).toHaveLength(1);
-  rmSync(join(folder, "owned-wip.txt"));
+  unblock();
   await queue.pump(); await tick();
   expect(ledger.todoById(todo.id)?.status).toBe("running");
   expect(open()).toHaveLength(0);
 });
 
-test("todo retry on a queued waiting todo re-checks it now, never starts it on a dirty tree, and starts it once clean", async () => {
-  const { folder, ledger, queue, todo, state } = setup(ADMITTED);
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits");
+test("todo retry on a queued waiting todo re-checks it now, never starts it while blocked, and starts it once clear", async () => {
+  const { folder, ledger, queue, todo, state, block, unblock } = setup(ADMITTED);
+  block();
   await queue.pump(); await tick();
   const first = queue.retry(todo.id);
   expect(first).not.toContain("only a failed");
-  expect(first).toContain("owned-wip.txt");
+  expect(first).toContain("git could not be read");
   await tick();
   expect(state.started).toBe(0);
   expect(ledger.todoById(todo.id)?.status).toBe("queued");
-  rmSync(join(folder, "owned-wip.txt"));
+  unblock();
   const second = queue.retry(todo.id);
   expect(second).toContain("re-check");
   await tick(); await tick();
@@ -163,8 +164,8 @@ test("todo retry on a queued waiting todo re-checks it now, never starts it on a
 });
 
 test("operator messages held by a transition keep their order across a restart and start without a new send", async () => {
-  const { folder, ledger, deps, makeQueue, state } = setup();
-  writeFileSync(join(folder, "owned-wip.txt"), "unfinished edits"); // the transition is blocked
+  const { folder, ledger, deps, makeQueue, state, block, unblock } = setup();
+  block(); // the transition is blocked
   const first = makeQueue();
   await first.submit({ project: "project", brief: "message one", workClass: "interactive", lane: "queue" }, deps, 1);
   await first.submit({ project: "project", brief: "message two", workClass: "interactive", lane: "queue" }, deps, 1);
@@ -173,7 +174,7 @@ test("operator messages held by a transition keep their order across a restart a
   const saved = () => ledger.listTodos({}).filter((t) => t.status === "queued" && t.brief.startsWith("message")).map((t) => t.brief);
   expect(saved()).toEqual(["message one", "message two"]);
   const restarted = makeQueue(); // a daemon restart: the queue is rebuilt from the ledger alone
-  rmSync(join(folder, "owned-wip.txt")); // the transition can now finish
+  unblock(); // the transition can now finish
   await restarted.pump(); await tick();
   expect(state.started).toBe(1);
   const running = ledger.listTodos({}).filter((t) => t.status === "running").map((t) => t.brief);
