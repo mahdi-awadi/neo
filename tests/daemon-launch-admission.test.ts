@@ -60,3 +60,18 @@ test('a run the boot recovery recorded as interrupted by a restart is finalized,
  expect(ledger.listPendingTodoFinalizations(10)).toEqual([]);
  expect(admission.hostRuns()).toBe(0);
 });
+// Bug (2026-11-19 16:28, eticket-v3 #1437 again): a /reload drain cut the todo's run. Its own end recorded
+// dispatch_end (ok, no "interrupted" mark) and the queue re-queued the todo with failure "reload", but no outcome
+// was written. After the reboot, finalization recovery still saw no end, so the dead order held the folder and the
+// re-queued todo waited on "exclusive drain" behind itself. Any recorded dispatch_end of a pre-boot order is an end.
+test('a run a reload drain cut short (dispatch_end without an outcome) is finalized after the reboot, so its re-queued todo is not blocked by itself',async()=>{
+ const ledger=openLedger(':memory:'),registry=createRegistry();
+ const {recover,admission}=bootLaunchAdmission({ledger,registry,cfg:{companyFolder:'/company',providers:{ownWork:'subscription',customerWork:'gemini'}},now:()=>10});
+ const t=ledger.addTodo({project:'p',folder:'/p',brief:'work',workClass:'background',createdBy:'company'},1);
+ ledger.recordOrder({id:'drained',folder:'/p',task:'work',source:'neo',chatId:1,createdAt:2});ledger.updateTodo(t.id,{status:'queued',orderId:'drained'});ledger.requireTodoFinalization({todoId:t.id,orderId:'drained'},3);
+ ledger.recordEvent('dispatch_end',{orderId:'drained',folder:'/p',data:{project:'p',ok:true,timedOut:false},at:5});
+ expect(admission.hostRuns()).toBe(1);
+ await recover();
+ expect(ledger.listPendingTodoFinalizations(10)).toEqual([]);
+ expect(admission.hostRuns()).toBe(0);
+});

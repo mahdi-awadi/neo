@@ -2994,11 +2994,12 @@ export function openLedger(
       return !!db.query(`SELECT 1 FROM plans p WHERE p.status NOT IN ('done','abandoned') AND p.order_id IN (SELECT id FROM orders WHERE finalization_workspace_root=?) LIMIT 1`).get(rootTodoId);
     },
     listPendingTodoFinalizations(limit, after) {
-      // An end is an outcome, or the boot recovery's `dispatch_end` for a run a restart cut short: systemd
-      // (KillMode=mixed) kills every worker of the old process, so that run cannot still be going (2026-11-19).
+      // An end is an outcome, or any recorded `dispatch_end`: the boot recovery's for a run a restart cut short, or the
+      // run's own end when a /reload drain cut it (re-queued as "reload", no outcome). Recovery skips orders of this boot
+      // and running sessions, and systemd (KillMode=mixed) kills every worker of the old process (2026-11-19, #1437).
       if (!Number.isSafeInteger(limit) || limit <= 0)
         return [];
-      const rows = db.query(`SELECT o.id,o.created_at,o.finalization_todo_id,o.finalization_workspace_root,o.finalization_workspace_generation, (EXISTS(SELECT 1 FROM outcomes x WHERE x.order_id=o.id) OR EXISTS(SELECT 1 FROM events e WHERE e.kind='dispatch_end' AND e.order_id=o.id AND json_extract(e.data,'$.interrupted')='engine restart')) AS end_recorded FROM orders o WHERE finalization_required=1 AND finalization_result IS NULL AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`).all(after?.orderCreatedAt ?? null,after?.orderCreatedAt ?? 0,after?.orderCreatedAt ?? 0,after?.orderId ?? "",limit) as Array<{
+      const rows = db.query(`SELECT o.id,o.created_at,o.finalization_todo_id,o.finalization_workspace_root,o.finalization_workspace_generation, (EXISTS(SELECT 1 FROM outcomes x WHERE x.order_id=o.id) OR EXISTS(SELECT 1 FROM events e WHERE e.kind='dispatch_end' AND e.order_id=o.id)) AS end_recorded FROM orders o WHERE finalization_required=1 AND finalization_result IS NULL AND (? IS NULL OR created_at>? OR (created_at=? AND id>?)) ORDER BY created_at,id LIMIT ?`).all(after?.orderCreatedAt ?? null,after?.orderCreatedAt ?? 0,after?.orderCreatedAt ?? 0,after?.orderId ?? "",limit) as Array<{
         id: string;
         created_at: number;
         finalization_todo_id: number;
