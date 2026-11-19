@@ -677,6 +677,8 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.skills.summaryChars` / `draftMaxChars` | `12000` / `8000` | What the drafter sees; the largest draft the engine accepts. |
 | `learn.skills.maxPerTick` | `1` | Drafts per heartbeat pass; `0` = no limit. |
 | `learn.skills.dir` | `.neo/skills/proposed` | Where drafts go, relative to the project (kept out of git by the local exclude). |
+| `learn.skills.gate` | `off` | L.2, the golden gate: `observe` records what it would do (`skill_gate_observed`) and starts no batch; `on` runs the project's golden entries without and with the draft (candidate `skill:<project>:<slug>`), under the golden pace and token caps, then promotes or deletes. Won = the same or a higher pass rate AND fewer tokens per verified order. |
+| `learn.skills.liveDir` | `.claude/skills` | Where a won one-project skill goes live (not committed; kept out of git by the local exclude). A shared skill (`scope: shared`) raises one card; Neo never writes `~/.claude`. |
 
 ## Disk guard (`diskGuard`) — ADR-0068
 

@@ -114,6 +114,8 @@ const CLASS: Record<string, AttentionClass> = {
   usage_fork_context: "housekeeping", // a fork started big: a finding to learn from
   usage_session_burn: "housekeeping", // one session burnt a lot in an hour
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
+  skill_promoted: "housekeeping", // a one-project skill the golden set proved went live (plan v2 L.2, D10 a): the brief line
+  skill_shared: "needs_you", // a skill for every project the golden set proved: the operator installs it or not (D10 b)
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
   ...Object.fromEntries(CATALOG_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // the file or the graph fixes them (W6 §10.4)
   ...Object.fromEntries(CHANGESET_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // a live fact or a check clears them (W6 §10.4)

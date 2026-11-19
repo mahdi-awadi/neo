@@ -18,6 +18,7 @@ import type { BaselineHarness, GoldenRunnerDeps, ReplayRunnerDeps } from "./repl
 import type { VerifyCfg, VerifyMode } from "./verify-cfg";
 import { freezeHash } from "./verify-hub";
 import { profileDeps } from "./worker-profile";
+import { parseSkillTrial, placeTrialSkill, readDraft, trialCfgHash } from "./skill-gate";
 
 /** What the daemon reads for the runner's golden path and its candidates. */
 export interface GoldenWiringDeps {
@@ -33,6 +34,8 @@ export interface GoldenWiringDeps {
   harnessSha: () => string;
   /** The operator's home (the baseline's deny list is relative to it). */
   home: string;
+  /** Skill trials (ADR-0119): the folder of a draft's project and the drafts' folder. Absent = no skill trial. */
+  skillTrial?: { folderOf(project: string, slug: string): string | undefined; dir(): string };
   /** Test seams of the claude-code baseline: the CLI version and the OS sandbox check. */
   claudeCodeSeams?: { version?: (cli: string) => string | undefined; sandboxMissing?: () => string | undefined };
 }
@@ -86,6 +89,16 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
     },
     forCandidate: (name) => {
       if (name === CLAUDE_CODE_HARNESS) return { error: `${CLAUDE_CODE_HARNESS} is the reserved name of the plain Claude Code baseline, not a config candidate` };
+      const trial = parseSkillTrial(name);
+      if (trial) {
+        if (!d.skillTrial) return { error: "skill trials are not available" };
+        const folder = d.skillTrial.folderOf(trial.project, trial.slug);
+        const text = folder ? readDraft(folder, d.skillTrial.dir(), trial.slug) : undefined;
+        if (text === undefined) return { error: `no draft ${trial.slug} for ${trial.project}` };
+        const cfg = d.cfg();
+        const cfgHash = trialCfgHash(harnessCfgHash(cfg as unknown as Record<string, unknown>), trial.slug, text);
+        return { dispatchDeps: () => d.dispatchDepsFor(cfg), harness: () => ({ sha: d.harnessSha(), cfgHash }), prepareClone: (clone) => placeTrialSkill(clone, trial.slug, text) };
+      }
       const patched = applyCandidate(d.cfg() as unknown as Record<string, unknown>, name);
       // A refusal is `{ error }` alone; a patched config is the whole config.
       if (Object.keys(patched).length === 1 && typeof patched.error === "string") return { error: patched.error };

@@ -32,6 +32,7 @@ import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDraft
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
 import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
+import { draftFolder, skillGateTick } from "./engine/skill-gate";
 import { LEARN_DEFAULTS } from "./engine/learn-cfg";
 import { createTargetList } from "./engine/memory-targets";
 import { repoTargets, runScan } from "./engine/producers/scan";
@@ -1008,6 +1009,12 @@ async function main(): Promise<void> {
           ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
+          // The golden gate for skill drafts (plan v2 L.2): off unless `learn.skills.gate`; one batch or one verdict a pass.
+          ["learn.skillGate", () => {
+            if ((cfg.learn ?? LEARN_DEFAULTS).skills.gate === "off") return;
+            const line = skillGateTick({ cfg: () => (cfg.learn ?? LEARN_DEFAULTS).skills, golden: goldenGate, ledger, now: Date.now });
+            if (/^(batch|skill) /.test(line)) console.log(`[learn] ${line}`);
+          }],
           // The task history (ADR-0067): one indexer pass (it starts its own follow-ups while a backlog
           // drains), and the change-feed prune, which runs also while history is off.
           ["history", () => historyRuntime.tick()],
@@ -1071,6 +1078,8 @@ async function main(): Promise<void> {
     dispatchDepsFor: replayDispatchDeps,
     harnessSha: () => thisBoot?.headSha ?? "unknown",
     home: homedir(),
+    // Skill trials (plan v2 L.2, ADR-0119): the draft's folder from its `skill_proposed` event.
+    skillTrial: { folderOf: (project, slug) => draftFolder(ledger, project, slug), dir: () => (cfg.learn ?? LEARN_DEFAULTS).skills.dir },
   });
   const replayRunner = createReplayRunner({
     ledger,

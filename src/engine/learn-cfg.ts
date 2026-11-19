@@ -168,6 +168,11 @@ export interface LearnSkillsCfg {
   maxPerTick: number;
   /** Where a draft is written, relative to the project folder (no `..`). */
   dir: string;
+  /** L.2: the golden gate. `off` = drafts stay drafts; `observe` = it records what it would do and starts no batch;
+   *  `on` = it runs the batches and promotes or deletes. */
+  gate: "off" | "observe" | "on";
+  /** Where a won one-project skill goes live, relative to the project folder (kept out of git by the local exclude). */
+  liveDir: string;
 }
 
 export interface LearnCfg { skills: LearnSkillsCfg }
@@ -175,7 +180,7 @@ export interface LearnCfg { skills: LearnSkillsCfg }
 export const LEARN_DEFAULTS: Readonly<LearnCfg> = {
   skills: {
     propose: false, minApiCalls: 40, lookbackHours: 24, model: "sonnet", summaryChars: 12_000, draftMaxChars: 8_000, maxPerTick: 1,
-    dir: ".neo/skills/proposed",
+    dir: ".neo/skills/proposed", gate: "off", liveDir: ".claude/skills",
   },
 };
 
@@ -193,6 +198,8 @@ export function readLearnCfg(raw: unknown): LearnCfg {
       draftMaxChars: int(s.draftMaxChars, d.draftMaxChars),
       maxPerTick: int(s.maxPerTick, d.maxPerTick, 0),
       dir: relDir(s.dir, d.dir),
+      gate: s.gate === "observe" || s.gate === "on" || s.gate === "off" ? s.gate : d.gate,
+      liveDir: relDir(s.liveDir, d.liveDir),
     },
   };
 }
