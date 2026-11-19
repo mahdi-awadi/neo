@@ -1,5 +1,6 @@
 // ADR-0121: the kind router at dispatch. The harness (fake hub, driven start) is the one of dispatch-verify.test.ts.
 import { test, expect } from "bun:test";
+import { pinnedModel } from "../src/engine/worker-profile";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -139,6 +140,13 @@ const toolNames = (ctl: { runDeps?: Record<string, unknown> }): string[] => {
 };
 
 
+/** A turn that ends, then settles (what the SDK stream does at a finish). */
+const finishTurn = async (ctl: ReturnType<typeof drivenStart>["ctl"], r: RunResult = good) => {
+  ctl.h!.onTurnComplete!(r);
+  ctl.h!.onSettled!();
+  await wait();
+};
+
 // ADR-0121 (plan P5 5.1): the kind router at dispatch: refused when off or for a customer, and with the switch on a
 // research order runs on its own profile and is verified in enforce even where verification is off.
 import { readKindsCfg } from "../src/engine/work-kinds";
@@ -204,4 +212,34 @@ test("kinds on: a code order is unchanged (no web rule, the project's own mode)"
   expect(rig.freezes).toHaveLength(0);
   s.ctl.resolve!(good);
   await wait();
+});
+
+test("kinds on, verification off for the project: a failing kind check still ends the order failed (enforce, D7 a)", async () => {
+  const { root, head } = project();
+  const rig = fakeHub("off", head);
+  rig.results.push({
+    orderId: "x", trigger: "settle", workKind: "research", required: ["research"], result: "fail", reason: "1 links do not open",
+    evidence: [{ kind: "research", name: "links", source: "engine", ok: false, note: "1 links do not open" }],
+    findings: [], headSha: head, envId: "e", startedAt: 0, endedAt: 1,
+  } as Verification);
+  const ends: TodoEnd[] = [];
+  const { d } = makeDeps({ verify: rig.hub, kinds: kindsOn, models: { default: "claude-opus-4-1", aliases: { haiku: "claude-haiku-pinned" } } as never });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "research it", d, 1, { start: start as never, root, todoId: 7, workKind: "research", hooks: { onEnd: (e) => void ends.push(e) } });
+  await wait();
+  const agents = ctl.runDeps!.agents as Record<string, { model?: string }>;
+  expect(agents.searcher!.model).toBe(pinnedModel({ default: "x", aliases: { haiku: "claude-haiku-pinned" } } as never, "haiku")!);
+  rig.claims.set(ctl.order!.id, claim("ready"));
+  for (let k = 0; k < 4; k++) await finishTurn(ctl);
+  ctl.resolve!(good);
+  await wait();
+  expect(rig.calls.length).toBeGreaterThan(0);
+  expect(rig.calls[0]!.workKind).toBe("research");
+  expect(ends[0]!.verdict).toMatchObject({ verdict: "failed" });
+});
+
+test("ledger: a stored research todo reads back as research, never as feature", () => {
+  const { d } = makeDeps();
+  const t = d.ledger.addTodo({ project: "proj", folder: "/tmp/proj", brief: "b", workClass: "interactive", createdBy: "company", workKind: "research" } as never, 1000);
+  expect(d.ledger.todoById(t.id)!.workKind).toBe("research");
 });
