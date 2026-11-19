@@ -38,6 +38,7 @@ import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-swee
 import { readQuietHoursCfg, type QuietHoursCfg } from "./engine/quiet-hours";
 import { readBriefCfg, type BriefCfg } from "./engine/daily-brief";
 import { readGoalModeCfg, type GoalModeCfg } from "./engine/goal-mode";
+import { readTriggersCfg, type TriggersCfg } from "./engine/triggers";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
 import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
@@ -431,6 +432,9 @@ export interface NeoConfig {
   /** Goal mode's budget (plan v2 T.4): rounds and tokens over one continuation chain. Used only by a todo
    *  submitted with `execution: "goal"`. Optional like `plans`; `loadConfig` always fills it. */
   goalMode?: GoalModeCfg;
+  /** Outside triggers (plan v2 T.1, ADR-0118): POST /hooks/<name> starts a loop or files a todo. Off by default.
+   *  Optional like `plans`; `loadConfig` always fills it. */
+  triggers?: TriggersCfg;
   /** Markdown file links in the console (ADR-0046): the readable roots and the size cap. Optional like
    *  `plans`; `loadConfig` always fills it (roots default to `[workRoot]`). */
   mdFiles?: MdFilesCfg;
@@ -948,6 +952,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     quietHours: readQuietHoursCfg(fileCfg.quietHours),
     brief: readBriefCfg(fileCfg.brief),
     goalMode: readGoalModeCfg(fileCfg.goalMode),
+    triggers: readTriggersCfg(fileCfg.triggers),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),

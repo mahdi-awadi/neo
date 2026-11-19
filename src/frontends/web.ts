@@ -4,6 +4,8 @@
 // worker output streams back over SSE. createWebApp() is a pure Request->Response handler
 // (unit-tested); startWeb() is the Bun.serve bind (e2e).
 import { bearerOk } from "../engine/bearer";
+import { handleTrigger, type TriggerDeps } from "../engine/triggers";
+import { matchLoop } from "../engine/loops";
 import type { RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import type { PrWiring } from "../engine/attention-actions";
@@ -140,6 +142,26 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     () => customerLauncher({ ...deps.engine, askApproval: async () => "deny", reply: () => {} }, deps.engine.cfg, (_c, text, project) => channel.notify(text, project)),
     { ifUnset: true },
   );
+
+  // Outside triggers (ADR-0118): config read live; a todo goes to the trigger's own project as background work, under a
+  // fresh `dispatcher` thread; a loop starts as the console's run button starts it.
+  const triggerDeps: TriggerDeps = {
+    cfg: () => deps.engine.cfg.triggers,
+    env: (name) => process.env[name],
+    store: deps.engine.ledger,
+    fileTodo: async (project, brief, title) => {
+      const todo = deps.engine.todo, launcher = todo?.launcher();
+      if (!todo || !launcher) return "not queued: the todo queue is not ready";
+      const cause = deps.engine.trace?.root({ origin: "dispatcher", title, project });
+      return todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}) }, launcher.deps, launcher.replyChat);
+    },
+    startLoop: (name) => {
+      if (!matchLoop(name, deps.engine.ledger)) return false;
+      channel.runLoop(name);
+      return true;
+    },
+    record: (kind, data) => deps.engine.ledger.recordEvent(kind, { data }),
+  };
 
   /** The session token: every cookie of the name is tried, so a planted one (a bad `%` value, a well-formed fake sorted
    *  first) cannot lock the operator out. The first that verifies wins; none = undefined. */
@@ -346,6 +368,10 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       });
       return Response.json({ ok: true, id: item.id }, { headers: { "cache-control": "no-store" } });
     }
+
+    // --- machine-to-machine: POST /hooks/<name> (plan v2 T.1, ADR-0118). Each trigger authenticates itself (GitHub
+    //     HMAC or a hashed bearer token); off, unknown or wrong method = one 404. The payload is data only. ---
+    if (path.startsWith("/hooks/")) return handleTrigger(req, path.slice("/hooks/".length), triggerDeps);
 
     // --- everything below requires a valid session of the admin, and a state change must prove it came from the
     //     console itself (ADR-0102, spec §7). The checks have no switch. ---
