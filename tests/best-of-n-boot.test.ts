@@ -2,7 +2,12 @@
 // seam at all; on, the seam reads the facts known before launch from the live config and the P0 pace signal. Also the
 // measured facts of one ended attempt (`attemptFactsFor`) and the changed-lines count read from a numstat.
 import { describe, expect, test } from "bun:test";
-import { bestOfNQueueDeps } from "../src/engine/best-of-n-boot";
+import { approvedPlanPaths, bestOfNQueueDeps, planNamedPaths } from "../src/engine/best-of-n-boot";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reviewHash } from "../src/engine/plans";
+import type { PlanRow } from "../src/engine/ledger";
 import { attemptFactsFor, changedLinesOf } from "../src/engine/best-of-n-queue";
 import { DEFAULT_BEST_OF_N } from "../src/engine/best-of-n";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
@@ -32,11 +37,11 @@ describe("Q.4 daemon seam", () => {
     const up = { from: "standard" as const, to: "big" as const, rule: "auth", at: 1 };
     expect(seam.facts(todo({ sizeUp: up }))).toEqual({ size: "big", verifyMode: "enforce", riskHits: ["auth"], pace: { ok: true, reason: "on pace" }, configuredSlots: 2 });
     expect(seen).toEqual([42]);
-    // No size-up: no risk hit (the plan's own paths are not read yet), so the plan runs it once.
+    // No size-up and no plan-path reader: no risk hit, so the plan runs it once.
     expect(seam.facts(todo())?.riskHits).toEqual([]);
     // A project with no `parallelSlots` entry has one slot, as W8's admission reads it.
     expect(seam.facts(todo({ project: "other", sizeUp: up }))?.configuredSlots).toBe(1);
-    // No reader of changed lines until W8 resources are composed.
+    // No changed-lines reader unless the daemon composed W8.
     expect(seam.changedLines).toBeUndefined();
   });
 
@@ -51,6 +56,40 @@ describe("Q.4 daemon seam", () => {
   test("a fact that throws reaches the queue's fault guard (which runs the order once and reports it)", () => {
     const d = bestOfNQueueDeps({ cfg: () => cfgOf(), pace: () => ({ paceAllowsBackground: () => { throw Error("journal"); } }), now: () => 1 });
     expect(() => d.bestOfN!()!.facts(todo())).toThrow("journal");
+  });
+});
+
+describe("Q.4 risk hits from the approved plan's paths", () => {
+  test("the paths a plan names in backticks; commands, globs, URLs, absolute and parent paths are not paths", () => {
+    const md = "**Files:** modify `src/auth/login.ts`, `./db/migrations/0042_wallet.sql`, `package.json`; run `bun test`;\n"
+      + "see `/etc/passwd`, `../x.ts`, `**/*.ts`, `https://a.b/c.ts`, `src/auth/login.ts` again, `README`";
+    expect(planNamedPaths(md)).toEqual(["src/auth/login.ts", "db/migrations/0042_wallet.sql", "package.json"]);
+  });
+
+  test("read only from an approved (or executing) plan whose file still has the approved hash", () => {
+    const folder = mkdtempSync(join(tmpdir(), "bon-plan-"));
+    const md = "# Plan\n- [ ] edit `src/auth/session.ts`\n- [ ] add `db/migrations/0001_x.sql`\n";
+    writeFileSync(join(folder, "plan.md"), md.replace("[ ]", "[x]"));
+    const plan = (over: Partial<PlanRow> = {}) => ({ id: 7, folder, path: "plan.md", status: "approved", sha256: reviewHash(md), ...over } as PlanRow);
+    const read = (p: PlanRow | undefined, planId: number | undefined = 7) => approvedPlanPaths({ planById: (id) => (id === p?.id ? p : undefined) }, { planId }, 1_000_000);
+    // A ticked step does not change the reviewed hash.
+    expect(read(plan())).toEqual(["src/auth/session.ts", "db/migrations/0001_x.sql"]);
+    expect(read(plan({ status: "executing" }))).toHaveLength(2);
+    for (const status of ["draft", "sent", "done", "abandoned"] as const) expect(read(plan({ status }))).toEqual([]);
+    expect(read(plan({ sha256: "0".repeat(64) }))).toEqual([]);
+    expect(read(plan({ path: "gone.md" }))).toEqual([]);
+    expect(approvedPlanPaths({ planById: () => plan() }, { planId: undefined }, 1_000_000)).toEqual([]);
+    expect(approvedPlanPaths({ planById: () => plan() }, { planId: 7 }, 10)).toEqual([]);
+  });
+
+  test("the seam passes the plan's paths to the risk rules, and the W8 changed-lines reader when given", async () => {
+    const changedLines = async () => 12;
+    const d = bestOfNQueueDeps({ cfg: () => cfgOf(), pace: () => undefined, now: () => 1,
+      planPaths: (t) => (t.planId === 7 ? ["src/auth/session.ts", "db/migrations/0001_x.sql"] : []), changedLines });
+    const seam = d.bestOfN!()!;
+    expect(seam.facts(todo())?.riskHits).toEqual(["auth", "migration"]);
+    expect(seam.facts(todo({ planId: undefined }))?.riskHits).toEqual([]);
+    expect(seam.changedLines).toBe(changedLines);
   });
 });
 

@@ -118,12 +118,12 @@ import { makeLoopReply } from "./engine/loop-mirror";
 import { quietHolder } from "./engine/quiet-hours";
 import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
-import { bestOfNQueueDeps } from "./engine/best-of-n-boot";
+import { approvedPlanPaths, bestOfNQueueDeps } from "./engine/best-of-n-boot";
 import { createLaunchProbes } from "./engine/launch-probes";
 import { composeMainWorkspace } from "./engine/main-workspace-compose";
 import { makeExecutorPathReader } from "./engine/main-check-executor";
 import { createTrace } from "./engine/trace";
-import { planDepsFrom } from "./engine/plans";
+import { DEFAULT_PLANS_CFG, planDepsFrom } from "./engine/plans";
 import type { ParallelCfg } from "./engine/parallel-cfg";
 import { createEngineUpdater, registryBusy } from "./engine/update-engine";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG } from "./engine/customer-session";
@@ -241,9 +241,12 @@ async function main(): Promise<void> {
     lanes: () => cfg.lanes ?? DEFAULT_LANES_CFG,
     pr: prCfg,
     onDone: (t) => void notes.onTodoEnd(t, Date.now()).catch((e) => faults.report("notes.onTodoEnd", e, { todo: t.id })),
-    // Best of N (plan v2 Q.4, ADR-0120 amendment 3): `bestOfN.enabled` off at boot = no seam (today's path). On, the
-    // queue still forks only a prepared W8 worktree, and W8 has no workspace resources attached here yet.
-    ...bestOfNQueueDeps({ cfg: () => cfg, pace: () => paceGate.signal, now: Date.now }),
+    // Best of N (plan v2 Q.4, ADR-0120 amendments 3-4): `bestOfN.enabled` off at boot = no seam (today's path). On, the
+    // queue still forks only a prepared W8 worktree; the risk rules also read the approved plan's paths, and the
+    // changed-lines tie-break reads W8's private numstat only when W8 is composed.
+    ...bestOfNQueueDeps({ cfg: () => cfg, pace: () => paceGate.signal, now: Date.now,
+      planPaths: (t) => approvedPlanPaths(ledger, t, (cfg.plans ?? DEFAULT_PLANS_CFG).maxBytes),
+      ...(launchAdmission.composed ? { changedLines: launchAdmission.composed.changedLines } : {}) }),
   });
   const cutTodos = todo.recover({ now: bootAt });
   await launchAdmission.recover();
