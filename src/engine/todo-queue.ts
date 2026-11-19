@@ -502,6 +502,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  why. Contained: a ledger fault costs the note, never the refusal itself. */
   const refusedWait = (t: TodoRow, reason: string, text: string): LaunchOutcome => {
     faults.guard("todo.waitNote", () => {
+      // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
+      if (ledger.todoById(t.id)?.status !== "queued") return;
       const r = noteTodoWait(ledger, t.id, reason, text, now());
       if (r.changed) {
         ledger.recordEvent("todo_wait", { folder: t.folder, data: { project: t.project, id: t.id, reason, text: r.wait.text }, cause: t.cause });

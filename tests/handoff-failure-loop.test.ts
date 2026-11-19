@@ -25,7 +25,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 const previousNotes = dirname(neoNotePath("/x"));
 afterAll(() => setNeoNotesDir(previousNotes));
 
-function rig(ok: { value: boolean }) {
+function rig(ok: { value: boolean }, during?: { hook?: () => void }) {
   const root = mkdtempSync(join(tmpdir(), "neo-handoff-fail-"));
   const folder = join(root, "project"); mkdirSync(folder);
   setNeoNotesDir(join(root, "notes")); // never the live data/handoffs
@@ -49,6 +49,7 @@ function rig(ok: { value: boolean }) {
     },
     handoff: async (session, policy, handoffDeps) => {
       state.handoffs++;
+      during?.hook?.();
       await runHandoff(session, policy, { ...handoffDeps, run: async () => ok.value ? ({ ok: true, sessionId: "big-original", summary: note, costUsd: 0 }) : ({ ok: false, sessionId: "big-original", summary: "timed out, no note", costUsd: 0 }) });
     },
   } });
@@ -118,4 +119,15 @@ test("the engine note keeps a complete saved note and builds one from the transc
   expect(kept).toContain("real worker state");
   expect(kept).toContain("written by Neo");
   expect(missingSections(kept)).toEqual([]);
+});
+
+// Bug (17-18 Nov, waselni #1402/#1403, prod-ops #1420): a todo cancelled while its launch waited on a handoff got a
+// wait record from that launch's refusal afterwards, so a cancelled todo kept a "waits" row for ever.
+test("a todo cancelled during its launch's handoff keeps no wait record", async () => {
+  const during: { hook?: () => void } = {};
+  const { ledger, queue, todo } = rig({ value: false }, during);
+  during.hook = () => { queue.cancel(todo.id, { by: "operator" }); };
+  await queue.pump(); await tick();
+  expect(ledger.todoById(todo.id)?.status).toBe("cancelled");
+  expect(readTodoWait(ledger, todo.id)).toBeUndefined();
 });
