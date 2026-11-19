@@ -112,6 +112,7 @@ import { createCardActions, currentAttentionStamp } from "./engine/card-actions"
 import { digestPostRows, pruneCards } from "./engine/card-rows";
 import { createCardInbox, draftReplyLine, inboxSayLine } from "./engine/card-inbox";
 import { makeLoopReply } from "./engine/loop-mirror";
+import { quietHolder } from "./engine/quiet-hours";
 import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
 import { planDepsFrom } from "./engine/plans";
@@ -464,6 +465,9 @@ async function main(): Promise<void> {
     // fault of its own, because the fault reporter alerts through here.
     operatorApi.sendMessage(target, text).catch((e) => console.error(`[alert] not delivered: ${e instanceof Error ? e.message : String(e)}`));
   };
+  // Quiet hours (plan v2 T.2): a scheduled loop's line and a note told "now" are background results: inside the
+  // window they wait for the next digest (the web console still gets the mirror). Alerts never pass through here.
+  const quietHold = quietHolder({ cfg: () => cfg.quietHours, store: ledger });
   // A config.json that still sets `memory.*` (ADR-0100): ignored, and named once per boot.
   {
     const retired = retiredMemoryAlert(cfg.retiredMemoryKeys ?? []);
@@ -572,6 +576,7 @@ async function main(): Promise<void> {
     companyFolder: cfg.companyFolder,
     trace,
     notifyNow: (row) => {
+      if (quietHold(noteNowText(row), row.project, "result")) return;
       faults.contain("notes.notifyNow", () => void sendDigest(noteNowText(row), "result", [{ id: row.id, actions: attentionActions(row) }]).catch((e) => faults.report("notes.notifyNow", e, { id: row.id })));
     },
     consult: consultRunner,
@@ -729,7 +734,10 @@ async function main(): Promise<void> {
   // console via the bus so a web-only operator also sees loop activity (loop-mirror.ts).
   const loopReply = makeLoopReply({
     toTelegram: operatorApi
-      ? (chatId, text, project) => faults.contain("loop.reply", () => sendOperatorLine(operatorApi, chatId, text, project, { toolSteps: cfg.telegramToolSteps }), { project })
+      ? (chatId, text, project) => {
+          if (quietHold(text, project, "result")) return;
+          faults.contain("loop.reply", () => sendOperatorLine(operatorApi, chatId, text, project, { toolSteps: cfg.telegramToolSteps }), { project });
+        }
       : undefined,
     toStdout: (text, project) => console.log(`[loop] ${projectTagPrefix(project)}${text}`),
     bus,

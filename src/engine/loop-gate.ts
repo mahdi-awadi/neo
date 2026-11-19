@@ -26,6 +26,7 @@ import { goldenReplayGate, type GoldenGateDeps } from "./golden-loop";
 import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
+import { decisionsFingerprint } from "./quiet-hours";
 
 export interface BuiltinGateDeps {
   cfg: () => NeoConfig;
@@ -82,10 +83,24 @@ export function configureLoopBuiltins(d?: BuiltinGateDeps): void {
 }
 
 /** The secretary loop's rule (moved from loops.ts): a quiet queue means a quiet secretary. */
-export function openDecisionsRule(_loop: LoopDef, ledger: Pick<Ledger, "listOpenDecisions">): GateResult {
-  if (ledger.listOpenDecisions().length > 0) return { fire: true };
-  return { fire: false, detail: NO_DECISIONS_DETAIL };
+export function openDecisionsRule(
+  _loop: LoopDef,
+  ledger: Pick<Ledger, "listOpenDecisions"> & Partial<Pick<Ledger, "getMeta" | "setMeta">>,
+  opts: { onChangeOnly?: boolean; now?: number } = {},
+): GateResult {
+  const now = opts.now ?? Date.now();
+  const open = ledger.listOpenDecisions();
+  if (open.length === 0) return { fire: false, detail: NO_DECISIONS_DETAIL };
+  // Plan v2 T.2: speak only on change. The print of the set the last fire saw is kept in meta; the same set is quiet.
+  if (opts.onChangeOnly && ledger.getMeta && ledger.setMeta) {
+    const print = decisionsFingerprint(open.map((d) => d.id));
+    if (ledger.getMeta(OPEN_DECISIONS_PRINT_META)?.value === print) return { fire: false, detail: UNCHANGED_DETAIL };
+    ledger.setMeta(OPEN_DECISIONS_PRINT_META, print, now);
+  }
+  return { fire: true };
 }
+const OPEN_DECISIONS_PRINT_META = "secretary:openPrint";
+const UNCHANGED_DETAIL = "open decisions unchanged since the last digest";
 
 const unavailable = (what: string): GateResult => ({ fire: false, error: true, detail: `built-in gate not available: ${what}` });
 
@@ -289,7 +304,8 @@ export function docsChangedGate(loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
 }
 
 const BUILTINS: Record<string, BuiltinGate> = {
-  "open-decisions": (loop, _ctx, d) => (d.ledger ? openDecisionsRule(loop, d.ledger) : unavailable("open-decisions (no ledger)")),
+  "open-decisions": (loop, _ctx, d) =>
+    d.ledger ? openDecisionsRule(loop, d.ledger, { onChangeOnly: d.cfg?.quietHours?.onChangeOnly === true, now: (d.now ?? Date.now)() }) : unavailable("open-decisions (no ledger)"),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
   "pr-reactions": (loop, ctx, d) => prReactionsGate(loop, ctx, d),

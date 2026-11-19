@@ -84,3 +84,21 @@ test("P0 T10: the digest carries the pace line only with a number", () => {
   // Even the one-line digest keeps the pace line when it has one.
   expect(quiet.text.split("\n")).toEqual(["☀ attention today: 1 open, nothing new, nothing needs you — /attention", "week 58% used"]);
 });
+
+test("plan v2 T.2: lines held in quiet hours go out in the next digest, released only after the send", async () => {
+  const { holdLine, heldLines, DEFAULT_QUIET_HOURS_CFG } = await import("../src/engine/quiet-hours");
+  const ledger = openLedger(":memory:");
+  const cfg = { ...DEFAULT_QUIET_HOURS_CFG, enabled: true };
+  holdLine(ledger, cfg, { text: "gold finished: shipped", project: "gold", priority: "result" }, 1);
+  const eight = new Date(2026, 9, 7, 8, 0, 10).getTime();
+  let fail = true;
+  const sent: string[] = [];
+  const deps = { ledger, digestAt: "0 8 * * *", maxLines: 30, send: async (text: string) => { if (fail) throw new Error("telegram down"); sent.push(text); } };
+  await expect(runDigest(deps, eight)).rejects.toThrow("telegram down");
+  expect(heldLines(ledger).lines.length).toBe(1); // a failed send keeps them for the next digest
+  fail = false;
+  expect(await runDigest(deps, eight + 86_400_000)).toBe(true);
+  expect(sent[0]).toContain("🌙 held overnight (1):");
+  expect(sent[0]).toContain("gold finished: shipped");
+  expect(heldLines(ledger).lines.length).toBe(0);
+});

@@ -34,6 +34,7 @@ import { setLoopObserve } from "./loop-fire";
 import { incidentBrief, operatorStep, type IncidentRow } from "./incidents";
 import { DEFAULT_INCIDENTS_CFG } from "./diagnose-cfg";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
+import { heldLines, releaseHeld, renderHeld } from "./quiet-hours";
 
 /** What the daemon passes the frontends so the PR taps and `/pr` work (W3, wired in T21): the dependency card's
  *  handler deps and the link-sync deps. Absent: those taps answer "unavailable". */
@@ -800,11 +801,17 @@ export async function runDigest(deps: DigestDeps, now: number): Promise<boolean>
   const last = deps.ledger.getMeta("digest:last")?.value as { at: number; ids: number[] } | undefined;
   if (!isDue({ kind: "cron", expr: deps.digestAt }, last?.at, now)) return false;
   const d = renderDigest(deps.ledger, { now, prevIds: last?.ids ?? [], consoleUrl: deps.consoleUrl, maxLines: deps.maxLines, ...(deps.paceLine?.() ? { paceLine: deps.paceLine()! } : {}) });
+  // Lines held in quiet hours (plan v2 T.2) ride on the digest; they are released only after the send succeeded.
+  const held = heldLines(deps.ledger);
+  const heldText = renderHeld(held);
+  if (heldText.length) d.text = [d.text, ...heldText].join("\n");
   // Written before the send, so a restart or a retry never sends twice; a failed send loses that
   // day's digest (logged by the heartbeat), and /attention still shows everything.
   deps.ledger.setMeta("digest:last", { at: now, ids: d.ids }, now);
   const cause = deps.trace?.root({ origin: "attention", title: "daily attention digest" });
   const posted = await deps.send(d.text, d.priority, d.buttons.map((b) => ({ id: b.id, actions: b.actions })));
+  const upto = held.lines[held.lines.length - 1]?.id;
+  if (upto !== undefined || held.dropped) releaseHeld(deps.ledger, upto ?? 0, now);
   // The line is filed under the chat it was posted in and bound to its message (like a plan card),
   // so a reply to the digest joins the digest's thread.
   if (deps.trace && cause) {

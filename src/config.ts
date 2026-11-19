@@ -35,6 +35,7 @@ import { readAutoMemoryCfg, readCorrectionsCfg, readLearnCfg, retiredMemoryKeys,
 import { readBackupCfg, type BackupCfg } from "./engine/backup/cfg";
 import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
+import { readQuietHoursCfg, type QuietHoursCfg } from "./engine/quiet-hours";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
 import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
@@ -419,6 +420,9 @@ export interface NeoConfig {
   tools?: ToolsCfg;
   /** The waiting sweep (ADR-0045): re-judge delay and reminder size. */
   waitingSweep?: WaitingSweepCfg;
+  /** Quiet hours (plan v2 T.2): inside the window only alerts go out at once; listed priorities wait for the
+   *  next digest. Off by default. Optional like `plans`; `loadConfig` always fills it. */
+  quietHours?: QuietHoursCfg;
   /** Markdown file links in the console (ADR-0046): the readable roots and the size cap. Optional like
    *  `plans`; `loadConfig` always fills it (roots default to `[workRoot]`). */
   mdFiles?: MdFilesCfg;
@@ -933,6 +937,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     ...(transcripts.refused ? { configRefusals: [{ key: "transcripts.localGc", detail: transcripts.refused }] } : {}),
     backup: readBackupCfg(fileCfg.backup),
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
+    quietHours: readQuietHoursCfg(fileCfg.quietHours),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),

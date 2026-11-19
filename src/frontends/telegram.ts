@@ -56,6 +56,7 @@ import { knownIds, type CardChange, type LineIds, type OperatorBus, type Operato
 import { refSuffix, type Cause, type Trace } from "../engine/trace";
 import type { ReplyMeta } from "../engine/pipeline";
 import { surfaceFor, routeChat, priorityBadge, accentPrefix, type Priority } from "../engine/priority";
+import { quietHolder } from "../engine/quiet-hours";
 import { createEscalationDesk, type EscalationDesk, type EscalationDeskDeps } from "../engine/escalation";
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
 import type { ApiCooldown } from "../engine/api-retry";
@@ -410,7 +411,10 @@ export function createTelegramBot(
   // lands in, so a reply to it (in the DM or the Decisions chat) routes back to the right project.
   // `ids` names the line's recorded row and thread (ADR-0015): the posted message is bound to the row,
   // so a reply to it joins the thread (spec §4.1 rule 1). The bind is best-effort (ADR-0010).
+  // Quiet hours (plan v2 T.2): a listed priority inside the window waits for the next digest; alerts always go.
+  const quietHold = quietHolder({ cfg: () => cfg.quietHours, store: ledger });
   async function send(chatId: number, text: string, project?: string, priority?: Priority, ids: LineIds = {}): Promise<void> {
+    if (quietHold(text, project, priority)) return;
     const messageId = await sendWorkerLine(chatId, text, { project, priority });
     if (messageId === undefined) return;
     const { msgId, threadId } = ids;

@@ -130,3 +130,22 @@ test("W4 docs-changed in a plain folder is a gate error that names the folder", 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("openDecisionsRule onChangeOnly (plan v2 T.2): speaks only when the open set changed since its last fire", () => {
+  const loop = loopOf({ kind: "builtin", name: "open-decisions" });
+  const meta = new Map<string, unknown>();
+  let open = [{ id: "a", createdAt: 0 }, { id: "b", createdAt: 0 }];
+  const l = {
+    listOpenDecisions: () => open as never,
+    getMeta: (k: string) => (meta.has(k) ? { value: meta.get(k), updatedAt: 0 } : undefined),
+    setMeta: (k: string, v: unknown) => void meta.set(k, v),
+  };
+  const opts = { onChangeOnly: true, now: 10 };
+  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: true });
+  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: false, detail: "open decisions unchanged since the last digest" });
+  open = [...open, { id: "c", createdAt: 0 }];
+  expect(openDecisionsRule(loop, l, opts)).toEqual({ fire: true });
+  // Off (the default): fires on every non-empty queue, as before.
+  expect(openDecisionsRule(loop, l, { now: 10 })).toEqual({ fire: true });
+  expect(openDecisionsRule(loop, l, { now: 10 })).toEqual({ fire: true });
+});
