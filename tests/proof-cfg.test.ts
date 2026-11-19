@@ -17,3 +17,10 @@ test("resultEvidence fields are read; a bad field keeps its default and warns", 
   expect(warns[0]).toContain("resultEvidence.excerptLines");
 });
 
+test("review.prProjects: empty by default; a bad value keeps the default", () => {
+  expect(readProofCfg({}).review).toEqual({ prProjects: [] });
+  expect(readProofCfg({ review: { prProjects: ["shop"] } }).review).toEqual({ prProjects: ["shop"] });
+  const warns: string[] = [];
+  expect(readProofCfg({ review: { prProjects: "shop" } }, (m) => warns.push(m)).review).toEqual({ prProjects: [] });
+  expect(warns[0]).toContain("review.prProjects");
+});

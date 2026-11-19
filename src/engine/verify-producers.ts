@@ -56,7 +56,7 @@ export interface ProducerDeps {
 }
 
 const MANIFEST = "captures.json";
-const DIFF_CUT = "\n[diff cut]";
+export const DIFF_CUT = "\n[diff cut]";
 const HELD_OUT_WORK = ".work";
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG_MAGIC = [0xff, 0xd8, 0xff];
@@ -490,32 +490,40 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       catch (e) { return unavailable(`review vote: ${msg(e)}`, out); }
       finally { approvals.clear(ctx.input); }
     }
-    let res: ReviewResult;
-    try {
-      res = await d.review(input);
-    } catch (e) {
-      return unavailable(`review: ${msg(e)}`, out);
-    } finally {approvals.clear(ctx.input);}
-    const tokens = res.tokens ? { tokens: res.tokens } : {};
-    if (!res.called) {
-      // The reviewer did not run: an engine-side failure, never a task for the worker.
-      return { ...unavailable(`review: ${res.error ?? "the reviewer did not run"}`, out), ...tokens };
-    }
-    if (res.deficiencies.length > 0) {
-      const lines = res.deficiencies.map(defLine);
-      out.push({ kind: "review", name: "review", source: "engine", ok: false, note: `review: ${res.deficiencies.length} deficiencies`, excerpt: lines.join("\n") });
-    } else {
-      out.push({ kind: "review", name: "review", source: "engine", ok: true, note: "no deficiencies" });
-    }
-    const findings = res.deficiencies.map((x) => findingOut(x, "review", 0, true, ctx.head));
-    return { evidence: out, ...tokens, ...(findings.length ? { reviewFindings: findings } : {}) };
+    return reviewOnce(d.review, input, ctx.head, out, () => approvals.clear(ctx.input));
   };
 }
 
-const defLine = (x: Deficiency): string => `- [${x.severity}] ${x.file ? `${x.file}${x.line ? `:${x.line}` : ""}: ` : ""}${x.text}`;
+/** One plain review run: its evidence line and its findings as `review_findings` rows. `after` runs once the reviewer
+ *  returned or threw. Shared by the verification's review and the PR review (plan v2 Q.3). */
+export async function reviewOnce(
+  review: NonNullable<ProducerDeps["review"]>, input: ReviewInput, head: string, out: Evidence[], after?: () => void,
+): Promise<ProducerOut> {
+  let res: ReviewResult;
+  try {
+    res = await review(input);
+  } catch (e) {
+    return unavailable(`review: ${msg(e)}`, out);
+  } finally { after?.(); }
+  const tokens = res.tokens ? { tokens: res.tokens } : {};
+  if (!res.called) {
+    // The reviewer did not run: an engine-side failure, never a task for the worker.
+    return { ...unavailable(`review: ${res.error ?? "the reviewer did not run"}`, out), ...tokens };
+  }
+  if (res.deficiencies.length > 0) {
+    const lines = res.deficiencies.map(defLine);
+    out.push({ kind: "review", name: "review", source: "engine", ok: false, note: `review: ${res.deficiencies.length} deficiencies`, excerpt: lines.join("\n") });
+  } else {
+    out.push({ kind: "review", name: "review", source: "engine", ok: true, note: "no deficiencies" });
+  }
+  const findings = res.deficiencies.map((x) => findingOut(x, "review", 0, true, head));
+  return { evidence: out, ...tokens, ...(findings.length ? { reviewFindings: findings } : {}) };
+}
+
+export const defLine = (x: Deficiency): string => `- [${x.severity}] ${x.file ? `${x.file}${x.line ? `:${x.line}` : ""}: ` : ""}${x.text}`;
 
 /** One deficiency as a `review_findings` row (ADR-0115 1.9a). */
-function findingOut(x: Deficiency, profile: ReviewFindingOut["profile"], pass: number, kept: boolean, headSha: string): ReviewFindingOut {
+export function findingOut(x: Deficiency, profile: ReviewFindingOut["profile"], pass: number, kept: boolean, headSha: string): ReviewFindingOut {
   return {
     profile, pass, kept, severity: x.severity, ...(x.file !== undefined ? { file: x.file } : {}), ...(x.line !== undefined ? { line: x.line } : {}),
     text: x.text, norm: normaliseFinding(x.text), headSha,
@@ -525,9 +533,10 @@ function findingOut(x: Deficiency, profile: ReviewFindingOut["profile"], pass: n
 /** ADR-0115 1.9b: `passes` review runs on path `review-vote`, `concurrency` at a time, each on the diff's hunks in a
  *  seeded order; findings that `quorum` passes share are kept. Optional settle (`opus`): one plain review run judges
  *  the singleton blockers, and the ones it shares are kept too. Every pass finding is a row (`kept` = in the result). */
-async function reviewVote(
-  d: ProducerDeps & { review: NonNullable<ProducerDeps["review"]> }, ctx: ProducerCtx, base: ReviewInput, out: Evidence[],
-  rv: ReturnType<typeof reviewVoteFor>,
+export async function reviewVote(
+  d: Pick<ProducerDeps, "review"> & { review: NonNullable<ProducerDeps["review"]> },
+  ctx: { diff: string; head: string; input: { orderId: string }; cfg: Pick<ProducerCtx["cfg"], "review" | "reviewFix"> },
+  base: ReviewInput, out: Evidence[], rv: ReturnType<typeof reviewVoteFor>,
 ): Promise<ProducerOut> {
   const max = ctx.cfg.review.diffMaxChars;
   const cap = (diff: string): string => (diff.length > max ? diff.slice(0, max) + DIFF_CUT : diff);

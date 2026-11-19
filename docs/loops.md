@@ -224,6 +224,7 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
 | `incident-sweep` | `error-sweep` | `incidents.enabled`, verify mode not `off` and the bug flow on for the project, the daily todo cap has room, and an open incident is picked (in observe mode it only lists what it would queue) |
 | `incident-actions` | `incident-actions` | never wakes a worker: it reconciles the attention items for live incidents (`incidents.actionGraceDays`) and reports that |
 | `pr-reactions` | `pr-reactions` | `pr.links.enabled` and a linked PR has a new failed check at its head or new review text from an allowed author; it queues one round todo per link (ADR-0097) |
+| `pr-review` | `pr-review` | never wakes a worker: with `pr.links.enabled`, each new head of a linked PR of `review.prProjects` gets one engine review and one card per PR (plan v2 Q.3) |
 | `docs-audit` | `docs-audit` | never wakes a worker: it audits the folder's docs and raises or resolves housekeeping items (ADR-0090) |
 | `docs-changed` | `docs-sweep` | the last `docsAudit.lookbackHours` hours hold a commit; the commits and audit findings go into the prompt |
 | `dep-updates` | `dep-updates` | `pr.deps.enabled` and dependency-update PRs are open and the set changed (or a "not now" answer is old enough); it raises the one dependency card (ADR-0097) |
@@ -252,12 +253,15 @@ Built on `dev`, not live. Both loops are script-only built-ins (no worker, no pr
   and comments through `gh` (reads only), keeps text from allowed authors, and queues **one round todo** per link
   at a time, in a worktree on the PR's own branch (a `pr` lane). A round never pushes by itself: its push is the one
   allowed form and it asks the operator.
+- `pr-review` runs at the same cadence. For each linked PR of a project in `review.prProjects` whose head is new, it
+  runs the measured reviewer (ADR-0115) in a detached worktree and stores the findings for the fix rate. The findings
+  go to the operator as one line and one card per PR. Only the operator's Post tap posts them as a PR comment.
 - `dep-updates` runs on `pr.deps.cron` (default Mondays 09:00). It raises **one dependency card** for all open
   dependency groups; the answer queues one locally tested combined update per project. It never merges a bot branch
   and never pushes.
 
-Neo writes nothing to GitHub: a GitHub write is a publication action and needs the operator's fresh approval
-(`docs/release-policy.md`).
+Neo writes nothing to GitHub by itself: a GitHub write is a publication action and needs the operator's fresh
+approval (`docs/release-policy.md`). The `pr-review` card's Post tap is that approval for one comment.
 
 ### `memory-tidy` and `corrections-review` (W7, ADR-0100)
 
