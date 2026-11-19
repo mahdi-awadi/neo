@@ -77,9 +77,10 @@ export interface VerifyFinishDeps {
 const SUCCESS: ReadonlyArray<Claim["status"]> = ["ready", "no_change_needed"];
 const isSuccess = (c: Claim | undefined): c is Claim => c !== undefined && SUCCESS.includes(c.status);
 
-/** A `blocked` result the worker can fix itself (uncommitted work, missing captures or compat). A review that did not run is `unavailable`.
+/** A `blocked` result the worker can fix itself (uncommitted work, missing captures or compat, an app that does not
+ *  start for the tester: its code may be the cause, ADR-0115 decision 9). A review that did not run is `unavailable`.
  *  Policy blocks ("no checks declared", "policy not accepted") are the operator's, not the worker's. */
-const WORKER_FIXABLE = /^(uncommitted changes|missing evidence)/;
+const WORKER_FIXABLE = /^(uncommitted changes|missing evidence|tester unavailable: the app did not start)/;
 
 /** Does this result earn a follow-up with the failing evidence? */
 export function workerFixable(v: Verification): boolean {

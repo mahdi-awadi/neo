@@ -151,7 +151,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** T1, T3.
 
 ### T10 — Producers: tester, structured review findings, the vote (C)
-- [ ] **Goal:** spec §6 1.8 producer, 1.9a findings out, 1.9b vote.
+- [x] **Goal:** spec §6 1.8 producer, 1.9a findings out, 1.9b vote.
 - **Owns:** `src/engine/verify-producers.ts`, `tests/verify-producers.test.ts`, `tests/tester-planted-defect.test.ts`
   (new), `tests/review-vote.test.ts` (new).
 - **Adds:** `ProducerDeps.tester?`, `.startApp?`, `.sizeRules?(project)`; producer `tester`; review producer

@@ -17,8 +17,17 @@ import type { Environment } from "./deploy-types";
 import type { ResolvedCommand } from "./verify-policy";
 import { reproduce } from "./reproduce";
 import { trailerLines } from "./trailers";
-import type { ReviewInput, ReviewResult, SecuritySignals } from "./review";
-import type { Evidence } from "./verdict";
+import type { Deficiency, ReviewInput, ReviewResult, SecuritySignals } from "./review";
+import type { Evidence, ReviewFindingOut } from "./verdict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import type { StartAppOpts, StartedApp } from "./app-under-test";
+import type { AppSpec } from "./verify-policy";
+import { riskRulesHit, type SizeRules } from "./order-size";
+import { normaliseFinding, permuteHunks, shares, vote, type FindingLike } from "./review-findings";
+import { gradeTester, type TesterInput, type TesterResult } from "./tester";
+import { reviewVoteFor, testerFor } from "./verify-cfg";
+import { addTokens } from "./session-runner";
 import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
 
 /** A held-out suite (§9.6): files laid over the checkout and the commands that run it. The reader is the hub's. */
@@ -34,8 +43,16 @@ export interface ProducerDeps {
   git: VerifyGit;
   evidenceStore?: EvidenceStore;
   heldOut?: (project: string) => HeldOutSuite | undefined;
-  review?: (i: ReviewInput) => Promise<ReviewResult>;
+  /** `path`: the worker path of the run (`review` by default; `review-vote` for a vote pass, ADR-0115 1.9b). */
+  review?: (i: ReviewInput, o?: { path?: "review" | "review-vote" }) => Promise<ReviewResult>;
   securityScan?: (worktree: string, files: string[]) => Promise<SecuritySignals>;
+  /** ADR-0115 1.8: runs the tester; with `startApp` it makes the `tester` producer. */
+  tester?: (i: TesterInput) => Promise<TesterResult>;
+  startApp?: (spec: AppSpec, worktree: string, o: StartAppOpts) => Promise<StartedApp>;
+  /** A reason the tester cannot run for this project (`testerGate`: provider, sealed workspace). */
+  testerGate?: (project: string) => string | undefined;
+  /** ADR-0115 1.9b: the project's compiled size rules (the vote's risk-rule check). Absent: no vote. */
+  sizeRules?: (project: string) => SizeRules;
 }
 
 const MANIFEST = "captures.json";
@@ -223,6 +240,97 @@ const trailers: EvidenceProducer = async (ctx) => {
   return { evidence: [{ kind: "trailers", name: "trailers", source: "engine", ok: false, note, excerpt: trailerLines(set).join("\n") }] };
 };
 
+/** One image file read from `dir` (no escape), checked (size, PNG/JPEG magic) and copied into the evidence store.
+ *  Shared by the worker captures and the tester's captures. */
+async function storeImage(
+  files: VerifyFiles, store: EvidenceStore, dir: string, file: string, orderId: string, maxBytes: number, privateBytes: boolean,
+): Promise<{ ref: string; sha256: string } | { problem: string }> {
+  const f = await files.captureFile(dir, file, maxBytes);
+  if ("problem" in f) return f;
+  const bytes = Uint8Array.from(f.bytes);
+  if (bytes.length > maxBytes) return { problem: `${file} is ${bytes.length} bytes, over the limit of ${maxBytes} bytes` };
+  if (!hasMagic(bytes, PNG_MAGIC) && !hasMagic(bytes, JPEG_MAGIC)) return { problem: `${file} is not a PNG or JPEG image` };
+  if (createHash("sha256").update(bytes).digest("hex") !== f.sha256) return { problem: `${file}: snapshot hash mismatch` };
+  if (privateBytes && !store.putBytes) return { problem: "evidence store putBytes unavailable" };
+  const put = store.putBytes ? await store.putBytes(orderId, bytes) : store.put(orderId, f.canonicalPath!);
+  if ("error" in put) return { problem: `cannot store ${file}: ${put.error}` };
+  return { ref: put.ref, sha256: put.sha256 };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Tester (ADR-0115 1.8)
+
+/** The reason of a start or ready failure (worker-fixable: its code may be the cause). */
+export const APP_DID_NOT_START = "tester unavailable: the app did not start";
+const LOG_TAIL = 2_000;
+
+/** `git diff --stat`-like lines from the diff: one changed path with its added and removed counts per line. */
+function diffStat(diff: string): string {
+  const out: string[] = [];
+  let file = ""; let add = 0; let del = 0;
+  const flush = (): void => { if (file) out.push(` ${file} | +${add} -${del}`); };
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("diff --git ")) { flush(); file = l.replace(/^diff --git a\/(.*) b\/.*$/, "$1"); add = 0; del = 0; }
+    else if (l.startsWith("+") && !l.startsWith("+++")) add++;
+    else if (l.startsWith("-") && !l.startsWith("---")) del++;
+  }
+  flush();
+  return out.join("\n");
+}
+
+function testerProducer(d: ProducerDeps & { tester: NonNullable<ProducerDeps["tester"]>; startApp: NonNullable<ProducerDeps["startApp"]> }): EvidenceProducer {
+  return async (ctx) => {
+    const { cfg, input } = ctx;
+    const tc = testerFor(cfg, input.project);
+    const gate = d.testerGate?.(input.project);
+    if (gate) return unavailable(gate);
+    const app = ctx.policy?.app;
+    if (!app) return blocked("tester: no app start declared");
+    if (!ctx.worktree) return unavailable("tester: no worktree");
+    if (!d.evidenceStore) return unavailable("tester: no evidence store");
+    const store = d.evidenceStore;
+    const items = input.acceptance.filter((a) => a.kind === "required-tester");
+    const locales = ctx.policy && ctx.policy.locales.length > 0 ? ctx.policy.locales : cfg.captureLocales;
+    let captureDir: string;
+    try { captureDir = mkdtempSync(join(tmpdir(), "neo-tester-")); } catch (e) { return unavailable(`tester: cannot make the capture folder: ${msg(e)}`); }
+    let started: StartedApp | undefined;
+    try {
+      started = await d.startApp(app, ctx.worktree, {
+        env: { ...cfg.env }, startTimeoutMs: tc.appStartTimeoutMs, stopTimeoutMs: tc.appStopTimeoutMs, ...(input.signal ? { signal: input.signal } : {}),
+      });
+      if (!started.ok) {
+        return blocked(APP_DID_NOT_START, [{ kind: "tester", name: "app", source: "engine", ok: false, note: started.reason, excerpt: started.log.slice(-LOG_TAIL) }]);
+      }
+      const r = await d.tester({
+        orderId: input.orderId, project: input.project, worktree: ctx.worktree, brief: input.brief, workKind: input.workKind,
+        items, url: started.url, locales, rtlLocales: cfg.rtlLocales, ...(app.localeUrl ? { localeUrl: app.localeUrl } : {}),
+        diffStat: diffStat(ctx.diff), captureDir, ...(input.signal ? { signal: input.signal } : {}),
+      });
+      const tokens = r.tokens ? { tokens: r.tokens } : {};
+      if (!r.called) return { ...unavailable(`tester: no answer${r.error ? ` (${r.error})` : ""}`), ...tokens };
+      // Validate and store every capture the answer names (at most maxCaptures; the rest count as invalid).
+      const files = d.files ?? realVerifyFiles;
+      const named = [...new Set(r.items.flatMap((x) => (x.locales ?? []).flatMap((l) => l.captures)))];
+      const caps = new Map<string, { ok: boolean; ref?: string }>();
+      for (const [n, name] of named.entries()) {
+        if (n >= tc.maxCaptures) { caps.set(name, { ok: false }); continue; }
+        const got = await storeImage(files, store, captureDir, name, input.orderId, cfg.captures.maxBytes, !!d.files);
+        caps.set(name, "problem" in got ? { ok: false } : { ok: true, ref: got.ref });
+      }
+      const g = gradeTester(items, r, caps, locales);
+      const out: ProducerOut = { evidence: g.evidence, acceptancePasses: g.passes, ...tokens };
+      // A fail is a failed tester evidence item (verify fails on it). Unknown is never a pass: blocked, worker-fixable.
+      if (g.failed.length === 0 && g.unknown.length > 0) out.blocked = `missing evidence: tester could not check ${g.unknown.join(", ")}`;
+      return out;
+    } catch (e) {
+      return unavailable(`tester: ${msg(e)}`);
+    } finally {
+      if (started?.ok) { try { await started.stop(); } catch { /* the group kill is best effort here; runCommand already killed it */ } }
+      try { rmSync(captureDir, { recursive: true, force: true }); } catch { /* temp folder */ }
+    }
+  };
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Captures (§6.6)
 
@@ -374,6 +482,14 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       acceptance: ctx.input.acceptance,
       ...(ctx.input.cause ? { cause: ctx.input.cause } : {}),
     };
+    const rv = reviewVoteFor(ctx.cfg, ctx.input.project);
+    const voting = rv.enabled && ctx.input.size === "big" && d.sizeRules !== undefined &&
+      riskRulesHit(ctx.touched, d.sizeRules(ctx.input.project), rv.rules).length > 0;
+    if (voting) {
+      try { return await reviewVote(d, ctx, input, out, rv); }
+      catch (e) { return unavailable(`review vote: ${msg(e)}`, out); }
+      finally { approvals.clear(ctx.input); }
+    }
     let res: ReviewResult;
     try {
       res = await d.review(input);
@@ -386,14 +502,77 @@ function reviewProducer(d: ProducerDeps & { review: NonNullable<ProducerDeps["re
       return { ...unavailable(`review: ${res.error ?? "the reviewer did not run"}`, out), ...tokens };
     }
     if (res.deficiencies.length > 0) {
-      const lines = res.deficiencies.map((x) => `- [${x.severity}] ${x.file ? `${x.file}${x.line ? `:${x.line}` : ""}: ` : ""}${x.text}`);
+      const lines = res.deficiencies.map(defLine);
       out.push({ kind: "review", name: "review", source: "engine", ok: false, note: `review: ${res.deficiencies.length} deficiencies`, excerpt: lines.join("\n") });
     } else {
       out.push({ kind: "review", name: "review", source: "engine", ok: true, note: "no deficiencies" });
     }
-    return { evidence: out, ...tokens };
+    const findings = res.deficiencies.map((x) => findingOut(x, "review", 0, true, ctx.head));
+    return { evidence: out, ...tokens, ...(findings.length ? { reviewFindings: findings } : {}) };
   };
 }
+
+const defLine = (x: Deficiency): string => `- [${x.severity}] ${x.file ? `${x.file}${x.line ? `:${x.line}` : ""}: ` : ""}${x.text}`;
+
+/** One deficiency as a `review_findings` row (ADR-0115 1.9a). */
+function findingOut(x: Deficiency, profile: ReviewFindingOut["profile"], pass: number, kept: boolean, headSha: string): ReviewFindingOut {
+  return {
+    profile, pass, kept, severity: x.severity, ...(x.file !== undefined ? { file: x.file } : {}), ...(x.line !== undefined ? { line: x.line } : {}),
+    text: x.text, norm: normaliseFinding(x.text), headSha,
+  };
+}
+
+/** ADR-0115 1.9b: `passes` review runs on path `review-vote`, `concurrency` at a time, each on the diff's hunks in a
+ *  seeded order; findings that `quorum` passes share are kept. Optional settle (`opus`): one plain review run judges
+ *  the singleton blockers, and the ones it shares are kept too. Every pass finding is a row (`kept` = in the result). */
+async function reviewVote(
+  d: ProducerDeps & { review: NonNullable<ProducerDeps["review"]> }, ctx: ProducerCtx, base: ReviewInput, out: Evidence[],
+  rv: ReturnType<typeof reviewVoteFor>,
+): Promise<ProducerOut> {
+  const max = ctx.cfg.review.diffMaxChars;
+  const cap = (diff: string): string => (diff.length > max ? diff.slice(0, max) + DIFF_CUT : diff);
+  const results: Array<ReviewResult | undefined> = new Array(rv.passes).fill(undefined);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < rv.passes) {
+      const n = next++;
+      try { results[n] = await d.review({ ...base, diff: cap(permuteHunks(ctx.diff, `${ctx.input.orderId}:${n + 1}`)) }, { path: "review-vote" }); }
+      catch { results[n] = undefined; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(rv.concurrency, rv.passes)) }, worker));
+  const tokens = results.reduce<ProducerOut["tokens"]>((acc, r) => addTokens(acc, r?.tokens), undefined);
+  const tok = tokens ? { tokens } : {};
+  const answered = results.map((r, n) => ({ r, n: n + 1 })).filter((x): x is { r: ReviewResult; n: number } => x.r?.called === true);
+  if (answered.length < rv.quorum) return { ...unavailable(`review vote: ${answered.length} of ${rv.passes} passes`, out), ...tok };
+  const knobs = { ...ctx.cfg.reviewFix, quorum: rv.quorum };
+  const asLike = (x: Deficiency): FindingLike => ({ ...x });
+  const v = vote(answered.map((a) => a.r.deficiencies.map(asLike)), knobs);
+  const kept: FindingLike[] = [...v.kept];
+  const rows: ReviewFindingOut[] = [];
+  if (rv.settle === "opus") {
+    const blockers = v.singletons.filter((x) => x.severity === "blocker");
+    if (blockers.length > 0) {
+      let settled: ReviewResult | undefined;
+      try { settled = await d.review({ ...base, diff: cap(ctx.diff) }, { path: "review" }); } catch { settled = undefined; }
+      if (settled?.called) {
+        const confirmed = blockers.filter((b) => settled!.deficiencies.some((x) => shares(b, x, knobs)));
+        for (const c of confirmed) if (!kept.some((k) => shares(k, c, knobs))) kept.push(c);
+        for (const x of settled.deficiencies) rows.push(findingOut(x, "review-settle", 0, confirmed.some((c) => shares(c, x, knobs)), ctx.head));
+      }
+    }
+  }
+  const pre: ReviewFindingOut[] = [];
+  for (const a of answered) for (const x of a.r.deficiencies) pre.push(findingOut(x, "review-vote", a.n, kept.some((k) => shares(k, x, knobs)), ctx.head));
+  const findings = [...pre, ...rows];
+  const note = `${answered.length} of ${rv.passes} passes · ${kept.length} kept`;
+  const defs = kept.map((x) => ({ severity: (x.severity === "blocker" ? "blocker" : "major") as Deficiency["severity"], ...(x.file !== undefined ? { file: x.file } : {}), ...(x.line !== undefined ? { line: x.line } : {}), text: x.text }));
+  out.push(defs.length > 0
+    ? { kind: "review", name: "review-vote", source: "engine", ok: false, note, excerpt: defs.map(defLine).join("\n") }
+    : { kind: "review", name: "review-vote", source: "engine", ok: true, note });
+  return { evidence: out, ...tok, ...(findings.length ? { reviewFindings: findings } : {}) };
+}
+
 
 // ---------------------------------------------------------------------------------------------------------
 // Reproduction (W2 §3.9, §3.10)
@@ -423,5 +602,6 @@ export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, Evi
   if (d.heldOut) out.heldout = heldOutProducer({ ...d, heldOut: d.heldOut });
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore },approvals);
   if (d.review) out.review = reviewProducer({ ...d, review: d.review },approvals);
+  if (d.tester && d.startApp) out.tester = testerProducer({ ...d, tester: d.tester, startApp: d.startApp });
   return out;
 }

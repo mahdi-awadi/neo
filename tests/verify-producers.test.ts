@@ -15,7 +15,9 @@ import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "../src/engine/verify-cfg";
 import { createEvidenceStore } from "../src/engine/verify-hub";
 import { fileKind } from "../src/engine/file-kind";
 import type { VerifyFiles, CaptureFile } from "../src/engine/verify-files";
-import { makeProducers, type HeldOutSuite } from "../src/engine/verify-producers";
+import { workerFixable } from "../src/engine/verify-finish";
+import { testerGate, type AppRequestRecord, type TesterInput, type TesterItemResult, type TesterResult } from "../src/engine/tester";
+import { makeProducers, type HeldOutSuite, type ProducerDeps } from "../src/engine/verify-producers";
 import { realPolicyGit, resolvePolicy, type Frozen } from "../src/engine/verify-policy";
 
 const sh = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).stdout.trim();
@@ -51,6 +53,8 @@ interface Rig {
 interface RigOpts {
   failCmds?: string[]; review?: (i: ReviewInput) => ReviewResult; scan?: SecuritySignals | "throw";
   suite?: HeldOutSuite; git?: Partial<VerifyGit>; cfg?: Partial<VerifyCfg>; noStore?: boolean; seeWhen?: (c: Call) => boolean;
+  /** ADR-0115: more producer deps (tester, startApp, sizeRules, testerGate). */
+  extra?: Partial<ProducerDeps>;
 }
 function rig(o: RigOpts = {}): Rig {
   const heldRoot = tmp("neo-held-");
@@ -88,6 +92,7 @@ function rig(o: RigOpts = {}): Rig {
       ...(o.suite ? { heldOut: () => o.suite } : {}),
       ...(o.review ? { review: async (i: ReviewInput) => { reviewCalls.push(i); return o.review!(i); } } : {}),
       ...(o.scan ? { securityScan: async (worktree: string, files: string[]) => { scanCalls.push({ worktree, files }); if (o.scan === "throw") throw new Error("scan broke"); return o.scan as SecuritySignals; } } : {}),
+      ...(o.extra ?? {}),
     }),
     record: (v) => { rows.push(v); return rows.length; },
     slot: createVerifySlots(1), now: Date.now,
@@ -775,4 +780,117 @@ describe("reproduction (T22)", () => {
     expect(v.result).toBe("blocked");
     expect(v.reason).toBe("evidence producer missing: reproduction");
   }, 30_000);
+});
+
+describe("tester producer (ADR-0115 P1b T10, S8.2)", () => {
+  const APP = { start: ["true"], url: "http://127.0.0.1:{port}", ready: { path: "/health" } };
+  const items: AcceptanceItem[] = [
+    { id: "a1", text: "title reads Items", kind: "required-tester", surface: "ui", visible: true },
+    { id: "a3", text: "GET /api/item is 200", kind: "required-tester", surface: "api" },
+  ];
+  const tcfg = { tester: { ...DEFAULT_VERIFY_CFG.tester, enabled: true } };
+  const okApp = () => { const stops: number[] = []; return { stops, startApp: async () => ({ ok: true as const, url: "http://127.0.0.1:5555", stop: async () => { stops.push(1); }, log: () => "" }) }; };
+  const report = (its: TesterItemResult[], requests: AppRequestRecord[] = []): TesterResult => ({ called: true, items: its, requests, costUsd: 0 });
+  const go = async (g: Rig, r: Repo) => verify(input(r, g, { workKind: "ui", claim: claim(), acceptance: items }), { ...g.deps, producers: { ...g.deps.producers, captures: async () => ({ evidence: [] }) } });
+
+  test("S8.2 no app → blocked", async () => {
+    const r = mkRepo({});
+    const app = okApp();
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async () => report([]) } });
+    const v = await go(g, r);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("tester: no app start declared");
+  });
+  test("S8.2 start fails → blocked 'tester unavailable: the app did not start' (worker-fixable)", async () => {
+    const r = mkRepo({ app: APP });
+    let called = false;
+    const g = rig({ cfg: tcfg, extra: { startApp: async () => ({ ok: false as const, reason: "the app exited before ready (exit 1)", log: "Error: port in use" }), tester: async () => { called = true; return report([]); } } });
+    const v = await go(g, r);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("tester unavailable: the app did not start");
+    expect(workerFixable(v)).toBe(true);
+    expect(called).toBe(false);
+    expect(v.evidence.find((e) => e.kind === "tester")?.excerpt).toContain("port in use");
+  });
+  test("S8.2 provider codex without pin → unavailable; sealed bundle → unavailable", async () => {
+    expect(testerGate({ ownWork: "codex", tester: { ...DEFAULT_VERIFY_CFG.tester, provider: "ownWork" }, sealed: false })).toContain("unavailable");
+    expect(testerGate({ ownWork: "codex", tester: { ...DEFAULT_VERIFY_CFG.tester, provider: "claude" }, sealed: false })).toBeUndefined();
+    expect(testerGate({ ownWork: "claude", tester: DEFAULT_VERIFY_CFG.tester, sealed: false })).toBeUndefined();
+    expect(testerGate({ ownWork: "claude", tester: DEFAULT_VERIFY_CFG.tester, sealed: true })).toContain("sealed");
+    const r = mkRepo({ app: APP });
+    const app = okApp();
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async () => report([]), testerGate: () => "tester unavailable: the worker provider is codex" } });
+    const v = await go(g, r);
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toBe("tester unavailable: the worker provider is codex");
+  });
+  test("no tester_report → unavailable 'tester: no answer'; the app is stopped", async () => {
+    const r = mkRepo({ app: APP });
+    const app = okApp();
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async () => ({ called: false, items: [], requests: [], costUsd: 0 }) } });
+    const v = await go(g, r);
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toBe("tester: no answer");
+    expect(app.stops.length).toBe(1);
+  });
+  test("captures copied to the store; refs on capture evidence; tester passes become acceptancePasses", async () => {
+    const r = mkRepo({ app: APP, ui: { locales: ["en", "ar"] } });
+    const app = okApp();
+    let seen: TesterInput | undefined;
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async (i: TesterInput) => {
+      seen = i;
+      writeFileSync(join(i.captureDir, "a1-en.png"), PNG);
+      writeFileSync(join(i.captureDir, "a1-ar.png"), PNG);
+      return report([
+        { id: "a1", result: "pass", note: "ok", locales: [{ locale: "en", result: "pass", captures: ["a1-en.png"] }, { locale: "ar", result: "pass", captures: ["a1-ar.png"], dir: "rtl" }] },
+        { id: "a3", result: "pass", note: "200", requests: [1] },
+      ], [{ id: 1, method: "GET", path: "/api/item", status: 200, body: "{}", truncated: false, ms: 1 }]);
+    } } });
+    const v = await go(g, r);
+    expect(v.result).toBe("pass");
+    expect(v.acceptancePasses).toEqual(["a1", "a3"]);
+    expect(seen?.url).toBe("http://127.0.0.1:5555");
+    expect(seen?.locales).toEqual(["en", "ar"]);
+    expect(seen?.items.map((x) => x.id)).toEqual(["a1", "a3"]);
+    const caps = v.evidence.filter((e) => e.kind === "capture" && e.source === "engine");
+    expect(caps.map((e) => e.name).sort()).toEqual(["a1:ar", "a1:en"]);
+    for (const c of caps) expect(c.ref && existsSync(c.ref)).toBe(true);
+    expect(existsSync(seen!.captureDir)).toBe(false);
+    expect(app.stops.length).toBe(1);
+  });
+  test("unknown → blocked 'missing evidence: tester could not check …'; a fake capture is unknown", async () => {
+    const r = mkRepo({ app: APP, ui: { locales: ["en"] } });
+    const app = okApp();
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async (i: TesterInput) => {
+      writeFileSync(join(i.captureDir, "a1-en.png"), "not an image");
+      return report([{ id: "a1", result: "pass", note: "ok", locales: [{ locale: "en", result: "pass", captures: ["a1-en.png"] }] }]);
+    } } });
+    const v = await go(g, r);
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("missing evidence: tester could not check a1, a3");
+  });
+  test("a tester fail fails the verification naming the item", async () => {
+    const r = mkRepo({ app: APP, ui: { locales: ["en"] } });
+    const app = okApp();
+    const g = rig({ cfg: tcfg, extra: { startApp: app.startApp, tester: async () => report([{ id: "a1", result: "fail", note: "title says Itmes" }, { id: "a3", result: "unknown", note: "timeout" }]) } });
+    const v = await go(g, r);
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("tester a1: fail — title says Itmes");
+  });
+});
+
+describe("structured review findings (ADR-0115 P1b T10)", () => {
+  test("single review findings carry profile review, pass 0", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => ({ called: true, costUsd: 0, deficiencies: [{ severity: "major", file: "src.ts", line: 1, text: "Untested branch at line 12" }] }) });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.result).toBe("fail");
+    expect(v.reviewFindings).toEqual([{ profile: "review", pass: 0, kept: true, severity: "major", file: "src.ts", line: 1, text: "Untested branch at line 12", norm: "untested branch at line", headSha: r.head }]);
+  });
+  test("a clean review has no findings", async () => {
+    const r = mkRepo({});
+    const g = rig({ review: () => okReview });
+    const v = await verify(input(r, g, { workKind: "feature", size: "standard", claim: claim() }), g.deps);
+    expect(v.reviewFindings).toBeUndefined();
+  });
 });

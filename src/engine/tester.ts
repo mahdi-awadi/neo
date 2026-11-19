@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { AcceptanceItem } from "./acceptance";
 import { REVIEW_SECRET_DENY, runFreshHelper, type FreshHelperDeps } from "./review";
 import type { RunTokens } from "./session-runner";
-import { DEFAULT_VERIFY_CFG, TESTER_DENY, testerFor, type VerifyCfg } from "./verify-cfg";
+import { DEFAULT_VERIFY_CFG, TESTER_DENY, testerFor, type TesterCfg, type VerifyCfg } from "./verify-cfg";
 import type { Evidence, WorkKind } from "./verdict";
 import { CONSULT_DISALLOWED_TOOLS } from "./worker-profile";
 
@@ -265,4 +265,13 @@ export function gradeTester(
     (verdict === "pass" ? passes : verdict === "fail" ? failed : unknown).push(item.id);
   }
   return { evidence, passes, failed, unknown };
+}
+
+/** Why the tester cannot run here (ADR-0115 decision 10, spec §8), or undefined. It needs the Claude SDK
+ *  (Playwright MCP and `canUseTool`): on Codex own work it is unavailable unless `tester.provider` pins Claude. A
+ *  sealed workspace gets no tester in this phase. The authentication mode is never switched. */
+export function testerGate(f: { ownWork?: string; tester: Pick<TesterCfg, "provider">; sealed: boolean }): string | undefined {
+  if (f.sealed) return "tester unavailable: not in a sealed workspace";
+  if (f.ownWork === "codex" && f.tester.provider !== "claude") return "tester unavailable: the worker provider is codex (set verify.tester.provider to claude)";
+  return undefined;
 }

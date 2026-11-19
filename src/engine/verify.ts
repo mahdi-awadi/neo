@@ -640,6 +640,8 @@ const BUDGET_NOTE = "skipped: total time budget";
 
 /** The reason of a failed item. A worker artifact or review item has no command: its note is the reason. */
 function failReason(bad: Evidence): string {
+  if (bad.kind === "tester" && bad.note) return `tester ${bad.name}: ${bad.note}`;
+  if (bad.kind === "review" && bad.name === "review-vote" && bad.note) return `review vote: ${bad.note}`;
   if (!bad.cmd && bad.note) return bad.note;
   const why = bad.timedOut ? `timed out after ${bad.durationMs ?? 0} ms` : bad.exit == null ? "did not exit" : `failed (exit ${bad.exit})`;
   return `${bad.name} ${why}`;

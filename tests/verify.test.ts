@@ -539,7 +539,7 @@ describe("verify: tester step and the done contract (ADR-0115 P1b T9)", () => {
     const producers = { tester: async () => ({ evidence: [{ kind: "tester" as const, name: "a2", source: "engine" as const, ok: false, note: "fail — ar: phone mirrored" }] }) };
     const v = await verify(input(r, h, { workKind: "ui", acceptance: [testerItem], evidenceInbox: undefined }), { ...h.deps, producers: { ...producers, captures: async () => ({ evidence: [] }) } });
     expect(v.result).toBe("fail");
-    expect(v.reason).toBe("fail — ar: phone mirrored");
+    expect(v.reason).toBe("tester a2: fail — ar: phone mirrored");
   });
   test("S7.6 contract required + agreed 0 + success claim → blocked with the reason, no worktree, cacheable", async () => {
     const r = mkRepo([run("ok", "exit 0")]);
