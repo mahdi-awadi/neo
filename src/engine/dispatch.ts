@@ -18,7 +18,7 @@ import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
 import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock, type RuleOpts } from "./standing-rules";
-import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind, type Claim, type Verification } from "./verdict";
 import { profileFor } from "./operator-profile";
 import { assembleBrief, legSection, recoverySection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
 import { changesetTools, type ChangesetToolDeps } from "./changeset-tool";
@@ -41,9 +41,11 @@ import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from 
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg, type SessionLane } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
 import { createLaneWorktree, createPrWorktree, endLaneWorktree, endReplayWorktree, laneGitWritePaths, runGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { buildEvidence } from "./evidence-report";
+import type { ResultEvidenceCfg } from "./proof-cfg";
 import { createGitRead, git, hasCommit, headOf, isAncestor } from "./git-read";
 import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, ownCommits, runCommitsEnv } from "./run-commits";
@@ -75,7 +77,7 @@ import type { SpendLabels } from "./spend-sink";
 import type { UsageMeter } from "./usage";
 import { noteProjectStart, type TrustStore } from "./trust";
 import { engineTimeouts, stopHookTimeoutS } from "./limits";
-import { runOrder, startOrder, type RunDeps, type RunResult } from "./session-runner";
+import { runOrder, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
   uncommittedIn,
@@ -262,6 +264,8 @@ export interface DispatchDeps {
    *  on the company tools and every verification step: the daemon wires it on operator surfaces only, and the
    *  ingress path strips it (customer firewall, spec §9.1). */
   verify?: VerifyHub;
+  /** Plan v2 Q.1, read live: a code order's result links one engine-written evidence file. Absent = off. */
+  resultEvidence?: () => ResultEvidenceCfg;
   /** The `history` config section (W7): run commits read `runCommits` and `trailers` from it. Absent → the defaults. */
   historyCfg?: HistoryCfg;
   /** Config `subagents` (W4 §7): the team agents' caps. Absent → no caps (today's behaviour). */
@@ -2804,6 +2808,7 @@ export async function dispatchToProject(
     // The run is over: every brief delivered into it is answered (spec §5). Read before the entry
     // may be removed below.
     const answered = new Set<number>(cause ? [cause.threadId] : []);
+    let commitsMarked: Promise<void> | undefined;
     faults.guard("dispatch.endTurn", () => deps.registry.endTurn(session.id, { all: true }).forEach((c) => answered.add(c.threadId)));
     clearSpin(); // the run is over: nothing is spinning any more
     try {
@@ -2816,7 +2821,7 @@ export async function dispatchToProject(
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});
       else if (!prepared) recordRunHeads.end(deps.ledger, order.id, order.folder); // before the verification head below, which may replace it
-      if (!privateRuntime) runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
+      if (!privateRuntime) commitsMarked = runCommits?.mark(cause); // the commits this run made, under the main folder (read before a lane's worktree goes)
       // AFTER recordOutcome (it is INSERT OR REPLACE and would wipe these columns), in the same synchronous step as `dispatch_end`.
       if (verifying) {
         deps.ledger.setOrderEnd(order.id, {
@@ -2934,7 +2939,13 @@ export async function dispatchToProject(
       // A dispatched job's finish is a RESULT the operator wants notified (Decisions group); a failure
       // is an ALERT they must also see (Decisions). Both reach the unmuted group — never the muted DM.
       // The frontend prepends the single priority accent (✅/🔴) — no per-call-site glyph (Feature 2).
-      await say(operatorLine + verifyTail, ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
+      // Plan v2 Q.1: the result links its evidence (enforce and off; observe sends it after the check below).
+      const evidenceNow = vEnd?.observe || customer || replay ? undefined
+        : await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: verifying ? verifyMode : "off",
+            ...(todoVerdict ? { verdict: { verdict: todoVerdict.verdict, reason: todoVerdict.reason } } : {}), ...(claimNow ? { claim: claimNow } : {}),
+            ...(vEnd?.last ? { last: vEnd.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
+      await say(operatorLine + verifyTail + (evidenceNow ? `\n📎 ${evidenceNow.line}${evidenceNow.path ? " (file sent)" : ""}` : ""), ok && !badVerdict ? "result" : "alert", { kind: "result", cause });
+      if (evidenceNow) await sendEvidenceFile(deps, replyChat, evidenceNow, folder);
       // Still uncommitted after the one follow-up: the operator must see it (the queue also raises it).
       if (finished?.kind === "still") await say(`⚠️ ${name}: ${commitFinishLine(finished)}`, "alert", { cause });
     } catch {
@@ -2962,9 +2973,7 @@ export async function dispatchToProject(
     releaseObserve();
     if (vEnd?.observe) {
       const pending = vEnd.observe;
-      const observeWork = (async () => {
-        const observed = await pending;
-        const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
+      const observeLine = async (o: Awaited<typeof pending>): Promise<void> => {
         if (o.verdict?.unavailable || o.last?.result==='unavailable') privateConsumerFailed=true;
         if (!o.verdict) return;
         deps.ledger.setOrderEnd(order.id, {
@@ -2975,6 +2984,18 @@ export async function dispatchToProject(
         if (silentEnd && o.verdict.verdict === "unreported" && !vEnd.claim) return;
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
         if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
+      };
+      const observeWork = (async () => {
+        const observed = await pending;
+        const o = finalObservationUnavailable ? {...observed,verdict:{verdict:'blocked' as OrderVerdict,reason:'final engine observations unavailable',unavailable:true as const}} : observed;
+        await observeLine(o);
+        // Plan v2 Q.1: the evidence goes out after the check, with the observed verdict.
+        if (!customer && !replay) {
+          const ev = await resultEvidence(deps, { orderId: order.id, ...(todoId !== undefined ? { todoId } : {}), project: name, workKind: opts.workKind ?? "feature", mode: "observe",
+            ...(o.verdict ? { verdict: { verdict: o.verdict.verdict, reason: o.verdict.reason } } : {}), ...(vEnd.claim ? { claim: vEnd.claim } : {}),
+            ...(o.last ? { last: o.last } : {}), costUsd: result.costUsd, ...(result.tokens ? { tokens: result.tokens } : {}), ...(commitsMarked ? { commitsMarked } : {}) });
+          if (ev) await sendEvidenceFile(deps, replyChat, ev, folder);
+        }
       })();
       if (dispatchAttempt) await settleAttempt(verifyMode==='off'?'not_required':'complete',observeWork);
       else faults.contain("dispatch.observeEnd",observeWork,{folder,orderId:order.id});
@@ -3059,6 +3080,49 @@ export function clampResult(text: string, max: number, ref?: string): string {
 
 function resultRef(deps: Pick<DispatchDeps, "trace">, cause: Cause | undefined): string | undefined {
   return cause && deps.trace ? deps.trace.ref(cause.threadId) : undefined;
+}
+
+/** Plan v2 Q.1: the evidence of a code order, from facts the engine already has (the order's verifications, its run
+ *  commits, the claim and the run's spend). Written to one file under the verification evidence store (outside every
+ *  project folder) when that store is an absolute path and a file channel exists. Undefined when the knob is off or the
+ *  order is not a code order. Never throws: evidence is extra, the result must still go out. */
+async function resultEvidence(
+  deps: Pick<DispatchDeps, "resultEvidence" | "ledger" | "verify" | "sendFile">,
+  p: {
+    orderId: string; todoId?: number; project: string; workKind: WorkKind; mode: "off" | "observe" | "enforce";
+    verdict?: { verdict: string; reason: string }; claim?: Claim; last?: Verification; costUsd: number; tokens?: RunTokens;
+    commitsMarked?: Promise<void>;
+  },
+): Promise<{ line: string; path?: string } | undefined> {
+  try {
+    const cfg = deps.resultEvidence?.();
+    if (!cfg?.enabled) return undefined;
+    try { await p.commitsMarked; } catch { /* the commits read below says what was recorded */ }
+    const list: Verification[] = deps.ledger.verificationsForOrder(p.orderId);
+    if (p.last && !(p.last.id !== undefined && list.some((v) => (v as { id?: number }).id === p.last!.id))) list.push(p.last);
+    const commits = deps.ledger.runCommitsForOrder(p.orderId).map((c) => ({ sha: c.sha, committedAt: c.committedAt }));
+    const built = buildEvidence({
+      project: p.project, orderId: p.orderId, ...(p.todoId !== undefined ? { todoId: p.todoId } : {}), workKind: p.workKind, mode: p.mode,
+      ...(p.verdict ? { verdict: p.verdict } : {}), ...(p.claim ? { claim: p.claim } : {}), verifications: list, commits,
+      spend: { costUsd: p.costUsd, ...(p.tokens ? { tokens: p.tokens } : {}) }, locales: cfg.uiLocales,
+    }, cfg);
+    if (!built) return undefined;
+    const store = deps.verify?.cfg().evidenceDir;
+    if (!deps.sendFile || !store || !isAbsolute(store)) return { line: built.line };
+    const dir = join(store, `result-${p.orderId.replace(/[^A-Za-z0-9_-]/g, "_")}`);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "evidence.md");
+    writeFileSync(path, built.text, { mode: 0o600 });
+    return { line: built.line, path };
+  } catch (e) {
+    faults.report("dispatch.evidence", e, { orderId: p.orderId });
+    return undefined;
+  }
+}
+
+async function sendEvidenceFile(deps: Pick<DispatchDeps, "sendFile">, chatId: number, ev: { line: string; path?: string }, folder: string): Promise<void> {
+  if (!ev.path) return;
+  try { await deps.sendFile?.(chatId, ev.path, ev.line); } catch (e) { faults.report("dispatch.evidenceFile", e, { folder }); }
 }
 
 /** Send a file the worker produced, but only if `path` is inside `folder`. Returns a status string. */

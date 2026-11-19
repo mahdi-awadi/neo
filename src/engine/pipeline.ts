@@ -933,6 +933,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     sizes: deps.cfg.sizes,
     toolControl: deps.cfg.toolControl,
     verbatimOrder: deps.cfg.verbatimOrder, // W1 (ADR-0085): the operator's words after the brief; absent/off = today
+    ...(deps.cfg.resultEvidence ? { resultEvidence: () => deps.cfg.resultEvidence! } : {}), // plan v2 Q.1: off by default
     ...(chatId !== undefined ? { dispatcher: companyLink(deps, chatId) } : {}),
   };
 }
