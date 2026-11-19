@@ -326,6 +326,24 @@ failure metadata, helper calls and background receipts. A live failed/background
 has not been run. Activation requires the operator's later `/reload`; existing sessions retain
 their installed query settings/hooks until relaunched. No token savings are measured by these tests.
 
+### Reads that stay small (`workerToolOutput.reads`, plan v2 2.8)
+
+Default: absent, read as `{ "enabled": false, "maxWholeFileBytes": 20000, "unchanged": true, "searchHint": true }`
+(today's behaviour). With `workerToolOutput.reads.enabled: true`, every Claude query gets one read watch
+(`src/engine/read-guard.ts`), used by the governor's PreToolUse hook on calls the governor allowed:
+
+- A Read with no `offset` and no `limit` of a text file above `maxWholeFileBytes` (2,000 to 10,000,000) is refused.
+  The refusal carries an outline (declaration and heading lines with their numbers, at most 80) and asks for a
+  line range. Images, PDFs (`pages`), notebooks and missing files are never refused.
+- With `unchanged: true`, a second Read of the same file and range by the same agent (main thread or one helper),
+  with the same size and modification time, is refused once with "unchanged since your last read". The next
+  identical Read runs, and a compaction clears the record, so a worker that lost the earlier result can read again.
+- With `searchHint: true`, a Bash command that starts with `grep`, `rg`, `find` or `ls` (not fed by a pipe) gets a
+  hint to use Grep, Glob or codebase-memory. The call still runs.
+
+A wrong type or limit is rejected at configuration load, like the rest of `workerToolOutput`. An error inside the
+watch is no opinion: the call runs. Not measured live yet. Restart-gated.
+
 ## Worker context (`workerContext`)
 
 Claude queries use `{ "defaultTokens": 200000, "bigTokens": 1000000, "plannerTokens": 200000 }`.

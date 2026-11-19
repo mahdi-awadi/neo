@@ -6,12 +6,15 @@ import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { git } from "./git-read";
 import { ensureLocalExclude } from "./git-local-exclude";
 import { splitCommands, walkBash } from "./bash-walk";
+import { parseWorkerReadsCfg, type WorkerReadsCfg } from "./read-guard";
 
 export interface WorkerToolOutputCfg {
   enabled: boolean;
   maxChars: number;
   testSuccessLines: boolean;
   artifactDir: string;
+  /** Plan P2 2.8 (`read-guard.ts`): present only when `reads.enabled` is true, so the off shape is today's. */
+  reads?: WorkerReadsCfg;
 }
 export const DEFAULT_WORKER_TOOL_OUTPUT: WorkerToolOutputCfg = {
   enabled: true, maxChars: 8000, testSuccessLines: false, artifactDir: ".neo/scratch/tool-results",
@@ -27,7 +30,8 @@ export function parseWorkerToolOutputCfg(value: unknown): WorkerToolOutputCfg {
   if (typeof cfg.enabled !== "boolean" || typeof cfg.testSuccessLines !== "boolean") throw new Error("workerToolOutput flags must be boolean");
   if (!Number.isInteger(cfg.maxChars) || cfg.maxChars < 4000 || cfg.maxChars > 128000) throw new Error("workerToolOutput.maxChars must be an integer from 4000 to 128000");
   if (typeof cfg.artifactDir !== "string" || !safePath(cfg.artifactDir)) throw new Error("workerToolOutput.artifactDir must be a safe directory path");
-  return { enabled: cfg.enabled, maxChars: cfg.maxChars, testSuccessLines: cfg.testSuccessLines, artifactDir: cfg.artifactDir };
+  const reads = parseWorkerReadsCfg((value as Record<string, unknown>).reads);
+  return { enabled: cfg.enabled, maxChars: cfg.maxChars, testSuccessLines: cfg.testSuccessLines, artifactDir: cfg.artifactDir, ...(reads.enabled ? { reads } : {}) };
 }
 
 /** Add a native reporter option without evaluating or reserializing the shell. Ambiguous code is untouched. */

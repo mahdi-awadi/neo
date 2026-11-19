@@ -20,6 +20,7 @@
 // Auth: Claude uses the selected subscription/API-credit mode; Codex uses SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
 import { createSleepPollWatch, type SleepPollWatch } from "./sleep-poll";
+import { createReadWatch, type ReadWatch } from "./read-guard";
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
 import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
@@ -647,6 +648,8 @@ export interface CallGovernance {
   sleepPollHintAfter?: number;
   /** Plan P2 2.1: this query's sleep-poll watch (the hook adds its hint as context, never as a verdict). */
   sleepPolls?: SleepPollWatch;
+  /** Plan P2 2.8: this query's read watch (`workerToolOutput.reads`); it answers allowed calls only. */
+  readWatch?: ReadWatch;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -797,6 +800,11 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
         hint = undefined;
       }
       if ("allow" in verdict) {
+        // Plan P2 2.8: an allowed Read may be answered with an outline or "unchanged"; a shell search gets a hint.
+        // The watch never throws (any error = no opinion) and never changes a governor deny or ask.
+        const read = more?.readWatch?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input, (input as { cwd?: string }).cwd ?? at ?? folder);
+        if (read?.deny) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: read.deny } };
+        if (read?.hint) hint = hint ? `${hint}\n${read.hint}` : read.hint;
         const marked = markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput);
         if (!hint) return marked ?? {};
         return { hookSpecificOutput: { hookEventName: "PreToolUse", ...(marked ? { updatedInput: marked.hookSpecificOutput.updatedInput } : {}), additionalContext: hint } };
@@ -907,7 +915,14 @@ function sdkOptions(
   const governance = {
     ...more, workerToolOutput: output,
     ...(more?.sleepPollHintAfter && !more.sleepPolls ? { sleepPolls: createSleepPollWatch(more.sleepPollHintAfter) } : {}),
+    ...(output.reads?.enabled && !more?.readWatch ? { readWatch: createReadWatch(output.reads) } : {}),
   };
+  const readWatch = governance.readWatch;
+  // Plan P2 2.8: a compaction removes earlier Read results, so the read watch forgets them.
+  const preCompact = [
+    ...(handlers.onPreCompact ? [{ hooks: [buildPreCompactHook(handlers.onPreCompact)], timeout: hookTimeoutS(engineTimeouts().archiveHookMs) }] : []),
+    ...(readWatch ? [{ hooks: [async () => { readWatch.reset(); return {}; }] }] : []),
+  ];
   return {
     cwd: more?.mainWorkspace?.sdkCwd ?? order.folder,
     // "user" loads ~/.claude enabledPlugins (superpowers + workflow skills); "project" loads the folder's CLAUDE.md/.claude/.mcp.
@@ -937,7 +952,7 @@ function sdkOptions(
     hooks: {
       PreToolUse: [{ hooks: [buildGovernorHook(order.folder, writes, handlers.contextSteer, projectFence, lane, causeGate, governance)] }],
       ...(output.enabled ? { PostToolUse: [{ matcher: "^(Bash|PowerShell|mcp__[^_].*__.+)$", hooks: [createWorkerToolOutputHook(output, more?.mainWorkspace ? mainWorkspaceOutputOptions(more.mainWorkspace) : { cwd: order.folder })] }] } : {}),
-      ...(handlers.onPreCompact ? { PreCompact: [{ hooks: [buildPreCompactHook(handlers.onPreCompact)], timeout: hookTimeoutS(engineTimeouts().archiveHookMs) }] } : {}),
+      ...(preCompact.length ? { PreCompact: preCompact } : {}),
       ...(handlers.onSessionStartCompact ? { SessionStart: [{ hooks: [buildSessionStartHook(handlers.onSessionStartCompact)] }] } : {}),
       ...(handlers.onStop ? { Stop: [{ hooks: [buildStopHook(handlers.onStop)], timeout: handlers.stopHookTimeoutS ?? DEFAULT_STOP_TIMEOUT_S }] } : {}),
     },
