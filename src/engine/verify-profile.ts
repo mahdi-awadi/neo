@@ -8,7 +8,7 @@
 import type { LaneKind } from "./lanes";
 import { ORDER_SIZES, type OrderSize } from "./order-size";
 import type { VerifyCfg } from "./verify-cfg";
-import type { ClaimStatus, RequiredKind, WorkKind } from "./verdict";
+import { isBeyondCodeKind, type ClaimStatus, type RequiredKind, type BeyondCodeKind, type WorkKind } from "./verdict";
 
 /** What `dispatch` and `todo add` tell the chief of staff about `workKind` (spec §7.4). Declared kinds only add evidence. */
 export const WORK_KIND_GUIDE =
@@ -59,6 +59,24 @@ const BASE: Record<WorkKind, RequiredKind[]> = {
   migration: ["checks", "review", "migration"],
   contract: ["checks", "review", "contract"],
   investigate: [],
+  // ADR-0121: each kind beyond code has its own engine check (D7 a).
+  research: ["research"],
+  document: ["render"],
+  slides: ["render"],
+  sheet: ["render"],
+  data: ["rerun"],
+  browser: ["browse"],
+};
+
+/** ADR-0121: the files a kind beyond code delivers. A touched path that matches implies no code kind for that order. */
+export const BEYOND_CODE_FILE_GLOBS: Record<BeyondCodeKind, string[]> = {
+  research: ["**/*.md", "*.md"],
+  document: ["**/*.{docx,odt,pdf,png}", "*.{docx,odt,pdf,png}"],
+  slides: ["**/*.{pptx,odp,pdf,png}", "*.{pptx,odp,pdf,png}"],
+  sheet: ["**/*.{xlsx,ods,csv,pdf,png}", "*.{xlsx,ods,csv,pdf,png}"],
+  // A data script is code: it keeps the project's code checks; only its numbers and chart files are the kind's own.
+  data: ["**/*.{csv,json,png,svg}", "*.{csv,json,png,svg}"],
+  browser: [],
 };
 
 /** Work kinds the diff implies, from the project's accepted `paths` (§4.2 step 1). Sorted, unique. */
@@ -102,7 +120,11 @@ function baseEvidence(i: ProfileInput): RequiredKind[] {
   if (i.revision === true) return revisionEvidence(i);
   const declared: WorkKind =
     i.laneKind === "read-only" || i.laneKind === "ops" || i.laneKind === "test" ? "investigate" : i.workKind;
-  const kinds = new Set<WorkKind>([declared, ...impliedKinds(i.touched, i.policy?.paths, i.cfg.pathKinds.docs)]);
+  // ADR-0121: the own deliverables of a kind beyond code (its documents, office files, data files) are proved by its own check, so they
+  // imply nothing; any other path it touches (code) still adds that kind's evidence.
+  const own = isBeyondCodeKind(declared) ? i.touched.filter((p) => !matchesAny(p, BEYOND_CODE_FILE_GLOBS[declared])) : i.touched;
+  const implied = impliedKinds(own, i.policy?.paths, i.cfg.pathKinds.docs).filter((k) => !(isBeyondCodeKind(declared) && k === "docs"));
+  const kinds = new Set<WorkKind>([declared, ...implied]);
   const req = new Set<RequiredKind>();
   for (const k of kinds) for (const r of BASE[k]) req.add(r);
 
@@ -123,6 +145,7 @@ function baseEvidence(i: ProfileInput): RequiredKind[] {
   // Step 5: required-auto acceptance items.
   if (i.autoItems > 0) req.add("acceptance");
   // ADR-0115 1.8: required-tester items, checked in the running app, when the tester is on.
-  if ((i.testerItems ?? 0) > 0 && (i.tester ?? i.cfg.tester.enabled)) req.add("tester");
+  // ADR-0121: the items of a kind beyond code are checked by its own check (the render look), never by the running-app tester.
+  if ((i.testerItems ?? 0) > 0 && (i.tester ?? i.cfg.tester.enabled) && !isBeyondCodeKind(declared)) req.add("tester");
   return [...req].sort();
 }

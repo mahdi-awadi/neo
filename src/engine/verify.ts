@@ -316,7 +316,8 @@ interface State {
   inputSig: string; cleanups: Array<() => Awaitable<void>>;
 }
 
-const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract", "trailers"];
+// ADR-0121: the kinds beyond code run their own checks after the code ones (each one fails closed when its producer is missing).
+const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract", "trailers", "rerun", "browse", "render", "research"];
 const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction", "tester"];
 /** ADR-0115 decision 4: the contract rule's reason (not worker-fixable in the same run: no follow-up). */
 export const NO_CONTRACT_REASON = "no acceptance items agreed before the first code edit";

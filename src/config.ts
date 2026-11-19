@@ -41,6 +41,7 @@ import { readQuietHoursCfg, type QuietHoursCfg } from "./engine/quiet-hours";
 import { readBriefCfg, type BriefCfg } from "./engine/daily-brief";
 import { readGoalModeCfg, type GoalModeCfg } from "./engine/goal-mode";
 import { readTriggersCfg, type TriggersCfg } from "./engine/triggers";
+import { readKindsCfg, type KindsCfg } from "./engine/work-kinds";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
 import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
@@ -463,6 +464,8 @@ export interface NeoConfig {
   context?: ContextCfg;
   transcripts?: TranscriptsCfg;
   subagents?: SubagentsCfg;
+  /** Kinds of work beyond code (ADR-0121): the router and the checks. Off by default; `loadConfig` always fills it. */
+  kinds?: KindsCfg;
   docsAudit?: DocsAuditCfg;
   replay?: ReplayCfg;
   /** Golden-set change gate (ADR-0114): `auto` | `warn` | `off`. */
@@ -976,6 +979,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     context: readContextCfg(fileCfg.context),
     transcripts: transcripts.cfg,
     subagents: readSubagentsCfg(fileCfg.subagents),
+    kinds: readKindsCfg(fileCfg.kinds),
     docsAudit: readDocsAuditCfg(fileCfg.docsAudit),
     replay: readReplayCfg(fileCfg.replay),
     changeGate: readChangeGateCfg(fileCfg.changeGate),
