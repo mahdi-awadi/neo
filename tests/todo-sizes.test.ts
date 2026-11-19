@@ -555,3 +555,22 @@ test("concurrent queue pumps reserve one head while its required warm transition
   s.runs[1]?.finish(done());
   await settle();
 });
+
+// Plan P2 2.2 (ADR-0121): "1M for this order" rides the size provenance to the launch.
+import { readLeadsCfg } from "../src/engine/leads-cfg";
+test("a big order flagged long runs at 1M with bigTokens 200k only when leads.longContext is on", async () => {
+  const run = async (enabled: boolean, longContext: boolean | undefined, size: OrderSize = "big") => {
+    const s = queueSetup({ git: true, deps: { workerContext: { defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 }, leads: readLeadsCfg({ longContext: { enabled } }) } });
+    await s.queue.submit({ project: "eticket-v3", brief: "build the importer", workClass: "interactive", size, ...(longContext ? { longContext } : {}) }, s.deps, 1);
+    await settle();
+    const ev = s.ledger.listEvents({ kind: "todo_size_set" })[0]!.data;
+    return { ctx: s.runs[0]?.deps.contextTokens, long: s.runs[0]?.deps.longContext, ev };
+  };
+  const on = await run(true, true);
+  expect(on).toMatchObject({ ctx: 1000000, long: true });
+  expect(on.ev).toMatchObject({ long: true });
+  expect(await run(true, undefined)).toMatchObject({ ctx: 200000, long: undefined });
+  expect(await run(false, true)).toMatchObject({ ctx: 200000, long: undefined });
+  // A standard order never records the flag.
+  expect((await run(true, true, "standard")).ev?.long).toBeUndefined();
+});

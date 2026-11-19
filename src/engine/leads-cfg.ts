@@ -64,8 +64,9 @@ export function readLeadsCfg(raw: unknown): LeadsCfg {
 
 /** True when an operator message asks for 1M on this order: one of the phrases as a whole word. Pure. */
 export function asksLongContext(text: string, phrases: readonly string[]): boolean {
-  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return phrases.some((p) => new RegExp(`(?:^|[\\s(\\[,;:])${esc(p)}(?=$|[\\s)\\],;:.!?])`, "iu").test(text));
+  // No dynamic regex: split on spaces and light punctuation, then compare whole words.
+  const words = new Set(text.toLowerCase().split(/[\s()[\],;:.!?]+/u).filter(Boolean));
+  return phrases.some((p) => words.has(p.toLowerCase()));
 }
 
 /** Plan P2 2.5: did a risk rule fire before launch? The facts known then: the rule that moved the todo up (its size-up,

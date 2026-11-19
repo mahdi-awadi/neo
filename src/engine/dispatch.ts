@@ -173,6 +173,9 @@ import {
   type ApiCooldown,
 } from "./api-retry";
 import { heldLine, type ApiWaits, type WaitEndReason } from "./api-wait";
+import { CONTEXT_PACK_LINE, writeContextPack } from "./context-pack";
+import type { HistoryQuery } from "./history/search";
+import { advisorLine, asksLongContext, LEADS_DEFAULTS, longCheckpointCfg, plannerRiskAtLaunch, type LeadsCfg } from "./leads-cfg";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
@@ -270,6 +273,8 @@ export interface DispatchDeps {
   historyCfg?: HistoryCfg;
   /** Config `subagents` (W4 §7): the team agents' caps. Absent → no caps (today's behaviour). */
   subagents?: SubagentsCfg;
+  /** Config `leads` (plan P2 2.2, 2.5, 2.9, 2.13, v2 M.1; ADR-0121). Absent → the defaults, all off. */
+  leads?: LeadsCfg;
   /** Config `planner` and `implementer` (ADR-0063, ADR-0083): the helper agents' model and effort a dispatched worker gets.
    *  Absent → the shipped defaults. */
   planner?: NeoConfig["planner"];
@@ -779,6 +784,9 @@ export async function dispatchToProject(
     size?: OrderSize;
     /** Queue provenance: workflow default big is not a 1M grant. */
     trustedSize?: boolean;
+    /** Plan P2 2.2 (ADR-0121): "1M for this order", set at launch by the operator or the company. Counts only for a trusted
+     *  big order with `leads.longContext.enabled`; never on a customer brief. */
+    longContext?: boolean;
     /** The todo this dispatch runs (its lines name `#id`). A side lane's `lane.todoId` also counts. */
     todoId?: number;
     /** What kind of work this order is (WCCA W1; spec §3.10). Set by the todo queue; not used yet
@@ -809,7 +817,7 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "leads">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
     workerToolOutput: deps.workerToolOutput,
@@ -823,7 +831,9 @@ export async function dispatchToProject(
     implementer: deps.implementer,
     subagents: deps.subagents,
     briefs: deps.briefs,
+    leads: deps.leads,
   };
+  const leadsCfg = deps.leads ?? LEADS_DEFAULTS;
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
   // value, so a config flip during this dispatch can never give a quick preamble with no guard.
   const requestedOwnWork = providerCfg.providers?.ownWork;
@@ -1084,6 +1094,8 @@ export async function dispatchToProject(
   const selectedRunDeps = profileDeps(providerCfg, "dispatch", {
     ...(selectionSize ? { orderSize: selectionSize } : {}),
     ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
+    ...(opts.longContext === true && !customer && !replay ? { longContext: true } : {}),
+    ...(leadsCfg.planner.effortUnlessRisk && !customer ? { plannerRisk: plannerRiskAtLaunch(deps.ledger, opts, leadsCfg) } : {}),
     // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
     ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
@@ -1670,6 +1682,22 @@ export async function dispatchToProject(
         assemble();
         recordDispatchOrder();
       }
+      // Plan P2 2.9 and v2 M.1 (ADR-0121): the context pack (own work, fresh start, not a replay) and the advisor line.
+      const lead: string[] = [];
+      if (leadsCfg.contextPack.enabled && !customer && !replay) {
+        const pack = await writeContextPack(order.folder, name, task, leadsCfg.contextPack, {
+          ...(deps.history ? { search: (q: HistoryQuery) => deps.history!.search(q) } : {}),
+          ...(notesBlock ? { notes: notesBlock } : {}),
+        });
+        event("context_pack", { orderId: order.id, folder, data: { project: name, ...pack } });
+        if ("path" in pack) lead.push(CONTEXT_PACK_LINE);
+      }
+      if (selectedRunDeps.advisorModel && !customer) lead.push(advisorLine(selectedRunDeps.advisorMaxCalls ?? leadsCfg.advisor.maxCalls));
+      if (lead.length) {
+        parts.lead = lead.join("\n");
+        assemble();
+        recordDispatchOrder();
+      }
     } else {
       // A kept resume is a delivery point (ADR-0050 §4): notes from main and answers held while the
       // session sat idle go in front of the brief. (A fresh start lists them in the notes block.)
@@ -1701,7 +1729,7 @@ export async function dispatchToProject(
       policy && hooks.onEnd && worker !== "codex"
         ? createCheckpointWatch({
             folder,
-            cfg: policy,
+            cfg: longCheckpointCfg(policy, selectedRunDeps),
             windows: () => contextWindows(deps.ledger, policy.windowTokensByModel, lastSessionId),
             pendingWork: () => (runRef?.tools?.running().some((call) => call.tool === "Agent" || call.tool === "Task") ?? false) || (runRef?.tools?.liveBackground?.().length ?? 0) > 0,
             launchWindowTokens: selectedRunDeps.orderSize === "big" && selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,
@@ -1757,7 +1785,7 @@ export async function dispatchToProject(
           const privatePlanDeps = planDepsFrom({...deps,readPlan:ctx.readPlan,planFileFacts:ctx.planFileFacts,changeFacts:ctx.changeFacts},deps.plans);
           if (deps.postPlan && (deps.plans ?? DEFAULT_PLANS_CFG).send) planWatch=createPlanWatch(privatePlanDeps,()=>({project:verifyProject,folder:order.folder,startSha:ctx.startSha,cause:liveCause(),orderId:order.id,chatId:replyChat,...(movedToBig()?{forceApproval:true}:{})}),{
             onHold:p=>{deps.registry.noteBlocked(session.id,{kind:'decision',label:`plan approval: ${p.title}`,since:now()});guard!.raise('big',{rule:'plan'});},mayHold:()=>guard!.size()!=='quick',stream:()=>guard!.size()==='big',now});
-          if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:deps.contextPolicy,windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
+          if (deps.contextPolicy) watch=createCheckpointWatch({folder:order.folder,cfg:longCheckpointCfg(deps.contextPolicy,selectedRunDeps),windows:()=>contextWindows(deps.ledger,deps.contextPolicy!.windowTokensByModel,lastSessionId),
             uncommitted:()=>ctx.commitFinishGit.status(order.folder),pendingWork:()=> (runRef?.tools?.running().length ?? 0)>0 || (runRef?.tools?.liveBackground?.().length ?? 0)>0,
             launchWindowTokens:selectedRunDeps.contextTokens === 1000000 ? 1000000 : 200000,now,
             onArm:a=>event('context_checkpoint_armed',{orderId:order.id,folder,data:{project:name,occupancy:a.occupancy,reason:a.decision.reason}})});
@@ -3386,6 +3414,26 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
     const operatorSize = operatorSizeFor(work);
     return { size, ...(operatorSize ? { operatorSize } : {}) };
   };
+  /** Plan P2 2.2 (ADR-0121): "1M for this order" — the company's `long_context`, or the operator's phrase read in code from
+   *  their own message (as `operatorSizeFor` reads a size). Only with `leads.longContext.enabled`; never on a customer chat. */
+  const leadsTools = deps.leads ?? LEADS_DEFAULTS;
+  const longOn = leadsTools.longContext.enabled && replyChat !== CUSTOMER_CHAT;
+  const longArgs = (asked: boolean | undefined, work: Cause | undefined): { longContext?: true } => {
+    if (!longOn) return {};
+    if (asked === true) return { longContext: true };
+    const said = faults.guard("dispatch.operatorLong", () => {
+      const live = (opts.workCause ?? opts.cause)?.();
+      if (live?.engine) return false;
+      return [live?.msgId, work?.threadId].some((id) => {
+        const m = operatorMessageAmong(deps.ledger, [id]);
+        return !!m && asksLongContext(m.content, leadsTools.longContext.phrases);
+      });
+    });
+    return said ? { longContext: true } : {};
+  };
+  const LONG_ARGS: ZodRawShape = longOn
+    ? { long_context: z.boolean().optional().describe("true = this big order runs with a 1M context window (only when the operator asks for 1M for this order; costs more). Ignored unless size is big.") }
+    : {};
   /** `workKind` + `acceptance` on `dispatch` / `todo add` (WCCA W1, spec §7.4): present only with the hub. The
    *  acceptance items are parsed with the project's accepted policy programs and the governor; problems refuse the
    *  whole call (nothing is queued). With mode `off` the items are stored and the reply says they are not checked. */
@@ -3818,8 +3866,9 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           size: SIZE_ARG,
           thread: THREAD_ARG,
           ...VERIFY_ARGS,
+          ...LONG_ARGS,
         },
-        async (args: { project: string; task: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
+        async (args: { project: string; task: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown; long_context?: boolean }) => {
           const laneError = laneArgError(args.lane, args.kind);
           if (laneError) return { content: [{ type: "text" as const, text: laneError }] };
           const vf = verifyFields(args.project, args);
@@ -3836,8 +3885,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           const direct = () =>
             resolveSize({ chosen: sized.size, override: sized.operatorSize, ...(replyChat === CUSTOMER_CHAT ? { forced: "customer" as const } : {}) }, deps.sizes ?? DEFAULT_SIZES_CFG).size;
           const out = deps.todo
-            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized, ...vf.fields }, deps, replyChat)
-            : await dispatchToProject(args.project, args.task, deps, replyChat, { root: deps.workRoot, team: args.team, workClass, cause, parentOrderId: opts.orderId, size: direct(), ...vf.fields });
+            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized, ...longArgs(args.long_context, cause), ...vf.fields }, deps, replyChat)
+            : await dispatchToProject(args.project, args.task, deps, replyChat, { root: deps.workRoot, team: args.team, workClass, cause, parentOrderId: opts.orderId, size: direct(), ...longArgs(args.long_context, cause), ...vf.fields });
           return { content: [{ type: "text" as const, text: out + vf.note }] };
         },
       ),
@@ -3887,8 +3936,9 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             size: SIZE_ARG,
             thread: THREAD_ARG,
             ...VERIFY_ARGS,
+            ...LONG_ARGS,
           },
-          async (args: { action: string; project?: string; id?: number; position?: number; reason?: string; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
+          async (args: { action: string; project?: string; id?: number; position?: number; reason?: string; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown; long_context?: boolean }) => {
             const need = (what: string) => `todo ${args.action} needs ${what}.`;
             const text = await (async () => {
               switch (args.action) {
@@ -3904,7 +3954,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                   if (typeof cause === "string") return cause;
                   return (
                     (await todo.submit(
-                      { project: args.project, brief: args.task, team: args.team, workClass: opts.workClass ?? DEFAULT_WORK_CLASS, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sizeArgs(args.size, cause), ...vf.fields },
+                      { project: args.project, brief: args.task, team: args.team, workClass: opts.workClass ?? DEFAULT_WORK_CLASS, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sizeArgs(args.size, cause), ...longArgs(args.long_context, cause), ...vf.fields },
                       deps,
                       replyChat,
                     )) + vf.note

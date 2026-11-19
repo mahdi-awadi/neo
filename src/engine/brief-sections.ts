@@ -184,6 +184,8 @@ export interface BriefParts {
   profile?: string;
   /** The verification section. */
   verification?: string;
+  /** Plan P2 2.9 and v2 M.1 (ADR-0121): the context-pack line and the advisor line, only when the engine turned them on. */
+  lead?: string;
   /** Codex `system` carrier only: the thread already holds the rules block in its history, so leave it out. */
   resumedCodexThread?: boolean;
 }
@@ -209,10 +211,10 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
     if (p.tools) out = p.tools + out;
     if (p.handoff) out = `${p.handoff}\n\n${out}`;
     if (p.codebaseLine) out = `${p.codebaseLine}\n\n${out}`;
-    const after = [p.verbatim, p.recovery, p.verification].filter((x): x is string => !!x);
+    const after = [p.verbatim, p.recovery, p.verification, p.lead].filter((x): x is string => !!x);
     return { prompt: after.length > 0 ? `${out}\n\n${after.join("\n\n")}` : out };
   }
-  const body = [orderBody(p.size, p.task, o), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.profile, p.verification]
+  const body = [orderBody(p.size, p.task, o), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.profile, p.verification, p.lead]
     .filter((x): x is string => !!x)
     .map((x) => x.trimEnd())
     .join("\n\n");

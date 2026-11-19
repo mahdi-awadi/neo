@@ -53,3 +53,10 @@ records that fact once and the existing safe handoff (clean tree, continuity not
 resumes it at 1M, one time. Before this, every such session held its project's new orders with no
 way out after the reload. A session without a usable measurement is still held. Used by the dispatch,
 project-resume and loop transition gates.
+
+## Amendment 2026-11-19: 1M for one order (ADR-0121)
+
+§3 said big orders may use 1M only through config (`workerContext.bigTokens`). With `leads.longContext.enabled`, one
+trusted big order may also get 1M by a flag the operator or the company sets at launch, while `bigTokens` stays 200k for
+the rest. The window is fixed at launch: a planner that needs 1M asks for a handoff to a new session. A flagged order is
+not handed off by the absolute `contextPolicy.checkpointTokens` trigger; the ratio rules still apply. Off by default.

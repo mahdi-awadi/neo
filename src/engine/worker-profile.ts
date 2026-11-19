@@ -6,6 +6,8 @@ import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { DEFAULT_MODELS, filterSdkEnv, governedClaudeModel, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
 import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg, readWorkerContextCfg } from "../config";
+import { LEADS_DEFAULTS, type LeadsCfg } from "./leads-cfg";
+import { PLANNER_PACK_LINE } from "./context-pack";
 import { implementerPrompt, plannerPrompt, searcherPrompt } from "./standing-rules";
 import { agentCaps } from "./agent-teams";
 import { effectiveWorkerProvider } from "./worker-network";
@@ -22,6 +24,8 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
   Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "workerShell" | "ingress">> & {
+    /** Plan P2 2.2, 2.5, 2.13 and v2 M.1 (ADR-0121). Absent = the defaults (all off). */
+    leads?: LeadsCfg;
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
   };
@@ -85,7 +89,10 @@ export function profileDeps(
   const requested = d.requestedProvider ?? d.provider;
   const selected = effectiveWorkerProvider({ source: "neo" }, d);
   const sized = d.orderSize ? p.bySize?.[d.orderSize] : undefined;
-  const shipped = d.orderSize && PLANNER_PATHS.has(path) ? SIZE_DEFAULTS[d.orderSize] : undefined;
+  const leads = cfg.leads ?? LEADS_DEFAULTS;
+  // Plan P2 2.13: `leads.ladder.bigLead: "sonnet"` makes the shipped big dispatch lead Sonnet; a configured model still wins.
+  const ladderSonnet = path === "dispatch" && d.orderSize === "big" && leads.ladder.bigLead === "sonnet";
+  const shipped = d.orderSize && PLANNER_PATHS.has(path) ? (ladderSonnet ? SIZE_DEFAULTS.standard : SIZE_DEFAULTS[d.orderSize]) : undefined;
   const roleModel = path === "review" ? "opus" : path === "tester" || path === "review-vote" ? "sonnet" : undefined;
   const roleEffort = path === "company" || path === "ingress" ? "low" : "high";
   const selectedModel = modelValue(base.model) ?? modelValue(sized?.model) ?? modelValue(p.model) ?? shipped?.model ?? roleModel;
@@ -167,7 +174,11 @@ export function profileDeps(
   // Keep policy for a governed Claude fallback too; native Codex never receives Claude options.
   // A workflow may require big planning without authorizing a larger query. Callers may lower
   // capability, while a claimed 1M value can never upgrade ordinary/unknown work.
-  d.contextTokens = d.orderSize === "big" && base.contextTokens !== 200000 ? context.bigTokens : context.defaultTokens;
+  // Plan P2 2.2 (ADR-0121, amending ADR-0108 §3): a big order flagged "1M for this order" at launch gets 1M even when
+  // `workerContext.bigTokens` is 200k. The untrusted-size veto (`base.contextTokens: 200000`) still wins.
+  const longFlag = base.longContext === true && leads.longContext.enabled;
+  d.contextTokens = d.orderSize === "big" && base.contextTokens !== 200000 ? (longFlag ? 1000000 : context.bigTokens) : context.defaultTokens;
+  if (!longFlag) delete d.longContext;
   const parentWindow = d.contextTokens;
   // The planner subagent (ADR-0063): the DESIGN phase and the final review run on the planning model at the
   // planning effort, from config; the main run keeps its own model. A caller's own agent of the same name wins.
@@ -179,7 +190,7 @@ export function profileDeps(
     const impl = readImplementerCfg(cfg.implementer);
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
-      planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
+      planner: { description: PLANNER_DESCRIPTION, prompt: path === "dispatch" && leads.contextPack.enabled ? `${plannerPrompt()}\n${PLANNER_PACK_LINE}` : plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: plannerEffort(planner.effort, leads, base.plannerRisk), autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
       implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt({ maxTurns: cfg.subagents?.implementer?.maxTurns, noSkills: cfg.subagents?.implementer?.noSkills }), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
       ...searcherAgent(cfg),
       ...(d.agents ?? {}),
@@ -192,6 +203,11 @@ export function profileDeps(
       const configured = typeof agent.autoCompactWindow === "number" && Number.isInteger(agent.autoCompactWindow) && agent.autoCompactWindow > 0 ? agent.autoCompactWindow : target;
       d.agents[name] = { ...agent, effort: agent.effort ?? (name === "planner" ? "max" : "high"), ...((parentWindow === 200000 || name !== "planner") && agent.model ? { model: agent.model.replace(/\[1m\]$/i, "") } : {}), autoCompactWindow: Math.min(configured, target) };
     }
+  }
+  // Plan v2 M.1 (P2 2.13): the advisor for a Sonnet dispatch lead. Off = nothing is passed, so the user settings apply.
+  if (leads.advisor.enabled && path === "dispatch" && sdkProvider(d.provider) === "subscription" && /sonnet/i.test(d.model ?? "") && d.advisorModel === undefined) {
+    d.advisorModel = (pinnedModel(cfg.models, leads.advisor.model) ?? leads.advisor.model).replace(/\[1m\]$/i, "");
+    d.advisorMaxCalls = leads.advisor.maxCalls;
   }
   if (PLANNER_PATHS.has(path) && sdkProvider(d.provider) === "codex" && !d.codexPlanner) {
     const model = cfg.workerEnv.NEO_CODEX_PLANNER_MODEL?.trim();
@@ -209,6 +225,12 @@ export function profileDeps(
   if (d.governedFallback && cfg.neoEnv?.enabled === true) d.governedFallback.env!.NEO_ENV = cfg.localEnv?.trim() || "dev";
   if (Object.keys(env).length) d.env = env;
   return d;
+}
+
+/** Plan P2 2.5: the planner's effort. `leads.planner.effortUnlessRisk` applies only when the launch knows no risk rule fired
+ *  (`plannerRisk === false`); an unknown risk keeps the configured effort. */
+function plannerEffort(configured: RunDeps["effort"], leads: LeadsCfg, risk: boolean | undefined): RunDeps["effort"] {
+  return leads.planner.effortUnlessRisk && risk === false ? leads.planner.effortUnlessRisk : configured;
 }
 
 /** True when a run on this path and SDK gets the `searcher` helper, so its brief may name it (plan P2 2.3). The one

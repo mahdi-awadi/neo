@@ -1,5 +1,6 @@
 // Configuration: .env (secrets) + config.json (structured settings). Env wins.
 // Mirrors operant's precedence (env > config.json > defaults) but trimmed.
+import { readLeadsCfg, type LeadsCfg } from "./engine/leads-cfg";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -465,6 +466,8 @@ export interface NeoConfig {
   context?: ContextCfg;
   transcripts?: TranscriptsCfg;
   subagents?: SubagentsCfg;
+  /** Plan P2 2.2, 2.5, 2.9, 2.13 and v2 M.1 (ADR-0121): the lead knobs. All off by default. */
+  leads?: LeadsCfg;
   docsAudit?: DocsAuditCfg;
   replay?: ReplayCfg;
   /** Golden-set change gate (ADR-0114): `auto` | `warn` | `off`. */
@@ -978,6 +981,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     context: readContextCfg(fileCfg.context),
     transcripts: transcripts.cfg,
     subagents: readSubagentsCfg(fileCfg.subagents),
+    leads: readLeadsCfg(fileCfg.leads),
     docsAudit: readDocsAuditCfg(fileCfg.docsAudit),
     replay: readReplayCfg(fileCfg.replay),
     changeGate: readChangeGateCfg(fileCfg.changeGate),

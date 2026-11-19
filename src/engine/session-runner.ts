@@ -265,6 +265,16 @@ export interface RunDeps {
   systemPrompt?: { append: string; excludeDynamicSections: boolean };
   /** Helper-agent prompt-cache lifetime (SDK setting `subagentPromptCacheTtl`). Absent: not sent. */
   subagentCacheTtl?: "5m" | "1h";
+  /** Plan P2 2.2 (ADR-0121): this big order was flagged "1M for this order" at launch (profileDeps keeps it only when the
+   *  knob is on). The absolute token checkpoint does not apply to it. */
+  longContext?: boolean;
+  /** Plan P2 2.5: true = a risk rule fired before launch; false = none fired; absent = unknown (today's planner effort). */
+  plannerRisk?: boolean;
+  /** Plan v2 M.1: the advisor model passed in the run's flag settings (outranks the user setting). Absent = nothing passed. */
+  advisorModel?: string;
+  /** Plan v2 M.1: the advisor calls the brief allows; the runner records an `advisor_call` event per call and marks the ones
+   *  over this count. The SDK has no cap, so this is a count, not a block. */
+  advisorMaxCalls?: number;
   /** Cap on helper agents at once (env `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`): 0 = no limit; absent = the CLI's own. */
   maxConcurrentSubagents?: number;
   /** The SDK's `taskBudget: { total }` in tokens (> 0). Claude only; Codex drops it with a compatibility warning. */
@@ -1127,6 +1137,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
   let summary = "";
   let costUsd = 0;
   let apiError: ApiErrorKind | undefined; // set by the assistant fallback message / the result's status
+  let advisorCalls = 0; // plan v2 M.1: server-side advisor calls seen in this query
   let lastApiError: ApiErrorKind | undefined; // the error of the LAST turn only (for the final return)
   let resumeMissing = false; // the SDK rejected our resume id — recoverable by starting fresh
   const toolShortById = new Map<string, string>(); // tool_use id -> short name, to gate its later result
@@ -1170,6 +1181,11 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
             if (b?.type === "text" && b.text?.trim()) {
               handlers.onActivity?.("replying");
               handlers.onMessage(b.text.trim(), "text");
+            } else if (b?.type === "server_tool_use" && b.name === "advisor") {
+              // Plan v2 M.1: a server-side advisor call (any thread: helpers inherit the advisor). Counted, never blocked.
+              advisorCalls++;
+              const over = typeof deps.advisorMaxCalls === "number" && advisorCalls > deps.advisorMaxCalls;
+              observe(() => handlers.onEvent?.("advisor_call", { count: advisorCalls, ...(deps.advisorMaxCalls ? { max: deps.advisorMaxCalls } : {}), ...(over ? { overCap: true } : {}) }));
             } else if (b?.type === "tool_use" && typeof b.name === "string") {
               const name = b.name;
               observe(() => handlers.onToolUse?.(b.id, name, b.input, undefined, typeof msg.parent_tool_use_id !== "string"));
@@ -1800,6 +1816,7 @@ export function runConfig(deps: RunDeps, provider: Provider = deps.provider ?? "
     c.settings = auth.settings;
   }
   if (sdkProvider(provider) === "subscription") {
+    if (deps.advisorModel) c.settings = { ...((c.settings as Record<string, unknown> | undefined) ?? {}), advisorModel: deps.advisorModel };
     const big = deps.orderSize === "big" && deps.contextTokens === 1000000;
     // Last writer after ambient env, scrub, workspace and billing: this controls the actual CLI.
     c.env = { ...((c.env ?? mergedSdkEnv(provider, {}, deps.envScrub)) as Record<string, string>), CLAUDE_CODE_DISABLE_1M_CONTEXT: big ? "0" : "1" };
