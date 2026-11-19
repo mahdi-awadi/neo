@@ -788,15 +788,16 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
       const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
+      // Plan P2 2.1: count every main-thread call (an escalated one too resets the run of polls). Helpers are not
+      // counted: the wake is proven for a main session only (docs/sdk-notes.md K.3). The hint never changes a verdict.
+      let hint: string | undefined;
+      try {
+        if ((input as { agent_id?: string }).agent_id === undefined) hint = more?.sleepPolls?.onCall("main", input.tool_name, input.tool_input);
+      } catch {
+        hint = undefined;
+      }
       if ("allow" in verdict) {
         const marked = markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput);
-        // Plan P2 2.1: the sleep-poll hint rides as context on the allowed call; it never changes the verdict.
-        let hint: string | undefined;
-        try {
-          hint = more?.sleepPolls?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input);
-        } catch {
-          hint = undefined;
-        }
         if (!hint) return marked ?? {};
         return { hookSpecificOutput: { hookEventName: "PreToolUse", ...(marked ? { updatedInput: marked.hookSpecificOutput.updatedInput } : {}), additionalContext: hint } };
       }

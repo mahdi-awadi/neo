@@ -115,3 +115,16 @@ test("governor hook: the hint rides as additionalContext on the allowed call and
     expect(o.hookSpecificOutput?.additionalContext).toBeUndefined();
   }
 });
+
+test("the hint: main thread only (a helper's polls are not counted), and only on the dispatch and loop paths", async () => {
+  const sig = { signal: new AbortController().signal };
+  const hook = buildGovernorHook("/home/p", "allow", undefined, undefined, undefined, undefined, { sleepPolls: createSleepPollWatch(1) });
+  const helper = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "sleep 5" }, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "/home/p", agent_id: "a1" };
+  const o = (await hook(helper as never, "h1", sig)) as { hookSpecificOutput?: { additionalContext?: string } };
+  expect(o.hookSpecificOutput?.additionalContext).toBeUndefined();
+  const on = { ...base, briefs: readBriefsCfg({ waitRule: "per-provider" }) };
+  expect(profileDeps(on, "loop").sleepPollHintAfter).toBe(3);
+  expect(profileDeps(on, "secretary").sleepPollHintAfter).toBeUndefined();
+  expect(profileDeps(on, "project").sleepPollHintAfter).toBeUndefined();
+  expect(profileDeps(on, "dispatch", { sleepPollHintAfter: 0 }).sleepPollHintAfter).toBe(0);
+});

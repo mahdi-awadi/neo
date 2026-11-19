@@ -135,7 +135,8 @@ export function profileDeps(
     // Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`).
     if (cfg.subagents?.denyForks === true && d.denyForks === undefined) d.denyForks = true;
     // Plan P2 2.1: with the per-SDK waiting rule, a hint on every Nth `sleep` poll in a row (0 = never).
-    if (cfg.briefs?.waitRule === "per-provider" && (cfg.briefs.sleepPollHintAfter ?? 0) > 0 && d.sleepPollHintAfter === undefined) {
+    // Only the paths whose brief carries the waiting line (dispatch, preamble loops; the call site passes 0 otherwise).
+    if ((path === "dispatch" || path === "loop") && cfg.briefs?.waitRule === "per-provider" && (cfg.briefs.sleepPollHintAfter ?? 0) > 0 && d.sleepPollHintAfter === undefined) {
       d.sleepPollHintAfter = cfg.briefs.sleepPollHintAfter;
     }
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;

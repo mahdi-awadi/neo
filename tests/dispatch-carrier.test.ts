@@ -164,3 +164,26 @@ test("W4 review 9: dispatchDepsFrom passes the planner, implementer and handoff 
   expect(d.handoffNotesDir).toBe("/notes");
   expect(d.workRoot).toBe("/home");
 });
+
+// ---- Plan P2 2.1 and 2.3: the knobs on, end to end through dispatchToProject ----
+import { readSubagentsCfg } from "../src/engine/efficiency-cfg";
+import { SEARCHER_SENTENCE, WAIT_LINE_CLAUDE, EXPLORE_SENTENCE } from "../src/engine/standing-rules";
+import { rulesHash } from "../src/engine/dispatch";
+
+test("P2 knobs on: the dispatched order carries the Claude waiting line and the searcher sentence; the start hash is the sent block's", async () => {
+  for (const carrier of ["brief", "system"] as const) {
+    const d = makeDeps({ briefs: { carrier, excludeDynamicSections: true, waitRule: "per-provider", sleepPollHintAfter: 3 }, subagents: readSubagentsCfg({ searcher: { enabled: true } }) });
+    const r = run(d);
+    await r.go();
+    const t = r.seen[0]!;
+    expect(t.task).toContain(WAIT_LINE_CLAUDE);
+    expect(t.task).toContain(SEARCHER_SENTENCE);
+    expect(t.task).not.toContain(EXPLORE_SENTENCE);
+    expect(t.task).not.toContain("POLL in FOREGROUND");
+    if (carrier === "system") expect(t.deps?.systemPrompt?.append).toBe(standingRulesBlock({ wait: "claude" }));
+    expect(t.deps?.sleepPollHintAfter).toBe(3);
+    expect(t.deps?.agents?.searcher).toBeDefined();
+    const start = d.ledger.listEvents({ kind: "dispatch_start", limit: 5 })[0];
+    expect(start?.data?.rulesHash).toBe(rulesHash({ wait: "claude" }));
+  }
+});
