@@ -23,7 +23,7 @@ import { readAttentionCfg, type AttentionCfg } from "./engine/producers/engine";
 import { readNotesCfg, type NotesCfg } from "./engine/project-notes";
 import { readLanesCfg, type LanesCfg } from "./engine/lanes";
 import { readPrCfg, type PrCfg } from "./engine/pr-cfg";
-import { readProofCfg, type ResultEvidenceCfg } from "./engine/proof-cfg";
+import { readProofCfg, type PrReviewCfg, type ResultEvidenceCfg } from "./engine/proof-cfg";
 import { readCustomerSessionsCfg, type CustomerSessionsCfg } from "./engine/customer-session";
 import { readSizesCfg, type SizesCfg } from "./engine/order-size";
 import { readToolControlCfg, type ToolControlCfg } from "./engine/tool-control";
@@ -470,6 +470,8 @@ export interface NeoConfig {
   verify?: VerifyCfg;
   /** Plan v2 Q.1: a code order's result links one engine-written evidence file. Off by default. */
   resultEvidence?: ResultEvidenceCfg;
+  /** Plan v2 Q.3: the projects whose linked PRs get the measured reviewer (`prProjects`, empty by default). */
+  review?: PrReviewCfg;
   /** Repeated-failing-command detector (W1 spec §10). Off by default. */
   noProgress?: NoProgressCfg;
   /** Keep the operator's order text verbatim in the brief (W1 spec §10). Off by default. */
@@ -975,7 +977,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     replay: readReplayCfg(fileCfg.replay),
     changeGate: readChangeGateCfg(fileCfg.changeGate),
     verify: readVerifyCfg(fileCfg.verify, dir, (m) => console.warn(m)),
-    resultEvidence: readProofCfg(fileCfg, (m) => console.warn(m)).resultEvidence,
+    ...(() => { const p = readProofCfg(fileCfg, (m) => console.warn(m)); return { resultEvidence: p.resultEvidence, review: p.review}; })(),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
     loops: readLoopsCfg(fileCfg.loops),

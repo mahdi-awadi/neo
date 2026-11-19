@@ -10,6 +10,7 @@ import type { FireHow, GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
 import type { PrCfg } from "./pr-cfg";
 import { prReactionsGate, type PrGateExtras } from "./pr-reactions";
+import { prReviewGate, type PrReviewSeam } from "./pr-review";
 import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readSnapshot } from "./proposals";
 import { reviewCandidates, type SettledGroup } from "./corrections";
@@ -39,6 +40,8 @@ export interface BuiltinGateDeps {
   read?: GitRead;
   pr?: () => PrCfg;
   prExtras?: PrGateExtras;
+  /** The `pr-review` gate's seam (plan v2 Q.3): the bound reviewer and the card seam. */
+  prReview?: PrReviewSeam;
   /** The tracked repositories with their auto-memory folder (the `memory-tidy` gate, W7 T27). */
   memory?: MemoryGateSeam;
   /** The docs gates' seams (tests): the file reader and the git reader. Absent: the real ones. */
@@ -64,6 +67,7 @@ export interface BuiltinGateArgs {
   pr?: PrCfg;
   /** `run`, `submitRound`, `notice`, `checkedOut`, `remoteFor`: see `PrGateExtras`. */
   prExtras?: PrGateExtras;
+  prReview?: PrReviewSeam;
   memory?: MemoryGateSeam;
   docs?: DocsGateSeam;
   compat?: CompatLoopSeam;
@@ -311,6 +315,7 @@ const BUILTINS: Record<string, BuiltinGate> = {
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
   "pr-reactions": (loop, ctx, d) => prReactionsGate(loop, ctx, d),
+  "pr-review": (loop, ctx, d) => prReviewGate(loop, ctx, d),
   "dep-updates": (loop, ctx, d) => depUpdatesGate(loop, ctx, d),
   "memory-tidy": (loop, ctx, d) => memoryTidyGate(loop, ctx, d),
   corrections: (loop, ctx, d) => correctionsGate(loop, ctx, d),
@@ -346,6 +351,7 @@ export async function runGate(
         if (configured.trace) args.trace = configured.trace;
         if (configured.read) args.read = configured.read;
         if (configured.prExtras) args.prExtras = configured.prExtras;
+        if (configured.prReview) args.prReview = configured.prReview;
         if (configured.memory) args.memory = configured.memory;
         if (configured.docs) args.docs = configured.docs;
         if (configured.compat) args.compat = configured.compat;

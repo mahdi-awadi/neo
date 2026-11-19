@@ -62,7 +62,8 @@ export type LintRule = "test_file_deleted" | "assertion_deleted" | "skip_or_only
   | "type_ignore_added" | "policy_changed" | "history_rewritten";
 export interface LintFinding { rule: LintRule; file: string; line?: number; detail: string }
 
-export type VerificationTrigger = "settle" | "stop" | "stale" | "observe" | "reverify" | "revision" | "compat";
+/** `pr_review` (plan v2 Q.3): a review of a linked PR's head, stored under the order id `pr:<link id>`. */
+export type VerificationTrigger = "settle" | "stop" | "stale" | "observe" | "reverify" | "revision" | "compat" | "pr_review";
 export type VerificationResult = "pass" | "fail" | "blocked" | "unavailable";
 
 /** One reviewer deficiency as data (ADR-0115 1.9a); the hub stores it in `review_findings` after the verification. */

@@ -254,11 +254,29 @@ export function depUpdatesLoop(pr: PrCfg = DEFAULT_PR_CFG): LoopDef {
     observe: true,
   };
 }
+/** Plan v2 Q.3: the measured reviewer on each new head of the linked PRs of `review.prProjects`. Script-only, observed and
+ *  off; it reads no GitHub and posts nothing (a card's Post tap does). Same cadence as the PR reactions. */
+export function prReviewLoop(pr: PrCfg = DEFAULT_PR_CFG): LoopDef {
+  return {
+    name: "pr-review",
+    usage: "/loop pr-review",
+    summary: "every few minutes: review each new head of a linked PR of the named projects; one card per PR (never posts without your tap)",
+    folder: SELF_REPO,
+    prompt: "",
+    gate: { kind: "builtin", name: "pr-review" },
+    goal: NEVER_MET,
+    trigger: { kind: "interval", everyMs: pr.reactions.everyMs },
+    bounds: { maxIterations: 1 },
+    enabledByDefault: false,
+    observe: true,
+  };
+}
 /** The PR loops with their trigger read from the `pr` config; any other loop comes back as it is. */
 export function prLoopFor(loop: LoopDef, pr?: PrCfg): LoopDef {
   if (!pr) return loop;
   if (loop.name === "pr-reactions") return { ...loop, trigger: prReactionsLoop(pr).trigger };
   if (loop.name === "dep-updates") return { ...loop, trigger: depUpdatesLoop(pr).trigger };
+  if (loop.name === "pr-review") return { ...loop, trigger: prReviewLoop(pr).trigger };
   return loop;
 }
 
@@ -459,7 +477,7 @@ export function goldenLoopFor(loop: LoopDef, replay?: ReplayCfg): LoopDef {
   return { ...loop, trigger: { kind: "cron", expr: replay.golden.cron } };
 }
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, GOLDEN_REPLAY, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), prReviewLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, GOLDEN_REPLAY, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);

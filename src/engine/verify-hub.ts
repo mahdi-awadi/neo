@@ -388,6 +388,38 @@ export function freezeAtCommit(d: { ledger: Pick<Ledger, "policyByHash">; cfg: V
 
 const hasSided = (f: Frozen): boolean => f.kind === "frozen" && f.policy.groups.contract.some((c) => c.side !== undefined);
 
+/** ADR-0115 1.9a: store a review's findings, then resolve the open findings of the same todo (else the same order, as
+ *  a PR review's `pr:<link>`) from an earlier head by a fixed rule over `git diff -U0 <H1> <H2>`. Never a model call.
+ *  Contained: a failure here never changes the verification. Shared by the verification hub and the PR review (Q.3). */
+export function storeReviewFindings(
+  d: { ledger: Pick<Ledger, "recordReviewFindings" | "openFindings" | "resolveFindings">; git: (folder: string, args: string[]) => string | undefined; now: () => number },
+  v: Pick<Verification, "reviewFindings" | "evidence" | "headSha" | "orderId">, id: number, meta: { folder: string; todoId?: number },
+  knobs: VerifyCfg["reviewFix"],
+): void {
+  try {
+    const rows = v.reviewFindings ?? [];
+    if (rows.length > 0) d.ledger.recordReviewFindings(id, rows, d.now());
+    // Only a review that ran resolves anything (a review that did not run says nothing about the old findings).
+    const reviewed = v.evidence.some((e) => e.kind === "review");
+    if (!reviewed || !v.headSha) return;
+    const h2 = v.headSha;
+    const open = d.ledger.openFindings({ ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}), orderId: v.orderId }).filter((f) => f.headSha !== h2);
+    if (open.length === 0) return;
+    const next = rows.filter((r) => r.kept);
+    const updates: Array<{ id: number; status: "fixed" | "persisted" | "dropped"; by: number; at: number }> = [];
+    const byHead = new Map<string, typeof open>();
+    for (const f of open) byHead.set(f.headSha, [...(byHead.get(f.headSha) ?? []), f]);
+    for (const [h1, list] of byHead) {
+      if (!/^[0-9a-f]{7,64}$/.test(h1) || !/^[0-9a-f]{7,64}$/.test(h2)) continue;
+      const files = [...new Set(list.map((f) => f.file).filter((x): x is string => x !== undefined))];
+      const diff = files.length ? d.git(meta.folder, ["diff", "-U0", "--no-color", "--no-ext-diff", h1, h2, "--", ...files]) : "";
+      if (diff === undefined) continue; // git could not say: resolve nothing (fail closed)
+      for (const r of resolveOpen(list, next, oldSideRanges(diff), knobs)) updates.push({ ...r, by: id, at: d.now() });
+    }
+    if (updates.length > 0) d.ledger.resolveFindings(updates);
+  } catch { /* the verification stands; findings are data, not a gate */ }
+}
+
 export function createVerifyHub(d: {
   ledger: Ledger; cfg: () => NeoConfig; run: typeof runCommand; review: typeof reviewChange; runOrder: typeof runOrder;
   meter?: Meter; neoFolder: string; now: () => number;
@@ -705,33 +737,9 @@ export function createVerifyHub(d: {
     }
   }
 
-  /** ADR-0115 1.9a: store the review's findings, then resolve the open findings of the same todo (else order) from
-   *  an earlier head by a fixed rule over `git diff -U0 <H1> <H2>`. Never a model call. Contained: a failure here
-   *  never changes the verification. */
+  /** ADR-0115 1.9a: store the review's findings and resolve the open ones (`storeReviewFindings`). */
   function recordFindings(v: Verification, id: number, meta: { folder: string; todoId?: number }, cfg: VerifyCfg): void {
-    try {
-      const rows = v.reviewFindings ?? [];
-      if (rows.length > 0) d.ledger.recordReviewFindings(id, rows, d.now());
-      // Only a review that ran resolves anything (a review that did not run says nothing about the old findings).
-      const reviewed = v.evidence.some((e) => e.kind === "review");
-      if (!reviewed || !v.headSha) return;
-      const h2 = v.headSha;
-      const open = d.ledger.openFindings({ ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}), orderId: v.orderId }).filter((f) => f.headSha !== h2);
-      if (open.length === 0) return;
-      const next = rows.filter((r) => r.kept);
-      const knobs = cfg.reviewFix;
-      const updates: Array<{ id: number; status: "fixed" | "persisted" | "dropped"; by: number; at: number }> = [];
-      const byHead = new Map<string, typeof open>();
-      for (const f of open) byHead.set(f.headSha, [...(byHead.get(f.headSha) ?? []), f]);
-      for (const [h1, list] of byHead) {
-        if (!/^[0-9a-f]{7,64}$/.test(h1) || !/^[0-9a-f]{7,64}$/.test(h2)) continue;
-        const files = [...new Set(list.map((f) => f.file).filter((x): x is string => x !== undefined))];
-        const diff = files.length ? gitRead(meta.folder, ["diff", "-U0", "--no-color", "--no-ext-diff", h1, h2, "--", ...files]) : "";
-        if (diff === undefined) continue; // git could not say: resolve nothing (fail closed)
-        for (const r of resolveOpen(list, next, oldSideRanges(diff), knobs)) updates.push({ ...r, by: id, at: d.now() });
-      }
-      if (updates.length > 0) d.ledger.resolveFindings(updates);
-    } catch { /* the verification stands; findings are data, not a gate */ }
+    storeReviewFindings({ ledger: d.ledger, git: gitRead, now: d.now }, v, id, meta, cfg.reviewFix);
   }
 
   /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */

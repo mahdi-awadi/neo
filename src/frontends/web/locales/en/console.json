@@ -1592,5 +1592,36 @@
   "scroll": {
     "toLatest": "Jump to latest",
     "newCount": "{{count}} new"
+  },
+  "prReview": {
+    "card": {
+      "title": "Review of {{pr}} at {{sha}}: {{n}} findings",
+      "context": "{{n}} findings, {{blockers}} of them serious. The full list is in the message just before this card.\nNeo posts nothing to GitHub unless you tap Post.",
+      "list": "Findings of the review of {{pr}} at {{sha}}:\n{{lines}}"
+    },
+    "opt": {
+      "post": {
+        "label": "Post as a PR comment",
+        "explain": "Neo posts these findings as one comment on the pull request, from your GitHub account. Only if the PR head has not moved since this review."
+      },
+      "skip": {
+        "label": "Do not post",
+        "explain": "Nothing goes to GitHub. The findings stay in Neo's review record, where the fix rate counts them."
+      }
+    },
+    "reason": {
+      "skip": "Read the findings first: a PR comment is public to everyone who can read the pull request."
+    },
+    "reply": {
+      "posted": "Posted the review of {{pr}} at {{sha}} as a PR comment.",
+      "skipped": "OK. Nothing was posted.",
+      "typed": "Noted. Nothing was posted.",
+      "notOperator": "Not posted: only your own tap posts to GitHub.",
+      "moved": "Not posted: the head of {{pr}} moved after this review. The next review covers the new head.",
+      "gone": "Not posted: the pull request is no longer open.",
+      "already": "Already posted for {{pr}} at {{sha}}.",
+      "none": "Not posted: these findings are already resolved.",
+      "failed": "Not posted: GitHub refused the comment ({{error}})."
+    }
   }
 }

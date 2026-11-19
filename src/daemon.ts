@@ -90,6 +90,7 @@ import { singleFlight } from "./engine/single-flight";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
 import { depsHandler } from "./engine/deps-loop";
+import { ghPrComment, livePrReviewSeam, prReviewHandler, PR_REVIEW_KIND } from "./engine/pr-review";
 import { firewallAllowed } from "./engine/pr-links";
 import { sendNotice, type NoticeDeps } from "./engine/pr-notice";
 import { bootPrReconcile, causeOfThread, noticePost, submitRoundVia } from "./engine/pr-wiring";
@@ -847,7 +848,11 @@ async function main(): Promise<void> {
       submitRound: submitRoundVia(todo), notice: prNotice, engine: engineDecisions, cause: causeOfThread(ledger),
       run: runCommand, checkedOut: branchCheckedOut, remoteFor: remoteForRepo,
     },
+    // Plan v2 Q.3: the reviewer on the linked PRs of `review.prProjects` (empty = none); the loop is off and observed.
+    prReview: livePrReviewSeam({ cfg: () => cfg, ledger, now: Date.now, meter, engine: engineDecisions, review: reviewChange, runOrder }),
   });
+  // Only the operator's Post tap on a PR review card posts (one `gh pr comment`); nothing else reaches this handler.
+  registerEngineHandler(PR_REVIEW_KIND, prReviewHandler({ ledger, post: ghPrComment(runCommand, () => prCfg().reactions.callTimeoutMs) }));
   registerEngineHandler("deps", depsHandler({ ledger, cfg: prCfg, todo: () => todo, now: Date.now, depsBranch: (project) => cfg.projects?.[project]?.depsBranch }));
   // The proposal store (W7): `propose_memory_edit` writes it, the item's Apply and Reject read it. Auto-memory config
   // absent = no proposer wiring (the loop stays inert).
