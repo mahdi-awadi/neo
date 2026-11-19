@@ -1080,6 +1080,8 @@ export async function dispatchToProject(
   const selectedRunDeps = profileDeps(providerCfg, "dispatch", {
     ...(selectionSize ? { orderSize: selectionSize } : {}),
     ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
+    // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
+    ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
   let transitionResume: string | undefined;
   if (!prepared && !sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
