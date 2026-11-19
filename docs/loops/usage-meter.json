@@ -1,0 +1,11 @@
+{
+  "name": "usage-meter",
+  "summary": "Hourly: book the operator's own Claude Code sessions in the spend journal and refresh the meter findings; script only, no AI worker",
+  "folder": "/home/neo",
+  "triggerKind": "interval",
+  "intervalMinutes": 60,
+  "gateCommand": "bun --no-env-file tools/usage/meter.ts book",
+  "gateTimeoutMs": 600000,
+  "enabledByDefault": false,
+  "observe": false
+}

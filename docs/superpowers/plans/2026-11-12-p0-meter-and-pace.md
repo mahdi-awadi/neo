@@ -221,7 +221,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T5, P5. Size: quick.
 
 ### T14 — Loop definition and operator docs (quick) · reload: no
-- [ ] Goal: the loop file and the operator page.
+- [x] Goal: the loop file and the operator page.
 - Owns: `docs/loops/usage-meter.json` (new), `docs/loops.md` (one section), `docs/usage-meter.md` (new).
 - Content: the loop JSON (`name: usage-meter`, folder `/home/neo`, `triggerKind: interval`, `intervalMinutes: 60`,
   `gateCommand: "bun --no-env-file tools/usage/meter.ts book"`, `gateTimeoutMs: 600000`, empty prompt,

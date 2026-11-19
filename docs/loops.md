@@ -334,6 +334,12 @@ open incidents and queues **one bug todo per incident** (never a second one for 
 A worker that must find the commit that broke something follows `docs/loops/bisect.prompt.md` (oracle script, then
 `git bisect run` in a detached worktree).
 
+## The `usage-meter` loop (ADR-0113)
+
+Script-only and hourly: `docs/loops/usage-meter.json` runs `bun --no-env-file tools/usage/meter.ts book`, which books the
+operator's direct Claude Code sessions in the spend journal and refreshes the meter findings. It needs ledger v32 (the
+meter refuses an older ledger with exit 2, a gate error). Off by default. Details: `docs/usage-meter.md`.
+
 ## Caveats
 
 - **Goal design is the hard part.** Verifiable goals work great; LLM-judge goals are brittle.
