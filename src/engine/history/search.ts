@@ -40,6 +40,8 @@ export interface HistoryQuery {
   kinds?: HistoryKind[];
   /** Default `search.defaultLimit`, at most `search.maxLimit`. */
   limit?: number;
+  /** `false` = keyword lists only: the query is never embedded (an engine caller that must make no model call, plan P2 2.9). */
+  meaning?: false;
 }
 
 export type MeaningMode =
@@ -146,7 +148,7 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
   // Meaning goes first: it awaits the embedder and Qdrant while the local lists run.
   // The query is embedded only when the meaning list is used: not for an id-only query, not for worker
   // lines only, not with a meaning weight of 0.
-  const meaning: Promise<{ mode: MeaningMode; list: Ranked[] }> = parsed.idOnly || !storeOn || !(cfg.search.weights.meaning > 0)
+  const meaning: Promise<{ mode: MeaningMode; list: Ranked[] }> = parsed.idOnly || !storeOn || q.meaning === false || !(cfg.search.weights.meaning > 0)
     ? Promise.resolve({ mode: { meaning: "skipped" }, list: [] })
     : meaningList(deps, query, filter, ranked);
 
