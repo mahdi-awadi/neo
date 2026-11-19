@@ -21,7 +21,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 ];
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
-  Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "workerShell" | "ingress">> & {
+  Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "workerShell" | "ingress">> & {
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
   };
@@ -134,6 +134,10 @@ export function profileDeps(
     if (p.denyTools?.length) d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), ...p.denyTools])];
     // Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`).
     if (cfg.subagents?.denyForks === true && d.denyForks === undefined) d.denyForks = true;
+    // Plan P2 2.1: with the per-SDK waiting rule, a hint on every Nth `sleep` poll in a row (0 = never).
+    if (cfg.briefs?.waitRule === "per-provider" && (cfg.briefs.sleepPollHintAfter ?? 0) > 0 && d.sleepPollHintAfter === undefined) {
+      d.sleepPollHintAfter = cfg.briefs.sleepPollHintAfter;
+    }
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
     if (p.maxConcurrentSubagents !== undefined && d.maxConcurrentSubagents === undefined) d.maxConcurrentSubagents = p.maxConcurrentSubagents;
   }

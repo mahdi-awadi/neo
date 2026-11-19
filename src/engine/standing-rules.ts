@@ -41,6 +41,9 @@ export const PUBLICATION_REVOCATION_RULE =
 export interface RuleOpts {
   /** Plan P2 2.3: the run has the `searcher` helper, so the lead rule names it in place of `Explore`. */
   searcher?: boolean;
+  /** Plan P2 2.1 (`briefs.waitRule: "per-provider"`): the run's SDK. The shared block then holds no waiting sentence,
+   *  and the body carries this SDK's waiting line. Absent = today's one sentence for both. */
+  wait?: "claude" | "codex";
 }
 
 /** The lead rule's search sentence today, and with the searcher helper (plan P2 2.3, v2 M.2). */
@@ -167,18 +170,40 @@ export const CHALLENGE_PARAGRAPH =
 /** The stall monitor's facts, said once (every size's stay-alive paragraph). */
 export const NO_TIMEOUT = "Never pass `timeout` to a shell call, and never wrap a real test in `timeout`.";
 
-/** Stay alive (big and standard). */
+/** Stay alive (big and standard), with plan P2 2.1 off: the one waiting sentence for both SDKs. */
 export const ALIVE_PARAGRAPH =
   `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
   "with `run_in_background` (or a subagent), each its own log; keep working, then POLL in FOREGROUND steps under 90 s. " +
   "No Monitor. Single-shot: never end your turn while a check runs or its result is unread.\n\n";
 
+/** Stay alive with plan P2 2.1 on: no waiting sentence (it is per SDK, see `waitLine`), so the block is one text. */
+export const ALIVE_NEUTRAL_PARAGRAPH =
+  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
+  "with `run_in_background` (or a subagent), each its own log, and keep working.\n\n";
+
+/** Claude's waiting line (plan P2 2.1, ADR-0055 amended): the SDK wakes a parked session when a background task ends
+ *  (docs/sdk-notes.md K.3) and the engine keeps the run open while one lives. */
+export const WAIT_LINE_CLAUDE =
+  "REQUIRED — waiting: when only a background task is left, end your turn. Neo keeps the run open while it runs, and the " +
+  "session wakes by itself when it ends; then read its result. Never poll with `sleep`, and no Monitor.";
+
+/** Codex's waiting line: Codex has no wake, so it keeps today's bounded poll. */
+export const WAIT_LINE_CODEX =
+  "REQUIRED — waiting: when nothing else is left, POLL in FOREGROUND steps under 90 s. No Monitor. Single-shot: never end " +
+  "your turn while a check runs or its result is unread.";
+
+/** The waiting line of one SDK (plan P2 2.1). */
+export function waitLine(provider: "claude" | "codex"): string {
+  return provider === "claude" ? WAIT_LINE_CLAUDE : WAIT_LINE_CODEX;
+}
+
 /** The shared rules block (WCCA W4 spec §5.1, ADR-0091): from the engineering baseline to the end of the stay-alive
  *  paragraph, as the big and standard preambles hold it. One text for every size and every call: no folder, project,
  *  date, id or size word. With the `system` carrier it rides in the cached system prompt. No trailing blank line. */
-export function standingRulesBlock(): string {
+export function standingRulesBlock(o?: RuleOpts): string {
+  const alive = o?.wait ? ALIVE_NEUTRAL_PARAGRAPH : ALIVE_PARAGRAPH;
   return (
-    BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + CHALLENGE_PARAGRAPH + ALIVE_PARAGRAPH
+    BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + CHALLENGE_PARAGRAPH + alive
   ).trimEnd();
 }
 
@@ -260,3 +285,12 @@ export const QUICK_ASK_PARAGRAPH =
 export const QUICK_ALIVE_PARAGRAPH =
   `REQUIRED — stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent), poll, and read ` +
   "each result before you end.\n\n";
+
+/** QUICK order's stay-alive paragraph for one SDK (plan P2 2.1): Claude ends the turn and is woken; Codex polls. */
+export function quickAliveParagraph(o?: RuleOpts): string {
+  if (o?.wait !== "claude") return QUICK_ALIVE_PARAGRAPH;
+  return (
+    `REQUIRED — stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent) and keep working; ` +
+    "when only a background task is left, end your turn: the session wakes when it ends. Never poll with `sleep`. Read each result before you end.\n\n"
+  );
+}

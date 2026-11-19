@@ -55,19 +55,32 @@ export function readSpendCfg(raw: unknown): SpendCfg {
 export const BRIEF_CARRIERS = ["brief", "system"] as const;
 export type BriefCarrier = (typeof BRIEF_CARRIERS)[number];
 
+/** Plan P2 2.1: `poll` = today's one waiting sentence for both SDKs; `per-provider` = the shared block holds none and
+ *  each SDK gets its own line (Claude ends the turn and is woken, Codex keeps the bounded poll). */
+export const WAIT_RULES = ["poll", "per-provider"] as const;
+export type WaitRule = (typeof WAIT_RULES)[number];
+
 export interface BriefsCfg {
   carrier: BriefCarrier;
   /** Used with `carrier: "system"` only. */
   excludeDynamicSections: boolean;
+  /** Optional so a caller may pass the carrier alone (absent = `"poll"`); `readBriefsCfg` always fills it. */
+  waitRule?: WaitRule;
+  /** With `waitRule: "per-provider"`, a Claude worker gets a hint on every Nth `sleep` poll in a row; 0 = never. */
+  sleepPollHintAfter?: number;
 }
 
-export const BRIEFS_DEFAULTS: Readonly<BriefsCfg> = { carrier: "brief", excludeDynamicSections: true };
+/** Plan P2 2.1: the default hint threshold (used only with `waitRule: "per-provider"`). */
+const SLEEP_POLL_HINT_AFTER = 3;
+export const BRIEFS_DEFAULTS: Readonly<BriefsCfg> = { carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: SLEEP_POLL_HINT_AFTER };
 
 export function readBriefsCfg(raw: unknown): BriefsCfg {
   const r = obj(raw);
   return {
     carrier: oneOf(r.carrier, BRIEF_CARRIERS, BRIEFS_DEFAULTS.carrier),
     excludeDynamicSections: bool(r.excludeDynamicSections, BRIEFS_DEFAULTS.excludeDynamicSections),
+    waitRule: oneOf(r.waitRule, WAIT_RULES, "poll"),
+    sleepPollHintAfter: nonNegCount(r.sleepPollHintAfter, SLEEP_POLL_HINT_AFTER),
   };
 }
 
