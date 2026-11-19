@@ -61,6 +61,15 @@ describe("Q.4 which attempt is kept", () => {
   test("a tie goes to attempt 1", () => {
     expect(pickAttempt([att(1), att(2)])).toEqual({ winner: 1, discard: [2], reason: "both verified with the same findings: attempt 1 is kept" });
   });
+  test("ADR-0120 amendment: same findings, then fewer measured tokens, then fewer changed lines, then attempt 1", () => {
+    expect(pickAttempt([att(1, { tokens: 900 }), att(2, { tokens: 400 })])).toEqual({ winner: 2, discard: [1], reason: "both verified with the same findings: attempt 2 used fewer tokens (400)" });
+    expect(pickAttempt([att(1, { tokens: 400, changedLines: 80 }), att(2, { tokens: 400, changedLines: 30 })])).toEqual({ winner: 2, discard: [1], reason: "both verified with the same findings and tokens: attempt 2 changed fewer lines (30)" });
+    // Findings still come first: fewer tokens never beats fewer blockers.
+    expect(pickAttempt([att(1, { tokens: 9000 }), att(2, { tokens: 10, kept: { blocker: 1, major: 0 } })]).winner).toBe(1);
+    // An unmeasured signal is skipped, never guessed: one side missing tokens falls to the next signal.
+    expect(pickAttempt([att(1, { changedLines: 50 }), att(2, { tokens: 10, changedLines: 20 })]).winner).toBe(2);
+    expect(pickAttempt([att(1, { tokens: 5 }), att(2, { tokens: 5 })]).winner).toBe(1);
+  });
   test("none verified: an attempt that ran to its end beats one that crashed or was stopped", () => {
     expect(pickAttempt([att(1, { ended: "aborted", verdict: undefined }), att(2, { ended: "failed", verdict: "failed" })])).toMatchObject({ winner: 2, discard: [1] });
     expect(pickAttempt([att(1, { ended: "crashed" }), att(2, { ended: "ok", verdict: "failed", verification: "fail" })])).toMatchObject({ winner: 2 });

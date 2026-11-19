@@ -4,8 +4,8 @@
  * one, and the others are discarded. Three parts, all engine code with no model call:
  *
  * - `bestOfNPlan`: who may run N, from facts known before launch. Every missing fact fails closed to one attempt.
- * - `pickAttempt`: which attempt is kept. Verified first, then fewer kept blockers, then fewer majors; a tie goes to
- *   attempt 1. When none is verified, the first attempt that ran to its end stands (as today with one attempt); a
+ * - `pickAttempt`: which attempt is kept. Verified first, then fewer kept blockers, then fewer majors, then fewer
+ *   measured tokens, then fewer measured changed lines; a tie goes to attempt 1 (ADR-0120 amendment). When none is verified, the first attempt that ran to its end stands (as today with one attempt); a
  *   crashed or stopped attempt is kept only when no attempt ended.
  * - `runBestOfN`: starts the attempts, waits for them, keeps the pick, discards the rest through the caller's seam
  *   (W8's own settle path; no new delete code here). The wait for a sibling ends by itself: an attempt that throws
@@ -72,6 +72,10 @@ export interface AttemptFacts {
   /** The reviewer's kept findings at the attempt's head. */
   kept: { blocker: number; major: number };
   costUsd: number;
+  /** Measured tokens the attempt's order spent (the spend journal); absent = not measured. */
+  tokens?: number;
+  /** Measured lines the attempt changed (added + deleted) against its base; absent = not measured. */
+  changedLines?: number;
 }
 
 const verified = (a: AttemptFacts): boolean => a.ended === "ok" && a.verdict === "ready" && a.verification === "pass";
@@ -86,12 +90,20 @@ export function pickAttempt(all: AttemptFacts[]): { winner: number; discard: num
     const w = (byNo.find((a) => a.ended === "ok" || a.ended === "failed") ?? byNo[0])?.attempt ?? 1;
     return { winner: w, discard: others(w), reason: `no attempt was verified: attempt ${w}'s result stands` };
   }
-  const best = good.reduce((a, b) => (b.kept.blocker < a.kept.blocker || (b.kept.blocker === a.kept.blocker && b.kept.major < a.kept.major) ? b : a));
-  const tie = good.filter((a) => a.kept.blocker === best.kept.blocker && a.kept.major === best.kept.major).length > 1;
+  const findings = (a: AttemptFacts, b: AttemptFacts): number => a.kept.blocker - b.kept.blocker || a.kept.major - b.kept.major;
+  // ADR-0120 amendment: the measured tie-breaks. A signal decides only when both attempts measured it.
+  const measured = (k: "tokens" | "changedLines") => (a: AttemptFacts, b: AttemptFacts): number =>
+    a[k] !== undefined && b[k] !== undefined ? a[k]! - b[k]! : 0;
+  const order = [findings, measured("tokens"), measured("changedLines")];
+  const cmp = (a: AttemptFacts, b: AttemptFacts): number => { for (const f of order) { const d = f(a, b); if (d) return d; } return a.attempt - b.attempt; };
+  const ranked = [...good].sort(cmp), best = ranked[0]!, next = ranked[1];
+  const by = next ? order.findIndex((f) => f(best, next) !== 0) : -1;
   const reason = good.length === 1
     ? `only attempt ${best.attempt} was verified`
-    : tie ? `both verified with the same findings: attempt ${best.attempt} is kept`
-      : `attempt ${best.attempt} was verified with fewer review findings (${best.kept.blocker} blockers, ${best.kept.major} majors)`;
+    : by === 0 ? `attempt ${best.attempt} was verified with fewer review findings (${best.kept.blocker} blockers, ${best.kept.major} majors)`
+      : by === 1 ? `both verified with the same findings: attempt ${best.attempt} used fewer tokens (${best.tokens})`
+        : by === 2 ? `both verified with the same findings and tokens: attempt ${best.attempt} changed fewer lines (${best.changedLines})`
+          : `both verified with the same findings: attempt ${best.attempt} is kept`;
   return { winner: best.attempt, discard: others(best.attempt), reason };
 }
 

@@ -56,6 +56,19 @@ signal), ADR-0115 (verdict, review vote, `review_findings`), ADR-0114 (golden se
   attempt). It waits for W8's worktree execution to be live. Until then `slots.placeable` is never `n`, so every
   order runs once even with the knob on.
 
+## Amendment 1 (2026-11-19): a tie-break that can decide
+
+The blocker and major tie-breaks never decide today (see the known limit in decision 3): two verified attempts always
+had zero kept findings, so attempt 1 won every tie. `pickAttempt` now continues with two measured signals:
+
+1. **Fewer tokens.** The tokens the attempt's order spent, from the spend journal (`ledger.orderTokens`, summed by
+   `totalTokens`). Two runs of the same brief almost never spend the same tokens, so this signal decides.
+2. **Fewer changed lines.** Lines added plus deleted against the attempt's base. A smaller change is easier to review.
+
+A signal decides only when both attempts measured it; an absent value is skipped, never guessed. A full tie still
+goes to attempt 1. Findings stay first: fewer tokens never beats fewer blockers. Rejected: cost in USD (it follows
+the model price, not the work) and wall time (it follows the host load).
+
 ## Rejected
 
 - **Best of N on every order, or every big order.** N times the cost where a wrong change is cheap to fix.
