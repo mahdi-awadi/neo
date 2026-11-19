@@ -501,3 +501,39 @@ for every failed/background/helper case. No live subscription/API probe was run 
 A controlled runtime probe remains required before claiming complete event coverage or measured
 subscription savings. New query settings/hooks take effect after the operator's `/reload`; active
 queries need relaunch and are not silently changed.
+
+## P0 probes (ADR-0113 T1, SDK 0.3.316, 2026-11-19)
+
+Probe file: `tests/sdk-live/plan-usage.live.test.ts` (skipped unless `NEO_SDK_LIVE=1`). Run once, model `claude-haiku-4-5`,
+Max subscription. The call is `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })`.
+No money value was printed: `extra_usage` is logged by its keys only.
+
+- **P1 (session at rest): passed.** Latency 397 ms. Keys: `session`, `subscription_type` (`"max"`),
+  `rate_limits_available` (`true`), `rate_limits`, `behaviors` (`null`, as `skipBehaviors` says). The stream had 2
+  assistant messages and 1 result before and after the call, and the transcript had 2 assistant lines before and
+  after: **the call makes no model call.**
+- **Windows returned:** `seven_day` `{ utilization: 61, resets_at: "2026-11-19T22:59:59.622828+00:00" }`;
+  `five_hour` `null`; `seven_day_opus`, `seven_day_sonnet`, `seven_day_oauth_apps` `null`;
+  `model_scoped: [{ display_name: "Fable", utilization: 39, resets_at: "2026-11-19T22:59:59.623000+00:00" }]`.
+  So the 7-day percent **and** the Fable window are both there. `rate_limits` also carries about 25 more keys that are
+  not in `sdk.d.ts` (code names, all `null`, plus empty objects `limits`, `spend`, `seven_day_breakdown`,
+  `weekly_scoped_shares`, and `member_dashboard_available: false`). `extra_usage` keys: `is_enabled`, `monthly_limit`,
+  `used_credits`, `utilization`, `currency`, `decimal_places`, `disabled_reason`, `user_disabled`,
+  `spend_limit_reached`, `credits_ever_enabled`, `daily`, `weekly`.
+- **Unit: percent 0 to 100** (61, not 0.61), as `sdk.d.ts` says. The adapter divides by 100.
+- **`resets_at` jitters by under one second between calls** (`22:59:59.62`, `22:59:59.78`, `23:00:00.43` in three
+  calls). The stream's `rate_limit_event` gave `resetsAt: 1795129200` (`23:00:00Z`). The adapter rounds the ISO time
+  to the nearest second, so samples of one window share one `resetsAt`.
+- **P2 (unit against a `rate_limit_event`): inconclusive.** The only `seven_day` event in the run had
+  `status: "allowed"` and no `utilization` (a number is given only near the limit). The reset matches after rounding.
+- **P3 (one-shot query):** the call made on the `result` message, inside the stream, works (251 ms, same windows).
+  The call after the stream has ended fails with `Query closed before response received`. The runner must start the
+  read on the `result` message, before the query closes; a one-shot run that closes at once can lose it (no reading,
+  no error for the run).
+- **P4 (manual, open):** in a direct session, a PreToolUse hook on `Agent` logs its stdin for one
+  `subagent_type: "fork"` call (record `tool_name`, `tool_input.subagent_type`, `transcript_path`); the hook prints
+  `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"probe"}}`
+  and the fork must not start; the hook logs `CLAUDE_CODE_ENTRYPOINT` and `NEO_WORKER` in a direct session and in a
+  Neo worker. Result: _not run yet._
+- **P5 (manual, optional, open):** a status line command logs its stdin; check for `rate_limits` and its shape.
+  Result: _not run yet._
