@@ -33,7 +33,8 @@ import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
 import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
 import { draftFolder, skillGateTick } from "./engine/skill-gate";
-import { LEARN_DEFAULTS } from "./engine/learn-cfg";
+import { ruleProbationTick } from "./engine/rule-probation";
+import { CORRECTIONS_DEFAULTS, LEARN_DEFAULTS } from "./engine/learn-cfg";
 import { createTargetList } from "./engine/memory-targets";
 import { repoTargets, runScan } from "./engine/producers/scan";
 import type { RepoTarget } from "./engine/history/repo-feed";
@@ -1009,6 +1010,18 @@ async function main(): Promise<void> {
           ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
+          // Corrections become checks (plan v2 L.3): an applied rule stays only when the golden set does not get worse.
+          ["learn.ruleProbation", () => ruleProbationTick({
+            cfg: () => cfg.corrections ?? CORRECTIONS_DEFAULTS, golden: goldenGate, ledger, now: Date.now,
+            removeRule: (key) => {
+              const removed = ledger.removeOperatorRule(key);
+              if (removed) {
+                ledger.recordEvent("policy_rule_changed", { data: { key, from: "operator", to: "none", by: "golden-check" } });
+                policyBoot.recompile();
+              }
+              return removed;
+            },
+          })],
           // The golden gate for skill drafts (plan v2 L.2): off unless `learn.skills.gate`; one batch or one verdict a pass.
           ["learn.skillGate", () => {
             if ((cfg.learn ?? LEARN_DEFAULTS).skills.gate === "off") return;

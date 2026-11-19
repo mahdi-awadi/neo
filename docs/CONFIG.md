@@ -679,6 +679,9 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.skills.dir` | `.neo/skills/proposed` | Where drafts go, relative to the project (kept out of git by the local exclude). |
 | `learn.skills.gate` | `off` | L.2, the golden gate: `observe` records what it would do (`skill_gate_observed`) and starts no batch; `on` runs the project's golden entries without and with the draft (candidate `skill:<project>:<slug>`), under the golden pace and token caps, then promotes or deletes. Won = the same or a higher pass rate AND fewer tokens per verified order. |
 | `learn.skills.liveDir` | `.claude/skills` | Where a won one-project skill goes live (not committed; kept out of git by the local exclude). A shared skill (`scope: shared`) raises one card; Neo never writes `~/.claude`. |
+| `corrections.minOrders` | `1` | L.3: a rule proposal needs corrections from at least this many separate orders (rows with no order do not count above 1). `1` = today's check. The plan's target is `2`. |
+| `corrections.goldenCheck` | `false` | L.3: an applied rule stays only when the golden set of its project does not get worse (runs under the live harness before and after the apply). Worse: a governor rule row is removed; a rule line or a check raises one `rule_golden_worse` item. |
+| `corrections.probationDays` | `14` | How long the golden check waits for runs on both sides; then the rule is recorded as unproven and kept. |
 
 ## Disk guard (`diskGuard`) — ADR-0068
 
