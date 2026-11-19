@@ -670,3 +670,63 @@ test("F7: the report reply names the run's own HEAD (a code lane's worktree), no
   ctl.resolve!(good);
   await wait();
 });
+
+// ADR-0115 P1b T13 (S6.1): no silent end in observe, and the contract line.
+const observeNoClaim = async (cfg: Partial<typeof DEFAULT_VERIFY_CFG>, end: RunResult = good) => {
+  const { root, head } = project();
+  const rig = fakeHub("observe", head, cfg);
+  const { d, replies } = makeDeps({ verify: rig.hub });
+  const { ctl, start } = drivenStart();
+  await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, hooks: { onEnd: () => {} } });
+  await wait();
+  await finishTurn(ctl);
+  ctl.resolve!(end);
+  await wait(60);
+  return { replies, d, id: ctl.order!.id };
+};
+
+test("S6.1 observe + knob: result line and dispatcher report say 'report: none — unreported'; no 🔎 line for it", async () => {
+  const r = await observeNoClaim({ observeUnreportedLine: true });
+  const result = r.replies.find((x) => x.text.startsWith("proj finished:"))!;
+  expect(result.text).toBe("proj finished: all done\nreport: none — unreported");
+  expect(r.d.ledger.pendingDispatcherReports()[0]?.text ?? "").toContain("report: none — unreported");
+  expect(r.replies.filter((x) => x.text.includes("🔎"))).toHaveLength(0);
+  expect(r.d.ledger.orderFacts(r.id)).toMatchObject({ verdict: "unreported" });
+});
+
+test("S6.1 knob off: byte-identical output (the result line alone, then the 🔎 line)", async () => {
+  const r = await observeNoClaim({});
+  expect(r.replies.find((x) => x.text.startsWith("proj finished:"))!.text).toBe("proj finished: all done");
+  expect(r.d.ledger.pendingDispatcherReports()[0]?.text ?? "").not.toContain("report: none");
+  const lines = r.replies.filter((x) => x.text.includes("🔎"));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]!.text).toContain("claimed nothing; Neo's check: unreported");
+});
+
+test("S6.1 a cut run names its failure", async () => {
+  const r = await observeNoClaim({ observeUnreportedLine: true }, { ...good, ok: false, summary: "boom" });
+  const result = r.replies.find((x) => x.text.startsWith("proj:"))!;
+  expect(result.text).toMatch(/\nreport: none — unreported \(run cut: [a-z_:]+\)$/);
+  expect(r.replies.filter((x) => x.text.includes("🔎"))).toHaveLength(0);
+});
+
+test("ADR-0115 the contract line is in the brief only with the rule on for the order's size", async () => {
+  const brief = async (cfg: Partial<typeof DEFAULT_VERIFY_CFG>, size?: "quick" | "standard" | "big") => {
+    const { root, head } = project();
+    const rig = fakeHub("observe", head, cfg);
+    const { d } = makeDeps({ verify: rig.hub });
+    const { ctl, start } = drivenStart();
+    await dispatchToProject("proj", "build it", d, 1, { start: start as never, root, todoId: 7, ...(size ? { size } : {}) });
+    await wait();
+    const task = ctl.order!.task;
+    ctl.resolve!(good);
+    await wait();
+    return task;
+  };
+  const LINE = "Call `acceptance` first, before any code edit.";
+  const on = { acceptance: { ...DEFAULT_VERIFY_CFG.acceptance, workerItems: true, minSize: "standard" as const } };
+  expect(await brief(on, "standard")).toContain(LINE);
+  expect(await brief(on, "big")).toContain(LINE);
+  expect(await brief(on, "quick")).not.toContain(LINE);
+  expect(await brief({}, "standard")).not.toContain(LINE);
+});

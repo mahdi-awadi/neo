@@ -194,3 +194,15 @@ test("W1 section unchanged without tester items; a tester item reads 'Neo's test
   const withT = verificationSection({ ...base, required: ["checks", "acceptance"], acceptance: [{ id: "a1", text: "page loads", kind: "required-tester" }] });
   expect(withT).toContain("a1 (Neo's tester checks): page loads");
 });
+
+test("ADR-0115 P1b T13: the contract line only with the rule; section ≤ 900 + one line", () => {
+  const LINE = "- Call `acceptance` first, before any code edit.";
+  const full = { ...base, workKind: "migration" as const, frozen: frozen({ heldOut: true }), required: ["checks", "review", "captures", "migration", "heldout"] as never };
+  const plain = verificationSection(full);
+  const withLine = verificationSection({ ...full, contract: true });
+  expect(plain).not.toContain(LINE);
+  expect(verificationSection({ ...full, contract: false })).toBe(plain);
+  expect(withLine).toContain(LINE);
+  expect(withLine.length).toBe(plain.length + LINE.length + 1);
+  expect(withLine.length).toBeLessThanOrEqual(900 + LINE.length + 1);
+});

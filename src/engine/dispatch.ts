@@ -1840,6 +1840,11 @@ export async function dispatchToProject(
     const verbatimCfg = deps.verbatimOrder ?? DEFAULT_VERBATIM_ORDER_CFG;
     const operatorWords = verbatimCfg.enabled && replyChat !== CUSTOMER_CHAT && cause && !cause.engine ? operatorMessageAmong(deps.ledger, [cause.msgId]) : undefined;
     const verbatim = operatorWords ? verbatimSection(operatorWords.content, verbatimCfg.maxChars) : undefined;
+    /** ADR-0115 decision 4: the done-contract rule is on for this order (its size at or above `acceptance.minSize`). */
+    const contractRuleOn = (vcfg: VerifyCfg): boolean => {
+      const m = acceptanceFor(vcfg, verifyProject).minSize;
+      return m !== "off" && ORDER_SIZES.indexOf(size) >= ORDER_SIZES.indexOf(m);
+    };
     /** The verification section and the trailers: one part of the brief, after the verbatim words. */
     const sections: string[] = [];
     if (verifying && verifyHub && verifyOn) {
@@ -1865,6 +1870,7 @@ export async function dispatchToProject(
           mode: verifyMode as "observe" | "enforce", workKind, frozen,
           required: [...required].sort(),
           run: order.id.slice(0, 8), acceptance,
+          ...(contractRuleOn(vcfg) ? { contract: true } : {}),
           locales: frozen.kind === "frozen" && frozen.policy.locales.length > 0 ? frozen.policy.locales : vcfg.captureLocales,
           ...(bugOn ? { bug: {
             testGlobs: bugTestGlobs,
@@ -2773,7 +2779,11 @@ export async function dispatchToProject(
     const verdictText = todoVerdict ? verdictLine({ verdict: todoVerdict.verdict, reason: todoVerdict.reason, ...(claimNow ? { claim: claimNow.status } : {}), ...(vEnd?.headSha ? { headSha: vEnd.headSha } : {}) }, "enforce") : undefined;
     const lintText = todoVerdict && vEnd?.last ? lintLine(vEnd.last.findings, (deps.verify?.cfg() ?? DEFAULT_VERIFY_CFG).lintLineMax) : undefined;
     /** The enforce lines under the result: the verdict, then the lint findings. The dispatcher report carries them too. */
-    const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : "";
+    // ADR-0115 1.6 no silent end: in observe, a settled or cut run with no claim says so under its result line.
+    const silentEnd = verifying && verifyMode === "observe" && !!finish && !claimNow && (runEnd.kind === "settled" || runEnd.kind === "cut") &&
+      (deps.verify?.cfg() ?? DEFAULT_VERIFY_CFG).observeUnreportedLine === true;
+    const unreportedText = silentEnd ? `report: none — unreported${runEnd.kind === "cut" ? ` (run cut: ${runEnd.failure ?? "error"})` : ""}` : undefined;
+    const verifyTail = verdictText ? `\n${verdictText}${lintText ? `\n${lintText}` : ""}` : unreportedText ? `\n${unreportedText}` : "";
     const badVerdict = !!todoVerdict && BAD_VERDICTS.includes(todoVerdict.verdict);
     // The run is over: every brief delivered into it is answered (spec §5). Read before the entry
     // may be removed below.
@@ -2945,6 +2955,8 @@ export async function dispatchToProject(
           verdict: o.verdict.verdict, verdictReason: o.verdict.reason,
           ...(o.last ? { headSha: o.last.headSha } : {}), ...(o.last?.id !== undefined ? { verificationId: o.last.id } : {}),
         });
+        // The result line already said "report: none — unreported" (ADR-0115 1.6): no second line for the same fact.
+        if (silentEnd && o.verdict.verdict === "unreported" && !vEnd.claim) return;
         const text = verdictLine({ verdict: o.verdict.verdict, reason: o.verdict.reason, ...(vEnd.claim ? { claim: vEnd.claim.status } : {}), ...(o.last ? { headSha: o.last.headSha } : {}) }, "observe");
         if (text) await say(`🔎 ${name}${todoId !== undefined ? ` #${todoId}` : ""}: ${text}`, undefined, { cause });
       })();

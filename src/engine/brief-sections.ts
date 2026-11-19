@@ -50,6 +50,8 @@ export interface VerificationSectionInput {
   locales: string[];
   /** W2 (spec §6.3): set for bug-flow orders only; without it the section is W1's, byte for byte. */
   bug?: BugSectionInput;
+  /** ADR-0115 1.7: the done-contract rule is on for this order: one line asks for `acceptance` first. */
+  contract?: boolean;
 }
 
 export interface BugSectionInput {
@@ -109,6 +111,7 @@ export function verificationSection(i: VerificationSectionInput): string {
     "- End by calling `report` once: `ready` when committed and checked; `blocked`, `failed`, `dropped` or `handback` with the reason; `no_change_needed` with evidence.",
     "- Never weaken a test, a check or its config to pass. A change to the checks' files counts only after the operator accepts it.",
   ];
+  if (i.contract) lines.push("- Call `acceptance` first, before any code edit.");
   if (i.bug) lines.push(...bugLines(i, i.bug));
   if (i.required.includes("captures")) {
     lines.push(

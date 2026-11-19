@@ -194,7 +194,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** T4, T9, T11.
 
 ### T13 — Observe unreported line and the contract line (D)
-- [ ] **Goal:** spec §6 1.6 result line; one verification-section line when the contract rule is on for the order.
+- [x] **Goal:** spec §6 1.6 result line; one verification-section line when the contract rule is on for the order.
 - **Owns:** `src/engine/dispatch.ts` (end lines near `:2611-2652` and the 🔎 line near `:2824`),
   `src/engine/brief-sections.ts` (`VerificationSectionInput.contract?`), `tests/dispatch-verify.test.ts`,
   `tests/brief-sections.test.ts`.
