@@ -7,7 +7,7 @@
 import type { NeoConfig } from "../config";
 import { CLAUDE_CODE_HARNESS, claudeCodeHarness, cliVersion, runClaudeCode, type ModelFor } from "./claude-code-harness";
 import { currentClaudeAuth, requireClaudeApiKey } from "./claude-auth";
-import { HERMES_HARNESS, apiModelId, hermesBlocked, hermesHarness, hermesSpent, inspectImageSync, runHermes } from "./hermes-harness";
+import { HERMES_HARNESS, apiModelId, hermesBlocked, hermesHarness, hermesWeek, inspectImageSync, runHermes } from "./hermes-harness";
 import { sandboxMissing } from "./customer-session";
 import type { DispatchDeps } from "./dispatch";
 import { applyCandidate, harnessCfgHash } from "./efficiency-boot";
@@ -102,7 +102,7 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
     },
     run: (e, clone, run) => (hs.run ?? runHermes)(e, clone, run, {
       cfg: d.replay().hermes, model: claudeCodeModel, apiKey: hermesKey, keyEnv: currentClaudeAuth().apiKeyEnv, now: Date.now,
-      spentThisWeek: (cohort) => hermesSpent(d.ledger.replayRunsByHarness?.(cohort) ?? [], Date.now() - WEEK_MS),
+      spentThisWeek: (cohort) => hermesWeek(d.ledger.replayRunsByHarness?.(cohort) ?? [], Date.now() - WEEK_MS),
       denyAlso: () => [d.verify.cfg().heldOut.root],
     }),
   };

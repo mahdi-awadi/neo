@@ -26,7 +26,8 @@ import { join, relative, resolve, isAbsolute } from "node:path";
 import { COMMIT_LINE } from "./claude-code-harness";
 import { HERMES_HARNESS, type HermesCfg } from "./efficiency-cfg";
 import type { GoldenEntry } from "./golden";
-export { hermesSpent } from "./golden-loop";
+import { hermesCapHold, type HermesWeek } from "./golden-loop";
+export { hermesWeek } from "./golden-loop";
 import type { OrderSize } from "./order-size";
 import type { ReplayOutcome } from "./replay";
 import { runCommand, runCommandBaseEnv, type RunCommandOpts, type RunCommandResult } from "./run-command";
@@ -82,6 +83,8 @@ const hardening = (cfgMemMb: number, pids: number, cpus: number): string[] => [
   "--pull", "never", "--init",
   "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
   "--read-only",
+  // The base image declares VOLUME /opt/data: a tmpfs there means no anonymous volume is ever created.
+  "--tmpfs", "/opt/data:rw,size=16m,mode=0700",
   "--memory", `${cfgMemMb}m`, "--memory-swap", `${cfgMemMb}m`,
   "--pids-limit", String(pids), "--cpus", String(cpus),
 ];
@@ -108,6 +111,8 @@ export function agentArgs(cfg: Pick<HermesCfg, "docker" | "memoryMb" | "pids" | 
     "-v", `${r.clone}:/work`, "-v", `${r.out}:/out`, "-w", "/work",
     "-e", "HOME=/tmp", "-e", "HERMES_HOME=/tmp/hermes-home", "-e", "HERMES_WRITE_SAFE_ROOT=/tmp",
     "-e", `HTTPS_PROXY=${proxy}`, "-e", `https_proxy=${proxy}`, "-e", `HTTP_PROXY=${proxy}`, "-e", `http_proxy=${proxy}`,
+    // Local calls (a test server the agent starts) never go to the proxy, which would refuse them.
+    "-e", "NO_PROXY=localhost,127.0.0.1,::1", "-e", "no_proxy=localhost,127.0.0.1,::1",
     ...Object.entries(GIT_IDENTITY).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
     // By name only: docker reads the value from its own env, so it is on no argv.
     "-e", KEY_ENV_IN_CONTAINER,
@@ -178,8 +183,8 @@ export interface HermesRunDeps {
   apiKey: () => string | undefined;
   /** The env name the key is read from (for the message). */
   keyEnv: string;
-  /** Tokens Hermes runs of this cohort spent in the last 7 days. */
-  spentThisWeek: (cohort: string) => number;
+  /** The cohort's Hermes runs of the last 7 days: tokens, and runs of unknown spend. */
+  spentThisWeek: (cohort: string) => HermesWeek;
   /** More roots the run may never see (the held-out overlay store). */
   denyAlso: () => string[];
   now: () => number;
@@ -203,12 +208,10 @@ const firstLine = (s: string): string => s.trim().split("\n").filter((l) => !/ou
 const notStarted = (why: string): ReplayOutcome => ({ state: "failed", detail: `not started: ${why}` });
 
 /** Why Hermes cannot run before any container exists (key, cap); undefined = it may. Also used by `harness()`. */
-export function hermesBlocked(cfg: HermesCfg, hasKey: boolean, keyEnv: string, spent?: number): string | undefined {
+export function hermesBlocked(cfg: HermesCfg, hasKey: boolean, keyEnv: string, week?: HermesWeek): string | undefined {
   if (!cfg.enabled) return "replay.hermes is off (set replay.hermes.enabled)";
   if (!hasKey) return `unavailable: ${keyEnv} is not set (Hermes runs on API credits only; it never uses the subscription)`;
-  if (cfg.weekTokens <= 0) return "the Hermes week cap is 0 (set replay.hermes.weekTokens)";
-  if (spent !== undefined && spent >= cfg.weekTokens) return `the Hermes week cap is spent (${spent} of ${cfg.weekTokens} tokens in 7 days)`;
-  return undefined;
+  return hermesCapHold(cfg.weekTokens, week);
 }
 
 /** One Hermes run in `clone`. Never throws. `failed` = it did not run (never graded); `done` = graded. */
@@ -285,7 +288,7 @@ export async function runHermes(e: GoldenEntry, clone: { path: string; fence: st
     return { state: "failed", detail: `the harness failed: ${err instanceof Error ? err.message : String(err)}` };
   } finally {
     // Killing the docker client never stops a container: remove all three by name, every time.
-    for (const argv of [[d.cfg.docker, "rm", "-f", names.agent, names.proxy], [d.cfg.docker, "network", "rm", names.network]]) {
+    for (const argv of [[d.cfg.docker, "rm", "-f", "-v", names.agent, names.proxy], [d.cfg.docker, "network", "rm", names.network]]) {
       try { await step(argv); } catch { /* best effort; the names are unique per run */ }
     }
     if (handedOver && owner) {

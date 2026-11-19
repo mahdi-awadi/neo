@@ -124,19 +124,33 @@ export async function goldenReplayGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGa
 // Hermes runs in 7 days (API credits, so no subscription pace check). A missing key, image or model is a quiet skip
 // with the reason (the harness says it); the cap is asked again before each run.
 
-/** Tokens of Hermes runs (harness sha `hermes-…`) started since `since`. */
-export function hermesSpent(runs: Array<{ harnessSha: string; startedAt?: number; tokens?: number }>, since: number): number {
-  return runs.filter((r) => r.harnessSha.startsWith(`${HERMES_HARNESS}-`) && (r.startedAt ?? 0) >= since).reduce((a, r) => a + (r.tokens ?? 0), 0);
+/** Hermes runs (harness sha `hermes-…`) started since `since`: their tokens, and how many ended with no token count
+ *  (a timed-out run: its spend is unknown). */
+export interface HermesWeek { tokens: number; unknown: number }
+export function hermesWeek(runs: Array<{ harnessSha: string; state?: string; startedAt?: number; tokens?: number }>, since: number): HermesWeek {
+  const mine = runs.filter((r) => r.harnessSha.startsWith(`${HERMES_HARNESS}-`) && (r.startedAt ?? 0) >= since);
+  return {
+    tokens: mine.reduce((a, r) => a + (r.tokens ?? 0), 0),
+    unknown: mine.filter((r) => r.tokens === undefined && (r.state === "done" || r.state === "unavailable")).length,
+  };
 }
 
-/** The Hermes week cap: above 0, and the spend of the cohort's Hermes runs in 7 days under it. */
+/** Why the Hermes week cap holds, or undefined: a cap of 0, a spent cap, or a run of unknown spend in the window
+ *  (fail closed: a timed-out run's tokens are not known, so the cap cannot be trusted until it leaves the window). */
+export function hermesCapHold(weekTokens: number, w: HermesWeek | undefined): string | undefined {
+  if (weekTokens <= 0) return "the Hermes week cap is 0 (set replay.hermes.weekTokens)";
+  if (!w) return undefined;
+  if (w.unknown > 0) return `${w.unknown} Hermes ${w.unknown === 1 ? "run" : "runs"} in the last 7 days timed out with unknown spend (check the API console; the cap holds until ${w.unknown === 1 ? "it leaves" : "they leave"} the window)`;
+  if (w.tokens >= weekTokens) return `the Hermes week cap is spent (${w.tokens} of ${weekTokens} tokens in 7 days)`;
+  return undefined;
+}
+
+/** The Hermes week cap over the cohort's Hermes runs of the last 7 days. */
 export function hermesBudget(d: GoldenGateDeps): Answer {
   const h = d.replay().hermes;
-  if (h.weekTokens <= 0) return { ok: false, reason: "the Hermes week cap is 0 (set replay.hermes.weekTokens)" };
-  const spent = hermesSpent(d.ledger.replayRunsByHarness(d.replay().golden.cohort), d.now() - WEEK_MS);
-  return spent >= h.weekTokens
-    ? { ok: false, reason: `the Hermes week cap is spent (${spent} of ${h.weekTokens} tokens in 7 days)` }
-    : { ok: true, reason: `under the Hermes week cap (${spent} of ${h.weekTokens})` };
+  const w = hermesWeek(d.ledger.replayRunsByHarness(d.replay().golden.cohort), d.now() - WEEK_MS);
+  const hold = hermesCapHold(h.weekTokens, w);
+  return hold ? { ok: false, reason: hold } : { ok: true, reason: `under the Hermes week cap (${w.tokens} of ${h.weekTokens})` };
 }
 
 export async function hermesRaceGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGateDeps): Promise<GateResult> {

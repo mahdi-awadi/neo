@@ -323,6 +323,11 @@ describe("the weekly Hermes race (ADR-0123)", () => {
     expect(w.started[0]!.opts!.allowNext!()).toEqual({ ok: true, reason: expect.stringContaining("400 of 1000") });
     spendRun(w, HSHA, T0 - 1, 600);
     expect(hermesBudget(w.deps)).toEqual({ ok: false, reason: expect.stringContaining("spent (1000 of 1000") });
+    // A timed-out Hermes run (no token count) holds the cap: its spend is unknown (fail closed).
+    const w2 = hworld(hon());
+    const id = w2.ledger.startReplayRun({ batch: "b", cohort: "golden-v1", todoId: 1, label: "bug", harnessSha: HSHA, harnessCfg: CFG, startedAt: T0 - DAY });
+    w2.ledger.endReplayRun(id, { state: "unavailable", endedAt: T0 - DAY, detail: "timed out after 60 min (tokens unknown)" });
+    expect(hermesBudget(w2.deps)).toEqual({ ok: false, reason: expect.stringContaining("timed out with unknown spend") });
     expect(await hermesRaceGate(HLOOP, LIVE, w.deps)).toEqual({ fire: false, detail: expect.stringContaining("held") });
   });
 

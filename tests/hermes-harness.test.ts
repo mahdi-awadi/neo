@@ -9,7 +9,7 @@ import { COMMIT_LINE } from "../src/engine/claude-code-harness";
 import { HERMES_DEFAULTS, readHermesCfg, readReplayCfg, type HermesCfg } from "../src/engine/efficiency-cfg";
 import type { GoldenEntry } from "../src/engine/golden";
 import {
-  HERMES_HARNESS, HERMES_UID, KEY_ENV_IN_CONTAINER, agentArgs, apiModelId, fenceProblem, hermesBlocked, hermesHarness, hermesSpent,
+  HERMES_HARNESS, HERMES_UID, KEY_ENV_IN_CONTAINER, agentArgs, apiModelId, fenceProblem, hermesBlocked, hermesHarness, hermesWeek,
   parseImageInspect, parseStreamResult, proxyArgs, runHermes, runNames, type Docker, type HermesRunDeps,
 } from "../src/engine/hermes-harness";
 import type { RunCommandResult } from "../src/engine/run-command";
@@ -56,7 +56,7 @@ function world(o: { agent?: Partial<RunCommandResult>; inspect?: Partial<RunComm
   };
   const deps: HermesRunDeps = {
     cfg: cfg(o.c), model: () => ({ model: "sonnet", effort: "high" }), apiKey: () => KEY, keyEnv: "NEO_CLAUDE_API_KEY",
-    spentThisWeek: () => 0, denyAlso: () => ["/srv/heldout"], now: () => 0, docker, getuid: () => 0,
+    spentThisWeek: () => ({ tokens: 0, unknown: 0 }), denyAlso: () => ["/srv/heldout"], now: () => 0, docker, getuid: () => 0,
     chown: (p, u, g) => void chowns.push([p, u, g]), ...o.over,
   };
   return { clone, calls, chowns, deps, run: () => runHermes(entry(), { path: clone, fence: ["/srv/live/fx"] }, { runId: 7, batch: "g-1" }, deps) };
@@ -118,7 +118,7 @@ describe("command lines", () => {
     const a = agentArgs(cfg(), { image: IMAGE_ID, names, clone: "/r/clone", out: "/tmp/out", model: "claude-sonnet-4-6", effort: "high" });
     const s = a.join(" ");
     expect(a.slice(0, 3)).toEqual(["docker", "run", "--rm"]);
-    for (const part of ["--network neo-hermes-r7-abcd1234-net", `--user ${HERMES_UID}:${HERMES_UID}`, "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pull never", "--memory 4096m", "--memory-swap 4096m", "--pids-limit 512", "--cpus 2", "-v /r/clone:/work", "-v /tmp/out:/out", "-w /work"]) expect(s).toContain(part);
+    for (const part of ["--network neo-hermes-r7-abcd1234-net", `--user ${HERMES_UID}:${HERMES_UID}`, "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pull never", "--memory 4096m", "--memory-swap 4096m", "--pids-limit 512", "--cpus 2", "-v /r/clone:/work", "-v /tmp/out:/out", "-w /work", "--tmpfs /opt/data:", "NO_PROXY=localhost,127.0.0.1,::1"]) expect(s).toContain(part);
     expect(a.filter((x) => x === "-v").length).toBe(2);
     expect(s).not.toMatch(/docker\.sock|\.hermes|\.claude/);
     expect(a[a.indexOf(KEY_ENV_IN_CONTAINER) - 1]).toBe("-e");
@@ -160,8 +160,12 @@ describe("parsing", () => {
     expect(parseImageInspect(INSPECT)).toEqual({ id: IMAGE_ID, version: "0.23.2" });
     expect(parseImageInspect(JSON.stringify([{ Id: IMAGE_ID, Config: { Labels: {} } }]))).toEqual({ error: expect.stringContaining("label") });
   });
-  test("week spend counts only hermes runs since the cut", () => {
-    expect(hermesSpent([{ harnessSha: "hermes-0_23_2", startedAt: 10, tokens: 5 }, { harnessSha: "hermes-0_23_2", startedAt: 1, tokens: 7 }, { harnessSha: "cc-2_1_3", startedAt: 10, tokens: 9 }, { harnessSha: "abc", startedAt: 10, tokens: 9 }], 5)).toBe(5);
+  test("week spend counts only hermes runs since the cut; a finished run with no tokens is unknown spend", () => {
+    expect(hermesWeek([
+      { harnessSha: "hermes-0_23_2", state: "unavailable", startedAt: 10, tokens: 5 }, { harnessSha: "hermes-0_23_2", startedAt: 1, tokens: 7 },
+      { harnessSha: "cc-2_1_3", startedAt: 10, tokens: 9 }, { harnessSha: "abc", startedAt: 10, tokens: 9 },
+      { harnessSha: "hermes-0_23_2", state: "unavailable", startedAt: 10 }, { harnessSha: "hermes-0_23_2", state: "failed", startedAt: 10 },
+    ], 5)).toEqual({ tokens: 5, unknown: 1 });
   });
 });
 
@@ -175,8 +179,9 @@ describe("a run", () => {
   test("off, a zero cap or a spent cap = not started", async () => {
     expect((await world({ c: { enabled: false } }).run()).detail).toContain("replay.hermes is off");
     expect((await world({ c: { weekTokens: 0 } }).run()).detail).toContain("week cap is 0");
-    expect((await world({ over: { spentThisWeek: () => 1_000_000 } }).run()).detail).toContain("week cap is spent");
-    expect(hermesBlocked(cfg(), true, "K", 0)).toBeUndefined();
+    expect((await world({ over: { spentThisWeek: () => ({ tokens: 1_000_000, unknown: 0 }) } }).run()).detail).toContain("week cap is spent");
+    expect((await world({ over: { spentThisWeek: () => ({ tokens: 0, unknown: 1 }) } }).run()).detail).toContain("timed out with unknown spend");
+    expect(hermesBlocked(cfg(), true, "K", { tokens: 0, unknown: 0 })).toBeUndefined();
   });
   test("an alias with no model id or an unbuilt image = not started", async () => {
     expect((await world({ over: { model: () => ({ model: "opus" }) } }).run()).detail).toContain("replay.hermes.models.opus");
@@ -188,13 +193,14 @@ describe("a run", () => {
     expect(o).toEqual({ state: "done", tokens: 155, interventions: 0, minutes: 0, detail: expect.stringContaining("golden grade decides") });
     const subs = w.calls.map((c) => c.argv.slice(1, 3).join(" "));
     expect(subs).toEqual(["image inspect", "network create", "run -d", "network connect", "run --rm", "rm -f", "network rm"]);
+    expect(w.calls[5]!.argv).toContain("-v"); // anonymous volumes go with the containers
     const agent = w.calls[4]!;
     expect(agent.env).toEqual({ [KEY_ENV_IN_CONTAINER]: KEY });
     expect(agent.brief).toBe(`fix the sum function\n\n${COMMIT_LINE}`);
     for (const c of w.calls) expect(c.argv.join(" ")).not.toContain(KEY);
     for (const c of w.calls.filter((x) => x !== agent)) expect(c.env).toBeUndefined();
     expect(w.calls[1]!.argv).toContain("--internal");
-    const names = w.calls[5]!.argv.slice(3);
+    const names = w.calls[5]!.argv.slice(4);
     expect(names).toEqual([agent.argv[agent.argv.indexOf("--name") + 1], w.calls[2]!.argv[w.calls[2]!.argv.indexOf("--name") + 1]]);
     // Handed to UID 10000 for the run, then back to the owner.
     expect(w.chowns[0]).toEqual([w.clone, HERMES_UID, HERMES_UID]);
@@ -234,7 +240,10 @@ describe("the image files", () => {
     expect(d).toMatch(/^FROM nousresearch\/hermes-agent:v0\.23\.2@sha256:[0-9a-f]{64}$/m);
     expect(d).toContain('neo.hermes.version="0.23.2"');
     expect(d).toMatch(/^USER 10000:10000$/m);
-    expect(d.match(/^FROM /gm)!.length).toBe(1);
+    // Every stage is pinned by digest (the base and the Bun stage).
+    const froms = d.match(/^FROM .*$/gm)!;
+    expect(froms.length).toBe(2);
+    for (const f of froms) expect(f).toMatch(/@sha256:[0-9a-f]{64}( AS \w+)?$/);
   });
   test("the egress proxy refuses anything but CONNECT to the allow list", () => {
     mkdirSync(tmpdir(), { recursive: true });
