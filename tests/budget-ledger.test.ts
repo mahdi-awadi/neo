@@ -127,7 +127,7 @@ describe("ledger meter: window guard (A.10)", () => {
     expect(m.hold(NOW)).toMatchObject({ type: "seven_day_opus", share: 0.95 });
   });
   test("observe never holds and reports once per (type, reset)", () => {
-    const seen: Array<Extract<Hold, { kind: "window" }>> = [];
+    const seen: Array<Extract<Hold, { kind: "window" | "pace" }>> = [];
     let reset = FUTURE_S;
     const m = make({ guard: () => "observe", limits: () => limits(0.9, reset), onWouldHold: (h) => seen.push(h) });
     expect(m.shouldThrottleBackground(NOW)).toBe(false);

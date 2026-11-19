@@ -15,6 +15,8 @@
 // nothing. The in-memory meter below is the test double and the bot's default parameter; only it has `note`.
 
 import { ltrIsolate } from "./bidi";
+import { dayKey } from "./local-day";
+import { overPace, type Pace } from "./pace";
 import { utilizationShare, type RateLimitInfo } from "./usage";
 
 export interface Meter {
@@ -117,9 +119,12 @@ export type Hold =
   | { kind: "budget"; spentUsd: number; allowanceUsd: number }
   | { kind: "window"; type: string; share: number; /** epoch SECONDS, as the SDK reports it */ resetsAt: number }
   /** The spend journal cannot be trusted, so the window's spend is unknown: it could not be read, or bookings keep failing. */
-  | { kind: "journal"; failure: "read" | "write" };
+  | { kind: "journal"; failure: "read" | "write" }
+  /** ADR-0113 §7: a window is over pace — its share is above the elapsed part plus the slack. */
+  | { kind: "pace"; type: string; share: number; elapsed: number; /** epoch SECONDS */ resetsAt: number };
 
 export type WindowHold = Extract<Hold, { kind: "window" }>;
+export type PaceHold = Extract<Hold, { kind: "pace" }>;
 export type WindowGuardSetting = "off" | "observe" | "enforce";
 
 /**
@@ -136,7 +141,11 @@ export function createLedgerMeter(o: {
   windowMs: number;
   guard: () => WindowGuardSetting;
   limits: () => RateLimitInfo[];
-  onWouldHold?: (h: WindowHold) => void;
+  onWouldHold?: (h: WindowHold | PaceHold) => void;
+  /** ADR-0113 §7: the weekly pace rule, checked after the budget and the window line. Absent = no pace rule. */
+  pace?: () => { mode: WindowGuardSetting; slack: number; windows: readonly string[]; facts(type: string, now: number): Pace | undefined };
+  /** A pace window's share is missing or stale: called once per outage (the rule then holds nothing). */
+  onPaceUnknown?: (type: string) => void;
   onError?: (e: unknown) => void;
   /** True while bookings keep failing (the spend book's count of failures in a row is at its limit): the journal is
    *  then stale, so background work is held (fail closed). Absent = never. */
@@ -205,12 +214,65 @@ export function createLedgerMeter(o: {
     return worst;
   }
 
+  const paceReported = new Set<string>();
+  const paceOutage = new Set<string>();
+  const quietly = (fn: () => void): void => {
+    try {
+      fn();
+    } catch {
+      // reporting must never break the guard
+    }
+  };
+
+  /** The pace rule: `observe` records once per window, reset and local day; `enforce` holds. A missing or stale share
+   *  holds nothing (fail open: the USD budget still bounds background work) and is reported once per outage. */
+  function paceHold(now: number): PaceHold | undefined {
+    let p: ReturnType<NonNullable<typeof o.pace>> | undefined;
+    try {
+      p = o.pace?.();
+    } catch {
+      return undefined;
+    }
+    if (!p || p.mode === "off") return undefined;
+    let worst: PaceHold | undefined;
+    for (const type of p.windows) {
+      let f: Pace | undefined;
+      try {
+        f = p.facts(type, now);
+      } catch {
+        f = undefined;
+      }
+      if (!f) {
+        if (!paceOutage.has(type)) {
+          paceOutage.add(type);
+          quietly(() => o.onPaceUnknown?.(type));
+        }
+        continue;
+      }
+      paceOutage.delete(type);
+      if (!overPace(f, p.slack)) continue;
+      const h: PaceHold = { kind: "pace", type, share: f.share, elapsed: f.elapsed, resetsAt: f.resetsAt };
+      if (!worst || h.share - h.elapsed > worst.share - worst.elapsed) worst = h;
+    }
+    if (!worst) return undefined;
+    if (p.mode === "observe") {
+      const key = `${worst.type}:${worst.resetsAt}:${dayKey(now)}`;
+      if (!paceReported.has(key)) {
+        paceReported.add(key);
+        const seen = worst;
+        quietly(() => o.onWouldHold?.(seen));
+      }
+      return undefined;
+    }
+    return worst;
+  }
+
   function hold(now: number = clock()): Hold | undefined {
     const { usd, failed } = read(now);
     if (failed) return { kind: "journal", failure: "read" };
     if (safely(o.bookingFailing)) return { kind: "journal", failure: "write" };
     if (usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
-    return windowHold(now);
+    return windowHold(now) ?? paceHold(now);
   }
 
   return {
@@ -230,6 +292,15 @@ export function holdMessage(h: Hold): string {
       `⏸ Background work is on hold — the spend journal could not be ${h.failure === "read" ? "read" : "written"}, ` +
       `so the engine cannot tell how much of the window is spent. This dispatch was NOT queued; re-send it once ` +
       `the journal works again, or open the project yourself with /open — your own turns are never held.`
+    );
+  }
+  if (h.kind === "pace") {
+    return (
+      `⏸ Background work is on hold — the ${h.type} window is ahead of pace: ${ltrIsolate(`${Math.round(h.share * 100)}%`)} used ` +
+      `with ${ltrIsolate(`${Math.round(h.elapsed * 100)}%`)} of the window elapsed. It resets at ` +
+      `${ltrIsolate(new Date(h.resetsAt * 1000).toISOString())}. This dispatch was NOT queued; re-send it once the window ` +
+      `is back on pace, or open the project yourself with /open — your own turns are never held. Set \`spend.paceGuard\` ` +
+      `to "observe" or "off" to stop this hold.`
     );
   }
   return (

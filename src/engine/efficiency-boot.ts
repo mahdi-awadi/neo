@@ -15,6 +15,9 @@ import { dayKey } from "./local-day";
 import { branchOf, git, headOf, uncommittedFrom, type GitRunner } from "./git-read";
 import type { Ledger } from "./ledger";
 import { configureRateLimitSamples, configureSpend, createSpendBook, ledgerRateLimitSink, type SpendBook, type SpendLedger } from "./spend-book";
+import { createPaceSignal, currentPace, type Pace } from "./pace";
+import { configurePlanUsage } from "./plan-usage";
+import { USAGE_DEFAULTS, type UsageCfg } from "./usage-cfg";
 import { setRateLimitSampleEveryMs } from "./session-runner";
 import { pruneArchives, type ArchiveCtx, type ArchiveDeps, type TaskFacts } from "./transcript-archive";
 import type { UsageMeter } from "./usage";
@@ -34,29 +37,42 @@ export interface EfficiencyWiring {
   replay?: ReplayCommandDeps;
 }
 
-export type BootLedger = SpendLedger & Pick<Ledger, "latestRateLimitSamples" | "recordEvent" | "getMeta" | "setMeta">;
+export type BootLedger = SpendLedger & Pick<Ledger, "latestRateLimitSamples" | "latestRateLimitShares" | "listEvents" | "recordEvent" | "getMeta" | "setMeta">;
+
+/** The event of a pace window whose share is missing or stale (once per outage, ADR-0113 §7). */
+export const PACE_UNKNOWN_EVENT = "pace_unknown";
 
 export interface SpendBoot {
   book: SpendBook;
   meter: LedgerMeter;
   /** Epoch ms of the first boot with the journal; undefined when it could not be read. */
   since: number | undefined;
+  /** The pace of the pace windows and the model windows now (ADR-0113 §6): the views and the alerts read it. */
+  pace: (now: number) => Pace[];
+  /** The golden loop's `PaceSignal` (golden-loop.ts): pass it as `GoldenGateDeps.pace`. */
+  paceSignal: { paceAllowsBackground(now: number): { ok: boolean; reason: string } };
 }
 
 /** The sink, the journal meter and the seeded limits. `cfg` is read live, so a config reload moves the guard. */
 export function bootSpend(d: {
   ledger: BootLedger;
   usage: Pick<UsageMeter, "seed" | "rateLimits">;
-  cfg: () => { spend?: SpendCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number };
+  cfg: () => { spend?: SpendCfg; usage?: UsageCfg; budgetWindowUsd: number; subscriptionInteractiveReservePct: number; budgetWindowMs: number };
   now: () => number;
 }): SpendBoot {
   const cfg = d.cfg();
+  const usageCfg = (): UsageCfg => d.cfg().usage ?? USAGE_DEFAULTS;
+  faults.guard("usage.plan", () => configurePlanUsage(usageCfg().plan));
   const book = createSpendBook({ ledger: d.ledger, limits: () => d.usage.rateLimits(), now: d.now, ...(cfg.spend ? { holdAfter: cfg.spend.sinkFailureHold } : {}) });
   configureSpend(book);
   configureRateLimitSamples(ledgerRateLimitSink(d.ledger));
   const sampleEveryMs = cfg.spend?.rateLimitSampleEveryMs;
   if (sampleEveryMs !== undefined) setRateLimitSampleEveryMs(sampleEveryMs);
   faults.guard("spend.seed", () => d.usage.seed(d.ledger.latestRateLimitSamples()));
+  // The newest sample of a type can have no number; the newest share of the same reset fills it (ADR-0113 §5).
+  faults.guard("spend.seedShares", () => d.usage.seed(d.ledger.latestRateLimitShares()));
+  const pace = (now: number): Pace[] => currentPace({ ledger: d.ledger, limits: () => d.usage.rateLimits(), cfg: usageCfg, now });
+  const paceFacts = (type: string, now: number): Pace | undefined => pace(now).find((p) => p.type === type);
   const meter = createLedgerMeter({
     costUsdIn: book.costUsdIn,
     windowBudgetUsd: cfg.budgetWindowUsd,
@@ -64,7 +80,14 @@ export function bootSpend(d: {
     windowMs: cfg.budgetWindowMs,
     guard: () => d.cfg().spend?.windowGuard ?? "off",
     limits: () => d.usage.rateLimits(),
-    onWouldHold: (h) => faults.guard("spend.wouldHold", () => d.ledger.recordEvent(WINDOW_GUARD_HOLD_EVENT, { data: { type: h.type, share: h.share, resetsAt: h.resetsAt } })),
+    onWouldHold: (h) => faults.guard("spend.wouldHold", () => d.ledger.recordEvent(WINDOW_GUARD_HOLD_EVENT, {
+      data: h.kind === "pace" ? { rule: "pace", type: h.type, share: h.share, elapsed: h.elapsed, resetsAt: h.resetsAt } : { type: h.type, share: h.share, resetsAt: h.resetsAt },
+    })),
+    pace: () => {
+      const s = d.cfg().spend;
+      return { mode: s?.paceGuard ?? "off", slack: s?.paceSlack ?? 0, windows: usageCfg().pace.windows, facts: paceFacts };
+    },
+    onPaceUnknown: (type) => faults.guard("spend.paceUnknown", () => d.ledger.recordEvent(PACE_UNKNOWN_EVENT, { data: { type } })),
     bookingFailing: () => book.failing(),
     onError: (e) => faults.report("spend.meter", e),
     now: d.now,
@@ -76,7 +99,8 @@ export function bootSpend(d: {
     d.ledger.setMeta(SPEND_SINCE_KEY, at, at);
     return at;
   });
-  return { book, meter, since };
+  const paceSignal = createPaceSignal({ meter, windows: () => usageCfg().pace.windows, slack: () => d.cfg().spend?.paceSlack ?? 0, facts: paceFacts });
+  return { book, meter, since, pace, paceSignal };
 }
 
 /** The task facts a compaction record and a compact-facts block carry (spec §6.5): git reads are bounded and any one

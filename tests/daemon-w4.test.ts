@@ -70,7 +70,7 @@ describe("boot: the spend book, the journal meter and the seeded limits", () => 
     const ledger = { ...openLedger(":memory:"), latestRateLimitSamples: () => [sample] } as never;
     const { usage, seeded } = fakeUsage();
     bootSpend({ ledger, usage, cfg: () => ({ ...BASE_CFG }), now: () => T0 });
-    expect(seeded).toEqual([[sample]]);
+    expect(seeded).toEqual([[sample], []]); // then the newest shares (ADR-0113 §5): none in an empty ledger
   });
 
   test("the first journal boot is remembered and kept", () => {
