@@ -126,7 +126,7 @@ describe("daemon wiring (source)", () => {
     for (const k of ["read:", "pr: prCfg", "prExtras", "submitRound", "notice:", "engine:", "cause:", "run: runCommand", "checkedOut", "remoteFor"]) expect(call).toContain(k);
   });
   test("both PR loops resolve their trigger from the pr config", () => {
-    expect(daemon).toMatch(/const resolveLoop = \(l: LoopDef\): LoopDef => prLoopFor\(/);
+    expect(daemon).toMatch(/const resolveLoop = \(l: LoopDef\): LoopDef => (?:goldenLoopFor\()?prLoopFor\(/); // golden wraps it (ADR-0114 T12)
   });
   test("the todo queue reads the pr config", () => {
     const at = daemon.indexOf("createTodoQueue({");
