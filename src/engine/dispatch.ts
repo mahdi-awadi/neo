@@ -19,6 +19,7 @@ import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock } from "./standing-rules";
 import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { profileFor } from "./operator-profile";
 import { assembleBrief, legSection, recoverySection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
 import { changesetTools, type ChangesetToolDeps } from "./changeset-tool";
 import { handoffRel } from "./handoff";
@@ -1636,6 +1637,13 @@ export async function dispatchToProject(
       const notesBlock = deps.notes && !sideKind && !replay ? faults.guard("dispatch.notesBlock", () => deps.notes!.block(name, now(), folder), { project: name }) : undefined;
       if (notesBlock) {
         parts.notes = notesBlock;
+        assemble();
+        recordDispatchOrder();
+      }
+      // The operator model (plan v2 L.4): own work only, never a customer brief or a replay. Off = no block.
+      const profile = profileFor({ customer, replay: !!replay, resumed: false });
+      if (profile) {
+        parts.profile = profile;
         assemble();
         recordDispatchOrder();
       }

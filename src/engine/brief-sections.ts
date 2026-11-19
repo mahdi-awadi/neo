@@ -175,6 +175,8 @@ export interface BriefParts {
   tools?: string;
   /** The memory snapshot. */
   memory?: string;
+  /** The operator model (plan v2 L.4): the operator's stated preferences, own work on a fresh start only. */
+  profile?: string;
   /** The verification section. */
   verification?: string;
   /** Codex `system` carrier only: the thread already holds the rules block in its history, so leave it out. */
@@ -197,6 +199,7 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
   if (carrier === "brief") {
     let out = sizedBrief(p.size, p.task);
     if (p.memory) out = `${p.memory}\n\n${out}`;
+    if (p.profile) out = `${p.profile}\n\n${out}`;
     if (p.notes) out = p.notes + out;
     if (p.tools) out = p.tools + out;
     if (p.handoff) out = `${p.handoff}\n\n${out}`;
@@ -204,7 +207,7 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
     const after = [p.verbatim, p.recovery, p.verification].filter((x): x is string => !!x);
     return { prompt: after.length > 0 ? `${out}\n\n${after.join("\n\n")}` : out };
   }
-  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.verification]
+  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.profile, p.verification]
     .filter((x): x is string => !!x)
     .map((x) => x.trimEnd())
     .join("\n\n");
