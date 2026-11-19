@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseUsageLine, type UsageLine } from "../claude-token-audit";
 import {
-  directRunKey, HOUR_MS, inputSide, mergeGroup, meterBookings, meterFindings, METER_KEYS, transcriptHours,
+  directBookKey, directRunKey, HOUR_MS, inputSide, mergeGroup, meterBookings, meterFindings, METER_KEYS, transcriptHours,
   type GroupFile, type MeterFinding, type TranscriptRef,
 } from "../../src/engine/direct-meter";
 import { LEDGER_PATH, openLedger, type Ledger } from "../../src/engine/ledger";
@@ -164,7 +164,7 @@ function book(flags: Record<string, string>, cfg: UsageCfg, now: number): Out {
       try {
         ledger.transaction(() => {
           let responses = 0;
-          const booked = ledger.bookedTotal(key);
+          const booked = ledger.bookedTotal(directBookKey(key));
           // Hours the booked total already covers are not counted again in a row's api_calls.
           let lastBooked = -Infinity;
           for (const h of hours) if (readingTotal(h.reading) <= readingTotal(booked)) lastBooked = h.hour;
@@ -174,7 +174,7 @@ function book(flags: Record<string, string>, cfg: UsageCfg, now: number): Out {
             const w5h = resetHolding(samples, "five_hour", b.hour.at);
             const w7d = resetHolding(samples, "seven_day", b.hour.at);
             ledger.bookSpend({
-              at: b.hour.at, provider: "claude", sdkSessionId: key, runKey: directRunKey(ref.sessionId), seq: b.hour.hour,
+              at: b.hour.at, provider: "claude", sdkSessionId: directBookKey(key), runKey: directRunKey(ref.sessionId), seq: b.hour.hour,
               rule: b.rule, source: "direct", workClass: "interactive",
               ...(cwd ? { folder: cwd, project: basename(cwd) } : { project: g.project }),
               agentKind: ref.kind, ...(ref.kind !== "main" && ref.agentType ? { agentType: ref.agentType } : {}),

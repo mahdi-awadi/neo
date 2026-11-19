@@ -35,7 +35,7 @@ test("two book passes book once (A2)", async () => {
   expect((await book(s)).code).toBe(0);
   const l = openLedger(s.ledgerPath, { noMigrate: true });
   const first = direct(l);
-  expect(first.map((r) => [r.sdkSessionId, r.total])).toEqual([["s1", 3075], ["s1", 3015], ["s1/a1", 300015]].sort((a, b) => (a[0] as string).localeCompare(b[0] as string)) as never);
+  expect(first.map((r) => [r.sdkSessionId, r.total])).toEqual([["direct:s1", 3075], ["direct:s1", 3015], ["direct:s1/a1", 300015]].sort((a, b) => (a[0] as string).localeCompare(b[0] as string)) as never);
   expect(first.every((r) => r.workClass === "interactive" && r.project === "proj" && r.folder === "/home/proj")).toBe(true);
   expect(first.map((r) => [r.agentKind, r.agentType ?? null])).toEqual([["main", null], ["main", null], ["fork", "fork"]]);
   expect((await book(s, NOW + 3_600_000)).code).toBe(0);
@@ -48,13 +48,13 @@ test("a grown transcript books only new responses in their hour (A3)", async () 
   const grown = { type: "assistant", timestamp: "2026-11-12T12:10:00Z", entrypoint: "cli", sessionId: "s1", cwd: "/home/proj", message: { id: "m4", model: "claude-test", usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 400 } } };
   appendFileSync(join(s.projects, "-home-proj", "s1.jsonl"), `${JSON.stringify(grown)}\n`);
   expect((await book(s, NOW + 3_600_000)).code).toBe(0);
-  const rows = direct(openLedger(s.ledgerPath, { noMigrate: true })).filter((r) => r.sdkSessionId === "s1");
+  const rows = direct(openLedger(s.ledgerPath, { noMigrate: true })).filter((r) => r.sdkSessionId === "direct:s1");
   const last = rows.at(-1)!;
   expect(rows).toHaveLength(3);
   expect(last.total).toBe(403);
   expect(last.at).toBe(Date.parse("2026-11-12T12:10:00Z"));
   const db = new Database(s.ledgerPath, { readonly: true });
-  const calls = db.query("SELECT api_calls AS n FROM spend WHERE sdk_session_id = 's1' ORDER BY id").all() as Array<{ n: number }>;
+  const calls = db.query("SELECT api_calls AS n FROM spend WHERE sdk_session_id = 'direct:s1' ORDER BY id").all() as Array<{ n: number }>;
   db.close();
   expect(calls.map((c) => c.n)).toEqual([2, 1, 1]); // the new row counts only the new response
 });
@@ -71,7 +71,7 @@ test("Neo journal sums unchanged (A4, A6 part)", async () => {
   expect(l.spendSums(f, { excludeSources: ["direct"] })).toEqual(before);
   expect(l.costUsdIn(0, Number.MAX_SAFE_INTEGER)).toBe(cost);
   // The sdk-ts line (n1, 99,999 cache read) is never booked as direct.
-  expect(direct(l).some((x) => x.cacheRead >= 99_999 && x.sdkSessionId === "s1")).toBe(false);
+  expect(direct(l).some((x) => x.cacheRead >= 99_999 && x.sdkSessionId === "direct:s1")).toBe(false);
 });
 
 test("refuses a ledger at another version with exit 2", async () => {
@@ -126,4 +126,15 @@ test("unreadable file: others book, exit 2", async () => {
   const l = openLedger(s.ledgerPath, { noMigrate: true });
   expect(direct(l).length).toBe(3);
   expect(l.getMeta(METER_KEYS.passAt)).toBeDefined();
+});
+
+test("a Neo row with the same bare session id never shares the direct booked total (P0 fix 2)", async () => {
+  const s = setup();
+  const l = openLedger(s.ledgerPath, { noMigrate: true });
+  const big = { input: 900_000, output: 900_000, cacheRead: 900_000_000, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0.5, byModel: {} };
+  l.bookSpend({ at: NOW - 1000, provider: "claude", sdkSessionId: "s1", runKey: "o1", seq: 1, rule: "fresh", source: "dispatch", workClass: "background", spent: big, booked: big, streamed: false, apiCalls: 1, subagentCalls: 0 });
+  expect((await book(s)).code).toBe(0);
+  const rows = direct(l).filter((r) => r.sdkSessionId === "direct:s1");
+  expect(rows.map((r) => r.total)).toEqual([3075, 3015]); // not a rebased row, not skipped
+  expect(l.bookedTotal("s1")?.cacheRead).toBe(900_000_000); // the Neo key is untouched
 });

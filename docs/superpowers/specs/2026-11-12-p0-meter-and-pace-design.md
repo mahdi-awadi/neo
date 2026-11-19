@@ -29,7 +29,7 @@ v32 adds `agent_kind TEXT` and `agent_type TEXT` (nullable) to `spend`, plus `CR
 |---|---|
 | `at` | timestamp of the last booked response in the clock hour |
 | `provider` / `source` / `work_class` | `claude` / `direct` / `interactive` |
-| `sdk_session_id` | the transcript key: main = session id; helper = `<sessionId>/<agentId>` |
+| `sdk_session_id` | `direct:` + the transcript key: main = `direct:<sessionId>`; helper = `direct:<sessionId>/<agentId>` (never the bare id Neo rows use) |
 | `run_key` | `direct:<sessionId>` (a session and its helpers share it: "top sessions" group by it) |
 | `seq` | the hour number `floor(hourStart / 3,600,000)`; informative, not unique |
 | `rule` | `metered` (growth) or `rebased` (zero tokens, new booked total after a shrink) |

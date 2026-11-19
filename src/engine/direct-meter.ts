@@ -49,6 +49,8 @@ export const METER_KEYS = { since: "usage.meter.since", passAt: "usage.meter.pas
 export const HOUR_MS = 3_600_000;
 
 /** The run key a session and its helpers share. */
+/** The ledger key of a transcript's booked total. Neo rows key by the bare session id, so a direct row never shares it. */
+export const directBookKey = (transcriptKey: string): string => `direct:${transcriptKey}`;
 export const directRunKey = (sessionId: string): string => `direct:${sessionId}`;
 /** Input side of one response: input + cache read + cache write (the context it carried). */
 export const inputSide = (l: UsageLine): number => l.input + l.cacheRead + l.cacheWrite;
