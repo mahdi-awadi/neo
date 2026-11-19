@@ -10,7 +10,8 @@ import { createRegistry } from "../src/engine/registry";
 import { reconcile } from "../src/engine/attention";
 import { createGitRead, type GitRead } from "../src/engine/git-read";
 import { readProjectsCfg } from "../src/engine/producers/git";
-import { projectView, renderProject, projectSummary, projectHealth, type ProjectViewDeps } from "../src/engine/project-view";
+import { projectDeps, projectView, renderProject, projectSummary, projectHealth, type ProjectViewDeps } from "../src/engine/project-view";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import type { Order } from "../src/types";
 
 const made: string[] = [];
@@ -402,6 +403,27 @@ test("review 8: projectView carries incident counts only when there are some; th
   expect(v.incidents).toEqual({ open: 1, reopened: 1, byState: { open: 1 } });
   expect(renderProject(v, NOW, { maxLines: 40 })).toContain("incidents: 1 open · 1 reopened");
   expect(renderProject({ ...v, incidents: undefined }, NOW, { maxLines: 40 })).not.toContain("incidents:");
+});
+
+// ── P1b T14 (ADR-0115 spec §6 1.6; S6.5): the project view carries the scorecard ──────────────────────
+test("S6.5 the project view carries the scorecard when scorecard.enabled and the project has verified orders", async () => {
+  const s = setup();
+  const o = { ...order(s.dir), createdAt: NOW - 5000 };
+  s.ledger.recordOrder(o);
+  s.ledger.recordOutcome(o.id, "done", "s", NOW - 4000);
+  s.ledger.setOrderStart(o.id, { todoId: 1, verifyMode: "observe" });
+  s.ledger.setOrderEnd(o.id, { verdict: "ready" });
+  // Off (absent or disabled): no field, the view as before.
+  expect((await projectView({ ...s.deps, read: failing }, "gold", NOW))!.scorecard).toBeUndefined();
+  expect((await projectView({ ...s.deps, read: failing, scorecard: { enabled: false, days: 7 } }, "gold", NOW))!.scorecard).toBeUndefined();
+  const v = (await projectView({ ...s.deps, read: failing, scorecard: { enabled: true, days: 7 } }, "gold", NOW))!;
+  expect(v.scorecard).toMatchObject({ project: "gold", days: 7, orders: 1, verdicts: { ready: 1 }, unreported: 0 });
+  expect(renderProject(v, NOW, { maxLines: 40 })).toContain("scorecard: verdicts ready \u20661\u2069");
+  // A project with no verified order in the window has no card.
+  expect((await projectView({ ...s.deps, read: failing, scorecard: { enabled: true, days: 7 } }, "neo", NOW))!.scorecard).toBeUndefined();
+  // projectDeps threads cfg.verify.scorecard; without verify config there is none.
+  expect(projectDeps({ ledger: s.ledger, registry: s.registry, cfg: { verify: { ...DEFAULT_VERIFY_CFG, scorecard: { enabled: true, days: 3 } } }, neoFolder: s.neo, read: failing }).scorecard).toEqual({ enabled: true, days: 3 });
+  expect(projectDeps({ ledger: s.ledger, registry: s.registry, cfg: {}, neoFolder: s.neo, read: failing }).scorecard).toBeUndefined();
 });
 
 test("grouped dependency rows leave the attention counts and the list; the group stands for them (ADR-0097)", async () => {

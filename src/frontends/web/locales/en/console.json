@@ -422,6 +422,17 @@
       "normal": "{{n}} normal",
       "low": "{{n}} low"
     },
+    "score": {
+      "orders": "{{n}} verified orders",
+      "verdicts": "Verdicts: {{list}}",
+      "noVerdicts": "No verdicts yet",
+      "mismatch": "Claim mismatches: {{part}}",
+      "mismatchRate": "Claim mismatches: {{part}} ({{pct}})",
+      "unreported": "No report: {{n}}",
+      "contracts": "Done contracts agreed: {{part}}",
+      "tester": "Tester: {{pass}} passed · {{fail}} failed · {{unknown}} unknown",
+      "fix": "Review fix rate {{profile}}: {{part}}"
+    },
     "sect": {
       "now": "Now",
       "queue": "Queue",
@@ -436,7 +447,8 @@
       "needsYou": "Needs you ({{n}})",
       "housekeeping": "Housekeeping ({{n}})",
       "prs": "Pull requests ({{n}})",
-      "deps": "Dependency updates ({{n}})"
+      "deps": "Dependency updates ({{n}})",
+      "scorecard": "Scorecard, last {{days}} days"
     },
     "git": {
       "unpushed": "{{n}} unpushed",

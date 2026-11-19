@@ -97,9 +97,10 @@ export const VERIFIED_WINDOW_DAYS = 7;
 
 /**
  * One `<project>: verified …` line per project that has todo orders in the window and verification on
- * (mode not `off`). The project name is the folder's last segment, as everywhere a folder is shown.
+ * (mode not `off`). The project name is the folder's last segment, as everywhere a folder is shown. `under` adds one
+ * indented line under a project's line (the scorecard, ADR-0115); it returns nothing to add none.
  */
-export function verifiedProjectLines(ledger: Ledger, cfg: VerifyCfg, now: number, days: number = VERIFIED_WINDOW_DAYS): string[] {
+export function verifiedProjectLines(ledger: Ledger, cfg: VerifyCfg, now: number, days: number = VERIFIED_WINDOW_DAYS, under?: (folder: string) => string | undefined): string[] {
   const since = now - days * 86_400_000;
   const folders = new Set(ledger.verifiedRows({ since, until: Number.MAX_SAFE_INTEGER }).filter((r) => r.todoId !== undefined && r.createdAt >= since && r.createdAt < now + 1).map((r) => r.folder));
   const lines: string[] = [];
@@ -107,6 +108,8 @@ export function verifiedProjectLines(ledger: Ledger, cfg: VerifyCfg, now: number
     const project = basename(folder);
     if (verifyModeFor(cfg, project) === "off") continue;
     lines.push(`${project}: ${verifiedLine(verifiedStats(ledger, { folder, since, until: now + 1 }))}`);
+    const extra = under?.(folder);
+    if (extra) lines.push(`  ${extra}`);
   }
   return lines;
 }

@@ -58,6 +58,7 @@ import { ENVIRONMENTS, type Environment } from "./deploy-types";
 import { FLOOR_RULES, validateOperatorRule, type PolicyEffect, type PolicyMatcher } from "./policy";
 import { DEFAULT_VERIFY_CFG, type VerifyCfg } from "./verify-cfg";
 import { verifiedProjectLines, VERIFIED_WINDOW_DAYS } from "./verify-metrics";
+import { scorecard, scorecardLine, scorecardParts } from "./verify-scorecard";
 import { isNoteName, listMemoryNotes, memoryHealth, nodeNoteFs, removeNote, writeFeedbackNote, type MemoryHealth, type MemoryViewDeps, type NoteFs } from "./memory-dir";
 export type { MemoryViewDeps } from "./memory-dir";
 import { findSecret } from "./secret-patterns";
@@ -293,8 +294,8 @@ const COMMANDS: Command[] = [
   },
   {
     name: "verify",
-    usage: "/verify <todo id> · /verify policy <project>",
-    summary: "verify a todo's work again at the project's current HEAD (no worker runs) · show a project's verification policy and accept it",
+    usage: "/verify <todo id> · /verify policy <project> · /verify score [project] [days]",
+    summary: "verify a todo's work again at the project's current HEAD (no worker runs) · show a project's verification policy and accept it · show the verification scorecard",
     run: ({ deps, args, now }) => verifyCommand(args.trim(), deps, now),
   },
   {
@@ -1255,10 +1256,25 @@ function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger
       )
     : undefined;
   const base = renderMeter(usage, now, spend);
-  const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now)) ?? [] : [];
+  const lines = ledger && verify ? faults.guard("usage.verified", () => verifiedProjectLines(ledger, verify, now, VERIFIED_WINDOW_DAYS, scorecardUnder(ledger, verify, now))) ?? [] : [];
   const out = lines.length ? [base, `verified, last ${VERIFIED_WINDOW_DAYS} days:`, ...lines].join("\n") : base;
   const pr = ledger ? faults.guard("usage.prMetrics", () => prUsageLines(ledger.prMetrics(now - VERIFIED_WINDOW_DAYS * 86_400_000, now))) ?? [] : [];
   return pr.length ? [out, `pull requests, last ${VERIFIED_WINDOW_DAYS} days:`, ...pr].join("\n") : out;
+}
+
+const DAY_MS = 86_400_000;
+
+/** With `verify.scorecard.enabled`, the `verdicts …` line under a verified project's `/usage` line (ADR-0115 spec §6
+ *  1.6); a window other than the verified lines' names its days. Off: undefined, so `/usage` is as before. */
+function scorecardUnder(ledger: Ledger, verify: VerifyCfg, now: number): ((folder: string) => string | undefined) | undefined {
+  const sc = verify.scorecard;
+  if (!sc?.enabled) return undefined;
+  return (folder) =>
+    faults.guard("usage.scorecard", () => {
+      const s = scorecard(ledger, folder, now - sc.days * DAY_MS, now + 1);
+      if (!s.orders) return undefined;
+      return `${scorecardLine(s)}${sc.days !== VERIFIED_WINDOW_DAYS ? ` · last ${ltrIsolate(sc.days)} days` : ""}`;
+    });
 }
 
 /** The PR metrics as plain lines (M.1); nothing when there is nothing to show. */
@@ -1339,13 +1355,14 @@ function renderMeter(usage: UsageMeter | undefined, now: number, spend?: SpendVi
   return lines.join("\n");
 }
 
-const VERIFY_USAGE = "Usage: /verify <todo id> — verify that todo's work again at the project's current HEAD · /verify policy <project> — show its verification policy and the change waiting for your accept.";
+const VERIFY_USAGE = "Usage: /verify <todo id> — verify that todo's work again at the project's current HEAD · /verify policy <project> — show its verification policy and the change waiting for your accept · /verify score [project] [days] — show the verification scorecard (every verified project when none is named).";
 
 /** `/verify <todo id>` (spec 7.4: the same TodoQueue.reverify the tap and the todo tool call) and
  *  `/verify policy <project>` (the freeze + the policy_changed item). */
 function verifyCommand(args: string, deps: CommandDeps, now: number): CommandResult {
   const [first, ...rest] = args.split(/\s+/).filter(Boolean);
   if (first === "policy") return verifyPolicyCommand(rest[0], deps, now);
+  if (first === "score") return { text: verifyScoreCommand(rest, deps, now) };
   if (!first || !/^\d+$/.test(first)) return { text: VERIFY_USAGE };
   if (!deps.todo) return { text: "The todo queue is unavailable — /verify needs it." };
   const todo = deps.todo;
@@ -1356,6 +1373,27 @@ function verifyCommand(args: string, deps: CommandDeps, now: number): CommandRes
       (e) => ({ text: `Re-verify failed: ${e instanceof Error ? e.message : String(e)}` }),
     ),
   };
+}
+
+/** `/verify score [project] [days]` (ADR-0115 spec §6 1.6): the full scorecard of one project, or of every project with
+ *  verified orders in the window. An explicit operator read: it does not need `verify.scorecard.enabled`, which gates
+ *  only the `/usage` line and the project view. Days default to `verify.scorecard.days`. */
+function verifyScoreCommand(words: string[], deps: CommandDeps, now: number): string {
+  const [name, daysArg, ...extra] = words;
+  if (extra.length || (daysArg !== undefined && !/^[1-9]\d{0,3}$/.test(daysArg))) return VERIFY_USAGE;
+  const days = daysArg !== undefined ? Number(daysArg) : (deps.cfg?.verify ?? DEFAULT_VERIFY_CFG).scorecard.days;
+  const since = now - days * DAY_MS;
+  const card = (folder: string): string => {
+    const s = scorecard(deps.ledger, folder, since, now + 1);
+    const head = `scorecard of ${s.project}, last ${ltrIsolate(days)} days`;
+    return s.orders ? [`${head} · ${ltrIsolate(s.orders)} orders`, ...scorecardParts(s)].join("\n") : `${head}: no verified orders.`;
+  };
+  if (name !== undefined) {
+    const folder = resolveProject(name, deps.cfg?.workRoot);
+    return folder ? card(folder) : VERIFY_USAGE;
+  }
+  const folders = [...new Set(deps.ledger.verifiedRows({ since, until: now + 1 }).filter((r) => r.verifyMode !== undefined).map((r) => r.folder))].sort();
+  return folders.length ? folders.map(card).join("\n\n") : `No verified orders in the last ${ltrIsolate(days)} days.`;
 }
 
 /** The most incidents `/incidents` lists. */

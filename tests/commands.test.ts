@@ -850,6 +850,79 @@ test("/usage without verify config or without orders adds no verified section", 
   expect(out).not.toContain("verified");
 });
 
+// ── P1b T14 (ADR-0115 spec §6 1.6; S6.3, S6.4, S9.6): the scorecard in /usage and /verify score ───────────
+/** Two verified orders of `<root>/gold` (ready, unreported) and one review finding fixed; `<root>/neo` has none. */
+function scorecardWorld(now: number) {
+  const root = mkdtempSync(join(tmpdir(), "neo-score-"));
+  mkdirSync(join(root, "gold"));
+  mkdirSync(join(root, "neo"));
+  const gold = join(root, "gold");
+  const ledger = openLedger(":memory:");
+  const mk = (id: string, todo: number, verdict: string, at: number) => {
+    ledger.recordOrder({ id, source: "neo", folder: gold, task: "t", chatId: -2, createdAt: at });
+    ledger.recordOutcome(id, "done", "s", at + 10);
+    ledger.setOrderStart(id, { todoId: todo, verifyMode: "observe" });
+    ledger.setOrderEnd(id, { verdict: verdict as never, tokens: { input: 1, output: 1, cacheRead: 0, cacheCreation: 0 } });
+  };
+  mk("o1", 1, "ready", now - 5000);
+  mk("o2", 2, "unreported", now - 4000);
+  const v = ledger.recordVerification({
+    orderId: "o1", folder: gold, project: "gold", todoId: 1, trigger: "settle", workKind: "feature", required: ["review"],
+    headSha: "h1", envId: "e1", result: "pass", reason: "ok", evidence: [], findings: [], startedAt: now - 3000, endedAt: now - 2900,
+  });
+  ledger.recordReviewFindings(v, [{ profile: "review", severity: "major", file: "a.ts", line: 3, text: "bug", norm: "bug", headSha: "h1" }], now - 2900);
+  ledger.resolveFindings([{ id: ledger.openFindings({ orderId: "o1" })[0]!.id, status: "fixed", by: v, at: now - 2000 }]);
+  return { root, gold, ledger };
+}
+const scoreCfg = (root: string, enabled: boolean, days = 7) =>
+  ({ providers: { ownWork: "claude", customerWork: "gemini" }, workRoot: root, verify: { ...DEFAULT_VERIFY_CFG, mode: "observe" as const, scorecard: { enabled, days } } }) as never;
+
+test("S6.3 /usage with scorecard.enabled adds one verdicts line under each verified line; off: unchanged", () => {
+  const now = 10 * 86_400_000;
+  const w = scorecardWorld(now);
+  const run = (enabled: boolean) => handleCommand("/usage", 1, { ...deps({ ledger: w.ledger, now: () => now, usage: fakeUsage() }), cfg: scoreCfg(w.root, enabled) })!.text;
+  const off = run(false);
+  expect(off).toContain("gold: verified");
+  expect(off).not.toContain("verdicts");
+  const on = run(true).split("\n");
+  const at = on.findIndex((l) => l.startsWith("gold: verified"));
+  expect(on[at + 1]).toStartWith("  verdicts ready ⁦1⁩, unreported ⁦1⁩");
+  expect(on.filter((l) => l.includes("verdicts"))).toHaveLength(1);
+  // S9.6: the fix rate per profile is in the line.
+  expect(on[at + 1]).toContain("fix review ⁦1/1⁩");
+  // Without the scorecard the text is byte for byte the text with the knob off.
+  expect(on.filter((l) => !l.includes("verdicts")).join("\n")).toBe(off);
+});
+
+test("S6.3 a scorecard window other than the verified window names its days", () => {
+  const now = 10 * 86_400_000;
+  const w = scorecardWorld(now);
+  const out = handleCommand("/usage", 1, { ...deps({ ledger: w.ledger, now: () => now, usage: fakeUsage() }), cfg: scoreCfg(w.root, true, 14) })!.text;
+  expect(out).toContain("  verdicts ready ⁦1⁩");
+  expect(out).toContain("last ⁦14⁩ days");
+});
+
+test("S6.4 /verify score gold 14 prints the full card; no project prints every verified project; bad input → usage", () => {
+  const now = 10 * 86_400_000;
+  const w = scorecardWorld(now);
+  // The card is an explicit read: it shows with the /usage knob off too.
+  const d = { ...deps({ ledger: w.ledger, now: () => now }), cfg: scoreCfg(w.root, false) };
+  const card = handleCommand("/verify score gold 14", 1, d)!.text;
+  expect(card).toContain("scorecard of gold, last ⁦14⁩ days");
+  expect(card).toContain("verdicts ready ⁦1⁩, unreported ⁦1⁩");
+  expect(card).toContain("unreported ⁦1⁩");
+  expect(card).toContain("fix review ⁦1/1⁩");
+  expect(card.split("\n").length).toBeGreaterThan(3);
+  expect(handleCommand("/verify score gold", 1, d)!.text).toContain("last ⁦7⁩ days");
+  expect(handleCommand("/verify score neo", 1, d)!.text).toContain("no verified orders");
+  const all = handleCommand("/verify score", 1, d)!.text;
+  expect(all).toContain("scorecard of gold");
+  expect(all).not.toContain("scorecard of neo");
+  for (const bad of ["/verify score nope", "/verify score gold 0", "/verify score gold x", "/verify score gold 7 more"]) {
+    expect(handleCommand(bad, 1, d)!.text).toContain("/verify score [project] [days]");
+  }
+});
+
 // ── WCCA W2 T27 (ADR-0086 §8.1): /incidents and /incident ────────────────────────────────────────
 function incidentFixture() {
   const d = deps();

@@ -16,7 +16,7 @@ import { aheadOf, parseWorktrees, uncommittedFrom, type GitRead, type GitResult 
 import type { ProjectCfg } from "./producers/git";
 import type { ScanMeta } from "./producers/scan";
 import type { DeployMeta, ProbeMeta } from "./producers/probe";
-import { activeTodos, depGroupsOf, incidentCounts, incidentLine, prLinksOf, type DashDepGroup, type DashPrLink, type DashTodo, type IncidentCounts } from "./dashboard";
+import { activeTodos, depGroupsOf, incidentCounts, incidentLine, prLinksOf, projectScorecard, type DashDepGroup, type DashPrLink, type DashTodo, type IncidentCounts } from "./dashboard";
 import { sizeTag } from "./order-size";
 import { describeSession, stateOf } from "./session-status";
 import { listOpen } from "./attention";
@@ -39,6 +39,8 @@ import type { RepoTarget } from "./history/repo-feed";
 import type { MemoryViewDeps } from "./memory-dir";
 import { createHash } from "node:crypto";
 import type { DeployTarget, Environment } from "./deploy-types";
+import { scorecardLine, type Scorecard } from "./verify-scorecard";
+import type { VerifyCfg } from "./verify-cfg";
 
 /** Recent threads a project view lists (spec §9). */
 const THREADS_SHOWN = 10;
@@ -201,6 +203,9 @@ export interface ProjectView {
   restartGated?: RestartGatedItem[];
   /** Non-resolved incidents of the project (WCCA W2 §8.3); absent when it has none. */
   incidents?: IncidentCounts;
+  /** The verification scorecard (ADR-0115 spec §6 1.6); absent when `verify.scorecard.enabled` is off or the project
+   *  has no verified order in the window. */
+  scorecard?: Scorecard;
   /** The project's open and paused PR links (ADR-0097, spec 10.3); absent when it has none. */
   prs?: DashPrLink[];
   /** The project's dependency PRs, grouped per base branch (the group's sheet); absent when none are open. */
@@ -318,6 +323,8 @@ export interface ProjectViewDeps {
   keepPatterns?: readonly string[];
   /** The project's deploy targets (the W5 registry). Absent or empty = no environments: the view is as before. */
   deployTargets?: (project: string) => readonly DeployTarget[];
+  /** cfg.verify.scorecard (ADR-0115). Absent or disabled = no scorecard: the view is as before. */
+  scorecard?: { enabled: boolean; days: number };
 }
 
 /** A probe row is current for this many scan intervals; older, it says nothing (the scan stopped). */
@@ -531,6 +538,10 @@ export async function projectView(d: ProjectViewDeps, name: string, now: number)
       const inc = incidentCounts(d.ledger, name);
       return inc ? { incidents: inc } : {};
     }, {}),
+    ...part("scorecard", name, () => {
+      const sc = projectScorecard(d.ledger, folder, d.scorecard, now);
+      return sc ? { scorecard: sc } : {};
+    }, {}),
     ...part("prs", name, () => {
       const prs = prLinksOf(d.ledger, name);
       return prs.length ? { prs } : {};
@@ -651,7 +662,7 @@ export async function gitFacts(read: GitRead, folder: string, cfg: ProjectCfg): 
 export function projectDeps(o: {
   ledger: Ledger;
   registry: Registry;
-  cfg: { github?: GithubCfg; projects?: Record<string, ProjectCfg>; decisionSettle?: { keepPatterns: readonly string[] } };
+  cfg: { github?: GithubCfg; projects?: Record<string, ProjectCfg>; decisionSettle?: { keepPatterns: readonly string[] }; verify?: Pick<VerifyCfg, "scorecard"> };
   neoFolder?: string;
   /** A git reader to use instead of the bounded default (tests). */
   read?: GitRead;
@@ -668,6 +679,7 @@ export function projectDeps(o: {
     neoFolder: o.neoFolder ?? process.cwd(),
     probeStaleMs: PROBE_STALE_SCANS * (o.cfg.github ?? DEFAULT_GITHUB_CFG).scanEveryMs,
     ...(o.deployTargets ? { deployTargets: o.deployTargets } : {}),
+    ...(o.cfg.verify?.scorecard ? { scorecard: o.cfg.verify.scorecard } : {}),
     ...(o.keepPatterns ?? o.cfg.decisionSettle?.keepPatterns ? { keepPatterns: o.keepPatterns ?? o.cfg.decisionSettle!.keepPatterns } : {}),
   };
 }
@@ -766,6 +778,7 @@ export function renderProject(v: ProjectView, now: number, o: { maxLines: number
   const counts = [...(needs ? [`${needs} need${needs === 1 ? "s" : ""} you`] : []), ...(house ? [`${house} housekeeping`] : [])];
   L.push(v.attention.length || needs ? `attention: ${v.attention.length} open — ${counts.join(" · ")}` : "attention: nothing open");
   if (v.incidents) L.push(`incidents: ${incidentLine(v.incidents)}`);
+  if (v.scorecard) L.push(`scorecard: ${scorecardLine(v.scorecard)}`);
   if (v.prs) {
     const paused = v.prs.filter((p) => p.state === "paused").length;
     const rounds = v.prs.reduce((n, p) => n + p.rounds, 0);

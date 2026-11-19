@@ -28,6 +28,7 @@ import { apiWait } from "./api-retry";
 import { waitingWork, type WaitingItem } from "./waiting-work";
 import { DEFAULT_KEEP_PATTERNS } from "./decision-settle";
 import type { IntegrationGap, RunningBuild } from "./producers/restart";
+import { scorecard, type Scorecard, type ScorecardReader } from "./verify-scorecard";
 
 export interface DashProject {
   id: string;
@@ -67,6 +68,14 @@ export interface IncidentCounts {
 const LIVE_INCIDENT_STATES: IncidentState[] = ["open", "fix_verified", "deployed", "observed"];
 /** The most incidents of one project read for the counts. */
 const INCIDENT_COUNT_SCAN = 1000;
+
+/** The project view's scorecard (ADR-0115 spec §6 1.6) over the last `cfg.days` days; undefined when the knob is off
+ *  or the project has no verified order in the window. Ledger reads only, no model call. */
+export function projectScorecard(ledger: ScorecardReader, folder: string, cfg: { enabled: boolean; days: number } | undefined, now: number): Scorecard | undefined {
+  if (!cfg?.enabled) return undefined;
+  const s = scorecard(ledger, folder, now - cfg.days * 86_400_000, now + 1);
+  return s.orders ? s : undefined;
+}
 
 /** The non-resolved incidents of `project` by state; undefined when there are none. */
 export function incidentCounts(ledger: Ledger, project: string): IncidentCounts | undefined {

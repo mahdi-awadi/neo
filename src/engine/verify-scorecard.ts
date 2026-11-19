@@ -62,8 +62,9 @@ export function scorecard(r: ScorecardReader, folder: string, since: number, unt
   };
 }
 
-/** One line; every number is an isolated LTR run so it never flips inside Arabic text. */
-export function scorecardLine(s: Scorecard): string {
+/** The card's parts (verdicts, mismatch, unreported, contracts, tester, then one fix rate per profile); every number
+ *  is an isolated LTR run so it never flips inside Arabic text. `/verify score` prints one per line. */
+export function scorecardParts(s: Scorecard): string[] {
   const verdicts = Object.entries(s.verdicts).map(([v, n]) => `${v} ${ltr(n!)}`).join(", ") || "none";
   const parts = [
     `verdicts ${verdicts}`,
@@ -73,5 +74,10 @@ export function scorecardLine(s: Scorecard): string {
     `tester pass ${ltr(s.tester.pass)} fail ${ltr(s.tester.fail)} unknown ${ltr(s.tester.unknown)}`,
   ];
   for (const [profile, c] of Object.entries(s.fixRate)) parts.push(`fix ${profile} ${ltr(`${c.fixed}/${c.total}`)}`);
-  return parts.join(" · ");
+  return parts;
+}
+
+/** One line: the parts joined. */
+export function scorecardLine(s: Scorecard): string {
+  return scorecardParts(s).join(" · ");
 }

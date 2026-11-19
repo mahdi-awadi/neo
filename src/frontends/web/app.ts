@@ -5,6 +5,7 @@
 // Live data: /api/state (polled), /stream (SSE, the bounded feed window — ADR-0014), and the paged
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
 import { createConsoleI18n, isLang } from "./i18n";
+import { scorecardHtml } from "./scorecard-render";
 import { pastedImages } from "./paste";
 import { INSTALL_DISMISSED_KEY, installMode, isIos } from "./pwa";
 import { CONFIRM_WINDOW_MS, armedFor, confirmTap } from "./confirm";
@@ -1842,6 +1843,8 @@ function renderProjectPane(v: Any): void {
     const inc = v.incidents as Any;
     h += pjSect("pj.sect.incidents", [`<div class="tart">${tx("pj.incidents", { open: ltr(inc.open), reopened: ltr(inc.reopened) })}</div>`]);
   }
+  // SCORECARD — verdicts, claim mismatches, contracts, tester and the review fix rate (ADR-0115); numbers stay left-to-right.
+  if (v.scorecard) h += scorecardHtml(v.scorecard, FMT);
   // RESTART-GATED — Neo only: built but not running.
   if (v.restartGated) h += pjSect("pj.sect.restart", (v.restartGated as Any[]).map((r) => `<div class="tart"><span dir="auto">${esc(r.title)}</span></div>`));
   // MEMORY — the project's auto-memory (W7 §11.3); only when the engine has the views and the project is tracked.
