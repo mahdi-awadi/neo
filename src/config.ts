@@ -55,6 +55,7 @@ import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineT
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
 import { readSandboxCfg, type SandboxCfg } from "./engine/autonomous-sandbox";
+import { readUnknownToolJudgeCfg, type UnknownToolJudgeCfg } from "./engine/unknown-tool-judge";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
 import { DISPATCH_SPIN_DIGESTS_DEFAULT, TOOL_LOOP_EXEMPT_DEFAULT, TOOL_LOOP_LIMIT_DEFAULT } from "./engine/dispatch-report";
@@ -428,6 +429,8 @@ export interface NeoConfig {
   workerNetwork?: WorkerNetworkCfg;
   /** Autonomous runs in the OS sandbox (plan v2 S.1, ADR-0117). Optional; `loadConfig` always fills it (off). */
   sandbox?: SandboxCfg;
+  /** The unknown-tool second opinion on loops (plan v2 S.3). Optional; `loadConfig` always fills it (off). */
+  unknownToolJudge?: UnknownToolJudgeCfg;
   /** Engine-internal guards + the worktree git bound (ms). See `readEngineTimeoutsCfg`. */
   engineTimeouts?: EngineTimeoutsCfg;
   /** W4 efficiency (ADR-0090, spec §14). All optional; `loadConfig` always fills them. */
@@ -932,6 +935,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     runCommand: readRunCommandCfg(fileCfg.runCommand),
     workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
     sandbox: readSandboxCfg(fileCfg.sandbox, (message) => console.warn(message)),
+    unknownToolJudge: readUnknownToolJudgeCfg(fileCfg.unknownToolJudge, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
     spend: readSpendCfg(fileCfg.spend),
     usage: readUsageCfg(fileCfg.usage),

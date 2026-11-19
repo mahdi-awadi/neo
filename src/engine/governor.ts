@@ -614,5 +614,16 @@ function decideRest(tool: string, input: Record<string, unknown>, ctx: GovernorC
   }
 
   // Default: escalate. New/unknown SDK tools, WebFetch (exfiltration channel), foreign MCP.
-  return { escalate: `unrecognized tool: ${tool}` };
+  return { escalate: unknownToolReason(tool) };
+}
+
+/** The reason of the default escalation for a tool the governor does not know. The ONE builder (plan v2 S.3). */
+export function unknownToolReason(tool: string): string {
+  return `unrecognized tool: ${tool}`;
+}
+
+/** True only when `reason` is exactly the unknown-tool reason for `tool`: a reason joined with another rule's
+ *  ("Also: …") is not, so a second opinion never sees a call another rule also stopped. */
+export function isUnknownToolReason(reason: string, tool: string): boolean {
+  return reason === unknownToolReason(tool);
 }

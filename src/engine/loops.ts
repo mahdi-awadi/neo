@@ -46,6 +46,7 @@ import type { TaskHistory } from "./history/index";
 import { proposeMemoryEditTool, proposeRuleTool } from "./proposal-tools";
 import { CORRECTIONS_REVIEW_RUN_KEY, MEMORY_TIDY_RUN_KEY, readReviewRun, type ProposalDeps } from "./proposals";
 import { MEMORY_TIDY_REQUEST_KEY } from "./producers/engine";
+import { judgeUnknownTool, unknownToolEscalation } from "./unknown-tool-judge";
 
 /** Persistence of operator-authored (custom) loop defs — opaque JSON keyed by name. */
 export interface LoopDefStore {
@@ -115,6 +116,9 @@ export interface LoopDeps {
   cfg?: NeoConfig;
   /** The OS sandbox check (ADR-0117; default `sandboxMissing`): a test injects a missing sandbox. */
   sandboxCheck?: () => string | undefined;
+  /** The operator approval card (the escalation desk), for the unknown-tool second opinion (plan v2 S.3). Absent = no card:
+   *  the deny stands. */
+  askApproval?: (reason: string, signal?: AbortSignal, ctx?: { project?: string; folder?: string }) => Promise<"allow" | "deny">;
   /** The cause seam (ADR-0015): each fire roots its own `loop` thread and files its lines there.
    *  Absent → no thread, exactly as before. */
   trace?: Trace;
@@ -810,7 +814,7 @@ function loopAskServer(loop: LoopDef, ledger: Ledger, postDecision: NonNullable<
  *  cfg omitted ⇒ today's behavior (no profile, no gate). `loop` must already be resolved (resolveLoopCfg). */
 function loopRunExtras(
   loop: LoopDef,
-  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps; spendBook?: SpendBookFacts; archive?: ArchiveDeps },
+  deps: { run?: typeof runOrder; check?: GoalCheck; cfg?: NeoConfig; store?: LoopStore; trace?: Trace; postDecision?: DispatchDeps["postDecision"]; now?: () => number; proposer?: ProposerDeps; spendBook?: SpendBookFacts; archive?: ArchiveDeps; askApproval?: LoopDeps["askApproval"] },
   readOnly = false,
   chatId?: number,
   runId?: number,
@@ -831,6 +835,7 @@ function loopRunExtras(
   onPreCompact?: NonNullable<RunHandlers["onPreCompact"]>;
   onCompacted?: NonNullable<RunHandlers["onCompacted"]>;
   transcriptGc?: boolean;
+  onEscalation?: RunHandlers["onEscalation"];
 } {
   const cfg = deps.cfg;
   // W2 §4.5: only a loop the operator switched on (config AND the loop) may ask; never an observe fire.
@@ -873,7 +878,19 @@ function loopRunExtras(
   const arch = deps.archive;
   const archiveOn = arch?.cfg().archive.enabled === true;
   const archiveCtx = (sessionId: string): ArchiveCtx => ({ sessionId, folder: loop.folder, project: basename(loop.folder), source: "loop" });
+  // Plan v2 S.3: with `unknownToolJudge.enabled`, an unknown-tool deny gets a judge's second opinion; it can only become
+  // an operator card. One instance per fire, so the cap counts per fire. A loop is own work, never customer work.
+  const judgeCfg = cfg?.unknownToolJudge;
+  const onEscalation = cfg && judgeCfg?.enabled
+    ? unknownToolEscalation({
+        cfg: judgeCfg, customer: false,
+        judge: (call, signal) => judgeUnknownTool(call, { cfg: judgeCfg, ...(deps.run ? { run: deps.run } : {}), runDeps: profileDeps(cfg, "judge", { model: judgeCfg.model, spend: { labels: { ...spendLabels, source: "judge" } } }), folder: loop.folder, ...(signal ? { signal } : {}) }),
+        ...(deps.askApproval ? { ask: (reason: string, signal?: AbortSignal) => deps.askApproval!(reason, signal, { project: basename(loop.folder), folder: loop.folder }) } : {}),
+        record: (kind, data) => void ledger?.recordEvent(kind, { folder: loop.folder, data: { loop: loop.name, ...data } }),
+      })
+    : undefined;
   return {
+    ...(onEscalation ? { onEscalation } : {}),
     answers,
     spendLabels,
     ...(arch ? { onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(arch, archiveCtx(m.sessionId), m) } : {}),
@@ -1051,6 +1068,9 @@ export interface ScheduledLoopDeps {
   cfg?: NeoConfig;
   /** The OS sandbox check (ADR-0117; default `sandboxMissing`): a test injects a missing sandbox. */
   sandboxCheck?: () => string | undefined;
+  /** The operator approval card (the escalation desk), for the unknown-tool second opinion (plan v2 S.3). Absent = no card:
+   *  the deny stands. */
+  askApproval?: (reason: string, signal?: AbortSignal, ctx?: { project?: string; folder?: string }) => Promise<"allow" | "deny">;
   /** Loop store — only `listCacheObservations` is used here, to derive the LEARNED cache TTL for
    *  the resume gate. Omitted ⇒ the gate falls back to cacheTtlFallbackMs (no observations). */
   store?: LoopStore;

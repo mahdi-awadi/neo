@@ -62,6 +62,9 @@ export interface ProjectLoopOpts {
   onCompacted?: NonNullable<RunHandlers["onCompacted"]>;
   /** Let the CLI trim the live transcript (the archive is on and `transcripts.localGc` allows loops). */
   transcriptGc?: boolean;
+  /** The escalation answer (plan v2 S.3: the unknown-tool second opinion). Absent = every escalation is denied. It can
+   *  only answer "allow" through an operator card; the default deny stays for every other call. */
+  onEscalation?: RunHandlers["onEscalation"];
 }
 
 export async function runProjectLoop(
@@ -113,7 +116,7 @@ export async function runProjectLoop(
           onMessage: (t) => (opts.onMessage ?? opts.onProgress)?.(t),
           ...(opts.onPreCompact ? { onPreCompact: opts.onPreCompact } : {}),
           ...(opts.onCompacted ? { onCompacted: opts.onCompacted } : {}),
-          onEscalation: async () => "deny", // autonomous loop never does risky/irreversible ops
+          onEscalation: opts.onEscalation ?? (async () => "deny"), // autonomous loop never does risky/irreversible ops unasked
           // Persist instruction checks and session capability facts needed by the next resume gate.
           ...(opts.onEvent ? { onEvent: (kind: string, data?: Record<string, unknown>) => { if (kind === "instruction_files_changed" || kind === "worker_context_launch" || kind === "worker_context_window") opts.onEvent!(kind, data); } } : {}),
         },

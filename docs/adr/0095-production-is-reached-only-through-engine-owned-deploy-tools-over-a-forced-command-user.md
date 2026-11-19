@@ -115,3 +115,21 @@ on, and it has no key rule. A new rule, `prod-reach`, closes that gap without sw
 Rejected: seeding `policy_rules` operator rows of kind `endpoint` (a row has no folder exemption and no key matcher; a
 key in a row would be a host fact in the ledger); putting the prod key in `hosts.<name>.ssh.key` (the floor would then
 deny it in prod-ops too); a keyword regex over the command (bypassable and noisy).
+
+## Amendment (2026-11-19, plan v2 S.3, D6 c): a second opinion on an unknown-tool deny
+
+On a loop every escalation is denied, so a harmless tool the governor does not know is refused as firmly as a
+dangerous one. `unknownToolJudge` (off by default) adds a second opinion for exactly that case:
+
+- Only an escalation whose reason is exactly `unknownToolReason(tool)` (the governor's one builder; a reason joined
+  with another rule's is excluded), on a loop, on own work.
+- A judge run (the `judge` profile, Sonnet by default, zero tools, no MCP server) sees the tool name and a capped
+  input and answers ASK or DENY. The opinion type has no "allow": only `agree` (the deny stands) or `card`.
+- `card` raises an approval card on the escalation desk (`patientApproval`: reminders, then a deny on timeout). Only
+  the operator's tap can allow the call. An error, `maxPerRun` reached, or no card channel keeps the deny.
+- Each opinion is an `unknown_tool_judge` event (with the operator's answer after a card): the agreement stats that
+  show whether the judge lowers false denies without a false allow.
+
+Rejected: the judge deciding alone (D6 keeps the deterministic rule in charge); judging every escalation (risky shell
+and prod calls have deterministic rules of their own); background dispatches and replays (a background dispatch
+already asks; a replay must grade the same way every time).

@@ -96,7 +96,7 @@ import { createHealthMonitor, startHealthTimer } from "./engine/health";
 import { startTelegram, createEscalationPoster, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
 import { createOperatorBus } from "./engine/operator-bus";
-import { createEscalationDesk } from "./engine/escalation";
+import { createEscalationDesk, patientApproval, type EscalationDesk } from "./engine/escalation";
 import { createCardActions, currentAttentionStamp } from "./engine/card-actions";
 import { digestPostRows, pruneCards } from "./engine/card-rows";
 import { createCardInbox, draftReplyLine, inboxSayLine } from "./engine/card-inbox";
@@ -830,6 +830,17 @@ async function main(): Promise<void> {
   };
   // The incident tick (W2 §3.15): the tick reads `incidents.enabled` itself, so off = a no-op step.
   const incidentTick = createIncidentTick({ ledger, cfg: () => cfg, run: runCommand, neoFolder, workRoot: cfg.workRoot, now: Date.now, notes });
+  // Plan v2 S.3: a loop's unknown-tool second opinion raises its card through the escalation desk, which is built
+  // further down; until then (and with no admin chat) there is no card and the deny stands.
+  let loopDesk: EscalationDesk | undefined;
+  const loopAskApproval = (reason: string, signal?: AbortSignal, ctx?: { project?: string; folder?: string }): Promise<"allow" | "deny"> => {
+    const d = loopDesk;
+    const chatId = cfg.decisionsChatId ?? admin.adminId();
+    if (!d || chatId === undefined) return Promise.resolve("deny");
+    return patientApproval((s) => d.ask({ chatId, reason, ...(ctx ?? {}) }, s), reason, {
+      patience: cfg.governor ?? DEFAULT_GOVERNOR_CFG, say: (text) => alertOperator(text), ...(signal ? { signal } : {}),
+    });
+  };
   const loopBusySince = new Map<string, number>(); // loop → first busy skip of the current streak
   const tickLoops = (): void => {
     tickScheduler({
@@ -889,6 +900,7 @@ async function main(): Promise<void> {
           // W2 T30 (decision 4): a loop the operator switched on (loops.askOperator + the loop's askOperator)
           // may ask through the one decision poster; without both switches the loop gets no `neo` server.
           ...(postDecision ? { postDecision } : {}),
+          askApproval: loopAskApproval,
         });
       },
       // A script-only loop opens no folder, so the busy-folder and throttle checks do not apply to it.
@@ -1057,6 +1069,7 @@ async function main(): Promise<void> {
     consoleLive: () => webBound,
     announce: (change) => bus.mirror("engine", { kind: "card", change }),
   });
+  loopDesk = desk;
   // The one action path (ADR-0102): both surfaces apply card presses through it, and each registers its resumer.
   const cards = createCardActions({
     ledger, registry, desk, bus, trace,
