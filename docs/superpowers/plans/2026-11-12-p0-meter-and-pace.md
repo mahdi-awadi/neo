@@ -197,7 +197,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T4. Size: quick.
 
 ### T12 — The fan-out card (quick) · reload: no
-- [ ] Goal: step 0.7 (spec §5 0.7). One text for direct sessions and workers.
+- [x] Goal: step 0.7 (spec §5 0.7). One text for direct sessions and workers.
 - Owns: `docs/tools/fanout.md` (new).
 - Content: front matter `id: fanout`, `kind: cli`, `status: candidate`, `owner: neo`, `scope: all`, `env: []`,
   `cost`, `limits`, `dataLeavesHost: false`, tags (fanout, helpers, subagent, brief, parallel, tokens) and examples.
