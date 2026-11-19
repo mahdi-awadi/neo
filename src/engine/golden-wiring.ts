@@ -73,9 +73,10 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
     claudeCodeModel,
     golden: {
       verifyMode: (project) => d.verify.modeFor(project),
+      // The held-out overlay store is fenced for Neo's own run too, as for the baseline: a fair race (19 Nov).
       fence: (e) => {
         const m = d.memoryDir(e.folder);
-        return m ? [m] : [];
+        return [...(m ? [m] : []), d.verify.cfg().heldOut.root];
       },
       gradeDeps: (e) => {
         const f = freezeHash({ ledger: d.ledger }, e.folder, e.policyHash);

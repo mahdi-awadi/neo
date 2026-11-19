@@ -203,7 +203,8 @@ describe("the loop's cron and the daemon wiring", () => {
       harnessSha: () => SHA, home: "/h",
     });
     expect(w.golden.verifyMode("p")).toBe("enforce");
-    expect(w.golden.fence!(gEntry(1))).toEqual(["/f-mem"]);
+    // Neo's own golden run is fenced from the held-out store exactly like the baseline (a fair race, 19 Nov).
+    expect(w.golden.fence!(gEntry(1))).toEqual(["/f-mem", "/tmp/ho"]);
     const g = w.golden.gradeDeps(gEntry(1));
     expect(g.gradeRoot).toBe("/tmp/neo-rr/golden-grade");
     expect(g.overlayRoot).toBe("/tmp/ho");
