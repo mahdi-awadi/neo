@@ -109,6 +109,8 @@ export interface WorkerProfile {
   maxConcurrentSubagents?: number;
   /** W4: a whole-number token budget for one task; unset = none. */
   taskBudgetTokens?: number;
+  /** Plan P2 2.7: tools this path's Claude workers never get (joined into `disallowedTools`); unset = none. */
+  denyTools?: string[];
 }
 
 /** Which model workers run. OPERATOR CHOICE, stated once: before this existed no key set a model
@@ -787,7 +789,7 @@ function workersFrom(file: Partial<Record<WorkerPathName, WorkerProfile>> | unde
   for (const path of Object.keys(merged) as WorkerPathName[]) {
     const raw = file?.[path];
     const p = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-    const { model, effort, bySize, subagentCacheTtl: _t, maxConcurrentSubagents: _m, taskBudgetTokens: _b, ...rest } = p;
+    const { model, effort, bySize, subagentCacheTtl: _t, maxConcurrentSubagents: _m, taskBudgetTokens: _b, denyTools: _d, ...rest } = p;
     const validModel = typeof model === "string" && model.trim() ? model.trim() : undefined;
     const validEffort = EFFORTS.includes(effort as WorkerEffort) ? effort : undefined;
     const sizes: NonNullable<WorkerProfile["bySize"]> = {};
