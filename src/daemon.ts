@@ -52,7 +52,7 @@ import { bootChangesets, hubContractsOf, scanCatalogDeps } from "./engine/change
 import { compatLoopSeam } from "./engine/compat-loop";
 import { DEFAULT_CATALOG_CFG } from "./engine/changeset-cfg";
 import { createDeployCompat } from "./engine/changeset-runner";
-import { DEFAULT_CONTRACTS_CFG } from "./engine/verify-cfg";
+import { DEFAULT_CONTRACTS_CFG, DEFAULT_VERIFY_CFG } from "./engine/verify-cfg";
 import { restartNeededSince } from "./engine/updater";
 import type { BootRow } from "./engine/ledger";
 import { openLedger, LEDGER_PATH } from "./engine/ledger";
@@ -60,7 +60,7 @@ import { openAdminStore } from "./engine/admin";
 import { createRegistry } from "./engine/registry";
 import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots, setSkillInstallGuard } from "./engine/governor";
 import { DEFAULT_INSTRUCTION_FILES_CFG } from "./engine/instruction-files";
-import { createVerifyHub } from "./engine/verify-hub";
+import { createVerifyHub, ledgerPolicyStore } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
 import { runTester } from "./engine/tester";
 import { runResearchJudge } from "./engine/research-check";
@@ -119,8 +119,12 @@ import { quietHolder } from "./engine/quiet-hours";
 import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
 import { bestOfNQueueDeps } from "./engine/best-of-n-boot";
+import { createLaunchProbes } from "./engine/launch-probes";
+import { composeMainWorkspace } from "./engine/main-workspace-compose";
+import { makeExecutorPathReader } from "./engine/main-check-executor";
 import { createTrace } from "./engine/trace";
 import { planDepsFrom } from "./engine/plans";
+import type { ParallelCfg } from "./engine/parallel-cfg";
 import { createEngineUpdater, registryBusy } from "./engine/update-engine";
 import { DEFAULT_CUSTOMER_SESSIONS_CFG } from "./engine/customer-session";
 import { HISTORY_DEFAULTS } from "./engine/history/defaults";
@@ -188,7 +192,19 @@ async function main(): Promise<void> {
   console.log(`  dispatch  -> ${interrupted} interrupted dispatch(es) queued for the company; no wall-clock limit, digest every ${cfg.dispatchProgressMs / 60_000}m`);
   const admin = openAdminStore("data/admin.db", { busyTimeoutMs });
   const registry = createRegistry();
-  const launchAdmission=bootLaunchAdmission({ledger,registry,cfg,now:Date.now});
+  // W8 (ADR-0109, ADR-0120 amendment 4): probed and composed only when some project has `parallelSlots` > 1
+  // (restart-gated). Today no project has, so no probe runs and nothing is attached.
+  const w8PathFacts=(parallel:ParallelCfg)=>makeExecutorPathReader({workerWritableRoots:[cfg.companyFolder,...(parallel.ownedRoot?[parallel.ownedRoot]:[])],
+    trustedUids:new Set([0,process.getuid?.()??0]),trustedGids:new Set([0,process.getgid?.()??0])});
+  const launchAdmission=bootLaunchAdmission({ledger,registry,cfg,now:Date.now,w8:{
+    probes:(parallel)=>createLaunchProbes({cfg:parallel,slots:(project)=>cfg.parallelSlots?.[project]??1,now:Date.now,pathFacts:w8PathFacts(parallel),
+      // The daemon composes no sealed main-workspace runtime producer (dispatch refuses a prepared workspace
+      // without one: `main_workspace_runtime`), so the sealed profile is unavailable and no worktree is placed.
+      sealedProfile:()=>false,
+      acceptedPolicy:(folder)=>ledgerPolicyStore(ledger).accepted(folder)!==undefined}),
+    compose:(parallel)=>composeMainWorkspace({ledger,cfg:parallel,verifyCfg:()=>cfg.verify??DEFAULT_VERIFY_CFG,now:Date.now,pathFacts:w8PathFacts(parallel),
+      attention:(w,reason)=>{ledger.recordEvent("main_workspace_attention",{data:{root:w.rootTodoId,todo:w.currentTodoId,generation:w.generation,reason}});}}),
+  }});
   const admission=launchAdmission.admission;
   // The project registry (W5, ADR-0095): hosts and environments from the config alone. Every dropped entry is one
   // `registry_problem` item. With `neoEnv` on, workers get the engine host's own environment (read from `cfg.localEnv`).
@@ -231,6 +247,7 @@ async function main(): Promise<void> {
   });
   const cutTodos = todo.recover({ now: bootAt });
   await launchAdmission.recover();
+  await launchAdmission.recoverWorkspaces();
   // A todo parked on a decision that already closed is never left waiting (ADR-0054).
   faults.guard("boot.releaseOrphans", () => todo.releaseOrphans());
   const engineProducerDeps: EngineProducerDeps = {

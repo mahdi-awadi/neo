@@ -325,6 +325,13 @@ function consumerOptionsSnapshot(input: ConsumerCheckExecutorOptions): InternalE
   return internalOptionsSnapshot({ ...input, checkout: input.purpose.kind === "source-read" ? input.purpose.sourcePath : input.purpose.checkoutPath,
     owner: { kind: "consumer", token: input.consumer, purpose: input.purpose, baselineRevision: input.baselineRevision } });
 }
+/** The one local image a `docker image inspect -- <image>` output names, when it carries exactly that digest
+ *  reference; else undefined. Shared by the executor and the launch probe (never a pull). */
+export function localImageInspection(stdout: string, image: string): unknown[] | undefined {
+  let images: unknown;
+  try { images = JSON.parse(stdout); } catch { return undefined; }
+  return Array.isArray(images) && images.length === 1 && (images[0] as { RepoDigests?: unknown[] } | null)?.RepoDigests?.includes(image) ? images : undefined;
+}
 export function makeMainContainerController(options: MainCheckExecutorOptions, deps: MainContainerDeps): WorkspaceContainerController<MainContainerOperation, ContainerResult> {
   return makeOwnedContainerController({ ...options, owner: { kind: "workspace", attempt: options.attempt } }, deps);
 }
@@ -690,9 +697,8 @@ function makeOwnedContainerController<Identity extends ExecutorContainerIdentity
       containerEnv(operation, []);
       const available = await cli(["image", "inspect", "--", o.image]);
       if (available.exit !== 0 || available.truncated) throw new Error("required local check image unavailable");
-      let images: unknown;
-      try { images = JSON.parse(available.stdout); } catch { throw new Error("local image identity unavailable"); }
-      if (!Array.isArray(images) || images.length !== 1 || !(images[0] as { RepoDigests?: unknown[] }).RepoDigests?.includes(o.image)) throw new Error("local image digest mismatch");
+      const images = localImageInspection(available.stdout, o.image);
+      if (!images) throw new Error("local image digest mismatch");
       const volumes: unknown = (images[0] as { Config?: { Volumes?: unknown } }).Config?.Volumes;
       if (volumes !== undefined && volumes !== null && (typeof volumes !== "object" || Array.isArray(volumes) || Object.keys(volumes).length > 0)) throw new Error("image-declared volumes are not permitted");
       const imageEnv: unknown = (images[0] as { Config?: { Env?: unknown } }).Config?.Env ?? [];

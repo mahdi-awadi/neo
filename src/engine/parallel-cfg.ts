@@ -45,6 +45,19 @@ export interface ParallelCfg {
   /** Project names are resolved later; a missing image means isolated checks are unavailable. */
   checkImages: Record<string, string>;
   checkResources: CheckResourcesCfg;
+  /** Engine-owned root for private checkouts and their scratch. Unset: no W8 workspace resources are composed. */
+  ownedRoot?: string;
+  /** Absolute host binaries and the engine-owned Docker config and Git HOME the executor and the probes use.
+   *  Unset: that probe reads false (no PATH lookup, no ambient fallback). */
+  gitBinary?: string;
+  dockerBinary?: string;
+  dockerConfigDir?: string;
+  gitHome?: string;
+  /** Bounds of one control command (a probe, a hook-facts read, a bundle step). */
+  controlTimeoutMs: number;
+  maxOutputChars: number;
+  /** How long one launch-probe result stays fresh; an older result reads false until a new probe ends. */
+  probeTtlMs: number;
 }
 export interface DispatchManyCfg {
   reconcileBatchesPerPass: number;
@@ -62,6 +75,7 @@ export const DEFAULT_PARALLEL_CFG: Readonly<ParallelCfg> = {
   maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, recoveryConsumersPerPass: 100, maxBundleBytes: 268435456,
   tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG, searchExcludeDirs: [...DEFAULT_WORKSPACE_TOOLS_CFG.searchExcludeDirs] }, checkImages: {},
   checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
+  controlTimeoutMs: 30000, maxOutputChars: 1048576, probeTtlMs: 60000,
 };
 export const DEFAULT_DISPATCH_MANY_CFG: Readonly<DispatchManyCfg> = {
   reconcileBatchesPerPass: 100, maxContinuationDepth: 1000, maxEvidenceRefsPerChild: 20, maxChildEvidenceChars: 2000,
@@ -85,6 +99,9 @@ function pick<T>(r: Raw, key: string, path: string, fallback: T, valid: (v: unkn
   return fallback;
 }
 const INTEGER = "must be a positive safe whole number";
+/** An absolute, already normal host path (not the root). */
+export const isHostPath = (v: unknown): v is string => typeof v === "string" && v.startsWith("/") && v !== "/"
+  && !/[\0\r\n]/.test(v) && !v.endsWith("/") && !v.split("/").slice(1).some((part) => part === "" || part === "." || part === "..");
 const isPortRange = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2
   && v.every((p: unknown) => isInt1(p) && p >= 1024 && p <= 65535) && v[0] <= v[1];
 
@@ -131,6 +148,11 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
     return false;
   })) as Record<string, string>;
   const range = pick(r, "portRange", "parallel", d.portRange, isPortRange, "must be two ordered ports in 1024…65535", warn);
+  const paths: Partial<Record<"ownedRoot" | "gitBinary" | "dockerBinary" | "dockerConfigDir" | "gitHome", string>> = {};
+  for (const key of ["ownedRoot", "gitBinary", "dockerBinary", "dockerConfigDir", "gitHome"] as const) {
+    const value = pick(r, key, "parallel", undefined as string | undefined, isHostPath, "must be an absolute normal path", warn);
+    if (value !== undefined) paths[key] = value;
+  }
   return {
     maxSlotsPerProject: pick(r, "maxSlotsPerProject", "parallel", d.maxSlotsPerProject, isInt1, INTEGER, warn),
     // Labels are container-internal and reusable; a range too small for one block refuses placement.
@@ -149,6 +171,10 @@ export function readParallelCfg(raw: unknown, warn: Warn): ParallelCfg {
       pids: pick(resources, "pids", "parallel.checkResources", d.checkResources.pids, isInt1, INTEGER, warn),
       tmpMb: pick(resources, "tmpMb", "parallel.checkResources", d.checkResources.tmpMb, isInt1, INTEGER, warn),
     },
+    ...paths,
+    controlTimeoutMs: pick(r, "controlTimeoutMs", "parallel", d.controlTimeoutMs, isInt1, INTEGER, warn),
+    maxOutputChars: pick(r, "maxOutputChars", "parallel", d.maxOutputChars, isInt1, INTEGER, warn),
+    probeTtlMs: pick(r, "probeTtlMs", "parallel", d.probeTtlMs, isInt1, INTEGER, warn),
   };
 }
 

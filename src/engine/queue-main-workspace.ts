@@ -1,5 +1,5 @@
 // Queue admission/lifecycle adapter. release remains the sole selector and SDK launcher.
-// No daemon composition exists yet: the queue's absent adapter preserves the serial default.
+// The daemon attaches W8 resources only when some project has parallelSlots > 1 (launch-admission.ts); absent = serial default.
 import { REPLAY_CHAT } from './chats';
 import { randomUUID } from 'node:crypto';
 import type { Ledger, TodoRow } from './ledger';

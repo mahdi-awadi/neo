@@ -1009,6 +1009,12 @@ Setting these values alone is not an activation or publication instruction.
 | `parallel.checkResources` | `{memoryMb:1024,cpus:1,pids:256,tmpMb:256}` | Positive resource bounds; integer bounds except finite positive fractional CPUs. |
 | `parallel.recoveryFinalizationsPerPass` | `100` | Positive safe integer; pending-order recovery batch size, not a work deadline. |
 | `parallel.maxBundleBytes` | `268435456` | Positive safe integer; bounds source/result bundles before clone/import. |
+| `parallel.ownedRoot` | unset | Absolute normal path. The engine-owned root of private checkouts and their scratch. Unset: the daemon composes no W8 workspace resources. Read at boot only when some project has `parallelSlots` > 1 (ADR-0120 amendment 4). |
+| `parallel.gitBinary`, `parallel.gitHome` | unset | Absolute normal paths: the host Git binary and the engine-owned Git HOME used for the canonical-folder probe and hook facts. Unset: the git probe reads false. No PATH lookup. |
+| `parallel.dockerBinary`, `parallel.dockerConfigDir` | unset | Absolute normal paths: the Docker CLI and the engine-owned Docker config the executor and the probes use with `parallel.localDockerHost`. Unset: the local executor, Docker and check-image probes read false. |
+| `parallel.controlTimeoutMs` | `30000` | Positive safe integer; the time limit of one control command (a launch probe, a hook-facts read, a bundle step). |
+| `parallel.maxOutputChars` | `1048576` | Positive safe integer; the output limit of one control command. |
+| `parallel.probeTtlMs` | `60000` | Positive safe integer; how long one launch-probe result stays fresh. Before the first result and after it goes stale, a probed fact reads false until a new probe ends. |
 | `parallel.tools.maxFileBytes` | `1048576` | Positive safe integer; bounds owned-file operations. |
 | `parallel.tools.maxSearchHits` | `200` | Positive safe integer; bounds non-executing search results. |
 

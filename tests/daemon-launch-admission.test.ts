@@ -75,3 +75,39 @@ test('a run a reload drain cut short (dispatch_end without an outcome) is finali
  expect(ledger.listPendingTodoFinalizations(10)).toEqual([]);
  expect(admission.hostRuns()).toBe(0);
 });
+// ADR-0120 amendment 4: W8 is probed and composed only when some project has more than one slot.
+const w8Throws={probes:()=>{throw Error('probe built');},compose:()=>{throw Error('composed');}};
+test('today\'s config (no project over one slot): no probe, no composition, every fact false, placement unchanged',()=>{
+ for(const parallelSlots of [undefined,{},{serial:1}] as (Record<string,number>|undefined)[]){
+  const ledger=openLedger(':memory:'),registry=createRegistry();
+  const cfg={companyFolder:'/company',providers:{ownWork:'subscription' as const,customerWork:'gemini' as const},parallelSlots,parallel:readParallelCfg(undefined,()=>{})};
+  const boot=bootLaunchAdmission({ledger,registry,cfg,now:()=>10,w8:w8Throws});
+  expect(boot.composed).toBeUndefined();
+  const serial=ledger.addTodo({project:'serial',folder:'/serial',brief:'x',workClass:'background',createdBy:'company'},11);
+  expect(boot.admission.claim(serial,clear,()=>clear)).toHaveProperty('placement','canonical');
+ }
+});
+test('a project over one slot: facts come from the probes; without a sealed runtime the private worktree still waits',()=>{
+ const ledger=openLedger(':memory:'),registry=createRegistry(),seen:string[]=[];
+ const parallel=readParallelCfg({checkImages:{parallel:`ghcr.io/neo/checks@sha256:${'a'.repeat(64)}`}},()=>{});
+ const cfg={companyFolder:'/company',providers:{ownWork:'subscription' as const,customerWork:'gemini' as const},parallelSlots:{parallel:2},parallel};
+ const facts={gitAvailable:true,sealedProfileAvailable:false,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true};
+ const boot=bootLaunchAdmission({ledger,registry,cfg,now:()=>10,w8:{probes:(c)=>{expect(c).toBe(parallel);return {facts:(p,f)=>{seen.push(`${p}:${f}`);return facts;}};},compose:()=>undefined}});
+ const t=ledger.addTodo({project:'parallel',folder:'/parallel',brief:'x',workClass:'background',createdBy:'company'},11);
+ expect(boot.admission.claim(t,clear,()=>clear)).toEqual({wait:'main_workspace_unavailable'});
+ expect(seen).toEqual(['parallel:/parallel']);
+});
+test('fake resources end to end: probed facts all true and composed resources attached place a private worktree',async()=>{
+ const ledger=openLedger(':memory:'),registry=createRegistry();
+ const parallel=readParallelCfg({checkImages:{parallel:`ghcr.io/neo/checks@sha256:${'a'.repeat(64)}`}},()=>{});
+ const cfg={companyFolder:'/company',providers:{ownWork:'subscription' as const,customerWork:'gemini' as const},parallelSlots:{parallel:2},parallel};
+ const facts={gitAvailable:true,sealedProfileAvailable:true,localExecutorAvailable:true,checkImageLocal:true,dockerAvailable:true,frozenChecksAvailable:true};
+ let recovered=0;
+ const deps:any={ledger,cfg:parallel,now:()=>10,capacity:{project:0,host:0,activeProjectRuns:0,activeHostRuns:0},lock:{},checkout:{},
+  reconcileResources:async()=>{recovered++;return 'clear';},attention:()=>{}};
+ const boot=bootLaunchAdmission({ledger,registry,cfg,now:()=>10,w8:{probes:()=>({facts:()=>facts}),compose:(c)=>{expect(c).toBe(parallel);return {deps,changedLines:async()=>0};}}});
+ expect(boot.composed?.deps).toBe(deps);
+ const t=ledger.addTodo({project:'parallel',folder:'/parallel',brief:'x',workClass:'background',createdBy:'company'},11);
+ expect(boot.admission.claim(t,clear,()=>clear)).toHaveProperty('placement','worktree');
+ await boot.recoverWorkspaces();expect(recovered).toBe(0);
+});

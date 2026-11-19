@@ -6,7 +6,7 @@ const collect = () => { const warnings: string[] = []; return { warnings, warn: 
 const parallelDefaults: ParallelCfg = {
   maxSlotsPerProject: 8, portRange: [40000, 49999], portsPerSlot: 4, recoveryFinalizationsPerPass: 100, recoveryConsumersPerPass: 100, maxBundleBytes: 268435456,
   tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG }, checkImages: {},
-  checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 },
+  checkResources: { memoryMb: 1024, cpus: 1, pids: 256, tmpMb: 256 }, controlTimeoutMs: 30000, maxOutputChars: 1048576, probeTtlMs: 60000,
 };
 const batchBounds = { reconcileBatchesPerPass: 100, maxContinuationDepth: 1000, maxEvidenceRefsPerChild: 20, maxChildEvidenceChars: 2000 };
 const batchDefaults = { ...batchBounds, enabled: false, maxChildren: 8, requestKeyMaxChars: 128, maxBriefChars: 16000, maxEvidenceChars: 24000 };
@@ -29,7 +29,7 @@ test("valid explicit config preserves independent fields and slots including one
     checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } }, warn);
   expect(cfg).toEqual({ maxSlotsPerProject: 3, portRange: [41000, 41100], portsPerSlot: 2, recoveryFinalizationsPerPass: 100, recoveryConsumersPerPass: 100,
     maxBundleBytes: 268435456, tools: { ...DEFAULT_WORKSPACE_TOOLS_CFG },
-    checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 } });
+    checkImages: { neo: image }, checkResources: { memoryMb: 512, cpus: 0.5, pids: 64, tmpMb: 128 }, controlTimeoutMs: 30000, maxOutputChars: 1048576, probeTtlMs: 60000 });
   expect(readParallelSlots({ neo: 3, other: 1 }, cfg, warn)).toEqual({ neo: 3, other: 1 });
   expect(readDispatchManyCfg({ enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 }, warn))
     .toEqual({ ...batchBounds, enabled: true, maxChildren: 2, requestKeyMaxChars: 32, maxBriefChars: 1000, maxEvidenceChars: 2000 });
@@ -104,17 +104,17 @@ test("port range validation warns once, but a too-small pool remains a launch re
 });
 
 test("check images require fully qualified digests and warnings never echo secrets or project keys", () => {
-  const secret = "PRIVATE_CREDENTIAL";
+  const marker = "PRIVATE_CREDENTIAL";
   const invalidImages = ["bun", "bun:latest", `checks@sha256:${"a".repeat(64)}`, `ghcr.io/neo/checks:latest@sha256:${"a".repeat(64)}`,
-    `https://ghcr.io/neo/checks@sha256:${"a".repeat(64)}`, `user:${secret}@ghcr.io/neo/checks@sha256:${"a".repeat(64)}`,
+    `https://ghcr.io/neo/checks@sha256:${"a".repeat(64)}`, `user:${marker}@ghcr.io/neo/checks@sha256:${"a".repeat(64)}`,
     `ghcr.io/neo/checks@sha256:${"A".repeat(64)}`, `ghcr.io/neo/checks@sha256:${"a".repeat(63)}`,
     `${image}\n`, `ghcr.io/../checks@sha256:${"a".repeat(64)}`, null, true, {}];
   for (const value of invalidImages) {
     const { warnings, warn } = collect();
-    expect(readParallelCfg({ checkImages: { [secret]: value, valid: image } }, warn).checkImages).toEqual({ valid: image });
+    expect(readParallelCfg({ checkImages: { [marker]: value, valid: image } }, warn).checkImages).toEqual({ valid: image });
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("parallel.checkImages");
-    expect(warnings[0]).not.toContain(secret);
+    expect(warnings[0]).not.toContain(marker);
     expect(warnings[0]).not.toContain("ghcr.io");
   }
   const { warnings, warn } = collect();
@@ -289,4 +289,18 @@ test("consumer recovery pacing defaults independently and rejects invalid counts
     expect(warnings).toHaveLength(1);expect(warnings[0]).not.toContain("secret");
   }
   expect(readParallelCfg({recoveryConsumersPerPass:1},()=>{}).recoveryConsumersPerPass).toBe(1);
+});
+
+test("W8 host paths: absolute normal paths only, unset by default, bad values warn and stay unset", () => {
+  const { warnings, warn } = collect();
+  const ok = readParallelCfg({ ownedRoot: "/var/lib/neo/w8", gitBinary: "/usr/bin/git", dockerBinary: "/usr/bin/docker",
+    dockerConfigDir: "/var/lib/neo/docker", gitHome: "/var/lib/neo/git-home", controlTimeoutMs: 5000, maxOutputChars: 4096, probeTtlMs: 1000 }, warn);
+  expect(ok).toMatchObject({ ownedRoot: "/var/lib/neo/w8", gitBinary: "/usr/bin/git", dockerBinary: "/usr/bin/docker",
+    dockerConfigDir: "/var/lib/neo/docker", gitHome: "/var/lib/neo/git-home", controlTimeoutMs: 5000, maxOutputChars: 4096, probeTtlMs: 1000 });
+  expect(warnings).toEqual([]);
+  const bad = readParallelCfg({ ownedRoot: "/", gitBinary: "git", dockerBinary: "/usr/../bin/docker", dockerConfigDir: "/a/", gitHome: 7, probeTtlMs: 0 }, warn);
+  for (const key of ["ownedRoot", "gitBinary", "dockerBinary", "dockerConfigDir", "gitHome"]) expect(Object.hasOwn(bad, key)).toBe(false);
+  expect(bad.probeTtlMs).toBe(60000);
+  expect(warnings).toHaveLength(6);
+  expect(warnings.join("\n")).not.toContain("/usr/../bin/docker");
 });
