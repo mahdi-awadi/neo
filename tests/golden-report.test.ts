@@ -82,4 +82,26 @@ describe("golden report", () => {
       expect(text.replace(/⁦[^⁩]*⁩/g, "").replaceAll("3 of 3", "")).not.toMatch(/\d/);
     }
   });
+
+  test("the race table (B.4): per harness and size, minutes and interventions, the baseline named", () => {
+    const entries = [gEntry(1, "quick"), gEntry(2, "big")];
+    const CC = "cc-2_1_328";
+    const runs = [
+      gRun(1, H1, "pass", 100, { minutes: 4, interventions: 2 }), gRun(1, H1, "pass", 100, { minutes: 6, interventions: 0 }), gRun(2, H1, "fail", 300, { minutes: 30, interventions: 1 }),
+      gRun(1, CC, "fail", 50, { minutes: 2, interventions: 0 }), gRun(2, CC, "pass", 80, { minutes: 20, interventions: 0 }),
+    ];
+    const r = goldenReport(entries, runs);
+    const neo = r.harnesses.find((h) => h.harnessSha === H1)!;
+    expect(neo.bySize.quick!.medianMinutes).toBe(5);
+    expect(neo.bySize.quick!.meanInterventions).toBe(1);
+    expect(neo.total.medianMinutes).toBe(6);
+    const text = renderGolden(r);
+    const race = text.slice(text.indexOf("Race"), text.indexOf("Harness "));
+    expect(race).toContain("plain Claude Code");
+    expect(race).toContain("Neo");
+    for (const word of ["quick", "big", "total", "one-run", "3 of 3", "tokens per verified order", "median minutes", "interventions"]) expect(race).toContain(word);
+    // One race line per harness per size and per total.
+    expect(race.split("\n").filter((l) => l.includes("plain Claude Code")).length).toBe(3);
+    expect(text.replace(/⁦[^⁩]*⁩/g, "").replaceAll("3 of 3", "")).not.toMatch(/\d/);
+  });
 });

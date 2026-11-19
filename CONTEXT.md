@@ -3639,6 +3639,12 @@ _Avoid_: verdict (that is the verify step's word), score.
 **Comparison id** `<cohort>@<harnessA>..<harnessB>` names two harnesses that both ran every entry.
 _Avoid_: version, build (a build is only the engine commit).
 
+**Baseline harness**: A harness that is not Neo, run on the same golden entries in the same sealed clone and graded
+the same way (ADR-0116). The first is plain Claude Code (`claude -p`), the reserved candidate `claude-code`, harness sha
+`cc-<version>`. **Race**: the table of every harness by size: one-run (pass@1), 3 of 3 (pass^3), tokens per verified
+order, minutes and interventions.
+_Avoid_: competitor run, benchmark.
+
 **Change gate**: The commit-msg check that asks a change to a watched worker surface for a comparison id or an exemption.
 _Avoid_: CI gate, review gate.
 

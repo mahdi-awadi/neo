@@ -15,6 +15,8 @@ export interface SizeStats {
   threeOfThree: { count: number; of: number }; threeOfThreeRate: number | null;
   tokens: number; tokensPerVerified: number | null;
   projectChecksRate: number | null;
+  /** Over the graded runs (the race table, plan v2 B.4). */
+  medianMinutes: number | null; meanInterventions: number | null;
 }
 export interface EntryStats {
   todoId: number; size: OrderSize; runs: number; passes: number; oneRunRate: number | null; threeOfThree: boolean;
@@ -57,10 +59,13 @@ function checksOk(r: ReplayRun): boolean | undefined {
 
 function statsOf(entryIds: number[], byEntry: Map<number, ReplayRun[]>): SizeStats {
   let graded = 0, passes = 0, unavailable = 0, tokens = 0, checked = 0, checkedOk = 0, three = 0;
+  const minutes: number[] = [], interventions: number[] = [];
   for (const id of entryIds) {
     const runs = byEntry.get(id) ?? [];
     for (const r of runs) {
       graded++; tokens += r.tokens ?? 0;
+      if (r.minutes !== undefined) minutes.push(r.minutes);
+      if (r.interventions !== undefined) interventions.push(r.interventions);
       if (r.grade === "pass") passes++;
       else if (r.grade === "unavailable") unavailable++;
       const c = checksOk(r);
@@ -72,6 +77,7 @@ function statsOf(entryIds: number[], byEntry: Map<number, ReplayRun[]>): SizeSta
     entries: entryIds.length, graded, passes, unavailable, oneRunRate: ratio(passes, graded),
     threeOfThree: { count: three, of: entryIds.length }, threeOfThreeRate: ratio(three, entryIds.length),
     tokens, tokensPerVerified: passes > 0 ? tokens / passes : null, projectChecksRate: ratio(checkedOk, checked),
+    medianMinutes: median(minutes), meanInterventions: mean(interventions),
   };
 }
 const isThree = (runs: ReplayRun[]): boolean => runs.length >= 3 && runs.slice(-3).every((r) => r.grade === "pass");
@@ -155,22 +161,35 @@ function statsLine(s: SizeStats): string {
   return `one-run ${pct(s.oneRunRate)} (${n(s.passes)}/${n(s.graded)}) · 3 of 3 ${pct(s.threeOfThreeRate)} (${n(s.threeOfThree.count)}/${n(s.threeOfThree.of)}) · tokens per verified order ${num(s.tokensPerVerified)} · checks ${pct(s.projectChecksRate)}`;
 }
 
+/** Who a harness is: the plain Claude Code baseline (ADR-0116, sha `cc-<version>`) or a Neo build. */
+export function harnessName(harnessSha: string): string {
+  return harnessSha.startsWith("cc-") ? "plain Claude Code" : "Neo";
+}
+
 function renderReport(r: GoldenReport): string {
   if (r.harnesses.length === 0) return `Golden ${r.cohort}: no graded runs.`;
   const out: string[] = [`Golden ${r.cohort}: ${n(r.entries)} ${r.entries === 1 ? "entry" : "entries"}`];
+  // The race table (plan v2 B.4): each size, then the total, one line per harness.
+  out.push("Race");
+  const label = (h: HarnessReport): string => `${harnessName(h.harnessSha)} ${ltrIsolate(h.key)}`;
+  for (const size of [...ORDER_SIZES, "total"] as const) {
+    const rows = r.harnesses.flatMap((h) => {
+      const s = size === "total" ? h.total : h.bySize[size];
+      return s ? [`  ${size} · ${label(h)}: ${statsLine(s)} · median minutes ${num(s.medianMinutes)} · interventions ${one(s.meanInterventions)}`] : [];
+    });
+    out.push(...rows);
+  }
   for (const h of r.harnesses) {
-    out.push(`Harness ${ltrIsolate(h.key)}${h.covered ? "" : ` (partial: missing ${h.missing.map((i) => `#${ltrIsolate(i)}`).join(", ")})`}`);
+    out.push(`Harness ${label(h)}${h.covered ? "" : ` (partial: missing ${h.missing.map((i) => `#${ltrIsolate(i)}`).join(", ")})`}`);
     for (const e of h.perEntry) {
       out.push(`  #${ltrIsolate(e.todoId)} ${e.size}: runs ${n(e.runs)} · passes ${n(e.passes)} · one-run ${pct(e.oneRunRate)} · 3 of 3 ${e.threeOfThree ? "yes" : "no"} · median minutes ${num(e.medianMinutes)} · interventions ${one(e.meanInterventions)} · tokens ${n(e.tokens)}`);
     }
-    for (const size of ORDER_SIZES) if (h.bySize[size]) out.push(`  ${size}: ${statsLine(h.bySize[size]!)}`);
-    out.push(`  total: ${statsLine(h.total)}`);
   }
   return out.join("\n");
 }
 
 function renderCompare(c: GoldenCompare): string {
-  const out = [`Golden compare ${ltrIsolate(c.id)}`, `A ${ltrIsolate(c.a.key)} · B ${ltrIsolate(c.b.key)}`];
+  const out = [`Golden compare ${ltrIsolate(c.id)}`, `A ${harnessName(c.a.harnessSha)} ${ltrIsolate(c.a.key)} · B ${harnessName(c.b.harnessSha)} ${ltrIsolate(c.b.key)}`];
   for (const row of [...c.bySize, c.total]) {
     out.push(`  ${row.size}: A one-run ${pct(row.a.oneRunRate)} · B one-run ${pct(row.b.oneRunRate)} (${spct(row.delta)}) · tokens per verified order A ${num(row.a.tokensPerVerified)} · B ${num(row.b.tokensPerVerified)} (${snum(row.tokensDelta)}) · 3 of 3 A ${pct(row.a.threeOfThreeRate)} · B ${pct(row.b.threeOfThreeRate)}`);
   }
