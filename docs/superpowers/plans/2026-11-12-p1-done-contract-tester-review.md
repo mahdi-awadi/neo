@@ -77,7 +77,7 @@ items do not count toward the "no items, no ready" rule.
 **Checkpoint A:** tsc + full suite green, commit.
 
 ### T4 — The `acceptance` tool contract (B)
-- [ ] **Goal:** pure schema, description (≤ 600 chars; says: call first, before any code edit; a big order's
+- [x] **Goal:** pure schema, description (≤ 600 chars; says: call first, before any code edit; a big order's
   planner registers its plan's acceptance criteria; how each kind is checked; additions only after the first
   edit) and reply text, like `report-tool.ts`.
 - **Owns:** `src/engine/acceptance-tool.ts` (new), `tests/acceptance-tool.test.ts` (new).
