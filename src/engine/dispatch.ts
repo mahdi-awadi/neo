@@ -17,7 +17,7 @@ import type { BriefsCfg, SubagentsCfg } from "./efficiency-cfg";
 import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
 import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
-import { standingRulesBlock } from "./standing-rules";
+import { standingRulesBlock, type RuleOpts } from "./standing-rules";
 import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { profileFor } from "./operator-profile";
 import { assembleBrief, legSection, recoverySection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
@@ -606,13 +606,13 @@ export function briefWithProjectDocs(task: string): string {
 }
 
 /** The first 12 hex of the rules block's sha256: a run's record of which rules text it started with (spec §5.3). */
-export function rulesHash(): string {
-  return createHash("sha256").update(standingRulesBlock()).digest("hex").slice(0, 12);
+export function rulesHash(o?: RuleOpts): string {
+  return createHash("sha256").update(standingRulesBlock(o)).digest("hex").slice(0, 12);
 }
 
 /** True when a Codex thread was given the standing rules block at the current rules hash (the `codex_rules_in_thread` event). */
-function codexThreadHoldsRules(ledger: Pick<Ledger, "listEvents">, sessionId: string): boolean {
-  const hash = rulesHash();
+function codexThreadHoldsRules(ledger: Pick<Ledger, "listEvents">, sessionId: string, o?: RuleOpts): boolean {
+  const hash = rulesHash(o);
   return ledger.listEvents({ kind: "codex_rules_in_thread", limit: 2000 }).some((e) => e.data?.sessionId === sessionId && e.data?.rulesHash === hash);
 }
 
@@ -805,7 +805,7 @@ export async function dispatchToProject(
     workerShell: deps.workerShell,
   };
   const providerCfg: Pick<NeoConfig, "workers" | "workerEnv"> &
-    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents">> = {
+    Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "providers" | "models" | "governor" | "workerShell" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs">> = {
     ...workerCfg,
     workerContext: deps.workerContext,
     workerToolOutput: deps.workerToolOutput,
@@ -818,6 +818,7 @@ export async function dispatchToProject(
     planner: deps.planner,
     implementer: deps.implementer,
     subagents: deps.subagents,
+    briefs: deps.briefs,
   };
   // The worker SDK, read ONCE (ADR-0072): the size, the preamble, the guard and the run must all see the same
   // value, so a config flip during this dispatch can never give a quick preamble with no guard.
@@ -1237,6 +1238,11 @@ export async function dispatchToProject(
   // A customer brief never takes the carrier change (spec §13.1): its rules stay in the brief, as they always were.
   const carrier = wasRunning || customer ? "brief" : briefsCfg.carrier;
   const briefProvider = ownWork === "codex" ? "codex" : "claude";
+  // Plan P2: the rule variants config switches on, read once with the carrier. A customer brief keeps today's text.
+  const ruleOpts: RuleOpts = {
+    ...(searcherOn(providerCfg, "dispatch", briefProvider) ? { searcher: true } : {}),
+    ...(!customer && briefsCfg.waitRule === "per-provider" ? { wait: briefProvider } : {}),
+  };
   /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
   const parts: BriefParts = { size, task: workerTask };
   if (!customer && !replay && !wasRunning) {
@@ -1254,7 +1260,7 @@ export async function dispatchToProject(
   };
   /** Assemble the parts into the order's task (and the system append, on the `system` carrier on Claude). */
   const assemble = (): void => {
-    const a = assembleBrief(parts, carrier, briefProvider, { searcher: searcherOn(providerCfg, "dispatch", briefProvider) });
+    const a = assembleBrief(parts, carrier, briefProvider, ruleOpts);
     order.task = a.prompt;
     systemAppend = a.systemAppend;
   };
@@ -1626,7 +1632,7 @@ export async function dispatchToProject(
     // A resumed Codex thread already holds the rules block in its history (spec §5.3): its input is the body only.
     // Only a thread a system-mode dispatch started (or one that was given the block before, at this rules hash) holds the rules;
     // any other resumed thread gets the block once, at the head of this input, and is recorded below as holding it.
-    if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume)) {
+    if (worker === "codex" && gatedResume !== undefined && carrier === "system" && codexThreadHoldsRules(deps.ledger, gatedResume, ruleOpts)) {
       parts.resumedCodexThread = true;
       assemble();
       recordDispatchOrder();
@@ -2141,7 +2147,7 @@ export async function dispatchToProject(
         return !!p && p.gate === "approval" && (planState(p) === "awaiting" || p.status === "draft");
       });
     const startedAt = now();
-    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash(), ...(replay ? { replay: replay.batch } : {}) } });
+    event("dispatch_start", { orderId: order.id, folder, data: { project: name, workClass, resume: !!gatedResume, stallMs, progressMs, carrier, rulesHash: rulesHash(ruleOpts), ...(replay ? { replay: replay.batch } : {}) } });
     // Every registry write below is pure observation: a failure in it must never surface into the
     // worker's own path (the same contract the activity tracker has always had).
     const noteRegistry = (fn: () => void) => {
@@ -2803,7 +2809,7 @@ export async function dispatchToProject(
         deps.registry.setSdkSessionId(session.id, result.sessionId, result.provider ?? worker);
         deps.ledger.recordSession(order.id, result.sessionId, result.provider ?? worker);
         // A Codex thread given the rules block in its input holds it from now on (spec §5.3): later resumes send the body only.
-        if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash() } });
+        if ((result.provider ?? worker) === "codex" && carrier === "system" && !parts.resumedCodexThread) event("codex_rules_in_thread", { orderId: order.id, folder, data: { sessionId: result.sessionId, rulesHash: rulesHash(ruleOpts) } });
       }
       deps.ledger.recordOutcome(order.id, ok ? "done" : "error", ok ? result.summary : summary);
       if (privateRuntime) deps.ledger.setOrderEnd(order.id,{headSha:privateRuntime.commitFinishGit.head(order.folder)});

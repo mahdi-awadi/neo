@@ -19,6 +19,7 @@
 //
 // Auth: Claude uses the selected subscription/API-credit mode; Codex uses SDK/CLI auth (e.g.
 // CODEX_API_KEY or saved local auth). See README + docs/CONFIG.md.
+import { createSleepPollWatch, type SleepPollWatch } from "./sleep-poll";
 import { MAX_TIMER_MS, engineTimeouts, limitMs, startLimitTimer, stopHookTimeoutS } from "./limits";
 import { randomUUID } from "node:crypto";
 import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareClaudeAuth, type ClaudeAuthCfg, type ClaudeBillingMode } from "./claude-auth";
@@ -289,6 +290,8 @@ export interface RunDeps {
   disallowedTools?: string[];
   /** Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`). Claude only. */
   denyForks?: boolean;
+  /** Plan P2 2.1: hint on every Nth `sleep` poll in a row (config `briefs.sleepPollHintAfter` with `waitRule: "per-provider"`). Claude only. */
+  sleepPollHintAfter?: number;
   /** SDK model override for this run. Resolved through the SDK table: Claude tier aliases
    *  ("haiku" | "sonnet" | "opus") stay Claude aliases on subscription and become Codex effort
    *  tiers on Codex. Unset = inherit. */
@@ -640,6 +643,10 @@ export interface CallGovernance {
   workerToolOutput?: WorkerToolOutputCfg;
   /** Plan P2 2.3: the governor refuses a `fork` helper on this run. */
   denyForks?: boolean;
+  /** Plan P2 2.1: the hint threshold for this run; `sdkOptions` makes one watch per query from it. */
+  sleepPollHintAfter?: number;
+  /** Plan P2 2.1: this query's sleep-poll watch (the hook adds its hint as context, never as a verdict). */
+  sleepPolls?: SleepPollWatch;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -735,7 +742,7 @@ export function buildCanUseTool(
 /** The SDK hook result: no opinion, force the call into the permission flow (= canUseTool), or deny
  *  it outright (an armed context checkpoint only). */
 type GovernorHookOutput = Record<string, never> | {
-  hookSpecificOutput: { hookEventName: "PreToolUse"; permissionDecision?: "ask" | "deny"; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> };
+  hookSpecificOutput: { hookEventName: "PreToolUse"; permissionDecision?: "ask" | "deny"; permissionDecisionReason?: string; updatedInput?: Record<string, unknown>; additionalContext?: string };
 };
 
 /** The hook output that marks a Bash call with its tool-use id (ADR-0058), else undefined. */
@@ -781,7 +788,18 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
       const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
-      if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput) ?? {};
+      if ("allow" in verdict) {
+        const marked = markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput);
+        // Plan P2 2.1: the sleep-poll hint rides as context on the allowed call; it never changes the verdict.
+        let hint: string | undefined;
+        try {
+          hint = more?.sleepPolls?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input);
+        } catch {
+          hint = undefined;
+        }
+        if (!hint) return marked ?? {};
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", ...(marked ? { updatedInput: marked.hookSpecificOutput.updatedInput } : {}), additionalContext: hint } };
+      }
       if (more?.mainWorkspace && "deny" in verdict) {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: verdict.deny } };
       }
@@ -796,9 +814,10 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
 }
 
 /** The W4 per-run facts `sdkOptions` needs from the deps. */
-function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput" | "mainWorkspace" | "denyForks"> {
+function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput" | "mainWorkspace" | "denyForks" | "sleepPollHintAfter"> {
   return {
     ...(d.denyForks ? { denyForks: true } : {}),
+    ...(typeof d.sleepPollHintAfter === "number" && d.sleepPollHintAfter > 0 ? { sleepPollHintAfter: d.sleepPollHintAfter } : {}),
     ...(d.mainWorkspace ? { mainWorkspace: d.mainWorkspace } : {}),
     ...(d.systemPrompt ? { systemPrompt: d.systemPrompt } : {}),
     ...(d.workerToolOutput ? { workerToolOutput: d.workerToolOutput } : {}),
@@ -884,7 +903,10 @@ function sdkOptions(
   const writes: OutOfFolderWrites = order.source === "customer" ? "ask" : outOfFolderWrites;
   // Validate once per query. Keep this engine policy outside the SDK option object.
   const output = parseWorkerToolOutputCfg(more?.workerToolOutput);
-  const governance = { ...more, workerToolOutput: output };
+  const governance = {
+    ...more, workerToolOutput: output,
+    ...(more?.sleepPollHintAfter && !more.sleepPolls ? { sleepPolls: createSleepPollWatch(more.sleepPollHintAfter) } : {}),
+  };
   return {
     cwd: more?.mainWorkspace?.sdkCwd ?? order.folder,
     // "user" loads ~/.claude enabledPlugins (superpowers + workflow skills); "project" loads the folder's CLAUDE.md/.claude/.mcp.

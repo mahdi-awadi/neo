@@ -754,7 +754,7 @@ export function loopPreambleBrief(prompt: string, o?: RuleOpts): string {
 /** The `system` carrier's text for a loop (W4 §5.3, P.6): the loop rules block, or for a `preamble` loop the standing
  *  rules block (the push rule is in the big head, which stays in the prompt: see `loopPreambleBody`). */
 function loopRulesAppend(loop: LoopDef, silentToken?: string, o?: RuleOpts): string {
-  return loop.preamble ? standingRulesBlock() : loopRulesBlock(silentToken || o ? { ...(silentToken ? { silentToken } : {}), ...o } : undefined);
+  return loop.preamble ? standingRulesBlock(o) : loopRulesBlock(silentToken || o ? { ...(silentToken ? { silentToken } : {}), ...o } : undefined);
 }
 
 /** A `preamble` loop's prompt on the `system` carrier (§13.6, P.2): the big workflow head and tail with the loop push
@@ -775,7 +775,12 @@ function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: str
 function loopRuleOpts(loop: LoopDef, cfg?: NeoConfig): RuleOpts | undefined {
   if (!cfg) return undefined;
   const provider = cfg.providers?.ownWork === "codex" ? "codex" : "claude";
-  return searcherOn(cfg, loop.secretary ? "secretary" : "loop", provider) ? { searcher: true } : undefined;
+  const o: RuleOpts = {
+    ...(searcherOn(cfg, loop.secretary ? "secretary" : "loop", provider) ? { searcher: true } : {}),
+    // Plan P2 2.1: only a `preamble` loop carries the stay-alive paragraph; the loop rules block has no waiting sentence.
+    ...(loop.preamble && cfg.briefs?.waitRule === "per-provider" ? { wait: provider } : {}),
+  };
+  return Object.keys(o).length > 0 ? o : undefined;
 }
 
 const ANSWERS_HEADING = "## Operator answers since the last fire";

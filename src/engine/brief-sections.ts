@@ -8,7 +8,8 @@ import type { LegRole } from "./changeset-types";
 import type { OrderSize } from "./order-size";
 import {
   BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
-  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, bigHead, standardHead, standingRulesBlock, type RuleOpts,
+  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, bigHead, quickAliveParagraph, standardHead, standingRulesBlock, waitLine,
+  type RuleOpts,
 } from "./standing-rules";
 import type { OrderVerdict, RequiredKind, WorkKind } from "./verdict";
 import type { Frozen } from "./verify-policy";
@@ -139,9 +140,11 @@ export type Carrier = BriefCarrier;
 
 /** The size's workflow paragraphs, then the task. No shared rules: those are the rules block's (`system` carrier). */
 export function orderBody(size: OrderSize, task: string, o?: RuleOpts): string {
-  if (size === "quick") return `${QUICK_HEAD}The order:\n${task}`;
-  if (size === "standard") return `${standardHead(o)}The order:\n${task}`;
-  return bigHead(o) + BIG_TAIL + task;
+  // Plan P2 2.1: with a per-SDK waiting line, it rides in the body (the shared block holds none).
+  const wait = o?.wait ? `${waitLine(o.wait)}\n\n` : "";
+  if (size === "quick") return `${QUICK_HEAD}${wait}The order:\n${task}`;
+  if (size === "standard") return `${standardHead(o)}${wait}The order:\n${task}`;
+  return bigHead(o) + wait + BIG_TAIL + task;
 }
 
 /** The dispatch preamble of an order's size with its task, as the `brief` carrier sends it (ADR-0072): byte for byte
@@ -150,11 +153,13 @@ export function sizedBrief(size: OrderSize, task: string, o?: RuleOpts): string 
   if (size === "quick") {
     return (
       QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
-      QUICK_ASK_PARAGRAPH + QUICK_ALIVE_PARAGRAPH + `The order:\n${task}`
+      QUICK_ASK_PARAGRAPH + quickAliveParagraph(o) + `The order:\n${task}`
     );
   }
-  if (size === "standard") return `${standardHead(o)}${standingRulesBlock()}\n\nThe order:\n${task}`;
-  return `${bigHead(o)}${standingRulesBlock()}\n\n${BIG_TAIL}${task}`;
+  // Plan P2 2.1: with a per-SDK waiting line, it follows the block (which then holds none).
+  const wait = o?.wait ? `${waitLine(o.wait)}\n\n` : "";
+  if (size === "standard") return `${standardHead(o)}${standingRulesBlock(o)}\n\n${wait}The order:\n${task}`;
+  return `${bigHead(o)}${standingRulesBlock(o)}\n\n${wait}${BIG_TAIL}${task}`;
 }
 
 export interface BriefParts {
@@ -211,7 +216,7 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
     .filter((x): x is string => !!x)
     .map((x) => x.trimEnd())
     .join("\n\n");
-  const block = standingRulesBlock();
+  const block = standingRulesBlock(o);
   if (provider === "claude") return { prompt: body, systemAppend: block };
   return { prompt: p.resumedCodexThread ? body : `${block}\n\n${body}` };
 }

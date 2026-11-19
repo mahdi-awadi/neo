@@ -101,3 +101,11 @@ Related: ADR-0005 (pinned models), ADR-0055 (stay alive), ADR-0063 (standing rul
 - **Cheaper models on code-writing paths, or a model router in the engine.** Economy mode stays limited by the
   2026-07-23 spec §8 and ADR-0005. The world-class plan rejects both for W4.
 - **Check the rules' length at runtime.** A design guard belongs in the tests.
+
+## Amendment (2026-11-19, plan P2 2.1 with ADR-0055): one waiting line per SDK
+
+The rules block stays one text for both SDKs. With `briefs.waitRule: "per-provider"` (default `"poll"`, off), the
+block holds no waiting sentence (`ALIVE_NEUTRAL_PARAGRAPH`), and the order body carries the run's SDK line
+(`waitLine("claude" | "codex")`), after the block on the `brief` carrier and in the body on the `system` carrier. So
+the Claude and Codex blocks stay byte-equal, and `rulesHash` stays one value per switch setting (it hashes the block
+that is sent). With the switch off, every text is byte for byte today's.

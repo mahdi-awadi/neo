@@ -686,7 +686,7 @@ test("W7: a memory.* key in config.json is listed as retired", () => {
 test("W4 sections default when config.json is absent", () => {
   const c = loadConfig(dir());
   expect(c.spend).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5, paceGuard: "off", paceSlack: 0.05 });
-  expect(c.briefs).toEqual({ carrier: "brief", excludeDynamicSections: true });
+  expect(c.briefs).toEqual({ carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: 3 });
   expect(c.context).toEqual({ live: false, compactFacts: false });
   expect(c.transcripts?.archive.enabled).toBe(false);
   expect(c.transcripts?.localGc).toBe(false);
