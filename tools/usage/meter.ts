@@ -14,6 +14,7 @@ import {
   type GroupFile, type MeterFinding, type TranscriptRef,
 } from "../../src/engine/direct-meter";
 import { LEDGER_PATH, openLedger, type Ledger } from "../../src/engine/ledger";
+import { readingTotal } from "../../src/engine/spend";
 import { windowLengthMs } from "../../src/engine/pace";
 import { readUsageCfg, type UsageCfg } from "../../src/engine/usage-cfg";
 
@@ -163,8 +164,11 @@ function book(flags: Record<string, string>, cfg: UsageCfg, now: number): Out {
       try {
         ledger.transaction(() => {
           let responses = 0;
+          const booked = ledger.bookedTotal(key);
+          // Hours the booked total already covers are not counted again in a row's api_calls.
           let lastBooked = -Infinity;
-          for (const b of meterBookings(hours, ledger.bookedTotal(key))) {
+          for (const h of hours) if (readingTotal(h.reading) <= readingTotal(booked)) lastBooked = h.hour;
+          for (const b of meterBookings(hours, booked)) {
             responses = hours.filter((h) => h.hour > lastBooked && h.hour <= b.hour.hour).reduce((n, h) => n + h.responses, 0);
             lastBooked = b.hour.hour;
             const w5h = resetHolding(samples, "five_hour", b.hour.at);

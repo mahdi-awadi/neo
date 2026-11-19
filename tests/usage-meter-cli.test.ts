@@ -53,6 +53,10 @@ test("a grown transcript books only new responses in their hour (A3)", async () 
   expect(rows).toHaveLength(3);
   expect(last.total).toBe(403);
   expect(last.at).toBe(Date.parse("2026-11-12T12:10:00Z"));
+  const db = new Database(s.ledgerPath, { readonly: true });
+  const calls = db.query("SELECT api_calls AS n FROM spend WHERE sdk_session_id = 's1' ORDER BY id").all() as Array<{ n: number }>;
+  db.close();
+  expect(calls.map((c) => c.n)).toEqual([2, 1, 1]); // the new row counts only the new response
 });
 
 test("Neo journal sums unchanged (A4, A6 part)", async () => {
