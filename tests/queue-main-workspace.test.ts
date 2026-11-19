@@ -101,6 +101,34 @@ test('a claim is released when recovery already finalized the order before the r
  f.ledger.updateTodo(t.id,{status:'done'});
  expect(f.controller.claim(f.todo(),clear,()=>clear)).toHaveProperty('placement','canonical');
 });
+// A /reload persists the interrupted todo session under its order id and the next boot restores it
+// idle under that same id. Recovery must still finalize the previous boot's order, or the dead run
+// holds the project slot for good (eticket-v3 #1437-#1444, 2026-11-19).
+function restoredRun(f:ReturnType<typeof controllerFixture>,orderAt:number){
+ const t=f.todo();
+ f.ledger.recordOrder({id:'o1',folder:t.folder,task:t.brief,source:'neo',chatId:1,createdAt:orderAt});
+ f.ledger.updateTodo(t.id,{status:'running',orderId:'o1'});f.ledger.requireTodoFinalization({todoId:t.id,orderId:'o1'},orderAt);
+ f.ledger.recordOutcome('o1','done','resume notes saved',orderAt);f.ledger.updateTodo(t.id,{status:'queued'});
+ f.registry.add({id:'o1',source:'neo',folder:t.folder,task:t.brief,chatId:1,createdAt:orderAt},orderAt);f.registry.setStatus('o1','idle');
+ return t;
+}
+test('recovery finalizes a previous boot order whose session was restored idle under the same id (reload deadlock)',async()=>{
+ const f=controllerFixture();f.slots(1);
+ const t=restoredRun(f,2);
+ expect(f.ledger.mainAdmissionOwners().map(o=>o.key)).toEqual(['order:o1']);
+ await createQueueMainFinalizationRecovery(f.deps)();
+ expect(f.ledger.readTodoAttemptFinalization({todoId:t.id,orderId:'o1'})).toBe('unavailable');
+ expect(f.ledger.mainAdmissionOwners()).toEqual([]);
+});
+test('recovery still skips an order of this boot, and a restored session that is running again',async()=>{
+ const f=controllerFixture();
+ const t=restoredRun(f,20);
+ await createQueueMainFinalizationRecovery(f.deps)();
+ expect(f.ledger.readTodoAttemptFinalization({todoId:t.id,orderId:'o1'})).toBeUndefined();
+ const g=controllerFixture(),u=restoredRun(g,2);g.registry.setStatus('o1','running');
+ await createQueueMainFinalizationRecovery(g.deps)();
+ expect(g.ledger.readTodoAttemptFinalization({todoId:u.id,orderId:'o1'})).toBeUndefined();
+});
 
 import {createTodoQueue} from '../src/engine/todo-queue';
 import {createMeter} from '../src/engine/budget';

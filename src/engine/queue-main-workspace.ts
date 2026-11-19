@@ -291,13 +291,21 @@ export function createQueueMainFinalizationRecovery(deps:QueueMainWorkspaceDeps)
   const cfg=deps.cfg??deps.workspace?.cfg,now=deps.now??deps.workspace?.now;
   if(!cfg||!now)throw Error('admission_configuration_unavailable');
   let cursor:{orderCreatedAt:number;orderId:string}|undefined;
+  // Built once at boot. A /reload restores the interrupted todo session idle under its order id;
+  // no finalizer of this process owns an order created before boot, so only a running session or
+  // an order of this boot keeps recovery away (else the dead run holds the project slot for good).
+  const bootAt=now();
+  const owned=(row:{orderId:string;orderCreatedAt:number})=>{
+    const s=deps.registry.get(row.orderId);
+    return !!s && (s.status==='running' || row.orderCreatedAt>=bootAt);
+  };
   return async ():Promise<void>=>{
     const workspace=deps.workspace;
     const rows=deps.ledger.listPendingTodoFinalizations(cfg.recoveryFinalizationsPerPass,cursor);
     if(!rows.length){cursor=undefined;return;}
     for(const row of rows) {
       cursor={orderCreatedAt:row.orderCreatedAt,orderId:row.orderId};
-      if(!row.endRecorded || row.ownershipUnavailable || deps.registry.get(row.orderId))continue;
+      if(!row.endRecorded || row.ownershipUnavailable || owned(row))continue;
       if(row.workspace) {
         if(!workspace)continue;
         const w=deps.ledger.mainWorkspaceForTodo(row.todoId);
