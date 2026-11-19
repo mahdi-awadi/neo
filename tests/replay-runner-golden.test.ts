@@ -135,3 +135,65 @@ describe("the golden runner path", () => {
     expect(w.graded).toEqual([]);
   });
 });
+
+describe("the plain Claude Code baseline (ADR-0116)", () => {
+  const CC = { sha: "cc-2_1_328", cfgHash: "c".repeat(64) };
+  function baseline(w: ReturnType<typeof world>, over: { harness?: () => { sha: string; cfgHash: string } | { error: string } } = {}) {
+    const seen: Array<{ todo: number; path: string; fence: string[]; existed: boolean; runId: number }> = [];
+    w.deps.claudeCode = {
+      harness: over.harness ?? (() => CC),
+      run: async (e, clone, run) => {
+        seen.push({ todo: e.todoId, path: clone.path, fence: clone.fence, existed: existsSync(clone.path), runId: run.runId });
+        return { state: "done", tokens: 500, interventions: 0, minutes: 3 };
+      },
+    };
+    return seen;
+  }
+
+  test("a golden batch named claude-code runs the CLI harness in the sealed clone, graded under its own key", async () => {
+    const w = world();
+    const seen = baseline(w);
+    expect("batch" in createReplayRunner(w.deps).run("g", undefined, { candidate: "claude-code" })).toBe(true);
+    await w.ended;
+    expect(w.calls).toHaveLength(0); // never through Neo's dispatch
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.existed).toBe(true);
+    expect(seen[0]!.path.startsWith(w.cloneRoot)).toBe(true);
+    expect(seen[0]!.fence).toEqual(expect.arrayContaining([w.r.dir, "/mem/fx"]));
+    const runs = w.ledger.replayRuns("g");
+    // No verdict: runBatch stores `unavailable`; the grade is what the golden report counts.
+    expect(runs[0]).toMatchObject({ state: "unavailable", grade: "pass", harnessSha: CC.sha, harnessCfg: CC.cfgHash, tokens: 500, minutes: 3, interventions: 0 });
+    expect(seen[0]!.runId).toBe(runs[0]!.id);
+    expect(w.graded).toHaveLength(1);
+    expect(w.clonesLeft()).toEqual([]);
+  });
+
+  test("refused: not wired, a recorded cohort, a broken harness, a config candidate with the reserved name", () => {
+    const w = world();
+    expect(createReplayRunner(w.deps).run("g", undefined, { candidate: "claude-code" })).toEqual({ refused: expect.stringContaining("claude-code") });
+    baseline(w, { harness: () => ({ error: "the claude CLI gave no version" }) });
+    expect(createReplayRunner(w.deps).run("g", undefined, { candidate: "claude-code" })).toEqual({ refused: expect.stringContaining("no version") });
+    baseline(w);
+    w.ledger.putReplayEntry({
+      cohort: "rec", todoId: 9, label: "bug", project: "p", folder: w.r.dir, workKind: "bug", size: "standard", brief: "fix", baseSha: w.r.base, policyHash: "ph",
+      verifyMode: "enforce", addedAt: 0, recorded: { verdict: "ready", tokens: 10, tokensSource: "journal", interventions: 0, minutes: 1, orderIds: ["x"] },
+    });
+    expect(createReplayRunner(w.deps).run("rec", undefined, { candidate: "claude-code" })).toEqual({ refused: expect.stringContaining("golden") });
+    const cfg = readReplayCfg({ enabled: true, worktreeRoot: "/tmp/x", golden: { enabled: true }, candidates: { "claude-code": { models: {} } } });
+    expect(createReplayRunner({ ...w.deps, cfg: () => cfg }).run("g", undefined, { candidate: "claude-code" })).toEqual({ refused: expect.stringContaining("reserved") });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test("a not-started CLI run is failed and never graded", async () => {
+    const w = world();
+    baseline(w);
+    w.deps.claudeCode!.run = async () => ({ state: "failed", detail: "not started: the OS sandbox is not available" });
+    createReplayRunner(w.deps).run("g", undefined, { candidate: "claude-code" });
+    await w.ended;
+    const runs = w.ledger.replayRuns("g");
+    expect(runs[0]).toMatchObject({ state: "failed", harnessSha: CC.sha });
+    expect(runs[0]!.grade).toBeUndefined();
+    expect(w.graded).toEqual([]);
+    expect(w.clonesLeft()).toEqual([]);
+  });
+});

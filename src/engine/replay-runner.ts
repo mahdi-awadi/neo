@@ -19,6 +19,7 @@ import { createSealedClone, removeSealedClone } from "./sealed-clone";
 import type { VerifyMode } from "./verify-cfg";
 import { totalTokens } from "./session-runner";
 import type { ReplayCommandDeps } from "./commands";
+import { CLAUDE_CODE_HARNESS } from "./claude-code-harness";
 
 const MINUTE_MS = 60_000;
 
@@ -57,6 +58,16 @@ export interface ReplayRunnerDeps {
   /** A named candidate harness (`replay.candidates.<name>`, built with `applyCandidate`): its dispatch deps and its
    *  harness (the patched `harness_cfg`). Absent = a run with a candidate is refused. */
   forCandidate?: (name: string) => { dispatchDeps: () => DispatchDeps; harness: () => { sha: string; cfgHash: string } } | { error: string };
+  /** The plain Claude Code baseline (ADR-0116), selected by the reserved candidate `claude-code`; golden cohorts only.
+   *  Absent = such a run is refused. */
+  claudeCode?: BaselineHarness;
+}
+
+/** A harness that is not Neo: it runs one golden entry in the runner's sealed clone and says how it ended. The runner
+ *  makes the clone, grades with `gradeRun` and removes the clone, exactly as for a Neo run. */
+export interface BaselineHarness {
+  harness(): { sha: string; cfgHash: string } | { error: string };
+  run(e: GoldenEntry, clone: { path: string; branch: string; fence: string[] }, run: { runId: number; batch: string }): Promise<ReplayOutcome>;
 }
 
 /** `run`'s options (T5 seams): only these todos, each `repeat` times, `allowNext` asked before each run, a candidate. */
@@ -130,7 +141,7 @@ export function replayDispatcher(d: ReplayRunnerDeps, dispatchDeps: () => Dispat
 
 /** One golden entry as a run (spec §8): sealed clone → dispatch with `replay.sealed` → grade → `gradeReplayRun`, the
  *  clone removed in `finally`. A clone that cannot be made is `failed` "not started" with no tokens and no grade. */
-export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entries: ReadonlyMap<number, GoldenEntry>, dispatchDeps: () => DispatchDeps = d.dispatchDeps): ReplayDeps["dispatch"] {
+export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entries: ReadonlyMap<number, GoldenEntry>, dispatchDeps: () => DispatchDeps = d.dispatchDeps, baseline?: BaselineHarness): ReplayDeps["dispatch"] {
   return async (stub, run) => {
     const e = entries.get(stub.todoId);
     if (!e) return { state: "skipped", detail: "the stored golden entry is unreadable" };
@@ -142,9 +153,11 @@ export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entri
       const ct = Number((g.git ?? git)(made.path, ["show", "-s", "--format=%ct", e.baseSha])?.trim());
       const historyUntil = Number.isFinite(ct) && ct > 0 ? ct * 1000 : 0;
       const fence = [...new Set([e.folder, ...(g.fence?.(e) ?? [])])];
-      const o = await launch(d, { ...stub, project: e.project, brief: e.brief, size: e.size, workKind: e.workKind, baseSha: e.baseSha, policyHash: e.policyHash, acceptance: [] }, run, {
-        dispatchDeps, verifyMode: g.verifyMode(e.project), sealed: { path: made.path, branch: made.branch, fence }, historyUntil,
-      });
+      const o = baseline
+        ? await baseline.run(e, { path: made.path, branch: made.branch, fence }, run)
+        : await launch(d, { ...stub, project: e.project, brief: e.brief, size: e.size, workKind: e.workKind, baseSha: e.baseSha, policyHash: e.policyHash, acceptance: [] }, run, {
+          dispatchDeps, verifyMode: g.verifyMode(e.project), sealed: { path: made.path, branch: made.branch, fence }, historyUntil,
+        });
       if (o.state === "failed" || o.state === "skipped") return o;
       let grade: GoldenGrade;
       try {
@@ -182,7 +195,16 @@ export function createReplayRunner(d: ReplayRunnerDeps): ReplayRunner {
       if (running) return { refused: "another replay batch is running" };
       let dispatchDeps = d.dispatchDeps;
       let harness = d.harness;
-      if (opts.candidate !== undefined) {
+      let baseline: BaselineHarness | undefined;
+      if (opts.candidate === CLAUDE_CODE_HARNESS) {
+        // The baseline (ADR-0116): a reserved name; a config candidate may not take it.
+        if (Object.prototype.hasOwnProperty.call(d.cfg().candidates, CLAUDE_CODE_HARNESS)) return { refused: `replay.candidates.${CLAUDE_CODE_HARNESS} uses the reserved name of the plain Claude Code baseline; rename it` };
+        if (!d.claudeCode) return { refused: `the ${CLAUDE_CODE_HARNESS} harness is not available` };
+        const h = d.claudeCode.harness();
+        if ("error" in h) return { refused: `${CLAUDE_CODE_HARNESS}: ${h.error}` };
+        baseline = d.claudeCode;
+        harness = () => h;
+      } else if (opts.candidate !== undefined) {
         // Never run a named candidate under the live harness: unknown or unwired = refused.
         if (!d.forCandidate) return { refused: "candidate harnesses are not available" };
         const c = d.forCandidate(opts.candidate);
@@ -216,8 +238,9 @@ export function createReplayRunner(d: ReplayRunnerDeps): ReplayRunner {
             return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
           },
         });
-        dispatch = goldenDispatcher(d, d.golden, entries, dispatchDeps);
+        dispatch = goldenDispatcher(d, d.golden, entries, dispatchDeps, baseline);
       } else {
+        if (baseline) return { refused: `the ${CLAUDE_CODE_HARNESS} harness runs golden cohorts only` };
         if (d.ledger.replayEntries(cohort).filter(pick).length === 0) {
           return { refused: `no entries in cohort "${cohort}"${label ? ` with label ${label}` : ""}` };
         }

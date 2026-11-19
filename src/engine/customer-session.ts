@@ -85,20 +85,22 @@ export function sandboxMissing(which: (cmd: string) => string | null = (c) => Bu
 
 /** The SDK `sandbox` option of every customer session (ADR-0093 review fix): shell commands run in the OS
  *  sandbox, fail closed when it is missing, no unsandboxed escape, write only in `writable`, the operator's
- *  home unreadable except the session's own folder, and no network host allowed. */
-export function customerSandbox(i: { cwd: string; writable: string[]; home: string; denyWrite?: string[] }) {
+ *  home unreadable except the session's own folder, and no network host allowed.
+ *  The plain Claude Code baseline (ADR-0116) uses the same sandbox with three options: `denyRead` in place of the
+ *  whole home, `autoAllowBash` (no one answers a prompt in `claude -p`) and `allowedDomains`. */
+export function customerSandbox(i: { cwd: string; writable: string[]; home: string; denyWrite?: string[]; denyRead?: string[]; autoAllowBash?: boolean; allowedDomains?: string[] }) {
   return {
     enabled: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
-    autoAllowBashIfSandboxed: false,
+    autoAllowBashIfSandboxed: i.autoAllowBash === true,
     filesystem: {
       allowWrite: [...i.writable],
       ...(i.denyWrite?.length ? { denyWrite: [...i.denyWrite] } : {}),
-      denyRead: [i.home],
+      denyRead: i.denyRead ? [...i.denyRead] : [i.home],
       allowRead: [i.cwd, ...i.writable],
     },
-    network: { allowedDomains: [] as string[], strictAllowlist: true },
+    network: { allowedDomains: [...(i.allowedDomains ?? [])], strictAllowlist: true },
   };
 }
 

@@ -238,6 +238,33 @@ export function readGoldenCfg(raw: unknown): GoldenCfg {
   return g;
 }
 
+/** `replay.claudeCode` (ADR-0116): the plain Claude Code baseline harness. It runs only when a golden batch names the
+ *  reserved candidate `claude-code`; nothing here turns it on by itself. */
+export interface ClaudeCodeCfg {
+  /** The `claude` CLI: a name on PATH or an absolute path. */
+  cli: string;
+  /** The wall-clock bound of one run; the CLI's process group is killed after it. */
+  timeoutMinutes: number;
+  /** Paths the run's shell may never read, besides the fence; a leading `~/` is the home folder. */
+  denyRead: string[];
+  /** Network hosts the run's shell may reach; empty = none. */
+  allowedDomains: string[];
+}
+export const CLAUDE_CODE_DENY_READ_DEFAULTS: readonly string[] = ["~/.ssh", "~/.claude", "~/.config", "~/.aws", "~/.docker", "~/.gnupg", "~/.netrc", "~/.git-credentials"];
+
+const strs = (v: unknown, d: readonly string[]): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : [...d];
+
+export function readClaudeCodeCfg(raw: unknown): ClaudeCodeCfg {
+  const r = obj(raw);
+  return {
+    cli: str(r.cli, "claude"),
+    timeoutMinutes: posInt(r.timeoutMinutes, 60),
+    denyRead: strs(r.denyRead, CLAUDE_CODE_DENY_READ_DEFAULTS),
+    allowedDomains: strs(r.allowedDomains, []),
+  };
+}
+
 export interface ReplayCfg {
   enabled: boolean;
   /** Absolute. */
@@ -245,6 +272,8 @@ export interface ReplayCfg {
   golden: GoldenCfg;
   /** Named patches over the harness hash sections (ADR-0114 §10); checked by `applyCandidate`. */
   candidates: Record<string, Record<string, unknown>>;
+  /** The plain Claude Code baseline (ADR-0116). */
+  claudeCode: ClaudeCodeCfg;
 }
 
 export function readReplayCfg(raw: unknown): ReplayCfg {
@@ -259,6 +288,7 @@ export function readReplayCfg(raw: unknown): ReplayCfg {
     worktreeRoot: typeof r.worktreeRoot === "string" && isAbsolute(r.worktreeRoot) ? r.worktreeRoot : join(tmpdir(), "neo-replay"),
     golden: readGoldenCfg(r.golden),
     candidates,
+    claudeCode: readClaudeCodeCfg(r.claudeCode),
   };
 }
 
