@@ -18,7 +18,7 @@ test("default config is off: nothing is ever held (today's behaviour)", () => {
 
 test("readQuietHoursCfg: keeps valid fields, drops bad ones to the default", () => {
   const c = readQuietHoursCfg({ enabled: true, timeZone: "Asia/Baghdad", start: "23:30", end: "06:15", hold: ["result", "bogus"], maxHeld: 10, onChangeOnly: true });
-  expect(c).toEqual({ enabled: true, timeZone: "Asia/Baghdad", start: "23:30", end: "06:15", hold: ["result"], maxHeld: 10, onChangeOnly: true });
+  expect(c).toEqual({ enabled: true, timeZone: "Asia/Baghdad", start: "23:30", end: "06:15", hold: ["result"], maxHeld: 10, onChangeOnly: true, digestLines: 20 });
   const bad = readQuietHoursCfg({ enabled: "yes", start: "25:00", end: "7", maxHeld: -1, hold: "result" });
   expect(bad).toEqual(DEFAULT_QUIET_HOURS_CFG);
   // `alert` can never be held, even when listed.
@@ -107,4 +107,9 @@ test("quietHolder: holds in the window, sends outside it, reads the config live"
 test("decisionsFingerprint: same open set = same print, order does not matter", () => {
   expect(decisionsFingerprint(["b", "a"])).toBe(decisionsFingerprint(["a", "b"]));
   expect(decisionsFingerprint(["a"])).not.toBe(decisionsFingerprint(["a", "c"]));
+});
+
+test("renderHeld shows at most `shown` lines, newest kept, the rest counted", () => {
+  const lines = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, at: i, text: `line ${i + 1}`, priority: "result" as const }));
+  expect(renderHeld({ lines, dropped: 0 }, 2)).toEqual(["🌙 held overnight (5):", "  line 4", "  line 5", "  … +3 more held line(s) — the web console has them all"]);
 });

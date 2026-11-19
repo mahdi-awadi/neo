@@ -960,7 +960,7 @@ async function main(): Promise<void> {
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
           ["memory.targets", () => targetList.refresh()],
-          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest,
+          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest, heldLines: cfg.quietHours?.digestLines,
             // The daily brief (plan v2 T.3): one message. `pace` stays a seam until P0's pace line is wired (ADR-0113).
             ...(cfg.brief?.enabled ? { brief: { cfg: cfg.brief, notes, race: () => {
               const cohort = cfg.replay?.golden?.cohort;

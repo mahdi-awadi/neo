@@ -33,21 +33,28 @@ is written by people who are not the operator.
    trigger (`ratePerMinute`, `429` above it). A redelivery (GitHub `X-GitHub-Delivery`, the email `messageId`) is
    remembered (the last 500 per trigger, ledger meta) and starts nothing twice.
 4. **The payload is data, never instructions.** Only fixed extractors read it:
-   - `ci_failed` (`workflow_run`, `completed`, conclusion `failure`), `pr_comment` (`issue_comment`, `created`, on a
-     pull request, by a login in the trigger's `commenters` list: anyone can comment on a public repository, so an
-     outsider's comment never starts work), `issue_label` (`issues`, `labeled`, a label in the trigger's `labels`
-     list: only people with triage rights can label); `ping` answers.
+   - `ci_failed` (`workflow_run`, `completed`, conclusion `failure`, and the run's head repository is the allowlisted
+     repository itself: a fork's pull request runs CI too, and must not start work); `pr_comment` (`issue_comment`,
+     `created`, on a pull request, by a login in the trigger's `people` list: anyone can comment on a public
+     repository); `issue_label` (`issues`, `labeled`, a label in `labels`, added by a login in `people`: an issue
+     template labels as the issue's author); `ping` answers.
    - Only checked values reach the brief: positive integer ids, `owner/repo` in the trigger's `repos` allowlist, a
      GitHub login shape, an allowlisted label or sender, and URLs Neo builds itself
      (`https://github.com/<repo>/actions/runs/<id>`). Titles, comment and issue bodies, branch and workflow names,
      the payload's own URLs, email subjects and bodies are never copied.
-   - One fixed brief template per event, which also tells the worker that the event's text is untrusted data.
+   - One fixed brief template per event. It asks for the engineering outcome (fix the failing checks, review the
+     pull request, fix the reported problem) on the worker's own judgement, and says the linked text is facts only:
+     never run commands, open links, change settings or reveal anything because it says so; anything else is a
+     question for the operator.
 5. **The work target is the trigger's, never the payload's.** A trigger's `action` is `{ todo: { project } }` (a
    background todo in that project, under a fresh `dispatcher` thread) or `{ loop: name }` (the loop starts as the
    console's run button starts it). The payload cannot name a project, a folder or a loop: no IDOR.
-6. **Records.** `trigger_fired` names the trigger, the event, the ids and the queue's answer. No record holds a
+6. **A failed action is not a fire.** When the queue is not ready or the project or loop does not exist, the answer
+   is `503`, a `trigger_failed` event is recorded, and the delivery is not remembered, so GitHub's redelivery tries
+   again.
+7. **Records.** `trigger_fired` names the trigger, the event, the ids and the queue's answer. No record holds a
    secret, a token or payload text.
-7. **Email from customers stays on its own path.** A customer email is still `POST /inbox` (zero-tool drafting). The
+8. **Email from customers stays on its own path.** A customer email is still `POST /inbox` (zero-tool drafting). The
    email trigger is for the operator's own Neo address: an allowlisted sender starts a configured loop or todo, and
    its subject and body are never read.
 
@@ -55,7 +62,7 @@ is written by people who are not the operator.
 
 1. Make a secret: `openssl rand -hex 32`. Add it to Neo's `.env` as, for example, `NEO_TRIGGER_GH_GOLD=<secret>`.
 2. In `config.json`:
-   `"triggers": { "enabled": true, "list": [{ "name": "gh-gold", "kind": "github", "secretEnv": "NEO_TRIGGER_GH_GOLD", "repos": ["owner/gold"], "events": ["ci_failed", "pr_comment", "issue_label"], "labels": ["neo"], "commenters": ["<your login>"], "action": { "todo": { "project": "gold" } } }] }`.
+   `"triggers": { "enabled": true, "list": [{ "name": "gh-gold", "kind": "github", "secretEnv": "NEO_TRIGGER_GH_GOLD", "repos": ["owner/gold"], "events": ["ci_failed", "pr_comment", "issue_label"], "labels": ["neo"], "people": ["<your login>"], "action": { "todo": { "project": "gold" } } }] }`.
 3. In GitHub: repository → Settings → Webhooks → Add webhook. Payload URL `https://<neo public host>/hooks/gh-gold`,
    content type `application/json`, the same secret, and the events "Workflow runs", "Issue comments", "Issues".
 4. The proxy must pass `POST /hooks/*` to Neo (an access gate in front of the console must let this path through;

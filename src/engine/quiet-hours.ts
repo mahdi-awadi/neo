@@ -23,10 +23,12 @@ export interface QuietHoursCfg {
   maxHeld: number;
   /** The secretary's open-decisions gate fires only when the open set changed since its last fire. Independent of `enabled`. */
   onChangeOnly: boolean;
+  /** Most held lines the digest shows; the rest are counted (the web console has every line). */
+  digestLines: number;
 }
 
 export const DEFAULT_QUIET_HOURS_CFG: QuietHoursCfg = {
-  enabled: false, timeZone: "UTC", start: "22:00", end: "07:00", hold: ["decision", "result"], maxHeld: 200, onChangeOnly: false,
+  enabled: false, timeZone: "UTC", start: "22:00", end: "07:00", hold: ["decision", "result"], maxHeld: 200, onChangeOnly: false, digestLines: 20,
 };
 
 const HOLDABLE: readonly Priority[] = ["decision", "result", "progress", "done"];
@@ -45,6 +47,7 @@ export function readQuietHoursCfg(raw: unknown): QuietHoursCfg {
     hold: Array.isArray(r.hold) ? r.hold.filter((p): p is Priority => HOLDABLE.includes(p as Priority)) : D.hold,
     maxHeld: Number.isInteger(r.maxHeld) && (r.maxHeld as number) > 0 ? (r.maxHeld as number) : D.maxHeld,
     onChangeOnly: typeof r.onChangeOnly === "boolean" ? r.onChangeOnly : D.onChangeOnly,
+    digestLines: Number.isInteger(r.digestLines) && (r.digestLines as number) > 0 ? (r.digestLines as number) : D.digestLines,
   };
 }
 
@@ -114,10 +117,13 @@ export function releaseHeld(store: MetaStore, uptoId: number, now: number = Date
 }
 
 /** The digest section: a header, one line each (first line of the text), and the dropped count. */
-export function renderHeld(h: { lines: HeldLine[]; dropped: number }): string[] {
+export function renderHeld(h: { lines: HeldLine[]; dropped: number }, shown: number = DEFAULT_QUIET_HOURS_CFG.digestLines): string[] {
   if (!h.lines.length && !h.dropped) return [];
   const out = [`🌙 held overnight (${h.lines.length + h.dropped}):`];
-  for (const l of h.lines) out.push(`  ${(l.text.split("\n")[0] ?? "").slice(0, 200)}`);
+  const recent = h.lines.slice(-shown);
+  for (const l of recent) out.push(`  ${(l.text.split("\n")[0] ?? "").slice(0, 200)}`);
+  const more = h.lines.length - recent.length;
+  if (more) out.push(`  … +${more} more held line(s) — the web console has them all`);
   if (h.dropped) out.push(`  … +${h.dropped} older line(s) dropped`);
   return out;
 }

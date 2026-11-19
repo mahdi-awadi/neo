@@ -6,6 +6,7 @@
 import { bearerOk } from "../engine/bearer";
 import { handleTrigger, type TriggerDeps } from "../engine/triggers";
 import { matchLoop } from "../engine/loops";
+import { resolveProject } from "../engine/project-folder";
 import type { RunningBuild } from "../engine/producers/restart";
 import type { EfficiencyWiring } from "../engine/efficiency-boot";
 import type { PrWiring } from "../engine/attention-actions";
@@ -151,9 +152,11 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     store: deps.engine.ledger,
     fileTodo: async (project, brief, title) => {
       const todo = deps.engine.todo, launcher = todo?.launcher();
-      if (!todo || !launcher) return "not queued: the todo queue is not ready";
+      if (!todo || !launcher) return { ok: false, text: "not queued: the todo queue is not ready" };
+      const folder = launcher.deps.workRoot ? resolveProject(project, launcher.deps.workRoot) : undefined;
+      if (!folder) return { ok: false, text: `not queued: no project ${project}` };
       const cause = deps.engine.trace?.root({ origin: "dispatcher", title, project });
-      return todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}) }, launcher.deps, launcher.replyChat);
+      return { ok: true, text: await todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}) }, launcher.deps, launcher.replyChat) };
     },
     startLoop: (name) => {
       if (!matchLoop(name, deps.engine.ledger)) return false;
