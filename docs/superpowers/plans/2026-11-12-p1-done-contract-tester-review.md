@@ -88,7 +88,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** quick. **Depends:** T3.
 
 ### T5 — Findings maths and risk-rule hits (B)
-- [ ] **Goal:** spec §5 `review-findings.ts` and `riskRulesHit`; no I/O.
+- [x] **Goal:** spec §5 `review-findings.ts` and `riskRulesHit`; no I/O.
 - **Owns:** `src/engine/review-findings.ts` (new), `src/engine/order-size.ts` (`riskRulesHit` only),
   `tests/review-findings.test.ts` (new), `tests/order-size-rules.test.ts`.
 - **Tests first:** "normaliseFinding drops numbers, hex, paths, punctuation", "S9.2 shares by file and overlapping
@@ -100,7 +100,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** T3.
 
 ### T6 — The scorecard (B)
-- [ ] **Goal:** spec §5 `verify-scorecard.ts` over a reader interface (fake in tests; the ledger satisfies it after T2).
+- [x] **Goal:** spec §5 `verify-scorecard.ts` over a reader interface (fake in tests; the ledger satisfies it after T2).
 - **Owns:** `src/engine/verify-scorecard.ts` (new), `tests/verify-scorecard.test.ts` (new).
 - **Adds:** `Scorecard`, `ScorecardReader` (`verifiedRows`, `findingStats`, `todoById`, `verificationsForOrder`),
   `scorecard`, `scorecardLine`.
