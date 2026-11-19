@@ -116,6 +116,7 @@ import { readReplayCfg } from "./engine/efficiency-cfg";
 import { createReplayRunner, type ReplayRunner } from "./engine/replay-runner";
 import type { GoldenGateDeps } from "./engine/golden-loop";
 import { goldenRunnerWiring } from "./engine/golden-wiring";
+import { CLAUDE_CODE_HARNESS } from "./engine/claude-code-harness";
 import { sweepSealedClones } from "./engine/sealed-clone";
 import { autoMemoryDir } from "./engine/memory-dir";
 import { repoOf } from "./engine/plan-execute";
@@ -752,6 +753,8 @@ async function main(): Promise<void> {
     runner: () => goldenLate.runner,
     harness: (candidate) => {
       if (candidate === undefined) return { sha: thisBoot?.headSha ?? "unknown", cfgHash: harnessCfgHash(cfg as unknown as Record<string, unknown>) };
+      // The plain Claude Code baseline (ADR-0116) is keyed by the same harness the runner records.
+      if (candidate === CLAUDE_CODE_HARNESS) return goldenLate.wiring?.claudeCode.harness() ?? { error: "the claude-code harness is not available" };
       const c = goldenLate.wiring?.forCandidate(candidate) ?? { error: "candidate harnesses are not available" };
       return "error" in c ? c : c.harness();
     },
@@ -1018,6 +1021,7 @@ async function main(): Promise<void> {
     memoryDir: (folder) => autoMemoryDir(folder, { env: process.env, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }),
     dispatchDepsFor: replayDispatchDeps,
     harnessSha: () => thisBoot?.headSha ?? "unknown",
+    home: homedir(),
   });
   const replayRunner = createReplayRunner({
     ledger,
@@ -1031,6 +1035,7 @@ async function main(): Promise<void> {
     report: (component, e) => faults.report(component, e),
     golden: goldenWiring.golden,
     forCandidate: goldenWiring.forCandidate,
+    claudeCode: goldenWiring.claudeCode,
   });
   goldenLate.runner = replayRunner;
   goldenLate.wiring = goldenWiring;

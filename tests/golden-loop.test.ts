@@ -200,7 +200,7 @@ describe("the loop's cron and the daemon wiring", () => {
       verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" }, bug: {}, gitTimeoutMs: 1, gitMaxBytes: 1 }) as never, modeFor: (p) => (p === "p" ? "enforce" : "off") },
       memoryDir: (f) => `${f}-mem`,
       dispatchDepsFor: (cfg) => (built.push(cfg as never), { tag: "deps" }) as never,
-      harnessSha: () => SHA,
+      harnessSha: () => SHA, home: "/h",
     });
     expect(w.golden.verifyMode("p")).toBe("enforce");
     expect(w.golden.fence!(gEntry(1))).toEqual(["/f-mem"]);
@@ -219,12 +219,58 @@ describe("the loop's cron and the daemon wiring", () => {
     expect(w.forCandidate("bad")).toEqual({ error: expect.stringContaining("not a harness section") });
   });
 
+  test("the wiring builds the claude-code baseline: CLI version, Neo's model per size, the overlay root fenced, spend booked", async () => {
+    const ledger = openLedger(":memory:");
+    const base = { workers: {}, workerEnv: {}, models: { default: "claude-sonnet-4-6" }, replay: {} };
+    let missing: string | undefined = "bwrap and socat not installed";
+    let version: string | undefined = "2.1.328 (Claude Code)";
+    const w = goldenRunnerWiring({
+      cfg: () => base as never,
+      replay: () => readReplayCfg({ worktreeRoot: "/tmp/neo-rr", claudeCode: { cli: "/bin/false" } }),
+      ledger,
+      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" }, bug: {}, gitTimeoutMs: 1, gitMaxBytes: 1 }) as never, modeFor: () => "observe" },
+      memoryDir: () => undefined,
+      dispatchDepsFor: () => ({}) as never,
+      harnessSha: () => SHA,
+      home: "/home/op",
+      claudeCodeSeams: { version: () => version, sandboxMissing: () => missing },
+    });
+    expect(w.claudeCode.harness()).toEqual({ error: expect.stringContaining("bwrap") });
+    missing = undefined;
+    const h = w.claudeCode.harness();
+    if ("error" in h) throw new Error(h.error);
+    expect(h.sha).toBe("cc-2_1_328");
+    expect(h.cfgHash).toHaveLength(64);
+    version = undefined;
+    expect(w.claudeCode.harness()).toEqual({ error: expect.stringContaining("version") });
+    expect(w.forCandidate("claude-code")).toEqual({ error: expect.stringContaining("reserved") });
+  });
+
+  test("the claude-code model follows Neo's dispatch profile; a Codex worker SDK has none", () => {
+    const ledger = openLedger(":memory:");
+    const mk = (cfg: Record<string, unknown>) => goldenRunnerWiring({
+      cfg: () => cfg as never, replay: () => readReplayCfg({}), ledger,
+      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" } }) as never, modeFor: () => "observe" },
+      memoryDir: () => undefined, dispatchDepsFor: () => ({}) as never, harnessSha: () => SHA, home: "/h",
+      claudeCodeSeams: { version: () => "2.1.328", sandboxMissing: () => undefined },
+    });
+    const sized = { workers: { dispatch: { bySize: { big: { model: "claude-opus-4-6", effort: "max" } } } }, workerEnv: {}, models: { default: "claude-sonnet-4-6" } };
+    const m = mk(sized).claudeCodeModel;
+    expect(m("big")).toEqual({ model: "claude-opus-4-6", effort: "max" });
+    expect(m("quick")).toMatchObject({ effort: "medium" });
+    const codex = mk({ ...sized, providers: { ownWork: "codex" } }).claudeCode.harness();
+    expect(codex).toEqual({ error: expect.stringContaining("Claude model") });
+  });
+
   test("daemon.ts passes golden and forCandidate to the runner, wires the gate and sweeps both clone folders at boot", () => {
     expect(daemon).toMatch(/goldenRunnerWiring\(/);
     const runner = daemon.slice(daemon.indexOf("createReplayRunner({"));
     const block = runner.slice(0, runner.indexOf("});"));
     expect(block).toMatch(/golden: goldenWiring\.golden/);
     expect(block).toMatch(/forCandidate: goldenWiring\.forCandidate/);
+    expect(block).toMatch(/claudeCode: goldenWiring\.claudeCode/);
+    // The nightly gate keys the baseline like the runner does.
+    expect(daemon).toMatch(/candidate === CLAUDE_CODE_HARNESS/);
     expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden"\)/);
     expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden-grade"\)/);
     expect(daemon).toMatch(/heldByReserve\("background", meter\) \|\| cooldown\.activeAt/);

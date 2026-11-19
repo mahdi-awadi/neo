@@ -35,7 +35,7 @@ test("/replay run --candidate refuses an unknown name", () => {
   const cfg = readReplayCfg({ enabled: true, golden: { enabled: true }, candidates: { lean: { models: {} } } });
   const wiring = goldenRunnerWiring({
     cfg: () => ({ replay: { candidates: { lean: { models: {} } } } }) as never, replay: () => cfg, ledger,
-    verify: { cfg: () => ({}) as never, modeFor: () => "off" }, memoryDir: () => undefined, dispatchDepsFor: () => ({}) as never, harnessSha: () => "s",
+    verify: { cfg: () => ({}) as never, modeFor: () => "off" }, memoryDir: () => undefined, dispatchDepsFor: () => ({}) as never, harnessSha: () => "s", home: "/h",
   });
   const asked: Array<string | undefined> = [];
   const runner = createReplayRunner({
