@@ -11,6 +11,7 @@
 import type { AgentDefinition } from "@anthropic-ai/claude-agent-sdk";
 import type { SubagentCaps } from "./efficiency-cfg";
 import { RETURN_CONTRACT } from "./standing-rules";
+import { HELPER_SPAWN_TOOL_NAMES } from "./fork-call";
 
 /** The config caps as definition fields: only a value > 0 is set (0 = no cap, spec §7), so an unset cap leaves
  *  the definition exactly as it was. */
@@ -19,12 +20,9 @@ export function agentCaps(caps?: Partial<SubagentCaps>): Pick<AgentDefinition, "
     ...(caps?.maxTurns && caps.maxTurns > 0 ? { maxTurns: caps.maxTurns } : {}),
     ...(caps?.autoCompactWindow && caps.autoCompactWindow > 0 ? { autoCompactWindow: caps.autoCompactWindow } : {}),
     // Plan P2 2.6: a helper that builds one step never starts helpers of its own.
-    ...(caps?.denyAgent === true ? { disallowedTools: [...HELPER_SPAWN_TOOLS] } : {}),
+    ...(caps?.denyAgent === true ? { disallowedTools: [...HELPER_SPAWN_TOOL_NAMES] } : {}),
   };
 }
-
-/** The tools that start a helper agent (the SDK's current and former name). */
-const HELPER_SPAWN_TOOLS = ["Agent", "Task"] as const;
 
 /** The tools each teammate gets: read/search the repo, write/edit code, run the toolchain.
  *  Deliberately the same governed set a normal worker has — the governor + path-fence still judge

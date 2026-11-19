@@ -20,14 +20,14 @@ import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { readGoldenCfg, type ReplayCfg } from "./efficiency-cfg";
 import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import { heldByReserve, type Meter, type WorkClass } from "./budget";
-import { orderBody } from "./brief-sections";
+import { orderBody, sizedBrief } from "./brief-sections";
 import { compacted, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import type { SchedulableLoop, LoopStateStore } from "./scheduler";
 import type { LoopOutcome, ResumeGateResult } from "./loop-runner";
 import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
-import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
+import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock, type RuleOpts } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
-import { profileDeps } from "./worker-profile";
+import { profileDeps, searcherOn } from "./worker-profile";
 import { autonomousSandbox, inAutonomousScope } from "./autonomous-sandbox";
 import { uncommittedIn } from "./dispatch-report";
 import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
@@ -747,26 +747,35 @@ export function operatorLoopShouldStop(meter: Pick<Meter, "shouldThrottleBackgro
 
 /** A loop that uses the big dispatch preamble (`loop.preamble`): the same rules, with the loop push rule in place
  *  of the interactive one (a loop cannot ask the operator). */
-export function loopPreambleBrief(prompt: string): string {
-  return briefWithProjectDocs(prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
+export function loopPreambleBrief(prompt: string, o?: RuleOpts): string {
+  return (o ? sizedBrief("big", prompt, o) : briefWithProjectDocs(prompt)).replace(PUSH_RULE, LOOP_PUSH_RULE);
 }
 
 /** The `system` carrier's text for a loop (W4 §5.3, P.6): the loop rules block, or for a `preamble` loop the standing
  *  rules block (the push rule is in the big head, which stays in the prompt: see `loopPreambleBody`). */
-function loopRulesAppend(loop: LoopDef, silentToken?: string): string {
-  return loop.preamble ? standingRulesBlock() : loopRulesBlock(silentToken ? { silentToken } : undefined);
+function loopRulesAppend(loop: LoopDef, silentToken?: string, o?: RuleOpts): string {
+  return loop.preamble ? standingRulesBlock() : loopRulesBlock(silentToken || o ? { ...(silentToken ? { silentToken } : {}), ...o } : undefined);
 }
 
 /** A `preamble` loop's prompt on the `system` carrier (§13.6, P.2): the big workflow head and tail with the loop push
  *  rule in place of the interactive one. The shared rules ride in the system prompt. */
-export function loopPreambleBody(prompt: string): string {
-  return orderBody("big", prompt).replace(PUSH_RULE, LOOP_PUSH_RULE);
+export function loopPreambleBody(prompt: string, o?: RuleOpts): string {
+  return orderBody("big", prompt, o).replace(PUSH_RULE, LOOP_PUSH_RULE);
 }
 
 /** The brief builder of a loop run: the carrier decides whether the rules ride in the brief or in the system prompt. */
-function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: string): (p: string) => string {
-  if (systemRules) return loop.preamble ? loopPreambleBody : (p) => p;
-  return loop.preamble ? loopPreambleBrief : (p) => loopBrief(p, silentToken ? { silentToken } : undefined);
+function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: string, o?: RuleOpts): (p: string) => string {
+  if (systemRules) return loop.preamble ? (p) => loopPreambleBody(p, o) : (p) => p;
+  return loop.preamble
+    ? (p) => loopPreambleBrief(p, o)
+    : (p) => loopBrief(p, silentToken || o ? { ...(silentToken ? { silentToken } : {}), ...o } : undefined);
+}
+
+/** The rule variants a loop run's brief carries (plan P2): the searcher sentence only when the run gets the helper. */
+function loopRuleOpts(loop: LoopDef, cfg?: NeoConfig): RuleOpts | undefined {
+  if (!cfg) return undefined;
+  const provider = cfg.providers?.ownWork === "codex" ? "codex" : "claude";
+  return searcherOn(cfg, loop.secretary ? "secretary" : "loop", provider) ? { searcher: true } : undefined;
 }
 
 const ANSWERS_HEADING = "## Operator answers since the last fire";
@@ -898,7 +907,7 @@ function loopRunExtras(
     ...(arch ? { onCompacted: (m: { sessionId: string; trigger: string; preTokens: number; postTokens?: number; durationMs?: number }) => compacted(arch, archiveCtx(m.sessionId), m) } : {}),
     ...(arch && archiveOn ? { onPreCompact: (i: { sessionId: string; transcriptPath: string; trigger: "auto" | "manual" }) => preCompact(arch, archiveCtx(i.sessionId))(i) } : {}),
     ...(arch && archiveOn && gcAllowed(arch.cfg(), "loop") ? { transcriptGc: true } : {}),
-    ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
+    ...(cfg?.briefs?.carrier === "system" ? { systemRules: { append: loopRulesAppend(loop, silentToken, loopRuleOpts(loop, cfg)), excludeDynamicSections: cfg.briefs.excludeDynamicSections } } : {}),
     resolveRunDeps,
     ...(ledger ? { onEvent: (kind: string, data?: Record<string, unknown>) => {
       if (kind === "worker_context_launch" && data) recordSessionContextLaunch(ledger, data);
@@ -1026,7 +1035,7 @@ export async function startLoop(loopIn: LoopDef, chatId: number, deps: LoopDeps)
           void deps.reply(chatId, text);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(loopBriefBuilder(loop, !!systemRules), answers),
+        brief: withAnswers(loopBriefBuilder(loop, !!systemRules, undefined, loopRuleOpts(loop, deps.cfg)), answers),
         spendLabels,
         ...(systemRules ? { systemRules } : {}),
         ...extras,
@@ -1148,7 +1157,7 @@ export async function startScheduledLoop(loopIn: LoopDef, deps: ScheduledLoopDep
           void deps.reply(deps.chatId, plan.observe ? `${OBSERVE_PREFIX}${t}` : t, project);
         },
         shouldStop: deps.shouldStop,
-        brief: withAnswers(loopBriefBuilder(loop, !!systemRules, silentToken), answers),
+        brief: withAnswers(loopBriefBuilder(loop, !!systemRules, silentToken, loopRuleOpts(loop, deps.cfg)), answers),
         spendLabels,
         ...(systemRules ? { systemRules } : {}),
         ...extras,

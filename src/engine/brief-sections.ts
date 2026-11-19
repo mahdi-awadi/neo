@@ -7,8 +7,8 @@ import type { BriefCarrier } from "./efficiency-cfg";
 import type { LegRole } from "./changeset-types";
 import type { OrderSize } from "./order-size";
 import {
-  BIG_HEAD, BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
-  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, STANDARD_HEAD, standingRulesBlock,
+  BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
+  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, bigHead, standardHead, standingRulesBlock, type RuleOpts,
 } from "./standing-rules";
 import type { OrderVerdict, RequiredKind, WorkKind } from "./verdict";
 import type { Frozen } from "./verify-policy";
@@ -138,23 +138,23 @@ export function verbatimSection(text: string, maxChars: number): string {
 export type Carrier = BriefCarrier;
 
 /** The size's workflow paragraphs, then the task. No shared rules: those are the rules block's (`system` carrier). */
-export function orderBody(size: OrderSize, task: string): string {
+export function orderBody(size: OrderSize, task: string, o?: RuleOpts): string {
   if (size === "quick") return `${QUICK_HEAD}The order:\n${task}`;
-  if (size === "standard") return `${STANDARD_HEAD}The order:\n${task}`;
-  return BIG_HEAD + BIG_TAIL + task;
+  if (size === "standard") return `${standardHead(o)}The order:\n${task}`;
+  return bigHead(o) + BIG_TAIL + task;
 }
 
 /** The dispatch preamble of an order's size with its task, as the `brief` carrier sends it (ADR-0072): byte for byte
  *  what `briefForSize` always returned. The shared paragraphs are one block; quick keeps its own short ones. */
-export function sizedBrief(size: OrderSize, task: string): string {
+export function sizedBrief(size: OrderSize, task: string, o?: RuleOpts): string {
   if (size === "quick") {
     return (
       QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
       QUICK_ASK_PARAGRAPH + QUICK_ALIVE_PARAGRAPH + `The order:\n${task}`
     );
   }
-  if (size === "standard") return `${STANDARD_HEAD}${standingRulesBlock()}\n\nThe order:\n${task}`;
-  return `${BIG_HEAD}${standingRulesBlock()}\n\n${BIG_TAIL}${task}`;
+  if (size === "standard") return `${standardHead(o)}${standingRulesBlock()}\n\nThe order:\n${task}`;
+  return `${bigHead(o)}${standingRulesBlock()}\n\n${BIG_TAIL}${task}`;
 }
 
 export interface BriefParts {
@@ -195,9 +195,9 @@ export interface AssembledBrief {
  *    `tools` and `notes` carry their own trailing blank line, as their builders always returned them.
  *  - `system`: the body (spec §5.2 order, each part once, a blank line between, a missing part leaves no gap). Claude gets
  *    the rules block as `systemAppend`; Codex gets it in front of the body on a new thread. */
-export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude" | "codex"): AssembledBrief {
+export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude" | "codex", o?: RuleOpts): AssembledBrief {
   if (carrier === "brief") {
-    let out = sizedBrief(p.size, p.task);
+    let out = sizedBrief(p.size, p.task, o);
     if (p.memory) out = `${p.memory}\n\n${out}`;
     if (p.profile) out = `${p.profile}\n\n${out}`;
     if (p.notes) out = p.notes + out;
@@ -207,7 +207,7 @@ export function assembleBrief(p: BriefParts, carrier: Carrier, provider: "claude
     const after = [p.verbatim, p.recovery, p.verification].filter((x): x is string => !!x);
     return { prompt: after.length > 0 ? `${out}\n\n${after.join("\n\n")}` : out };
   }
-  const body = [orderBody(p.size, p.task), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.profile, p.verification]
+  const body = [orderBody(p.size, p.task, o), p.codebaseLine, p.verbatim, p.recovery, p.handoff, p.notes, p.tools, p.memory, p.profile, p.verification]
     .filter((x): x is string => !!x)
     .map((x) => x.trimEnd())
     .join("\n\n");

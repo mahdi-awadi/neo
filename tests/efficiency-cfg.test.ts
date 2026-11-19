@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { HARNESS_SECTIONS, applyCandidate, harnessCfgHash } from "../src/engine/efficiency-boot";
 import {
   readSpendCfg, readBriefsCfg, readContextCfg, readTranscriptsCfg, readSubagentsCfg, readDocsAuditCfg, readReplayCfg,
-  readChangeGateCfg, readWorkerEfficiency, SPEND_DEFAULTS, BRIEFS_DEFAULTS, CONTEXT_DEFAULTS, DOCS_AUDIT_DEFAULTS,
+  readChangeGateCfg, readWorkerEfficiency, SEARCHER_DEFAULTS, SPEND_DEFAULTS, BRIEFS_DEFAULTS, CONTEXT_DEFAULTS, DOCS_AUDIT_DEFAULTS,
 } from "../src/engine/efficiency-cfg";
 
 const NEO = "/neo";
@@ -23,6 +23,7 @@ test("defaults for undefined and non-objects", () => {
     expect(readSubagentsCfg(j)).toEqual({
       planner: { maxTurns: 0, autoCompactWindow: 0 }, implementer: { maxTurns: 0, autoCompactWindow: 0 },
       backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
+      searcher: { ...SEARCHER_DEFAULTS, tools: [...SEARCHER_DEFAULTS.tools] }, denyForks: false,
     });
     expect(readDocsAuditCfg(j)).toEqual({
       claudeMdMaxLines: 200, adrDir: "docs/adr", rulesDir: ".claude/rules",
@@ -93,7 +94,7 @@ test("subagents: caps, 0 = none, bad keeps 0, partial merges per agent", () => {
   expect(s.backend).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
   expect(s.frontend).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
   expect(s.implementer).toEqual({ maxTurns: 0, autoCompactWindow: 0 });
-  expect(Object.keys(s)).toEqual(["planner", "implementer", "backend", "frontend"]);
+  expect(Object.keys(s)).toEqual(["planner", "implementer", "backend", "frontend", "searcher", "denyForks"]);
   expect(readSubagentsCfg({ implementer: { maxTurns: 5 } }).implementer).toEqual({ maxTurns: 5, autoCompactWindow: 0 });
 });
 

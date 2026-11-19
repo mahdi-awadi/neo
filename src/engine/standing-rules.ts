@@ -37,26 +37,41 @@ export const GITHUB_PROTECTION_RULE =
 export const PUBLICATION_REVOCATION_RULE =
   "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions (#1113, WIP/branch-cleanup/policy pushes). Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; remote CI config changes need approval too. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
 
+/** Variants of the rules text that config switches on (plan P2). Absent = today's text, byte for byte. */
+export interface RuleOpts {
+  /** Plan P2 2.3: the run has the `searcher` helper, so the lead rule names it in place of `Explore`. */
+  searcher?: boolean;
+}
+
+/** The lead rule's search sentence today, and with the searcher helper (plan P2 2.3, v2 M.2). */
+export const EXPLORE_SENTENCE = "Broad searches: `Explore`.";
+export const SEARCHER_SENTENCE =
+  "Broad searches: the `searcher` subagent (cheap, read-only; give it the question and the paths). Never `fork` yourself: a helper gets a brief and paths.";
+
 /** ADR-0083 amended by ADR-0108: standard/big leads keep context small and delegate build steps.
  *  Quick workflows omit this rule and may implement inline; their helper remains optional. */
-export const LEAD_RULE =
-  "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
-  "subagent as a small brief (files, change, tests to pass; paths, not pasted files), then check its diff and tests. " +
-  "Broad searches: `Explore`.";
+export function leadRule(o?: RuleOpts): string {
+  return (
+    "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
+    "subagent as a small brief (files, change, tests to pass; paths, not pasted files), then check its diff and tests. " +
+    (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
+  );
+}
+export const LEAD_RULE = leadRule();
 
 /** When a worker may stop (merged into "challenge yourself": the same list of what the operator decides). */
 export const STOP_RULE = "Stop only for such a decision or a hard blocker, and say what remains.";
 
 /** A loop iteration's rules (ADR-0004 amended by ADR-0063), without the loop's prompt. The silence-token sentence is
  *  added only when one is configured, so the text is stable for one config (WCCA W4, spec §5.1). */
-export function loopRulesBlock(opts?: { silentToken?: string }): string {
+export function loopRulesBlock(opts?: { silentToken?: string } & RuleOpts): string {
   const silent = opts?.silentToken ? ` If there is nothing to report, reply with exactly ${opts.silentToken} and nothing else.` : "";
-  return `Standing rules (Neo): plan the iteration fully. ${LEAD_RULE} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE} ${PUBLICATION_REVOCATION_RULE}${silent}`;
+  return `Standing rules (Neo): plan the iteration fully. ${leadRule(opts)} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE} ${PUBLICATION_REVOCATION_RULE}${silent}`;
 }
 
 /** A loop iteration's brief: the standing rules, then the loop's own standing prompt (ADR-0004 amended by
  *  ADR-0063: the engine adds the rules, it still never rewrites the loop's prompt). */
-export function loopBrief(prompt: string, opts?: { silentToken?: string }): string {
+export function loopBrief(prompt: string, opts?: { silentToken?: string } & RuleOpts): string {
   return `${loopRulesBlock(opts)}\n\n${prompt}`;
 }
 
@@ -72,6 +87,17 @@ export function plannerPrompt(): string {
     "Follow the project's design discipline: CONTEXT.md terms, an ADR per real decision with the rejected alternatives, acceptance criteria and edge cases, one clean seam.",
     "Write a spec or plan under docs/superpowers/specs/ or docs/superpowers/plans/. For a review, check the change against its spec and report findings, most severe first, with file:line.",
     "Return a short summary of what you wrote or found.",
+    RETURN_CONTRACT,
+  ].join("\n");
+}
+
+/** The `searcher` subagent's own instructions (plan P2 2.3): find, never change, answer small. */
+export function searcherPrompt(): string {
+  return [
+    "You are the searcher: the lead hands you ONE question about the code or the project. Find the answer fast and cheaply.",
+    "Use Grep and Glob first, then Read with a line range; use the codebase-memory tools (search_graph, search_code, get_code_snippet, trace_path) when the project has an index.",
+    "Never change anything. Do not read whole large files when a range answers the question.",
+    "Answer in under 2,000 tokens: `path:line` items with one line each, then one line that answers the question.",
     RETURN_CONTRACT,
   ].join("\n");
 }
@@ -161,19 +187,23 @@ export const RETURN_CONTRACT =
   "End with a short report: what you found or changed as `path:line` items, the commands you ran and their result, and what is still open. Never paste whole files.";
 
 /** BIG order, the workflow before the shared rules. */
-export const BIG_HEAD =
-  "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, " +
-  "docs this task touches); follow them with CLAUDE.md.\n\n" +
-  "REQUIRED — work in two phases: DESIGN, then BUILD.\n" +
-  "  DESIGN — think deeply; hand it to the `planner` subagent (strongest model, highest effort). With the " +
-  "`domain-modeling` and `codebase-design` skills: the real terms in `CONTEXT.md`, a short ADR per genuine " +
-  "decision (with rejected options); a spec (acceptance criteria, edge cases) as one clean seam " +
-  "behind a small, testable interface; a plan via `superpowers:brainstorming` → `writing-plans`. " +
-  `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
-  "only for a trivial edit; say so.)\n" +
-  "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
-  "per acceptance criterion), then `superpowers:verification-before-completion`, a final `planner` " +
-  `review and \`requesting-code-review\` before claiming done. ${LEAD_RULE} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`;
+export function bigHead(o?: RuleOpts): string {
+  return (
+    "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, " +
+    "docs this task touches); follow them with CLAUDE.md.\n\n" +
+    "REQUIRED — work in two phases: DESIGN, then BUILD.\n" +
+    "  DESIGN — think deeply; hand it to the `planner` subagent (strongest model, highest effort). With the " +
+    "`domain-modeling` and `codebase-design` skills: the real terms in `CONTEXT.md`, a short ADR per genuine " +
+    "decision (with rejected options); a spec (acceptance criteria, edge cases) as one clean seam " +
+    "behind a small, testable interface; a plan via `superpowers:brainstorming` → `writing-plans`. " +
+    `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
+    "only for a trivial edit; say so.)\n" +
+    "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
+    "per acceptance criterion), then `superpowers:verification-before-completion`, a final `planner` " +
+    `review and \`requesting-code-review\` before claiming done. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
+  );
+}
+export const BIG_HEAD = bigHead();
 
 /** BIG order, after the shared rules: where plans and specs go, and the plan hold. */
 export const BIG_TAIL =
@@ -197,18 +227,22 @@ export const QUICK_HEAD =
   "  RESULT — end with 2–3 lines: the cause, the fix (files), the commit.\n\n";
 
 /** STANDARD order: the header and PLAN/BUILD/SIZE/RESULT (no shared rules). */
-export const STANDARD_HEAD =
-  "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first, commit in checkpoints.\n" +
-  "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches); follow them with CLAUDE.md.\n\n" +
-  "REQUIRED — plan briefly, then build:\n" +
-  "  PLAN — a short plan (the steps and their tests) in your task list (TodoWrite): no plan file, no spec, no planner subagent. " +
-  "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
-  "real decision between sound options, with the rejected ones.\n" +
-  "  BUILD — `superpowers:test-driven-development`: a failing test first for each behaviour you change, then the code; " +
-  `\`superpowers:verification-before-completion\` before you say done. ${LEAD_RULE} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
-  "  SIZE — Neo moves this order up to big, and tells you, when it grows (many files, lines or services) " +
-  "or touches auth, money, migrations, secrets, deploy/CI or prod: then it needs a plan the operator approves.\n" +
-  "  RESULT — end with a short result: what changed (files), the tests, the commits.\n\n";
+export function standardHead(o?: RuleOpts): string {
+  return (
+    "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first, commit in checkpoints.\n" +
+    "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches); follow them with CLAUDE.md.\n\n" +
+    "REQUIRED — plan briefly, then build:\n" +
+    "  PLAN — a short plan (the steps and their tests) in your task list (TodoWrite): no plan file, no spec, no planner subagent. " +
+    "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
+    "real decision between sound options, with the rejected ones.\n" +
+    "  BUILD — `superpowers:test-driven-development`: a failing test first for each behaviour you change, then the code; " +
+    `\`superpowers:verification-before-completion\` before you say done. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
+    "  SIZE — Neo moves this order up to big, and tells you, when it grows (many files, lines or services) " +
+    "or touches auth, money, migrations, secrets, deploy/CI or prod: then it needs a plan the operator approves.\n" +
+    "  RESULT — end with a short result: what changed (files), the tests, the commits.\n\n"
+  );
+}
+export const STANDARD_HEAD = standardHead();
 
 /** QUICK order: its short baseline (the shared one is for big and standard). */
 export const QUICK_BASELINE_PARAGRAPH =

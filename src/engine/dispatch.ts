@@ -136,7 +136,7 @@ import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./pro
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
-import { profileDeps } from "./worker-profile";
+import { profileDeps, searcherOn } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
@@ -1254,7 +1254,7 @@ export async function dispatchToProject(
   };
   /** Assemble the parts into the order's task (and the system append, on the `system` carrier on Claude). */
   const assemble = (): void => {
-    const a = assembleBrief(parts, carrier, briefProvider);
+    const a = assembleBrief(parts, carrier, briefProvider, { searcher: searcherOn(providerCfg, "dispatch", briefProvider) });
     order.task = a.prompt;
     systemAppend = a.systemAppend;
   };
