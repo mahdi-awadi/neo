@@ -34,6 +34,7 @@ import { skillifyTick } from "./engine/producers/skillify";
 import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
 import { draftFolder, skillGateTick } from "./engine/skill-gate";
 import { ruleProbationTick } from "./engine/rule-probation";
+import { realTraceReviewer, traceReviewTick } from "./engine/trace-review";
 import { configureOperatorProfile, fileProfileReader, operatorProfileTick, readProfileFacts } from "./engine/operator-profile";
 import { CORRECTIONS_DEFAULTS, LEARN_DEFAULTS } from "./engine/learn-cfg";
 import { createTargetList } from "./engine/memory-targets";
@@ -790,6 +791,24 @@ async function main(): Promise<void> {
   // The `golden-replay` gate (ADR-0114 T12). The replay runner and the candidate wiring are built further down (after the
   // dispatch deps exist), so the gate reads them through this holder; until then the gate says it is unavailable.
   const goldenLate: { runner?: ReplayRunner; wiring?: ReturnType<typeof goldenRunnerWiring> } = {};
+  // The weekly trace review (plan v2 L.6): the review run is on the judge path with zero tools, booked as `judge`.
+  const learnTraceReview = (() => {
+    let running = false;
+    const traceCfg = () => (cfg.learn ?? LEARN_DEFAULTS).traceReview;
+    const review = realTraceReviewer(
+      () => profileDeps(cfg, "judge", { spend: { labels: { source: "judge", workClass: "background" } } }),
+      () => pinnedModel(cfg.models, traceCfg().model) ?? traceCfg().model,
+      () => cfg.companyFolder,
+    );
+    return (): void => {
+      if (running || !traceCfg().enabled) return;
+      running = true;
+      void traceReviewTick({ cfg: traceCfg, ledger, read: ledger, now: Date.now, pace: spend.paceSignal, review })
+        .then((line) => { if (/filed|refused|failed/.test(line)) console.log(`[learn] trace review: ${line}`); })
+        .catch((e) => faults.report("learn.traceReview", e))
+        .finally(() => { running = false; });
+    };
+  })();
   const goldenGate: GoldenGateDeps = {
     replay: () => cfg.replay ?? readReplayCfg(undefined),
     ledger,
@@ -1015,6 +1034,8 @@ async function main(): Promise<void> {
           ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
           ["attention.skillify", () => skillify?.(Date.now())],
           ["learn.skills", () => learnSkills()],
+          // The weekly trace review (plan v2 L.6): off unless `learn.traceReview.enabled`; only on pace; one at a time.
+          ["learn.traceReview", () => learnTraceReview()],
           // The operator model's check against facts (plan v2 L.4): at most once in checkEveryDays.
           ["learn.operatorModel", () => void operatorProfileTick({
             cfg: operatorModelCfg, root: process.cwd(), now: Date.now, ledger,

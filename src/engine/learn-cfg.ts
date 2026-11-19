@@ -201,13 +201,34 @@ export interface OperatorModelCfg {
   instructionFiles: string[];
 }
 
-export interface LearnCfg { skills: LearnSkillsCfg; operatorModel: OperatorModelCfg }
+/** Config `learn.traceReview` (plan v2 L.6): the weekly review of failed, slow and costly orders. */
+export interface TraceReviewCfg {
+  /** Off by default: no review, no model run. */
+  enabled: boolean;
+  /** At most one review in this many days (it also waits for the pace signal). */
+  everyDays: number;
+  /** The window the script reads. */
+  lookbackDays: number;
+  /** An order slower than this many minutes, or over this many tokens, is in the slow or the costly group. */
+  slowMinutes: number;
+  costlyTokens: number;
+  /** The most rows per group the review sees. */
+  maxRows: number;
+  /** The most patterns filed per review. */
+  maxPatterns: number;
+  orderMaxChars: number;
+  /** The review model (an alias or id; `models` pins aliases). */
+  model: string;
+}
+
+export interface LearnCfg { skills: LearnSkillsCfg; operatorModel: OperatorModelCfg; traceReview: TraceReviewCfg }
 
 export const LEARN_DEFAULTS: Readonly<LearnCfg> = {
   skills: {
     propose: false, minApiCalls: 40, lookbackHours: 24, model: "sonnet", summaryChars: 12_000, draftMaxChars: 8_000, maxPerTick: 1,
     dir: ".neo/skills/proposed", gate: "off", liveDir: ".claude/skills",
   },
+  traceReview: { enabled: false, everyDays: 7, lookbackDays: 7, slowMinutes: 120, costlyTokens: 5_000_000, maxRows: 30, maxPatterns: 3, orderMaxChars: 1_500, model: "opus" },
   operatorModel: { file: "", maxLines: 40, maxBytes: 3_000, checkEveryDays: 30, staleDays: 0, instructionFiles: ["~/.claude/CLAUDE.md", "CLAUDE.md"] },
 };
 
@@ -219,7 +240,20 @@ export function readLearnCfg(raw: unknown): LearnCfg {
   const od = LEARN_DEFAULTS.operatorModel;
   const files = Array.isArray(o.instructionFiles) && o.instructionFiles.every((f) => typeof f === "string" && f.trim() !== "" && !f.includes("\0"))
     ? (o.instructionFiles as string[]).map((f) => f.trim()) : [...od.instructionFiles];
+  const t = obj(r.traceReview);
+  const td = LEARN_DEFAULTS.traceReview;
   return {
+    traceReview: {
+      enabled: bool(t.enabled, td.enabled),
+      everyDays: int(t.everyDays, td.everyDays),
+      lookbackDays: int(t.lookbackDays, td.lookbackDays),
+      slowMinutes: int(t.slowMinutes, td.slowMinutes),
+      costlyTokens: int(t.costlyTokens, td.costlyTokens),
+      maxRows: int(t.maxRows, td.maxRows),
+      maxPatterns: int(t.maxPatterns, td.maxPatterns),
+      orderMaxChars: int(t.orderMaxChars, td.orderMaxChars),
+      model: text(t.model, td.model),
+    },
     operatorModel: {
       file: typeof o.file === "string" && o.file.trim() === "" ? "" : relDir(o.file, od.file),
       maxLines: int(o.maxLines, od.maxLines),

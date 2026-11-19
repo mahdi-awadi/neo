@@ -684,6 +684,11 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.operatorModel.checkEveryDays` | `30` | The check against facts runs at most this often: it drops lines whose source is gone, rejected, dismissed or no longer in its file, then adds the typed corrections and the dated `(operator, YYYY-MM-DD)` lines of the instruction files. |
 | `learn.operatorModel.staleDays` | `0` | A line older than this is dropped by the check; `0` = no age limit. |
 | `learn.operatorModel.instructionFiles` | `["~/.claude/CLAUDE.md", "CLAUDE.md"]` | Read only, never written: where dated operator lines come from. |
+| `learn.traceReview.enabled` | `false` | L.6: the weekly trace review. A script groups the week's failed, slow and costly own-work orders (never customer work); one review run (zero tools) names the top patterns; the engine checks every cited todo and files each as a `trace_pattern` item with a → todo tap. Never dispatched by itself; runs only when the pace signal allows background work. |
+| `learn.traceReview.everyDays` / `lookbackDays` | `7` / `7` | At most one review in this many days; the window it reads. |
+| `learn.traceReview.slowMinutes` / `costlyTokens` | `120` / `5000000` | The slow and costly thresholds. |
+| `learn.traceReview.maxRows` / `maxPatterns` / `orderMaxChars` | `30` / `3` / `1500` | Rows per group the review sees; patterns filed; the longest proposed order. |
+| `learn.traceReview.model` | `opus` | The review model. |
 | `corrections.minOrders` | `1` | L.3: a rule proposal needs corrections from at least this many separate orders (rows with no order do not count above 1). `1` = today's check. The plan's target is `2`. |
 | `corrections.goldenCheck` | `false` | L.3: an applied rule stays only when the golden set of its project does not get worse (runs under the live harness before and after the apply). Worse: a governor rule row is removed; a rule line or a check raises one `rule_golden_worse` item. |
 | `corrections.probationDays` | `14` | How long the golden check waits for runs on both sides; then the rule is recorded as unproven and kept. |

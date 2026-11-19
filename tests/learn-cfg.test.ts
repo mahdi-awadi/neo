@@ -118,3 +118,12 @@ describe("readLearnCfg operatorModel (plan v2 L.4)", () => {
     expect([c.file, c.maxLines, c.staleDays, c.instructionFiles]).toEqual(["data/operator-profile.md", 10, 0, ["a.md"]]);
   });
 });
+
+describe("readLearnCfg traceReview (plan v2 L.6)", () => {
+  test("off by default; good values kept, bad ones default", async () => {
+    const { LEARN_DEFAULTS, readLearnCfg } = await import("../src/engine/learn-cfg");
+    expect(LEARN_DEFAULTS.traceReview.enabled).toBe(false);
+    const c = readLearnCfg({ traceReview: { enabled: true, maxPatterns: 2, slowMinutes: 0, model: "" } }).traceReview;
+    expect([c.enabled, c.maxPatterns, c.slowMinutes, c.model]).toEqual([true, 2, LEARN_DEFAULTS.traceReview.slowMinutes, "opus"]);
+  });
+});

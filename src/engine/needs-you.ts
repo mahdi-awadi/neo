@@ -114,6 +114,7 @@ const CLASS: Record<string, AttentionClass> = {
   usage_fork_context: "housekeeping", // a fork started big: a finding to learn from
   usage_session_burn: "housekeeping", // one session burnt a lot in an hour
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
+  trace_pattern: "housekeeping", // a proposed order from the weekly trace review (plan v2 L.6): → todo when you want it
   skill_promoted: "housekeeping", // a one-project skill the golden set proved went live (plan v2 L.2, D10 a): the brief line
   rule_golden_worse: "needs_you", // a rule from corrections made the golden set worse: the operator reverts it (plan v2 L.3)
   skill_shared: "needs_you", // a skill for every project the golden set proved: the operator installs it or not (D10 b)
