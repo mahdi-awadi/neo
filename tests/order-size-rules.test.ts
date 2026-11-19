@@ -314,3 +314,17 @@ test("review: a rule's `always` reads from the config; a bad type rejects the li
   const bad = readSizesCfg({ guard: { rules: [{ name: "x", to: "big", names: ["^x$"], always: "yes" }] } });
   expect(bad.guard.rules).toBe(DEFAULT_SIZES_CFG.guard.rules);
 });
+
+// ADR-0115 P1b T5: which named risk rules a set of touched paths hits.
+import { riskRulesHit } from "../src/engine/order-size";
+
+test("riskRulesHit names auth for src/auth/login.ts, money for billing/, migration for migrations/; none for docs", () => {
+  const names = ["auth", "money", "migration"];
+  expect(riskRulesHit(["src/auth/login.ts"], RULES, names)).toEqual(["auth"]);
+  expect(riskRulesHit(["billing/invoice.ts"], RULES, names)).toEqual(["money"]);
+  expect(riskRulesHit(["db/migrations/001.sql"], RULES, names)).toEqual(["migration"]);
+  expect(riskRulesHit(["docs/guide.md", "src/util.ts"], RULES, names)).toEqual([]);
+  expect(riskRulesHit(["src/auth/login.ts", "billing/a.ts"], RULES, names)).toEqual(["auth", "money"]);
+  expect(riskRulesHit(["src/auth/login.ts"], RULES, ["money"])).toEqual([]);
+  expect(riskRulesHit([], RULES, names)).toEqual([]);
+});

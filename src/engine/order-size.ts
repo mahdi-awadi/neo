@@ -488,6 +488,18 @@ export function judgeTouch(size: OrderSize, sofar: ChangeSoFar, touch: Touch, ru
   return { kind: "up", to: decided.to, up: decided.up };
 }
 
+/** The names, from `names`, of the rules that hit any of `touched` (folder-relative paths). An ignored path meets
+ *  only the `always` rules, as in `judgeTouch`. Pure; the order of `names` is kept. */
+export function riskRulesHit(touched: string[], rules: SizeRules, names: string[]): string[] {
+  const hit = new Set<string>();
+  for (const path of touched) {
+    const ignored = rules.ignore.some((g) => g.match(path));
+    const p = { path, lines: 0, created: false };
+    for (const r of rules.rules) if (names.includes(r.name) && (!ignored || r.always) && pathHits(r, p, !ignored)) hit.add(r.name);
+  }
+  return names.filter((n) => hit.has(n));
+}
+
 // ── The texts (all English engine text; the console renders the facts through its catalogues) ──────────────
 
 /** A todo's size badge: `[quick]`, or `[quick→big]` after a move up. */
