@@ -3642,7 +3642,8 @@ _Avoid_: version, build (a build is only the engine commit).
 
 **Baseline harness**: A harness that is not Neo, run on the same golden entries in the same sealed clone and graded
 the same way (ADR-0116). The first is plain Claude Code (`claude -p`), the reserved candidate `claude-code`, harness sha
-`cc-<version>`. **Race**: the table of every harness by size: one-run (pass@1), 3 of 3 (pass^3), tokens per verified
+`cc-<version>`. The second is Hermes Agent in a container on API credits (ADR-0123), the reserved candidate `hermes`,
+harness sha `hermes-<version>`, run only by the weekly `hermes-race` loop or by name. **Race**: the table of every harness by size: one-run (pass@1), 3 of 3 (pass^3), tokens per verified
 order, minutes and interventions.
 _Avoid_: competitor run, benchmark.
 

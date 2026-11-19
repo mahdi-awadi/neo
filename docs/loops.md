@@ -324,6 +324,22 @@ With `replay.golden.candidate` set, the batch runs under that `replay.candidates
 To switch it on: set `replay.enabled`, `replay.golden.enabled`, `nightTokens`, `weekTokens` and (until P0 is live)
 `paceSource: "guard"`, reload, then `/loop golden-replay on`. After one observed fire, `/loop golden-replay live`.
 
+### `hermes-race` (ADR-0123)
+
+Built on `dev`, not live. Restart-gated. A built-in, script-only loop, **off by default**, starts in **observe** mode.
+Trigger: `replay.hermes.cron` (default `45 3 * * 0`, once a week). It starts one golden batch under the reserved
+candidate `hermes` (Hermes Agent in a container, ADR-0123), so the weekly race table gets a third column.
+
+The gate checks, in order: `replay.enabled`, `replay.golden.enabled` and `replay.hermes.enabled`; the Hermes week cap
+(`replay.hermes.weekTokens` above 0 and the tokens of Hermes runs of the cohort in 7 days under it); the harness (the
+API-credit key is set, the image is built, every order size has an API model id). A "no" is a quiet skip that names the
+reason. Then the same rotation as `golden-replay` (`entriesPerNight` entries, `runsPerEntry` runs each), with the cap
+asked again before each run. There is no pace check: the runs use API credits, never the subscription.
+
+To switch it on: put the API-credit key in the engine env (`NEO_CLAUDE_API_KEY`), build the image
+(`docker build -t neo-hermes-race:v0.23.2 tools/replay/hermes`), set `replay.hermes.enabled`, `weekTokens` and
+`models`, reload, then `/loop hermes-race on`. After one observed fire, `/loop hermes-race live`.
+
 ### Error sweep and incident actions
 
 `error-sweep` is script-only now: nightly (03:30) the `incident-sweep` gate (it needs `incidents.enabled` and `verify.bug` on) picks the top `incidents.sweep.topN`
