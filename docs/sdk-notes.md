@@ -535,8 +535,28 @@ No money value was printed: `extra_usage` is logged by its keys only.
   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"probe"}}`
   and the fork must not start; the hook logs `CLAUDE_CODE_ENTRYPOINT` and `NEO_WORKER` in a direct session and in a
   Neo worker. Result: _not run yet._
-- **P5 (manual, optional, open):** a status line command logs its stdin; check for `rate_limits` and its shape.
-  Result: _not run yet._
+- **P5 (status line `rate_limits`): answered from primary sources, 19 Nov 2026; not observed live.** The live step
+  (a status line command that logs its stdin) was not run. The documented input carries the plan windows:
+  - `rate_limits.five_hour` and `rate_limits.seven_day`, each `{ used_percentage, resets_at }`.
+    **`used_percentage` is a percent 0 to 100** (23.5, not 0.235). **`resets_at` is Unix epoch seconds** (a number,
+    not the ISO string of the SDK usage call).
+  - `rate_limits.spend_limit` (`used_percentage`, `resets_at`, and sometimes `used_usd`, `limit_usd`, `period`) exists
+    only behind a Claude apps gateway with a spend limit. It is not a plan window; Neo ignores it.
+  - Presence: only for claude.ai Pro, Max and Ultra subscribers (or the gateway case), and only after the first API
+    response of the session. Each window can be absent on its own. The CLI drops a window once its `resets_at` passes.
+  - When it runs: at session start and resume, on each new assistant message, after `/compact`, on a permission-mode or
+    vim change, when a window in the last input reaches its `resets_at`, and every `refreshInterval` seconds if set.
+    Updates are debounced by 300 ms; a new update cancels a script that still runs.
+  - The rest of the input holds `cwd`, `workspace.*`, `session_id`, `session_name`, `pr.url` and more. A writer must
+    keep only `rate_limits`.
+  - Sources: https://code.claude.com/docs/en/statusline ("Available data", "When the status line updates", "Rate
+    limit usage", "Fields that may be absent"). The native CLI binary in
+    `node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude` 0.3.328 carries the same schema in its built-in
+    status line setup text (`"five_hour": { "used_percentage": number, // Percentage of limit used (0-100)`,
+    `"resets_at": number // Unix epoch seconds`). `sdk.d.ts` 0.3.328 types only the `statusLine` setting
+    (`type: 'command'`, `command`, `padding`, `refreshInterval`), not the input. Its `rate_limits` types belong to the
+    usage call (`utilization`, ISO `resets_at`) and are a different shape.
+  - Result for plan T13: the reader is possible; it is built behind `usage.statusLine.path` (default off).
 
 ## SDK update 0.3.316 to 0.3.328 (plan v2 2.15, 2026-11-19)
 
