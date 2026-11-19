@@ -502,7 +502,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const refusedWait = (t: TodoRow, reason: string, text: string): LaunchOutcome => {
     faults.guard("todo.waitNote", () => {
       const r = noteTodoWait(ledger, t.id, reason, text, now());
-      if (r.changed) ledger.recordEvent("todo_wait", { folder: t.folder, data: { project: t.project, id: t.id, reason, text: r.wait.text }, cause: t.cause });
+      if (r.changed) {
+        ledger.recordEvent("todo_wait", { folder: t.folder, data: { project: t.project, id: t.id, reason, text: r.wait.text }, cause: t.cause });
+        // One log line per change, so a stall shows in neo.log and not only in the ledger (R.6, 2026-11-19).
+        console.log(`  todo-wait -> ${t.project} #${t.id} ${reason}: ${r.wait.text.slice(0, 240)}`);
+      }
     }, { todo: t.id });
     return { kind: "refused", reason, text };
   };

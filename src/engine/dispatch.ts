@@ -115,6 +115,7 @@ import {
   trackHandoff,
   handoffHoldMs,
   handoffFailureBlock,
+  engineWrittenHandoff,
   handoffPreamble,
   handoffDeferred,
   continuationBrief,
@@ -1064,19 +1065,27 @@ export async function dispatchToProject(
         if (transition.kind === "handoff" || absolute) {
           const target: SessionInfo = existing ?? { id: "", name: basename(folder), sdkSessionId: transitionResume,
             status: "idle", startedAt: now(), lastActivityAt: now(), order: { id: "", source: "neo", folder, task: "", chatId: replyChat, createdAt: now() } };
-          // The same fat session already failed to write its note too often: do not resume it again and again
-          // (each try costs up to handoffTimeoutMs). Say so; `todo retry` or the failure window allows another try.
+          const handoffDeps = {
+            registry: deps.registry, ledger: deps.ledger, requireContinuity: true, allowUncommitted: true,
+            decision: transition.kind === "handoff" ? { verdict: "handoff" as const, band: "healthy" as const, reason: transition.reason } : checkpointDecision,
+            // Labelled like every other handoff; the order is not recorded yet, so no orderId.
+            runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: { source: customer ? "ingress" : "handoff", workClass, folder, project, ...(todoId !== undefined ? { todoId } : {}) } } }), boundary: "resume" as const,
+          };
+          // The same fat session already failed to write its note too often: do not resume it again (each try is a
+          // full-context call). Neo writes the note itself and hands off, so the queue never waits for a person
+          // (D9, operator 2026-11-19; prod-ops #1435 waited 13 hours on `todo retry`).
           const failed = handoffFailureBlock(deps.ledger, folder, transitionResume, deps.contextPolicy!, now());
           if (failed.blocked) {
-            hooks.onRefused?.("worker_transition");
-            return `Not started: the project's earlier large session could not write its handoff note ${failed.failures} times (last ${new Date(failed.lastAt ?? now()).toISOString()}), so Neo stopped trying. It tries once more after ${Math.round(failed.windowMs / 60_000)} minutes, or at once when you run \`todo retry\` on this todo.`;
+            const done = engineWrittenHandoff(target, deps.contextPolicy!, handoffDeps, failed.failures);
+            event("handoff_engine_note", { folder, data: { project, ...(todoId !== undefined ? { todoId } : {}), sessionId: transitionResume, failures: failed.failures, done } });
+            console.log(`  handoff   -> ${done ? "engine-written note" : "engine note FAILED"} in ${folder} after ${failed.failures} failed worker notes (session ${transitionResume.slice(0, 8)})`);
+            if (!done) {
+              hooks.onRefused?.("worker_transition");
+              return `Not started: the project's earlier large session could not write its handoff note ${failed.failures} times, and Neo could not write one either (git or the notes folder could not be read). It tries again after ${Math.round(failed.windowMs / 60_000)} minutes, or at once when you run \`todo retry\` on this todo.`;
+            }
+          } else {
+            await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, handoffDeps);
           }
-          await (opts.handoff ?? runHandoff)(target, deps.contextPolicy!, {
-            registry: deps.registry, ledger: deps.ledger, requireContinuity: true, allowUncommitted: true,
-            decision: transition.kind === "handoff" ? { verdict: "handoff", band: "healthy", reason: transition.reason } : checkpointDecision,
-            // Labelled like every other handoff; the order is not recorded yet, so no orderId.
-            runDeps: profileDeps(providerCfg, "handoff", { ...handoffGuardBase(workClass, customer, providerCfg), spend: { labels: { source: customer ? "ingress" : "handoff", workClass, folder, project, ...(todoId !== undefined ? { todoId } : {}) } } }), boundary: "resume",
-          });
           const remains = existing ? deps.registry.get(existing.id)?.sdkSessionId : deps.ledger.lastSessionFor(folder, SUB_CHAT, ownWork);
           if (remains || !deps.ledger.pendingHandoff(folder)) {
             hooks.onRefused?.("worker_transition");

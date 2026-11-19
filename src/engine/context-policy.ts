@@ -1063,6 +1063,7 @@ export async function runHandoff(session: SessionInfo, cfg: ContextPolicyCfg, de
   // attempt can see it and the queue does not repeat the same failing turn for ever.
   if (!done && deps.requireContinuity && session.sdkSessionId) {
     try { deps.ledger.recordContextEvent(session.order.folder, "handoff-failed", 0, (deps.now ?? (() => Date.now()))(), { sessionId: session.sdkSessionId, ...(deps.decision?.reason ? { reason: deps.decision.reason } : {}) }); } catch {}
+    console.log(`  handoff   -> FAILED in ${session.order.folder}: session ${session.sdkSessionId.slice(0, 8)} wrote no complete note (${deps.decision?.reason ?? "policy"})`);
   }
 }
 
@@ -1088,6 +1089,75 @@ export function handoffFailureBlock(
     if (r.verdict === "handoff-failed" && r.sessionId === sessionId) { failures++; lastAt ??= r.at; }
   }
   return { blocked: limit > 0 && failures >= limit, failures, ...(lastAt !== undefined ? { lastAt } : {}), windowMs };
+}
+
+const ENGINE_NOTE_MARK = "_This note was written by Neo, not by the worker";
+const ENGINE_NOTE_TAIL = 3;
+const ENGINE_NOTE_MSG_CHARS = 1500;
+
+/** The last assistant texts of a session transcript, oldest first. Empty when unreadable. */
+function lastAssistantTexts(folder: string, sessionId: string, n: number, projectsDir: string): string[] {
+  try {
+    const lines = readFileSync(join(projectsDir, encodeCwd(folder), `${sessionId}.jsonl`), "utf8").trim().split("\n");
+    const out: string[] = [];
+    for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
+      try {
+        const j = JSON.parse(lines[i]!) as { type?: string; message?: { content?: unknown } };
+        if (j.type !== "assistant" || !Array.isArray(j.message?.content)) continue;
+        const text = (j.message!.content as Array<{ type?: string; text?: string }>).filter((c) => c.type === "text" && c.text).map((c) => c.text!).join("\n").trim();
+        if (text) out.unshift(text.length > ENGINE_NOTE_MSG_CHARS ? `${text.slice(0, ENGINE_NOTE_MSG_CHARS)} …` : text);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** D9 (operator, 2026-11-19): the handoff note Neo writes itself after the old session failed to write one
+ *  `failures` times, so a handoff never holds a queue for ever. A complete saved note is kept (marked); otherwise
+ *  the note is built from the open order and the session's last messages. The engine facts block is added later
+ *  by finalizeHandoffNote, as for every note. */
+export function engineHandoffNote(
+  folder: string,
+  sessionId: string | undefined,
+  o: { task?: string; failures: number; saved: string | undefined; projectsDir?: string },
+): string {
+  const mark = `${ENGINE_NOTE_MARK}: the session failed to write one ${o.failures} times._`;
+  if (o.saved && missingSections(handoffNoteBody(o.saved)).length === 0) {
+    return `${mark} It keeps the last complete note the worker saved; check it against the engine facts below.\n\n${handoffNoteBody(o.saved)}`;
+  }
+  const said = sessionId ? lastAssistantTexts(folder, sessionId, ENGINE_NOTE_TAIL, o.projectsDir ?? join(homedir(), ".claude", "projects")) : [];
+  return [
+    mark,
+    "",
+    "## Goal",
+    o.task?.trim() || "(the earlier order's brief is not known; see Done)",
+    "",
+    "## Done",
+    said.length ? "Not confirmed by the worker. Its last messages:\n\n" + said.map((t) => t.split("\n").map((l) => `> ${l}`).join("\n")).join("\n\n") : "Not known: the transcript could not be read.",
+    "",
+    "## Next steps",
+    "1. Read the last messages above, `git log -5` and `git status`.\n2. Continue the open todo from there; do not repeat finished steps.",
+    "",
+    "## Branch / commit",
+    "See the engine facts below.",
+    "",
+    "## Open decisions",
+    "Not known; check the project notes and open questions.",
+    "",
+    "## Gotchas",
+    `The old session could not write its own note (${o.failures} tries), so this note is less certain than usual.`,
+  ].join("\n");
+}
+
+/** Hand off with the engine's own note (D9). True when the handoff completed, as `completeHandoff` reports it. */
+export function engineWrittenHandoff(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, failures: number): boolean {
+  const folder = session.order.folder;
+  let saved: string | undefined;
+  try { saved = readFileSync(neoNotePath(folder), "utf8"); } catch {}
+  const reply = engineHandoffNote(folder, session.sdkSessionId, { task: session.order.task, failures, saved });
+  return completeHandoff(session, cfg, { ...deps, requireContinuity: true }, { before: noteStamp(folder), occupancy: 0, reply, writtenBy: "engine" });
 }
 
 /** A required handoff accepts only a note this turn wrote. A worker that finds its complete note already saved may
@@ -1188,7 +1258,7 @@ export function completeHandoff(
   session: SessionInfo,
   cfg: ContextPolicyCfg,
   deps: Pick<HandoffDeps, "registry" | "ledger" | "now" | "decision" | "boundary" | "notify" | "facts" | "next" | "requireContinuity">,
-  opts: { before: string | undefined; occupancy: number; reply?: string },
+  opts: { before: string | undefined; occupancy: number; reply?: string; writtenBy?: "engine" },
 ): boolean {
   const now = deps.now ?? (() => Date.now());
   const folder = session.order.folder;
@@ -1220,7 +1290,7 @@ export function completeHandoff(
     if (strict && (note.note === undefined || note.missing.length > 0 || missingSections(readFileSync(neoNotePath(folder), "utf8")).length > 0)) return false;
     noteText = note.note ?? "";
     const { note: _text, ...rest } = note;
-    detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length };
+    detail = { ...rest, branch: git.branch, head: git.head, uncommitted: git.uncommitted?.length, ...(opts.writtenBy ? { writtenBy: opts.writtenBy } : {}) };
   } catch {
     if (strict) return false;
     // Ordinary historical handoffs keep their best-effort reset contract.

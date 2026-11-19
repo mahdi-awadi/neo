@@ -5,7 +5,7 @@
 // and puts the old note back when the turn fails.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { runHandoff, neoNotePath, setNeoNotesDir, HANDOFF_SECTIONS, type ContextPolicyCfg } from "../src/engine/context-policy";
 import { openLedger } from "../src/engine/ledger";
@@ -13,8 +13,7 @@ import { createRegistry } from "../src/engine/registry";
 
 const policy: ContextPolicyCfg = { sweetSpotPct: .4, checkpointPct: .6, emergencyPct: .9, handoffNoteMaxChars: 20000, handoffOrientationMaxSteps: 70, maxTurns: 200, maxAgeMs: 1e12, handoffTimeoutMs: 1000, staleResumePct: .35, cacheTtlFallbackMs: 3600000, cacheTtlMinObservations: 5 };
 const note = (tag: string) => HANDOFF_SECTIONS.map((s) => `## ${s}\n${tag}`).join("\n\n");
-const previousNotes = resolveDefault();
-function resolveDefault(): string { return join(process.cwd(), "data/handoffs"); }
+const previousNotes = dirname(neoNotePath("/x"));
 
 let root = "";
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "neo-unchanged-note-")); setNeoNotesDir(join(root, "notes")); });

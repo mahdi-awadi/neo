@@ -2,12 +2,13 @@
 // note (timeout, error) left the old session untouched and recorded nothing. The queue then started the
 // next attempt at once: another 3-minute handoff on the same fat session, for ever, while every todo read
 // "the project's session is writing its handoff note" with no session shown.
-import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadConfig } from "../src/config";
-import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS } from "../src/engine/context-policy";
+import { runHandoff, recordSessionContextLaunch, handoffFailureBlock, HANDOFF_SECTIONS, engineHandoffNote, missingSections, neoNotePath, setNeoNotesDir } from "../src/engine/context-policy";
+import { encodeCwd } from "../src/engine/encode-cwd";
 import { profileDeps } from "../src/engine/worker-profile";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { readTodoWait } from "../src/engine/todo-wait";
@@ -21,9 +22,13 @@ import type { RunDeps, SessionRun } from "../src/engine/session-runner";
 const note = HANDOFF_SECTIONS.map((section) => `## ${section}\nowned progress and next step`).join("\n\n");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
+const previousNotes = dirname(neoNotePath("/x"));
+afterAll(() => setNeoNotesDir(previousNotes));
+
 function rig(ok: { value: boolean }) {
   const root = mkdtempSync(join(tmpdir(), "neo-handoff-fail-"));
   const folder = join(root, "project"); mkdirSync(folder);
+  setNeoNotesDir(join(root, "notes")); // never the live data/handoffs
   const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
   git("init", "-q"); writeFileSync(join(folder, "base.txt"), "clean"); git("add", "."); git("commit", "-qm", "fixture");
   const cfg = loadConfig(root);
@@ -78,19 +83,39 @@ test("failures block more handoffs on that session until the window ends, a rese
   expect(handoffFailureBlock(ledger, folder, "s1", cfg, T).blocked).toBe(false);          // operator retry
 });
 
-test("the queue stops retrying a failing handoff, says why, and one `todo retry` allows one more try", async () => {
+test("after the failure limit Neo writes the note itself, hands off and starts the todo (D9, 2026-11-19)", async () => {
   const ok = { value: false };
-  const { ledger, queue, todo, state } = rig(ok);
-  for (let i = 0; i < 6; i++) { await queue.pump(); await tick(); }
-  expect(state.started).toBe(0);
-  expect(state.handoffs).toBe(2); // the limit, not one per pump
-  expect(ledger.todoById(todo.id)?.status).toBe("queued");
-  const wait = readTodoWait(ledger, todo.id)!;
-  expect(wait.text).toContain("could not write its handoff note");
-  expect(wait.text).toContain("todo retry");
-  // The operator retries: one more try, and it now works.
-  ok.value = true;
-  await queue.retry(todo.id); await tick(); await queue.pump(); await tick();
-  expect(state.handoffs).toBe(3);
-  expect(state.started).toBe(1);
+  const { folder, ledger, queue, todo, state } = rig(ok);
+  const logged: string[] = []; const log = console.log; console.log = (...a: unknown[]) => { logged.push(a.join(" ")); };
+  try { for (let i = 0; i < 6; i++) { await queue.pump(); await tick(); } } finally { console.log = log; }
+  // R.6: the stall is visible in neo.log, not only in the ledger.
+  expect(logged.filter((l) => l.includes("handoff   -> FAILED"))).toHaveLength(2);
+  expect(logged.some((l) => l.includes("engine-written note"))).toBe(true);
+  expect(logged.some((l) => l.includes(`todo-wait -> project #${todo.id}`))).toBe(true);
+  expect(state.handoffs).toBe(2); // the worker turn is tried only up to the limit
+  expect(state.started).toBe(1);   // then the engine's own note lets the todo start, with no `todo retry`
+  expect(ledger.todoById(todo.id)?.status).toBe("running");
+  const handoff = ledger.listContextEvents({ folder }).find((r) => r.verdict === "handoff");
+  expect(handoff?.detail).toMatchObject({ writtenBy: "engine" });
+  const note = readFileSync(neoNotePath(folder), "utf8");
+  expect(missingSections(note)).toEqual([]);
+  expect(note).toContain("written by Neo");
+});
+
+test("the engine note keeps a complete saved note and builds one from the transcript otherwise", () => {
+  const root = mkdtempSync(join(tmpdir(), "neo-engine-note-"));
+  const folder = join(root, "p");
+  const projectsDir = join(root, "projects"); mkdirSync(join(projectsDir, encodeCwd(folder)), { recursive: true });
+  const line = (text: string) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+  writeFileSync(join(projectsDir, encodeCwd(folder), "s1.jsonl"), [line("first step done"), line("tests green, next: wire the card")].join("\n") + "\n");
+  const built = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved: undefined });
+  expect(missingSections(built)).toEqual([]);
+  expect(built).toContain("build the card");
+  expect(built).toContain("tests green, next: wire the card");
+  expect(built).toContain("written by Neo");
+  const saved = note.replace("owned progress and next step", "real worker state");
+  const kept = engineHandoffNote(folder, "s1", { task: "build the card", failures: 2, projectsDir, saved });
+  expect(kept).toContain("real worker state");
+  expect(kept).toContain("written by Neo");
+  expect(missingSections(kept)).toEqual([]);
 });
