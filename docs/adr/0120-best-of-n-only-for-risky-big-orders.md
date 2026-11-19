@@ -127,6 +127,44 @@ queue's other alerts.
 - The alert and the result texts are engine texts on Telegram and in the todo row, in English as the queue's other
   alerts; the web console shows the todo's result as stored data, not as catalogue text.
 
+## Amendment 4 (2026-11-19): real launch facts, the W8 composition and the plan's paths
+
+- **Launch facts are probed** (`src/engine/launch-probes.ts`), only for a project with `parallelSlots` > 1. Each probe
+  runs in the background; its result is cached for `parallel.probeTtlMs`; placement reads the cache synchronously.
+  Before the first result, after it goes stale, and on any error, timeout or unset setting, a probed fact is false.
+  - `gitAvailable`: `rev-parse HEAD` in the canonical folder with `parallel.gitBinary` and `parallel.gitHome`.
+  - `localExecutorAvailable`: `parallel.localDockerHost` passes W8's `validateLocalDockerEndpoint`, and the owned
+    root, Docker binary and Docker config are set.
+  - `dockerAvailable`: the daemon answers `version` on that endpoint (no ambient `DOCKER_HOST` or context).
+  - `checkImageLocal`: `image inspect` of `parallel.checkImages[project]` on that endpoint shows that digest
+    (the executor's own check, `localImageInspection`). Never a pull.
+  - `sealedProfileAvailable`: a sealed main-workspace runtime producer is composed. The daemon composes none, so it
+    is `false`.
+  - `frozenChecksAvailable`: the canonical folder has an operator-accepted verify policy (ledger read).
+- **W8 composition** (`src/engine/main-workspace-compose.ts`): the daemon builds `MainWorkspaceDeps` only when some
+  project has `parallelSlots` > 1 and every host setting (`localDockerHost`, `ownedRoot`, `gitBinary`, `gitHome`,
+  `dockerBinary`, `dockerConfigDir`) is set. It calls `attachWorkspace` once at boot (restart-gated) and runs
+  `recoverMainWorkspaces` after the boot finalization recovery. The parts are W8's own: `makeMainCheckout`, the
+  canonical lock (W8's keyed operation lock), `makeCanonicalHookReader`, `makeMainCheckExecutor` on a freshly
+  validated endpoint and the owning todo's project image, `createWorkspaceOperationLock` and
+  `reconcileWorkspaceContainer`. An unreachable executor is never removal proof: a recorded container is quarantined.
+- **Fail closed where no producer exists:** import approval returns none (no persisted, revision-bound gate producer),
+  so no result is imported and the private branch is retained; the executor has no commit authorization (no
+  security-clearance producer), so a private commit refuses; `capacity` is zero, so only the queue's live admission
+  may reserve.
+- **Changed lines:** with W8 composed, the seam's `changedLines` re-reads the attempt's workspace row and runs W8's
+  private numstat (`createMainWorkspaceGit(...).numstat` in the sealed executor) against the base, summed by
+  `changedLinesOf`. A replaced attempt, an unreachable executor or a missing image is not measured.
+- **Risk hits from the plan:** `approvedPlanPaths` reads the plan the todo executes when it is `approved` or
+  `executing` and its file still has the reviewed hash (`reviewHash`, ticks ignored). `planNamedPaths` keeps only
+  backticked repo-relative paths (no absolute, `..`, glob, URL or command). Any other case gives no paths.
+- **With today's config nothing changes:** `parallelSlots` is empty, so no probe runs, nothing is composed, and every
+  fact is `false` (test: `tests/daemon-launch-admission.test.ts`).
+- **What remains before a worktree is placed:** the sealed `DispatchMainWorkspaceRuntimeProducer` composition
+  (`makeMainWorkspaceRuntime` with its security, fetch, helper, handoff and review services); a revision-bound
+  import-approval producer; the commit security-clearance producer; the operator's host settings and a local check
+  image; and supported-host container integration proof (W8 Task 12).
+
 ## Rejected
 
 - **Best of N on every order, or every big order.** N times the cost where a wrong change is cheap to fix.
