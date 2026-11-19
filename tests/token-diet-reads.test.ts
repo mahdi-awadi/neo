@@ -41,10 +41,20 @@ test("a whole-file Read above the limit is refused with an outline; a ranged Rea
   const small = join(d, "small.ts");
   writeFileSync(small, "export const a = 1;\n");
   const w = createReadWatch(on);
-  const r = w.onCall("main", "Read", { file_path: file }, d);
+  const r = w.onCall("main", "Read", { file_path: file }, d, d);
   expect(r?.deny).toContain("offset and limit");
   expect(r?.deny).toContain("1: export function f0() {");
   expect(r?.deny).toContain(file);
+  // Outside the project folder, or a non-source / secret-like name: the size-only answer, no line of the file.
+  const outside = w.onCall("main", "Read", { file_path: file }, d, join(d, "sub"));
+  expect(outside?.deny).toContain("offset and limit");
+  expect(outside?.deny).not.toContain("f0");
+  for (const name of ["config.yaml", "api-key.ts", ".env.ts"]) {
+    writeFileSync(join(d, name), big(400));
+    const a = w.onCall("main", "Read", { file_path: join(d, name) }, d, d);
+    expect(a?.deny).toContain("offset and limit");
+    expect(a?.deny).not.toContain("f0");
+  }
   expect(w.onCall("main", "Read", { file_path: file, offset: 40, limit: 30 }, d)).toBeUndefined();
   expect(w.onCall("main", "Read", { file_path: small }, d)).toBeUndefined();
   // A missing file, an image or a relative path that does not exist: no opinion (the tool reports it).

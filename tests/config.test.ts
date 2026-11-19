@@ -769,6 +769,15 @@ test("workers.<path>.denyTools (plan P2 2.7): a list of tool names; bad entries 
   expect(w.loop).toEqual({});
 });
 
+test("workers.company.alwaysLoadNeoTools (plan P2 2.11) reaches the loaded config; workerToolOutput.reads loads too", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workers: { company: { model: "sonnet", alwaysLoadNeoTools: true } }, workerToolOutput: { reads: { enabled: true } } }));
+  const c = loadConfig(d);
+  expect(c.workers.company).toEqual({ model: "sonnet", alwaysLoadNeoTools: true });
+  expect(c.workerToolOutput.reads?.enabled).toBe(true);
+  expect(loadConfig(dir()).workerToolOutput.reads).toBeUndefined();
+});
+
 test("contextPolicy.maxTurns defaults to 100 (it counts responses); an explicit 200 is kept", () => {
   expect(loadConfig(dir()).contextPolicy.maxTurns).toBe(100);
   const d = dir();

@@ -335,7 +335,11 @@ Default: absent, read as `{ "enabled": false, "maxWholeFileBytes": 20000, "uncha
 
 - A Read with no `offset` and no `limit` of a text file above `maxWholeFileBytes` (2,000 to 10,000,000) is refused.
   The refusal carries an outline (declaration and heading lines with their numbers, at most 80) and asks for a
-  line range. Images, PDFs (`pages`), notebooks and missing files are never refused.
+  line range. Only a source or doc file (`.ts`, `.go`, `.py`, `.md` and similar) inside the project folder, with no
+  secret-like name (`secret`, `token`, `key`, `.env`, `.pem`), gets the outline; any other file gets the size-only
+  answer, so the outline never shows a line a settings rule or guard hook would have refused. Images, PDFs (`pages`),
+  notebooks and missing files are never refused. The refusals are error results; the check-failure watch
+  (`noProgress`) counts only check commands, so they do not trip it.
 - With `unchanged: true`, a second Read of the same file and range by the same agent (main thread or one helper),
   with the same size and modification time, is refused once with "unchanged since your last read". The next
   identical Read runs, and a compaction clears the record, so a worker that lost the earlier result can read again.

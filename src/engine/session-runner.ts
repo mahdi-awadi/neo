@@ -802,7 +802,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
       if ("allow" in verdict) {
         // Plan P2 2.8: an allowed Read may be answered with an outline or "unchanged"; a shell search gets a hint.
         // The watch never throws (any error = no opinion) and never changes a governor deny or ask.
-        const read = more?.readWatch?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input, (input as { cwd?: string }).cwd ?? at ?? folder);
+        const read = more?.readWatch?.onCall((input as { agent_id?: string }).agent_id ?? "main", input.tool_name, input.tool_input, (input as { cwd?: string }).cwd ?? at ?? folder, folder);
         if (read?.deny) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: read.deny } };
         if (read?.hint) hint = hint ? `${hint}\n${read.hint}` : read.hint;
         const marked = markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput);

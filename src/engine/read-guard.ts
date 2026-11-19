@@ -7,7 +7,7 @@
 //  - a Bash `grep`, `rg`, `find` or `ls` at the head of a command gets a hint to use Grep, Glob or codebase-memory.
 // Any error is no opinion: the Read runs. The texts are model-facing English constants, like `sleep-poll.ts`.
 import { closeSync, openSync, readSync, readFileSync, statSync } from "node:fs";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, extname, isAbsolute, resolve, sep } from "node:path";
 import { walkBash } from "./bash-walk";
 import { fileKind, SNIFF_BYTES } from "./file-kind";
 
@@ -57,6 +57,19 @@ export function outlineOf(text: string): string[] {
   return out;
 }
 
+/** Source and document files whose outline may be shown. Anything else (config, env, keys, data) gets the size-only
+ *  answer, so the outline never shows a line the tool itself might have been refused by a settings rule or guard. */
+const OUTLINE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".py", ".rs", ".java", ".kt", ".swift", ".rb", ".php", ".cs", ".c", ".h", ".cc", ".cpp", ".hpp", ".dart", ".scala", ".sql", ".md", ".mdx"]);
+const SECRET_NAME = /secret|credential|passw|token|private|\.env|\bkey|\.pem$|\.key$/i;
+
+/** True when `path` may get an outline: a source or doc file inside the project folder with no secret-like name. */
+export function outlineAllowed(path: string, root: string | undefined): boolean {
+  if (!root) return false;
+  const top = resolve(root);
+  const inside = path === top || path.startsWith(top.endsWith(sep) ? top : top + sep);
+  return inside && OUTLINE_EXTS.has(extname(path).toLowerCase()) && !SECRET_NAME.test(path.slice(top.length));
+}
+
 const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "find", "ls"]);
 
 /** True when a simple command that is not fed by a pipe starts with grep, rg, find or ls. */
@@ -86,7 +99,8 @@ export interface ReadAnswer {
 
 export interface ReadWatch {
   /** One allowed call by one agent (`main` or the helper's id). Undefined = no opinion. */
-  onCall(agent: string, tool: string, input: unknown, cwd: string): ReadAnswer | undefined;
+  /** `root` is the project folder: only a file inside it can get an outline (else the size-only answer). */
+  onCall(agent: string, tool: string, input: unknown, cwd: string, root?: string): ReadAnswer | undefined;
   /** Forget every read (a compaction removed the earlier results). */
   reset(): void;
 }
@@ -112,7 +126,7 @@ export function createReadWatch(cfg: WorkerReadsCfg): ReadWatch {
     reset() {
       seen.clear();
     },
-    onCall(agent, tool, input, cwd) {
+    onCall(agent, tool, input, cwd, root) {
       try {
         if (!record(input)) return undefined;
         if (tool === "Bash") {
@@ -125,7 +139,7 @@ export function createReadWatch(cfg: WorkerReadsCfg): ReadWatch {
         if (!st?.isFile()) return undefined;
         const ranged = input.offset !== undefined || input.limit !== undefined;
         if (!ranged && st.size > cfg.maxWholeFileBytes && isText(path)) {
-          const outline = st.size <= OUTLINE_READ_MAX ? outlineOf(readFileSync(path, "utf8")) : undefined;
+          const outline = st.size <= OUTLINE_READ_MAX && outlineAllowed(path, root) ? outlineOf(readFileSync(path, "utf8")) : undefined;
           return { deny: bigFileText(input.file_path, st.size, cfg.maxWholeFileBytes, outline) };
         }
         if (!cfg.unchanged) return undefined;
