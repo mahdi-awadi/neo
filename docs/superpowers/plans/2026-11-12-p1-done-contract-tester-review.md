@@ -123,7 +123,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** none (T1 for the timeout knobs' names only).
 
 ### T8 — Shared fresh runner and the tester (B)
-- [ ] **Goal:** extract `runFreshHelper` from `reviewChange` (`review.ts:161-231`) with no behaviour change; build
+- [x] **Goal:** extract `runFreshHelper` from `reviewChange` (`review.ts:161-231`) with no behaviour change; build
   `tester.ts` on it: prompt, `tester_report` and `app_request` tools, the Playwright server spec, the escalation
   allow-list, `gradeTester`.
 - **Owns:** `src/engine/review.ts`, `src/engine/tester.ts` (new), `tests/review.test.ts`, `tests/tester.test.ts` (new).

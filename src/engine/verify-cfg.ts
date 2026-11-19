@@ -42,7 +42,7 @@ export const TESTER_TOOLS: readonly string[] = [
   "browser_type", "browser_fill_form", "browser_select_option", "browser_hover", "browser_press_key",
   "browser_wait_for", "browser_resize", "browser_console_messages", "browser_network_requests", "browser_tabs", "browser_close",
 ];
-const TESTER_DENY: ReadonlySet<string> = new Set(["browser_run_code_unsafe", "browser_file_upload", "browser_evaluate"]);
+export const TESTER_DENY: ReadonlySet<string> = new Set(["browser_run_code_unsafe", "browser_file_upload", "browser_evaluate"]);
 
 /** W2 spec §11 `verify.bug`: the cause gate and the reproduction classifier. */
 export interface BugCfg {

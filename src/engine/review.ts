@@ -157,6 +157,99 @@ export interface ReviewAttempt {
   order: Order; prompt: string; signal: AbortSignal; runDeps: RunDeps;
   onReview(deficiencies:Deficiency[]):void;
 }
+
+/** One fresh, engine-launched helper run (ADR-0115 decision 7): the reviewer, a review-vote pass and the tester
+ *  share this runner. No resume, no transcript, a turn cap, a timeout and `attempts` tries until `accept` gives a
+ *  value. The helper's escalations are denied unless `allowEscalation` lets that exact call through. */
+export interface FreshHelperSpec<T> {
+  path: "review" | "review-vote" | "tester";
+  prompt: string; folder: string; project: string; orderId?: string;
+  /** Served on the in-process `neo` server (the governor trusts `mcp__neo__*` served by the SDK). */
+  tools: SdkMcpToolDefinition<any>[];
+  extraServers?: Record<string, unknown>;
+  allowEscalation?: (tool: string, input: Record<string, unknown>) => boolean;
+  disallowed: string[];
+  attempts: number;
+  /** 0 = no limit. */
+  timeoutMs: number;
+  /** 0 = no SDK turn cap. */
+  maxTurns: number;
+  /** Absent: `[]` (no project settings, no skills). */
+  settingSources?: Array<"project">;
+  /** Read after each attempt; a value ends the loop. `result` is absent when the attempt threw. */
+  accept(a: { result?: RunResult; aborted: boolean }): T | undefined;
+  /** Replaces the `neo` server built from `tools` (a test seam, or `undefined` for a sealed surface). */
+  neoServer?: () => unknown;
+  /** Runs one attempt in place of `d.run` (the sealed reviewer adapter). */
+  runAttempt?: (a: { order: Order; prompt: string; signal: AbortSignal; runDeps: RunDeps }) => Promise<RunResult>;
+  /** The error an attempt leaves when `accept` refused its result (e.g. "sealed review unavailable"). */
+  refusedError?: (result: RunResult) => string | undefined;
+}
+export interface FreshHelperDeps {
+  run: typeof runOrder; cfg: NeoConfig; workClass: WorkClass;
+  /** The verification's abort signal (`/kill`, a reload drain): it stops the running helper. */
+  signal?: AbortSignal;
+  /** Where the end-of-run instruction check (ADR-0094) is recorded. */
+  ledger?: Pick<Ledger, "recordEvent">;
+}
+export interface FreshHelperResult<T> { value?: T; tokens?: RunTokens; costUsd: number; error?: string }
+
+/** Up to `attempts` fresh runs until `accept` gives a value. Never throws. */
+export async function runFreshHelper<T>(s: FreshHelperSpec<T>, d: FreshHelperDeps): Promise<FreshHelperResult<T>> {
+  let tokens: RunTokens | undefined;
+  let costUsd = 0;
+  let error: string | undefined;
+  let value: T | undefined;
+  for (let attempt = 0; attempt < Math.max(1, s.attempts) && value === undefined && d.signal?.aborted !== true; attempt++) {
+    const order: Order = { id: crypto.randomUUID(), source: "neo", folder: s.folder, task: s.prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
+    const abort = new AbortController();
+    let timedOut = false;
+    const onAbort = (): void => abort.abort();
+    d.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = startLimitTimer(s.timeoutMs, () => { timedOut = true; abort.abort(); }); // 0 = no limit
+    const neo = s.neoServer ? s.neoServer() : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: s.tools });
+    const base: RunDeps = {
+      // Every fresh helper books as a verification review (the worker path tells them apart).
+      spend: { labels: { source: "review", workClass: d.workClass, folder: s.folder, project: s.project, ...(s.orderId !== undefined ? { orderId: s.orderId } : {}) } },
+      disallowedTools: [...s.disallowed],
+      mcpServers: { neo, ...(s.extraServers ?? {}) },
+      settingSources: s.settingSources ?? [],
+      ...(s.maxTurns > 0 ? { maxTurns: s.maxTurns } : {}),
+      abortController: abort,
+    };
+    const allow = s.allowEscalation;
+    const onEscalation = async (_reason: string, _signal?: AbortSignal, call?: { tool: string; input: Record<string, unknown> }): Promise<"allow" | "deny"> => {
+      try { return allow && call && allow(call.tool, call.input ?? {}) ? "allow" : "deny"; } catch { return "deny"; }
+    };
+    let result: RunResult | undefined;
+    try {
+      const onEvent = instructionEventSink(d.ledger, { orderId: order.id, folder: order.folder });
+      const configured = profileDeps(d.cfg, s.path, base);
+      result = s.runAttempt
+        ? await s.runAttempt({ order, prompt: s.prompt, signal: abort.signal, runDeps: configured })
+        : await d.run(order, { onMessage: () => {}, onEscalation, ...(onEvent ? { onEvent } : {}) }, configured);
+      const refused = s.refusedError?.(result);
+      if (refused) error = refused;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (timer) clearTimeout(timer);
+      d.signal?.removeEventListener("abort", onAbort);
+    }
+    value = s.accept({ ...(result ? { result } : {}), aborted: abort.signal.aborted });
+    if (result) {
+      tokens = addTokens(tokens, result.tokens);
+      if (Number.isFinite(result.costUsd) && result.costUsd > 0) costUsd += result.costUsd; // booked by the runner (ADR-0090)
+    }
+    if (timedOut) error = `${s.path} timed out after ${s.timeoutMs}ms`;
+  }
+  const out: FreshHelperResult<T> = { costUsd };
+  if (value !== undefined) out.value = value;
+  if (tokens) out.tokens = tokens;
+  if (value === undefined && error) out.error = error;
+  return out;
+}
+
 /** Up to `review.attempts` fresh runs until the review tool is called. Never throws. */
 export async function reviewChange(
   i: ReviewInput,
@@ -175,57 +268,35 @@ export async function reviewChange(
 ): Promise<ReviewResult> {
   const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
   const rc = vcfg.review;
-  const prompt = reviewPrompt(i, vcfg,d.execution?.surface);
-  let tokens: RunTokens | undefined;
-  let costUsd = 0;
-  let error: string | undefined;
+  const prompt = reviewPrompt(i, vcfg, d.execution?.surface);
+  const exec = d.execution;
+  // Plain path: the first callback of any attempt wins. Sealed path: only a callback of an attempt whose
+  // child fully succeeded counts.
   let got: Deficiency[] | undefined;
+  let attemptGot: Deficiency[] | undefined;
+  const onReview = (list: Deficiency[]): void => { if (exec) attemptGot ??= list; else got ??= list; };
+  const sealedOk = (r: RunResult): boolean => r.ok && r.instructionObservation !== "unavailable";
+  const run = await runFreshHelper<Deficiency[]>({
+    path: "review", prompt, folder: i.worktree, project: i.project, ...(i.orderId !== undefined ? { orderId: i.orderId } : {}),
+    tools: [reviewToolDef(onReview)],
+    disallowed: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
+    attempts: rc.attempts, timeoutMs: rc.timeoutMs, maxTurns: rc.maxTurns,
+    settingSources: rc.loadProjectRules ? ["project"] : [],
+    ...(exec
+      ? {
+          neoServer: () => undefined,
+          runAttempt: (a: { order: Order; prompt: string; signal: AbortSignal; runDeps: RunDeps }) => { attemptGot = undefined; return exec.runAttempt({ ...a, onReview }); },
+          refusedError: (r: RunResult) => (sealedOk(r) ? undefined : "sealed review unavailable"),
+          accept: ({ result, aborted }: { result?: RunResult; aborted: boolean }) => (result && sealedOk(result) && !aborted ? attemptGot : undefined),
+        }
+      : {
+          ...(d.server ? { neoServer: () => d.server!(onReview) } : {}),
+          accept: () => got,
+        }),
+  }, { run: d.run, cfg: d.cfg, workClass: d.workClass, ...(d.signal ? { signal: d.signal } : {}), ...(d.ledger ? { ledger: d.ledger } : {}) });
 
-
-  for (let attempt = 0; attempt < Math.max(1, rc.attempts) && got === undefined && d.signal?.aborted !== true; attempt++) {
-    let attemptGot: Deficiency[] | undefined;
-    const onReview = (list: Deficiency[]): void => {
-      if(d.execution) attemptGot ??= list; else got ??= list;
-    };
-    const order: Order = { id: crypto.randomUUID(), source: "neo", folder: i.worktree, task: prompt, chatId: REVIEW_CHAT_ID, createdAt: Date.now() };
-    const abort = new AbortController();
-    let timedOut = false;
-    const onAbort = (): void => abort.abort();
-    d.signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = startLimitTimer(rc.timeoutMs, () => { timedOut = true; abort.abort(); }); // 0 = no limit
-    const server = d.execution ? undefined : d.server
-      ? d.server(onReview)
-      : createSdkMcpServer({ name: "neo", version: "1.0.0", tools: [reviewToolDef(onReview)] });
-    const base: RunDeps = {
-      spend: { labels: { source: "review", workClass: d.workClass, folder: i.worktree, project: i.project, ...(i.orderId !== undefined ? { orderId: i.orderId } : {}) } },
-      disallowedTools: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
-      mcpServers: { neo: server },
-      settingSources: rc.loadProjectRules ? ["project"] : [],
-      ...(rc.maxTurns > 0 ? { maxTurns: rc.maxTurns } : {}), // 0 = no SDK turn cap
-      abortController: abort,
-    };
-    let result: RunResult | undefined;
-    try {
-      const onEvent = instructionEventSink(d.ledger, { orderId: order.id, folder: order.folder });
-      const configured=profileDeps(d.cfg,"review",base);
-      result = d.execution ? await d.execution.runAttempt({order,prompt,signal:abort.signal,runDeps:configured,onReview}) : await d.run(order, { onMessage: () => {}, onEscalation: async () => "deny", ...(onEvent ? { onEvent } : {}) }, configured);
-      if(d.execution && (!result.ok || result.instructionObservation === "unavailable")) error="sealed review unavailable";
-      if(d.execution && result.ok && result.instructionObservation !== "unavailable" && !abort.signal.aborted) got=attemptGot;
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-    } finally {
-      if (timer) clearTimeout(timer);
-      d.signal?.removeEventListener("abort", onAbort);
-    }
-    if (result) {
-      tokens = addTokens(tokens, result.tokens);
-      if (Number.isFinite(result.costUsd) && result.costUsd > 0) costUsd += result.costUsd; // booked by the runner (ADR-0090)
-    }
-    if (timedOut) error = `review timed out after ${rc.timeoutMs}ms`;
-  }
-
-  const base: ReviewResult = { called: got !== undefined, deficiencies: (got ?? []).slice(0, rc.maxDeficiencies).map(scrubDeficiency), costUsd };
-  if (tokens) base.tokens = tokens;
-  if (got === undefined && error) base.error = error;
+  const base: ReviewResult = { called: run.value !== undefined, deficiencies: (run.value ?? []).slice(0, rc.maxDeficiencies).map(scrubDeficiency), costUsd: run.costUsd };
+  if (run.tokens) base.tokens = run.tokens;
+  if (run.value === undefined && run.error) base.error = run.error;
   return base;
 }

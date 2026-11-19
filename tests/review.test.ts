@@ -271,3 +271,46 @@ test("a verification's abort signal stops the running review (and a signal alrea
   expect(h2.seen).toHaveLength(0);
   expect(r.called).toBe(false);
 });
+
+test("runFreshHelper passes allowEscalation and extra servers (P1b T8)", async () => {
+  const { runFreshHelper } = await import("../src/engine/review");
+  const seen: Seen[] = [];
+  let answer: string | undefined;
+  const run = (async (order: Order, handlers: RunHandlers, deps: RunDeps = {}) => {
+    seen.push({ order, deps, handlers });
+    answer = "done";
+    return ok();
+  }) as never;
+  const r = await runFreshHelper<string>({
+    path: "tester", prompt: "check it", folder: "/tmp/wt", project: "demo", orderId: "o-1",
+    tools: [], extraServers: { playwright: { type: "stdio", command: "pw" } },
+    allowEscalation: (tool) => tool === "mcp__playwright__browser_snapshot",
+    disallowed: ["Bash"], attempts: 2, timeoutMs: 0, maxTurns: 7,
+    accept: () => answer,
+  }, { run, cfg, workClass: "background" });
+  expect(r.value).toBe("done");
+  expect(seen.length).toBe(1);
+  const { deps, handlers, order } = seen[0];
+  expect(order.task).toBe("check it");
+  expect(Object.keys(deps.mcpServers ?? {}).sort()).toEqual(["neo", "playwright"]);
+  expect(deps.maxTurns).toBe(7);
+  expect(deps.disallowedTools).toEqual(["Bash"]);
+  expect(deps.workerPath).toBe("tester");
+  expect(deps.spend?.labels).toMatchObject({ orderId: "o-1", project: "demo" });
+  expect(await handlers.onEscalation("x", undefined, { tool: "mcp__playwright__browser_snapshot", input: {} })).toBe("allow");
+  expect(await handlers.onEscalation("x", undefined, { tool: "mcp__playwright__browser_evaluate", input: {} })).toBe("deny");
+  expect(await handlers.onEscalation("x", undefined)).toBe("deny");
+});
+
+test("runFreshHelper retries until accept gives a value, then reports no-answer error (P1b T8)", async () => {
+  const { runFreshHelper } = await import("../src/engine/review");
+  let n = 0;
+  const run = (async () => { n++; throw new Error("helper boom"); }) as never;
+  const r = await runFreshHelper<string>({
+    path: "tester", prompt: "p", folder: "/tmp/wt", project: "demo", tools: [], disallowed: [], attempts: 2, timeoutMs: 0, maxTurns: 0,
+    accept: () => undefined,
+  }, { run, cfg, workClass: "background" });
+  expect(n).toBe(2);
+  expect(r.value).toBeUndefined();
+  expect(r.error).toBe("helper boom");
+});
