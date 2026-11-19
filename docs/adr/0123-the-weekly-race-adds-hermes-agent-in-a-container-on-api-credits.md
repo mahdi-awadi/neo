@@ -20,9 +20,15 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
   one-shot gateway ("Unsupported gateway CLI options").
 - The image refuses to run its gateway as root. It runs as UID 10000.
 - **Hermes mandates the native Messages API for `api.anthropic.com`** (`_HOST_MANDATED_API_MODES`); the OpenAI shim
-  is not used for that host. With `--provider anthropic` it reads `ANTHROPIC_API_KEY` (checked against a fake
+  is not used for that host. Checked by a run: `--provider custom --base-url http://api.anthropic.com:8000/v1` against
+  a fake server still posted to `/v1/messages`. With `--provider anthropic` it reads `ANTHROPIC_API_KEY` (checked against a fake
   Messages server: `x-api-key` carried the env value; `--reasoning high` became `output_config.effort: high`).
 - Toolsets on by default include `web`, `browser`, `image_gen`, `tts`, `cronjob`, `computer_use` and `memory`.
+- In the hardened container (the exact flags below, no network), a fake model's `terminal` tool call wrote a file and
+  made a git commit in the clone as UID 10000; after the clone went back to its owner, host git read the commit.
+  The image has `node`, `python3` and `git`, but no `bun` and no `go`.
+- Hermes's `tokens.total` counts the main conversation only: an auxiliary call (the session title) went to the same
+  endpoint and was not in the total.
 - An end-to-end run of the harness with a dummy key went through the egress proxy to the real API and got
   `HTTP 401: invalid x-api-key`, then removed every container and the network. No real key was read or used.
 
@@ -37,8 +43,8 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
 3. **Same model, native route.** The model and effort per size come from the same `profileDeps` the Neo dispatch
    uses. A full `claude-…` id passes (a `[1m]` suffix is dropped); an alias (`sonnet`, `opus`) needs
    `replay.hermes.models.<alias>`, else refused (no hardcoded id). The effort goes as `--reasoning`. The route is
-   the native Messages API, not the OpenAI-compatible one the plan named: Hermes forces it for this host, and it
-   keeps prompt caching, so the token column is like-for-like.
+   the native Messages API, not the OpenAI-compatible one the plan named: Hermes forces it for this host (checked).
+   Hermes's Messages code sets `cache_control` (found in its source; the cache hit rate was not measured).
 4. **Billing: API credits only.** The key is read by name through the engine env (`requireClaudeApiKey` with
    `claudeAuth.apiKeyEnv`, default `NEO_CLAUDE_API_KEY`). It goes into the docker CLI's env and into the container by
    name (`-e ANTHROPIC_API_KEY`); it is on no argv, no file, no log. No key = "unavailable: … not set (Hermes runs on
@@ -51,13 +57,15 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
      all else. Probe: allowed host 401, `example.com` refused by the proxy, direct access has no DNS;
    - the agent container on the internal network only, `--user 10000:10000`, `--cap-drop ALL`,
      `--security-opt no-new-privileges`, `--read-only`, a 2 GB tmpfs `/tmp` (HOME and `HERMES_HOME`), `--memory` =
-     `--memory-swap` (`memoryMb`), `--pids-limit`, `--cpus`, `--init`, `--pull never`;
+     `--memory-swap` (`memoryMb`), `--pids-limit`, `--cpus`, `--init`, `--pull never`, a tmpfs on the image's
+     `VOLUME /opt/data` (so no anonymous volume is made), `NO_PROXY` for localhost (a test server the agent starts
+     is not sent to the proxy);
    - two mounts only: the sealed clone (read-write, `/work`) and the run's output folder (`/out`, holds the brief).
      A fence root (the live project, its auto-memory folder, the held-out overlay store) that equals, holds or sits
      in a mount refuses the run. No Docker socket, no home folder;
    - a root engine hands the clone and the output folder to UID 10000 for the run and gives the clone back to its
      owner after it (the grader's git then reads it as before). A non-root engine other than UID 10000 is refused;
-   - `finally`: `docker rm -f` of both containers and `docker network rm`, also after a timeout (killing the docker
+   - `finally`: `docker rm -f -v` of both containers and `docker network rm`, also after a timeout (killing the docker
      client does not stop a container).
 6. **The invocation:** `hermes chat --oneshot --query-file /out/brief.txt --format stream-json --provider anthropic
    --model <id> [--reasoning <effort>] -t <toolsets> --yolo --ignore-user-config --source tool [--max-turns N]`.
@@ -71,16 +79,21 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
    and the model per size. A new image, model, toolset or cap is a new harness.
 8. **Outcomes and tokens.** As ADR-0116: no verdict, so the run is stored `unavailable` and the golden grade decides;
    a timeout is graded; an error result with no tokens (a refused key) is `failed`. Tokens = the result record's
-   `total` on the run row. **No `spend` row**: the spend journal is the subscription meter, and API credits are not
-   the plan. The Hermes cap reads the tokens of its own runs.
+   `total` on the run row. **No `spend` row**: Hermes is not booked on the spend journal, so its tokens never reach the
+   subscription pace, `/usage` or the golden night and week caps. The Hermes cap reads the tokens of its own runs.
+   A timed-out run has no token count: while one is in the 7-day window, the cap holds (fail closed).
 9. **Weekly cadence and cap.** The built-in loop `hermes-race` (script-only, off, observe) fires on `replay.hermes.cron`
    (default `45 3 * * 0`). Its gate needs `replay.enabled`, `replay.golden.enabled`, `replay.hermes.enabled` and the
-   week cap (`replay.hermes.weekTokens` > 0 and the 7-day Hermes tokens of the cohort under it); it reuses the golden
+   week cap (`replay.hermes.weekTokens` > 0, the 7-day Hermes tokens of the cohort under it, and no run of unknown
+   spend in that window); it reuses the golden
    rotation (`entriesPerNight`, `runsPerEntry`) and asks the cap again before each run. A harness refusal (no key, no
    image, no model id) is a quiet skip with the reason. No pace check: API credits. A run started by hand also checks
    the cap before it starts.
 10. **The report.** `harnessName` names a `hermes-` sha "Hermes Agent". The race table lists a harness only when it
     has graded runs, so the third column appears only when Hermes ran. Every number stays an LTR isolate.
+
+11. **Toolchain.** The race image adds Bun 1.3.11 (the engine host's version, `oven/bun:1.3.11` pinned by digest), so
+    a Bun project's tests run for Hermes as they do for Neo and the baseline. Go is not in the image (see limits).
 
 ## Rejected options
 
@@ -105,7 +118,10 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
 - The image is 1.1 GB compressed (Chromium and desktop tools); the race does not use them.
 - Hermes has no token budget flag, and `--run-budget` is refused in one-shot mode: one run can overshoot the week
   cap; `timeoutMinutes` bounds it.
-- Hermes's auxiliary calls (for example the session title) go to the same model and count in its tokens.
+- Hermes's auxiliary calls (for example the session title) go to the same model and are **not** in `tokens.total`:
+  the token column and the week cap under-count Hermes a little.
+- A run can overshoot the cap by one run; a timed-out run holds the cap for 7 days (its spend is unknown).
+- No Go toolchain in the image: a Go entry's tests cannot run for Hermes. Add a pinned stage before racing Go entries.
 - The week cap is per cohort (the cohort the loop races).
 - The baseline shell of ADR-0116 has no network; Hermes reaches the API host only (no package installs either).
 
@@ -115,8 +131,8 @@ Probe (19 Nov, by hand, no key, no spend): image `nousresearch/hermes-agent:v0.2
 docker build -t neo-hermes-race:v0.23.2 tools/replay/hermes
 ```
 
-Built once by hand on 19 Nov: local image id
-`sha256:43140575b599fed1edf1650b786dce409e8cc48ed3bdc94bcae48a42ebee23da` (the base fetched by its digest).
+Built once by hand on 19 Nov (about 10 s after the 1.1 GB base pull): local image id
+`sha256:90bfda2b5a61c6db3342c9dadbfc0f8f79c207c1373b78f2155085a62b7b1489`. Both stages are fetched by digest.
 
 ## Configuration
 

@@ -331,7 +331,8 @@ Trigger: `replay.hermes.cron` (default `45 3 * * 0`, once a week). It starts one
 candidate `hermes` (Hermes Agent in a container, ADR-0123), so the weekly race table gets a third column.
 
 The gate checks, in order: `replay.enabled`, `replay.golden.enabled` and `replay.hermes.enabled`; the Hermes week cap
-(`replay.hermes.weekTokens` above 0 and the tokens of Hermes runs of the cohort in 7 days under it); the harness (the
+(`replay.hermes.weekTokens` above 0, the tokens of Hermes runs of the cohort in 7 days under it, and no timed-out
+Hermes run of unknown spend in those 7 days); the harness (the
 API-credit key is set, the image is built, every order size has an API model id). A "no" is a quiet skip that names the
 reason. Then the same rotation as `golden-replay` (`entriesPerNight` entries, `runsPerEntry` runs each), with the cap
 asked again before each run. There is no pace check: the runs use API credits, never the subscription.
