@@ -294,6 +294,32 @@ It runs at most `verify.contracts.matrix.maxCellsPerRun` new cells for each run.
 If a result is "unavailable", a live version is unknown, or a cell is over the cap, nothing changes and the item stays open.
 Turn it on with `/loop compat-matrix on`. See `docs/changesets.md`.
 
+### `golden-replay` (ADR-0114)
+
+Built on `dev`, not live. Restart-gated. A built-in, script-only loop. It is **off by default** and starts in **observe**
+mode. The gate itself uses zero tokens; the golden runs it starts spend tokens. Trigger: `replay.golden.cron`
+(default `15 2 * * *`).
+
+The gate checks these steps in order. The first "no" stops the fire quietly:
+
+1. `replay.enabled` and `replay.golden.enabled` are both true.
+2. Pace. With `replay.golden.paceSource` `pace`, the P0 pace signal (ADR-0113) must allow background work. Until P0 is
+   live there is no signal, so the gate holds. With `guard`, the window guard must not hold background work and the API
+   cooldown must be off.
+3. Budget. The replay spend of the last 24 hours is under `nightTokens`, and of the last 7 days under `weekTokens`.
+   A cap of 0 means no golden run.
+4. Rotation. It picks `entriesPerNight` entries of `replay.golden.cohort`: the fewest graded runs under the harness of
+   the batch first, then the oldest last run, then the lowest todo id.
+5. It starts one batch: each picked entry `runsPerEntry` times. Before each run the runner asks pace and budget again;
+   a "no" ends the batch. A run that has started is never cut.
+
+The fire line is `golden batch <id>: N entries × R runs`. In observe mode the fire lists the plan and starts nothing.
+With `replay.golden.candidate` set, the batch runs under that `replay.candidates` patch. `/replay run <cohort>
+--candidate <name>` does the same by hand. An unknown name is refused.
+
+To switch it on: set `replay.enabled`, `replay.golden.enabled`, `nightTokens`, `weekTokens` and (until P0 is live)
+`paceSource: "guard"`, reload, then `/loop golden-replay on`. After one observed fire, `/loop golden-replay live`.
+
 ### Error sweep and incident actions
 
 `error-sweep` is script-only now: nightly (03:30) the `incident-sweep` gate (it needs `incidents.enabled` and `verify.bug` on) picks the top `incidents.sweep.topN`

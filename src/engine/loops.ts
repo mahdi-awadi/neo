@@ -16,6 +16,7 @@ import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { openDecisionsRule } from "./loop-gate";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
+import { readGoldenCfg, type ReplayCfg } from "./efficiency-cfg";
 import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import { heldByReserve, type Meter, type WorkClass } from "./budget";
 import { orderBody } from "./brief-sections";
@@ -428,7 +429,29 @@ export const CORRECTIONS_REVIEW: LoopDef = {
   enabledByDefault: false,
 };
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
+// The nightly golden replay (ADR-0114 T12, spec §9): script-only. The gate checks the switches, pace and the token caps,
+// picks the rotation and starts one golden batch through the replay runner (the runs spend tokens; the gate itself does
+// not). Off and observed by default; the cron comes from `replay.golden.cron` (`goldenLoopFor`).
+export const GOLDEN_REPLAY: LoopDef = {
+  name: "golden-replay",
+  usage: "/loop golden-replay",
+  summary: "nightly: replay a rotation of golden entries under the current harness, within pace and the token caps (never pushes)",
+  folder: SELF_REPO,
+  prompt: "",
+  goal: { kind: "command", command: ["true"] }, // script-only: the goal is never run
+  trigger: { kind: "cron", expr: readGoldenCfg(undefined).cron },
+  bounds: { maxIterations: 1 },
+  gate: { kind: "builtin", name: "golden-replay" },
+  enabledByDefault: false,
+  observe: true,
+};
+/** The golden loop with its trigger read from `replay.golden.cron`; any other loop comes back as it is. */
+export function goldenLoopFor(loop: LoopDef, replay?: ReplayCfg): LoopDef {
+  if (!replay || loop.name !== GOLDEN_REPLAY.name) return loop;
+  return { ...loop, trigger: { kind: "cron", expr: replay.golden.cron } };
+}
+
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, GOLDEN_REPLAY, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);

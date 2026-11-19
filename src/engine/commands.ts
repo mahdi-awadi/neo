@@ -163,7 +163,8 @@ export interface CommandDeps {
 export interface ReplayCommandDeps {
   /** `replay.enabled`. */
   enabled: () => boolean;
-  run: (cohort: string, label?: string) => { batch: string } | { refused: string };
+  /** `candidate`: a `replay.candidates` name (ADR-0114 T12); the runner refuses one it does not know. */
+  run: (cohort: string, label?: string, opts?: { candidate?: string }) => { batch: string } | { refused: string };
   /** Ask the running batch to stop after its current entry; false when none runs. */
   stop: () => boolean;
 }
@@ -318,7 +319,7 @@ const COMMANDS: Command[] = [
   },
   {
     name: "replay",
-    usage: "/replay list · /replay run <cohort> [label] · /replay stop · /replay report <cohort> [batch]",
+    usage: "/replay list · /replay run <cohort> [label] [--candidate <name>] · /replay stop · /replay report <cohort> [batch]",
     summary: "replay cohorts of past todos under the current harness: list, start a batch (spends tokens), stop it, compare the runs (admin)",
     run: ({ deps, args, chatId }) => ({ text: replayCommand(args.trim(), chatId, deps) }),
   },
@@ -1406,7 +1407,7 @@ function incidentCommand(arg: string, chatId: number, deps: CommandDeps, now: nu
 }
 
 const REPLAY_ADMIN_ONLY = "Admin only — /replay can start runs that spend tokens.";
-const REPLAY_USAGE = "Usage: /replay list · /replay run <cohort> [label] · /replay stop · /replay report <cohort> [batch]";
+const REPLAY_USAGE = "Usage: /replay list · /replay run <cohort> [label] [--candidate <name>] · /replay stop · /replay report <cohort> [batch]";
 
 /** A cohort's report: the recorded runs against each batch (spec §10.3), optionally one batch. Shared with
  *  `tools/replay.ts`. A stored entry that cannot be read is left out (fail closed). */
@@ -1418,7 +1419,16 @@ export function replayReportOf(ledger: Pick<Ledger, "replayEntries" | "replayRun
 /** `/replay list|run|stop|report` (spec §11.3). Admin only; `run` also needs `replay.enabled`. */
 function replayCommand(args: string, chatId: number, deps: CommandDeps): string {
   if (deps.isAdmin && !deps.isAdmin(chatId)) return REPLAY_ADMIN_ONLY;
-  const [sub, a, b, ...extra] = args.split(/\s+/).filter(Boolean);
+  const words = args.split(/\s+/).filter(Boolean);
+  // `--candidate <name>` (ADR-0114 T12) is taken out before the positional words; only `run` takes it.
+  const flag = words.indexOf("--candidate");
+  let candidate: string | undefined;
+  if (flag >= 0) {
+    candidate = words[flag + 1];
+    if (candidate === undefined || candidate.startsWith("--") || words[0] !== "run") return REPLAY_USAGE;
+    words.splice(flag, 2);
+  }
+  const [sub, a, b, ...extra] = words;
   if (extra.length) return REPLAY_USAGE;
   if (sub === "list" && !a) {
     const rows = deps.ledger.cohorts();
@@ -1436,9 +1446,10 @@ function replayCommand(args: string, chatId: number, deps: CommandDeps): string 
     if (!deps.replay) return "Replay is unavailable on this channel.";
     if (!deps.replay.enabled()) return "Replay is off (set replay.enabled).";
     if (b !== undefined && !(REPLAY_LABELS as readonly string[]).includes(b)) return `Unknown label "${b}" (${REPLAY_LABELS.join(", ")}).`;
-    const entries = deps.ledger.replayEntries(a).filter((e) => b === undefined || e.label === b);
+    // A golden cohort's rows are read apart from the recorded ones (ADR-0114).
+    const entries = [...deps.ledger.replayEntries(a), ...deps.ledger.goldenEntries(a)].filter((e) => b === undefined || e.label === b);
     if (entries.length === 0) return `No entries in cohort "${a}"${b ? ` with label ${b}` : ""}.`;
-    const r = deps.replay.run(a, b);
+    const r = deps.replay.run(a, b, candidate === undefined ? undefined : { candidate });
     return "refused" in r ? `Replay refused: ${r.refused}.` : `Replay batch ${num(r.batch)} started: ${num(entries.length)} ${entries.length === 1 ? "entry" : "entries"}, one at a time. /replay stop ends it; /replay report ${a} shows the result.`;
   }
   return REPLAY_USAGE;

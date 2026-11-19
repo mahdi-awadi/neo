@@ -1,0 +1,232 @@
+// ADR-0114 T12 (spec §9, G9): the nightly golden loop's gate, its budget, the rotation and the daemon wiring.
+// An in-memory ledger; a fake runner records what the gate starts. daemon.ts is read as text for what it wires
+// (the daemon-w4 pattern); the wiring builder is called the way the daemon calls it.
+import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { openLedger, type ReplayRun } from "../src/engine/ledger";
+import { entryToGoldenRow, harnessKey, type GoldenEntry } from "../src/engine/golden";
+import { readReplayCfg, type ReplayCfg } from "../src/engine/efficiency-cfg";
+import { goldenBudget, goldenReplayGate, goldenRunnerWiring, pickRotation, type GoldenGateDeps, type PaceSignal } from "../src/engine/golden-loop";
+import { configureLoopBuiltins, runGate } from "../src/engine/loop-gate";
+import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
+import { effectiveLoops, goldenLoopFor } from "../src/engine/loops";
+import type { ReplayRunOpts } from "../src/engine/replay-runner";
+
+const daemon = readFileSync(new URL("../src/daemon.ts", import.meta.url), "utf8");
+const T0 = 1_800_000_000_000;
+const DAY = 86_400_000;
+const SHA = "a".repeat(40);
+const CFG = "b".repeat(64);
+const KEY = harnessKey(SHA, CFG);
+
+afterEach(() => configureLoopBuiltins(undefined));
+
+const gEntry = (todoId: number): GoldenEntry => ({
+  cohort: "golden-v1", todoId, label: "bug", project: "p", folder: "/f", workKind: "bug", size: "standard", brief: "b", baseSha: "abc", headSha: "def",
+  policyHash: "h", verifyMode: "observe", orderIds: ["o1"], how: "named",
+  overlay: { key: `${todoId}-aaaaaaaaaaaa`, files: [{ path: "t.test.ts", sha256: "a".repeat(64), bytes: 1 }], deleted: [], run: ["t"], baseClass: "assertion_failure", symbols: [], proof: { baseRuns: [], headRuns: [], at: 1 } },
+});
+
+const LOOP = effectiveLoops().find((l) => l.name === "golden-replay")!;
+const on = (golden: Record<string, unknown> = {}, enabled = true): ReplayCfg =>
+  readReplayCfg({ enabled, golden: { enabled: true, nightTokens: 1000, weekTokens: 5000, paceSource: "guard", ...golden } });
+
+function world(o: { cfg?: ReplayCfg; spend?: (since: number) => number; pace?: PaceSignal; guardHeld?: boolean; entries?: number[] } = {}) {
+  const ledger = openLedger(":memory:");
+  for (const id of o.entries ?? [1, 2, 3, 4, 5]) ledger.putGoldenEntry(entryToGoldenRow(gEntry(id), 1));
+  const started: Array<{ cohort: string; label?: string; opts?: ReplayRunOpts }> = [];
+  const runner = { run: (cohort: string, label?: string, opts?: ReplayRunOpts) => (started.push({ cohort, ...(label ? { label } : {}), ...(opts ? { opts } : {}) }), { batch: "golden-v1-x" }) };
+  const harnessAsked: Array<string | undefined> = [];
+  const deps: GoldenGateDeps = {
+    replay: () => o.cfg ?? on(),
+    ledger: { goldenEntries: (c) => ledger.goldenEntries(c), replayRunsByHarness: (c) => ledger.replayRunsByHarness(c), replaySpendSince: o.spend ?? (() => 0) },
+    runner: () => runner,
+    harness: (c) => (harnessAsked.push(c), { sha: SHA, cfgHash: CFG }),
+    ...(o.pace ? { pace: o.pace } : {}),
+    guardHeld: () => o.guardHeld ?? false,
+    now: () => T0,
+  };
+  return { ledger, deps, started, harnessAsked };
+}
+const LIVE = { observe: false, how: "scheduled" as const };
+
+describe("the golden-replay gate (spec §9)", () => {
+  test("gate holds when replay is off", async () => {
+    const w = world({ cfg: on({}, false) });
+    const g = await goldenReplayGate(LOOP, LIVE, w.deps);
+    expect(g).toEqual({ fire: false, detail: expect.stringContaining("replay.enabled") });
+    expect(w.started).toEqual([]);
+  });
+
+  test("… when golden is off", async () => {
+    const w = world({ cfg: on({ enabled: false }) });
+    const g = await goldenReplayGate(LOOP, LIVE, w.deps);
+    expect(g).toEqual({ fire: false, detail: expect.stringContaining("replay.golden.enabled") });
+    expect(w.started).toEqual([]);
+  });
+
+  test("… when a cap is 0", async () => {
+    for (const caps of [{ nightTokens: 0 }, { weekTokens: 0 }]) {
+      const w = world({ cfg: on(caps) });
+      const g = await goldenReplayGate(LOOP, LIVE, w.deps);
+      expect(g.fire).toBe(false);
+      expect((g as { detail: string }).detail).toContain("cap");
+      expect(w.started).toEqual([]);
+    }
+    expect(goldenBudget({ night: 0, week: 0 }, on({ nightTokens: 0 }).golden).ok).toBe(false);
+  });
+
+  test("… when the night or week cap is spent", async () => {
+    const night = world({ spend: (since) => (since >= T0 - DAY ? 1000 : 0) });
+    expect((await goldenReplayGate(LOOP, LIVE, night.deps)).fire).toBe(false);
+    const week = world({ spend: (since) => (since >= T0 - DAY ? 0 : 5000) });
+    const g = await goldenReplayGate(LOOP, LIVE, week.deps);
+    expect(g.fire).toBe(false);
+    expect((g as { detail: string }).detail).toContain("week");
+    expect([...night.started, ...week.started]).toEqual([]);
+    expect(goldenBudget({ night: 999, week: 4999 }, on().golden)).toEqual({ ok: true, reason: expect.any(String) });
+  });
+
+  test("… with no pace signal and paceSource pace", async () => {
+    const w = world({ cfg: on({ paceSource: "pace" }) });
+    const g = await goldenReplayGate(LOOP, LIVE, w.deps);
+    expect(g).toEqual({ fire: false, detail: expect.stringContaining("no pace signal") });
+    expect(w.started).toEqual([]);
+    // A wired signal answers instead.
+    const said: number[] = [];
+    const p = world({ cfg: on({ paceSource: "pace" }), pace: { paceAllowsBackground: (now) => (said.push(now), { ok: false, reason: "weekly pace ahead" }) } });
+    expect(await goldenReplayGate(LOOP, LIVE, p.deps)).toEqual({ fire: false, detail: expect.stringContaining("weekly pace ahead") });
+    expect(said).toEqual([T0]);
+  });
+
+  test("uses the guard with paceSource guard", async () => {
+    const held = world({ guardHeld: true });
+    expect(await goldenReplayGate(LOOP, LIVE, held.deps)).toEqual({ fire: false, detail: expect.stringContaining("guard") });
+    expect(held.started).toEqual([]);
+    const free = world({ guardHeld: false });
+    expect((await goldenReplayGate(LOOP, LIVE, free.deps)).fire).toBe(true);
+  });
+
+  test("pickRotation prefers fewest graded runs under the current harness", () => {
+    const run = (id: number, todoId: number, o: Partial<ReplayRun> = {}): ReplayRun => ({
+      id, batch: "b", cohort: "golden-v1", todoId, harnessSha: SHA, harnessCfg: CFG, state: "done", startedAt: id * 10, grade: "pass", ...o,
+    });
+    const entries = [1, 2, 3, 4].map(gEntry);
+    const runs = [
+      run(1, 1), run(2, 1), // todo 1: 2 graded
+      run(3, 2), // todo 2: 1 graded, last at 30
+      run(4, 3), // todo 3: 1 graded, last at 40
+      run(5, 4, { harnessSha: "c".repeat(40) }), run(6, 4, { grade: undefined }), // todo 4: none under KEY graded
+    ];
+    expect(pickRotation(entries, runs, KEY, 3)).toEqual([4, 2, 3]);
+    // Ties on count and time fall back to todo id; an unavailable grade counts as graded (as in the report).
+    expect(pickRotation([gEntry(9), gEntry(7)], [], KEY, 2)).toEqual([7, 9]);
+    expect(pickRotation([gEntry(1), gEntry(2)], [run(1, 1, { grade: "unavailable" })], KEY, 1)).toEqual([2]);
+  });
+
+  test("fires with only and repeat 3", async () => {
+    const w = world();
+    const g = await goldenReplayGate(LOOP, LIVE, w.deps);
+    expect(g).toEqual({ fire: true, context: "golden batch golden-v1-x: 4 entries × 3 runs" });
+    expect(w.started).toHaveLength(1);
+    const s = w.started[0]!;
+    expect(s.cohort).toBe("golden-v1");
+    expect(s.label).toBeUndefined();
+    expect(s.opts!.only).toEqual([1, 2, 3, 4]);
+    expect(s.opts!.repeat).toBe(3);
+    expect(s.opts!.candidate).toBeUndefined();
+    expect(s.opts!.allowNext!()).toEqual({ ok: true, reason: expect.any(String) });
+  });
+
+  test("allowNext asks pace and budget again; a candidate is passed and picks its own harness", async () => {
+    let spent = 0;
+    const w = world({ cfg: on({ candidate: "lean" }), spend: () => spent });
+    expect((await goldenReplayGate(LOOP, LIVE, w.deps)).fire).toBe(true);
+    expect(w.harnessAsked).toEqual(["lean"]);
+    expect(w.started[0]!.opts!.candidate).toBe("lean");
+    spent = 1000;
+    expect(w.started[0]!.opts!.allowNext!().ok).toBe(false);
+  });
+
+  test("an observe fire starts nothing and reports the plan", async () => {
+    const w = world();
+    const g = await goldenReplayGate(LOOP, { observe: true, how: "scheduled" }, w.deps);
+    expect(g.fire).toBe(true);
+    const text = (g as { context: string }).context;
+    expect(text).toContain("observe");
+    expect(text).toContain("4 entries × 3 runs");
+    expect(text).toContain("#1");
+    expect(w.started).toEqual([]);
+  });
+
+  test("a refused batch and an unknown candidate do not fire", async () => {
+    const w = world();
+    w.deps.runner = () => ({ run: () => ({ refused: "another replay batch is running" }) });
+    expect(await goldenReplayGate(LOOP, LIVE, w.deps)).toEqual({ fire: false, detail: expect.stringContaining("another replay batch") });
+    const c = world({ cfg: on({ candidate: "nope" }) });
+    c.deps.harness = () => ({ error: 'unknown candidate "nope"' });
+    const g = await goldenReplayGate(LOOP, LIVE, c.deps);
+    expect(g).toEqual({ fire: false, error: true, detail: expect.stringContaining("unknown candidate") });
+    expect(c.started).toEqual([]);
+  });
+
+  test("the built-in is reached through runGate; unwired it is a gate error", async () => {
+    const ledger = openLedger(":memory:");
+    expect(await runGate(LOOP, LIVE, { loops: DEFAULT_LOOPS_CFG })).toEqual({ fire: false, error: true, detail: expect.stringContaining("golden-replay") });
+    const w = world();
+    configureLoopBuiltins({ cfg: () => ({}) as never, ledger, now: () => T0, golden: w.deps });
+    expect((await runGate(LOOP, LIVE, { loops: DEFAULT_LOOPS_CFG })).fire).toBe(true);
+  });
+});
+
+describe("the loop's cron and the daemon wiring", () => {
+  test("the cron comes from replay.golden.cron", () => {
+    expect(goldenLoopFor(LOOP, readReplayCfg({ golden: { cron: "5 1 * * *" } })).trigger).toEqual({ kind: "cron", expr: "5 1 * * *" });
+    expect(goldenLoopFor(LOOP, undefined)).toBe(LOOP);
+    const other = effectiveLoops().find((l) => l.name === "docs-audit")!;
+    expect(goldenLoopFor(other, readReplayCfg({}))).toBe(other);
+    expect(daemon).toMatch(/goldenLoopFor\(/);
+  });
+
+  test("the wiring builds golden deps from the frozen base policy and a candidate from applyCandidate", () => {
+    const ledger = openLedger(":memory:");
+    const base = { replay: { candidates: { lean: { models: { worker: "x" } }, bad: { budget: 1 } } }, models: { worker: "y" } };
+    const built: Array<Record<string, unknown>> = [];
+    const w = goldenRunnerWiring({
+      cfg: () => base as never,
+      replay: () => readReplayCfg({ worktreeRoot: "/tmp/neo-rr", golden: { projectChecks: false } }),
+      ledger,
+      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" }, bug: {}, gitTimeoutMs: 1, gitMaxBytes: 1 }) as never, modeFor: (p) => (p === "p" ? "enforce" : "off") },
+      memoryDir: (f) => `${f}-mem`,
+      dispatchDepsFor: (cfg) => (built.push(cfg as never), { tag: "deps" }) as never,
+      harnessSha: () => SHA,
+    });
+    expect(w.golden.verifyMode("p")).toBe("enforce");
+    expect(w.golden.fence!(gEntry(1))).toEqual(["/f-mem"]);
+    const g = w.golden.gradeDeps(gEntry(1));
+    expect(g.gradeRoot).toBe("/tmp/neo-rr/golden-grade");
+    expect(g.overlayRoot).toBe("/tmp/ho");
+    expect(g.policy).toBeUndefined(); // no stored body for hash "h": grades unavailable, never a guess
+    expect(g.projectChecks).toBe(false);
+    const c = w.forCandidate("lean");
+    if ("error" in c) throw new Error(c.error);
+    c.dispatchDeps();
+    expect((built[0]!.models as { worker: string }).worker).toBe("x");
+    expect(c.harness().sha).toBe(SHA);
+    expect(c.harness().cfgHash).toHaveLength(64);
+    expect(w.forCandidate("nope")).toEqual({ error: expect.stringContaining("unknown candidate") });
+    expect(w.forCandidate("bad")).toEqual({ error: expect.stringContaining("not a harness section") });
+  });
+
+  test("daemon.ts passes golden and forCandidate to the runner, wires the gate and sweeps both clone folders at boot", () => {
+    expect(daemon).toMatch(/goldenRunnerWiring\(/);
+    const runner = daemon.slice(daemon.indexOf("createReplayRunner({"));
+    const block = runner.slice(0, runner.indexOf("});"));
+    expect(block).toMatch(/golden: goldenWiring\.golden/);
+    expect(block).toMatch(/forCandidate: goldenWiring\.forCandidate/);
+    expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden"\)/);
+    expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden-grade"\)/);
+    expect(daemon).toMatch(/heldByReserve\("background", meter\) \|\| cooldown\.activeAt/);
+    expect(daemon).toMatch(/pace: undefined/);
+  });
+});

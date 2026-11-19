@@ -73,7 +73,7 @@ import { retiredMemoryAlert } from "./engine/learn-cfg";
 import { pruneProposals, type TidyCard } from "./engine/proposals";
 import { memoryViewDepsOf } from "./engine/project-view";
 import { requireWithoutVerify } from "./engine/trailers";
-import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
+import { effectiveLoops, isScriptOnly, startScheduledLoop, resolveLoopCfg, resolveSecretaryLoop, resolveProposerLoop, prLoopFor, goldenLoopFor, type LoopDef, type ProposerDeps } from "./engine/loops";
 import { singleFlight } from "./engine/single-flight";
 import { configureLoopBuiltins } from "./engine/loop-gate";
 import { registerEngineHandler, type EngineDecisionDeps } from "./engine/engine-decisions";
@@ -113,7 +113,11 @@ import { bootArchive, bootReplay, bootSpend, createDailyPrune, harnessCfgHash, t
 import { CONTEXT_DEFAULTS, readTranscriptsCfg, type TranscriptsCfg } from "./engine/efficiency-cfg";
 import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
 import { readReplayCfg } from "./engine/efficiency-cfg";
-import { createReplayRunner } from "./engine/replay-runner";
+import { createReplayRunner, type ReplayRunner } from "./engine/replay-runner";
+import { goldenRunnerWiring, type GoldenGateDeps } from "./engine/golden-loop";
+import { sweepSealedClones } from "./engine/sealed-clone";
+import { autoMemoryDir } from "./engine/memory-dir";
+import { repoOf } from "./engine/plan-execute";
 import { heldByReserve } from "./engine/budget";
 import { auditOf, bootDeploy, bootPolicy, bootRegistry, frontendDepsOf } from "./engine/deploy-boot";
 import { DEFAULT_DEPLOY_CFG } from "./engine/deploy-cfg";
@@ -694,7 +698,8 @@ async function main(): Promise<void> {
   // config, not the static def. No ledger here → NO queue interpolation / reminder stamping (that
   // happens once, at fire time, in the secretary branch of `start` below). A no-op for every other loop.
   // The proposer loops (W7 `memory-tidy`) get the company folder, the cron and the token guard the same way.
-  const resolveLoop = (l: LoopDef): LoopDef => prLoopFor(resolveProposerLoop(resolveSecretaryLoop(resolveLoopCfg(l, cfg), cfg), cfg), cfg.pr);
+  // The golden replay loop (ADR-0114 T12) takes its cron from `replay.golden.cron`.
+  const resolveLoop = (l: LoopDef): LoopDef => goldenLoopFor(prLoopFor(resolveProposerLoop(resolveSecretaryLoop(resolveLoopCfg(l, cfg), cfg), cfg), cfg.pr), cfg.replay);
   const currentHeartbeatLoops = (): HeartbeatLoop[] =>
     effectiveLoops(ledger).map((l) => ({
       enabled: ledger.isEnabled(l.name) ?? l.enabledByDefault ?? false, // same resolution as tickScheduler
@@ -737,6 +742,23 @@ async function main(): Promise<void> {
   });
   deployFront.changeset = changesetBoot.front;
   if (changesetBoot.runner) console.log("  changesets-> on: the change-set runner ticks on the heartbeat");
+  // The `golden-replay` gate (ADR-0114 T12). The replay runner and the candidate wiring are built further down (after the
+  // dispatch deps exist), so the gate reads them through this holder; until then the gate says it is unavailable.
+  const goldenLate: { runner?: ReplayRunner; wiring?: ReturnType<typeof goldenRunnerWiring> } = {};
+  const goldenGate: GoldenGateDeps = {
+    replay: () => cfg.replay ?? readReplayCfg(undefined),
+    ledger,
+    runner: () => goldenLate.runner,
+    harness: (candidate) => {
+      if (candidate === undefined) return { sha: thisBoot?.headSha ?? "unknown", cfgHash: harnessCfgHash(cfg as unknown as Record<string, unknown>) };
+      const c = goldenLate.wiring?.forCandidate(candidate) ?? { error: "candidate harnesses are not available" };
+      return "error" in c ? c : c.harness();
+    },
+    // P0's PaceSignal (ADR-0113) is not built yet: `paceSource: "pace"` holds; `"guard"` uses the fallback below.
+    pace: undefined,
+    guardHeld: () => heldByReserve("background", meter) || cooldown.activeAt(Date.now()),
+    now: Date.now,
+  };
   // PR links, rounds and dependency updates (ADR-0097): the gates' seams. Both loops are observed and off by default.
   configureLoopBuiltins({
     cfg: () => cfg, ledger, now: Date.now, todo, trace,
@@ -745,6 +767,7 @@ async function main(): Promise<void> {
     compat: compatLoopSeam({ ledger, registry: projectRegistry, git: csGit, hub: verifyHub, contracts: contractsCfg }),
     // The `memory-tidy` gate reads the newest repo-feed targets (W7 §9.7).
     memory: { targets: targetList.get },
+    golden: goldenGate,
     prExtras: {
       submitRound: submitRoundVia(todo), notice: prNotice, engine: engineDecisions, cause: causeOfThread(ledger),
       run: runCommand, checkedOut: branchCheckedOut, remoteFor: remoteForRepo,
@@ -977,13 +1000,27 @@ async function main(): Promise<void> {
   const replayCfg = (): ReplayCfg => cfg.replay ?? readReplayCfg(undefined);
   const cutReplays = bootReplay({ ledger, now: Date.now, worktreeRoot: replayCfg().worktreeRoot, sweep: (roots) => sweepVerifyRoots(roots, gitWrite) });
   if (cutReplays) console.log(`  replay    -> ${cutReplays} run(s) cut by the restart marked unavailable`);
+  // Golden runs (ADR-0114 T10/T12): sealed clones and grade checkouts a dead process left behind go (no run is live at boot).
+  faults.guard("replay.goldenSweep", () => {
+    sweepSealedClones(join(replayCfg().worktreeRoot, "golden"), new Set());
+    sweepSealedClones(join(replayCfg().worktreeRoot, "golden-grade"), new Set());
+  });
   const contextCfg = (): ContextCfg => cfg.context ?? CONTEXT_DEFAULTS;
+  const replayDispatchDeps = (c: typeof cfg) => dispatchDepsFrom({
+    cfg: c, ledger, registry, meter, usage, trust, trace, admission, lifecycle, cooldown, apiWaits, verify: verifyHub, consult: consultRunner, history,
+    archive, spendBook: spend.book, contextCfg, reply: () => {}, askApproval: async () => "deny",
+  });
+  // The golden path's grader, fence and named candidates (`replay.candidates.<name>` through `applyCandidate`).
+  const goldenWiring = goldenRunnerWiring({
+    cfg: () => cfg, replay: replayCfg, ledger,
+    verify: { cfg: () => verifyHub.cfg(), modeFor: (project) => verifyHub.modeFor(project) },
+    memoryDir: (folder) => autoMemoryDir(folder, { env: process.env, home: homedir(), gitCommonRoot: (f) => repoOf(f).main }),
+    dispatchDepsFor: replayDispatchDeps,
+    harnessSha: () => thisBoot?.headSha ?? "unknown",
+  });
   const replayRunner = createReplayRunner({
     ledger,
-    dispatchDeps: () => dispatchDepsFrom({
-      cfg, ledger, registry, meter, usage, trust, trace, admission, lifecycle, cooldown, apiWaits, verify: verifyHub, consult: consultRunner, history,
-      archive, spendBook: spend.book, contextCfg, reply: () => {}, askApproval: async () => "deny",
-    }),
+    dispatchDeps: () => replayDispatchDeps(cfg),
     cfg: replayCfg,
     harness: () => ({ sha: thisBoot?.headSha ?? "unknown", cfgHash: harnessCfgHash(cfg as unknown as Record<string, unknown>) }),
     now: Date.now,
@@ -991,7 +1028,11 @@ async function main(): Promise<void> {
     holdPollMs: () => heartbeatMs(currentHeartbeatLoops()),
     announce: (line) => alertOperator(line),
     report: (component, e) => faults.report(component, e),
+    golden: goldenWiring.golden,
+    forCandidate: goldenWiring.forCandidate,
   });
+  goldenLate.runner = replayRunner;
+  goldenLate.wiring = goldenWiring;
   const efficiency: EfficiencyWiring = {
     archive, spendBook: spend.book, contextCfg, replay: replayRunner,
     ...(spend.since !== undefined ? { spendSince: spend.since } : {}),

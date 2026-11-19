@@ -22,6 +22,7 @@ import { DOCS_AUDIT_DEFAULTS, type DocsAuditCfg } from "./efficiency-cfg";
 import { git, type GitRunner } from "./git-read";
 import { raise, reconcile } from "./attention";
 import { compatMatrixGate, type CompatLoopSeam } from "./compat-loop";
+import { goldenReplayGate, type GoldenGateDeps } from "./golden-loop";
 import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
@@ -42,6 +43,8 @@ export interface BuiltinGateDeps {
   docs?: DocsGateSeam;
   /** The `compat-matrix` gate's seam (W6 T20): the graph, the live commits, the contracts and the cell runner. Absent: the gate says it is unavailable. */
   compat?: CompatLoopSeam;
+  /** The `golden-replay` gate's seam (ADR-0114 T12): the replay config, the runner, the harness, pace and guard. */
+  golden?: GoldenGateDeps;
 }
 /** What the docs gates read: tests give a fake reader and a fake git; the daemon gives nothing. */
 export interface DocsGateSeam { reader?: (folder: string, cfg: DocsAuditCfg) => DocsReader; git?: GitRunner }
@@ -62,6 +65,7 @@ export interface BuiltinGateArgs {
   memory?: MemoryGateSeam;
   docs?: DocsGateSeam;
   compat?: CompatLoopSeam;
+  golden?: GoldenGateDeps;
   /** The loops config of the call (the output cap the docs gates use). */
   loops?: LoopsCfg;
 }
@@ -295,6 +299,7 @@ const BUILTINS: Record<string, BuiltinGate> = {
   "docs-audit": (loop, ctx, d) => docsAuditGate(loop, ctx, d),
   "docs-changed": (loop, ctx, d) => docsChangedGate(loop, ctx, d),
   "compat-matrix": (loop, ctx, d) => compatMatrixGate(loop, ctx, d),
+  "golden-replay": (loop, ctx, d) => (d.golden ? goldenReplayGate(loop, ctx, d.golden) : unavailable("golden-replay (not wired)")),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -326,6 +331,7 @@ export async function runGate(
         if (configured.memory) args.memory = configured.memory;
         if (configured.docs) args.docs = configured.docs;
         if (configured.compat) args.compat = configured.compat;
+        if (configured.golden) args.golden = configured.golden;
         try { const pr = configured.pr?.(); if (pr) args.pr = pr; } catch { /* the call's cfg may still serve */ }
         try { args.cfg = configured.cfg(); } catch { /* the call's cfg may still serve */ }
       }

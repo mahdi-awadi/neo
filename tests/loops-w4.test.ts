@@ -11,7 +11,7 @@ import { judgeGoal } from "../src/engine/goal";
 import { configureLoopBuiltins, runGate } from "../src/engine/loop-gate";
 import { BUILTIN_GATES, CUSTOM_BUILTIN_GATES, isScriptOnly } from "../src/engine/loop-types";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
-import { DOCS_AUDIT_DEFAULTS } from "../src/engine/efficiency-cfg";
+import { DOCS_AUDIT_DEFAULTS, readReplayCfg } from "../src/engine/efficiency-cfg";
 import { effectiveLoops, operatorLoopShouldStop, startScheduledLoop, type LoopDef } from "../src/engine/loops";
 import { loopRulesBlock, standingRulesBlock, LOOP_PUSH_RULE, PUSH_RULE, BIG_TAIL } from "../src/engine/standing-rules";
 import { orderBody } from "../src/engine/brief-sections";
@@ -262,6 +262,20 @@ function commit(dir: string, file: string, msg: string, date?: string): void {
   execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", msg], { env, stdio: "pipe" });
 }
 const changedLoop = (folder: string): LoopDef => ({ ...effectiveLoops().find((l) => l.name === "docs-sweep")!, folder });
+
+test("the loop is script-only and off by default", () => {
+  // ADR-0114 T12 (spec §9): the nightly golden replay. Built-in, script-only, observed when switched on, cron from replay.golden.cron.
+  const def = effectiveLoops().find((l) => l.name === "golden-replay")!;
+  expect(def).toBeDefined();
+  expect(isScriptOnly(def)).toBe(true);
+  expect(def.gate).toEqual({ kind: "builtin", name: "golden-replay" });
+  expect(def.trigger).toEqual({ kind: "cron", expr: readReplayCfg(undefined).golden.cron });
+  expect(def.enabledByDefault).toBe(false);
+  expect(def.observe).toBe(true);
+  expect(def.folder).toBe(effectiveLoops().find((l) => l.name === "docs-sweep")!.folder);
+  expect([...BUILTIN_GATES]).toContain("golden-replay");
+  expect(CUSTOM_BUILTIN_GATES as readonly string[]).not.toContain("golden-replay");
+});
 
 test("D.3 docs-sweep uses the docs-changed gate", () => {
   expect(effectiveLoops().find((l) => l.name === "docs-sweep")!.gate).toEqual({ kind: "builtin", name: "docs-changed" });
