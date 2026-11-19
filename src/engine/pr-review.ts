@@ -7,10 +7,14 @@
  *
  * The findings become ONE card per PR (an engine decision, kind `pr-review`, ref = the link id); a newer head replaces
  * the card. Posting a PR comment is publication: only the operator's own tap on Post (an answer made on Telegram or
- * the web console) posts, once per head, and only while the PR head is still the reviewed one. Nothing here reads
+ * the web console) posts, once per head, and only while the head Neo last read (the link's `headSha`, kept by the
+ * repo scan's link sync, so up to `github.scanEveryMs` old) is still the reviewed one. Nothing here reads
  * GitHub: the head comes from the link (the scan and the `pr-reactions` gate keep it), and a head that is not in the
  * local clone is skipped (no fetch). Third-party PR text (title, body, comments, branch names) never reaches the
  * reviewer's brief.
+ *
+ * Known limit: the gate awaits the reviewer (a model call) serially over the links; a built-in gate has no gate
+ * timeout, so one review is bounded only by `verify.review.timeoutMs` (0 = none) and `maxTurns`.
  */
 import EN from "../frontends/web/locales/en/console.json";
 import type { NeoConfig } from "../config";
