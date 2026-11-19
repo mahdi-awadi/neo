@@ -23,7 +23,7 @@ import { DOCS_AUDIT_DEFAULTS, type DocsAuditCfg } from "./efficiency-cfg";
 import { git, type GitRunner } from "./git-read";
 import { raise, reconcile } from "./attention";
 import { compatMatrixGate, type CompatLoopSeam } from "./compat-loop";
-import { goldenReplayGate, type GoldenGateDeps } from "./golden-loop";
+import { goldenReplayGate, hermesRaceGate, type GoldenGateDeps } from "./golden-loop";
 import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
@@ -323,6 +323,7 @@ const BUILTINS: Record<string, BuiltinGate> = {
   "docs-changed": (loop, ctx, d) => docsChangedGate(loop, ctx, d),
   "compat-matrix": (loop, ctx, d) => compatMatrixGate(loop, ctx, d),
   "golden-replay": (loop, ctx, d) => (d.golden ? goldenReplayGate(loop, ctx, d.golden) : unavailable("golden-replay (not wired)")),
+  "hermes-race": (loop, ctx, d) => (d.golden ? hermesRaceGate(loop, ctx, d.golden) : unavailable("hermes-race (not wired)")),
 };
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));

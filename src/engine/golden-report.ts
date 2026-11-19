@@ -161,9 +161,13 @@ function statsLine(s: SizeStats): string {
   return `one-run ${pct(s.oneRunRate)} (${n(s.passes)}/${n(s.graded)}) · 3 of 3 ${pct(s.threeOfThreeRate)} (${n(s.threeOfThree.count)}/${n(s.threeOfThree.of)}) · tokens per verified order ${num(s.tokensPerVerified)} · checks ${pct(s.projectChecksRate)}`;
 }
 
-/** Who a harness is: the plain Claude Code baseline (ADR-0116, sha `cc-<version>`) or a Neo build. */
+/** Who a harness is: the plain Claude Code baseline (ADR-0116, sha `cc-<version>`), Hermes Agent (ADR-0123, sha
+ *  `hermes-<version>`) or a Neo build. A harness appears in the race table only when it has graded runs, so the
+ *  Hermes column exists only in a week Hermes ran. */
 export function harnessName(harnessSha: string): string {
-  return harnessSha.startsWith("cc-") ? "plain Claude Code" : "Neo";
+  if (harnessSha.startsWith("cc-")) return "plain Claude Code";
+  if (harnessSha.startsWith("hermes-")) return "Hermes Agent";
+  return "Neo";
 }
 
 function renderReport(r: GoldenReport): string {

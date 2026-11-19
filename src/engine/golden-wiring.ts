@@ -6,6 +6,8 @@
  */
 import type { NeoConfig } from "../config";
 import { CLAUDE_CODE_HARNESS, claudeCodeHarness, cliVersion, runClaudeCode, type ModelFor } from "./claude-code-harness";
+import { currentClaudeAuth, requireClaudeApiKey } from "./claude-auth";
+import { HERMES_HARNESS, apiModelId, hermesBlocked, hermesHarness, hermesSpent, inspectImageSync, runHermes } from "./hermes-harness";
 import { sandboxMissing } from "./customer-session";
 import type { DispatchDeps } from "./dispatch";
 import { applyCandidate, harnessCfgHash } from "./efficiency-boot";
@@ -24,7 +26,7 @@ import { parseSkillTrial, placeTrialSkill, readDraft, trialCfgHash } from "./ski
 export interface GoldenWiringDeps {
   cfg: () => NeoConfig;
   replay: () => ReplayCfg;
-  ledger: Pick<Ledger, "policyByHash"> & Partial<Pick<Ledger, "bookSpend">>;
+  ledger: Pick<Ledger, "policyByHash"> & Partial<Pick<Ledger, "bookSpend" | "replayRunsByHarness">>;
   verify: { cfg(): VerifyCfg; modeFor(project: string): VerifyMode };
   /** The auto-memory folder of a project folder (denied to the worker); undefined = none. */
   memoryDir: (folder: string) => string | undefined;
@@ -38,10 +40,14 @@ export interface GoldenWiringDeps {
   skillTrial?: { folderOf(project: string, slug: string): string | undefined; dir(): string };
   /** Test seams of the claude-code baseline: the CLI version and the OS sandbox check. */
   claudeCodeSeams?: { version?: (cli: string) => string | undefined; sandboxMissing?: () => string | undefined };
+  /** Test seams of the Hermes harness: the API-credit key and the image facts. */
+  hermesSeams?: { apiKey?: () => string | undefined; image?: (docker: string, image: string) => { id: string; version: string } | { error: string }; run?: typeof runHermes };
 }
 
+const WEEK_MS = 7 * 86_400_000;
+
 /** The runner's `golden` and `forCandidate` (T10 refuses golden and candidate runs without them). */
-export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerDeps; forCandidate: NonNullable<ReplayRunnerDeps["forCandidate"]>; claudeCode: BaselineHarness; claudeCodeModel: ModelFor } {
+export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerDeps; forCandidate: NonNullable<ReplayRunnerDeps["forCandidate"]>; claudeCode: BaselineHarness; hermes: BaselineHarness; claudeCodeModel: ModelFor } {
   // The model and effort a Neo dispatch of this size gets (the same `profileDeps` the dispatch uses), Claude only.
   const claudeCodeModel: ModelFor = (size) => {
     const p = profileDeps(d.cfg(), "dispatch", { orderSize: size });
@@ -71,8 +77,38 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
       sandboxMissing: missing,
     }),
   };
+  // The Hermes race harness (ADR-0123): the operator's API-credit key, read by name through the env loader; never
+  // the subscription. Its spend is the tokens on its own replay runs (no `spend` row: API credits are not the plan).
+  const hs = d.hermesSeams ?? {};
+  const hermesKey = hs.apiKey ?? ((): string | undefined => {
+    try { return requireClaudeApiKey(currentClaudeAuth(), process.env); } catch { return undefined; }
+  });
+  const hermes: BaselineHarness = {
+    harness: () => {
+      const cfg = d.replay().hermes;
+      const why = hermesBlocked(cfg, hermesKey() !== undefined, currentClaudeAuth().apiKeyEnv);
+      if (why) return { error: why };
+      const img = (hs.image ?? inspectImageSync)(cfg.docker, cfg.image);
+      if ("error" in img) return { error: img.error };
+      const models = Object.fromEntries(ORDER_SIZES.map((s) => {
+        const m = claudeCodeModel(s);
+        if ("error" in m) return [s, m];
+        const id = apiModelId(m.model, cfg.models);
+        return [s, "error" in id ? id : { model: id.id, ...(m.effort ? { effort: m.effort } : {}) }];
+      }));
+      const bad = Object.values(models).find((m) => "error" in m);
+      if (bad && "error" in bad) return { error: `no model: ${bad.error}` };
+      return hermesHarness(img.version, img.id, cfg, models);
+    },
+    run: (e, clone, run) => (hs.run ?? runHermes)(e, clone, run, {
+      cfg: d.replay().hermes, model: claudeCodeModel, apiKey: hermesKey, keyEnv: currentClaudeAuth().apiKeyEnv, now: Date.now,
+      spentThisWeek: (cohort) => hermesSpent(d.ledger.replayRunsByHarness?.(cohort) ?? [], Date.now() - WEEK_MS),
+      denyAlso: () => [d.verify.cfg().heldOut.root],
+    }),
+  };
   return {
     claudeCode,
+    hermes,
     claudeCodeModel,
     golden: {
       verifyMode: (project) => d.verify.modeFor(project),
@@ -89,6 +125,7 @@ export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerD
     },
     forCandidate: (name) => {
       if (name === CLAUDE_CODE_HARNESS) return { error: `${CLAUDE_CODE_HARNESS} is the reserved name of the plain Claude Code baseline, not a config candidate` };
+      if (name === HERMES_HARNESS) return { error: `${HERMES_HARNESS} is the reserved name of the Hermes Agent race harness, not a config candidate` };
       const trial = parseSkillTrial(name);
       if (trial) {
         if (!d.skillTrial) return { error: "skill trials are not available" };

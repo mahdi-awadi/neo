@@ -13,7 +13,7 @@
  * loop-gate, so this file must stay light (no efficiency-boot, no commands; tests/history-firewall.test.ts).
  * Type-only imports from loop-gate (no cycle).
  */
-import type { GoldenCfg, ReplayCfg } from "./efficiency-cfg";
+import { HERMES_HARNESS, type GoldenCfg, type ReplayCfg } from "./efficiency-cfg";
 import { goldenFromRow, harnessKey, type GoldenEntry, type HarnessKey } from "./golden";
 import type { Ledger, ReplayRun } from "./ledger";
 import type { GateCtx } from "./loop-gate";
@@ -115,4 +115,48 @@ export async function goldenReplayGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGa
   const r = runner.run(g.cohort, undefined, { only, repeat: g.runsPerEntry, allowNext: () => goldenAllows(d), ...(g.candidate ? { candidate: g.candidate } : {}) });
   if ("refused" in r) return { fire: false, detail: `golden batch refused: ${r.refused}` };
   return { fire: true, context: `golden batch ${r.batch}: ${plan}` };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The weekly Hermes race (ADR-0123, plan v2 B.3). The `hermes-race` gate starts one golden batch under the reserved
+// candidate `hermes`: the same cohort, rotation size and runs per entry as the nightly loop. It needs `replay.enabled`,
+// `replay.golden.enabled` and `replay.hermes.enabled`; its budget is `replay.hermes.weekTokens` over the tokens of
+// Hermes runs in 7 days (API credits, so no subscription pace check). A missing key, image or model is a quiet skip
+// with the reason (the harness says it); the cap is asked again before each run.
+
+/** Tokens of Hermes runs (harness sha `hermes-…`) started since `since`. */
+export function hermesSpent(runs: Array<{ harnessSha: string; startedAt?: number; tokens?: number }>, since: number): number {
+  return runs.filter((r) => r.harnessSha.startsWith(`${HERMES_HARNESS}-`) && (r.startedAt ?? 0) >= since).reduce((a, r) => a + (r.tokens ?? 0), 0);
+}
+
+/** The Hermes week cap: above 0, and the spend of the cohort's Hermes runs in 7 days under it. */
+export function hermesBudget(d: GoldenGateDeps): Answer {
+  const h = d.replay().hermes;
+  if (h.weekTokens <= 0) return { ok: false, reason: "the Hermes week cap is 0 (set replay.hermes.weekTokens)" };
+  const spent = hermesSpent(d.ledger.replayRunsByHarness(d.replay().golden.cohort), d.now() - WEEK_MS);
+  return spent >= h.weekTokens
+    ? { ok: false, reason: `the Hermes week cap is spent (${spent} of ${h.weekTokens} tokens in 7 days)` }
+    : { ok: true, reason: `under the Hermes week cap (${spent} of ${h.weekTokens})` };
+}
+
+export async function hermesRaceGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGateDeps): Promise<GateResult> {
+  const cfg = d.replay();
+  const g = cfg.golden;
+  if (!cfg.enabled) return { fire: false, detail: "replay is off (replay.enabled)" };
+  if (!g.enabled) return { fire: false, detail: "golden runs are off (replay.golden.enabled)" };
+  if (!cfg.hermes.enabled) return { fire: false, detail: "the Hermes race is off (replay.hermes.enabled)" };
+  const b = hermesBudget(d);
+  if (!b.ok) return { fire: false, detail: `held: ${b.reason}` };
+  const h = d.harness(HERMES_HARNESS);
+  if ("error" in h) return { fire: false, detail: `hermes race: ${h.error}` };
+  const entries = d.ledger.goldenEntries(g.cohort).map(goldenFromRow).filter((e): e is GoldenEntry => e !== undefined);
+  const only = pickRotation(entries, d.ledger.replayRunsByHarness(g.cohort), harnessKey(h.sha, h.cfgHash), g.entriesPerNight);
+  if (only.length === 0) return { fire: false, detail: `no readable golden entries in cohort ${g.cohort}` };
+  const plan = `${only.length} ${only.length === 1 ? "entry" : "entries"} × ${g.runsPerEntry} runs`;
+  if (ctx.observe) return { fire: true, context: `observe: would start a Hermes race batch on ${g.cohort}: ${plan} (todos ${only.map((id) => `#${id}`).join(", ")}); nothing started` };
+  const runner = d.runner();
+  if (!runner) return { fire: false, error: true, detail: "built-in gate not available: hermes-race (no replay runner)" };
+  const r = runner.run(g.cohort, undefined, { only, repeat: g.runsPerEntry, allowNext: () => hermesBudget(d), candidate: HERMES_HARNESS });
+  if ("refused" in r) return { fire: false, detail: `Hermes race batch refused: ${r.refused}` };
+  return { fire: true, context: `Hermes race batch ${r.batch}: ${plan}` };
 }

@@ -197,3 +197,52 @@ describe("the plain Claude Code baseline (ADR-0116)", () => {
     expect(w.clonesLeft()).toEqual([]);
   });
 });
+
+describe("the Hermes Agent race harness (ADR-0123)", () => {
+  const HM = { sha: "hermes-0_23_2", cfgHash: "d".repeat(64) };
+  function hermes(w: ReturnType<typeof world>, over: { harness?: () => { sha: string; cfgHash: string } | { error: string } } = {}) {
+    const seen: Array<{ path: string; fence: string[] }> = [];
+    w.deps.hermes = {
+      harness: over.harness ?? (() => HM),
+      run: async (_e, clone) => {
+        seen.push({ path: clone.path, fence: clone.fence });
+        return { state: "done", tokens: 700, interventions: 0, minutes: 5 };
+      },
+    };
+    return seen;
+  }
+
+  test("a golden batch named hermes runs in the sealed clone with the fence, graded under its own key", async () => {
+    const w = world();
+    const seen = hermes(w);
+    expect("batch" in createReplayRunner(w.deps).run("g", undefined, { candidate: "hermes" })).toBe(true);
+    await w.ended;
+    expect(w.calls).toHaveLength(0);
+    expect(seen[0]!.fence).toEqual(expect.arrayContaining([w.r.dir, "/mem/fx"]));
+    expect(w.ledger.replayRuns("g")[0]).toMatchObject({ state: "unavailable", grade: "pass", harnessSha: HM.sha, tokens: 700 });
+    expect(w.clonesLeft()).toEqual([]);
+  });
+
+  test("refused: not wired, off or no key (the harness says why), a config candidate with the reserved name", () => {
+    const w = world();
+    expect(createReplayRunner(w.deps).run("g", undefined, { candidate: "hermes" })).toEqual({ refused: expect.stringContaining("hermes harness is not available") });
+    hermes(w, { harness: () => ({ error: "unavailable: NEO_CLAUDE_API_KEY is not set" }) });
+    expect(createReplayRunner(w.deps).run("g", undefined, { candidate: "hermes" })).toEqual({ refused: "hermes: unavailable: NEO_CLAUDE_API_KEY is not set" });
+    hermes(w);
+    const cfg = readReplayCfg({ enabled: true, worktreeRoot: "/tmp/x", golden: { enabled: true }, candidates: { hermes: { models: {} } } });
+    expect(createReplayRunner({ ...w.deps, cfg: () => cfg }).run("g", undefined, { candidate: "hermes" })).toEqual({ refused: expect.stringContaining("reserved name of the Hermes Agent race harness") });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test("a not-started Hermes run (no key at run time) is failed and never graded", async () => {
+    const w = world();
+    hermes(w);
+    w.deps.hermes!.run = async () => ({ state: "failed", detail: "not started: unavailable: NEO_CLAUDE_API_KEY is not set" });
+    createReplayRunner(w.deps).run("g", undefined, { candidate: "hermes" });
+    await w.ended;
+    const runs = w.ledger.replayRuns("g");
+    expect(runs[0]).toMatchObject({ state: "failed", harnessSha: HM.sha });
+    expect(runs[0]!.grade).toBeUndefined();
+    expect(w.graded).toEqual([]);
+  });
+});

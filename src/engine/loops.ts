@@ -17,7 +17,7 @@ import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, se
 import { openDecisionsRule } from "./loop-gate";
 import { briefKeepsDecision } from "./daily-brief";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
-import { readGoldenCfg, type ReplayCfg } from "./efficiency-cfg";
+import { readGoldenCfg, readHermesCfg, type ReplayCfg } from "./efficiency-cfg";
 import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
 import { heldByReserve, type Meter, type WorkClass } from "./budget";
 import { orderBody, sizedBrief } from "./brief-sections";
@@ -471,13 +471,32 @@ export const GOLDEN_REPLAY: LoopDef = {
   enabledByDefault: false,
   observe: true,
 };
-/** The golden loop with its trigger read from `replay.golden.cron`; any other loop comes back as it is. */
+// The weekly Hermes race (ADR-0123, plan v2 B.3): script-only, like the golden loop; the gate starts one golden batch
+// under the reserved candidate `hermes` within `replay.hermes.weekTokens`. Off and observed by default; the cron comes
+// from `replay.hermes.cron` (`goldenLoopFor`).
+export const HERMES_RACE: LoopDef = {
+  name: "hermes-race",
+  usage: "/loop hermes-race",
+  summary: "weekly: race Hermes Agent on a rotation of golden entries (API credits only, within its week cap; never pushes)",
+  folder: SELF_REPO,
+  prompt: "",
+  goal: { kind: "command", command: ["true"] }, // script-only: the goal is never run
+  trigger: { kind: "cron", expr: readHermesCfg(undefined).cron },
+  bounds: { maxIterations: 1 },
+  gate: { kind: "builtin", name: "hermes-race" },
+  enabledByDefault: false,
+  observe: true,
+};
+/** The golden and Hermes loops with their triggers read from `replay.golden.cron` and `replay.hermes.cron`; any other
+ *  loop comes back as it is. */
 export function goldenLoopFor(loop: LoopDef, replay?: ReplayCfg): LoopDef {
-  if (!replay || loop.name !== GOLDEN_REPLAY.name) return loop;
-  return { ...loop, trigger: { kind: "cron", expr: replay.golden.cron } };
+  if (!replay) return loop;
+  if (loop.name === GOLDEN_REPLAY.name) return { ...loop, trigger: { kind: "cron", expr: replay.golden.cron } };
+  if (loop.name === HERMES_RACE.name) return { ...loop, trigger: { kind: "cron", expr: replay.hermes.cron } };
+  return loop;
 }
 
-export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), prReviewLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, GOLDEN_REPLAY, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
+export const LOOPS: LoopDef[] = [GREEN, ERROR_SWEEP, INCIDENT_ACTIONS, prReactionsLoop(), prReviewLoop(), depUpdatesLoop(), DOCS_SWEEP, DOCS_AUDIT, COMPAT_MATRIX, GOLDEN_REPLAY, HERMES_RACE, MYWELLBEING_CHECKIN, SECRETARY, MEMORY_TIDY, CORRECTIONS_REVIEW];
 
 export function isBuiltin(name: string): boolean {
   return LOOPS.some((l) => l.name === name);

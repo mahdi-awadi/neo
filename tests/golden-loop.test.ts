@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { openLedger, type ReplayRun } from "../src/engine/ledger";
 import { entryToGoldenRow, harnessKey, type GoldenEntry } from "../src/engine/golden";
 import { readReplayCfg, type ReplayCfg } from "../src/engine/efficiency-cfg";
-import { goldenBudget, goldenReplayGate, pickRotation, type GoldenGateDeps, type PaceSignal } from "../src/engine/golden-loop";
+import { goldenBudget, goldenReplayGate, hermesBudget, hermesRaceGate, pickRotation, type GoldenGateDeps, type PaceSignal } from "../src/engine/golden-loop";
 import { goldenRunnerWiring } from "../src/engine/golden-wiring";
 import { configureLoopBuiltins, runGate } from "../src/engine/loop-gate";
 import { DEFAULT_LOOPS_CFG } from "../src/engine/loop-cfg";
@@ -276,5 +276,88 @@ describe("the loop's cron and the daemon wiring", () => {
     expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden-grade"\)/);
     expect(daemon).toMatch(/heldByReserve\("background", meter\) \|\| cooldown\.activeAt/);
     expect(daemon).toMatch(/pace: spend\.paceSignal/);
+  });
+});
+
+describe("the weekly Hermes race (ADR-0123)", () => {
+  const HLOOP = effectiveLoops().find((l) => l.name === "hermes-race")!;
+  const HSHA = "hermes-0_23_2";
+  const hon = (hermes: Record<string, unknown> = {}): ReplayCfg =>
+    readReplayCfg({ enabled: true, golden: { enabled: true, entriesPerNight: 2, runsPerEntry: 3 }, hermes: { enabled: true, weekTokens: 1000, ...hermes } });
+  function hworld(cfg: ReplayCfg, harness: () => { sha: string; cfgHash: string } | { error: string } = () => ({ sha: HSHA, cfgHash: CFG })) {
+    const w = world({ cfg });
+    w.deps.harness = (c) => (w.harnessAsked.push(c), harness());
+    return w;
+  }
+  const spendRun = (w: ReturnType<typeof world>, sha: string, at: number, tokens: number) => {
+    const id = w.ledger.startReplayRun({ batch: "b", cohort: "golden-v1", todoId: 1, label: "bug", harnessSha: sha, harnessCfg: CFG, startedAt: at });
+    w.ledger.endReplayRun(id, { state: "unavailable", tokens, endedAt: at });
+  };
+
+  test("a built-in loop, off and observed by default, weekly cron from replay.hermes.cron", () => {
+    expect(HLOOP).toMatchObject({ enabledByDefault: false, observe: true, gate: { kind: "builtin", name: "hermes-race" }, trigger: { kind: "cron", expr: "45 3 * * 0" } });
+    expect(goldenLoopFor(HLOOP, readReplayCfg({ hermes: { cron: "0 4 * * 6" } })).trigger).toEqual({ kind: "cron", expr: "0 4 * * 6" });
+  });
+
+  test("off unless replay, golden and hermes are all on; a zero cap holds", async () => {
+    expect(await hermesRaceGate(HLOOP, LIVE, hworld(readReplayCfg({ enabled: true, golden: { enabled: true } })).deps)).toEqual({ fire: false, detail: expect.stringContaining("replay.hermes.enabled") });
+    expect(await hermesRaceGate(HLOOP, LIVE, hworld(hon({ weekTokens: 0 })).deps)).toEqual({ fire: false, detail: expect.stringContaining("held: the Hermes week cap is 0") });
+  });
+
+  test("a harness refusal (no key) is a quiet skip that names the reason", async () => {
+    const w = hworld(hon(), () => ({ error: "unavailable: NEO_CLAUDE_API_KEY is not set" }));
+    expect(await hermesRaceGate(HLOOP, LIVE, w.deps)).toEqual({ fire: false, detail: "hermes race: unavailable: NEO_CLAUDE_API_KEY is not set" });
+    expect(w.started).toEqual([]);
+  });
+
+  test("starts one batch under the reserved candidate, the cap asked again before each run; only hermes runs count", async () => {
+    const w = hworld(hon());
+    spendRun(w, "cc-2_1_328", T0 - DAY, 5000); // the baseline's spend is not Hermes's
+    spendRun(w, HSHA, T0 - 8 * DAY, 5000); // older than a week
+    spendRun(w, HSHA, T0 - DAY, 400);
+    const g = await hermesRaceGate(HLOOP, LIVE, w.deps);
+    expect(g).toEqual({ fire: true, context: expect.stringContaining("Hermes race batch") });
+    expect(w.harnessAsked).toEqual(["hermes"]);
+    expect(w.started[0]!.opts).toMatchObject({ candidate: "hermes", repeat: 3 });
+    expect(w.started[0]!.opts!.only).toHaveLength(2);
+    expect(w.started[0]!.opts!.allowNext!()).toEqual({ ok: true, reason: expect.stringContaining("400 of 1000") });
+    spendRun(w, HSHA, T0 - 1, 600);
+    expect(hermesBudget(w.deps)).toEqual({ ok: false, reason: expect.stringContaining("spent (1000 of 1000") });
+    expect(await hermesRaceGate(HLOOP, LIVE, w.deps)).toEqual({ fire: false, detail: expect.stringContaining("held") });
+  });
+
+  test("observe starts nothing", async () => {
+    const w = hworld(hon());
+    expect(await hermesRaceGate(HLOOP, { observe: true, how: "scheduled" }, w.deps)).toEqual({ fire: true, context: expect.stringContaining("observe: would start a Hermes race batch") });
+    expect(w.started).toEqual([]);
+  });
+
+  test("the wiring: the key by name only, the image facts, Neo's model mapped to an API id, the reserved name", () => {
+    const ledger = openLedger(":memory:");
+    let key: string | undefined;
+    const mk = (hermes: Record<string, unknown>) => goldenRunnerWiring({
+      cfg: () => ({ workers: {}, workerEnv: {}, models: { default: "claude-sonnet-4-6" } }) as never,
+      replay: () => readReplayCfg({ hermes: { enabled: true, weekTokens: 10, ...hermes } }), ledger,
+      verify: { cfg: () => ({ heldOut: { root: "/tmp/ho" } }) as never, modeFor: () => "observe" },
+      memoryDir: () => undefined, dispatchDepsFor: () => ({}) as never, harnessSha: () => SHA, home: "/h",
+      hermesSeams: { apiKey: () => key, image: () => ({ id: `sha256:${"e".repeat(64)}`, version: "0.23.2" }) },
+    });
+    expect(mk({}).hermes.harness()).toEqual({ error: expect.stringContaining("unavailable: NEO_CLAUDE_API_KEY is not set") });
+    key = "k";
+    expect(mk({ enabled: false }).hermes.harness()).toEqual({ error: expect.stringContaining("replay.hermes.enabled") });
+    // An alias (the default profile's `sonnet` for a quick order) needs replay.hermes.models: refused, never guessed.
+    expect(mk({}).claudeCodeModel("quick")).toMatchObject({ model: "sonnet" });
+    expect(mk({}).hermes.harness()).toEqual({ error: expect.stringContaining("replay.hermes.models.sonnet") });
+    const h = mk({ models: { sonnet: "claude-sonnet-4-6", opus: "claude-opus-4-6" } }).hermes.harness();
+    if ("error" in h) throw new Error(h.error);
+    expect(h.sha).toBe("hermes-0_23_2");
+    expect(h.cfgHash).toHaveLength(64);
+    expect(mk({}).forCandidate("hermes")).toEqual({ error: expect.stringContaining("reserved") });
+  });
+
+  test("daemon.ts gives the runner the hermes harness and keys the weekly gate with it", () => {
+    const runner = daemon.slice(daemon.indexOf("createReplayRunner({"));
+    expect(runner.slice(0, runner.indexOf("});"))).toMatch(/hermes: goldenWiring\.hermes/);
+    expect(daemon).toMatch(/candidate === HERMES_HARNESS\) return goldenLate\.wiring\?\.hermes\.harness\(\)/);
   });
 });

@@ -20,6 +20,7 @@ import type { VerifyMode } from "./verify-cfg";
 import { totalTokens } from "./session-runner";
 import type { ReplayCommandDeps } from "./commands";
 import { CLAUDE_CODE_HARNESS } from "./claude-code-harness";
+import { HERMES_HARNESS } from "./efficiency-cfg";
 
 const MINUTE_MS = 60_000;
 
@@ -61,6 +62,9 @@ export interface ReplayRunnerDeps {
   /** The plain Claude Code baseline (ADR-0116), selected by the reserved candidate `claude-code`; golden cohorts only.
    *  Absent = such a run is refused. */
   claudeCode?: BaselineHarness;
+  /** The Hermes Agent race harness (ADR-0123), selected by the reserved candidate `hermes`; golden cohorts only.
+   *  Absent = such a run is refused. */
+  hermes?: BaselineHarness;
 }
 
 /** A candidate harness: its dispatch deps, its harness key parts and, for a skill trial (ADR-0119), the files it places
@@ -207,13 +211,19 @@ export function createReplayRunner(d: ReplayRunnerDeps): ReplayRunner {
       let harness = d.harness;
       let baseline: BaselineHarness | undefined;
       let prepareClone: CandidateHarness["prepareClone"];
-      if (opts.candidate === CLAUDE_CODE_HARNESS) {
-        // The baseline (ADR-0116): a reserved name; a config candidate may not take it.
-        if (Object.prototype.hasOwnProperty.call(d.cfg().candidates, CLAUDE_CODE_HARNESS)) return { refused: `replay.candidates.${CLAUDE_CODE_HARNESS} uses the reserved name of the plain Claude Code baseline; rename it` };
-        if (!d.claudeCode) return { refused: `the ${CLAUDE_CODE_HARNESS} harness is not available` };
-        const h = d.claudeCode.harness();
-        if ("error" in h) return { refused: `${CLAUDE_CODE_HARNESS}: ${h.error}` };
-        baseline = d.claudeCode;
+      const reserved: Record<string, { what: string; h: BaselineHarness | undefined }> = {
+        [CLAUDE_CODE_HARNESS]: { what: "the plain Claude Code baseline", h: d.claudeCode },
+        [HERMES_HARNESS]: { what: "the Hermes Agent race harness", h: d.hermes },
+      };
+      const named = opts.candidate !== undefined && Object.prototype.hasOwnProperty.call(reserved, opts.candidate) ? opts.candidate : undefined;
+      if (named !== undefined) {
+        // A baseline (ADR-0116, ADR-0123): a reserved name; a config candidate may not take it.
+        const r = reserved[named]!;
+        if (Object.prototype.hasOwnProperty.call(d.cfg().candidates, named)) return { refused: `replay.candidates.${named} uses the reserved name of ${r.what}; rename it` };
+        if (!r.h) return { refused: `the ${named} harness is not available` };
+        const h = r.h.harness();
+        if ("error" in h) return { refused: `${named}: ${h.error}` };
+        baseline = r.h;
         harness = () => h;
       } else if (opts.candidate !== undefined) {
         // Never run a named candidate under the live harness: unknown or unwired = refused.
@@ -251,7 +261,7 @@ export function createReplayRunner(d: ReplayRunnerDeps): ReplayRunner {
         });
         dispatch = goldenDispatcher(d, d.golden, entries, dispatchDeps, baseline, prepareClone);
       } else {
-        if (baseline) return { refused: `the ${CLAUDE_CODE_HARNESS} harness runs golden cohorts only` };
+        if (baseline) return { refused: `the ${opts.candidate} harness runs golden cohorts only` };
         if (prepareClone) return { refused: `candidate ${opts.candidate} runs golden cohorts only` };
         if (d.ledger.replayEntries(cohort).filter(pick).length === 0) {
           return { refused: `no entries in cohort "${cohort}"${label ? ` with label ${label}` : ""}` };

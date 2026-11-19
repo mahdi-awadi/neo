@@ -345,6 +345,71 @@ export function readClaudeCodeCfg(raw: unknown): ClaudeCodeCfg {
   };
 }
 
+/** The reserved candidate name of the Hermes Agent race harness (ADR-0123). Declared here, not in hermes-harness.ts,
+ *  so the light golden loop can name it without importing the harness. */
+export const HERMES_HARNESS = "hermes";
+
+/** `replay.hermes` (ADR-0123): the optional third race harness, Hermes Agent in a container, on the operator's API
+ *  credits only. Off by default; it runs only in the weekly `hermes-race` loop or a batch that names `hermes`. */
+export interface HermesCfg {
+  enabled: boolean;
+  /** The Docker CLI: a name on PATH or an absolute path. */
+  docker: string;
+  /** The local race image (built from tools/replay/hermes/Dockerfile, base pinned by digest); never pulled. */
+  image: string;
+  /** The weekly race cadence (the `hermes-race` loop). */
+  cron: string;
+  /** Tokens Hermes runs may spend in 7 days (summed from their replay runs); 0 = every run is refused. */
+  weekTokens: number;
+  /** The wall-clock bound of one run; the containers are removed after it. */
+  timeoutMinutes: number;
+  /** A model alias Neo's profile uses (`sonnet`, `opus`) → the full model id the API takes. No defaults. */
+  models: Record<string, string>;
+  /** The Hermes toolsets the agent gets (`hermes chat -t`); web, browser and the chat-app tools stay off. */
+  toolsets: string[];
+  /** `host:port` the egress proxy tunnels to; nothing else is reachable. */
+  egressAllow: string[];
+  memoryMb: number;
+  pids: number;
+  cpus: number;
+  /** `--max-turns`; 0 = Hermes's own default. */
+  maxTurns: number;
+}
+
+export const HERMES_DEFAULTS: Readonly<Omit<HermesCfg, "models" | "toolsets" | "egressAllow">> & { toolsets: readonly string[]; egressAllow: readonly string[] } = {
+  enabled: false, docker: "docker", image: "neo-hermes-race:v0.23.2", cron: "45 3 * * 0", weekTokens: 0, timeoutMinutes: 60,
+  toolsets: ["terminal", "file", "code_execution", "todo", "delegation"], egressAllow: ["api.anthropic.com:443"],
+  memoryMb: 4096, pids: 512, cpus: 2, maxTurns: 0,
+};
+
+const TOOLSET = /^[a-z][a-z0-9_]*$/;
+const HOST_PORT = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:[0-9]{1,5}$/;
+
+export function readHermesCfg(raw: unknown): HermesCfg {
+  const r = obj(raw);
+  const models: Record<string, string> = {};
+  for (const [alias, id] of Object.entries(obj(r.models))) {
+    if (typeof id === "string" && /^[A-Za-z0-9._:-]+$/.test(id.trim())) models[alias] = id.trim();
+  }
+  const toolsets = Array.isArray(r.toolsets) ? r.toolsets.filter((t): t is string => typeof t === "string" && TOOLSET.test(t)) : [...HERMES_DEFAULTS.toolsets];
+  const egress = Array.isArray(r.egressAllow) ? r.egressAllow.filter((h): h is string => typeof h === "string" && HOST_PORT.test(h.toLowerCase())).map((h) => h.toLowerCase()) : [...HERMES_DEFAULTS.egressAllow];
+  return {
+    enabled: bool(r.enabled, HERMES_DEFAULTS.enabled),
+    docker: str(r.docker, HERMES_DEFAULTS.docker),
+    image: str(r.image, HERMES_DEFAULTS.image),
+    cron: str(r.cron, HERMES_DEFAULTS.cron),
+    weekTokens: nonNegCount(r.weekTokens, HERMES_DEFAULTS.weekTokens),
+    timeoutMinutes: posInt(r.timeoutMinutes, HERMES_DEFAULTS.timeoutMinutes),
+    models,
+    toolsets: toolsets.length ? [...new Set(toolsets)] : [...HERMES_DEFAULTS.toolsets],
+    egressAllow: egress.length ? [...new Set(egress)] : [...HERMES_DEFAULTS.egressAllow],
+    memoryMb: posInt(r.memoryMb, HERMES_DEFAULTS.memoryMb),
+    pids: posInt(r.pids, HERMES_DEFAULTS.pids),
+    cpus: posInt(r.cpus, HERMES_DEFAULTS.cpus),
+    maxTurns: nonNegCount(r.maxTurns, HERMES_DEFAULTS.maxTurns),
+  };
+}
+
 export interface ReplayCfg {
   enabled: boolean;
   /** Absolute. */
@@ -354,6 +419,8 @@ export interface ReplayCfg {
   candidates: Record<string, Record<string, unknown>>;
   /** The plain Claude Code baseline (ADR-0116). */
   claudeCode: ClaudeCodeCfg;
+  /** The Hermes Agent race harness (ADR-0123). */
+  hermes: HermesCfg;
 }
 
 export function readReplayCfg(raw: unknown): ReplayCfg {
@@ -369,6 +436,7 @@ export function readReplayCfg(raw: unknown): ReplayCfg {
     golden: readGoldenCfg(r.golden),
     candidates,
     claudeCode: readClaudeCodeCfg(r.claudeCode),
+    hermes: readHermesCfg(r.hermes),
   };
 }
 

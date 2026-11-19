@@ -129,7 +129,7 @@ import { createBackupSchedule } from "./engine/backup/schedule";
 import { bootArchive, bootReplay, bootSpend, createDailyPrune, harnessCfgHash, taskFactsOf, type EfficiencyWiring } from "./engine/efficiency-boot";
 import { CONTEXT_DEFAULTS, readTranscriptsCfg, type TranscriptsCfg } from "./engine/efficiency-cfg";
 import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
-import { readReplayCfg } from "./engine/efficiency-cfg";
+import { HERMES_HARNESS, readReplayCfg } from "./engine/efficiency-cfg";
 import { createReplayRunner, type ReplayRunner } from "./engine/replay-runner";
 import type { GoldenGateDeps } from "./engine/golden-loop";
 import { goldenRunnerWiring } from "./engine/golden-wiring";
@@ -831,6 +831,8 @@ async function main(): Promise<void> {
       if (candidate === undefined) return { sha: thisBoot?.headSha ?? "unknown", cfgHash: harnessCfgHash(cfg as unknown as Record<string, unknown>) };
       // The plain Claude Code baseline (ADR-0116) is keyed by the same harness the runner records.
       if (candidate === CLAUDE_CODE_HARNESS) return goldenLate.wiring?.claudeCode.harness() ?? { error: "the claude-code harness is not available" };
+      // The Hermes race harness (ADR-0123), the same way.
+      if (candidate === HERMES_HARNESS) return goldenLate.wiring?.hermes.harness() ?? { error: "the hermes harness is not available" };
       const c = goldenLate.wiring?.forCandidate(candidate) ?? { error: "candidate harnesses are not available" };
       return "error" in c ? c : c.harness();
     },
@@ -1156,6 +1158,7 @@ async function main(): Promise<void> {
     golden: goldenWiring.golden,
     forCandidate: goldenWiring.forCandidate,
     claudeCode: goldenWiring.claudeCode,
+    hermes: goldenWiring.hermes,
   });
   goldenLate.runner = replayRunner;
   goldenLate.wiring = goldenWiring;

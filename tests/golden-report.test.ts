@@ -1,6 +1,6 @@
 // ADR-0114 T11: golden report and compare on fixtures (spec §10, G10-G11).
 import { test, expect, describe } from "bun:test";
-import { compareHarnesses, goldenReport, renderGolden } from "../src/engine/golden-report";
+import { compareHarnesses, goldenReport, harnessName, renderGolden } from "../src/engine/golden-report";
 import { harnessKey, parseComparisonId, type GoldenEntry } from "../src/engine/golden";
 import type { ReplayRun } from "../src/engine/ledger";
 
@@ -103,5 +103,18 @@ describe("golden report", () => {
     // One race line per harness per size and per total.
     expect(race.split("\n").filter((l) => l.includes("plain Claude Code")).length).toBe(3);
     expect(text.replace(/⁦[^⁩]*⁩/g, "").replaceAll("3 of 3", "")).not.toMatch(/\d/);
+  });
+
+  test("the weekly race (ADR-0123): a third column for Hermes Agent only when Hermes runs exist", () => {
+    const entries = [gEntry(1, "quick")];
+    const CC = "cc-2_1_328", HM = "hermes-0_23_2";
+    const two = [gRun(1, H1, "pass", 100), gRun(1, CC, "fail", 50)];
+    const without = renderGolden(goldenReport(entries, two));
+    expect(without).not.toContain("Hermes");
+    const text = renderGolden(goldenReport(entries, [...two, gRun(1, HM, "pass", 70)]));
+    const race = text.slice(text.indexOf("Race"), text.indexOf("Harness "));
+    for (const who of ["Neo", "plain Claude Code", "Hermes Agent"]) expect(race.split("\n").filter((l) => l.includes(`· ${who} `)).length).toBe(2);
+    expect(harnessName(HM)).toBe("Hermes Agent");
+    expect(harnessName("abc123")).toBe("Neo");
   });
 });
