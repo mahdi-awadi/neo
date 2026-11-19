@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# neo change gate (ADR-0114, spec section 11): a change to a watched worker surface needs a replay comparison
+# or an exemption trailer. Watched surfaces: tools/change-gate/surfaces.json. Not installed by tools/security.
+repo="$(git rev-parse --show-toplevel)"
+exec bun --no-env-file "$repo/tools/change-gate.ts" msg "$1"

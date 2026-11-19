@@ -1,0 +1,9 @@
+[
+  { "name": "standing-rules", "globs": ["src/engine/standing-rules.ts"] },
+  { "name": "worker-profile and model resolver", "globs": ["src/engine/worker-profile.ts", "src/engine/model-resolver.ts"] },
+  { "name": "skill sets", "globs": ["src/engine/skill-set.ts", "src/engine/tool-skills.ts"] },
+  { "name": "worker tool lists", "globs": ["src/engine/session-runner.ts"], "lines": "allowedTools|disallowedTools" },
+  { "name": "context policy", "globs": ["src/engine/context-policy.ts"] },
+  { "name": "workerContext defaults", "globs": ["src/config.ts"], "lines": "workerContext|DEFAULT_WORKER_CONTEXT" },
+  { "name": "SDK version", "globs": ["package.json"], "lines": "claude-agent-sdk|codex-sdk" }
+]
