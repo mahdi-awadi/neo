@@ -113,6 +113,7 @@ const CLASS: Record<string, AttentionClass> = {
   usage_model_week: "needs_you", // a model's weekly window is high
   usage_fork_context: "housekeeping", // a fork started big: a finding to learn from
   usage_session_burn: "housekeeping", // one session burnt a lot in an hour
+  usage_cache_write: "housekeeping", // a run wrote much of its input to the cache (plan P2 2.12)
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   trace_pattern: "housekeeping", // a proposed order from the weekly trace review (plan v2 L.6): → todo when you want it
   skill_promoted: "housekeeping", // a one-project skill the golden set proved went live (plan v2 L.2, D10 a): the brief line

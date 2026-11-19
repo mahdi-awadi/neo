@@ -57,7 +57,7 @@ export async function requestMemoryTidy(ledger: Pick<Ledger, "setMeta">, project
 
 /** The usage alert kinds (ADR-0113, spec §5 0.3). Their own list, like MEMORY_KINDS: snooze or dismiss only, no brief. Off unless
  *  `usage.alerts.enabled`. */
-export const USAGE_KINDS = ["usage_pace_projected", "usage_model_week", "usage_fork_context", "usage_session_burn"] as const;
+export const USAGE_KINDS = ["usage_pace_projected", "usage_model_week", "usage_fork_context", "usage_session_burn", "usage_cache_write"] as const;
 export type UsageKind = (typeof USAGE_KINDS)[number];
 
 /** The meter's findings, from its ledger meta (`usage.meter.findings`); a missing or malformed value gives none. */
@@ -387,6 +387,26 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
           title: fork ? `a fork in ${f.project} started with ${tokens(f.value)} tokens of context` : `session in ${f.project} used ${tokens(f.value)} tokens in one hour`,
           facts: { project: f.project, tokens: tokens(f.value), since: f.at },
         });
+      }
+    }
+    // Plan P2 2.12: a run whose cache writes pass `cacheWriteShare` of its input side, over the finding window. One item per
+    // run key; a run under `cacheWriteMinTokens` never counts (its first call is nearly all writes). 0 = off.
+    if (alerts.cacheWriteShare > 0) {
+      const runs = faults.guard("attention.engine.usage.cache", () => deps.ledger.spendCacheByRun(now - alerts.findingHours * HOUR, now));
+      if (runs === undefined) failed.add("usage_cache_write");
+      else {
+        const tokens = (n: number): string => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : `${Math.round(n / 1e3)}k`);
+        for (const r of runs) {
+          if (r.inputSide < alerts.cacheWriteMinTokens) continue;
+          const s = r.cacheWrite / r.inputSide;
+          if (s < alerts.cacheWriteShare) continue;
+          const project = r.project ?? "neo";
+          draft({
+            ...neo, kind: "usage_cache_write", key: r.runKey,
+            title: `a run in ${project} wrote ${pct(s)} of its input to the cache (${tokens(r.cacheWrite)} of ${tokens(r.inputSide)} tokens)`,
+            facts: { project, share: pct(s), tokens: tokens(r.cacheWrite), since: r.at },
+          });
+        }
       }
     }
   }

@@ -132,6 +132,7 @@ const USAGE_ACTIONS: Record<string, AttentionAction[]> = {
   usage_model_week: ["snooze", "dismiss"],
   usage_fork_context: ["snooze", "dismiss"],
   usage_session_burn: ["snooze", "dismiss"],
+  usage_cache_write: ["snooze", "dismiss"],
 };
 /** The proposal kinds' taps (W7 §9.7, §10): apply, reject or snooze. No → todo: Apply is the action itself. */
 const PROPOSAL_ACTIONS: Record<string, AttentionAction[]> = {
