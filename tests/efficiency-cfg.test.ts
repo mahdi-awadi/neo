@@ -97,6 +97,11 @@ test("subagents: caps, 0 = none, bad keeps 0, partial merges per agent", () => {
   expect(readSubagentsCfg({ implementer: { maxTurns: 5 } }).implementer).toEqual({ maxTurns: 5, autoCompactWindow: 0 });
 });
 
+test("subagents.<name>.denyAgent (plan P2 2.6): set only when exactly true", () => {
+  expect(readSubagentsCfg({ implementer: { denyAgent: true, maxTurns: 30 } }).implementer).toEqual({ maxTurns: 30, autoCompactWindow: 0, denyAgent: true });
+  for (const bad of [false, "yes", 1, null]) expect("denyAgent" in readSubagentsCfg({ implementer: { denyAgent: bad } }).implementer).toBe(false);
+});
+
 test("docsAudit: good kept, bad keeps default, 0 = none for the caps", () => {
   const d = readDocsAuditCfg({ claudeMdMaxLines: 150, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });
   expect(d).toMatchObject({ claudeMdMaxLines: 150, adrDir: "adr", rulesDir: "rules", checkLinks: false, lookbackHours: 48, maxFiles: 500, maxFileBytes: 0 });

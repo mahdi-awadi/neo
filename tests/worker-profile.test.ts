@@ -510,3 +510,36 @@ test("2.7: a Codex run never gets denyTools (the field is Claude-only)", () => {
   const d = profileDeps(codex, "dispatch");
   if (d.provider === "codex") expect(d.disallowedTools).toBeUndefined();
 });
+
+// ---- Plan P2 2.6: implementer limits ----
+import { agentCaps } from "../src/engine/agent-teams";
+
+test("2.6: agentCaps turns denyAgent into a definition that cannot start helpers; unset adds nothing", () => {
+  expect(agentCaps({ maxTurns: 0, autoCompactWindow: 0 })).toEqual({});
+  expect(agentCaps({ maxTurns: 0, autoCompactWindow: 0, denyAgent: true })).toEqual({ disallowedTools: ["Agent", "Task"] });
+});
+
+test("2.6: subagents.implementer.denyAgent removes the implementer's Agent tool; the planner keeps its own", () => {
+  const subagents = {
+    planner: { maxTurns: 0, autoCompactWindow: 0 }, implementer: { maxTurns: 0, autoCompactWindow: 0, denyAgent: true },
+    backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
+  };
+  const d = profileDeps({ ...cfg, subagents }, "dispatch");
+  expect(d.agents!.implementer.disallowedTools).toEqual(["Agent", "Task"]);
+  expect(d.agents!.planner.disallowedTools).toBeUndefined();
+  expect(profileDeps(cfg, "dispatch").agents!.implementer.disallowedTools).toBeUndefined();
+});
+
+test("2.6: with a turn cap the implementer is told to return what is still open; without one its prompt is unchanged", () => {
+  expect(profileDeps(cfg, "dispatch").agents!.implementer.prompt).toBe(implementerPrompt());
+  const subagents = {
+    planner: { maxTurns: 0, autoCompactWindow: 0 }, implementer: { maxTurns: 40, autoCompactWindow: 0 },
+    backend: { maxTurns: 0, autoCompactWindow: 0 }, frontend: { maxTurns: 0, autoCompactWindow: 0 },
+  };
+  const p = profileDeps({ ...cfg, subagents }, "dispatch").agents!.implementer.prompt;
+  expect(p).toBe(implementerPrompt({ maxTurns: 40 }));
+  expect(p).toContain("at most 40 turns");
+  expect(p).toContain("what is still open");
+  expect(p.endsWith(RETURN_CONTRACT)).toBe(true);
+  expect(implementerPrompt({ maxTurns: 0 })).toBe(implementerPrompt());
+});

@@ -133,6 +133,8 @@ export interface SubagentCaps {
   maxTurns: number;
   /** 0 = none. */
   autoCompactWindow: number;
+  /** Plan P2 2.6: the helper may not start helpers of its own (no `Agent`/`Task`). Present only when true. */
+  denyAgent?: boolean;
 }
 
 export type SubagentsCfg = Record<SubagentName, SubagentCaps>;
@@ -141,7 +143,7 @@ export function readSubagentsCfg(raw: unknown): SubagentsCfg {
   const r = obj(raw);
   const one = (v: unknown): SubagentCaps => {
     const o = obj(v);
-    return { maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0) };
+    return { maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0), ...(o.denyAgent === true ? { denyAgent: true } : {}) };
   };
   return { planner: one(r.planner), implementer: one(r.implementer), backend: one(r.backend), frontend: one(r.frontend) };
 }

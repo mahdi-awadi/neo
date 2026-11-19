@@ -76,14 +76,20 @@ export function plannerPrompt(): string {
   ].join("\n");
 }
 
-/** The `implementer` subagent's own instructions (ADR-0083; its model and effort come from config `implementer`). */
-export function implementerPrompt(): string {
+/** The `implementer` subagent's own instructions (ADR-0083; its model and effort come from config `implementer`).
+ *  With a turn cap (`subagents.implementer.maxTurns` > 0, plan P2 2.6) it is told the cap and to return what is
+ *  still open before it runs out; with none the text is unchanged. */
+export function implementerPrompt(opts?: { maxTurns?: number }): string {
+  const cap = opts?.maxTurns && opts.maxTurns > 0
+    ? [`You have at most ${opts.maxTurns} turns. Before you reach that, stop and return what is done and what is still open, so the lead can hand on the rest.`]
+    : [];
   return [
     "You are the implementer: the lead hands you ONE small build step. Do exactly that step, nothing more.",
     "Read only the files the step needs. Reuse the existing code and the project's conventions (its CLAUDE.md and rule files).",
     "Test first: write the failing test, then the code, then run the typecheck and the tests near the change.",
     QUALITY_RULE,
     "Do not commit, push or publish; the lead verifies and commits. Do not widen the scope: if the step is wrong or blocked, stop and say why.",
+    ...cap,
     "Return a short report: the files changed, the tests you ran and their result, anything left open.",
     RETURN_CONTRACT,
   ].join("\n");
