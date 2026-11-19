@@ -6,8 +6,9 @@
 **Goal:** a big order costs much less, with the same result. The first target is the planner helper, which spent
 most of the tokens of the most expensive orders of the week.
 
-**Architecture:** a guard stops a helper that runs in a compaction loop and makes it return what is open. The lead
-then plans in sections, and searches go to cheap searcher helpers. A tool shows the cost anatomy of any order, so
+**Architecture:** a helper watch reads the transcript of each running helper (calls, compactions, tokens). A guard
+stops a helper after 2 compactions and makes it return what is open. The lead then plans in sections, and
+searches go to cheap searcher helpers. A tool shows the cost anatomy of any order, so
 each later cut starts from a measurement. Each change of worker behaviour sits behind a knob and goes through a
 canary (wave 0 T8).
 
@@ -31,45 +32,52 @@ Evidence: [`cost-anatomy-1437.md`](../../research/2026-11-19-v3/cost-anatomy-143
 
 ## Review focus
 
-1. The guard stops a helper that works well and long. Expected: the cap acts only above 300 calls or after 2
-   compactions; in the week of 12 to 19 Nov only 6 helper runs passed 300 calls. Test in E1.
+1. The guard stops a helper that works well and long. Expected: it acts only after 2 compactions. In the week of
+   12 to 19 Nov, 12 of 280 helper runs compacted at all, and 7 had 3 or more compactions. Test in E1.
 2. A stopped planner loses its work. Expected: the prompt tells it to save to the plan file before the cap, and
    the lead gets "what is open". Probe and test in E1.
-3. The lead calls a new planner for ever. Expected: the canary counts planner runs for each order and the order
-   budget card of E5 fires. Tests in E1 and E5.
+3. The lead calls a new planner for ever. Expected: the canary counts planner runs for each order, and the order
+   budget card of E5 fires from live helper numbers. Tests in E1 and E5.
 4. The advisor is switched off for the lead by mistake. Expected: only helper definitions change. Test in E3.
 5. A budget card stops an order without your tap. Expected: the order continues unless you tap Stop. Test in E5.
 
 ---
 
-### E1 — The planner guard (standard) · behind knobs · evidence E2 · D15 · reload: yes
+### E1 — The helper watch and the compaction guard (standard) · behind knobs · evidence E2 · D15 · reload: yes
 
-- [ ] **Goal:** a helper never runs in a compaction loop. It saves its work and returns what is open.
-- **Facts:** the planner of #1437 made 2,087 calls in one run and compacted 117 times. `plannerPrompt()` has no
-  sentence about a turn limit (`standing-rules.ts:82-95`); `implementerPrompt({ maxTurns })` has one. The planner
-  definition takes its limits from `agentCaps(cfg.subagents?.planner)` (`worker-profile.ts:193`). `subagents.planner.maxTurns`
-  is 0. The `PreCompact` hook is wired for the main session only (`session-runner.ts:865-870`, `:944-945`).
-- **Step 1, probe** (`tests/sdk-live/helper-limits.live.test.ts`): a) what the lead receives when a helper reaches
-  `maxTurns` (a toy helper with a cap of 2); b) whether `PreCompact` fires for a helper, and whether the hook input
-  names the helper; c) whether `PreToolUse` names the helper. Write the three answers into `docs/sdk-notes.md`.
-- **Step 2, the prompt:** `plannerPrompt({ maxTurns })`. With a cap above 0 it adds: "You have N tool rounds.
-  Before the last 10, save your work to the plan or spec file. Then return: what is done, what is open, and the
-  next section to write."
-- **Step 3, the compaction guard** (only when the probe shows that the hooks name the helper): count compactions
-  for each helper run. At `subagents.<name>.maxCompactions` the next tool call of that helper is denied with:
-  "Your context was compacted N times. Save your work now and return what is open." If the hooks do not name
-  the helper, this step is dropped and the turn cap is the guard.
-- **Step 4, the measure:** one event `helper_compaction` with the order, the helper type and the count. The
-  scorecard and the canary report (wave 0 T8) read it.
-- **Owns:** `src/engine/standing-rules.ts`, `src/engine/worker-profile.ts`, `src/engine/agent-teams.ts` (`agentCaps`),
-  `src/engine/session-runner.ts` (hooks), `src/engine/governor.ts` (the deny), `src/engine/efficiency-cfg.ts`,
-  `docs/sdk-notes.md`, `tests/token-diet-planner.test.ts`, `tests/sdk-live/helper-limits.live.test.ts`.
-- **Adds:** knob `subagents.<name>.maxCompactions` (default 0 = off). Values for the canary: `subagents.planner.maxTurns`
-  300 and `subagents.planner.maxCompactions` 2.
-- **Tests first:** `the planner prompt is byte for byte the same with a cap of 0`;
-  `the limit sentence names N when the cap is above 0`; `the guard denies after N compactions for that helper only`;
-  `the lead and other helpers are not denied`; `one event for each compaction`.
-- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/token-diet-*.test.ts tests/worker-profile*.test.ts tests/governor*.test.ts tests/brief-ceilings.test.ts`
+- [ ] **Goal:** the engine sees each running helper. A helper never runs in a compaction loop: after 2
+  compactions it saves its work and returns what is open.
+- **Facts (cost anatomy):** the planner runs of #1437 compacted 46, 117 and 57 times. The first compaction comes
+  after 11 to 46 calls, and one more about every 18 calls. A healthy planner run has a median of 87 calls, so a
+  turn limit alone cannot hold 2 compactions. `plannerPrompt()` has no sentence about a limit
+  (`standing-rules.ts:82-95`). The `PreToolUse` hook input names the helper (`agent_id`, `session-runner.ts:818`,
+  `:825`). A helper's transcript is `<session>/subagents/agent-<id>.jsonl`; it holds one `api-request` record for
+  each call and one `compact_boundary` record for each compaction. The spend book books a helper only when it returns.
+- **Step 1, probe** (`tests/sdk-live/helper-limits.live.test.ts`): a) the `agent_id` of the hook input is the id in
+  the transcript file name; b) what the lead receives when each tool call of a helper is denied, and when a helper
+  reaches `maxTurns` (a toy helper); c) whether a denied helper can still write one file before it returns. Write
+  the answers into `docs/sdk-notes.md`.
+- **Step 2, the helper watch:** new `src/engine/helper-watch.ts`. On a `PreToolUse` of a helper, at most once in
+  30 seconds for each helper, read the new bytes of its transcript and update `{ calls, compactions, tokens, lastAt }`.
+  `scanHelperChunk(text): { calls: number; compactions: number; tokens: number }` is pure. `helperStats(sessionId)`
+  returns the live numbers. The watch runs only when a knob that reads it is on.
+- **Step 3, the guard:** knob `subagents.<name>.maxCompactions` (default 0 = off; value for the canary: 2 for the
+  planner). When a helper reaches the limit, the engine denies its next tool calls, except one Write or Edit under
+  `docs/superpowers/`, with: "Your context was compacted N times. Save your work to the plan or spec file now.
+  Then return: what is done, what is open, and the next section to write." With the knob above 0, the planner
+  prompt carries the same rule in one sentence.
+- **Step 4, the measure:** one event `helper_compaction` for each compaction and one `helper_guard` for each stop,
+  with the order, the helper type and the counts. The scorecard and the canary report (wave 0 T8) read them.
+- **A second net:** `subagents.planner.maxTurns` 400 in the same canary bundle. It is not the guard.
+- **Owns:** new `src/engine/helper-watch.ts`, `src/engine/session-runner.ts` (the hook), `src/engine/governor.ts`
+  (the deny), `src/engine/standing-rules.ts`, `src/engine/worker-profile.ts`, `src/engine/efficiency-cfg.ts`,
+  `docs/sdk-notes.md`, `tests/helper-watch.test.ts`, `tests/token-diet-planner.test.ts`,
+  `tests/sdk-live/helper-limits.live.test.ts`.
+- **Tests first:** `scanHelperChunk counts calls, compactions and tokens of a fixture`;
+  `a half-written last line is read again on the next pass`; `the guard denies after 2 compactions for that helper only`;
+  `the lead and the other helpers are not denied`; `one Write under docs/superpowers/ is allowed after the stop`;
+  `the planner prompt is byte for byte the same with the knob at 0`; `no transcript is read with every knob off`.
+- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/helper-watch.test.ts tests/token-diet-*.test.ts tests/worker-profile*.test.ts tests/governor*.test.ts tests/brief-ceilings.test.ts`
 
 ### E2 — Plans in sections, searches by searchers (standard) · behind knobs · evidence E2 · D16 · reload: yes
 
@@ -131,8 +139,10 @@ Evidence: [`cost-anatomy-1437.md`](../../research/2026-11-19-v3/cost-anatomy-143
 ### E5 — An order budget with one card (standard) · E0 · reload: yes
 
 - [ ] **Goal:** you see an expensive order while it runs, with its cause, and you decide.
-- **Facts:** #1437 used 527M tokens in one day and raised no alert. The SDK's `maxBudgetUsd` stops helpers hard.
-  The spend book already has the list-price proxy for each order.
+- **Facts:** #1437 used 527M booked tokens in one day and raised no alert. The spend book books a helper only when
+  it returns: in the third run it showed 19M tokens while the planner had used more than 136M. The SDK's
+  `maxBudgetUsd` stops helpers hard. So the card adds the live helper numbers of E1 (`helperStats`) to the booked proxy.
+- **Depends:** E1 step 2.
 - **Owns:** new `src/engine/order-budget.ts`, `src/engine/spend-book.ts` (a read), `src/engine/attention-actions.ts`,
   both console locales, `src/config.ts`, `tests/order-budget.test.ts`.
 - **Adds:** knobs `budget.order.quickUsd`, `standardUsd`, `bigUsd` (default 0 = off; proposed 5, 25, 100). When an

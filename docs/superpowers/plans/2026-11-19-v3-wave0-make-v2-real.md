@@ -76,17 +76,25 @@ Evidence: [`docs/research/2026-11-19-v3/`](../../research/2026-11-19-v3/) (`d1-e
   `harnessSha` is the boot head (`daemon.ts:1170`). Since 12 Nov there were 8 boots on 8 heads. The rotation, the
   compare, the rule probation and the skill gate read the current key only (`golden-loop.ts:63-75`,
   `golden-report.ts:131-133`, `rule-probation.ts:27-38`).
-- **Design:** a harness lineage. At boot, read ledger meta `harness:lineage` = `{ id, head }`. If it is absent,
-  the id is the first 12 characters of the boot head. If it is present, run the change gate's range check from
-  `head` to the boot head. If no commit is flagged, keep the id and store the new head. If a commit is flagged, or
-  git cannot answer, the id is the first 12 characters of the boot head. The id replaces `harnessSha` in the key.
+- **Design:** a harness lineage. Ledger meta `harness:lineage` holds `{ id, head, sdk, cli }`. At boot:
+  1. If it is absent, the id is the first 12 characters of the boot head.
+  2. If the SDK version or the Claude CLI version differs from the stored one, the id is new.
+  3. Read each commit from `head` to the boot head. The id stays only when each commit that touches a watched
+     surface of the change gate carries `Replay-Exempt: behind-knob <key>`. A commit with `Replay-Compare`,
+     `removal` or `not-worker-behaviour` on a watched surface gives a new id. (The SDK update of 19 Nov carries
+     `not-worker-behaviour`.) If git cannot answer, the id is new.
+  The id replaces `harnessSha` in the key. The gate's verdict "not flagged" is not the test: a commit with a
+  comparison result passes the gate and does change behaviour.
 - **Owns:** new `src/engine/harness-lineage.ts`, `src/engine/golden.ts`, `src/daemon.ts` (the line that sets
   `harnessSha`), `tools/change-gate.ts` (its range check becomes one exported function), an amendment to
   `docs/adr/0114-*.md`, `tests/harness-lineage.test.ts`.
-- **Interface:** `harnessLineage(d: { getMeta, setMeta, bootHead: string, flagged(from: string, to: string): number | undefined }): string`.
-  `flagged` returns the count of flagged commits, or `undefined` when git cannot answer.
+- **Interface:** `harnessLineage(d: { getMeta, setMeta, bootHead: string, sdk: string, cli: string,
+  surfaceCommits(from: string, to: string): Array<{ sha: string; exempt?: "behind-knob" | "removal" | "not-worker-behaviour" }> | undefined }): string`.
+  `surfaceCommits` lists the commits that touch a watched surface, or returns `undefined` when git cannot answer.
 - **Tests first:** `first boot: the id comes from the head`; `docs-only commits between two boots keep the id`;
-  `an exempt behind-knob commit keeps the id`; `a flagged commit gives a new id`; `a missing commit gives a new id`.
+  `a behind-knob commit on a watched surface keeps the id`; `a commit with Replay-Compare gives a new id`;
+  `a not-worker-behaviour commit on a watched surface gives a new id`; `a new SDK version gives a new id`;
+  `a missing commit gives a new id`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/harness-lineage.test.ts tests/golden*.test.ts tests/change-gate*.test.ts`
 - **Depends:** T4 lands in the same reload. Without T4 an exempt commit can hide a knob that is on.
 
@@ -187,7 +195,12 @@ Evidence: [`docs/research/2026-11-19-v3/`](../../research/2026-11-19-v3/) (`d1-e
 - **Arm stats:** orders, ended ok, engine verdict (pass, fail, none), retries, your taps, doctor findings, handoff
   failures, compactions for each helper run, fresh input side plus output tokens (median), list-price proxy, minutes.
 - **Stop rule:** stop when the candidate has 3 or more failed verdicts or stuck findings above control at equal
-  count, or one governor or sandbox error class that control does not have. One card shows the numbers.
+  count, or one governor or sandbox error class that control does not have. One card shows the numbers. For a
+  project with no engine verdicts yet, the rule reads retries, your taps, doctor findings and handoff failures.
+- **What a canary shows:** `min_orders` (default 10 for each arm) is the count for the safety judgment. It is
+  not a sample size for a token test: the cost of big todos spreads too wide (spec section 3.1). The report
+  prints the token numbers with the words "not a controlled result". A bundle whose effect is a count
+  (compactions, planner calls) is judged by that count.
 - **Tests first:** `a customer order is never eligible`; `a replay run is never eligible`;
   `armFor is stable and near the share over 10,000 ids`; `a retry keeps the arm of the todo`;
   `a stopped rollout gives control to a new order`; `the stop rule fires at the limit and not before`;
@@ -201,17 +214,21 @@ Evidence: [`docs/research/2026-11-19-v3/`](../../research/2026-11-19-v3/) (`d1-e
 - **Owns:** new `tools/rollout.ts`, new `docs/rollouts/queue.json`, `docs/loops/rollout-conductor.json` (a script
   loop, zero tokens, off by default), `src/engine/rollout.ts`, `src/engine/golden-loop.ts` (the gate reads the next
   candidate from ledger meta `golden:next-candidate` before `replay.golden.candidate`), `tests/rollout-conductor.test.ts`.
-- **Steps of one pass:** 1) Read the first bundle of the queue that is not ended. 2) If its class is E3, ask for one
-  candidate pass on the fast tier and wait for "no new failure". 3) Write the draft and raise the card "start the
+- **Steps of one pass:** 1) Read the first bundle of the queue that is not ended. 2) If it needs E3, ask for one
+  candidate pass on the fast tier, and wait for "no new failure" and the paired token ratio. 3) Write the draft and raise the card "start the
   canary". 4) When each arm has `min_orders`, raise the card with the numbers and the rule-based advice: promote,
   stop or extend. 5) After "remove", open one todo in the neo project: delete the knob and its code.
-- **The first queue** (order by expected gain; each bundle names its class):
-  1. `planner-guard` (wave 2 E1), E2, projects all, size big.
-  2. `advisor-off-for-helpers` (wave 2 E3), E2.
-  3. `plan-sections-and-searchers` (wave 2 E2 with `subagents.searcher.enabled` and `leads.contextPack.enabled`), E2.
-  4. `small-reads-and-tools` (`workerToolOutput.reads`, `subagents.*.noSkills`, `workers.<path>.denyTools`, `briefs.waitRule`), E3 then E2.
-  5. `verified-done-observe` (`verify.mode` observe with the tester and the review vote), E0 for observe.
-  6. `learning` (`learn.skills.propose`, `learn.skills.gate`, `corrections.goldenCheck`, `learn.operatorModel.file`), E2.
+- **The first queue** (order by expected gain; each bundle names what judges it):
+  1. `planner-guard` (wave 2 E1): E2, judged by counts (compactions and planner calls for each helper run). All
+     projects, size big.
+  2. `plan-sections-and-searchers` (wave 2 E2, with `subagents.searcher.enabled` and `leads.contextPack.enabled`):
+     E2, judged by counts (planner calls for each plan task, search calls in Bash).
+  3. `advisor-off-for-helpers` (wave 2 E3): E3 for the token claim, then E2 for safety.
+  4. `small-reads-and-tools` (`workerToolOutput.reads`, `subagents.*.noSkills`, `workers.<path>.denyTools`,
+     `briefs.waitRule`): E3 for the token claim, then E2 for safety.
+  5. `verified-done-observe` (`verify.mode` observe with the tester and the review vote): E0.
+  6. `learning` (`learn.skills.propose`, `learn.skills.gate`, `corrections.goldenCheck`, `learn.operatorModel.file`):
+     E3 for the token claim, then E2 for safety.
 - **Tests first:** `a pass with an empty queue does nothing`; `an E3 bundle waits for its smoke`;
   `the card comes only when both arms have min_orders`; `"remove" opens exactly one todo`.
 

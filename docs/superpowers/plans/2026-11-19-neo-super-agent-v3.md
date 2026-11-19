@@ -29,7 +29,8 @@
    every restart, the pace guard has no number for most of the week, and one full comparison costs more than a
    week of the evaluation budget.
 2. **Most of the cost comes from one pattern.** In eticket-v3, the `planner` helper runs in a compaction loop.
-   One todo (#1437) used 527M tokens in one day. Its planner made 4,336 Opus calls and compacted 117 times in one run.
+   One todo (#1437) used more than 640M tokens on 19 Nov in three runs. Its planner helper made 1,252, 2,087 and 954
+   Opus calls and compacted 46, 117 and 57 times. The third run was still going when this plan was written.
 3. **Stalls come from state that lives only in memory.** Six kinds of hold have no automatic exit. One of them
    (a leaked claim) is invisible on every screen, so "tap retry" does nothing.
 
@@ -51,7 +52,7 @@ Most fixes of plan v2 went live on 19 Nov. These numbers do not show them yet. S
 | Golden runs / entries | weekly race table | 0 runs, 11 entries | D1 §6 |
 | Week percent seen by the meter | 100% of samples | missing in 159 of 170 samples | D2 §8 |
 | Tokens / list-price proxy | — | 1,898M / $1,012 (Opus 79%) | D2 §8 |
-| Largest order of the week | — | #1437: 527M tokens in one day (97% of that day) | cost anatomy |
+| Largest order of the week | — | #1437: 527M tokens booked in one day (97% of that day), and over 136M more not booked yet | cost anatomy |
 | Skills proposed and kept / work started by an outside event | 10 / live | 0 / 0 | D2 §8 |
 | Built features that are switched off | — | about 40 knobs | D2 §7 |
 
@@ -84,24 +85,37 @@ Most fixes of plan v2 went live on 19 Nov. These numbers do not show them yet. S
 |---|---|---|---|
 | E0 | Not worker behaviour (admission, alerts, screens, repair) | none | tests only, as plan v2 rule 1.4 says |
 | E1 | A check on recorded data (transcripts, diffs, ledger fixtures) | no tokens or few | reviewers, judges, the doctor, the optimizer |
-| E2 | A canary: a share of real own-work orders gets a bundle of knobs, with guard rails | no extra tokens | most knobs |
-| E3 | The golden fast tier, paired, with a shared baseline | about $15 for each bundle | smoke before a canary; knobs that a canary cannot judge |
+| E2 | A canary: a share of real own-work orders gets a bundle of knobs, with guard rails | no extra tokens | safety on real orders, and effects that are counts (compactions, calls, failed turns) |
+| E3 | The golden fast tier, paired, with a shared baseline | about $15 for each bundle on 4 entries | the token claim of a knob |
 | E4 | The full golden set and the race against plain Claude Code and Hermes | most of one week's budget | once a month |
 
+- **A canary does not measure a saving of 20% or 40%.** About 29 big todos end in a week, and their cost has a
+  wide spread (1.46 in log tokens; cost anatomy §4). With 14 todos in each arm, a token test finds only a change
+  of about 4.7 times in one week, and about 2.2 times in four weeks. A canary shows that a bundle does no harm,
+  and it measures effects that are counts. The token claim of a knob comes from the golden fast tier.
+- **The fast tier must grow.** With a spread of 0.3, a 20% change needs about 14 entries. A pass of 2 runs over
+  14 cheap entries costs about $56. So one or two bundles fit in a week of budget, and the first queue of 6
+  bundles takes about a month.
 - Two defects block all of this and come first (wave 0): the comparison key uses the commit the engine booted on
   (8 boots on 8 commits since 12 Nov, D1 §6), and the pace guard answers "no" when its newest sample is older
   than 3 hours or has no number (D1 §8). `usage.plan.read` was off, so samples had a number only above the warning level.
 
 ### 3.2 Cost: one pattern
 
-The lead of #1437 made 59 calls. Its 4 planner helpers made 4,336 calls on Opus 5.5 at 126k to 148k tokens of
-context for each call. The largest planner run got this brief: finish a partly written plan, tasks T4 to T12.
-It ran 7.1 hours and made 1,527 Bash calls (mostly `cd … && grep`). Its context reached about 165k, was compacted
-to about 85k, and filled again in about 18 calls. That happened 117 times.
+Todo #1437 had three runs on 19 Nov. In each run the lead gave the plan to one planner helper on Opus 5.5. The
+lead made 59 calls in all. The three planner runs made 1,252, 2,087 and 954 calls, at about 148k tokens of context
+for each call. The second run got this brief: finish a partly written plan, tasks T4 to T12. It ran 7.1 hours
+and made 1,527 Bash calls (mostly `cd … && grep`). Its context reached about 165k, was compacted to about 85k,
+and filled again in about 18 calls. That happened 117 times.
 
 In the last 7 days, 7 helper runs had 3 or more compactions. All 7 are planner runs in eticket-v3. The 5 most
 expensive orders of the week are all eticket-v3 big orders (834M tokens, 44% of the week). Three knobs that
-can cut this cost exist and are off (a planner turn limit, a lower planner effort, the searcher helper). A helper has no context policy, and the engine cannot see a helper compaction.
+can cut this cost exist and are off (a planner turn limit, a lower planner effort, the searcher helper).
+
+Two more facts shape the fix. A turn limit alone does not work: the first compaction comes after 11 to 46 calls
+and one more about every 18 calls, while a healthy planner run has a median of 87 calls. And the spend book books
+a helper's tokens only when the helper returns, so a running helper is invisible to every budget rule. In the
+third run of #1437 the ledger showed 19M tokens while the planner had used more than 136M.
 
 Other verified cost facts (R1): the advisor reads the whole transcript again on each call with no cache, and
 helpers inherit it. Anthropic's own test of a lead on Opus 5.5 with helpers on Sonnet 5.5 gave the same score for
@@ -243,7 +257,7 @@ Each has my recommended option first. "Go" with no other word means the recommen
 |---|---|---|---|
 | D13 | Evidence for a knob | (a) accept canary results from real orders, with guard rails and automatic stop, next to golden results | (b) golden runs only: about 2 knobs a week |
 | D14 | Evaluation budget | (a) 5% of the week in the list-price proxy (about $100), fast tier first | (b) token caps only, as now |
-| D15 | Planner guard | (a) build wave 2 task E1 first, then switch it on for all projects (it acts only above 300 calls) | (b) wait for the canary machinery |
+| D15 | Planner guard | (a) build wave 2 task E1 first (a helper returns after 2 compactions), then switch it on for all projects; in the week of 12 to 19 Nov it would have acted on 7 helper runs, all planner runs in eticket-v3 | (b) wait for the canary machinery |
 | D16 | Your rule "full rich plan" | (a) keep rich plans; cut their cost with sections, searchers and the guard | (b) also allow a lighter plan for standard-risk big orders when the measured result is equal |
 | D17 | The doctor | (a) observe for one week, then repair mode | (b) repair at once; (c) observe only |
 | D18 | The running build | (a) a pinned build folder; a promotion is your tap after a green suite | (b) keep running the working tree |
@@ -273,7 +287,8 @@ Each has my recommended option first. "Go" with no other word means the recommen
 | The A/A spread is known; the canary machinery is live; the doctor explains every wait over 10 minutes | 3 Dec | 0 waits with an unknown owner |
 | Queued → started p90 | 17 Dec | under 15 min, or one card with the cause and one action |
 | Your interventions for a stuck queue | 17 Dec | under 5 a week |
-| Tokens for a big eticket-v3 order (median) | 17 Dec | 40% less than in the week of 12–19 Nov |
+| Tokens for a big eticket-v3 order (median) | 17 Dec | an estimate: 40% under the median of 12–19 Nov (21.0M); a before-and-after number, not a controlled result (section 3.1) |
+| A running helper is visible to the budget rules | 3 Dec | live calls, compactions and tokens for each running helper |
 | Compactions for each helper run | 17 Dec | at most 2 |
 | Done orders with an engine verdict (neo and eticket-v3) | 17 Dec | 80%; at least one "verified" on neo |
 | The first table: Neo against plain Claude Code | 17 Dec | paired token ratio and "no new failure" on the fast tier |
@@ -309,6 +324,7 @@ These are leftovers of plan v2 under your order of 19 Nov:
 - The cause of the 0 of 12 verification passes on neo (the test step failed; flaky tests under load are likely).
 - What a lead receives when a helper reaches `maxTurns`, and whether the `PreCompact` hook fires for a helper.
 - The saving of the planner guard. The 40% target is an estimate from one order's anatomy.
+- Whether the spend book books all of a helper's tokens when the helper returns (checked on two orders only).
 - Speech quality for Iraqi Arabic and Sorani at any provider. No published error rate was found.
 - Whether a Fable advisor bills usage credits on this account, and the advisor's consult rate by role.
 - systemd behaviour for `KillMode=mixed` (read from the unit file and a code comment only).
