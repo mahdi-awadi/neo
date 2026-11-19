@@ -507,3 +507,74 @@ describe("failureBrief and failureSignature", () => {
     expect(failureSignature({ ...base([ev({})]), result: "pass" })).toBeUndefined();
   });
 });
+
+describe("verify: tester step and the done contract (ADR-0115 P1b T9)", () => {
+  const testerItem = { id: "a1", text: "the page shows Items", kind: "required-tester" as const, surface: "ui" as const, visible: true };
+  const testerCfg = { tester: { ...DEFAULT_VERIFY_CFG.tester, enabled: true } };
+  test("tester runs after reproduction, before review; skipped when a check failed", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness({ ...testerCfg, review: { ...DEFAULT_VERIFY_CFG.review, enabled: true, minSize: "quick" } });
+    const order: string[] = [];
+    const producers = {
+      reproduction: async () => { order.push("reproduction"); return { evidence: [{ kind: "reproduction" as const, name: "reproduced", source: "engine" as const, ok: true }] }; },
+      tester: async () => { order.push("tester"); return { evidence: [{ kind: "tester" as const, name: "a1", source: "engine" as const, ok: true, note: "pass — ok" }], acceptancePasses: ["a1"] }; },
+      review: async () => { order.push("review"); return { evidence: [{ kind: "review" as const, name: "review", source: "engine" as const, ok: true }] }; },
+    };
+    const v = await verify(input(r, h, { workKind: "bug", bug: true, acceptance: [testerItem] }), { ...h.deps, producers });
+    expect(order).toEqual(["reproduction", "tester", "review"]);
+    expect(v.required).toContain("tester");
+    expect(v.result).toBe("pass");
+    expect(v.acceptancePasses).toEqual(["a1"]);
+
+    clearVerifyCache();
+    order.length = 0;
+    const r2 = mkRepo([run("bad", "exit 1")]);
+    const failed = await verify(input(r2, h, { workKind: "feature", acceptance: [testerItem] }), { ...h.deps, producers });
+    expect(failed.result).toBe("fail");
+    expect(order).toEqual([]);
+  });
+  test("a tester fail fails the verification and names the item", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness(testerCfg);
+    const producers = { tester: async () => ({ evidence: [{ kind: "tester" as const, name: "a2", source: "engine" as const, ok: false, note: "fail — ar: phone mirrored" }] }) };
+    const v = await verify(input(r, h, { workKind: "ui", acceptance: [testerItem], evidenceInbox: undefined }), { ...h.deps, producers: { ...producers, captures: async () => ({ evidence: [] }) } });
+    expect(v.result).toBe("fail");
+    expect(v.reason).toBe("fail — ar: phone mirrored");
+  });
+  test("S7.6 contract required + agreed 0 + success claim → blocked with the reason, no worktree, cacheable", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    let made = 0;
+    const git = { ...h.deps.git, worktreeAdd: (...a: Parameters<VerifyGit["worktreeAdd"]>) => { made++; return h.deps.git.worktreeAdd(...a); } };
+    const claim = { status: "ready" as const, summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [] };
+    const v = await verify(input(r, h, { claim, doneContract: { required: true, agreed: 0 } }), { ...h.deps, git });
+    expect(v.result).toBe("blocked");
+    expect(v.reason).toBe("no acceptance items agreed before the first code edit");
+    expect(made).toBe(0);
+    clearVerifyCache();
+    const ok = await verify(input(r, h, { claim, doneContract: { required: true, agreed: 1 } }), { ...h.deps, git });
+    expect(ok.result).toBe("pass");
+    clearVerifyCache();
+    const notSuccess = await verify(input(r, h, { claim: { ...claim, status: "blocked" }, doneContract: { required: true, agreed: 0 } }), { ...h.deps, git });
+    expect(notSuccess.reason).not.toBe("no acceptance items agreed before the first code edit");
+  });
+  test("contract absent → today's result", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness();
+    const a = await verify(input(r, h), h.deps);
+    clearVerifyCache();
+    const b = await verify(input(r, h, { doneContract: { required: false, agreed: 0 } }), h.deps);
+    const strip = (v: typeof a) => ({ ...v, id: 0, startedAt: 0, endedAt: 0, evidence: v.evidence.map((e) => ({ ...e, durationMs: 0 })) });
+    expect(strip(b)).toEqual(strip(a));
+    expect(a.result).toBe("pass");
+  });
+  test("reviewFindings carried to the result", async () => {
+    const r = mkRepo([run("ok", "exit 0")]);
+    const h = harness({ review: { ...DEFAULT_VERIFY_CFG.review, enabled: true, minSize: "quick" } });
+    const f = { profile: "review" as const, pass: 0, kept: true, severity: "major", file: "src.ts", line: 1, text: "no test", norm: "no test", headSha: r.head };
+    const producers = { review: async () => ({ evidence: [{ kind: "review" as const, name: "review", source: "engine" as const, ok: false, note: "1 deficiency" }], reviewFindings: [f] }) };
+    const v = await verify(input(r, h, { workKind: "feature" }), { ...h.deps, producers });
+    expect(v.reviewFindings).toEqual([f]);
+    expect(h.rows[0].reviewFindings).toEqual([f]);
+  });
+});

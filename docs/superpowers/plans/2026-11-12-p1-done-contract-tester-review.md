@@ -139,7 +139,7 @@ items do not count toward the "no items, no ready" rule.
 **Checkpoint B:** tsc + full suite green, commit.
 
 ### T9 — Verify core: the tester step and the contract block (C)
-- [ ] **Goal:** spec §6: profile adds `tester`; `verify()` runs tester after reproduction and before review, only
+- [x] **Goal:** spec §6: profile adds `tester`; `verify()` runs tester after reproduction and before review, only
   when nothing failed; the contract rule blocks before any worktree; `ProducerOut.reviewFindings` and
   `Verification.reviewFindings` pass through (not stored by `verify`).
 - **Owns:** `src/engine/verify-profile.ts`, `src/engine/verify.ts`, `tests/verify-profile.test.ts`, `tests/verify.test.ts`.

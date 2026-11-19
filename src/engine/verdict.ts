@@ -65,6 +65,12 @@ export interface LintFinding { rule: LintRule; file: string; line?: number; deta
 export type VerificationTrigger = "settle" | "stop" | "stale" | "observe" | "reverify" | "revision" | "compat";
 export type VerificationResult = "pass" | "fail" | "blocked" | "unavailable";
 
+/** One reviewer deficiency as data (ADR-0115 1.9a); the hub stores it in `review_findings` after the verification. */
+export interface ReviewFindingOut {
+  profile: "review" | "review-vote" | "review-settle"; pass: number; kept: boolean;
+  severity: string; file?: string; line?: number; text: string; norm: string; headSha: string;
+}
+
 export interface Verification extends Binding {
   id?: number;
   orderId: string;
@@ -76,6 +82,8 @@ export interface Verification extends Binding {
   evidence: Evidence[];
   findings: LintFinding[];
   tokens?: RunTokens; // the reviewer's
+  /** ADR-0115: the review's findings, passed through to the hub (not a `verifications` column). */
+  reviewFindings?: ReviewFindingOut[];
   startedAt: number;
   endedAt: number;
 }

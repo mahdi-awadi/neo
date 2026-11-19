@@ -23,7 +23,7 @@ import { createDetachedWorktree, gitWrite, removeWorktree } from "./lane-worktre
 import type { LaneKind } from "./lanes";
 import type { OrderSize } from "./order-size";
 import { runCommandBaseEnv, type runCommand } from "./run-command";
-import type { Claim, Evidence, EvidenceKind, LintFinding, RequiredKind, Verification, VerificationResult, VerificationTrigger, WorkKind } from "./verdict";
+import type { Claim, Evidence, EvidenceKind, LintFinding, RequiredKind, ReviewFindingOut, Verification, VerificationResult, VerificationTrigger, WorkKind } from "./verdict";
 import type { TrailerSet } from "./trailers";
 import { lintDiff, parseDiff } from "./diff-lint";
 import type { ContractCtx, ContractText } from "./contracts";
@@ -66,6 +66,11 @@ export interface VerifyInput {
   contract?: ContractCtx;
   /** W6 §7.7: a change-set leg's order: `contract` evidence is required on top of the work kind's. */
   leg?: true;
+  /** ADR-0115 1.7 the done contract: `required` = the rule is on for this order (size at or above `acceptance.minSize`);
+   *  `agreed` = required items agreed before the first code edit (`agreedRequired`, late ones only with `lateCounts`). */
+  doneContract?: { required: boolean; agreed: number };
+  /** ADR-0115 1.8: the project's resolved tester switch; absent = `verify.tester.enabled`. */
+  tester?: boolean;
   /** W6 §7.6: a compatibility cell: only `contract` is required, only consumer-side checks for the cell's API run, after the frozen setup. */
   cell?: CellInput;
 }
@@ -126,6 +131,8 @@ export interface ProducerOut {
   acceptancePasses?: string[];
   /** Run by verify() only after an OVERALL pass (e.g. delete the capture inbox). */
   cleanup?: () => Awaitable<void>;
+  /** ADR-0115 1.9a: the review's structured findings (carried to the result; the hub stores them). */
+  reviewFindings?: ReviewFindingOut[];
 }
 export type EvidenceProducer = (ctx: ProducerCtx) => Promise<ProducerOut>;
 export type ProducerKind = Exclude<RequiredKind, "checks">;
@@ -298,7 +305,7 @@ export function clearVerifyCache(): void { cache.clear(); }
 // ---------------------------------------------------------------------------------------------------------
 // verify
 
-type Outcome = { result: VerificationResult; reason: string; cacheable?: true; tokens?: Verification["tokens"]; passes?: string[] };
+type Outcome = { result: VerificationResult; reason: string; cacheable?: true; tokens?: Verification["tokens"]; passes?: string[]; reviewFindings?: ReviewFindingOut[] };
 
 interface State {
   head?: string; required: RequiredKind[]; evidence: Evidence[]; findings: LintFinding[];
@@ -310,7 +317,9 @@ interface State {
 }
 
 const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "migration", "contract", "trailers"];
-const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction"];
+const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction", "tester"];
+/** ADR-0115 decision 4: the contract rule's reason (not worker-fixable in the same run: no follow-up). */
+export const NO_CONTRACT_REASON = "no acceptance items agreed before the first code edit";
 
 /** A verification plus the acceptance items it proved (§6.2 step 8). The ids are on the row's evidence too. */
 export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
@@ -345,6 +354,7 @@ export async function verify(i: VerifyInput, d: VerifyDeps): Promise<VerifyOutco
     ...(s.policyHash ? { policyHash: s.policyHash } : {}), envId: s.envId,
     ...(out.tokens ? { tokens: out.tokens } : {}),
     ...(out.passes?.length ? { acceptancePasses: out.passes } : {}),
+    ...(out.reviewFindings?.length ? { reviewFindings: out.reviewFindings } : {}),
     startedAt, endedAt: d.now(),
   };
   try {
@@ -378,7 +388,10 @@ function inputSigOf(i: VerifyInput, fingerprint: string): string {
   // W6: a leg needs more evidence; its contract context decides sided checks (env, base and contract hashes).
   const leg = i.leg ? "\0leg" : "";
   const contract = i.contract ? `\0contract:${sha256(JSON.stringify(i.contract))}` : "";
-  return sha256(JSON.stringify(i.claim ?? null) + "\0" + fingerprint + bug + cause + trailers + revision + leg + contract).slice(0, 24);
+  // ADR-0115: the done contract and the tester switch join only when set (items added late can change the count).
+  const done = i.doneContract ? `\0done:${i.doneContract.required ? 1 : 0}:${i.doneContract.agreed}` : "";
+  const tester = i.tester !== undefined ? `\0tester:${i.tester ? 1 : 0}` : "";
+  return sha256(JSON.stringify(i.claim ?? null) + "\0" + fingerprint + bug + cause + trailers + revision + leg + contract + done + tester).slice(0, 24);
 }
 
 async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
@@ -413,6 +426,8 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     workKind: i.workKind, size: i.size, claim: i.claim?.status ?? "ready", ...(i.laneKind ? { laneKind: i.laneKind } : {}),
     touched, ...(policy ? { policy } : {}), heldOutAvailable: d.heldOutAvailable?.(i.project) ?? false,
     autoItems: i.acceptance.filter((a) => a.kind === "required-auto").length, cfg,
+    ...(i.acceptance.some((a) => a.kind === "required-tester") ? { testerItems: i.acceptance.filter((a) => a.kind === "required-tester").length } : {}),
+    ...(i.tester !== undefined ? { tester: i.tester } : {}),
     ...(i.bug !== undefined ? { bug: i.bug } : {}),
     ...(i.trailers ? { trailers: true } : {}),
     ...(i.revision ? { revision: true } : {}),
@@ -427,6 +442,9 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     historyRewritten,
   }));
   if (s.required.length === 0) return { result: "pass", reason: "no change to verify" };
+  // ADR-0115 decision 4: a success claim with the contract rule on needs an agreed item. Before any worktree.
+  const success = i.claim?.status === "ready" || i.claim?.status === "no_change_needed";
+  if (i.doneContract?.required && success && i.doneContract.agreed <= 0) return { result: "blocked", reason: NO_CONTRACT_REASON, cacheable: true };
 
   // 4. The policy.
   if (s.required.some((k) => NEEDS_POLICY.includes(k))) {
@@ -553,6 +571,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   let missing: string | undefined;
   let producerBlocked: string | undefined;
   const passes: string[] = [];
+  const reviewFindings: ReviewFindingOut[] = [];
   const ctx = (): ProducerCtx => ({
     input: i, cfg, head, baseSha: base, ...(wt ? { worktree: wt } : {}), ...(policy ? { policy } : {}),
     touched, diff, findings: s.findings, evidence: s.evidence, exec, execOut, prepare, registerWorktree, release,
@@ -564,6 +583,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     s.evidence.push(...o.evidence);
     if (o.tokens) tokens = o.tokens;
     if (o.acceptancePasses) passes.push(...o.acceptancePasses);
+    if (o.reviewFindings?.length) reviewFindings.push(...o.reviewFindings);
     if (o.cleanup) s.cleanups.push(o.cleanup);
     if (o.blocked) producerBlocked ??= o.blocked;
     // A producer that ran out of the total time budget is edge 20 (blocked / fail below), never `unavailable`.
@@ -580,13 +600,21 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
     const u = await runProducer("reproduction");
     if (u) return unavailable(u);
   }
+  // ADR-0115 1.8: the tester checks the running app after the reproduction and before the review, only when nothing failed.
+  if (s.required.includes("tester") && !failedSoFar() && !missing && !producerBlocked) {
+    const u = await runProducer("tester");
+    if (u) return unavailable(u);
+  }
   if (s.required.includes("review") && !failedSoFar() && !missing && !producerBlocked) {
     const u = await runProducer("review");
-    if (u) return unavailable(u);
+    if (u) return { ...unavailable(u), ...(reviewFindings.length ? { reviewFindings } : {}) };
   }
 
   // 14. Result.
-  const withPasses = <T extends Outcome>(o: T): T => (passes.length ? { ...o, passes } : o);
+  const withPasses = <T extends Outcome>(o: T): T => {
+    const p = passes.length ? { ...o, passes } : o;
+    return reviewFindings.length ? { ...p, reviewFindings } : p;
+  };
   const BUDGET = BUDGET_NOTE;
   const engineSide = s.evidence.find((e) => isEngineSide(e) && e.note !== BUDGET);
   if (engineSide) return { ...unavailable(`${engineSide.name}: ${engineSide.note?.replace(/^(unavailable|skipped): /, "") ?? "engine failure"}`), ...(tokens ? { tokens } : {}) };

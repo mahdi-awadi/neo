@@ -178,3 +178,15 @@ describe("requiredEvidence with revision (W5 T18, AC I.1)", () => {
     expect(req({ workKind: "chore", revision: true, touched: [], policy: policy() })).toEqual(["checks"]);
   });
 });
+
+describe("tester (ADR-0115 P1b T9)", () => {
+  const on = { ...DEFAULT_VERIFY_CFG, tester: { ...DEFAULT_VERIFY_CFG.tester, enabled: true } };
+  test("tester required only with tester items and the knob", () => {
+    expect(req({ workKind: "ui", testerItems: 2, cfg: on, policy: policy() })).toContain("tester");
+    expect(req({ workKind: "ui", testerItems: 0, cfg: on, policy: policy() })).not.toContain("tester");
+    expect(req({ workKind: "ui", testerItems: 2, policy: policy() })).not.toContain("tester"); // knob off (default)
+    expect(req({ workKind: "ui", testerItems: 2, tester: true, policy: policy() })).toContain("tester"); // project knob wins
+    expect(req({ workKind: "ui", testerItems: 2, tester: false, cfg: on, policy: policy() })).not.toContain("tester");
+    expect(req({ workKind: "ui", policy: policy() })).toEqual(req({ workKind: "ui", testerItems: 0, policy: policy() }));
+  });
+});

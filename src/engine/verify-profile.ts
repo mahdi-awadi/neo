@@ -32,6 +32,10 @@ export interface ProfileInput {
   /** W6 §7.6: a compatibility cell proves `contract` only. */
   cell?: boolean;
   policy?: ProfilePolicy; heldOutAvailable: boolean; autoItems: number; cfg: VerifyCfg;
+  /** ADR-0115: the order's `required-tester` items; with the tester on they need `tester` evidence. */
+  testerItems?: number;
+  /** The project's resolved tester switch (`testerFor`); absent = `cfg.tester.enabled`. */
+  tester?: boolean;
 }
 
 /** True when `path` matches at least one glob. A malformed glob matches nothing (fail closed to "not a docs/test path"). */
@@ -118,5 +122,7 @@ function baseEvidence(i: ProfileInput): RequiredKind[] {
   if (i.trailers === true && declared !== "investigate") req.add("trailers");
   // Step 5: required-auto acceptance items.
   if (i.autoItems > 0) req.add("acceptance");
+  // ADR-0115 1.8: required-tester items, checked in the running app, when the tester is on.
+  if ((i.testerItems ?? 0) > 0 && (i.tester ?? i.cfg.tester.enabled)) req.add("tester");
   return [...req].sort();
 }
