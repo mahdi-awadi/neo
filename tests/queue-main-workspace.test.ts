@@ -439,7 +439,7 @@ const settled=async(q:{finalized():number},n:number)=>{for(let i=0;i<80&&q.final
 test('Q.4: an eligible order runs two attempts in two worktrees; the verified sibling lands alone, attempt 1 is discarded and removed',async()=>{
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
- await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big'},q.deps,1);
+ await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big',planId:7},q.deps,1);
  for(let i=0;i<40&&q.runs.length<2;i++)await turn();
  expect(q.runs).toHaveLength(2);
  const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
@@ -471,7 +471,7 @@ test('Q.4: an eligible order runs two attempts in two worktrees; the verified si
 test('Q.4: two verified attempts: attempt 1 kept on a full tie, it lands, the sibling is discarded',async()=>{
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
- await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big'},q.deps,1);
+ await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big',planId:7},q.deps,1);
  for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);
  const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
  for(const r of q.runs)verdicts.set(r.orderId,'ready');
@@ -488,7 +488,7 @@ test('Q.4: off (absent seam, or enabled false) is the same single run: no siblin
   const f=controllerFixture(),q=queueFixture(f,()=>{},extra);
   try{installFixtureRuntime(f,q);landingCheckout(f);
   let reads=0;const seam=extra.bestOfN;if(seam)extra.bestOfN=()=>{reads++;return seam();};
-  await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big'},q.deps,1);
+  await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big',planId:7},q.deps,1);
   for(let i=0;i<20;i++)await turn();
   const runs=q.runs.length;q.runs[0]?.done({ok:true,sessionId:'only',summary:'done',costUsd:0});await settled(q,1);
   const strip=(r:any)=>{const {createdAt,startedAt,endedAt,orderId,folder,...rest}=r;return rest;};
@@ -508,7 +508,7 @@ test('Q.4: on but not eligible (or W8 cannot place two) runs once and says why i
    [()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:undefined,configuredSlots:2}),'the weekly pace is unknown']] as const){
   const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:facts as never})});
   try{installFixtureRuntime(f,q);
-  await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big'},q.deps,1);for(let i=0;i<20;i++)await turn();
+  await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
   expect(q.runs).toHaveLength(1);expect(f.ledger.listTodos({}).some(t=>t.bestOf!==undefined)).toBe(false);
   expect(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason).toBe(why);
   }finally{q.cleanup();}
@@ -516,7 +516,7 @@ test('Q.4: on but not eligible (or W8 cannot place two) runs once and says why i
  // W8 has one slot left: the sibling claim waits, its row is cancelled, the order runs once.
  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
  try{installFixtureRuntime(f,q);f.hostCap(1);
- await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big'},q.deps,1);for(let i=0;i<20;i++)await turn();
+ await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
  expect(q.runs).toHaveLength(1);const sib=f.ledger.listTodos({}).find(t=>t.bestOf!==undefined);expect(sib?.status).toBe('cancelled');
  expect(String(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason)).toContain('W8 cannot place 2 worktrees');
  }finally{q.cleanup();}
@@ -530,5 +530,25 @@ test('Q.4: a sibling row found without its group (after a restart) is cancelled,
  await q.queue.pump();for(let i=0;i<10;i++)await turn();
  expect(q.runs).toHaveLength(0);expect(f.ledger.todoById(sib.id)?.status).toBe('cancelled');
  expect(f.ledger.listEvents({kind:'todo_best_of_n_orphan',limit:10})).toHaveLength(1);
+ }finally{q.cleanup();}
+});
+
+test('Q.4: no approved plan, or a goal todo, runs once',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+ try{installFixtureRuntime(f,q);
+ await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big'},q.deps,1);for(let i=0;i<20;i++)await turn();
+ expect(q.runs).toHaveLength(1);expect(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason).toBe('not the execution todo of an approved plan');
+ }finally{q.cleanup();}
+});
+
+test('Q.4: a hold that arrives while the siblings prepare is read again: no attempt starts, nothing stays claimed',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+ try{installFixtureRuntime(f,q);
+ const prep=f.workspace.checkout.prepare;let calls=0;f.workspace.checkout.prepare=async w=>{const r=await prep(w);if(++calls===2)q.queue.pause('p');return r;};
+ await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big',planId:7},q.deps,1);for(let i=0;i<20;i++)await turn();
+ expect(q.runs).toHaveLength(0);
+ const [t,sib]=f.ledger.listTodos({}).sort((a,b)=>a.id-b.id);
+ expect(t!.status).toBe('queued');expect(sib!.bestOf).toBe(t!.id);expect(sib!.status).toBe('cancelled');
+ expect(f.controller.preparing(t!.id)).toBe(false);expect(f.controller.preparing(sib!.id)).toBe(false);
  }finally{q.cleanup();}
 });

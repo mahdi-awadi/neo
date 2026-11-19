@@ -569,6 +569,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.recordEvent("todo_best_of_n_once", { folder: t.folder, data: { project: t.project, id: t.id, reason }, cause: t.cause });
       return undefined;
     };
+    // One plan, one plan card (decision 2): only the execution todo of an approved plan forks. A goal, batch, PR-round or
+    // change-set todo carries state a sibling row would not: it runs once.
+    if (t.planId === undefined) return once("not the execution todo of an approved plan");
+    if (t.goal || t.prLinkId !== undefined || t.changesetLegId !== undefined || ledger.dispatchBatchForTodo(t.id)) return once("goal, batch, PR or change-set work runs once");
     const f = faults.guard("todo.bestOfNFacts", () => seam.facts(t), { todo: t.id });
     if (!f) return once("a fact could not be read");
     const plan = bestOfNPlan(seam.cfg, { ...f, slots: { configured: f.configuredSlots, placeable: f.configuredSlots } });
@@ -581,6 +585,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       for (const s of siblings) { cancelSibling(s.t, `best of N: not run — ${reason}`); await q.mainWorkspace!.refused(s.claim); }
       return once(reason);
     };
+    try {
     for (let k = 2; k <= plan.n; k++) {
       const row = ledger.addTodo(siblingTodo(t, t.brief, k, plan.n), now());
       // No await between the row and its claim: the release loop skips a row that is preparing.
@@ -596,6 +601,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const p = await q.mainWorkspace.prepare(s.claim);
       if (!p || "wait" in p) return undo(`W8 could not prepare attempt #${s.t.id} (${p ? p.wait : "canonical placement"})`);
       s.prepared = p;
+    }
+    } catch (e) {
+      faults.report("todo.bestOfNFork", e, { todo: t.id });
+      return undo("an engine fault while placing the attempts (reported)");
     }
     ledger.recordEvent("todo_best_of_n_fork", { folder: t.folder, data: { project: t.project, id: t.id, n: plan.n, reason: plan.reason, attempts: [t.id, ...siblings.map((s) => s.t.id)] }, cause: t.cause });
     return { siblings, siblingWaitMs: seam.cfg.siblingWaitMs };
@@ -655,7 +664,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         s.role = "keep";
         // A sibling kept: it becomes the order's todo. The original row's links (plan, notes, legs) move to it.
         if (i > 1) { ledger.updateTodo(s.t.id, { bestOf: null }); carryLinks(t.id, s.t.id); }
-        await settle(s);
+        // A fault in the kept attempt's settlement is reported; the other attempts are still discarded.
+        try { await settle(s); } catch (e) { faults.report("todo.bestOfNKeep", e, { todo: s.t.id }); }
       },
       discard: async (i) => {
         const s = slots[i - 1]!;
@@ -725,9 +735,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
       // Best of N (ADR-0120): only a prepared worktree attempt forks. Off: `forkBestOfN` reads nothing more.
       if(claim.placement==='worktree' && prepared) {
-        const siblings=await forkBestOfN(t,l);
+        let siblings: Awaited<ReturnType<typeof forkBestOfN>>;
+        try { siblings=await forkBestOfN(t,l); } catch(e) { await q.mainWorkspace.refused(claim);throw e; }
         if(siblings)return runGroup(t,l,quiet,{claim,prepared},siblings);
       }
+    }
+    // A best-of-N attempt was placed before its siblings were: the holds and W8 placement are read again now.
+    if(pre && q.mainWorkspace && claim) {
+      const held=holdReason(l.deps,t.workClass,now())??q.mainWorkspace.recheck(claim)?.wait;
+      if(held) { await q.mainWorkspace.refused(claim);return refusedWait(t,held,`Not started: ${held}.`); }
     }
     waitsNoted.delete(t.id);
     let outcome: "run" | "delivered" | undefined;
