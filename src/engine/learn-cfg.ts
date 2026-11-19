@@ -93,6 +93,11 @@ const relDir = (v: unknown, d: string): string => {
   return t && !t.startsWith("/") && !t.split("/").includes("..") && !t.includes("\0") ? t : d;
 };
 const cron = (v: unknown, d: string): string => (typeof v === "string" && (v.trim() === "" ? d === "" : isValidCron(v.trim())) ? v.trim() : d);
+/** A path that names an instruction file or the `.claude` tree (case-insensitive). */
+const instructionPath = (p: string): boolean => {
+  const parts = p.trim().toLowerCase().split("/");
+  return parts.includes(".claude") || ["claude.md", "claude.local.md", "agents.md"].includes(parts.at(-1) ?? "");
+};
 /** A non-empty list whose every entry is in `allowed` (duplicates dropped); else the default. */
 function listOf<T extends string>(v: unknown, allowed: readonly T[], d: readonly T[]): T[] {
   if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === "string" && (allowed as readonly string[]).includes(x))) return [...d];
@@ -181,6 +186,10 @@ export interface LearnSkillsCfg {
   /** L.2: the golden gate. `off` = drafts stay drafts; `observe` = it records what it would do and starts no batch;
    *  `on` = it runs the batches and promotes or deletes. */
   gate: "off" | "observe" | "on";
+  /** A trial batch for a draft is not started again within this many hours (a batch that grades nothing). */
+  batchRetryHours: number;
+  /** The most trial batches per draft; past it with no result the draft ends `unproven` (kept, never promoted). */
+  maxBatches: number;
   /** Where a won one-project skill goes live, relative to the project folder (kept out of git by the local exclude). */
   liveDir: string;
 }
@@ -226,10 +235,10 @@ export interface LearnCfg { skills: LearnSkillsCfg; operatorModel: OperatorModel
 export const LEARN_DEFAULTS: Readonly<LearnCfg> = {
   skills: {
     propose: false, minApiCalls: 40, lookbackHours: 24, model: "sonnet", summaryChars: 12_000, draftMaxChars: 8_000, maxPerTick: 1,
-    dir: ".neo/skills/proposed", gate: "off", liveDir: ".claude/skills",
+    dir: ".neo/skills/proposed", gate: "off", batchRetryHours: 24, maxBatches: 3, liveDir: ".claude/skills",
   },
   traceReview: { enabled: false, everyDays: 7, lookbackDays: 7, slowMinutes: 120, costlyTokens: 5_000_000, maxRows: 30, maxPatterns: 3, orderMaxChars: 1_500, model: "opus" },
-  operatorModel: { file: "", maxLines: 40, maxBytes: 3_000, checkEveryDays: 30, staleDays: 0, instructionFiles: ["~/.claude/CLAUDE.md", "CLAUDE.md"] },
+  operatorModel: { file: "", maxLines: 40, maxBytes: 1_500, checkEveryDays: 30, staleDays: 0, instructionFiles: ["~/.claude/CLAUDE.md", "CLAUDE.md"] },
 };
 
 export function readLearnCfg(raw: unknown): LearnCfg {
@@ -255,7 +264,8 @@ export function readLearnCfg(raw: unknown): LearnCfg {
       model: text(t.model, td.model),
     },
     operatorModel: {
-      file: typeof o.file === "string" && o.file.trim() === "" ? "" : relDir(o.file, od.file),
+      // Never an instruction file: the tick writes this file, and Neo never writes CLAUDE.md, AGENTS.md or `.claude/`.
+      file: typeof o.file === "string" && o.file.trim() !== "" && !instructionPath(o.file) ? relDir(o.file, od.file) : od.file,
       maxLines: int(o.maxLines, od.maxLines),
       maxBytes: int(o.maxBytes, od.maxBytes),
       checkEveryDays: int(o.checkEveryDays, od.checkEveryDays),
@@ -272,6 +282,8 @@ export function readLearnCfg(raw: unknown): LearnCfg {
       maxPerTick: int(s.maxPerTick, d.maxPerTick, 0),
       dir: relDir(s.dir, d.dir),
       gate: s.gate === "observe" || s.gate === "on" || s.gate === "off" ? s.gate : d.gate,
+      batchRetryHours: int(s.batchRetryHours, d.batchRetryHours),
+      maxBatches: int(s.maxBatches, d.maxBatches),
       liveDir: relDir(s.liveDir, d.liveDir),
     },
   };

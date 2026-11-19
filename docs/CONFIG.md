@@ -678,9 +678,10 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.skills.maxPerTick` | `1` | Drafts per heartbeat pass; `0` = no limit. |
 | `learn.skills.dir` | `.neo/skills/proposed` | Where drafts go, relative to the project (kept out of git by the local exclude). |
 | `learn.skills.gate` | `off` | L.2, the golden gate: `observe` records what it would do (`skill_gate_observed`) and starts no batch; `on` runs the project's golden entries without and with the draft (candidate `skill:<project>:<slug>`), under the golden pace and token caps, then promotes or deletes. Won = the same or a higher pass rate AND fewer tokens per verified order. |
+| `learn.skills.batchRetryHours` / `maxBatches` | `24` / `3` | A draft's trial batch is not started again within this many hours; after `maxBatches` batches with no result the draft ends `unproven` (kept, never promoted). |
 | `learn.skills.liveDir` | `.claude/skills` | Where a won one-project skill goes live (not committed; kept out of git by the local exclude). A shared skill (`scope: shared`) raises one card; Neo never writes `~/.claude`. |
 | `learn.operatorModel.file` | `""` | L.4: the operator profile file under the engine folder (e.g. `data/operator-profile.md`). `""` = off: no block, today's prompts. On: the company session and the dispatch preamble get it on a fresh start of own work (never customer work or a replay). Each line: `- <text> (source: correction:<id> \| decision:<id> \| file:<path>, YYYY-MM-DD)`. |
-| `learn.operatorModel.maxLines` / `maxBytes` | `40` / `3000` | The most of the file a prompt gets. |
+| `learn.operatorModel.maxLines` / `maxBytes` | `40` / `1500` | The most of the file a prompt gets (its own ceiling, beside the brief ceilings). The file may never be `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or under `.claude/`. |
 | `learn.operatorModel.checkEveryDays` | `30` | The check against facts runs at most this often: it drops lines whose source is gone, rejected, dismissed or no longer in its file, then adds the typed corrections and the dated `(operator, YYYY-MM-DD)` lines of the instruction files. |
 | `learn.operatorModel.staleDays` | `0` | A line older than this is dropped by the check; `0` = no age limit. |
 | `learn.operatorModel.instructionFiles` | `["~/.claude/CLAUDE.md", "CLAUDE.md"]` | Read only, never written: where dated operator lines come from. |
@@ -690,7 +691,7 @@ keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a s
 | `learn.traceReview.maxRows` / `maxPatterns` / `orderMaxChars` | `30` / `3` / `1500` | Rows per group the review sees; patterns filed; the longest proposed order. |
 | `learn.traceReview.model` | `opus` | The review model. |
 | `corrections.minOrders` | `1` | L.3: a rule proposal needs corrections from at least this many separate orders (rows with no order do not count above 1). `1` = today's check. The plan's target is `2`. |
-| `corrections.goldenCheck` | `false` | L.3: an applied rule stays only when the golden set of its project does not get worse (runs under the live harness before and after the apply). Worse: a governor rule row is removed; a rule line or a check raises one `rule_golden_worse` item. |
+| `corrections.goldenCheck` | `false` | L.3: an applied rule stays only when the golden set of its project does not get worse (runs under the live harness before and after the apply). Worse: one `rule_golden_worse` item asks the operator to revert it (a governor rule is never removed by the engine). |
 | `corrections.probationDays` | `14` | How long the golden check waits for runs on both sides; then the rule is recorded as unproven and kept. |
 
 ## Disk guard (`diskGuard`) — ADR-0068

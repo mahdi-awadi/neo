@@ -125,3 +125,18 @@ describe("built from facts and checked against them", () => {
     expect(operatorProfileTick(deps(c, NOW + 31 * DAY) as never)).toBe(true);
   });
 });
+
+describe("wrapped rules and the file name", () => {
+  test("a bullet wrapped over lines is one whole rule, and the check finds it again", () => {
+    const text = "# Rules\n\n- Never push without a fresh approval for the action\n  and its downstream effects (operator, 2026-11-03).\n- Next rule with no stamp.\n";
+    const facts: ProfileFacts = { corrections: [], files: [{ path: "/x/CLAUDE.md", text }], decisions: new Map() };
+    const lines = buildProfileLines(facts, NOW);
+    expect(lines.map((l) => l.text)).toEqual(["Never push without a fresh approval for the action and its downstream effects (operator, 2026-11-03)."]);
+    expect(checkProfileLines(lines, facts, NOW, { staleDays: 0 }).kept).toHaveLength(1);
+  });
+  test("the profile file can never be an instruction file", () => {
+    for (const file of ["CLAUDE.md", "x/CLAUDE.local.md", "AGENTS.md", ".claude/x.md", "data/.claude/p.md"]) {
+      expect(readLearnCfg({ operatorModel: { file } }).operatorModel.file).toBe("");
+    }
+  });
+});

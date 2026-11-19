@@ -61,7 +61,7 @@ describe("the trial candidate", () => {
 
   test("the draft is placed in the clone's own skills and kept out of its git", () => {
     const clone = mkdtempSync(join(tmpdir(), "trial-"));
-    mkdirSync(join(clone, ".git", "info"), { recursive: true });
+    mkdirSync(join(clone, ".git"), { recursive: true }); // a fresh `git init` may have no info folder
     expect(placeTrialSkill(clone, "flaky-tests", DRAFT)).toBeUndefined();
     expect(readFileSync(join(clone, ".claude/skills/flaky-tests/SKILL.md"), "utf8")).toBe(DRAFT);
     expect(readFileSync(join(clone, ".git/info/exclude"), "utf8")).toContain("/.claude/skills/flaky-tests/");
@@ -100,7 +100,7 @@ describe("the trial candidate", () => {
 });
 
 describe("the gate tick", () => {
-  function world(o: { scope?: "project" | "shared"; runs?: ReplayRun[]; gate?: LearnSkillsCfg["gate"]; paceOk?: boolean; entries?: GoldenEntry[] } = {}) {
+  function world(o: { scope?: "project" | "shared"; runs?: ReplayRun[]; gate?: LearnSkillsCfg["gate"]; paceOk?: boolean; entries?: GoldenEntry[]; now?: () => number; replayOn?: boolean } = {}) {
     const folder = mkdtempSync(join(tmpdir(), "gate-"));
     Bun.spawnSync(["git", "init", "-q", folder]);
     const draftDir = join(folder, ".neo/skills/proposed/flaky-tests");
@@ -111,7 +111,7 @@ describe("the gate tick", () => {
     const batches: Array<{ only: number[]; candidate?: string }> = [];
     const entries = o.entries ?? [entry(1, "app", folder), entry(2, "app", folder), entry(3, "other", "/p/other")];
     const golden: GoldenGateDeps = {
-      replay: () => readReplayCfg({ enabled: true, golden: { enabled: true, nightTokens: 1000, weekTokens: 5000, paceSource: "guard", runsPerEntry: 1 } }),
+      replay: () => readReplayCfg({ enabled: o.replayOn !== false, golden: { enabled: true, nightTokens: 1000, weekTokens: 5000, paceSource: "guard", runsPerEntry: 1 } }),
       ledger: { goldenEntries: () => entries.map((e) => entryToGoldenRow(e, 1)), replayRunsByHarness: () => o.runs ?? [], replaySpendSince: () => 0 },
       runner: () => ({ run: (_c, _l, opts) => (batches.push({ only: opts.only, ...(opts.candidate ? { candidate: opts.candidate } : {}) }), { batch: "x" }) }),
       harness: (candidate) => ({ sha: SHA, cfgHash: candidate ? TRIAL_CFG : LIVE_CFG }),
@@ -119,7 +119,7 @@ describe("the gate tick", () => {
       now: () => 1_000,
     };
     const cfg = (): LearnSkillsCfg => ({ ...LEARN_DEFAULTS.skills, gate: o.gate ?? "on" });
-    const tick = () => skillGateTick({ cfg, golden, ledger, folderOf: () => folder, now: () => 1_000 });
+    const tick = () => skillGateTick({ cfg, golden, ledger, folderOf: () => folder, now: o.now ?? (() => 1_000) });
     return { folder, draftDir, ledger, batches, tick };
   }
   const won = [run(1, LIVE_CFG, "pass", 100), run(2, LIVE_CFG, "pass", 100), run(1, TRIAL_CFG, "pass", 50), run(2, TRIAL_CFG, "pass", 50)];
@@ -146,6 +146,31 @@ describe("the gate tick", () => {
     none.tick();
     expect(none.batches).toEqual([]);
     expect(existsSync(none.draftDir)).toBe(true);
+  });
+
+  test("a batch that never grades is not restarted inside batchRetryHours, and after maxBatches the draft ends unproven", () => {
+    let now = 1_000;
+    const w = world({ now: () => now });
+    w.tick();
+    w.tick();
+    expect(w.batches).toHaveLength(1);
+    const cfgMax = LEARN_DEFAULTS.skills.maxBatches;
+    for (let i = 1; i < cfgMax; i++) {
+      now += LEARN_DEFAULTS.skills.batchRetryHours * 3_600_000 + 1;
+      w.tick();
+    }
+    expect(w.batches).toHaveLength(cfgMax);
+    now += LEARN_DEFAULTS.skills.batchRetryHours * 3_600_000 + 1;
+    w.tick();
+    expect(w.batches).toHaveLength(cfgMax);
+    expect(gateEvents(w.ledger)).toEqual([expect.objectContaining({ result: "unproven" })]);
+    expect(existsSync(w.draftDir)).toBe(true);
+  });
+
+  test("replay or golden runs off: nothing starts", () => {
+    const w = world({ replayOn: false });
+    expect(w.tick()).toContain("off");
+    expect(w.batches).toEqual([]);
   });
 
   test("a won one-project skill goes live in the project, out of git, with a housekeeping line", () => {

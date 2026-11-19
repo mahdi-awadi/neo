@@ -21,6 +21,7 @@ function reader(rows: Array<{ v: Partial<VerifiedRow>; t: Partial<TodoRow>; chat
   return {
     verifiedRows: () => verified,
     todoById: (id: number) => ({ id, project: "app", folder: "/w/app", brief: `task ${id}`, status: "done", createdBy: "operator", ...rows[id - 1]!.t }) as TodoRow,
+    historyFolderOrders: () => [] as string[],
     historyLineage: (ids: string[]) => new Map(ids.map((id) => [id, lin(id, rows[Number(id.slice(1))]!.chat ?? SUB_CHAT)])),
   };
 }
@@ -33,10 +34,12 @@ describe("the grouping (the script half)", () => {
     { v: {}, t: {} },
     { v: { verdict: "failed" }, t: { createdBy: "customer" } },
     { v: { verdict: "failed" }, t: {}, chat: CUSTOMER_CHAT },
+    { v: { verdict: undefined }, t: {} },
+    { v: { verdict: "no_change_needed" }, t: {} },
   ]);
   test("failed, slow and costly orders of the week; a plain win is in none; customer work is never read", () => {
     const rows = traceRows({ ledger: r, since: NOW - 7 * DAY, until: NOW });
-    expect(rows.map((x) => x.todoId)).toEqual([1, 2, 3, 4]);
+    expect(rows.map((x) => x.todoId)).toEqual([1, 2, 3, 4, 7, 8]);
     const g = traceGroups(rows, cfg());
     expect(g.failed.map((x) => x.todoId)).toEqual([1]);
     expect(g.slow.map((x) => x.todoId)).toEqual([2]);

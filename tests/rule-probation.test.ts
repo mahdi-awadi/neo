@@ -1,7 +1,7 @@
 // Plan v2 L.3 (ADR-0119): a correction turned into a rule stays live only when the golden set does not get worse. With
 // `corrections.goldenCheck`, the golden runs of the rule's project under the live harness before and after the apply are
-// compared with the existing golden report: worse = a governor rule is removed (a rule line or a check raises one item
-// to revert it); the same or better = kept; no runs on a side = wait, until `probationDays` ends it as unproven.
+// compared with the existing golden report: worse = one item asks the operator to revert the rule (the engine never
+// loosens the governor by itself); the same or better = kept; no runs on a side = wait, until `probationDays` ends it as unproven.
 import { describe, expect, test } from "bun:test";
 import { entryToGoldenRow, harnessKey, type GoldenEntry } from "../src/engine/golden";
 import { readReplayCfg } from "../src/engine/efficiency-cfg";
@@ -44,7 +44,6 @@ describe("the probation tick", () => {
   function world(o: { runs?: ReplayRun[]; cfg?: Partial<CorrectionsCfg>; kind?: string; now?: number } = {}) {
     const ledger = openLedger(":memory:");
     ledger.recordEvent("proposal_applied", { folder: "/w/app", at: AT, data: { project: "app", kind: o.kind ?? "policy_rule", hash: "h1", item: 9, ...(o.kind && o.kind !== "policy_rule" ? {} : { rule: "op-3" }) } });
-    const removed: string[] = [];
     const golden: GoldenGateDeps = {
       replay: () => readReplayCfg({ golden: { cohort: "golden-v1" } }),
       ledger: { goldenEntries: () => [entry(1), entry(2), entry(3, "other")].map((e) => entryToGoldenRow(e, 1)), replayRunsByHarness: () => o.runs ?? [], replaySpendSince: () => 0 },
@@ -54,8 +53,8 @@ describe("the probation tick", () => {
       now: () => o.now ?? AT + DAY,
     };
     const cfg = (): CorrectionsCfg => ({ ...CORRECTIONS_DEFAULTS, goldenCheck: true, ...o.cfg });
-    const tick = () => ruleProbationTick({ cfg, golden, ledger, now: () => o.now ?? AT + DAY, removeRule: (k) => (removed.push(k), true) });
-    return { ledger, removed, tick };
+    const tick = () => ruleProbationTick({ cfg, golden, ledger, now: () => o.now ?? AT + DAY });
+    return { ledger, tick };
   }
   const worse = [run(1, AT - DAY, "pass"), run(2, AT - DAY, "pass"), run(1, AT + 1, "fail"), run(2, AT + 1, "pass")];
   const results = (l: ReturnType<typeof openLedger>) => l.listEvents({ kind: RULE_GOLDEN_EVENT }).map((e) => e.data);
@@ -64,20 +63,20 @@ describe("the probation tick", () => {
     expect(CORRECTIONS_DEFAULTS.goldenCheck).toBe(false);
     const w = world({ runs: worse, cfg: { goldenCheck: false } });
     w.tick();
-    expect(w.removed).toEqual([]);
     expect(results(w.ledger)).toEqual([]);
   });
-  test("worse: the governor rule is removed and the result recorded once", () => {
+  test("worse for a governor rule: one item names the rule; the engine never loosens the governor by itself", () => {
     const w = world({ runs: worse });
     w.tick();
     w.tick();
-    expect(w.removed).toEqual(["op-3"]);
-    expect(results(w.ledger)).toEqual([expect.objectContaining({ result: "worse", item: 9, removed: "op-3", before: 1, after: 0.5 })]);
+    expect(results(w.ledger)).toEqual([expect.objectContaining({ result: "worse", item: 9, rule: "op-3", before: 1, after: 0.5 })]);
+    const items = w.ledger.attentionRows("app", "learn");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.detail).toContain("op-3");
   });
   test("worse for a rule line: one item asks the operator to revert it", () => {
     const w = world({ runs: worse, kind: "rule_line" });
     w.tick();
-    expect(w.removed).toEqual([]);
     const items = w.ledger.attentionRows("app", "learn");
     expect(items.map((i) => i.kind)).toEqual(["rule_golden_worse"]);
     expect(attentionClass("rule_golden_worse")).toBe("needs_you");

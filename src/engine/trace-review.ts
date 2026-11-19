@@ -7,7 +7,7 @@
 // never reads customer work (the firewall excludes customer chats, ingress threads, replays and unknown chains).
 import type { Order } from "../types";
 import { raise, type RaiseLedger } from "./attention";
-import { orderVerdict } from "./history/firewall";
+import { ownWorkOrder } from "./own-work";
 import type { TraceReviewCfg } from "./learn-cfg";
 import type { Ledger } from "./ledger";
 import { findSecret } from "./secret-patterns";
@@ -22,7 +22,9 @@ const MINUTE_MS = 60_000;
 
 export interface TraceRow { todoId: number; project: string; failed: boolean; minutes: number; tokens: number; summary: string; reason?: string }
 export interface TraceGroups { failed: TraceRow[]; slow: TraceRow[]; costly: TraceRow[] }
-export type TraceReader = Pick<Ledger, "verifiedRows" | "todoById" | "historyLineage">;
+export type TraceReader = Pick<Ledger, "verifiedRows" | "todoById" | "historyLineage" | "historyFolderOrders">;
+/** The verdicts that count as a failed order; an order with no verdict was never verified and is not failed. */
+const FAILING = new Set(["failed", "blocked", "stale", "unreported"]);
 
 const flat = (s: string, n: number): string => {
   const t = s.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
@@ -36,11 +38,11 @@ export function traceRows(d: { ledger: TraceReader; since: number; until: number
     if (r.todoId === undefined) continue;
     const t = d.ledger.todoById(r.todoId);
     if (!t || (t.createdBy !== "operator" && t.createdBy !== "company")) continue;
-    if (orderVerdict(d.ledger.historyLineage([r.orderId], { maxDepth: 8 }).get(r.orderId)).verdict !== "ok") continue;
+    if (!ownWorkOrder(d.ledger, { orderId: r.orderId, folder: r.folder, from: r.createdAt, to: r.endedAt })) continue;
     const tk = r.tokens;
     const tokens = tk ? tk.input + tk.output + tk.cacheRead + tk.cacheCreation : 0;
     const prev = byTodo.get(t.id);
-    const failed = r.verdict !== "ready" || t.status === "failed";
+    const failed = t.status === "failed" || (r.verdict !== undefined && FAILING.has(r.verdict));
     const row: TraceRow = {
       todoId: t.id, project: t.project, failed, minutes: Math.max(0, (r.endedAt - r.createdAt) / MINUTE_MS), tokens: tokens + (prev?.tokens ?? 0),
       summary: flat(t.summary ?? t.brief, 160), ...(failed ? { reason: flat(t.failure ?? r.verdict ?? "failed", 80) } : {}),
