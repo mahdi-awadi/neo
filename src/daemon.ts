@@ -113,6 +113,7 @@ import { digestPostRows, pruneCards } from "./engine/card-rows";
 import { createCardInbox, draftReplyLine, inboxSayLine } from "./engine/card-inbox";
 import { makeLoopReply } from "./engine/loop-mirror";
 import { quietHolder } from "./engine/quiet-hours";
+import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
 import { createTrace } from "./engine/trace";
 import { planDepsFrom } from "./engine/plans";
@@ -1033,7 +1034,15 @@ async function main(): Promise<void> {
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
           ["memory.targets", () => targetList.refresh()],
-          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, paceLine: () => { const p = currentPaces().find((x) => x.type === "seven_day"); return p ? paceLine(p) : undefined; }, send: sendDigest }, Date.now())],
+          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest,
+            paceLine: () => { const p = currentPaces().find((x) => x.type === "seven_day"); return p ? paceLine(p) : undefined; },
+            // The pace line comes from P0 (paceLine above); the brief's own pace seam stays unset so it never shows twice.
+            // The daily brief (plan v2 T.3): one message.
+            ...(cfg.brief?.enabled ? { brief: { cfg: cfg.brief, notes, race: () => {
+              const cohort = cfg.replay?.golden?.cohort;
+              const report = cohort ? goldenReportOf(ledger, cohort) : undefined;
+              return report ? raceSummary(report) : undefined;
+            } } } : {}) }, Date.now())],
           // What is built but not running (spec §8.4): git + the boot record + the updater.
           ["notes.prune", () => notes.prune(Date.now())],
           // Proposal folders older than autoMemory.tidy.keepDays go (an open item's folder stays).

@@ -1294,6 +1294,8 @@ export interface Ledger {
   loopRunsInWindow(folder: string, since: number, until: number, limit: number): LoopRunRow[];
   /** Delete runs started before `before`; returns how many. */
   pruneLoopRuns(before: number): number;
+  /** What ended at or after `since` (plan v2 T.3, the daily brief): loop runs by outcome, todos by status. */
+  endedSince(since: number): { loops: Record<string, number>; todos: Record<string, number> };
   getObserve(name: string): boolean | undefined;
   setObserve(name: string, on: boolean): void;
   /** Consecutive quiet runs; 0 when the loop has no state row. */
@@ -5224,6 +5226,12 @@ export function openLedger(
     lastLoopRun(name) {
       const r = db.query(`SELECT * FROM loop_runs WHERE loop = ? ORDER BY started_at DESC, id DESC LIMIT 1`).get(name) as Record<string, unknown> | null;
       return r ? mapLoopRun(r) : undefined;
+    },
+    endedSince(since) {
+      const loops = db.query(`SELECT outcome AS k, count(*) AS n FROM loop_runs WHERE ended_at >= ? AND outcome IS NOT NULL GROUP BY outcome`).all(since) as Array<{ k: string; n: number }>;
+      const todos = db.query(`SELECT status AS k, count(*) AS n FROM project_todos WHERE ended_at >= ? GROUP BY status`).all(since) as Array<{ k: string; n: number }>;
+      const map = (rows: Array<{ k: string; n: number }>): Record<string, number> => Object.fromEntries(rows.map((r) => [r.k, r.n]));
+      return { loops: map(loops), todos: map(todos) };
     },
     loopRunsInWindow(folder, since, until, limit) {
       return (

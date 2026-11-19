@@ -15,6 +15,7 @@ import { isScriptOnly, type LoopGate } from "./loop-types";
 import { DEFAULT_LOOPS_CFG } from "./loop-cfg";
 import { asFireStore, asLedger, failFire, finishFire, preFire, READONLY_DENY, setLoopObserve, type FireDeps } from "./loop-fire";
 import { openDecisionsRule } from "./loop-gate";
+import { briefKeepsDecision } from "./daily-brief";
 import { DEFAULT_PR_CFG, type PrCfg } from "./pr-cfg";
 import { readGoldenCfg, type ReplayCfg } from "./efficiency-cfg";
 import { briefWithProjectDocs, neoMcpServers, raiseOperatorDecision, type DispatchDeps } from "./dispatch";
@@ -652,7 +653,8 @@ export function resolveSecretaryLoop(
   if (!ledger || !resolved.prompt.includes(OPEN_DECISIONS_PLACEHOLDER)) return resolved;
   const staleHours = cfg?.secretaryStaleHours ?? DEFAULT_STALE_HOURS;
   // A tainted row (an inbox Send: customer address and draft) never enters a prompt: customer input must not reach Claude.
-  const open = ledger.listOpenDecisions().filter((d) => !d.tainted);
+  // Plan v2 T.3: with the daily brief on, a decision older than its age is the brief's — not listed, not reminded.
+  const open = ledger.listOpenDecisions().filter((d) => !d.tainted && !briefKeepsDecision(cfg?.brief, d, now));
   resolved.prompt = resolved.prompt
     .replace(OPEN_DECISIONS_PLACEHOLDER, renderOpenDecisions(open, now, staleHours))
     .replace(STALE_HOURS_PLACEHOLDER, String(staleHours));

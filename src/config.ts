@@ -36,6 +36,7 @@ import { readBackupCfg, type BackupCfg } from "./engine/backup/cfg";
 import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
 import { readQuietHoursCfg, type QuietHoursCfg } from "./engine/quiet-hours";
+import { readBriefCfg, type BriefCfg } from "./engine/daily-brief";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
 import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
@@ -423,6 +424,9 @@ export interface NeoConfig {
   /** Quiet hours (plan v2 T.2): inside the window only alerts go out at once; listed priorities wait for the
    *  next digest. Off by default. Optional like `plans`; `loadConfig` always fills it. */
   quietHours?: QuietHoursCfg;
+  /** The daily brief (plan v2 T.3): the attention digest carries old decisions, notes triage, pace, overnight
+   *  runs and the race line. Off by default. Optional like `plans`; `loadConfig` always fills it. */
+  brief?: BriefCfg;
   /** Markdown file links in the console (ADR-0046): the readable roots and the size cap. Optional like
    *  `plans`; `loadConfig` always fills it (roots default to `[workRoot]`). */
   mdFiles?: MdFilesCfg;
@@ -938,6 +942,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     backup: readBackupCfg(fileCfg.backup),
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     quietHours: readQuietHoursCfg(fileCfg.quietHours),
+    brief: readBriefCfg(fileCfg.brief),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),

@@ -35,6 +35,7 @@ import { incidentBrief, operatorStep, type IncidentRow } from "./incidents";
 import { DEFAULT_INCIDENTS_CFG } from "./diagnose-cfg";
 import { realPolicyGit, resolvePolicy } from "./verify-policy";
 import { heldLines, releaseHeld, renderHeld } from "./quiet-hours";
+import { briefSections, gatherBrief, type BriefCfg, type BriefDeps } from "./daily-brief";
 
 /** What the daemon passes the frontends so the PR taps and `/pr` work (W3, wired in T21): the dependency card's
  *  handler deps and the link-sync deps. Absent: those taps answer "unavailable". */
@@ -789,6 +790,8 @@ export interface DigestDeps {
   maxLines: number;
   /** The week's pace as one line (ADR-0113), or undefined without a known share. */
   paceLine?: () => string | undefined;
+  /** The daily brief (plan v2 T.3): with `cfg.enabled` the digest carries its sections — still one message. */
+  brief?: { cfg: BriefCfg } & Omit<BriefDeps, "ledger">;
   /** Post the digest: `result` → the Decisions group, `progress` → the operator's DM. Returns the
    *  posted message, so a reply to it joins the digest's thread. */
   send(text: string, priority: "result" | "progress", buttons: Array<{ id: number; actions: AttentionAction[] }>): Promise<{ chatId: number; messageId: number } | void>;
@@ -801,6 +804,10 @@ export async function runDigest(deps: DigestDeps, now: number): Promise<boolean>
   const last = deps.ledger.getMeta("digest:last")?.value as { at: number; ids: number[] } | undefined;
   if (!isDue({ kind: "cron", expr: deps.digestAt }, last?.at, now)) return false;
   const d = renderDigest(deps.ledger, { now, prevIds: last?.ids ?? [], consoleUrl: deps.consoleUrl, maxLines: deps.maxLines, ...(deps.paceLine?.() ? { paceLine: deps.paceLine()! } : {}) });
+  if (deps.brief?.cfg.enabled) {
+    const sections = briefSections(await gatherBrief({ ...deps.brief, ledger: deps.ledger }, deps.brief.cfg, now, last?.at ?? now - 86_400_000), deps.brief.cfg);
+    if (sections.length) d.text = [d.text, ...sections].join("\n");
+  }
   // Lines held in quiet hours (plan v2 T.2) ride on the digest; they are released only after the send succeeded.
   const held = heldLines(deps.ledger);
   const heldText = renderHeld(held);

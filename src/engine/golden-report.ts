@@ -196,6 +196,13 @@ function renderCompare(c: GoldenCompare): string {
   return out.join("\n");
 }
 
+/** One line for the daily brief (plan v2 T.3): each harness's one-run rate and tokens per verified order, from the
+ *  report totals. Undefined when nothing was graded. */
+export function raceSummary(r: GoldenReport): string | undefined {
+  if (r.harnesses.length === 0) return undefined;
+  return `🏁 race ${r.cohort}: ${r.harnesses.map((h) => `${harnessName(h.harnessSha)} one-run ${pct(h.total.oneRunRate)}, tokens per verified order ${num(h.total.tokensPerVerified)}`).join(" · ")}`;
+}
+
 /** Plain text for a report or a compare; every number is an LTR isolate. */
 export function renderGolden(x: GoldenReport | GoldenCompare): string {
   return "id" in x ? renderCompare(x) : renderReport(x);
