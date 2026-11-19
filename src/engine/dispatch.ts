@@ -3303,7 +3303,12 @@ export const STITCH_KEY_ENV = "STITCH_API_KEY";
 
 /** The Playwright MCP launch every operator worker gets — one definition, also read by the toolchain
  *  updater (ADR-0009) so the server it verifies after an update is the one workers start. */
-export const PLAYWRIGHT_MCP = { command: "playwright-mcp", args: ["--headless", "--isolated"] };
+/** The Playwright MCP launch. Chromium cannot sandbox itself when the engine runs as root (live tester probe
+ *  2026-11-19: "sandbox failure as root", nothing rendered), so only then `--no-sandbox`; non-root keeps the sandbox. */
+export function playwrightMcpLaunch(uid: number | undefined): { command: string; args: string[] } {
+  return { command: "playwright-mcp", args: ["--headless", "--isolated", ...(uid === 0 ? ["--no-sandbox"] : [])] };
+}
+export const PLAYWRIGHT_MCP = playwrightMcpLaunch(process.getuid?.());
 
 /** The W2 methods of the verification hub (spec §3.9). Read through `bugHubOf` so a hub without them (W1's) simply has no bug flow. */
 type BugHub = {
