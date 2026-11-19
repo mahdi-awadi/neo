@@ -23,6 +23,17 @@ export interface ReproduceSpec {
   /** A repo-relative path the run writes a JUnit XML report to. */
   junit?: string;
 }
+/** ADR-0115 decision 9: how the engine starts the project's app for the tester. Part of the frozen policy. */
+export interface AppSpec {
+  /** argv, no shell; `{port}` is replaced with a free loopback port. */
+  start: string[];
+  /** Loopback only: `http://127.0.0.1` or `http://localhost`, with `{port}` or a fixed port, and an optional path. */
+  url: string;
+  /** Polled until a 2xx; `timeoutMs` absent = `verify.tester.appStartTimeoutMs`. */
+  ready: { path: string; timeoutMs?: number };
+  /** A path (or query) under the url with `{locale}`, e.g. `/{locale}/`. */
+  localeUrl?: string;
+}
 export interface ChecksFileV1 {
   version: 1;
   setup?: CheckSpec[];
@@ -34,6 +45,7 @@ export interface ChecksFileV1 {
   dependsOn?: string[];
   envProbe?: string[][];
   reproduce?: ReproduceSpec;
+  app?: AppSpec;
 }
 export interface ResolvedCommand { name: string; argv: string[]; alias?: string; timeoutMs?: number; side?: ContractSide; apis?: string[] }
 export interface ResolvedPolicy {
@@ -48,6 +60,8 @@ export interface ResolvedPolicy {
   envProbe: string[][];
   /** Present only when declared, so the hash of every older policy is unchanged. */
   reproduce?: ReproduceSpec;
+  /** Present only when declared (same reason). */
+  app?: AppSpec;
   /** First word of every command (acceptance checks may use only these). */
   programs: string[];
 }
@@ -183,6 +197,37 @@ function reproduceSpec(v: unknown): ReproduceSpec | Err {
   return out;
 }
 
+const APP_KEYS = new Set(["start", "url", "ready", "localeUrl"]);
+const APP_URL_RE = /^http:\/\/(127\.0\.0\.1|localhost):(\{port\}|[1-9][0-9]{0,4})(\/[^\s?#]*)?$/;
+const MAX_APP_URL_CHARS = 300;
+
+function appSpec(v: unknown): AppSpec | Err {
+  if (!isObj(v)) return { error: "app must be an object" };
+  for (const k of Object.keys(v)) if (!APP_KEYS.has(k)) return { error: `app: unknown key "${k}"` };
+  const { start, url, ready, localeUrl } = v;
+  if (!Array.isArray(start) || start.length < 1 || start.length > MAX_RUN_WORDS || start.some((w) => typeof w !== "string" || w === "")) {
+    return { error: `app.start needs 1-${MAX_RUN_WORDS} non-empty strings` };
+  }
+  if (typeof url !== "string" || url.length > MAX_APP_URL_CHARS || !APP_URL_RE.test(url)) {
+    return { error: "app.url must be http://127.0.0.1:<port> or http://localhost:<port> ({port} allowed), loopback only" };
+  }
+  if (!isObj(ready) || typeof ready.path !== "string" || !ready.path.startsWith("/") || ready.path.length > MAX_APP_URL_CHARS || /\s/.test(ready.path)) {
+    return { error: "app.ready needs a path that starts with /" };
+  }
+  const out: AppSpec = { start: start as string[], url, ready: { path: ready.path } };
+  if (ready.timeoutMs !== undefined) {
+    if (!Number.isInteger(ready.timeoutMs) || (ready.timeoutMs as number) <= 0) return { error: "app.ready.timeoutMs must be a whole number of ms above 0" };
+    out.ready.timeoutMs = ready.timeoutMs as number;
+  }
+  if (localeUrl !== undefined) {
+    if (typeof localeUrl !== "string" || localeUrl.length > MAX_APP_URL_CHARS || !/^[/?]/.test(localeUrl) || !localeUrl.includes("{locale}") || /\s/.test(localeUrl)) {
+      return { error: "app.localeUrl must be a path or query under the url that contains {locale}" };
+    }
+    out.localeUrl = localeUrl;
+  }
+  return out;
+}
+
 /** Parse and validate `.neo/checks.json`; the first problem is returned as `{ error }`. */
 export function parseChecksFile(text: string): ChecksFileV1 | Err {
   let o: unknown;
@@ -239,6 +284,7 @@ export function parseChecksFile(text: string): ChecksFileV1 | Err {
     out.envProbe = e as string[][];
   }
   if (o.reproduce !== undefined) { const r = reproduceSpec(o.reproduce); if ("error" in r) return r; out.reproduce = r; }
+  if (o.app !== undefined) { const r = appSpec(o.app); if ("error" in r) return r; out.app = r; }
   return out;
 }
 
@@ -301,6 +347,7 @@ export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg:
     return out;
   };
   if (parsed.reproduce) programs.add(parsed.reproduce.run[0]!);
+  if (parsed.app) programs.add(parsed.app.start[0]!);
   const setup = resolve(parsed.setup); if ("error" in setup) return { kind: "invalid", error: setup.error };
   const checks = resolve(parsed.checks); if ("error" in checks) return { kind: "invalid", error: checks.error };
   const migration = resolve(parsed.groups?.migration); if ("error" in migration) return { kind: "invalid", error: migration.error };
@@ -332,6 +379,7 @@ export function resolvePolicy(folder: string, sha: string, gitr: PolicyGit, cfg:
     files,
     envProbe: parsed.envProbe ?? [],
     ...(parsed.reproduce ? { reproduce: parsed.reproduce } : {}),
+    ...(parsed.app ? { app: parsed.app } : {}),
     programs: [...programs].sort(),
   };
   return { kind: "ok", policy, hash: policyHash(policy) };
@@ -386,6 +434,11 @@ export function policyDiff(from: ResolvedPolicy, to: ResolvedPolicy): string[] {
   if (!ra && rb) out.push(`reproduce added: ${rl(rb)}`);
   else if (ra && !rb) out.push(`reproduce removed: ${rl(ra)}`);
   else if (ra && rb && rl(ra) !== rl(rb)) out.push(`reproduce changed: ${rl(ra)} → ${rl(rb)}`);
+  const aa = from.app;
+  const ab = to.app;
+  if (!aa && ab) out.push(`app added: ${canonical(ab)}`);
+  else if (aa && !ab) out.push(`app removed: ${canonical(aa)}`);
+  else if (aa && ab && canonical(aa) !== canonical(ab)) out.push(`app changed: ${canonical(aa)} → ${canonical(ab)}`);
   return out;
 }
 
@@ -409,6 +462,7 @@ export function describePolicy(p: ResolvedPolicy, maxChars: number = DESCRIBE_MA
   for (const c of p.groups.contract) lines.push(cmd("contract", c));
   for (const e of p.envProbe) lines.push(`env probe: ${ltrIsolate(cut(e.join(" ")))}`);
   if (p.reproduce) lines.push(`reproduce: ${ltrIsolate(cut(p.reproduce.run.join(" ")))}${p.reproduce.junit !== undefined ? ` (junit ${ltrIsolate(p.reproduce.junit)})` : ""}`);
+  if (p.app) lines.push(`app: ${ltrIsolate(cut(p.app.start.join(" ")))} at ${ltrIsolate(cut(p.app.url))} (ready ${ltrIsolate(cut(p.app.ready.path))})`);
   if (p.files.length) lines.push(`policy files: ${ltrIsolate(cut(p.files.map((f) => f.path).join(", ")))}`);
   const text = lines.join("\n");
   return text.length <= maxChars ? text : `${text.slice(0, Math.max(0, maxChars - 1))}…`;

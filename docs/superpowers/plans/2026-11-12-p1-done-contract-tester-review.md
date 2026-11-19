@@ -111,7 +111,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** T3.
 
 ### T7 — App under test and the policy's `app` section (B)
-- [ ] **Goal:** spec decision 9: parse, hash and accept `app`; start, wait, stop on loopback.
+- [x] **Goal:** spec decision 9: parse, hash and accept `app`; start, wait, stop on loopback.
 - **Owns:** `src/engine/verify-policy.ts` (`app` parse, in hash, `start[0]` in `programs`),
   `src/engine/app-under-test.ts` (new), `tests/app-under-test.test.ts` (new), `tests/verify-policy.test.ts`,
   `tests/fixtures/tester-app/server.ts` (new: a Bun server with `/health`, an EN and AR page and `/api/item`).

@@ -475,3 +475,55 @@ describe("reproduce block (T12, AC 2.4.12)", () => {
     expect(describePolicy(long, 5000)).toContain("…");
   });
 });
+
+describe("app section (P1b T7, ADR-0115 decision 9)", () => {
+  const APP = { start: ["bun", "server.ts", "--port", "{port}"], url: "http://127.0.0.1:{port}", ready: { path: "/health" } };
+  const withApp = (a: unknown) => JSON.stringify({ ...EXAMPLE, app: a });
+  const refuses = (name: string, a: unknown) =>
+    test(`refuses ${name}`, () => { expect("error" in parseChecksFile(withApp(a))).toBe(true); });
+  test("app.url must be http://127.0.0.1 or localhost; other hosts invalid", () => {
+    expect("error" in parseChecksFile(withApp(APP))).toBe(false);
+    expect("error" in parseChecksFile(withApp({ ...APP, url: "http://localhost:{port}/app" }))).toBe(false);
+    for (const url of ["http://example.com:{port}", "https://127.0.0.1:{port}", "http://0.0.0.0:{port}", "http://127.0.0.1.evil.com:{port}",
+      "http://user@127.0.0.1:{port}", "file:///etc/passwd", "http://[::1]:{port}", "127.0.0.1:{port}", ""]) {
+      expect("error" in parseChecksFile(withApp({ ...APP, url }))).toBe(true);
+    }
+  });
+  refuses("no start", { url: APP.url, ready: APP.ready });
+  refuses("an empty start word", { ...APP, start: ["bun", ""] });
+  refuses("41 start words", { ...APP, start: Array(41).fill("a") });
+  refuses("no ready", { start: APP.start, url: APP.url });
+  refuses("a ready path without a slash", { ...APP, ready: { path: "health" } });
+  refuses("a negative ready timeout", { ...APP, ready: { path: "/health", timeoutMs: -1 } });
+  refuses("a localeUrl without {locale}", { ...APP, localeUrl: "/en/" });
+  refuses("an absolute localeUrl", { ...APP, localeUrl: "http://x/{locale}/" });
+  refuses("non-object", "x");
+  refuses("an unknown key", { ...APP, shell: true });
+
+  const withFiles = (a: unknown) => okPolicy(fakeGit(baseFiles({ ".neo/checks.json": withApp(a) })));
+  test("app changes the policy hash", () => {
+    const plain = okPolicy(fakeGit(baseFiles()));
+    const p = withFiles({ ...APP, localeUrl: "/{locale}/" });
+    expect(p.app).toEqual({ ...APP, localeUrl: "/{locale}/" });
+    expect(policyHash(p)).not.toBe(policyHash(plain));
+    expect(policyHash(withFiles({ ...APP, ready: { path: "/up" } }))).not.toBe(policyHash(withFiles(APP)));
+    expect("app" in plain).toBe(false);
+  });
+  test("app.start[0] is in programs", () => {
+    expect(withFiles({ ...APP, start: ["node", "s.js"] }).programs).toContain("node");
+  });
+  test("an invalid app makes the policy invalid", () => {
+    expect(resolvePolicy("/f", "abc1234", fakeGit(baseFiles({ ".neo/checks.json": withApp({ ...APP, url: "http://x.io" }) })), cfg).kind).toBe("invalid");
+  });
+  test("policyDiff and describePolicy show the app the operator accepts", () => {
+    const plain = okPolicy(fakeGit(baseFiles()));
+    const a = withFiles(APP);
+    const b = withFiles({ ...APP, start: ["bun", "other.ts"] });
+    expect(policyDiff(plain, a).some((l) => l.startsWith("app added: "))).toBe(true);
+    expect(policyDiff(a, plain).some((l) => l.startsWith("app removed: "))).toBe(true);
+    expect(policyDiff(a, b).some((l) => l.startsWith("app changed: "))).toBe(true);
+    expect(describePolicy(a)).toContain("app: ");
+    expect(describePolicy(a)).toContain("bun server.ts --port {port}");
+    expect(describePolicy(plain)).not.toContain("app:");
+  });
+});
