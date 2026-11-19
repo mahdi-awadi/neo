@@ -2,19 +2,42 @@
 // background, one batch at a time, and each entry goes through `dispatchToProject` on the replay chat with the stripped
 // deps of `replayToolDeps`. The run's end (its verdict, tokens from the journal, interventions, minutes) becomes the
 // outcome. A run with no verdict is `unavailable`, never a pass (runBatch enforces that). Never throws.
+// ADR-0114 T10 (spec §8): a golden cohort goes through the same `runBatch`. Each run gets its own sealed clone at the
+// base, dispatches there with `replay.sealed` (history clamped to the base time, no codebase-memory), is graded by
+// `gradeRun`, the grade is written with `gradeReplayRun`, and the clone is removed in `finally`.
+import { join } from "node:path";
 import { REPLAY_CHAT } from "./chats";
 import type { DispatchDeps, TodoEnd } from "./dispatch";
 import { dispatchToProject } from "./dispatch";
 import type { ReplayCfg } from "./efficiency-cfg";
-import type { Ledger } from "./ledger";
-import { runBatch, replayToolDeps, type ReplayBatch, type ReplayDeps, type ReplayEntry, type ReplayLedger, type ReplayOutcome } from "./replay";
+import type { Ledger, ReplayEntry as ReplayRow } from "./ledger";
+import { git, type GitRunner } from "./git-read";
+import { goldenFromRow, type GoldenEntry } from "./golden";
+import { gradeRun, type GoldenGrade, type GradeDeps } from "./golden-grade";
+import { REPLAY_LABELS, runBatch, replayToolDeps, type ReplayBatch, type ReplayDeps, type ReplayEntry, type ReplayLedger, type ReplayOutcome } from "./replay";
+import { createSealedClone, removeSealedClone } from "./sealed-clone";
+import type { VerifyMode } from "./verify-cfg";
 import { totalTokens } from "./session-runner";
 import type { ReplayCommandDeps } from "./commands";
 
 const MINUTE_MS = 60_000;
 
+/** What a golden cohort run needs beyond a recorded one (the daemon wires it; absent = golden runs are refused). */
+export interface GoldenRunnerDeps {
+  /** The project's current verify mode (spec §8). */
+  verifyMode(project: string): VerifyMode;
+  /** Roots denied to the worker besides the live project folder (its auto-memory folder). */
+  fence?(e: GoldenEntry): string[];
+  /** The grader's seams for one entry (frozen base policy, overlay root, exec). */
+  gradeDeps(e: GoldenEntry): GradeDeps;
+  /** Test seams. */
+  grade?: (e: GoldenEntry, clonePath: string, d: GradeDeps) => Promise<GoldenGrade>;
+  clone?: typeof createSealedClone;
+  git?: GitRunner;
+}
+
 export interface ReplayRunnerDeps {
-  ledger: ReplayLedger & Pick<Ledger, "orderTokens">;
+  ledger: ReplayLedger & Pick<Ledger, "orderTokens"> & Partial<Pick<Ledger, "goldenEntries" | "gradeReplayRun">>;
   /** The deps of the operator path, read per entry (so a config reload applies); stripped by `replayToolDeps`. */
   dispatchDeps: () => DispatchDeps;
   cfg: () => ReplayCfg;
@@ -30,6 +53,21 @@ export interface ReplayRunnerDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Test seam: the dispatch entry point. */
   dispatch?: typeof dispatchToProject;
+  golden?: GoldenRunnerDeps;
+  /** A named candidate harness (`replay.candidates.<name>`, built with `applyCandidate`): its dispatch deps and its
+   *  harness (the patched `harness_cfg`). Absent = a run with a candidate is refused. */
+  forCandidate?: (name: string) => { dispatchDeps: () => DispatchDeps; harness: () => { sha: string; cfgHash: string } } | { error: string };
+}
+
+/** `run`'s options (T5 seams): only these todos, each `repeat` times, `allowNext` asked before each run, a candidate. */
+export interface ReplayRunOpts {
+  only?: number[];
+  repeat?: number;
+  allowNext?: () => { ok: boolean; reason: string };
+  candidate?: string;
+}
+export interface ReplayRunner extends ReplayCommandDeps {
+  run(cohort: string, label?: string, opts?: ReplayRunOpts): { batch: string } | { refused: string };
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -40,54 +78,150 @@ export function summaryLine(b: ReplayBatch): string {
   return `Replay ${b.cohort} (batch ${b.batch}): ${n} entries — done ${c.done}, unavailable ${c.unavailable}, failed ${c.failed}, skipped ${c.skipped}${b.stopped ? " (stopped)" : ""}. /replay report ${b.cohort} ${b.batch} compares them.`;
 }
 
-/** One entry as a run through dispatch. */
-export function replayDispatcher(d: ReplayRunnerDeps): ReplayDeps["dispatch"] {
+interface Launch {
+  dispatchDeps: () => DispatchDeps;
+  verifyMode: VerifyMode;
+  sealed?: { path: string; branch: string; fence: string[] };
+  historyUntil?: number;
+}
+
+/** One run through dispatch on the replay chat; its end becomes the outcome. */
+async function launch(d: ReplayRunnerDeps, entry: ReplayEntry, run: { runId: number; batch: string }, l: Launch): Promise<ReplayOutcome> {
   const dispatch = d.dispatch ?? dispatchToProject;
-  return async (entry: ReplayEntry, run: { runId: number; batch: string }): Promise<ReplayOutcome> => {
-    const startedAt = d.now();
-    let interventions = 0;
-    const sink = { intervention: () => void interventions++, reply: () => {}, report: () => {} };
-    const deps = replayToolDeps(d.dispatchDeps(), sink);
-    let launched = false;
-    let ended!: (e: TodoEnd) => void;
-    const done = new Promise<TodoEnd>((r) => (ended = r));
-    let refused: string | undefined;
-    const said = await dispatch(entry.project, entry.brief, deps, REPLAY_CHAT, {
-      workClass: "background",
-      root: deps.workRoot,
-      size: entry.size,
-      workKind: entry.workKind,
-      acceptance: entry.acceptance,
-      replay: { batch: run.batch, todoId: entry.todoId, baseSha: entry.baseSha, policyHash: entry.policyHash, verifyMode: entry.verifyMode, worktreeRoot: d.cfg().worktreeRoot, runId: run.runId },
-      hooks: {
-        quietStart: true,
-        onLaunched: (_id, mode) => { launched = mode === "run"; },
-        onRefused: (reason) => { refused = reason; },
-        onEnd: (e) => ended(e),
-      },
-    });
-    if (!launched) return { state: "failed", detail: refused ? `not started: ${refused}` : said };
-    const end = await done;
-    const minutes = Math.max(0, (d.now() - startedAt) / MINUTE_MS);
-    const tokens = totalTokens(d.ledger.orderTokens(end.orderId));
-    const base = { orderId: end.orderId, interventions, minutes, tokens };
-    if (end.continuation) return { state: "unavailable", ...base, detail: "the run was handed off, not finished" };
-    if (!end.verdict) return { state: "done", ...base, detail: end.failure };
-    return { state: "done", ...base, verdict: end.verdict.verdict };
+  const startedAt = d.now();
+  let interventions = 0;
+  const sink = { intervention: () => void interventions++, reply: () => {}, report: () => {} };
+  const deps = replayToolDeps(l.dispatchDeps(), sink, l.sealed ? { historyUntil: l.historyUntil ?? 0, noCodebaseMemory: true } : {});
+  let launched = false;
+  let ended!: (e: TodoEnd) => void;
+  const done = new Promise<TodoEnd>((r) => (ended = r));
+  let refused: string | undefined;
+  const said = await dispatch(entry.project, entry.brief, deps, REPLAY_CHAT, {
+    workClass: "background",
+    root: deps.workRoot,
+    size: entry.size,
+    workKind: entry.workKind,
+    acceptance: entry.acceptance,
+    replay: {
+      batch: run.batch, todoId: entry.todoId, baseSha: entry.baseSha, policyHash: entry.policyHash, verifyMode: l.verifyMode, worktreeRoot: d.cfg().worktreeRoot, runId: run.runId,
+      ...(l.sealed ? { sealed: l.sealed } : {}),
+    },
+    hooks: {
+      quietStart: true,
+      onLaunched: (_id, mode) => { launched = mode === "run"; },
+      onRefused: (reason) => { refused = reason; },
+      onEnd: (e) => ended(e),
+    },
+  });
+  if (!launched) return { state: "failed", detail: refused ? `not started: ${refused}` : said };
+  const end = await done;
+  const minutes = Math.max(0, (d.now() - startedAt) / MINUTE_MS);
+  const tokens = totalTokens(d.ledger.orderTokens(end.orderId));
+  const base = { orderId: end.orderId, interventions, minutes, tokens };
+  if (end.continuation) return { state: "unavailable", ...base, detail: "the run was handed off, not finished" };
+  if (!end.verdict) return { state: "done", ...base, detail: end.failure };
+  return { state: "done", ...base, verdict: end.verdict.verdict };
+}
+
+/** One entry as a run through dispatch. */
+export function replayDispatcher(d: ReplayRunnerDeps, dispatchDeps: () => DispatchDeps = d.dispatchDeps): ReplayDeps["dispatch"] {
+  return (entry, run) => launch(d, entry, run, { dispatchDeps, verifyMode: entry.verifyMode });
+}
+
+/** One golden entry as a run (spec §8): sealed clone → dispatch with `replay.sealed` → grade → `gradeReplayRun`, the
+ *  clone removed in `finally`. A clone that cannot be made is `failed` "not started" with no tokens and no grade. */
+export function goldenDispatcher(d: ReplayRunnerDeps, g: GoldenRunnerDeps, entries: ReadonlyMap<number, GoldenEntry>, dispatchDeps: () => DispatchDeps = d.dispatchDeps): ReplayDeps["dispatch"] {
+  return async (stub, run) => {
+    const e = entries.get(stub.todoId);
+    if (!e) return { state: "skipped", detail: "the stored golden entry is unreadable" };
+    const root = join(d.cfg().worktreeRoot, "golden");
+    const made = (g.clone ?? createSealedClone)(e.folder, e.baseSha, root, `${e.overlay.key}-r${run.runId}`);
+    if ("error" in made) return { state: "failed", detail: `not started: ${made.error}` };
+    try {
+      // History only up to the base commit: its committer time (ms); unreadable = no history (fail closed).
+      const ct = Number((g.git ?? git)(made.path, ["show", "-s", "--format=%ct", e.baseSha])?.trim());
+      const historyUntil = Number.isFinite(ct) && ct > 0 ? ct * 1000 : 0;
+      const fence = [...new Set([e.folder, ...(g.fence?.(e) ?? [])])];
+      const o = await launch(d, { ...stub, project: e.project, brief: e.brief, size: e.size, workKind: e.workKind, baseSha: e.baseSha, policyHash: e.policyHash, acceptance: [] }, run, {
+        dispatchDeps, verifyMode: g.verifyMode(e.project), sealed: { path: made.path, branch: made.branch, fence }, historyUntil,
+      });
+      if (o.state === "failed" || o.state === "skipped") return o;
+      let grade: GoldenGrade;
+      try {
+        grade = await (g.grade ?? gradeRun)(e, made.path, g.gradeDeps(e));
+      } catch (err) {
+        grade = { grade: "unavailable", tests: "unavailable", checks: [], uncommitted: 0, detail: `grading failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      try {
+        d.ledger.gradeReplayRun!(run.runId, grade.grade, JSON.stringify(grade));
+      } catch (err) {
+        d.report("replay.grade", err);
+      }
+      return o;
+    } finally {
+      removeSealedClone(root, made.path);
+    }
   };
 }
 
+/** A golden row in the shape `runBatch` reads (its todo, a replay label and a readable stand-in record); the real
+ *  entry is looked up by todo in `goldenDispatcher`. An unreadable golden row stays unreadable (runBatch skips it). */
+const STAND_IN = { verdict: "ready", tokens: 0, tokensSource: "journal", interventions: 0, minutes: 0, orderIds: [] };
+function batchRow(r: ReplayRow, readable: boolean): ReplayRow {
+  return { ...r, label: (REPLAY_LABELS as readonly string[]).includes(r.label) ? r.label : "other", recorded: readable ? STAND_IN : null };
+}
+
 /** `{ enabled, run, stop }` for the commands. One batch runs at a time. */
-export function createReplayRunner(d: ReplayRunnerDeps): ReplayCommandDeps {
+export function createReplayRunner(d: ReplayRunnerDeps): ReplayRunner {
   let running = false;
   let stopping = false;
   return {
     enabled: () => d.cfg().enabled,
-    run(cohort, label) {
+    run(cohort, label, opts = {}) {
       if (!d.cfg().enabled) return { refused: "replay is off (set replay.enabled)" };
       if (running) return { refused: "another replay batch is running" };
-      if (d.ledger.replayEntries(cohort).filter((e) => label === undefined || e.label === label).length === 0) {
-        return { refused: `no entries in cohort "${cohort}"${label ? ` with label ${label}` : ""}` };
+      let dispatchDeps = d.dispatchDeps;
+      let harness = d.harness;
+      if (opts.candidate !== undefined) {
+        // Never run a named candidate under the live harness: unknown or unwired = refused.
+        if (!d.forCandidate) return { refused: "candidate harnesses are not available" };
+        const c = d.forCandidate(opts.candidate);
+        if ("error" in c) return { refused: `candidate ${opts.candidate}: ${c.error}` };
+        ({ dispatchDeps, harness } = c);
+      }
+      const pick = (r: ReplayRow): boolean => (label === undefined || r.label === label) && (opts.only === undefined || opts.only.includes(r.todoId));
+      const golden = (d.ledger.goldenEntries?.(cohort) ?? []).filter(pick);
+      let ledger: ReplayDeps["ledger"] = d.ledger;
+      let dispatch: ReplayDeps["dispatch"];
+      // The golden rows are picked here (their label is the work kind, which runBatch's label filter does not see).
+      let batchLabel = label;
+      if (golden.length > 0) {
+        batchLabel = undefined;
+        if (!d.cfg().golden.enabled) return { refused: "golden runs are off (set replay.golden.enabled)" };
+        if (!d.golden || !d.ledger.gradeReplayRun) return { refused: "golden runs are not available (no grader)" };
+        const entries = new Map<number, GoldenEntry>();
+        for (const r of golden) {
+          const e = goldenFromRow(r);
+          if (e) entries.set(r.todoId, e);
+        }
+        const rows = golden.map((r) => batchRow(r, entries.has(r.todoId)));
+        const labels = new Map(golden.map((r) => [r.todoId, r.label]));
+        const real = d.ledger;
+        // runBatch reads recorded rows: this view hands it the golden rows, and the run row keeps the entry's own label.
+        ledger = new Proxy(real, {
+          get(t, k) {
+            if (k === "replayEntries") return () => rows;
+            if (k === "startReplayRun") return (s: Parameters<ReplayLedger["startReplayRun"]>[0]) => t.startReplayRun({ ...s, label: labels.get(s.todoId) ?? s.label });
+            const v = Reflect.get(t, k) as unknown;
+            return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+          },
+        });
+        dispatch = goldenDispatcher(d, d.golden, entries, dispatchDeps);
+      } else {
+        if (d.ledger.replayEntries(cohort).filter(pick).length === 0) {
+          return { refused: `no entries in cohort "${cohort}"${label ? ` with label ${label}` : ""}` };
+        }
+        dispatch = replayDispatcher(d, dispatchDeps);
       }
       running = true;
       stopping = false;
@@ -97,16 +231,21 @@ export function createReplayRunner(d: ReplayRunnerDeps): ReplayCommandDeps {
       let firstRead = true;
       const now = (): number => (firstRead ? ((firstRead = false), started) : d.now());
       void runBatch(cohort, {
-        ledger: d.ledger,
-        dispatch: replayDispatcher(d),
+        ledger,
+        dispatch,
         cfg: d.cfg,
-        harness: d.harness,
+        harness,
         now,
         stopRequested: () => stopping,
         heldByReserve: d.heldByReserve,
         sleep: d.sleep ?? defaultSleep,
         holdPollMs: d.holdPollMs(),
-      }, label === undefined ? {} : { label })
+        ...(opts.allowNext ? { allowNext: opts.allowNext } : {}),
+      }, {
+        ...(batchLabel === undefined ? {} : { label: batchLabel }),
+        ...(opts.only === undefined ? {} : { only: opts.only }),
+        ...(opts.repeat === undefined ? {} : { repeat: opts.repeat }),
+      })
         .then((b) => d.announce(b.refused ? `Replay ${cohort} refused: ${b.refused}.` : summaryLine(b)))
         .catch((e) => d.report("replay.batch", e))
         .finally(() => { running = false; });
