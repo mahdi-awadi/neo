@@ -205,7 +205,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** quick. **Depends:** T12.
 
 ### T14 — Operator surfaces (E)
-- [ ] **Goal:** `/usage` scorecard line per verified project and the fix rate; `/verify score [project] [days]`;
+- [x] **Goal:** `/usage` scorecard line per verified project and the fix rate; `/verify score [project] [days]`;
   `DashProject.scorecard` and its console section; AR and EN keys; numbers LTR.
 - **Owns:** `src/engine/commands.ts` (`renderUsage` `:1245`, `verifyCommand` `:1316`), `src/engine/dashboard.ts`
   (`DashProject` `:30`), `src/frontends/web/app.ts` (project view near `:1824`),
@@ -218,7 +218,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** T6, T11; after P0's edits to these files.
 
 ### T15 — Live proof and docs (F)
-- [ ] **Goal:** the opt-in live probe of the tester on Sonnet against the fixture app; docs.
+- [x] **Goal:** the opt-in live probe of the tester on Sonnet against the fixture app; docs.
 - **Owns:** `tests/sdk-live/tester-planted-defect.live.test.ts` (new), `docs/CONFIG.md` (final check),
   `docs/HISTORY.md`, `docs/metrics.md` (scorecard and fix rate), `docs/tools/` card for `acceptance` if the
   catalogue lists worker tools.

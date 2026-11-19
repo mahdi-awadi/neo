@@ -25,6 +25,27 @@ text line) counts, over the same window, the todos whose orders ran, how many we
 diagnosis), `tokensPerSolved` and `solvedOnlyTokensPerSolved`. It is the same `verifiedStats` the `/usage` command uses
 (`/usage` adds one line per project with verification on, last 7 days). `null` when nothing was solved.
 
+**Scorecard and review fix rate** (ADR-0115, spec §5, §6 1.6). `scorecard` (`src/engine/verify-scorecard.ts`) is
+pure over the ledger, with no model call. It counts one project's orders that have `verify_mode` set, with an outcome
+in the window (`outcomes.at`). It reports:
+
+- `verdicts`: the count per order verdict.
+- `mismatch` and `mismatchRate`: orders whose claim differs from the verdict, over the orders with a verdict (`null`
+  when none has one).
+- `unreported`: orders with the verdict `unreported`.
+- `contracts`: `agreed` (orders whose todo has at least one agreed required item) over `eligible` (orders of a
+  `standard` or `big` todo).
+- `tester`: the tester evidence rows as `pass`, `fail` and `unknown`.
+- `fixRate`: per review profile (`review`, `review-vote`, `review-settle`), `fixed` over `total`. It counts the kept
+  findings created in the window that are resolved (`fixed`, `persisted`, `dropped`). A finding still open when its
+  todo ended (done, failed or cancelled) counts as expired: in `total`, not fixed. Findings still open on a live todo
+  are not counted.
+
+Where it shows: `/usage` (one `verdicts …` line under each verified project line, with `verify.scorecard.enabled`, over
+`verify.scorecard.days`; a window other than 7 days names its days), the console project view (a Scorecard section)
+and `/project` (a `scorecard:` line), both with the same knob, and `/verify score [project] [days]` (the full card,
+one part per line, on demand). Every number is an LTR isolate.
+
 Data sources: `dispatch_end` events now carry `tokens` (`input`, `output`, `cacheRead`,
 `cacheCreation`); older runs have none. The session runner records a `rate_limit_sample` event for
 each window type at most once per `rateLimitSampleEveryMs` (15 minutes; a W4.1 config knob later).

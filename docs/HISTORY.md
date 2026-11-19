@@ -1788,3 +1788,32 @@ the third (`9717c6e`) is on `dev` only and needs a reload (ADR-0054).
   claim was never deleted. Now `settleAttempt` still calls `onFinalized` when the ledger already holds a result,
   `finalized` (`src/engine/queue-main-workspace.ts`) drops the claim of a closed attempt, and `pipeline.ts`
   releases the claim when a handoff rejects. Tests: `tests/queue-main-workspace.test.ts`.
+
+## 2026-11-19 — Done is agreed before the code, tested in the running app, and review is measured (ADR-0115, ledger v33)
+
+Plan: `docs/superpowers/plans/2026-11-12-p1-done-contract-tester-review.md` (T1-T15). Built on `dev`, not live: it
+needs a reload (ADR-0054). Every part is off by default; the operator's rollout steps are spec §10.
+
+- **Knobs and ledger** (T1, T2). `verify.acceptance`, `verify.tester`, `verify.reviewVote`, `verify.reviewFix`,
+  `verify.scorecard` and `verify.observeUnreportedLine`, each with a per-project override where `docs/CONFIG.md`
+  says so. Ledger v33 adds the `review_findings` table and `verifyMode` on verified rows.
+- **The done contract** (T3, T4, T12). The worker's `acceptance` tool (beside `report`, only with
+  `acceptance.workerItems` and a todo) states what done means before the first code edit. After the first edit only
+  additions are taken, marked late. The finish verifies the live items.
+- **The tester** (T7, T8, T10, T11). With `tester.enabled` and a `required-tester` item, Neo starts the project's app
+  from the policy's `app` section on loopback and runs a fresh Sonnet tester. It may use only the origin-limited,
+  read-only Playwright tools and `app_request`, and answers through `tester_report`. The engine grades the answer
+  and keeps the captures. Codex own work: the tester is unavailable.
+- **Measured review** (T5, T10, T11). Review findings are stored as rows and resolved by the next diff (`fixed`,
+  `persisted` or `dropped`). With `reviewVote.enabled`, a big order that hits a risk rule gets several shuffled
+  review passes, and a finding is kept when a quorum agrees.
+- **No silent end** (T13). With `observeUnreportedLine`, an observe run with no claim says `report: none —
+  unreported` under its result line, and no second 🔎 line is sent.
+- **Operator surfaces** (T14). With `verify.scorecard.enabled`, `/usage` adds one `verdicts …` line under each
+  verified project line (verdict counts, claim mismatches and rate, unreported, contracts, tester results, the review
+  fix rate per profile). The console project view gets a Scorecard section, and `/project` gets a `scorecard:` line,
+  from the AR and EN catalogues with every number LTR. `/verify score [project] [days]` prints the full card on demand
+  (it does not need the knob). Code: `src/engine/verify-scorecard.ts`, `src/frontends/web/scorecard-render.ts`.
+- **Proof** (T15). `tests/tester-planted-defect.test.ts` (scripted tester) fails the planted a2 defect only. The live
+  probe `tests/sdk-live/tester-planted-defect.live.test.ts` runs the real tester. It is skipped unless `NEO_LIVE=1`
+  and is ready for one manual run. Cards: `docs/tools/acceptance.md` (candidate). Metrics: `docs/metrics.md`.
