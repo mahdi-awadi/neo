@@ -225,7 +225,8 @@ L.5 (embedder install), P0 T13 (after probe P5). After the restart: the first ra
 
 - Live since 20:01: everything above up to 0491442 (SDK 0.3.328, ledger v35). The #1437 "exclusive drain" stall is fixed
   (0491442 + 34059d4).
-- B.1: the golden set has 13 neo entries (the target was 12).
+- B.1: the golden set has 11 neo entries (the target is 12). Correction of an earlier count of 13: the scan re-added
+  #1419 and #1106, which were already in the set; 4 entries were new (#549, #768, #803, #901).
 - L.5: the embedder is installed and up (loopback, bge-m3); the engine reads its key at the next restart.
 - 2.4 probe: denying `Skill` also removes the skill list (23,582 to 12,960 first-call tokens).
 - P1b T15 live probe: passes after 2869553 (Chromium `--no-sandbox` only as root).
