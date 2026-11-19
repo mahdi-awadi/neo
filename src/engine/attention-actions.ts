@@ -777,6 +777,20 @@ export function renderDigest(
   return { text: lines.join("\n"), priority, buttons, ids };
 }
 
+/** Telegram's message limit is 4096 characters (a fact of the API, not a knob); the digest keeps a margin. */
+const DIGEST_MAX_CHARS = 4000;
+/** Cut whole lines from the end until the text fits one message, and say how many went. */
+export function fitMessage(text: string, max: number = DIGEST_MAX_CHARS): string {
+  if (text.length <= max) return text;
+  const lines = text.split("\n");
+  let cut = 0;
+  while (lines.length > 1 && [...lines, `… +${cut} more line(s) — /attention`].join("\n").length > max) {
+    lines.pop();
+    cut++;
+  }
+  return [...lines, `… +${cut} more line(s) — /attention`].join("\n").slice(0, max);
+}
+
 /** Needs-you items shown per project in the digest. */
 const TOP_HIGH = 3;
 
@@ -790,6 +804,8 @@ export interface DigestDeps {
   maxLines: number;
   /** The week's pace as one line (ADR-0113), or undefined without a known share. */
   paceLine?: () => string | undefined;
+  /** Most held quiet-hours lines shown (config quietHours.digestLines). */
+  heldLines?: number;
   /** The daily brief (plan v2 T.3): with `cfg.enabled` the digest carries its sections — still one message. */
   brief?: { cfg: BriefCfg } & Omit<BriefDeps, "ledger">;
   /** Post the digest: `result` → the Decisions group, `progress` → the operator's DM. Returns the
@@ -810,8 +826,9 @@ export async function runDigest(deps: DigestDeps, now: number): Promise<boolean>
   }
   // Lines held in quiet hours (plan v2 T.2) ride on the digest; they are released only after the send succeeded.
   const held = heldLines(deps.ledger);
-  const heldText = renderHeld(held);
+  const heldText = renderHeld(held, deps.heldLines);
   if (heldText.length) d.text = [d.text, ...heldText].join("\n");
+  d.text = fitMessage(d.text);
   // Written before the send, so a restart or a retry never sends twice; a failed send loses that
   // day's digest (logged by the heartbeat), and /attention still shows everything.
   deps.ledger.setMeta("digest:last", { at: now, ids: d.ids }, now);

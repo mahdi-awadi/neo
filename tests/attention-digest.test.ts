@@ -102,3 +102,18 @@ test("plan v2 T.2: lines held in quiet hours go out in the next digest, released
   expect(sent[0]).toContain("gold finished: shipped");
   expect(heldLines(ledger).lines.length).toBe(0);
 });
+
+test("the digest always fits one Telegram message, whatever is held (quiet hours) or added (brief)", async () => {
+  const { holdLine, heldLines, DEFAULT_QUIET_HOURS_CFG } = await import("../src/engine/quiet-hours");
+  const { fitMessage } = await import("../src/engine/attention-actions");
+  const ledger = openLedger(":memory:");
+  const cfg = { ...DEFAULT_QUIET_HOURS_CFG, enabled: true };
+  for (let i = 0; i < 200; i++) holdLine(ledger, cfg, { text: `${"x".repeat(190)} ${i}`, priority: "result" }, i);
+  const sent: string[] = [];
+  const eight = new Date(2026, 9, 7, 8, 0, 10).getTime();
+  await runDigest({ ledger, digestAt: "0 8 * * *", maxLines: 30, heldLines: 200, send: async (t: string) => void sent.push(t) }, eight);
+  expect(sent[0]!.length).toBeLessThanOrEqual(4000);
+  expect(sent[0]).toContain("more line(s)");
+  expect(heldLines(ledger).lines.length).toBe(0); // sent, so released
+  expect(fitMessage("short")).toBe("short");
+});

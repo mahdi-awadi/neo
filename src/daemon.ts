@@ -1034,7 +1034,7 @@ async function main(): Promise<void> {
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
           ["memory.targets", () => targetList.refresh()],
-          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest,
+          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest, heldLines: cfg.quietHours?.digestLines,
             paceLine: () => { const p = currentPaces().find((x) => x.type === "seven_day"); return p ? paceLine(p) : undefined; },
             // The pace line comes from P0 (paceLine above); the brief's own pace seam stays unset so it never shows twice.
             // The daily brief (plan v2 T.3): one message.
