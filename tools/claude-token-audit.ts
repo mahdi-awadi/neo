@@ -64,6 +64,57 @@ function stats(rows: Response[]): InputStats {
   };
 }
 
+/** One model response as a transcript line reports it: counters and metadata only, never message text (ADR-0113).
+ *  The one parser of usage lines: the audit and the direct-session meter both use it. */
+export interface UsageLine {
+  id: string;
+  model: string;
+  /** Epoch ms of the line's timestamp. */
+  at: number;
+  entrypoint?: string;
+  sessionId?: string;
+  cwd?: string;
+  sidechain: boolean;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  write1h: number;
+  write5m: number;
+}
+const lineCounters = ["input", "output", "cacheRead", "cacheWrite", "write1h", "write5m"] as const;
+const text = (v: unknown): string | undefined => typeof v === "string" && v !== "" ? v : undefined;
+
+/** One line: a response, `"malformed"` (not JSON), `"bad-time"` (a response with an unreadable timestamp), or
+ *  undefined (blank, not an assistant response, synthetic, no usage). The check order is JSON, type, response, time. */
+export function parseUsageLine(line: string): UsageLine | "malformed" | "bad-time" | undefined {
+  if (!line.trim()) return undefined;
+  let raw: Record<string, unknown>;
+  try { raw = obj(JSON.parse(line)); } catch { return "malformed"; }
+  if (raw.type !== "assistant") return undefined;
+  const m = obj(raw.message);
+  if (typeof m.id !== "string" || typeof m.model !== "string" || m.model === "<synthetic>" || !m.usage) return undefined;
+  const at = typeof raw.timestamp === "string" ? Date.parse(raw.timestamp) : NaN;
+  if (!Number.isFinite(at)) return "bad-time";
+  const u = obj(m.usage);
+  const ttl = obj(u.cache_creation);
+  const entrypoint = text(raw.entrypoint);
+  const sessionId = text(raw.sessionId);
+  const cwd = text(raw.cwd);
+  return {
+    id: m.id, model: m.model, at,
+    ...(entrypoint ? { entrypoint } : {}), ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}),
+    sidechain: raw.isSidechain === true,
+    input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cache_read_input_tokens),
+    cacheWrite: num(u.cache_creation_input_tokens), write1h: num(ttl.ephemeral_1h_input_tokens), write5m: num(ttl.ephemeral_5m_input_tokens),
+  };
+}
+
+/** One response written as several blocks: keep the largest value of each counter (the spend tally's rule). */
+export function mergeMax(into: UsageLine, next: UsageLine): void {
+  for (const k of lineCounters) into[k] = Math.max(into[k], next[k]);
+}
+
 /** Match the spend tally's deduplication rule: one model response can occupy several JSONL blocks.
  *  Globally deduplicate copies in forked/resumed transcripts too. Retain only counters and origin metadata.
  *  Output counts are deliberately excluded: streamed assistant output usage can be a placeholder. */
@@ -74,22 +125,15 @@ export function createClaudeAudit(since: number, until: number) {
   let invalidTimestamps = 0;
   return {
     addLine(line: string, origin: Origin): void {
-      if (!line.trim()) return;
-      let raw: Record<string, unknown>;
-      try { raw = obj(JSON.parse(line)); } catch { malformedLines++; return; }
-      if (raw.type !== "assistant") return;
-      const m = obj(raw.message);
-      if (typeof m.id !== "string" || typeof m.model !== "string" || m.model === "<synthetic>" || !m.usage) return;
-      const at = typeof raw.timestamp === "string" ? Date.parse(raw.timestamp) : NaN;
-      if (!Number.isFinite(at)) { invalidTimestamps++; return; }
-      if (at < since || at > until) return;
-      const u = obj(m.usage);
-      const ttl = obj(u.cache_creation);
+      const p = parseUsageLine(line);
+      if (p === undefined) return;
+      if (p === "malformed") { malformedLines++; return; }
+      if (p === "bad-time") { invalidTimestamps++; return; }
+      if (p.at < since || p.at > until) return;
       const r: Response = {
-        ...origin, model: m.model, input: num(u.input_tokens), cacheRead: num(u.cache_read_input_tokens),
-        cacheWrite: num(u.cache_creation_input_tokens), write1h: num(ttl.ephemeral_1h_input_tokens), write5m: num(ttl.ephemeral_5m_input_tokens),
+        ...origin, model: p.model, input: p.input, cacheRead: p.cacheRead, cacheWrite: p.cacheWrite, write1h: p.write1h, write5m: p.write5m,
       };
-      const key = JSON.stringify([m.model, m.id]);
+      const key = JSON.stringify([p.model, p.id]);
       const previous = responses.get(key);
       if (previous) for (const k of counters) previous[k] = Math.max(previous[k], r[k]);
       else responses.set(key, r);

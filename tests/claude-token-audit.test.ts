@@ -79,3 +79,42 @@ test("CLI refuses ambiguous windows and unknown flags", () => {
   expect(() => parseArgs(["--typo"], UNTIL)).toThrow();
   expect(parseArgs(["--since", "2026-11-01", "--json"], UNTIL).since).toBe(SINCE);
 });
+
+// ---- P0 T3: the one transcript line parser (ADR-0113) ----------------------------------------------------------
+import { mergeMax, parseUsageLine, type UsageLine } from "../tools/claude-token-audit";
+
+test("parseUsageLine keeps counters and metadata only", () => {
+  const raw = JSON.parse(line("m1", 100, 10, { entrypoint: "cli", sessionId: "s-1", cwd: "/home/x", isSidechain: true }));
+  raw.message.usage.output_tokens = 7;
+  raw.message.content = [{ type: "text", text: "secret words" }];
+  const r = parseUsageLine(JSON.stringify(raw));
+  expect(r).toEqual({
+    id: "m1", model: "claude-opus-test", at: Date.parse("2026-11-04T12:00:00Z"), entrypoint: "cli", sessionId: "s-1", cwd: "/home/x",
+    sidechain: true, input: 2, output: 7, cacheRead: 100, cacheWrite: 10, write1h: 10, write5m: 0,
+  });
+  expect(JSON.stringify(r)).not.toContain("secret");
+  const bare = parseUsageLine(line("m2", 1)) as UsageLine;
+  expect(bare.sidechain).toBe(false);
+  expect("entrypoint" in bare || "sessionId" in bare || "cwd" in bare).toBe(false);
+});
+
+test("parseUsageLine marks malformed and bad times", () => {
+  expect(parseUsageLine("not json")).toBe("malformed");
+  expect(parseUsageLine(line("m", 1, 0, { timestamp: "bad" }))).toBe("bad-time");
+  expect(parseUsageLine("")).toBeUndefined();
+  expect(parseUsageLine(line("m", 1, 0, { type: "user" }))).toBeUndefined();
+  expect(parseUsageLine(line("m", 1, 0, { message: { id: "f", model: "<synthetic>", usage: { input_tokens: 1 } } }))).toBeUndefined();
+  expect(parseUsageLine(line("m", 1, 0, { message: { id: "e", model: "claude-opus-test" } }))).toBeUndefined();
+  // A bad time on a non-response line is not a bad time (the audit's order: JSON, type, response, time).
+  expect(parseUsageLine(line("m", 1, 0, { type: "user", timestamp: "bad" }))).toBeUndefined();
+});
+
+test("mergeMax keeps the largest value of each counter", () => {
+  const a = parseUsageLine(line("m1", 100, 5)) as UsageLine;
+  const b = parseUsageLine(line("m1", 50, 20)) as UsageLine;
+  b.output = 9;
+  b.input = 1;
+  mergeMax(a, b);
+  expect([a.input, a.output, a.cacheRead, a.cacheWrite, a.write1h, a.write5m]).toEqual([2, 9, 100, 20, 20, 0]);
+  expect(a.at).toBe(Date.parse("2026-11-04T12:00:00Z"));
+});
