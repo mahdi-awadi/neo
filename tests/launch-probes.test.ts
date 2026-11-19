@@ -58,16 +58,22 @@ describe("launch probes", () => {
     expect(f.calls.some((c) => Object.hasOwn(c.env ?? {}, "DOCKER_HOST"))).toBe(false);
   });
 
-  test("results are cached for probeTtlMs, then read false until a fresh probe ends (single flight)", async () => {
+  test("cached for probeTtlMs, re-probed from half of it on a read, false once older than it (single flight)", async () => {
     const f = fixture();
     f.probes.facts("p", "/p"); f.probes.facts("p", "/p");
     await f.probes.settled();
     expect(f.calls).toHaveLength(3);
-    f.tick(500); expect(f.probes.facts("p", "/p").dockerAvailable).toBe(true);
+    f.tick(400); expect(f.probes.facts("p", "/p").dockerAvailable).toBe(true);
     expect(f.calls).toHaveLength(3);
-    f.tick(600); expect(f.probes.facts("p", "/p").dockerAvailable).toBe(false);
+    // From half the time to live: the cached fact still serves, and one new probe runs.
+    f.tick(200); expect(f.probes.facts("p", "/p").dockerAvailable).toBe(true);
+    f.probes.facts("p", "/p");
     await f.probes.settled();
     expect(f.calls).toHaveLength(6);
+    // Not read for longer than the time to live: false until the new probe ends.
+    f.tick(1100); expect(f.probes.facts("p", "/p").dockerAvailable).toBe(false);
+    await f.probes.settled();
+    expect(f.calls).toHaveLength(9);
     expect(f.probes.facts("p", "/p").dockerAvailable).toBe(true);
   });
 

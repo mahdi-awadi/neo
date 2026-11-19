@@ -1,8 +1,9 @@
 /**
  * W8 launch facts (ADR-0109, ADR-0120 amendment 4): the capability facts `decideMainPlacement` reads, from real probes.
  * Placement reads facts synchronously under the queue's launch lock, so each probe runs in the background and its
- * result is cached for `parallel.probeTtlMs`. Fail closed: before the first result, after it goes stale, on any error,
- * timeout, truncation or unset host setting, a probed fact reads false.
+ * result is cached for `parallel.probeTtlMs` and re-probed from half that age on a read. Fail closed: before the first
+ * result, once it is older than the time to live, on any error, timeout, truncation or unset host setting, a probed
+ * fact reads false.
  *
  * - A project with one slot (`parallelSlots` missing or 1: today) runs no probe and reads all-false facts.
  * - git: `rev-parse` of HEAD in the canonical folder, with the configured absolute git binary and engine Git HOME.
@@ -89,8 +90,10 @@ export function createLaunchProbes(d: LaunchProbeDeps): LaunchProbes {
     facts(project, folder) {
       if (!(d.slots(project) > 1)) return NO_LAUNCH_FACTS;
       const key = JSON.stringify([project, folder]), entry = cache.get(key);
-      const fresh = !!entry && d.now() - entry.at < cfg.probeTtlMs;
-      if (!fresh) refresh(project, folder, key);
+      const age = entry ? d.now() - entry.at : Infinity, fresh = age < cfg.probeTtlMs;
+      // Re-probe from half the time to live, so a project read often (a claim, then its rechecks across a long
+      // prepare) keeps fresh facts and is not refused by a fact that only went stale.
+      if (age >= cfg.probeTtlMs / 2) refresh(project, folder, key);
       return { ...(fresh ? entry!.facts : NONE), sealedProfileAvailable: d.sealedProfile(), frozenChecksAvailable: d.acceptedPolicy(folder) };
     },
     async settled() { while (running.size) await Promise.allSettled([...running.values()]); },

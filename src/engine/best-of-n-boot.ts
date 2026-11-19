@@ -6,8 +6,8 @@
  * - size: the todo's own size.
  * - verify mode: `verifyModeFor(cfg.verify, project)`, as the verify hub reads it.
  * - risk hits: `riskHitsBeforeLaunch` with the todo's size-up and the paths its approved plan names
- *   (`approvedPlanPaths`: the plan the todo executes, approved or executing, read only when its text still has the
- *   approved hash; else no paths: fewer hits = run once, fail closed).
+ *   (`approvedPlanPaths`: the plan the todo executes, approved or executing, read only when its file still matches the
+ *   plan row's registered hash; else no paths: fewer hits = run once, fail closed).
  * - pace: P0's `paceAllowsBackground(now)`; no pace signal yet = unknown = run once.
  * - configured slots: `parallelSlots[project] ?? 1`, the expression W8's boot admission uses.
  * - changed lines: W8's private numstat (`main-workspace-compose.ts`), passed only when the daemon composed W8
@@ -46,8 +46,10 @@ export function planNamedPaths(md: string): string[] {
   return [...out];
 }
 
-/** The paths the plan a todo executes names, when that plan is approved (or executing) and its file still has the
- *  approved hash. Anything else (no plan, not approved, gone, over `maxBytes`, edited since): no paths. */
+/** The paths the plan a todo executes names, when that plan is approved (or executing) and its file still matches the
+ *  row's registered hash (`reviewHash`; an approved plan edited later keeps its status with the new hash, so this is
+ *  the latest registered text, not an approval record). Anything else (no plan, not approved, gone, over `maxBytes`,
+ *  changed since registration): no paths. */
 export function approvedPlanPaths(ledger: Pick<Ledger, "planById">, t: Pick<TodoRow, "planId">, maxBytes: number): string[] {
   if (t.planId === undefined) return [];
   const plan = ledger.planById(t.planId);

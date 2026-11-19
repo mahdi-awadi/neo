@@ -130,8 +130,10 @@ queue's other alerts.
 ## Amendment 4 (2026-11-19): real launch facts, the W8 composition and the plan's paths
 
 - **Launch facts are probed** (`src/engine/launch-probes.ts`), only for a project with `parallelSlots` > 1. Each probe
-  runs in the background; its result is cached for `parallel.probeTtlMs`; placement reads the cache synchronously.
-  Before the first result, after it goes stale, and on any error, timeout or unset setting, a probed fact is false.
+  runs in the background; its result is cached for `parallel.probeTtlMs` and re-probed from half that age on a read
+  (so a claim's rechecks across a long prepare do not see a fact go stale); placement reads the cache synchronously.
+  Before the first result, once it is older than the time to live, and on any error, timeout or unset setting, a
+  probed fact is false.
   - `gitAvailable`: `rev-parse HEAD` in the canonical folder with `parallel.gitBinary` and `parallel.gitHome`.
   - `localExecutorAvailable`: `parallel.localDockerHost` passes W8's `validateLocalDockerEndpoint`, and the owned
     root, Docker binary and Docker config are set.
@@ -141,6 +143,9 @@ queue's other alerts.
   - `sealedProfileAvailable`: a sealed main-workspace runtime producer is composed. The daemon composes none, so it
     is `false`.
   - `frozenChecksAvailable`: the canonical folder has an operator-accepted verify policy (ledger read).
+  These meanings of `gitAvailable` and `frozenChecksAvailable` were chosen here (W8's spec names the facts only).
+  Amendment 3's "W8 resources are not attached" and "no reader extracts the paths an approved plan names" are
+  superseded by this amendment.
 - **W8 composition** (`src/engine/main-workspace-compose.ts`): the daemon builds `MainWorkspaceDeps` only when some
   project has `parallelSlots` > 1 and every host setting (`localDockerHost`, `ownedRoot`, `gitBinary`, `gitHome`,
   `dockerBinary`, `dockerConfigDir`) is set. It calls `attachWorkspace` once at boot (restart-gated) and runs
@@ -156,14 +161,19 @@ queue's other alerts.
   private numstat (`createMainWorkspaceGit(...).numstat` in the sealed executor) against the base, summed by
   `changedLinesOf`. A replaced attempt, an unreachable executor or a missing image is not measured.
 - **Risk hits from the plan:** `approvedPlanPaths` reads the plan the todo executes when it is `approved` or
-  `executing` and its file still has the reviewed hash (`reviewHash`, ticks ignored). `planNamedPaths` keeps only
+  `executing` and its file still matches the row's registered hash (`reviewHash`, ticks ignored). An approved plan
+  edited later keeps its status with the new hash, so this is the latest registered text, not an approval record. `planNamedPaths` keeps only
   backticked repo-relative paths (no absolute, `..`, glob, URL or command). Any other case gives no paths.
 - **With today's config nothing changes:** `parallelSlots` is empty, so no probe runs, nothing is composed, and every
   fact is `false` (test: `tests/daemon-launch-admission.test.ts`).
+- The workspace `attention` callback records a `main_workspace_attention` event only; it raises no attention item
+  (a new attention kind needs its catalogue texts). No workspace can exist yet, so nothing can reach it today.
 - **What remains before a worktree is placed:** the sealed `DispatchMainWorkspaceRuntimeProducer` composition
   (`makeMainWorkspaceRuntime` with its security, fetch, helper, handoff and review services); a revision-bound
   import-approval producer; the commit security-clearance producer; the operator's host settings and a local check
-  image; and supported-host container integration proof (W8 Task 12).
+  image; an attention item for a quarantined workspace; a socket trust setting (a stock `root:docker 0660` socket
+  fails the executor's trust check, since only uid/gid 0 and the engine's own are trusted); and supported-host
+  container integration proof (W8 Task 12).
 
 ## Rejected
 
