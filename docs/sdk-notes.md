@@ -578,6 +578,12 @@ the implementer, knob off and on; compare the helper's first-call `cache_creatio
 helper's transcript for a known skill name. If the listing stays, the knob only removes the tool, and the next step
 is a per-helper `skillOverrides` setting or the top-level `skills` filter.
 
+**Probe result (2026-11-19, SDK 0.3.328, verified):** a Haiku helper defined with `disallowedTools: ["Skill"]`, user
+settings loaded, from a fresh folder. With the Skill tool its first call wrote 23,582 cache-creation tokens and its transcript
+named skills (`brainstorming`, `systematic-debugging`); without it, 12,960 tokens and no skill name. So denying `Skill`
+removes the listing too: about 10.6k tokens saved on each helper's first call. Script:
+`scratchpad/probe24.ts` pattern (query with `agents.probe`, allowedTools `["Agent","Task"]`, two runs).
+
 ## Always-loaded Neo tools for the company (plan v2 2.11, 2026-11-19)
 
 `createSdkMcpServer({ alwaysLoad: true })` (SDK 0.3.328) sets `_meta["anthropic/alwaysLoad"]: true` on every
