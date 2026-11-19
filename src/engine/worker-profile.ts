@@ -173,7 +173,7 @@ export function profileDeps(
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
       planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
-      implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt(), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
+      implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt({ maxTurns: cfg.subagents?.implementer?.maxTurns }), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
       ...(d.agents ?? {}),
     };
   }
