@@ -438,12 +438,25 @@ test("v32 → v33 keeps counts, writes .bak-v32, reopen is a no-op", () => {
  db.run("INSERT INTO outcomes (order_id, status, summary, at) VALUES ('o1','done','s',2)");
  db.close();
  const db2=new Database(path);
- expect(migrate(db2,{path})).toEqual({from:32,to:33,backup:`${path}.bak-v32`});
+ const upTo33=MIGRATIONS.filter(m=>m.version<=33);
+ expect(migrate(db2,{path,migrations:upTo33})).toEqual({from:32,to:33,backup:`${path}.bak-v32`});
  expect(existsSync(`${path}.bak-v32`)).toBe(true);
  expect((db2.query("SELECT count(*) n FROM orders").get() as {n:number}).n).toBe(1);
  expect((db2.query("SELECT count(*) n FROM outcomes").get() as {n:number}).n).toBe(1);
  expect((db2.query("SELECT count(*) n FROM review_findings").get() as {n:number}).n).toBe(0);
  for(const n of ["idx_review_findings_scope","idx_review_findings_created"])expect(db2.query("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(n)).toEqual({name:n});
- expect(migrate(db2,{path})).toEqual({from:33,to:33,backup:undefined});
+ expect(migrate(db2,{path,migrations:upTo33})).toEqual({from:33,to:33,backup:undefined});
+ db2.close();
+});
+
+test("v33 → v34 adds the todo goal column (plan v2 T.4): old rows read as no goal, reopen is a no-op", () => {
+ const dir=mkdtempSync(join(tmpdir(),"neo-v34-")),path=join(dir,"ledger.db");
+ const db=new Database(path);migrate(db,{path,migrations:MIGRATIONS.filter(m=>m.version<=33)});
+ db.run("INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p','/f','b','interactive','operator',1,'queued',1)");
+ db.close();
+ const db2=new Database(path);
+ expect(migrate(db2,{path})).toEqual({from:33,to:34,backup:`${path}.bak-v33`});
+ expect(db2.query("SELECT goal, execution FROM project_todos").get()).toEqual({goal:null,execution:"auto"});
+ expect(migrate(db2,{path})).toEqual({from:34,to:34,backup:undefined});
  db2.close();
 });

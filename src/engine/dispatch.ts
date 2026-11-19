@@ -3322,12 +3322,16 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           .array(z.object({ text: z.string(), kind: z.string(), check: z.array(z.string()).optional() }))
           .optional()
           .describe(ACCEPTANCE_GUIDE),
+        goal: z
+          .boolean()
+          .optional()
+          .describe("goal mode (queued todos only): when Neo's check fails, the todo continues in a fresh session until the check and the acceptance items pass, or the goalMode budget ends. Use it when the operator says \"until it passes\"."),
       }
     : {};
   const verifyFields = (
     project: string,
-    args: { workKind?: WorkKind; acceptance?: unknown },
-  ): { refusal: string } | { fields: { workKind?: WorkKind; acceptance?: AcceptanceItem[] }; note: string } => {
+    args: { workKind?: WorkKind; acceptance?: unknown; goal?: boolean },
+  ): { refusal: string } | { fields: { workKind?: WorkKind; acceptance?: AcceptanceItem[]; execution?: "goal" }; note: string } => {
     if (!hub) return { fields: {}, note: "" };
     const folder = resolveProject(project, deps.workRoot);
     const parsed = parseAcceptance(args.acceptance, {
@@ -3337,7 +3341,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
     if (!parsed.ok) return { refusal: `Not queued — fix the acceptance items and call again:\n${parsed.problems.map((p) => `- ${p}`).join("\n")}` };
     const unchecked = parsed.items.length > 0 && hub.modeFor(basename(folder ?? project)) === "off";
     return {
-      fields: { ...(args.workKind ? { workKind: args.workKind } : {}), ...(parsed.items.length ? { acceptance: parsed.items } : {}) },
+      fields: { ...(args.workKind ? { workKind: args.workKind } : {}), ...(parsed.items.length ? { acceptance: parsed.items } : {}), ...(args.goal === true ? { execution: "goal" as const } : {}) },
       note: unchecked ? "\nNote: verification is off for this project, so the acceptance items are stored but not checked." : "",
     };
   };

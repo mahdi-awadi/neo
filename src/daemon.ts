@@ -207,7 +207,7 @@ async function main(): Promise<void> {
   // Held API waits (ADR-0060): one registry for dispatch and the queue, so `todo retry` ends a limit wait now.
   const apiWaits = createApiWaits({ ledger });
   const todo = createTodoQueue({
-    ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits,
+    ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits, goalMode: () => cfg.goalMode,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
     // Claude only (a Codex own-work setup has no Claude model to ask); it waits while the reserve is held or the
     // API is throttled; the runner books its cost under the `summary` label (both built below, read when a todo is made).

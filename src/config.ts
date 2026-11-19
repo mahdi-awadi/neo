@@ -37,6 +37,7 @@ import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
 import { readQuietHoursCfg, type QuietHoursCfg } from "./engine/quiet-hours";
 import { readBriefCfg, type BriefCfg } from "./engine/daily-brief";
+import { readGoalModeCfg, type GoalModeCfg } from "./engine/goal-mode";
 import { readMdFilesCfg, type MdFilesCfg } from "./engine/md-file";
 import { readRestartCfg, type RestartCfg } from "./engine/producers/restart";
 import { readLoopsCfg, type LoopsCfg } from "./engine/loop-cfg";
@@ -427,6 +428,9 @@ export interface NeoConfig {
   /** The daily brief (plan v2 T.3): the attention digest carries old decisions, notes triage, pace, overnight
    *  runs and the race line. Off by default. Optional like `plans`; `loadConfig` always fills it. */
   brief?: BriefCfg;
+  /** Goal mode's budget (plan v2 T.4): rounds and tokens over one continuation chain. Used only by a todo
+   *  submitted with `execution: "goal"`. Optional like `plans`; `loadConfig` always fills it. */
+  goalMode?: GoalModeCfg;
   /** Markdown file links in the console (ADR-0046): the readable roots and the size cap. Optional like
    *  `plans`; `loadConfig` always fills it (roots default to `[workRoot]`). */
   mdFiles?: MdFilesCfg;
@@ -943,6 +947,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     quietHours: readQuietHoursCfg(fileCfg.quietHours),
     brief: readBriefCfg(fileCfg.brief),
+    goalMode: readGoalModeCfg(fileCfg.goalMode),
     mdFiles: readMdFilesCfg(fileCfg.mdFiles, workRoot),
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
