@@ -62,6 +62,7 @@ import { DEFAULT_GOVERNOR_CFG } from "./governor";
 import { refSuffix, type Trace } from "./trace";
 import { faults } from "./fault";
 import { CUSTOMER_CHAT } from "./chats";
+import { profileFor } from "./operator-profile";
 import { CORRECTIONS_DEFAULTS } from "./learn-cfg";
 import { recordRunHeads } from "./run-heads";
 import { createRunCommitsRecorder, runCommitsEnv } from "./run-commits";
@@ -1107,6 +1108,11 @@ function startSession(
     const notesName = project ?? basename(order.folder);
     const block = faults.guard("pipeline.notesBlock", () => deps.notes!.block(notesName, now(), order.folder), { project: notesName });
     if (block) order = { ...order, task: block + order.task };
+  }
+  // The operator model (plan v2 L.4): the company session on a fresh start; never a customer chat. Off = no block.
+  if (registry.getDefault()?.id === registryId) {
+    const profile = profileFor({ customer: chatId === CUSTOMER_CHAT, replay: false, resumed: !!runDeps.resume });
+    if (profile) order = { ...order, task: `${profile}\n\n${order.task}` };
   }
   // A resume is a delivery point too (ADR-0050 §4): notes from main and answers held while the session
   // sat idle go in front of the resumed task.

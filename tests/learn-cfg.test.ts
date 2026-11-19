@@ -107,3 +107,14 @@ describe("readLearnCfg (plan v2 L, ADR-0119)", () => {
     expect(c.skills.model).toBe(LEARN_DEFAULTS.skills.model);
   });
 });
+
+describe("readLearnCfg operatorModel (plan v2 L.4)", () => {
+  test("off by default; a path with .. or an absolute path keeps the default; good values are kept", async () => {
+    const { readLearnCfg } = await import("../src/engine/learn-cfg");
+    expect(readLearnCfg(undefined).operatorModel.file).toBe("");
+    expect(readLearnCfg({ operatorModel: { file: "../x" } }).operatorModel.file).toBe("");
+    expect(readLearnCfg({ operatorModel: { file: "/etc/x" } }).operatorModel.file).toBe("");
+    const c = readLearnCfg({ operatorModel: { file: "data/operator-profile.md", maxLines: 10, staleDays: 0, instructionFiles: ["a.md"] } }).operatorModel;
+    expect([c.file, c.maxLines, c.staleDays, c.instructionFiles]).toEqual(["data/operator-profile.md", 10, 0, ["a.md"]]);
+  });
+});

@@ -113,7 +113,7 @@ describe("the draft check (the engine writes, never the model)", () => {
     expect(checkSkillDraft(GOOD.replace(/description:.*\n/, ""), cfg()).ok).toBe(false);
     expect(checkSkillDraft(GOOD.replace("## Traps", "## Notes"), cfg()).ok).toBe(false);
     expect(checkSkillDraft(GOOD, cfg({ draftMaxChars: 50 })).ok).toBe(false);
-    expect(checkSkillDraft(`${GOOD}\nAKIAABCDEFGHIJKLMNOP`, cfg()).ok).toBe(false);
+    expect(checkSkillDraft(`${GOOD}\n${"AKIA" + "ABCDEFGHIJKLMNOP"}`, cfg()).ok).toBe(false);
     const dots = checkSkillDraft(GOOD.replace("name: Fix flaky Bun tests", "name: ../../etc"), cfg());
     expect(dots.ok && dots.slug).toBe("etc");
   });

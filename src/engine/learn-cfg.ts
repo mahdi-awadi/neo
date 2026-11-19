@@ -185,20 +185,49 @@ export interface LearnSkillsCfg {
   liveDir: string;
 }
 
-export interface LearnCfg { skills: LearnSkillsCfg }
+/** Config `learn.operatorModel` (plan v2 L.4): the operator's stated preferences, one line each with source and date. */
+export interface OperatorModelCfg {
+  /** The profile file, relative to the engine folder (no `..`); "" = off: no file, today's prompts byte for byte. */
+  file: string;
+  /** The most lines and bytes loaded into a prompt. */
+  maxLines: number;
+  maxBytes: number;
+  /** The check runs at most once in this many days. */
+  checkEveryDays: number;
+  /** A line older than this many days is dropped by the check; 0 = no age limit (only the facts decide). */
+  staleDays: number;
+  /** Instruction files whose dated operator lines (`(operator, YYYY-MM-DD)`) feed the profile; read only, never
+   *  written. `~/` is the operator's home; a relative path is under the engine folder. */
+  instructionFiles: string[];
+}
+
+export interface LearnCfg { skills: LearnSkillsCfg; operatorModel: OperatorModelCfg }
 
 export const LEARN_DEFAULTS: Readonly<LearnCfg> = {
   skills: {
     propose: false, minApiCalls: 40, lookbackHours: 24, model: "sonnet", summaryChars: 12_000, draftMaxChars: 8_000, maxPerTick: 1,
     dir: ".neo/skills/proposed", gate: "off", liveDir: ".claude/skills",
   },
+  operatorModel: { file: "", maxLines: 40, maxBytes: 3_000, checkEveryDays: 30, staleDays: 0, instructionFiles: ["~/.claude/CLAUDE.md", "CLAUDE.md"] },
 };
 
 export function readLearnCfg(raw: unknown): LearnCfg {
   const r = obj(raw);
   const s = obj(r.skills);
   const d = LEARN_DEFAULTS.skills;
+  const o = obj(r.operatorModel);
+  const od = LEARN_DEFAULTS.operatorModel;
+  const files = Array.isArray(o.instructionFiles) && o.instructionFiles.every((f) => typeof f === "string" && f.trim() !== "" && !f.includes("\0"))
+    ? (o.instructionFiles as string[]).map((f) => f.trim()) : [...od.instructionFiles];
   return {
+    operatorModel: {
+      file: typeof o.file === "string" && o.file.trim() === "" ? "" : relDir(o.file, od.file),
+      maxLines: int(o.maxLines, od.maxLines),
+      maxBytes: int(o.maxBytes, od.maxBytes),
+      checkEveryDays: int(o.checkEveryDays, od.checkEveryDays),
+      staleDays: int(o.staleDays, od.staleDays, 0),
+      instructionFiles: files,
+    },
     skills: {
       propose: bool(s.propose, d.propose),
       minApiCalls: int(s.minApiCalls, d.minApiCalls, 0),
