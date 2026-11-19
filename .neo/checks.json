@@ -3,8 +3,9 @@
   "setup": [{ "name": "install", "run": ["bun", "install", "--frozen-lockfile"] }],
   "checks": [
     { "name": "typecheck", "run": ["bunx", "tsc", "--noEmit"] },
-    { "name": "test", "run": ["bun", "test", "--timeout", "30000"] }
+    { "name": "test", "run": ["bun", "test", "--timeout", "30000", "--only-failures"] }
   ],
+  "reproduce": { "run": ["bun", "test", "--timeout", "30000", "{files}"] },
   "paths": { "tests": ["tests/**", "**/*.test.ts"], "docs": ["docs/**", "**/*.md"] },
   "dependsOn": ["tsconfig.json", "bunfig.toml", "tests/preload.ts"]
 }

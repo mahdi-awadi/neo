@@ -1,13 +1,18 @@
 // W4 T24 (ADR-0090, spec §10.1, §11.3): tools/replay.ts against a temp ledger, and the /replay command. AC R.2, U.3.
 import { test, expect, describe, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { handleCommand, replayReportOf, type CommandDeps } from "../src/engine/commands";
 import { entryToRow, type ReplayEntry } from "../src/engine/replay";
-import { parseArgs, runReplayTool, openToolLedger, writesLedger } from "../tools/replay";
+import { parseArgs, runReplayTool, openToolLedger, writesLedger, runGoldenTool, goldenLedgerProblem, type GoldenToolDeps } from "../tools/replay";
+import { realProofDeps } from "../src/engine/golden";
+import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
+import { readGoldenCfg } from "../src/engine/efficiency-cfg";
+import type { ResolvedPolicy } from "../src/engine/verify-policy";
+import { fixtureRepo, type FixtureKind } from "./fixtures/golden/repos";
 import { Database } from "bun:sqlite";
 
 const dirs: string[] = [];
@@ -239,5 +244,96 @@ describe("/replay (U.3)", () => {
 
   test("an unknown subcommand gives usage", () => {
     expect(say("/replay", cmd().d)).toContain("Usage: /replay");
+  });
+});
+
+// ADR-0114 T6: `golden add|list|remove` against temp ledgers and the fixture repos of tests/fixtures/golden/repos.ts.
+describe("golden commands", () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
+
+  const POLICY: ResolvedPolicy = {
+    version: 1, setup: [], checks: [], groups: { migration: [], contract: [] },
+    paths: { tests: ["tests/**"], docs: [], ui: [], migration: [], contract: [] },
+    locales: [], heldOut: false, files: [], envProbe: [], reproduce: { run: ["bun", "test", "{files}"], timeoutMs: 60_000 }, programs: ["bun"],
+  };
+
+  function grig(kind: FixtureKind, brief = "SECRET ORDER TEXT fix it") {
+    const r = fixtureRepo(kind);
+    const root = mkdtempSync(join(tmpdir(), "neo-golden-root-"));
+    const wtRoot = mkdtempSync(join(tmpdir(), "neo-golden-wt-"));
+    const dir = mkdtempSync(join(tmpdir(), "neo-golden-led-"));
+    cleanups.push(r.cleanup, () => rmSync(root, { recursive: true, force: true }), () => rmSync(wtRoot, { recursive: true, force: true }), () => rmSync(dir, { recursive: true, force: true }));
+    const real = openLedger(join(dir, "l.db"));
+    const todo = { project: "fx", folder: r.dir, brief, size: "standard", workKind: "bug", createdBy: "operator" };
+    const ledger = {
+      ...real,
+      todoById: () => todo,
+      todoOrderSpans: () => [],
+      runCommitsForOrder: () => [],
+      acceptedPolicy: () => ({ folder: r.dir, hash: "ph", body: POLICY, createdAt: 1 }),
+    } as unknown as GoldenToolDeps["ledger"];
+    const cfg = { ...DEFAULT_VERIFY_CFG, worktreeRoot: wtRoot };
+    const golden = readGoldenCfg({ proofRuns: 2 });
+    const deps: GoldenToolDeps = { root, ledger, proof: (folder, policy) => realProofDeps(folder, policy, cfg, golden), now: () => 7 };
+    return { r, root, real, deps, range: `${r.base}..${r.head}` };
+  }
+
+  test("golden add writes row and store on a proven fixture", async () => {
+    const g = grig("assertion");
+    const res = await runGoldenTool(["golden", "add", "golden-v1", "5", "--range", g.range, "--size", "quick"], g.deps);
+    expect(res.code).toBe(0);
+    const [row] = g.real.goldenEntries("golden-v1");
+    expect(row).toMatchObject({ todoId: 5, size: "quick", kind: "golden", headSha: g.r.head, policyHash: "ph" });
+    const key = `5-${g.r.head.slice(0, 12)}`;
+    expect(existsSync(join(g.root, ".golden", key, "manifest.json"))).toBe(true);
+    expect(res.out).toContain(key);
+  });
+
+  test("golden add prints the reject reason and exits 1", async () => {
+    const g = grig("base-pass");
+    const res = await runGoldenTool(["golden", "add", "golden-v1", "5", "--range", g.range], g.deps);
+    expect(res.code).toBe(1);
+    expect(res.out).toContain("passes on base");
+    expect(g.real.goldenEntries("golden-v1")).toHaveLength(0);
+  });
+
+  test("golden list prints no order text", async () => {
+    const g = grig("symbol", "SECRET ORDER TEXT add slugify");
+    expect((await runGoldenTool(["golden", "add", "golden-v1", "5", "--range", g.range], g.deps)).code).toBe(0);
+    const res = await runGoldenTool(["golden", "list", "golden-v1"], g.deps);
+    expect(res.code).toBe(0);
+    expect(res.out).toContain("missing_symbol");
+    expect(res.out).toContain("slugify");
+    expect(res.out).toContain("tests/");
+    expect(res.out).not.toContain("SECRET");
+    expect(JSON.stringify(JSON.parse((await runGoldenTool(["golden", "list", "golden-v1", "--json"], g.deps)).out))).not.toContain("SECRET");
+  });
+
+  test("golden remove deletes the store folder", async () => {
+    const g = grig("assertion");
+    await runGoldenTool(["golden", "add", "golden-v1", "5", "--range", g.range], g.deps);
+    const store = join(g.root, ".golden", `5-${g.r.head.slice(0, 12)}`);
+    expect(existsSync(store)).toBe(true);
+    const res = await runGoldenTool(["golden", "remove", "golden-v1", "5"], g.deps);
+    expect(res.code).toBe(0);
+    expect(existsSync(store)).toBe(false);
+    expect(g.real.goldenEntries("golden-v1")).toHaveLength(0);
+  });
+
+  test("golden add refuses a ledger below v31 (no migration)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "neo-golden-old-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "old.db");
+    const db = new Database(path);
+    db.run("PRAGMA user_version = 30");
+    db.close();
+    expect(goldenLedgerProblem(path)).toContain("v31");
+    const after = new Database(path, { readonly: true });
+    expect((after.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(30);
+    after.close();
+    const ok = openLedger(join(dir, "new.db"));
+    void ok; // the Ledger has no close(); the file is written on open
+    expect(goldenLedgerProblem(join(dir, "new.db"))).toBeUndefined();
   });
 });
