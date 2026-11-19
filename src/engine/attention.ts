@@ -45,7 +45,7 @@ export function reconcile(
   return { opened, resolved };
 }
 
-type RaiseLedger = Pick<Ledger, "transaction" | "attentionRows" | "insertAttention" | "updateAttention" | "setPin">;
+export type RaiseLedger = Pick<Ledger, "transaction" | "attentionRows" | "insertAttention" | "updateAttention" | "setPin">;
 
 /** One draft against its row (if any): new → insert; open → refresh; resolved → reopen (the same row);
  *  dismissed by the operator → stays closed while it is still there. */

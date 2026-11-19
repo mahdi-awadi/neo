@@ -82,8 +82,8 @@ function pace(d: GoldenGateDeps, cfg: GoldenCfg, now: number): Answer {
   return d.pace.paceAllowsBackground(now);
 }
 
-/** Pace, then budget: asked by the gate and again before each run of the batch. */
-function allow(d: GoldenGateDeps): Answer {
+/** Pace, then budget: asked by the gate and again before each run of the batch (and by the skill gate, ADR-0119). */
+export function goldenAllows(d: GoldenGateDeps): Answer {
   const now = d.now();
   const cfg = d.replay().golden;
   const p = pace(d, cfg, now);
@@ -97,7 +97,7 @@ export async function goldenReplayGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGa
   const g = cfg.golden;
   if (!cfg.enabled) return { fire: false, detail: "replay is off (replay.enabled)" };
   if (!g.enabled) return { fire: false, detail: "golden runs are off (replay.golden.enabled)" };
-  const a = allow(d);
+  const a = goldenAllows(d);
   if (!a.ok) return { fire: false, detail: `held: ${a.reason}` };
 
   const h = d.harness(g.candidate);
@@ -112,7 +112,7 @@ export async function goldenReplayGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGa
   }
   const runner = d.runner();
   if (!runner) return { fire: false, error: true, detail: "built-in gate not available: golden-replay (no replay runner)" };
-  const r = runner.run(g.cohort, undefined, { only, repeat: g.runsPerEntry, allowNext: () => allow(d), ...(g.candidate ? { candidate: g.candidate } : {}) });
+  const r = runner.run(g.cohort, undefined, { only, repeat: g.runsPerEntry, allowNext: () => goldenAllows(d), ...(g.candidate ? { candidate: g.candidate } : {}) });
   if ("refused" in r) return { fire: false, detail: `golden batch refused: ${r.refused}` };
   return { fire: true, context: `golden batch ${r.batch}: ${plan}` };
 }

@@ -115,13 +115,21 @@ export function checkSkillDraft(text: string, cfg: Pick<LearnSkillsCfg, "draftMa
   const no = (reason: string): DraftCheck => ({ ok: false, reason });
   const t = text.trim();
   if (t.length > cfg.draftMaxChars) return no(`the draft is over ${cfg.draftMaxChars} characters`);
-  const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(t);
-  if (!m) return no("the draft has no front matter");
-  const field = (k: string): string | undefined => new RegExp(`^${k}:[ \\t]*(.+?)[ \\t]*$`, "m").exec(m[1]!)?.[1];
+  // Front matter by plain string search (no backtracking pattern over model text).
+  const end = t.startsWith("---\n") ? t.indexOf("\n---\n", 3) : -1;
+  if (end < 0) return no("the draft has no front matter");
+  const head = t.slice(4, end);
+  const body = t.slice(end + 5);
+  const field = (k: string): string | undefined => {
+    const line = head.split("\n").find((l) => l.startsWith(`${k}:`));
+    const v = line?.slice(k.length + 1).trim();
+    return v ? v : undefined;
+  };
   const name = field("name");
   const description = field("description");
   if (!name || !description) return no("the front matter needs name and description");
-  for (const s of SECTIONS) if (!new RegExp(`^##\\s+${s}\\s*$`, "mi").test(m[2]!)) return no(`the section "${s}" is missing`);
+  const headings = new Set(body.split("\n").filter((l) => l.startsWith("## ")).map((l) => l.slice(3).trim().toLowerCase()));
+  for (const s of SECTIONS) if (!headings.has(s.toLowerCase())) return no(`the section "${s}" is missing`);
   const secret = findSecret(t);
   if (secret) return no(`the draft looks like it holds a secret (${secret})`);
   const bad = scanStoredText(t);
