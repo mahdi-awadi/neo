@@ -98,6 +98,7 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   budget: g("the budget window resets", "wait, or raise the budget"),
   cooldown: g("the API cooldown ends", "wait"),
   draining: g("the restart finishes", "nothing"),
+  work_kind: g("never by itself: a kind beyond code needs kinds.enabled, Neo's verification and a code lane (ADR-0121)", "turn on kinds.enabled, or cancel the todo and add it again as code work"),
   worker_transition: g("the old session is handed off (a worker note, or Neo's own note after the failure limit)"),
   plan_held: g("you answer the plan card", "approve or drop the plan"),
   customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),
