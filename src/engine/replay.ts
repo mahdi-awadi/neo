@@ -234,7 +234,7 @@ export function replayAskStub(sink: Pick<ReplaySink, "intervention">): string {
  *  until it is classified. */
 export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" | "replaced"> = {
   mainWorkspaceRuntime: "stripped", ledger: "replaced", registry: "kept", meter: "kept", usage: "kept", trust: "replaced", reply: "replaced", askApproval: "replaced",
-  sendFile: "stripped", postPlan: "stripped", editPlan: "stripped", plans: "kept", commitFinish: "kept", notes: "stripped",
+  sendFile: "stripped", resultEvidence: "stripped", postPlan: "stripped", editPlan: "stripped", plans: "kept", commitFinish: "kept", notes: "stripped",
   tools: "kept", history: "replaced", verify: "kept", historyCfg: "kept", corrections: "stripped", autoVerdicts: "replaced", whatChanged: "kept", telemetry: "stripped", deploy: "stripped", changesets: "stripped", whatChangedGraph: "kept",
   verbatimOrder: "kept", noProgress: "kept", consult: "kept", postDecision: "stripped", replayHooks: "replaced", planner: "kept", implementer: "kept", handoffNotesDir: "kept", dispatchStallMs: "kept", workerShell: "kept",
   procFs: "kept", dispatchProgressMs: "kept", dispatchSpinDigests: "kept", dispatchSpinPolicy: "kept", toolLoopLimit: "kept",
@@ -295,7 +295,7 @@ export function replayToolDeps(deps: DispatchDeps, sink: ReplaySink, opts: { his
     dispatcher: NO_DISPATCHER,
     // Stripped: the fence is not approvable (no standing write approval), and nothing reaches the operator.
     corrections: undefined, governor: undefined, companyFolder: undefined, todo: undefined, notes: undefined, projectMessage: undefined,
-    mainWorkspaceRuntime: undefined, sendFile: undefined, postPlan: undefined, editPlan: undefined, deploy: undefined, telemetry: undefined, changesets: undefined,
+    mainWorkspaceRuntime: undefined, sendFile: undefined, resultEvidence: undefined, postPlan: undefined, editPlan: undefined, deploy: undefined, telemetry: undefined, changesets: undefined,
   };
 }
 
