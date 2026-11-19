@@ -27,6 +27,7 @@ import { basename, join } from "node:path";
 import type { TodoQueue } from "./todo-queue";
 import { msgRef, type Trace } from "./trace";
 import { decisionsFingerprint } from "./quiet-hours";
+import { briefKeepsDecision, type BriefCfg } from "./daily-brief";
 
 export interface BuiltinGateDeps {
   cfg: () => NeoConfig;
@@ -86,10 +87,11 @@ export function configureLoopBuiltins(d?: BuiltinGateDeps): void {
 export function openDecisionsRule(
   _loop: LoopDef,
   ledger: Pick<Ledger, "listOpenDecisions"> & Partial<Pick<Ledger, "getMeta" | "setMeta">>,
-  opts: { onChangeOnly?: boolean; now?: number } = {},
+  opts: { onChangeOnly?: boolean; now?: number; brief?: BriefCfg } = {},
 ): GateResult {
   const now = opts.now ?? Date.now();
-  const open = ledger.listOpenDecisions();
+  // Plan v2 T.3: a decision older than the brief's age is the daily brief's; it never wakes the secretary.
+  const open = ledger.listOpenDecisions().filter((d) => !briefKeepsDecision(opts.brief, d, now));
   if (open.length === 0) return { fire: false, detail: NO_DECISIONS_DETAIL };
   // Plan v2 T.2: speak only on change. The print of the set the last fire saw is kept in meta; the same set is quiet.
   if (opts.onChangeOnly && ledger.getMeta && ledger.setMeta) {
@@ -305,7 +307,7 @@ export function docsChangedGate(loop: LoopDef, _ctx: GateCtx, d: BuiltinGateArgs
 
 const BUILTINS: Record<string, BuiltinGate> = {
   "open-decisions": (loop, _ctx, d) =>
-    d.ledger ? openDecisionsRule(loop, d.ledger, { onChangeOnly: d.cfg?.quietHours?.onChangeOnly === true, now: (d.now ?? Date.now)() }) : unavailable("open-decisions (no ledger)"),
+    d.ledger ? openDecisionsRule(loop, d.ledger, { onChangeOnly: d.cfg?.quietHours?.onChangeOnly === true, now: (d.now ?? Date.now)(), ...(d.cfg?.brief ? { brief: d.cfg.brief } : {}) }) : unavailable("open-decisions (no ledger)"),
   "incident-sweep": (loop, ctx, d) => incidentSweepGate(loop, ctx, d),
   "incident-actions": (loop, ctx, d) => incidentActionsGate(loop, ctx, d),
   "pr-reactions": (loop, ctx, d) => prReactionsGate(loop, ctx, d),
