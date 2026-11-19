@@ -1,4 +1,4 @@
-// Plan P2 2.2, 2.5, 2.13 and plan v2 M.1 (ADR-0121): the `leads` knobs. Every default keeps today's launch.
+// Plan P2 2.2, 2.5, 2.13 and plan v2 M.1 (ADR-0122): the `leads` knobs. Every default keeps today's launch.
 import { expect, test } from "bun:test";
 import { asksLongContext, LEADS_DEFAULTS, readLeadsCfg } from "../src/engine/leads-cfg";
 import { profileDeps } from "../src/engine/worker-profile";

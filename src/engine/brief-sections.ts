@@ -184,7 +184,7 @@ export interface BriefParts {
   profile?: string;
   /** The verification section. */
   verification?: string;
-  /** Plan P2 2.9 and v2 M.1 (ADR-0121): the context-pack line and the advisor line, only when the engine turned them on. */
+  /** Plan P2 2.9 and v2 M.1 (ADR-0122): the context-pack line and the advisor line, only when the engine turned them on. */
   lead?: string;
   /** Codex `system` carrier only: the thread already holds the rules block in its history, so leave it out. */
   resumedCodexThread?: boolean;

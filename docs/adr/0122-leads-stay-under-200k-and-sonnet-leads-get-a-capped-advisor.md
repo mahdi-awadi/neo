@@ -25,7 +25,8 @@ rules), ADR-0090 (subagent cache TTL), ADR-0113 (usage alerts), ADR-0120 (risk r
 1. **1M for one order (2.2).** With `leads.longContext.enabled`, the company's `long_context` tool argument or the
    operator's phrase (`/1m`, read in code from the operator's own message, like the size override) flags an order. The
    flag is stored in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. It counts only
-   for a trusted big order and never on a customer chat. A flagged order runs at 1M even with `bigTokens: 200000`, and the
+   for a big order and never on a customer chat. The flag itself is an explicit choice of big, so an order with no size
+   (big by default, otherwise untrusted for 1M) that carries it is trusted for 1M. A flagged order runs at 1M even with `bigTokens: 200000`, and the
    absolute `checkpointTokens` trigger does not hand it off (that would end the window at 150k-200k); the ratio rules still
    apply. The recommended "leads under 200k" setting is `workerContext.bigTokens: 200000` plus a trial of
    `contextPolicy.checkpointTokens: 150000` on the golden set; no default changes here.

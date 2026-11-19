@@ -141,7 +141,7 @@ export interface TodoQueue {
       size?: OrderSize;
       operatorSize?: OrderSize;
       engineSize?: OrderSize;
-      /** Plan P2 2.2 (ADR-0121): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
+      /** Plan P2 2.2 (ADR-0122): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
        *  in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. */
       longContext?: boolean;
       /** What kind of work it is (WCCA W1); none = `feature`. Already validated by the tool layer. */
@@ -610,7 +610,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ...(() => {
         const sizeSets = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).filter((e) => e.data?.id === t.id);
         return {
-          trustedSize: t.sizeUp?.to === t.size || sizeSets.some((e) => e.data!.chosen !== undefined || e.data!.override !== undefined || e.data!.engine !== undefined || e.data!.trusted === true),
+          // A "1M for this order" flag (recorded only on a big todo) is an explicit choice of big, so it is trusted (ADR-0122).
+          trustedSize: t.sizeUp?.to === t.size || sizeSets.some((e) => e.data!.chosen !== undefined || e.data!.override !== undefined || e.data!.engine !== undefined || e.data!.trusted === true || (e.data!.long === true && t.size === "big")),
           ...(sizeSets.some((e) => e.data!.long === true) ? { longContext: true } : {}),
         };
       })(),

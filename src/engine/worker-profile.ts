@@ -24,7 +24,7 @@ export const CONSULT_DISALLOWED_TOOLS: readonly string[] = [
 
 type WorkerProfileConfig = Pick<NeoConfig, "workers" | "workerEnv"> &
   Partial<Pick<NeoConfig, "workerContext" | "workerToolOutput" | "claudeAuth" | "neoEnv" | "providers" | "models" | "governor" | "workRoot" | "handoffNotesDir" | "planner" | "implementer" | "subagents" | "briefs" | "workerShell" | "ingress">> & {
-    /** Plan P2 2.2, 2.5, 2.13 and v2 M.1 (ADR-0121). Absent = the defaults (all off). */
+    /** Plan P2 2.2, 2.5, 2.13 and v2 M.1 (ADR-0122). Absent = the defaults (all off). */
     leads?: LeadsCfg;
     /** The environment this engine host runs in (registry `localEnv()`): `dev` or `staging`. Absent = `dev`. */
     localEnv?: string;
@@ -174,7 +174,7 @@ export function profileDeps(
   // Keep policy for a governed Claude fallback too; native Codex never receives Claude options.
   // A workflow may require big planning without authorizing a larger query. Callers may lower
   // capability, while a claimed 1M value can never upgrade ordinary/unknown work.
-  // Plan P2 2.2 (ADR-0121, amending ADR-0108 §3): a big order flagged "1M for this order" at launch gets 1M even when
+  // Plan P2 2.2 (ADR-0122, amending ADR-0108 §3): a big order flagged "1M for this order" at launch gets 1M even when
   // `workerContext.bigTokens` is 200k. The untrusted-size veto (`base.contextTokens: 200000`) still wins.
   const longFlag = base.longContext === true && leads.longContext.enabled;
   d.contextTokens = d.orderSize === "big" && base.contextTokens !== 200000 ? (longFlag ? 1000000 : context.bigTokens) : context.defaultTokens;
