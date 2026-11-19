@@ -67,8 +67,8 @@ export interface RateLimitSampleData {
   utilization: number | null;
   resetsAt: number | null;
   status: string | null;
-  /** Where the number came from: a rate-limit event or the usage endpoint. */
-  via?: "event" | "usage";
+  /** Where the number came from: a rate-limit event, the usage endpoint, or an operator's status line file (T13). */
+  via?: "event" | "usage" | "statusline";
 }
 /** Records one sample. Never needs to be awaited; a throw is ignored by the runner. */
 export type RateLimitSink = (sample: RateLimitSampleData) => void;

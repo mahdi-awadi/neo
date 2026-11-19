@@ -15,6 +15,7 @@ test("defaults keep today's behaviour (plan read off, alerts off, guard off, pac
     pace: { windows: ["seven_day"], maxSampleAgeMs: 10_800_000 },
     alerts: { enabled: false, projectedShare: 1.0, modelWeekShare: 0.7, helperStartTokens: 200_000, sessionTokensPerHour: 200_000_000, findingHours: 24, cacheWriteShare: 0, cacheWriteMinTokens: 2_000_000 },
     directGuard: { enabled: false, forkContextTokens: 200_000 },
+    statusLine: { path: "" },
   });
   expect(SPEND_DEFAULTS.paceGuard).toBe("off");
   expect(SPEND_DEFAULTS.paceSlack).toBe(0.05);
@@ -34,6 +35,8 @@ test("bad values fall back key by key", () => {
   expect(c.pace).toEqual({ windows: ["seven_day", "model:fable"], maxSampleAgeMs: 10_800_000 });
   expect(c.alerts).toEqual({ enabled: true, projectedShare: 0.9, modelWeekShare: 0.7, helperStartTokens: 100_000, sessionTokensPerHour: 200_000_000, findingHours: 24, cacheWriteShare: 0, cacheWriteMinTokens: 2_000_000 });
   expect(c.directGuard).toEqual({ enabled: false, forkContextTokens: 150_000 });
+  expect(readUsageCfg({ statusLine: { path: 7 } }).statusLine).toEqual({ path: "" });
+  expect(readUsageCfg({ statusLine: { path: " /tmp/rl.json " } }).statusLine).toEqual({ path: "/tmp/rl.json" });
   expect(readSpendCfg({ paceGuard: "loud", paceSlack: "x" })).toMatchObject({ paceGuard: "off", paceSlack: 0.05 });
   expect(readSpendCfg({ paceGuard: "enforce", paceSlack: 0.1 })).toMatchObject({ paceGuard: "enforce", paceSlack: 0.1 });
 });

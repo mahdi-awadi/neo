@@ -5,6 +5,7 @@
 // silently; exit 2 on an error (a ledger at another version, an unreadable file: the other files still book).
 // `report` opens no ledger and writes nothing: totals per session, kind and model, and the findings.
 // It reads counters and metadata only (parseUsageLine), and from a helper's meta file only `agentType`. Never `.env`.
+// With `usage.statusLine.path` set, `book` also records the status line file's plan windows (T13, `via: "statusline"`).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -17,6 +18,7 @@ import { LEDGER_PATH, openLedger, type Ledger } from "../../src/engine/ledger";
 import { readingTotal } from "../../src/engine/spend";
 import { windowLengthMs } from "../../src/engine/pace";
 import { readUsageCfg, type UsageCfg } from "../../src/engine/usage-cfg";
+import { readStatusLineFile } from "./statusline";
 
 const NEO_ROOT = resolve(import.meta.dir, "../..");
 const DAY_MS = 86_400_000;
@@ -135,6 +137,21 @@ function parseFlags(argv: string[]): { cmd?: string; flags: Record<string, strin
 
 const projectsRoot = (cfg: UsageCfg, flag?: string): string => flag || cfg.meter.projectsDir || join(homedir(), ".claude", "projects");
 
+/** T13: the status line file's windows as `rate_limit_sample` events at the file's write time, once per new file.
+ *  An unreadable or bad file records nothing and never fails the pass (the source is optional). */
+function recordStatusLine(ledger: Ledger, path: string, now: number): void {
+  if (!path) return;
+  try {
+    const last = ledger.getMeta(METER_KEYS.statusLineAt)?.value;
+    const got = readStatusLineFile(path, typeof last === "number" ? last : -Infinity);
+    if (!got) return;
+    ledger.transaction(() => {
+      for (const sample of got.samples) ledger.recordEvent("rate_limit_sample", { at: got.at, data: { ...sample } });
+      ledger.setMeta(METER_KEYS.statusLineAt, got.mtimeMs, now);
+    });
+  } catch { /* optional source: never blocks the booking */ }
+}
+
 /** One meter pass (spec §3.2). */
 function book(flags: Record<string, string>, cfg: UsageCfg, now: number): Out {
   let ledger: Ledger;
@@ -145,6 +162,7 @@ function book(flags: Record<string, string>, cfg: UsageCfg, now: number): Out {
   if (typeof known !== "number") ledger.setMeta(METER_KEYS.since, since, now);
   const passAt = ledger.getMeta(METER_KEYS.passAt)?.value;
   const mark = (typeof passAt === "number" ? passAt : since) - cfg.meter.rescanSlackMs;
+  recordStatusLine(ledger, cfg.statusLine.path, now);
   const samples = samplesOf(ledger, since - DAY_MS * 7);
   const findSince = now - cfg.alerts.findingHours * HOUR_MS;
   const found: MeterFinding[] = [];

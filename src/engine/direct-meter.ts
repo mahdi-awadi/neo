@@ -45,7 +45,7 @@ export interface MeterFinding {
 export interface GroupFile { ref: TranscriptRef; lines: readonly UsageLine[] }
 export interface MeterBooking { rule: "metered" | "rebased"; hour: HourReading; spent: Reading }
 
-export const METER_KEYS = { since: "usage.meter.since", passAt: "usage.meter.passAt", findings: "usage.meter.findings" } as const;
+export const METER_KEYS = { since: "usage.meter.since", passAt: "usage.meter.passAt", findings: "usage.meter.findings", statusLineAt: "usage.meter.statusLineAt" } as const;
 export const HOUR_MS = 3_600_000;
 
 /** The run key a session and its helpers share. */

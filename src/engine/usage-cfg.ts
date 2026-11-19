@@ -1,7 +1,7 @@
 // P0 config reader (ADR-0113, spec §6): the `usage` section — the direct-session meter, the plan reading, the pace
 // line, the alerts and the optional direct guard. Pure, key by key like `readSpendCfg`: a value of the right type and
 // range is kept, anything else is its default. Every default keeps today's behaviour (reads, alerts and guard off).
-// `usage.meter.*` and `usage.directGuard.*` are read per run by their scripts; the rest is restart-gated.
+// `usage.meter.*`, `usage.statusLine.*` and `usage.directGuard.*` are read per run by their scripts; the rest is restart-gated.
 import { MAX_COUNT, MAX_TIMER_MS } from "./limits";
 
 type Raw = Record<string, unknown>;
@@ -42,6 +42,8 @@ export interface UsageCfg {
     cacheWriteMinTokens: number;
   };
   directGuard: { enabled: boolean; forkContextTokens: number };
+  /** Plan T13 (probe P5): the JSON file an operator-installed status line writer drops; "" = off. */
+  statusLine: { path: string };
 }
 
 export const USAGE_DEFAULTS: Readonly<UsageCfg> = Object.freeze({
@@ -50,11 +52,12 @@ export const USAGE_DEFAULTS: Readonly<UsageCfg> = Object.freeze({
   pace: { windows: ["seven_day"], maxSampleAgeMs: 10_800_000 },
   alerts: { enabled: false, projectedShare: 1.0, modelWeekShare: 0.7, helperStartTokens: 200_000, sessionTokensPerHour: 200_000_000, findingHours: 24, cacheWriteShare: 0, cacheWriteMinTokens: 2_000_000 },
   directGuard: { enabled: false, forkContextTokens: 200_000 },
+  statusLine: { path: "" },
 });
 
 export function readUsageCfg(raw: unknown): UsageCfg {
   const r = obj(raw);
-  const m = obj(r.meter), p = obj(r.plan), pc = obj(r.pace), a = obj(r.alerts), g = obj(r.directGuard);
+  const m = obj(r.meter), p = obj(r.plan), pc = obj(r.pace), a = obj(r.alerts), g = obj(r.directGuard), sl = obj(r.statusLine);
   const d = USAGE_DEFAULTS;
   return {
     meter: {
@@ -86,5 +89,6 @@ export function readUsageCfg(raw: unknown): UsageCfg {
       enabled: bool(g.enabled, d.directGuard.enabled),
       forkContextTokens: posInt(g.forkContextTokens, d.directGuard.forkContextTokens),
     },
+    statusLine: { path: typeof sl.path === "string" ? sl.path.trim() : d.statusLine.path },
   };
 }
