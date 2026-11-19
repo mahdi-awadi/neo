@@ -758,8 +758,8 @@ async function main(): Promise<void> {
       const c = goldenLate.wiring?.forCandidate(candidate) ?? { error: "candidate harnesses are not available" };
       return "error" in c ? c : c.harness();
     },
-    // P0's PaceSignal (ADR-0113) is not built yet: `paceSource: "pace"` holds; `"guard"` uses the fallback below.
-    pace: undefined,
+    // P0's PaceSignal (ADR-0113): `paceSource: "pace"` asks it; `"guard"` uses the fallback below.
+    pace: spend.paceSignal,
     guardHeld: () => heldByReserve("background", meter) || cooldown.activeAt(Date.now()),
     now: Date.now,
   };

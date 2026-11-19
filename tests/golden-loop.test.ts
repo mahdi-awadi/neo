@@ -275,6 +275,6 @@ describe("the loop's cron and the daemon wiring", () => {
     expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden"\)/);
     expect(daemon).toMatch(/sweepSealedClones\(join\(replayCfg\(\)\.worktreeRoot, "golden-grade"\)/);
     expect(daemon).toMatch(/heldByReserve\("background", meter\) \|\| cooldown\.activeAt/);
-    expect(daemon).toMatch(/pace: undefined/);
+    expect(daemon).toMatch(/pace: spend\.paceSignal/);
   });
 });
