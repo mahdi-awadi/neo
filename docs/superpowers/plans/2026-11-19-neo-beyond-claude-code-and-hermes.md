@@ -89,6 +89,11 @@ your reload.
 
 ### R — Never stuck (new, first)
 
+**Status 19 Nov 2026:** R.1 done (reload 08:29; prod-ops #1435 started from a fresh note at 08:47). Built on `dev`, not
+live until the next reload: R.2 `d16b095`, R.5 `2134b4d`, R.6 (in `d16b095`), R.3 + R.4 `82dd971`, and the restart
+deadlock found on the way (`4ffe75d`: a run cut short by a restart no longer holds its own re-queued todo). R.7 is
+covered by R.2 (no third full-context try).
+
 | # | Step | Measured base | Change | Size | You |
 |---|---|---|---|---|---|
 | R.1 | **Make the handoff fixes live** | `9fbe336`, `1ee09a6` on dev, not live; #1435 waits | Reload, then check #1435 starts | — | reload |
