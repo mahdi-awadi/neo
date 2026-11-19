@@ -124,7 +124,7 @@ describe("ledger meter: window guard (A.10)", () => {
       guard: () => "enforce",
       limits: () => [{ rateLimitType: "five_hour" }, { rateLimitType: "seven_day", utilization: 0.9, resetsAt: FUTURE_S + 1 }, { rateLimitType: "seven_day_opus", utilization: 0.95, resetsAt: FUTURE_S + 2 }],
     });
-    expect(m.hold(NOW)).toMatchObject({ type: "seven_day_opus", share: 0.95 });
+    expect(m.hold(NOW, { model: "claude-opus-4-7" })).toMatchObject({ type: "seven_day_opus", share: 0.95 });
   });
   test("observe never holds and reports once per (type, reset)", () => {
     const seen: Array<Extract<Hold, { kind: "window" | "pace" }>> = [];
@@ -165,5 +165,28 @@ describe("holdMessage", () => {
     expect(t).toContain(new Date(FUTURE_S * 1000).toISOString());
     expect(t).toContain("NOT queued");
     expect(t).toContain("/open");
+  });
+});
+
+describe("ledger meter: model-scoped windows hold only their own model (P0 fix 1)", () => {
+  const lim = (type: string): RateLimitInfo[] => [{ rateLimitType: type, utilization: 0.9, resetsAt: FUTURE_S }];
+  const mk = (type: string) => make({ guard: () => "enforce", limits: () => lim(type) });
+
+  test("a model window at the reserve line holds no work when the model is unknown", () => {
+    for (const t of ["model:fable", "seven_day_opus", "seven_day_sonnet"]) {
+      const m = mk(t);
+      expect(m.hold(NOW)).toBeUndefined();
+      expect(m.shouldThrottleBackground(NOW)).toBe(false);
+    }
+  });
+  test("a model window holds background work that runs on that model, and no other", () => {
+    expect(mk("model:fable").hold(NOW, { model: "claude-fable-4" })).toMatchObject({ kind: "window", type: "model:fable" });
+    expect(mk("model:fable").hold(NOW, { model: "claude-sonnet-5-5" })).toBeUndefined();
+    expect(mk("seven_day_opus").shouldThrottleBackground(NOW, { model: "claude-opus-4-7" })).toBe(true);
+    expect(heldByReserve("background", mk("seven_day_opus"), NOW, { model: "claude-sonnet-5-5" })).toBe(false);
+    expect(heldByReserve("interactive", mk("model:fable"), NOW, { model: "fable" })).toBe(false);
+  });
+  test("an all-model window still holds everything", () => {
+    expect(mk("seven_day").hold(NOW)).toMatchObject({ kind: "window", type: "seven_day" });
   });
 });

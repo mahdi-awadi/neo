@@ -27,7 +27,7 @@ export interface Meter {
    *  held FOR the operator's own turns — gating an interactive turn with it is the exact failure it
    *  exists to prevent (see docs/adr/0001-interactive-reserve-gates-background-work-only.md). The
    *  name carries the work class so no call site can gate the operator by accident. */
-  shouldThrottleBackground(now?: number): boolean;
+  shouldThrottleBackground(now?: number, work?: WorkTarget): boolean;
   /** USD spent within the current window (for `/status`). */
   spent(now?: number): number;
   /** The background allowance: `windowBudgetUsd × (1 - reservePct)`. The rest of the window is the
@@ -37,14 +37,35 @@ export interface Meter {
   remaining(now?: number): number;
   /** Why background work is held right now, or undefined. The budget hold comes first. Only a ledger
    *  meter has a window hold. */
-  hold?(now?: number): Hold | undefined;
+  hold?(now?: number, work?: WorkTarget): Hold | undefined;
+}
+
+/** What the held work runs on. A model-scoped window (`model:fable`, `seven_day_opus`) holds only work on that model;
+ *  work with no known model is never held by one (P0 fix 1). */
+export interface WorkTarget {
+  model?: string;
+}
+
+/** The model name a model-scoped window type names (lower case), or undefined for an all-model window. */
+export function windowModel(type: string): string | undefined {
+  if (type.startsWith("model:")) return type.slice(6).toLowerCase();
+  if (type === "seven_day_opus") return "opus";
+  if (type === "seven_day_sonnet") return "sonnet";
+  return undefined;
+}
+
+/** True when a window of this type applies to the work: all-model windows always, model-scoped ones only on a match. */
+export function windowAppliesTo(type: string, work?: WorkTarget): boolean {
+  const m = windowModel(type);
+  if (m === undefined) return true;
+  return !!work?.model && work.model.toLowerCase().includes(m);
 }
 
 /** The in-memory meter (it counts what `note` records): tests and the bot's default parameter. The engine's meter
  *  reads the spend journal and has no `note`. */
 export type NotedMeter = Meter & { note(usage: { costUsd?: number; turns?: number }, now?: number): void };
 /** The journal meter (ADR-0090): no `note` (the journal is the record), and it can name its hold. */
-export type LedgerMeter = Meter & { hold(now?: number): Hold | undefined };
+export type LedgerMeter = Meter & { hold(now?: number, work?: WorkTarget): Hold | undefined };
 
 /**
  * `windowMs` omitted → charges accumulate forever (single ever-growing window).
@@ -99,8 +120,9 @@ export function heldByReserve(
   workClass: WorkClass,
   meter: Pick<Meter, "shouldThrottleBackground">,
   now?: number,
+  work?: WorkTarget,
 ): boolean {
-  return workClass === "background" && meter.shouldThrottleBackground(now);
+  return workClass === "background" && meter.shouldThrottleBackground(now, work);
 }
 
 /** What a held background dispatch reports back. Names the real numbers so a hold diagnoses itself
@@ -187,13 +209,14 @@ export function createLedgerMeter(o: {
     }
   }
 
-  function windowHold(now: number): WindowHold | undefined {
+  function windowHold(now: number, work?: WorkTarget): WindowHold | undefined {
     const mode = o.guard();
     if (mode === "off") return undefined;
     let worst: WindowHold | undefined;
     for (const l of o.limits()) {
       if (typeof l.utilization !== "number" || typeof l.resetsAt !== "number" || !l.rateLimitType) continue;
       if (l.resetsAt * 1000 <= now) continue;
+      if (!windowAppliesTo(l.rateLimitType, work)) continue;
       const share = utilizationShare(l.utilization);
       if (share < lineShare) continue;
       if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
@@ -226,7 +249,7 @@ export function createLedgerMeter(o: {
 
   /** The pace rule: `observe` records once per window, reset and local day; `enforce` holds. A missing or stale share
    *  holds nothing (fail open: the USD budget still bounds background work) and is reported once per outage. */
-  function paceHold(now: number): PaceHold | undefined {
+  function paceHold(now: number, work?: WorkTarget): PaceHold | undefined {
     let p: ReturnType<NonNullable<typeof o.pace>> | undefined;
     try {
       p = o.pace?.();
@@ -236,6 +259,7 @@ export function createLedgerMeter(o: {
     if (!p || p.mode === "off") return undefined;
     let worst: PaceHold | undefined;
     for (const type of p.windows) {
+      if (!windowAppliesTo(type, work)) continue;
       let f: Pace | undefined;
       try {
         f = p.facts(type, now);
@@ -267,12 +291,12 @@ export function createLedgerMeter(o: {
     return worst;
   }
 
-  function hold(now: number = clock()): Hold | undefined {
+  function hold(now: number = clock(), work?: WorkTarget): Hold | undefined {
     const { usd, failed } = read(now);
     if (failed) return { kind: "journal", failure: "read" };
     if (safely(o.bookingFailing)) return { kind: "journal", failure: "write" };
     if (usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
-    return windowHold(now) ?? paceHold(now);
+    return windowHold(now, work) ?? paceHold(now, work);
   }
 
   return {
@@ -280,7 +304,7 @@ export function createLedgerMeter(o: {
     allowance: () => available,
     remaining: (now = clock()) => Math.max(0, available - read(now).usd),
     hold,
-    shouldThrottleBackground: (now = clock()) => hold(now) !== undefined,
+    shouldThrottleBackground: (now = clock(), work) => hold(now, work) !== undefined,
   };
 }
 
