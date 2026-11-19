@@ -73,3 +73,14 @@ test("a reply to the digest joins its thread (the sent message is bound)", async
   await runDigest(deps, new Date(2026, 9, 7, 8, 0, 10).getTime());
   expect(ledger.messageByChannel(-100, 77)?.threadId).toBeDefined();
 });
+
+test("P0 T10: the digest carries the pace line only with a number", () => {
+  const l = openLedger(":memory:");
+  reconcile(l, "engine", "gold", [d({ key: "n1", kind: "dispatch_spinning", severity: "high" })], 100);
+  const withLine = renderDigest(l, { now: 200, prevIds: [], maxLines: 30, paceLine: "week 58% used (2.4 days left)" }).text.split("\n");
+  expect(withLine[1]).toBe("week 58% used (2.4 days left)");
+  expect(renderDigest(l, { now: 200, prevIds: [], maxLines: 30 }).text).not.toContain("days left");
+  const quiet = renderDigest(l, { now: 200, prevIds: listOpen(l, { now: 200 }).map((r) => r.id), maxLines: 30, paceLine: "week 58% used" });
+  // Even the one-line digest keeps the pace line when it has one.
+  expect(quiet.text.split("\n")).toEqual(["☀ attention today: 1 open, nothing new, nothing needs you — /attention", "week 58% used"]);
+});

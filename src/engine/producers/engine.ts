@@ -21,6 +21,9 @@ import { DEFAULT_INSTRUCTION_FILES_CFG } from "../instruction-files";
 import { memoryHealth, nodeNoteFs, type NoteFs } from "../memory-dir";
 import type { AutoMemoryCfg } from "../learn-cfg";
 import type { RepoTarget } from "../history/repo-feed";
+import { METER_KEYS, type MeterFinding } from "../direct-meter";
+import type { Pace } from "../pace";
+import type { UsageCfg } from "../usage-cfg";
 
 const HOUR = 3_600_000;
 
@@ -50,6 +53,30 @@ export async function requestMemoryTidy(ledger: Pick<Ledger, "setMeta">, project
   ledger.setMeta(MEMORY_TIDY_REQUEST_KEY, { project, at: now }, now);
   if (!memoryTidy) return "queued";
   return (await memoryTidy.fire()) === "running" ? "running" : "started";
+}
+
+/** The usage alert kinds (ADR-0113, spec §5 0.3). Their own list, like MEMORY_KINDS: snooze or dismiss only, no brief. Off unless
+ *  `usage.alerts.enabled`. */
+export const USAGE_KINDS = ["usage_pace_projected", "usage_model_week", "usage_fork_context", "usage_session_burn"] as const;
+export type UsageKind = (typeof USAGE_KINDS)[number];
+
+/** The meter's findings, from its ledger meta (`usage.meter.findings`); a missing or malformed value gives none. */
+export function readMeterFindings(ledger: Pick<Ledger, "getMeta">): MeterFinding[] {
+  const v = ledger.getMeta(METER_KEYS.findings)?.value;
+  if (!Array.isArray(v)) return [];
+  return v.filter((f): f is MeterFinding =>
+    !!f && typeof f === "object" && (f.kind === "usage_fork_context" || f.kind === "usage_session_burn") &&
+    typeof f.key === "string" && typeof f.runKey === "string" && typeof f.project === "string" && typeof f.value === "number" && typeof f.at === "number");
+}
+
+/** One alert line per usage item that was just opened (the daemon sends them with `alertOperator`). */
+export function usageAlertLines(ledger: Pick<Ledger, "attentionById">, opened: readonly number[]): string[] {
+  const out: string[] = [];
+  for (const id of opened) {
+    const row = ledger.attentionById(id);
+    if (row && (USAGE_KINDS as readonly string[]).includes(row.kind)) out.push(`⚠️ ${row.title}`);
+  }
+  return out;
 }
 
 /** Config `attention` (config.json): how long a state may last before it needs the operator. */
@@ -120,6 +147,8 @@ export interface EngineProducerDeps {
   /** How long an `instruction_files_changed` event stays an item (ADR-0094: `governor.instructionFiles.check.itemHours`). */
   instructionItemHours?: number;
   /** Auto-memory health (W7 §9.6): the limits, and the tracked repositories (the daemon's newest target list). Absent = no items. */
+  /** The usage alerts (ADR-0113): the config, the pace of each window with a known share, and the meter's findings. Absent = no items. */
+  usage?: { cfg: () => UsageCfg; pace: () => Pace[]; findings: () => MeterFinding[] };
   memory?: { cfg: Pick<AutoMemoryCfg, "indexMaxLines" | "indexMaxBytes" | "nearRatio" | "health">; targets: () => readonly RepoTarget[]; fs?: NoteFs };
 }
 
@@ -130,17 +159,17 @@ export function engineDrafts(deps: EngineProducerDeps, now: number): AttentionDr
 
 /** The drafts, plus the kinds whose read failed or was cut at a page. Each kind is read on its own: a
  *  failed read is reported and costs that kind only, never the others. */
-function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionDraft[]; failed: Set<EngineKind | MemoryKind> } {
+function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionDraft[]; failed: Set<EngineKind | MemoryKind | UsageKind> } {
   const { ledger, registry, cfg } = deps;
   const company = { project: basename(cfg.companyFolder), folder: cfg.companyFolder };
   // One name per project for every kind: the folder's (a session may be named `gold-2`).
   const at = (folder: string | undefined) => (folder ? { project: basename(folder), folder } : company);
   const out: AttentionDraft[] = [];
   // `kind` is an EngineKind: a new kind must join ENGINE_KINDS, so the brief-coverage test sees it.
-  const draft = (d: Omit<AttentionDraft, "source" | "severity" | "kind"> & { kind: EngineKind | MemoryKind; severity?: AttentionDraft["severity"] }): void =>
+  const draft = (d: Omit<AttentionDraft, "source" | "severity" | "kind"> & { kind: EngineKind | MemoryKind | UsageKind; severity?: AttentionDraft["severity"] }): void =>
     void out.push({ source: "engine", severity: "normal", ...d });
-  const failed = new Set<EngineKind | MemoryKind>();
-  const kind = (name: EngineKind | MemoryKind, read: () => void): void => {
+  const failed = new Set<EngineKind | MemoryKind | UsageKind>();
+  const kind = (name: EngineKind | MemoryKind | UsageKind, read: () => void): void => {
     const before = out.length;
     if (faults.guard(`attention.engine.${name}`, () => (read(), true)) === undefined) {
       out.length = before; // a half-read kind reports nothing; its live rows are carried instead
@@ -313,6 +342,53 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
     });
     // One read feeds both kinds: a read that failed keeps the rows of the other kind too.
     if (failed.has("memory_over_limit")) failed.add("memory_near_limit");
+  }
+
+  // Usage alerts (ADR-0113): off unless `usage.alerts.enabled`, then the items resolve like any other. One read feeds the
+  // pace kinds, one the finding kinds: a read that failed keeps the live rows of its kinds.
+  const usage = deps.usage;
+  const alerts = usage?.cfg().alerts;
+  if (usage && alerts?.enabled) {
+    const pct = (n: number): string => `${Math.round(n * 100)}%`;
+    const paces = faults.guard("attention.engine.usage.pace", () => usage.pace());
+    if (paces === undefined) failed.add("usage_pace_projected").add("usage_model_week");
+    else {
+      kind("usage_pace_projected", () => {
+        for (const p of paces) {
+          if (p.type.startsWith("model:") || p.projected === undefined || p.projected < alerts.projectedShare) continue;
+          draft({
+            ...neo, kind: "usage_pace_projected", key: `${p.type}:${p.resetsAt}`, severity: "high",
+            title: `${p.type} window: ${pct(p.projected)} at reset if the last 24 hours repeat (${pct(p.share)} used)`,
+            facts: { window: p.type, share: pct(p.share), projected: pct(p.projected), days: p.daysLeft },
+          });
+        }
+      });
+      kind("usage_model_week", () => {
+        for (const p of paces) {
+          if (!p.type.startsWith("model:") || p.share < alerts.modelWeekShare) continue;
+          draft({
+            ...neo, kind: "usage_model_week", key: `${p.type}:${p.resetsAt}`,
+            title: `${p.type.slice(6)} weekly window is ${pct(p.share)} used`,
+            facts: { window: p.type.slice(6), share: pct(p.share), days: p.daysLeft },
+          });
+        }
+      });
+    }
+    const found = faults.guard("attention.engine.usage.findings", () => usage.findings());
+    if (found === undefined) failed.add("usage_fork_context").add("usage_session_burn");
+    else {
+      const since = now - alerts.findingHours * HOUR;
+      const tokens = (n: number): string => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : `${Math.round(n / 1e3)}k`);
+      for (const f of found) {
+        if (f.at < since) continue;
+        const fork = f.kind === "usage_fork_context";
+        draft({
+          ...neo, kind: f.kind, key: f.key, severity: fork ? "normal" : "high",
+          title: fork ? `a fork in ${f.project} started with ${tokens(f.value)} tokens of context` : `session in ${f.project} used ${tokens(f.value)} tokens in one hour`,
+          facts: { project: f.project, tokens: tokens(f.value), since: f.at },
+        });
+      }
+    }
   }
   return { drafts: out, failed };
 }

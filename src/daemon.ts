@@ -24,7 +24,10 @@ import { configureWorkerNetwork } from "./engine/worker-network";
 import { runOrder, setDefaultEnvScrub } from "./engine/session-runner";
 import { contextPolicyWarnings, contextWindows } from "./engine/context-policy";
 import { measureContext } from "./engine/context-meter";
-import { DEFAULT_ATTENTION_CFG, runEngineProducer, type EngineProducerDeps } from "./engine/producers/engine";
+import { DEFAULT_ATTENTION_CFG, readMeterFindings, runEngineProducer, usageAlertLines, type EngineProducerDeps } from "./engine/producers/engine";
+import { paceView } from "./engine/dashboard";
+import { USAGE_DEFAULTS } from "./engine/usage-cfg";
+import { paceLine } from "./engine/commands";
 import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
@@ -221,8 +224,10 @@ async function main(): Promise<void> {
   };
   /** One engine-producer pass: the same context measure the gates and the console use, over the
    *  session-specific SDK-reported windows (ADR-0013, ADR-0108). */
+  /** The pace of each window with a known share (ADR-0113): the alerts and the digest line read it. */
+  const currentPaces = () => paceView({ ledger, limits: usage.snapshot(Date.now()).rateLimits, cfg: cfg.usage ?? USAGE_DEFAULTS, now: Date.now() });
   const attentionEngineTick = (): void => {
-    runEngineProducer(
+    const run = runEngineProducer(
       {
         ...engineProducerDeps,
         measure: (s) => measureContext(s.order.folder, s.sdkSessionId, { windowTokensByModel: contextWindows(ledger, cfg.contextPolicy.windowTokensByModel, s.sdkSessionId), facts: (id) => spend.book.sessionFacts(id) }),
@@ -232,9 +237,13 @@ async function main(): Promise<void> {
         backups: () => backups.state(),
         // W7 §9.6: memory health over the repo feed's newest target list (kept by the scan tick below).
         ...(cfg.autoMemory ? { memory: { cfg: cfg.autoMemory, targets: targetList.get } } : {}),
+        // ADR-0113: the usage alerts (off unless usage.alerts.enabled).
+        usage: { cfg: () => cfg.usage ?? USAGE_DEFAULTS, pace: currentPaces, findings: () => readMeterFindings(ledger) },
       },
       Date.now(),
     );
+    // One line per usage item that just opened (the item itself stays in the attention list).
+    for (const line of usageAlertLines(ledger, run.opened)) alertOperator(line);
   };
   // The running build (spec §8.4): recorded once at boot, so the restart producer and /gated can say
   // what is built but not running. The Neo repo is the daemon's working folder.
@@ -971,7 +980,7 @@ async function main(): Promise<void> {
           ["attention.engine", attentionEngineTick],
           ["attention.scan", attentionScanTick],
           ["memory.targets", () => targetList.refresh()],
-          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, send: sendDigest }, Date.now())],
+          ["attention.digest", () => runDigest({ ledger, trace, digestAt: (cfg.attention ?? DEFAULT_ATTENTION_CFG).digestAt, maxLines: (cfg.attention ?? DEFAULT_ATTENTION_CFG).listLines, consoleUrl: cfg.publicUrl || undefined, paceLine: () => { const p = currentPaces().find((x) => x.type === "seven_day"); return p ? paceLine(p) : undefined; }, send: sendDigest }, Date.now())],
           // What is built but not running (spec §8.4): git + the boot record + the updater.
           ["notes.prune", () => notes.prune(Date.now())],
           // Proposal folders older than autoMemory.tidy.keepDays go (an open item's folder stays).

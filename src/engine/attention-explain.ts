@@ -51,6 +51,7 @@ const SUBJECT: Record<string, string[]> = {
   approval_stuck: ["label"], dispatch_spinning: ["label"], queue_paused: ["reason"],
   history_off: ["step"], history_degraded: ["step"], instruction_changed: ["paths"],
   memory_over_limit: ["project"], memory_near_limit: ["project"], memory_tidy: ["project"],
+  usage_pace_projected: ["window"], usage_model_week: ["window"], usage_fork_context: ["project"], usage_session_burn: ["project"],
   // host items (W5 §10.4): the host the item is about; the deploy items read by their own title.
   host_unreachable: ["host"], host_mismatch: ["host"], host_unknown_op: ["host"], host_drift: ["host"], deploy_key_problem: ["host"],
   shim_outdated: ["host"], host_disk_low: ["host"], policy_unavailable: ["stage"],

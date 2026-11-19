@@ -167,7 +167,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T8. Size: standard.
 
 ### T10 — Alerts and the daily digest line (standard) · reload: yes
-- [ ] Goal: step 0.3 alerts and the digest (spec §5 0.3). Off by default (`usage.alerts.enabled`).
+- [x] Goal: step 0.3 alerts and the digest (spec §5 0.3). Off by default (`usage.alerts.enabled`).
 - Owns: `src/engine/producers/engine.ts`, `src/engine/needs-you.ts`, `src/engine/attention-actions.ts`, `src/daemon.ts`,
   `tests/usage-alerts.test.ts`, `tests/attention-digest.test.ts` (new cases).
 - Adds: `USAGE_KINDS` = `usage_pace_projected`, `usage_model_week`, `usage_fork_context`, `usage_session_burn`;

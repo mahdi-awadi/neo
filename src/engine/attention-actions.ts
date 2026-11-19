@@ -124,6 +124,13 @@ const MEMORY_ACTIONS: Record<string, AttentionAction[]> = {
   memory_over_limit: ["tidy", "snooze", "dismiss"],
   memory_near_limit: ["tidy", "snooze", "dismiss"],
 };
+/** The usage alert kinds' taps (ADR-0113): snooze or dismiss. No → todo: the fix is the operator's habit, not a brief. */
+const USAGE_ACTIONS: Record<string, AttentionAction[]> = {
+  usage_pace_projected: ["snooze", "dismiss"],
+  usage_model_week: ["snooze", "dismiss"],
+  usage_fork_context: ["snooze", "dismiss"],
+  usage_session_burn: ["snooze", "dismiss"],
+};
 /** The proposal kinds' taps (W7 §9.7, §10): apply, reject or snooze. No → todo: Apply is the action itself. */
 const PROPOSAL_ACTIONS: Record<string, AttentionAction[]> = {
   memory_tidy: ["apply", "reject", "snooze"],
@@ -191,6 +198,8 @@ export function attentionActions(row: Pick<AttentionRow, "kind"> & { detail?: st
   if (w2) return [...w2];
   const memory = MEMORY_ACTIONS[row.kind];
   if (memory) return [...memory];
+  const usageActions = USAGE_ACTIONS[row.kind];
+  if (usageActions) return [...usageActions];
   const proposal = PROPOSAL_ACTIONS[row.kind];
   if (proposal) return [...proposal];
   const deployActions = DEPLOY_ACTIONS[row.kind];
@@ -732,7 +741,7 @@ function renderGrouped(ledger: Ledger, o: { project?: string; now: number; maxLi
  *  cover every open item. `prevIds`: the items open at the last digest. */
 export function renderDigest(
   ledger: Ledger,
-  o: { now: number; prevIds: number[]; consoleUrl?: string; maxLines: number },
+  o: { now: number; prevIds: number[]; consoleUrl?: string; maxLines: number; /** One line of the week's pace (ADR-0113); only with a known share. */ paceLine?: string },
 ): { text: string; priority: "result" | "progress"; buttons: Array<AttentionRow & { actions: AttentionAction[] }>; ids: number[] } {
   const rows = ledger.allOpenAttention(o.now).filter(visibleRow);
   const ids = rows.map((r) => r.id);
@@ -742,8 +751,9 @@ export function renderDigest(
   const needs = (r: AttentionRow): boolean => attentionClass(r.kind) === "needs_you";
   const high = rows.filter(needs).length;
   const priority = high > 0 ? "result" : "progress";
-  if (!fresh && !high) return { text: `☀ attention today: ${rows.length} open, nothing new, nothing needs you — /attention`, priority, buttons: [], ids };
-  const lines = [`☀ attention today: ${rows.length} open, ${high} need you, ${fresh} new since the last digest`];
+  const pace = o.paceLine ? [o.paceLine] : [];
+  if (!fresh && !high) return { text: [`☀ attention today: ${rows.length} open, nothing new, nothing needs you — /attention`, ...pace].join("\n"), priority, buttons: [], ids };
+  const lines = [`☀ attention today: ${rows.length} open, ${high} need you, ${fresh} new since the last digest`, ...pace];
   const buttons: Array<AttentionRow & { actions: AttentionAction[] }> = [];
   const byProject = new Map<string, AttentionRow[]>();
   for (const r of rows) byProject.set(r.project, [...(byProject.get(r.project) ?? []), r]); // severity first
@@ -776,6 +786,8 @@ export interface DigestDeps {
   consoleUrl?: string;
   /** The digest's line cap (config attention.listLines). */
   maxLines: number;
+  /** The week's pace as one line (ADR-0113), or undefined without a known share. */
+  paceLine?: () => string | undefined;
   /** Post the digest: `result` → the Decisions group, `progress` → the operator's DM. Returns the
    *  posted message, so a reply to it joins the digest's thread. */
   send(text: string, priority: "result" | "progress", buttons: Array<{ id: number; actions: AttentionAction[] }>): Promise<{ chatId: number; messageId: number } | void>;
@@ -787,7 +799,7 @@ export interface DigestDeps {
 export async function runDigest(deps: DigestDeps, now: number): Promise<boolean> {
   const last = deps.ledger.getMeta("digest:last")?.value as { at: number; ids: number[] } | undefined;
   if (!isDue({ kind: "cron", expr: deps.digestAt }, last?.at, now)) return false;
-  const d = renderDigest(deps.ledger, { now, prevIds: last?.ids ?? [], consoleUrl: deps.consoleUrl, maxLines: deps.maxLines });
+  const d = renderDigest(deps.ledger, { now, prevIds: last?.ids ?? [], consoleUrl: deps.consoleUrl, maxLines: deps.maxLines, ...(deps.paceLine?.() ? { paceLine: deps.paceLine()! } : {}) });
   // Written before the send, so a restart or a retry never sends twice; a failed send loses that
   // day's digest (logged by the heartbeat), and /attention still shows everything.
   deps.ledger.setMeta("digest:last", { at: now, ids: d.ids }, now);

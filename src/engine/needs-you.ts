@@ -109,6 +109,10 @@ const CLASS: Record<string, AttentionClass> = {
   note_finding: "housekeeping",
   note_request: "housekeeping",
   memory_near_limit: "housekeeping", // the memory index is near the load limit
+  usage_pace_projected: "needs_you", // the week is on course to run out before it resets (ADR-0113)
+  usage_model_week: "needs_you", // a model's weekly window is high
+  usage_fork_context: "housekeeping", // a fork started big: a finding to learn from
+  usage_session_burn: "housekeeping", // one session burnt a lot in an hour
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
   ...Object.fromEntries(CATALOG_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // the file or the graph fixes them (W6 §10.4)

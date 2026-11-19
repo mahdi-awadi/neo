@@ -634,6 +634,10 @@
   },
   "att": {
     "kind": {
+      "usage_pace_projected": "Week on course to run out",
+      "usage_model_week": "Model weekly window high",
+      "usage_fork_context": "Fork started with big context",
+      "usage_session_burn": "Session burnt many tokens in an hour",
       "approval_stuck": "Stuck approval",
       "dispatch_spinning": "Repeating run",
       "queue_paused": "Paused queue",
@@ -717,6 +721,10 @@
       "changeset_removal_kept": "Removal commit still on the branch"
     },
     "why": {
+      "usage_pace_projected": "The {{window}} window is {{share}} used and would reach {{projected}} at its reset if the last 24 hours repeat. {{days}} days are left.",
+      "usage_model_week": "The weekly window of {{window}} is {{share}} used. {{days}} days are left.",
+      "usage_fork_context": "A fork in {{project}} started with {{tokens}} tokens of context. A fresh helper with a brief file costs far less.",
+      "usage_session_burn": "A session in {{project}} used {{tokens}} tokens in one clock hour.",
       "approval_stuck": "A tool call has waited {{age}} for an approval: {{label}}.",
       "dispatch_spinning": "A run has repeated itself for {{age}} with no new commit or note: {{label}}.",
       "queue_paused": "This project's todo queue has been paused for {{age}}: {{reason}}.",
@@ -800,6 +808,10 @@
       "changeset_removal_kept": "{{ref}} ({{project}}): you kept both forms, but its removal commit {{sha}} is still on {{branch}}. Revert it before you push, or the old form goes away when you do."
     },
     "next": {
+      "usage_pace_projected": "Slow the direct work or let background work wait. Snooze hides this item for a day; dismiss closes it.",
+      "usage_model_week": "Use another model for routine work. Snooze hides this item for a day; dismiss closes it.",
+      "usage_fork_context": "Next time use a fresh helper and a brief file (the fan-out card). Dismiss closes this item.",
+      "usage_session_burn": "Check what the session is doing, and stop it if it repeats itself. Dismiss closes this item.",
       "approval_stuck": "A worker finds what the run was doing and finishes it another way, or says why it needs that approval.",
       "dispatch_spinning": "A worker finds why the run loops, fixes the cause and finishes the step.",
       "queue_paused": "A worker fixes why the queue paused and resumes it.",

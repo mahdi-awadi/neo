@@ -1294,7 +1294,7 @@ function paceName(type: string): string {
 }
 
 /** One pace line per window: `week 58% used (2.4 days left) · +18% in 24 h · 101% at reset if the last 24 h repeat`. */
-function paceLine(p: Pace): string {
+export function paceLine(p: Pace): string {
   const pc = (n: number): string => ltrIsolate(`${Math.round(n * 100)}%`);
   const parts = [`${paceName(p.type)} ${pc(p.share)} used (${ltrIsolate(p.daysLeft)} days left)`];
   if (p.gained24h !== undefined) parts.push(`${ltrIsolate(`${p.gained24h >= 0 ? "+" : "-"}${Math.abs(Math.round(p.gained24h * 100))}%`)} in 24 h`);
