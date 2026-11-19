@@ -556,12 +556,13 @@ test("concurrent queue pumps reserve one head while its required warm transition
   await settle();
 });
 
-// Plan P2 2.2 (ADR-0121): "1M for this order" rides the size provenance to the launch.
+// Plan P2 2.2 (ADR-0122): "1M for this order" rides the size provenance to the launch.
 import { readLeadsCfg } from "../src/engine/leads-cfg";
+import { existsSync } from "node:fs";
 test("a big order flagged long runs at 1M with bigTokens 200k only when leads.longContext is on", async () => {
-  const run = async (enabled: boolean, longContext: boolean | undefined, size: OrderSize = "big") => {
+  const run = async (enabled: boolean, longContext: boolean | undefined, size: OrderSize | undefined = "big") => {
     const s = queueSetup({ git: true, deps: { workerContext: { defaultTokens: 200000, bigTokens: 200000, plannerTokens: 200000 }, leads: readLeadsCfg({ longContext: { enabled } }) } });
-    await s.queue.submit({ project: "eticket-v3", brief: "build the importer", workClass: "interactive", size, ...(longContext ? { longContext } : {}) }, s.deps, 1);
+    await s.queue.submit({ project: "eticket-v3", brief: "build the importer", workClass: "interactive", ...(size ? { size } : {}), ...(longContext ? { longContext } : {}) }, s.deps, 1);
     await settle();
     const ev = s.ledger.listEvents({ kind: "todo_size_set" })[0]!.data;
     return { ctx: s.runs[0]?.deps.contextTokens, long: s.runs[0]?.deps.longContext, ev };
@@ -571,6 +572,27 @@ test("a big order flagged long runs at 1M with bigTokens 200k only when leads.lo
   expect(on.ev).toMatchObject({ long: true });
   expect(await run(true, undefined)).toMatchObject({ ctx: 200000, long: undefined });
   expect(await run(false, true)).toMatchObject({ ctx: 200000, long: undefined });
+  // No size given (big by default): the flag is an explicit choice of big, so it still gets 1M.
+  expect(await run(true, true, undefined)).toMatchObject({ ctx: 1000000, long: true });
   // A standard order never records the flag.
   expect((await run(true, true, "standard")).ev?.long).toBeUndefined();
+});
+
+test("the dispatch glue: the pack and the advisor line reach the brief; a customer brief gets neither", async () => {
+  const leads = readLeadsCfg({ contextPack: { enabled: true }, advisor: { enabled: true } });
+  const s = queueSetup({ git: true, deps: { leads } });
+  await s.submit("fix the picker", { size: "standard" });
+  await settle(100);
+  expect(s.runs[0]!.task).toContain(".neo/scratch/context-pack.md");
+  expect(s.runs[0]!.task).toContain("call the advisor at most 3 times");
+  expect(s.runs[0]!.deps.advisorModel).toBeTruthy();
+  expect(existsSync(join(s.folder, ".neo/scratch/context-pack.md"))).toBe(true);
+  expect(spawnSync("git", ["-C", s.folder, "status", "--porcelain"], { encoding: "utf8" }).stdout.trim()).toBe("");
+  const c = queueSetup({ git: true, deps: { leads, customerSandboxCheck: () => undefined } });
+  await c.submit("fix it", { size: "quick" }, CUSTOMER_CHAT);
+  await settle(100);
+  expect(c.runs).toHaveLength(1);
+  expect(c.runs[0]?.task ?? "").not.toContain("context-pack.md");
+  expect(c.runs[0]?.task ?? "").not.toContain("advisor");
+  expect(c.runs[0]?.deps.advisorModel).toBeUndefined();
 });

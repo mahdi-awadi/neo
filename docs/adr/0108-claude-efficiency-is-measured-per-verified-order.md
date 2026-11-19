@@ -54,7 +54,7 @@ resumes it at 1M, one time. Before this, every such session held its project's n
 way out after the reload. A session without a usable measurement is still held. Used by the dispatch,
 project-resume and loop transition gates.
 
-## Amendment 2026-11-19: 1M for one order (ADR-0121)
+## Amendment 2026-11-19: 1M for one order (ADR-0122)
 
 §3 said big orders may use 1M only through config (`workerContext.bigTokens`). With `leads.longContext.enabled`, one
 trusted big order may also get 1M by a flag the operator or the company sets at launch, while `bigTokens` stays 200k for

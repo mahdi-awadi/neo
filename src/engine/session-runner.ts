@@ -265,7 +265,7 @@ export interface RunDeps {
   systemPrompt?: { append: string; excludeDynamicSections: boolean };
   /** Helper-agent prompt-cache lifetime (SDK setting `subagentPromptCacheTtl`). Absent: not sent. */
   subagentCacheTtl?: "5m" | "1h";
-  /** Plan P2 2.2 (ADR-0121): this big order was flagged "1M for this order" at launch (profileDeps keeps it only when the
+  /** Plan P2 2.2 (ADR-0122): this big order was flagged "1M for this order" at launch (profileDeps keeps it only when the
    *  knob is on). The absolute token checkpoint does not apply to it. */
   longContext?: boolean;
   /** Plan P2 2.5: true = a risk rule fired before launch; false = none fired; absent = unknown (today's planner effort). */

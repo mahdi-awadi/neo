@@ -893,7 +893,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     noProgress: deps.cfg.noProgress,
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
     subagents: deps.cfg.subagents, // W4 §7: team agents' caps; absent = none
-    leads: deps.cfg.leads, // ADR-0121: the lead knobs (1M flag, context pack, planner effort, advisor, ladder); absent = off
+    leads: deps.cfg.leads, // ADR-0122: the lead knobs (1M flag, context pack, planner effort, advisor, ladder); absent = off
     planner: deps.cfg.planner, // ADR-0063: the planner and implementer helpers' model, effort and caps reach a dispatched worker
     implementer: deps.cfg.implementer,
     handoffNotesDir: deps.cfg.handoffNotesDir, // ADR-0031: the one engine folder the project fence lets a worker write

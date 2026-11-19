@@ -466,7 +466,7 @@ export interface NeoConfig {
   context?: ContextCfg;
   transcripts?: TranscriptsCfg;
   subagents?: SubagentsCfg;
-  /** Plan P2 2.2, 2.5, 2.9, 2.13 and v2 M.1 (ADR-0121): the lead knobs. All off by default. */
+  /** Plan P2 2.2, 2.5, 2.9, 2.13 and v2 M.1 (ADR-0122): the lead knobs. All off by default. */
   leads?: LeadsCfg;
   docsAudit?: DocsAuditCfg;
   replay?: ReplayCfg;

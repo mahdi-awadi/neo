@@ -1,4 +1,4 @@
-// Config reader for the `leads` section (plan P2 2.2, 2.5, 2.9, 2.13; plan v2 M.1; ADR-0121). Pure, key by key: a value of
+// Config reader for the `leads` section (plan P2 2.2, 2.5, 2.9, 2.13; plan v2 M.1; ADR-0122). Pure, key by key: a value of
 // the right type and range is kept, anything else is its default. Every default keeps today's behaviour: no 1M flag,
 // no context pack, the planner at its configured effort, no engine advisor, an Opus big lead.
 import { MAX_COUNT } from "./limits";
@@ -84,7 +84,7 @@ export function plannerRiskAtLaunch(
   return (!!todo.sizeUp && rules.includes(todo.sizeUp.rule)) || (o.workKind !== undefined && rules.includes(o.workKind));
 }
 
-/** Plan P2 2.2 (ADR-0121): a big order launched at 1M by its own flag is not handed off by the absolute token checkpoint
+/** Plan P2 2.2 (ADR-0122): a big order launched at 1M by its own flag is not handed off by the absolute token checkpoint
  *  (that trigger would end the window the operator asked for at 150k-200k). The ratio rules still apply. */
 export function longCheckpointCfg<T extends { checkpointTokens?: number }>(policy: T, run: { longContext?: boolean; contextTokens?: number }): T {
   return run.longContext === true && run.contextTokens === 1000000 ? { ...policy, checkpointTokens: 0 } : policy;

@@ -273,7 +273,7 @@ export interface DispatchDeps {
   historyCfg?: HistoryCfg;
   /** Config `subagents` (W4 §7): the team agents' caps. Absent → no caps (today's behaviour). */
   subagents?: SubagentsCfg;
-  /** Config `leads` (plan P2 2.2, 2.5, 2.9, 2.13, v2 M.1; ADR-0121). Absent → the defaults, all off. */
+  /** Config `leads` (plan P2 2.2, 2.5, 2.9, 2.13, v2 M.1; ADR-0122). Absent → the defaults, all off. */
   leads?: LeadsCfg;
   /** Config `planner` and `implementer` (ADR-0063, ADR-0083): the helper agents' model and effort a dispatched worker gets.
    *  Absent → the shipped defaults. */
@@ -784,7 +784,7 @@ export async function dispatchToProject(
     size?: OrderSize;
     /** Queue provenance: workflow default big is not a 1M grant. */
     trustedSize?: boolean;
-    /** Plan P2 2.2 (ADR-0121): "1M for this order", set at launch by the operator or the company. Counts only for a trusted
+    /** Plan P2 2.2 (ADR-0122): "1M for this order", set at launch by the operator or the company. Counts only for a trusted
      *  big order with `leads.longContext.enabled`; never on a customer brief. */
     longContext?: boolean;
     /** The todo this dispatch runs (its lines name `#id`). A side lane's `lane.todoId` also counts. */
@@ -1099,6 +1099,8 @@ export async function dispatchToProject(
     // Plan P2 2.1: a customer brief keeps today's waiting sentence, so it never gets the sleep-poll hint either.
     ...(customer ? { sleepPollHintAfter: 0 } : {}),
   });
+  // Plan v2 M.1: a customer brief never gets the engine's advisor (its own settings layer stays as today).
+  if (customer) { delete selectedRunDeps.advisorModel; delete selectedRunDeps.advisorMaxCalls; }
   let transitionResume: string | undefined;
   if (!prepared && !sideKind && !replay && ownWork !== "codex" && (!wasRunning || (opts.size !== undefined && opts.trustedSize !== false))) {
     try {
@@ -1682,7 +1684,7 @@ export async function dispatchToProject(
         assemble();
         recordDispatchOrder();
       }
-      // Plan P2 2.9 and v2 M.1 (ADR-0121): the context pack (own work, fresh start, not a replay) and the advisor line.
+      // Plan P2 2.9 and v2 M.1 (ADR-0122): the context pack (own work, fresh start, not a replay) and the advisor line.
       const lead: string[] = [];
       if (leadsCfg.contextPack.enabled && !customer && !replay) {
         const pack = await writeContextPack(order.folder, name, task, leadsCfg.contextPack, {
@@ -3414,7 +3416,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
     const operatorSize = operatorSizeFor(work);
     return { size, ...(operatorSize ? { operatorSize } : {}) };
   };
-  /** Plan P2 2.2 (ADR-0121): "1M for this order" — the company's `long_context`, or the operator's phrase read in code from
+  /** Plan P2 2.2 (ADR-0122): "1M for this order" — the company's `long_context`, or the operator's phrase read in code from
    *  their own message (as `operatorSizeFor` reads a size). Only with `leads.longContext.enabled`; never on a customer chat. */
   const leadsTools = deps.leads ?? LEADS_DEFAULTS;
   const longOn = leadsTools.longContext.enabled && replyChat !== CUSTOMER_CHAT;

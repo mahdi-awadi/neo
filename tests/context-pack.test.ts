@@ -1,4 +1,4 @@
-// Plan P2 2.9 (ADR-0121): the context pack — facts only, no model call, out of git, never blocks a launch.
+// Plan P2 2.9 (ADR-0122): the context pack — facts only, no model call, out of git, never blocks a launch.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

@@ -1,5 +1,5 @@
 /**
- * Plan P2 2.9 (ADR-0121): the context pack. Before a fresh own-work dispatch the engine writes
+ * Plan P2 2.9 (ADR-0122): the context pack. Before a fresh own-work dispatch the engine writes
  * `.neo/scratch/context-pack.md` from facts only, so the lead and its planner skip their first search turns:
  *  - the files past orders on this topic touched (task history keyword search, no embedding, then `git show` of the
  *    commits those orders made),
