@@ -17,7 +17,11 @@
 import { ltrIsolate } from "./bidi";
 import { dayKey } from "./local-day";
 import { overPace, type Pace } from "./pace";
+import { translator, type Translate } from "./card-text";
+import EN from "../frontends/web/locales/en/console.json";
 import { utilizationShare, type RateLimitInfo } from "./usage";
+
+const tEn = translator(EN);
 
 export interface Meter {
   /** True when BACKGROUND work (dispatches, loop fires, scheduled jobs) must pause because the
@@ -309,7 +313,7 @@ export function createLedgerMeter(o: {
 }
 
 /** The hold text for a refused background dispatch. Numbers and times are LTR isolates. */
-export function holdMessage(h: Hold): string {
+export function holdMessage(h: Hold, t: Translate = tEn): string {
   if (h.kind === "budget") return budgetHoldMessage(h.spentUsd, h.allowanceUsd);
   if (h.kind === "journal") {
     return (
@@ -319,13 +323,13 @@ export function holdMessage(h: Hold): string {
     );
   }
   if (h.kind === "pace") {
-    return (
-      `⏸ Background work is on hold — the ${h.type} window is ahead of pace: ${ltrIsolate(`${Math.round(h.share * 100)}%`)} used ` +
-      `with ${ltrIsolate(`${Math.round(h.elapsed * 100)}%`)} of the window elapsed. It resets at ` +
-      `${ltrIsolate(new Date(h.resetsAt * 1000).toISOString())}. This dispatch was NOT queued; re-send it once the window ` +
-      `is back on pace, or open the project yourself with /open — your own turns are never held. Set \`spend.paceGuard\` ` +
-      `to "observe" or "off" to stop this hold.`
-    );
+    // Worded by the console catalogue (usage.paceHold), so the same text exists in English and Arabic; every number stays an LTR run.
+    return t("usage.paceHold", {
+      type: h.type,
+      share: ltrIsolate(`${Math.round(h.share * 100)}%`),
+      elapsed: ltrIsolate(`${Math.round(h.elapsed * 100)}%`),
+      resets: ltrIsolate(new Date(h.resetsAt * 1000).toISOString()),
+    });
   }
   return (
     `⏸ Background work is on hold — the ${h.type} limit window is at ${ltrIsolate(`${Math.round(h.share * 100)}%`)}, ` +

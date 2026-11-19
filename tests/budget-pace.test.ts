@@ -129,3 +129,30 @@ describe("boot and the pace signal", () => {
     expect(signal.paceAllowsBackground(NOW).ok).toBe(false);
   });
 });
+
+describe("pace hold text (P0 fix 3)", () => {
+  const h: Hold = { kind: "pace", type: "seven_day", share: 0.75, elapsed: 0.657, resetsAt: R };
+  const iso = ltrIsolate(new Date(R * 1000).toISOString());
+
+  test("the catalogue has the pace hold text in en and ar", async () => {
+    const en = (await import("../src/frontends/web/locales/en/console.json")).default as { usage: Record<string, string> };
+    const ar = (await import("../src/frontends/web/locales/ar/console.json")).default as { usage: Record<string, string> };
+    expect(en.usage.paceHold).toContain("{{share}}");
+    expect(ar.usage.paceHold).toMatch(/[؀-ۿ]/);
+    for (const slot of ["{{type}}", "{{share}}", "{{elapsed}}", "{{resets}}"]) expect(ar.usage.paceHold).toContain(slot);
+  });
+  test("the Arabic text keeps every number in an LTR isolate", async () => {
+    const { translator } = await import("../src/engine/card-text");
+    const ar = (await import("../src/frontends/web/locales/ar/console.json")).default;
+    const text = holdMessage(h, translator(ar));
+    expect(text).toMatch(/[؀-ۿ]/);
+    expect(text).toContain(ltrIsolate("75%"));
+    expect(text).toContain(ltrIsolate("66%"));
+    expect(text).toContain(iso);
+    expect(text).toContain("`spend.paceGuard`");
+  });
+  test("the default is English and unchanged", () => {
+    expect(holdMessage(h)).toContain("ahead of pace");
+    expect(holdMessage(h)).toContain("NOT queued");
+  });
+});

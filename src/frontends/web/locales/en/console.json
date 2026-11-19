@@ -142,6 +142,7 @@
     }
   },
   "usage": {
+    "paceHold": "⏸ Background work is on hold — the {{type}} window is ahead of pace: {{share}} used with {{elapsed}} of the window elapsed. It resets at {{resets}}. This dispatch was NOT queued; re-send it once the window is back on pace, or open the project yourself with /open — your own turns are never held. Set `spend.paceGuard` to \"observe\" or \"off\" to stop this hold.",
     "title": "Subscription usage",
     "unavailable": "Usage unavailable.",
     "limits": "Subscription limits",
