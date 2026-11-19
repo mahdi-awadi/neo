@@ -62,6 +62,7 @@ export type { MemoryViewDeps } from "./memory-dir";
 import { findSecret } from "./secret-patterns";
 import { scanStoredText } from "./text-scan";
 import { groupKey } from "./corrections";
+import { goldenReportOf, renderGolden } from "./golden-report";
 import { compareBatches, entryFromRow, renderReport, REPLAY_LABELS, type ReplayEntry, type ReplayReport } from "./replay";
 import { createHash } from "node:crypto";
 import { noteCorrection } from "./escalation";
@@ -1427,7 +1428,10 @@ function replayCommand(args: string, chatId: number, deps: CommandDeps): string 
     if (!deps.replay) return "Replay is unavailable on this channel.";
     return deps.replay.stop() ? "Stopping the replay batch after the current entry." : "No replay batch is running.";
   }
-  if (sub === "report" && a) return renderReport(replayReportOf(deps.ledger, a, b));
+  if (sub === "report" && a) {
+    const golden = goldenReportOf(deps.ledger, a, b);
+    return golden ? renderGolden(golden) : renderReport(replayReportOf(deps.ledger, a, b));
+  }
   if (sub === "run" && a) {
     if (!deps.replay) return "Replay is unavailable on this channel.";
     if (!deps.replay.enabled()) return "Replay is off (set replay.enabled).";

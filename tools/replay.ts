@@ -8,6 +8,8 @@
 //   bun tools/replay.ts golden add <cohort> <todoId> [--range <base>..<head>] [--size quick|standard|big] [--ledger <path>]
 //   bun tools/replay.ts golden list <cohort> [--json] [--ledger <path>]
 //   bun tools/replay.ts golden remove <cohort> <todoId> [--ledger <path>]
+//   bun tools/replay.ts golden report <cohort> [--batch <id>] [--json] [--ledger <path>]
+//   bun tools/replay.ts golden compare <cohort> <harnessA> <harnessB> [--json] [--ledger <path>]
 //   bun tools/replay.ts report <name> [--batch <id>] [--json] [--ledger <path>]
 //
 // `golden` (ADR-0114 T6) proves a past todo's tests in clean worktrees and keeps the overlay under `verify.heldOut.root`;
@@ -28,6 +30,7 @@ import { ORDER_SIZES, type OrderSize } from "../src/engine/order-size";
 import type { ResolvedPolicy } from "../src/engine/verify-policy";
 import { DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { readGoldenCfg } from "../src/engine/efficiency-cfg";
+import { compareHarnesses, goldenReportOf, renderGolden } from "../src/engine/golden-report";
 import { buildEntry, entryToRow, renderReport, REPLAY_LABELS, type ReplayLabel } from "../src/engine/replay";
 
 const USAGE = [
@@ -121,7 +124,7 @@ export function writesLedger(words: string[]): boolean {
 
 /** The first ledger version that has golden rows (replay_entries.kind, head_sha, overlay). */
 export const GOLDEN_MIN_LEDGER = 31;
-const GOLDEN_USAGE = "usage: bun tools/replay.ts golden add <cohort> <todoId> [--range <base>..<head>] [--size quick|standard|big] | golden list <cohort> [--json] | golden remove <cohort> <todoId>";
+const GOLDEN_USAGE = "usage: bun tools/replay.ts golden add <cohort> <todoId> [--range <base>..<head>] [--size quick|standard|big] | golden list <cohort> [--json] | golden remove <cohort> <todoId> | golden report <cohort> [--batch <id>] [--json] | golden compare <cohort> <A> <B> [--json]";
 const KEY_RE = /^\d+-[0-9a-f]{12}$/;
 
 /** Why a golden command cannot use this ledger, read with plain read-only sqlite so nothing migrates. */
@@ -139,7 +142,7 @@ export function goldenLedgerProblem(path: string): string | undefined {
 export interface GoldenToolDeps {
   /** `verify.heldOut.root`: the overlay store lives under `<root>/.golden/`. */
   root: string;
-  ledger: GoldenLedger & Pick<Ledger, "putGoldenEntry" | "goldenEntries" | "removeReplayEntry" | "acceptedPolicy">;
+  ledger: GoldenLedger & Pick<Ledger, "putGoldenEntry" | "goldenEntries" | "removeReplayEntry" | "acceptedPolicy" | "replayRuns">;
   /** The proof seams for a project folder and its accepted policy. */
   proof: (folder: string, policy: ResolvedPolicy | undefined) => ProofDeps;
   now?: () => number;
@@ -152,6 +155,18 @@ export async function runGoldenTool(argv: string[], d: GoldenToolDeps): Promise<
   const [cmd, sub, cohort, todo] = a.words;
   if (cmd !== "golden" || !cohort) return fail(GOLDEN_USAGE);
   try {
+    if (sub === "report" && a.words.length === 3) {
+      const rep = goldenReportOf(d.ledger, cohort, a.batch);
+      if (!rep) return fail(`no golden entries in ${cohort}`);
+      return { code: 0, out: a.json ? JSON.stringify(rep, null, 2) : renderGolden(rep) };
+    }
+    if (sub === "compare" && a.words.length === 5) {
+      const rep = goldenReportOf(d.ledger, cohort);
+      if (!rep) return fail(`no golden entries in ${cohort}`);
+      const c = compareHarnesses(rep, a.words[3]!, a.words[4]!);
+      if ("problem" in c) return fail(`compare refused: ${c.problem}`);
+      return { code: 0, out: a.json ? JSON.stringify(c, null, 2) : renderGolden(c) };
+    }
     if (sub === "list" && a.words.length === 3) {
       const rows = d.ledger.goldenEntries(cohort).map(goldenFromRow).filter((e): e is GoldenEntry => e !== undefined).map((e) => ({
         id: e.todoId, size: e.size, baseClass: e.overlay.baseClass, testFiles: e.overlay.files.map((f) => f.path), symbols: e.overlay.symbols,

@@ -337,3 +337,25 @@ describe("golden commands", () => {
     expect(goldenLedgerProblem(join(dir, "new.db"))).toBeUndefined();
   });
 });
+
+describe("golden report and compare (ADR-0114 T11)", () => {
+  test("golden compare prints an id that parses; report works and a partial harness is refused", async () => {
+    const { ledger } = rig();
+    const { entryToGoldenRow, parseComparisonId, harnessKey: hk } = await import("../src/engine/golden");
+    const e = { cohort: "g", todoId: 1, label: "bug", project: "p", folder: "/f", workKind: "bug", size: "standard", brief: "b", baseSha: "abc", headSha: "def", policyHash: "h", verifyMode: "observe", orderIds: ["o1"], how: "named",
+      overlay: { key: "1-aaaaaaaaaaaa", files: [{ path: "t.test.ts", sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", bytes: 1 }], deleted: [], run: ["t"], baseClass: "assertion_failure", symbols: [], proof: { baseRuns: [], headRuns: [], at: 1 } } } as never;
+    ledger.putGoldenEntry(entryToGoldenRow(e, 1));
+    for (const sha of ["aaaaaaaaaaaa1111", "bbbbbbbbbbbb2222"]) {
+      const id = ledger.startReplayRun({ batch: "b", cohort: "g", todoId: 1, harnessSha: sha, harnessCfg: "cfgcfgcfg000", startedAt: 1 });
+      ledger.endReplayRun(id, { state: "done", tokens: 5, interventions: 0, minutes: 1, endedAt: 2 });
+      ledger.gradeReplayRun(id, "pass", JSON.stringify({ grade: "pass", checks: [] }));
+    }
+    const a = hk("aaaaaaaaaaaa1111", "cfgcfgcfg000"), b = hk("bbbbbbbbbbbb2222", "cfgcfgcfg000");
+    const deps = { ledger } as unknown as GoldenToolDeps;
+    const res = await runGoldenTool(["golden", "compare", "g", a, b, "--json"], deps);
+    expect(res.code).toBe(0);
+    expect(parseComparisonId(JSON.parse(res.out).id)).toEqual({ cohort: "g", a, b });
+    expect((await runGoldenTool(["golden", "report", "g"], deps)).out).toContain("Golden");
+    expect((await runGoldenTool(["golden", "compare", "g", a, "nope.nope"], deps)).code).toBe(1);
+  });
+});
