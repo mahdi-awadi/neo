@@ -114,7 +114,8 @@ import { CONTEXT_DEFAULTS, readTranscriptsCfg, type TranscriptsCfg } from "./eng
 import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
 import { readReplayCfg } from "./engine/efficiency-cfg";
 import { createReplayRunner, type ReplayRunner } from "./engine/replay-runner";
-import { goldenRunnerWiring, type GoldenGateDeps } from "./engine/golden-loop";
+import type { GoldenGateDeps } from "./engine/golden-loop";
+import { goldenRunnerWiring } from "./engine/golden-wiring";
 import { sweepSealedClones } from "./engine/sealed-clone";
 import { autoMemoryDir } from "./engine/memory-dir";
 import { repoOf } from "./engine/plan-execute";

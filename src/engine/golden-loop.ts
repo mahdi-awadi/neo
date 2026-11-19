@@ -9,23 +9,23 @@
  * `only`, `repeat: runsPerEntry` and `allowNext` = pace and budget again (a no ends the batch; a run is never cut).
  * An observe fire runs the same checks and reports the plan; it starts nothing. No model call.
  *
- * `goldenRunnerWiring` builds what the daemon gives the runner for golden runs: the grader's deps (the base policy
- * frozen by its hash, `realGradeDeps`), the fence (the project's auto-memory folder) and a named candidate harness
- * (`applyCandidate`). Type-only imports from loop-gate (no cycle).
+ * The daemon's runner wiring lives in `golden-wiring.ts`: loop-gate imports this file, and the history code reaches
+ * loop-gate, so this file must stay light (no efficiency-boot, no commands; tests/history-firewall.test.ts).
+ * Type-only imports from loop-gate (no cycle).
  */
-import type { NeoConfig } from "../config";
-import type { DispatchDeps } from "./dispatch";
-import { applyCandidate, harnessCfgHash } from "./efficiency-boot";
 import type { GoldenCfg, ReplayCfg } from "./efficiency-cfg";
 import { goldenFromRow, harnessKey, type GoldenEntry, type HarnessKey } from "./golden";
-import { realGradeDeps } from "./golden-grade";
 import type { Ledger, ReplayRun } from "./ledger";
 import type { GateCtx } from "./loop-gate";
 import type { GateResult } from "./loop-types";
 import type { LoopDef } from "./loops";
-import type { GoldenRunnerDeps, ReplayRunner, ReplayRunnerDeps } from "./replay-runner";
 import type { VerifyCfg, VerifyMode } from "./verify-cfg";
-import { freezeHash } from "./verify-hub";
+
+/** The one runner call the gate makes (structurally the replay runner's `run`). Declared here, not imported: the
+ *  history code reaches this file, and replay-runner reaches the command layer (tests/history-firewall.test.ts). */
+export interface GoldenBatchRunner {
+  run(cohort: string, label: undefined, opts: { only: number[]; repeat: number; allowNext: () => { ok: boolean; reason: string }; candidate?: string }): { batch: string } | { refused: string };
+}
 
 /** The P0 pace answer (ADR-0113 provides it): may background work start now? */
 export interface PaceSignal { paceAllowsBackground(now: number): { ok: boolean; reason: string } }
@@ -34,7 +34,7 @@ export interface GoldenGateDeps {
   replay: () => ReplayCfg;
   ledger: Pick<Ledger, "goldenEntries" | "replayRunsByHarness" | "replaySpendSince">;
   /** The daemon's replay runner; absent = the gate is unavailable. */
-  runner: () => Pick<ReplayRunner, "run"> | undefined;
+  runner: () => GoldenBatchRunner | undefined;
   /** The harness a batch runs under: the live one, or the named candidate's (`applyCandidate`). */
   harness: (candidate?: string) => { sha: string; cfgHash: string } | { error: string };
   /** The P0 pace signal; undefined until ADR-0113 lands. */
@@ -115,44 +115,4 @@ export async function goldenReplayGate(_loop: LoopDef, ctx: GateCtx, d: GoldenGa
   const r = runner.run(g.cohort, undefined, { only, repeat: g.runsPerEntry, allowNext: () => allow(d), ...(g.candidate ? { candidate: g.candidate } : {}) });
   if ("refused" in r) return { fire: false, detail: `golden batch refused: ${r.refused}` };
   return { fire: true, context: `golden batch ${r.batch}: ${plan}` };
-}
-
-/** What the daemon reads for the runner's golden path and its candidates. */
-export interface GoldenWiringDeps {
-  cfg: () => NeoConfig;
-  replay: () => ReplayCfg;
-  ledger: Pick<Ledger, "policyByHash">;
-  verify: { cfg(): VerifyCfg; modeFor(project: string): VerifyMode };
-  /** The auto-memory folder of a project folder (denied to the worker); undefined = none. */
-  memoryDir: (folder: string) => string | undefined;
-  /** The operator path's dispatch deps built over a (patched) config. */
-  dispatchDepsFor: (cfg: NeoConfig) => DispatchDeps;
-  /** The running build's head. */
-  harnessSha: () => string;
-}
-
-/** The runner's `golden` and `forCandidate` (T10 refuses golden and candidate runs without them). */
-export function goldenRunnerWiring(d: GoldenWiringDeps): { golden: GoldenRunnerDeps; forCandidate: NonNullable<ReplayRunnerDeps["forCandidate"]> } {
-  return {
-    golden: {
-      verifyMode: (project) => d.verify.modeFor(project),
-      fence: (e) => {
-        const m = d.memoryDir(e.folder);
-        return m ? [m] : [];
-      },
-      gradeDeps: (e) => {
-        const f = freezeHash({ ledger: d.ledger }, e.folder, e.policyHash);
-        const replay = d.replay();
-        return realGradeDeps({ policy: f.kind === "frozen" ? f.policy : undefined, verify: d.verify.cfg(), golden: replay.golden, replayRoot: replay.worktreeRoot });
-      },
-    },
-    forCandidate: (name) => {
-      const patched = applyCandidate(d.cfg() as unknown as Record<string, unknown>, name);
-      // A refusal is `{ error }` alone; a patched config is the whole config.
-      if (Object.keys(patched).length === 1 && typeof patched.error === "string") return { error: patched.error };
-      const cfg = patched as unknown as NeoConfig;
-      const cfgHash = harnessCfgHash(patched);
-      return { dispatchDeps: () => d.dispatchDepsFor(cfg), harness: () => ({ sha: d.harnessSha(), cfgHash }) };
-    },
-  };
 }

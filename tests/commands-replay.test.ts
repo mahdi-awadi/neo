@@ -6,7 +6,7 @@ import { handleCommand, type CommandDeps } from "../src/engine/commands";
 import { entryToGoldenRow } from "../src/engine/golden";
 import type { GoldenEntry } from "../src/engine/golden";
 import { readReplayCfg } from "../src/engine/efficiency-cfg";
-import { goldenRunnerWiring } from "../src/engine/golden-loop";
+import { goldenRunnerWiring } from "../src/engine/golden-wiring";
 import { createReplayRunner } from "../src/engine/replay-runner";
 
 const gEntry = (todoId: number): GoldenEntry => ({
