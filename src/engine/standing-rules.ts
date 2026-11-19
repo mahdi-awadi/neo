@@ -94,9 +94,23 @@ export function plannerPrompt(): string {
   ].join("\n");
 }
 
-/** The `searcher` subagent's own instructions (plan P2 2.3): find, never change, answer small. */
-export function searcherPrompt(): string {
+/** Plan P2 2.4: the rules an implementer with no `Skill` tool carries in its own prompt (the TDD, verification and
+ *  simplicity skills it would otherwise load). */
+export const NO_SKILLS_IMPLEMENTER_RULES: readonly string[] = [
+  "You have no Skill tool: the rules you need are here.",
+  "TDD: write one failing test, run it and see it fail for the right reason, write the least code that makes it pass, run it again.",
+  "Verify before you claim: run the command that proves each claim and quote its result; never report done without that output.",
+  "Keep the change surgical: touch only what the step needs, add no speculative abstraction, match the code around it.",
+];
+
+/** Plan P2 2.4: the searcher's line when it has no `Skill` tool. */
+const NO_SKILLS_SEARCHER_RULE = "You have no Skill tool: everything you need is in this prompt.";
+
+/** The `searcher` subagent's own instructions (plan P2 2.3): find, never change, answer small. With `noSkills`
+ *  (plan P2 2.4) one line says it has no Skill tool; without it the text is unchanged. */
+export function searcherPrompt(opts?: { noSkills?: boolean }): string {
   return [
+    ...(opts?.noSkills ? [NO_SKILLS_SEARCHER_RULE] : []),
     "You are the searcher: the lead hands you ONE question about the code or the project. Find the answer fast and cheaply.",
     "Use Grep and Glob first, then Read with a line range; use the codebase-memory tools (search_graph, search_code, get_code_snippet, trace_path) when the project has an index.",
     "Never change anything. Do not read whole large files when a range answers the question.",
@@ -108,7 +122,7 @@ export function searcherPrompt(): string {
 /** The `implementer` subagent's own instructions (ADR-0083; its model and effort come from config `implementer`).
  *  With a turn cap (`subagents.implementer.maxTurns` > 0, plan P2 2.6) it is told the cap and to return what is
  *  still open before it runs out; with none the text is unchanged. */
-export function implementerPrompt(opts?: { maxTurns?: number }): string {
+export function implementerPrompt(opts?: { maxTurns?: number; noSkills?: boolean }): string {
   const cap = opts?.maxTurns && opts.maxTurns > 0
     ? [`You have at most ${opts.maxTurns} turns. Before you reach that, stop and return what is done and what is still open, so the lead can hand on the rest.`]
     : [];
@@ -117,6 +131,7 @@ export function implementerPrompt(opts?: { maxTurns?: number }): string {
     "Read only the files the step needs. Reuse the existing code and the project's conventions (its CLAUDE.md and rule files).",
     "Test first: write the failing test, then the code, then run the typecheck and the tests near the change.",
     QUALITY_RULE,
+    ...(opts?.noSkills ? NO_SKILLS_IMPLEMENTER_RULES : []),
     "Do not commit, push or publish; the lead verifies and commits. Do not widen the scope: if the step is wrong or blocked, stop and say why.",
     ...cap,
     "Return a short report: the files changed, the tests you ran and their result, anything left open.",

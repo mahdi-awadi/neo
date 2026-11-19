@@ -563,3 +563,17 @@ native CLI is 2.1.328. Changelog read from 0.3.317 to 0.3.328. What matters for 
 Checks: `bunx tsc --noEmit` clean; governor, session-runner, sdk, customer-hardening, autonomous-sandbox and
 claude-code-harness tests pass (424 tests, 23 files). No live probe was run; the plan's new baseline replay run follows
 after the reload.
+
+## Helpers without the Skill tool (plan v2 2.4, 2026-11-19): not verified
+
+`AgentDefinition.skills` (SDK 0.3.328 `sdk.d.ts`) preloads skills into a helper; it does not filter the listing. The
+top-level `skills` option is the only documented filter ("unlisted skills are hidden from the model's listing"), and it
+applies to the whole session. `AgentDefinition.tools` says that passing `Skill` there is deprecated. The types do not
+say whether a helper with `Skill` in `disallowedTools` (or missing from `tools`) still receives the skill listing.
+
+Neo's `subagents.implementer.noSkills` / `subagents.searcher.noSkills` deny `Skill` to that helper and put its rules in
+its prompt. The token saving is **unverified**. Probe to run before the knob goes on: one dispatch with a tiny step for
+the implementer, knob off and on; compare the helper's first-call `cache_creation_input_tokens` plus
+`input_tokens` in the transcript (about 30k characters, or roughly 8k tokens, less if the listing goes), and grep the
+helper's transcript for a known skill name. If the listing stays, the knob only removes the tool, and the next step
+is a per-helper `skillOverrides` setting or the top-level `skills` filter.

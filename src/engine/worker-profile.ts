@@ -180,7 +180,7 @@ export function profileDeps(
     const implModel = pinnedModel(cfg.models, impl.model) ?? impl.model;
     d.agents = {
       planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
-      implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt({ maxTurns: cfg.subagents?.implementer?.maxTurns }), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
+      implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt({ maxTurns: cfg.subagents?.implementer?.maxTurns, noSkills: cfg.subagents?.implementer?.noSkills }), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
       ...searcherAgent(cfg),
       ...(d.agents ?? {}),
     };
@@ -225,8 +225,10 @@ function searcherAgent(cfg: WorkerProfileConfig): Record<string, NonNullable<Run
   const model = (pinnedModel(cfg.models, s.model) ?? s.model).replace(/\[1m\]$/i, "");
   return {
     searcher: {
-      description: SEARCHER_DESCRIPTION, prompt: searcherPrompt(), model, effort: s.effort, omitClaudeMd: true,
-      autoCompactWindow: s.autoCompactWindow, tools: s.tools.filter((t) => !CONSULT_DISALLOWED_TOOLS.includes(t)),
+      description: SEARCHER_DESCRIPTION, prompt: searcherPrompt({ noSkills: s.noSkills }), model, effort: s.effort, omitClaudeMd: true,
+      autoCompactWindow: s.autoCompactWindow, tools: s.tools.filter((t) => !CONSULT_DISALLOWED_TOOLS.includes(t) && !(s.noSkills && t === "Skill")),
+      // Plan P2 2.4: no Skill tool, even if a future default lists it.
+      ...(s.noSkills ? { disallowedTools: ["Skill"] } : {}),
     },
   };
 }

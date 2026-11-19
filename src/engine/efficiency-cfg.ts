@@ -148,6 +148,8 @@ export interface SubagentCaps {
   autoCompactWindow: number;
   /** Plan P2 2.6: the helper may not start helpers of its own (no `Agent`/`Task`). Present only when true. */
   denyAgent?: boolean;
+  /** Plan P2 2.4: the helper has no `Skill` tool (its few rules ride in its prompt). Implementer only; present only when true. */
+  noSkills?: boolean;
 }
 
 /** Plan P2 2.3 (v2 M.2): the cheap read-only `searcher` helper the lead uses in place of `Explore`. */
@@ -160,6 +162,8 @@ export interface SearcherCfg {
   autoCompactWindow: number;
   /** Its tool allowlist. Write, shell, helper and index-changing tools are always dropped. */
   tools: string[];
+  /** Plan P2 2.4: no `Skill` tool; its prompt says so. Present only when true. */
+  noSkills?: boolean;
 }
 
 export const SEARCHER_DEFAULTS: Readonly<SearcherCfg> = Object.freeze({
@@ -194,17 +198,22 @@ function readSearcherCfg(raw: unknown): SearcherCfg {
     effort: oneOf(r.effort, SEARCHER_EFFORTS, SEARCHER_DEFAULTS.effort),
     autoCompactWindow: posInt(r.autoCompactWindow, SEARCHER_DEFAULTS.autoCompactWindow),
     tools: tools.length > 0 ? [...new Set(tools)] : [...SEARCHER_DEFAULTS.tools],
+    ...(r.noSkills === true ? { noSkills: true } : {}),
   };
 }
 
 export function readSubagentsCfg(raw: unknown): SubagentsCfg {
   const r = obj(raw);
-  const one = (v: unknown): SubagentCaps => {
+  // Plan P2 2.4: `noSkills` is read for the implementer only; the planner keeps its skills.
+  const one = (v: unknown, skillsKnob = false): SubagentCaps => {
     const o = obj(v);
-    return { maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0), ...(o.denyAgent === true ? { denyAgent: true } : {}) };
+    return {
+      maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0), ...(o.denyAgent === true ? { denyAgent: true } : {}),
+      ...(skillsKnob && o.noSkills === true ? { noSkills: true } : {}),
+    };
   };
   return {
-    planner: one(r.planner), implementer: one(r.implementer), backend: one(r.backend), frontend: one(r.frontend),
+    planner: one(r.planner), implementer: one(r.implementer, true), backend: one(r.backend), frontend: one(r.frontend),
     searcher: readSearcherCfg(r.searcher), denyForks: bool(r.denyForks, false),
   };
 }

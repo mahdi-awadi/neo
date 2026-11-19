@@ -19,8 +19,10 @@ export function agentCaps(caps?: Partial<SubagentCaps>): Pick<AgentDefinition, "
   return {
     ...(caps?.maxTurns && caps.maxTurns > 0 ? { maxTurns: caps.maxTurns } : {}),
     ...(caps?.autoCompactWindow && caps.autoCompactWindow > 0 ? { autoCompactWindow: caps.autoCompactWindow } : {}),
-    // Plan P2 2.6: a helper that builds one step never starts helpers of its own.
-    ...(caps?.denyAgent === true ? { disallowedTools: [...HELPER_SPAWN_TOOL_NAMES] } : {}),
+    // Plan P2 2.6: a helper that builds one step never starts helpers of its own. Plan P2 2.4: no Skill tool.
+    ...(caps?.denyAgent === true || caps?.noSkills === true
+      ? { disallowedTools: [...(caps.denyAgent === true ? HELPER_SPAWN_TOOL_NAMES : []), ...(caps.noSkills === true ? ["Skill"] : [])] }
+      : {}),
   };
 }
 
