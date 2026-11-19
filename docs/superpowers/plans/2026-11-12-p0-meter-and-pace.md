@@ -26,7 +26,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 ## Tasks
 
 ### T1 — Live probes for the plan reading (quick) · reload: no
-- [ ] Goal: prove spec §10 P1 to P3 before T6 is switched on; write P4 and P5 steps for the operator.
+- [x] Goal: prove spec §10 P1 to P3 before T6 is switched on; write P4 and P5 steps for the operator.
 - Owns: `tests/sdk-live/plan-usage.live.test.ts`, `docs/sdk-notes.md` (new section "P0 probes").
 - Pattern: `tests/sdk-live/context-usage.live.test.ts` and `probe-kit.ts` (`liveSession`, `report`, `SKIP_LIVE`).
 - Tests first (skipped without live mode): `P1 plan usage on a session at rest returns windows and makes no model call`;
@@ -53,7 +53,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: standard.
 
 ### T3 — One transcript line parser (quick) · reload: no (a tool)
-- [ ] Goal: the meter reuses the audit's scan rule (constraint: no second scanner).
+- [x] Goal: the meter reuses the audit's scan rule (constraint: no second scanner).
 - Owns: `tools/claude-token-audit.ts`, `tests/claude-token-audit.test.ts`.
 - Adds: `UsageLine`, `parseUsageLine(line)`, `mergeMax(into, next)` (spec §4). The parser keeps output and the metadata
   fields `entrypoint`, `sessionId`, `cwd`, `isSidechain`; it never returns message text. `createClaudeAudit` uses it;
@@ -64,7 +64,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: quick.
 
 ### T4 — All P0 knobs (standard) · reload: yes
-- [ ] Goal: every knob of spec §6 with its default, read once, documented.
+- [x] Goal: every knob of spec §6 with its default, read once, documented.
 - Owns: `src/engine/usage-cfg.ts` (new), `src/engine/efficiency-cfg.ts`, `src/config.ts`, `docs/CONFIG.md`,
   `tests/usage-cfg.test.ts`.
 - Adds: `UsageCfg` and `readUsageCfg(raw): UsageCfg` (pure, key by key, a bad value keeps the default, like
@@ -77,7 +77,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: standard.
 
 ### T5 — The meter (standard) · reload: no for the script; it runs only once v32 is live
-- [ ] Goal: step 0.1 (spec §3.2, §5 0.1) and the meter findings for T10.
+- [x] Goal: step 0.1 (spec §3.2, §5 0.1) and the meter findings for T10.
 - Owns: `src/engine/direct-meter.ts` (new, pure), `tools/usage/meter.ts` (new CLI), `tests/direct-meter.test.ts`,
   `tests/usage-meter-cli.test.ts`, `tests/fixtures/direct-meter/` (synthetic transcripts: counters and fake ids only).
 - Adds: `transcriptHours`, `meterBookings`, `meterFindings`, `METER_KEYS`, `MeterFinding` (spec §4). CLI `book` and
@@ -99,7 +99,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T2, T3, T4. Size: standard.
 
 ### T6 — The plan-usage adapter (standard) · reload: yes
-- [ ] Goal: step 0.2 (spec §3.3, §5 0.2). Off by default.
+- [x] Goal: step 0.2 (spec §3.3, §5 0.2). Off by default.
 - Owns: `src/engine/plan-usage.ts` (new), `src/engine/session-runner.ts`, `src/engine/usage.ts`,
   `tests/plan-usage.test.ts`, `tests/usage.test.ts` (new cases only).
 - Adds: `PLAN_USAGE_METHOD`, `parsePlanUsage`, `readPlanUsage`, `configurePlanUsage`, `claimPlanUsage`. In the runner,
@@ -119,7 +119,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T2 (`via` type), T4. Size: standard.
 
 ### T7 — Pace arithmetic and the pace guard (standard) · reload: yes
-- [ ] Goal: steps 0.3 (arithmetic) and 0.5 (spec §5 0.5, ADR-0113 §6–§7).
+- [x] Goal: steps 0.3 (arithmetic) and 0.5 (spec §5 0.5, ADR-0113 §6–§7).
 - Owns: `src/engine/pace.ts` (new), `src/engine/budget.ts`, `src/engine/efficiency-boot.ts`, `tests/pace.test.ts`,
   `tests/budget-pace.test.ts`.
 - Adds: `WINDOW_LENGTH_MS`, `ShareSample`, `Pace`, `shareSamples`, `paceOf`, `overPace`, and
@@ -212,7 +212,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: quick.
 
 ### T13 — Optional: status line reader (quick) · only after probe P5 · reload: no
-- [ ] Goal: the second source of 0.2, when the operator installs a status line writer.
+- [ ] Goal: the second source of 0.2, when the operator installs a status line writer. Skipped (2026-11-19): probe P5 is still open in `docs/sdk-notes.md` ("not run yet"), and decision D1 declines changes to the operator's own files.
 - Owns: `tools/usage/statusline.ts` (new), `tools/usage/meter.ts` (after T5), `tests/usage-statusline.test.ts`.
 - Adds: knob `usage.statusLine.path` (default `""` = off) — this one edit to `src/config.ts`/`docs/CONFIG.md` is
   done by T4 up front if the lead wants T13, else T13 waits. The meter reads the file, records `rate_limit_sample`
