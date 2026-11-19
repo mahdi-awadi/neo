@@ -142,9 +142,16 @@ function modeOf(loop: LoopDef): FireMode {
   return loop.gate?.kind === "builtin" ? "builtin" : "script";
 }
 
-function overCap(loop: LoopDef, spend: { fires: number; tokens: number }): boolean {
+/** The daily token cap of a loop: the lower of its definition's `bounds.dailyTokens` and `loops.dailyTokenCaps[name]`
+ *  (plan P2 2.14). Undefined = no token cap. */
+export function dailyTokenCap(loop: LoopDef, loops: Pick<LoopsCfg, "dailyTokenCaps">): number | undefined {
+  const caps = [loop.bounds.dailyTokens, loops.dailyTokenCaps?.[loop.name]].filter((n): n is number => n !== undefined);
+  return caps.length > 0 ? Math.min(...caps) : undefined;
+}
+
+function overCap(loop: LoopDef, tokenCap: number | undefined, spend: { fires: number; tokens: number }): boolean {
   const b = loop.bounds;
-  return (b.dailyFires !== undefined && spend.fires >= b.dailyFires) || (b.dailyTokens !== undefined && spend.tokens >= b.dailyTokens);
+  return (b.dailyFires !== undefined && spend.fires >= b.dailyFires) || (tokenCap !== undefined && spend.tokens >= tokenCap);
 }
 
 export async function preFire(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan> {
@@ -164,9 +171,10 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
   const observe = effectiveObserve(loop, store) && !requested;
   const mode = modeOf(loop);
 
-  if (how === "scheduled" && store && (loop.bounds.dailyFires !== undefined || loop.bounds.dailyTokens !== undefined)) {
+  const tokenCap = dailyTokenCap(loop, d.loops);
+  if (how === "scheduled" && store && (loop.bounds.dailyFires !== undefined || tokenCap !== undefined)) {
     const spend = store.loopDaySpend(loop.name, dayStart(d.now()));
-    if (overCap(loop, spend)) {
+    if (overCap(loop, tokenCap, spend)) {
       const id = startRow(d, loop, how, mode, observe);
       endRow(d, id, { outcome: "capped", detail: "paused at the daily cap" });
       const due = noticeDue(d, loop, how, "cap");
