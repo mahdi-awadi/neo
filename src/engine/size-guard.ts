@@ -88,7 +88,7 @@ export interface ChangeMeasure {
 /** Parse `git diff --numstat --summary -z` output into path → changed lines, and the created paths. The
  *  numstat records are NUL-terminated (a rename: `a\td\t\0old\0new\0`); the summary lines follow the last
  *  record, newline-terminated, with repo-relative paths (`prefix` is the folder inside its repo). */
-function parseDiff(out: string, prefix: string): { lines: Map<string, number>; created: Set<string> } {
+export function parseDiff(out: string, prefix: string): { lines: Map<string, number>; created: Set<string> } {
   const lines = new Map<string, number>();
   const created = new Set<string>();
   const tokens = out.split("\0");

@@ -562,7 +562,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     settleWait(row);
   };
   /** The sibling attempts of `t`, claimed and prepared, or undefined to run once (the reason is one event). */
-  const forkBestOfN = async (t: TodoRow, l: TodoLauncher): Promise<{ siblings: Sibling[]; siblingWaitMs: number } | undefined> => {
+  type Fork = { siblings: Sibling[]; siblingWaitMs: number; changedLines?: BestOfNQueueSeam["changedLines"] };
+  const forkBestOfN = async (t: TodoRow, l: TodoLauncher): Promise<Fork | undefined> => {
     const seam = q.bestOfN?.();
     if (!seam?.cfg.enabled || !q.mainWorkspace || t.bestOf !== undefined) return undefined;
     const once = (reason: string): undefined => {
@@ -607,11 +608,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return undo("an engine fault while placing the attempts (reported)");
     }
     ledger.recordEvent("todo_best_of_n_fork", { folder: t.folder, data: { project: t.project, id: t.id, n: plan.n, reason: plan.reason, attempts: [t.id, ...siblings.map((s) => s.t.id)] }, cause: t.cause });
-    return { siblings, siblingWaitMs: seam.cfg.siblingWaitMs };
+    return { siblings, siblingWaitMs: seam.cfg.siblingWaitMs, ...(seam.changedLines ? { changedLines: seam.changedLines.bind(seam) } : {}) };
   };
   /** Run the attempts, pick one through `runBestOfN`, finish the kept one and discard the rest. Returns attempt 1's
    *  launch outcome at once; the pick happens in the background when the attempts end. */
-  const runGroup = async (t: TodoRow, l: TodoLauncher, quiet: boolean, first: GroupAttempt, fork: { siblings: Sibling[]; siblingWaitMs: number }): Promise<LaunchOutcome> => {
+  const runGroup = async (t: TodoRow, l: TodoLauncher, quiet: boolean, first: GroupAttempt, fork: Fork): Promise<LaunchOutcome> => {
     type Slot = { i: number; t: TodoRow; claim: MainClaim; prepared: PreparedMainWorkspace; end?: TodoEnd;
       fin?: { captured: TodoAttempt; result: FinalizationResult }; role?: "keep" | "discard"; settled?: boolean;
       resolve(f: AttemptFacts): void; reject(e: unknown): void; done: Promise<AttemptFacts> };
@@ -642,8 +643,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ended: (end) => { s.end = end; },
       finalized: (captured, result) => {
         s.fin = { captured, result };
-        if (s.role) void settle(s).catch((e) => faults.report("todo.bestOfNSettle", e, { todo: s.t.id }));
-        else s.resolve(attemptFactsFor(ledger, s.i, captured.orderId, s.end));
+        if (s.role) { void settle(s).catch((e) => faults.report("todo.bestOfNSettle", e, { todo: s.t.id })); return; }
+        // The changed lines are read now, while the worktree still exists (a discard removes it). A failed read is
+        // reported and leaves the measure absent; it never holds the pick (`runBestOfN`'s sibling wait still bounds it).
+        const measure = fork.changedLines
+          ? fork.changedLines(s.prepared).catch((e) => { faults.report("todo.bestOfNChangedLines", e, { todo: s.t.id }); return undefined; })
+          : Promise.resolve(undefined);
+        void measure.then((lines) => s.resolve(attemptFactsFor(ledger, s.i, captured.orderId, s.end, lines)));
       },
     });
     const outcome = await launch(t, l, quiet, { ...first, member: member(slots[0]!) });

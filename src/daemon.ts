@@ -118,6 +118,7 @@ import { makeLoopReply } from "./engine/loop-mirror";
 import { quietHolder } from "./engine/quiet-hours";
 import { goldenReportOf, raceSummary } from "./engine/golden-report";
 import { createTodoQueue } from "./engine/todo-queue";
+import { bestOfNQueueDeps } from "./engine/best-of-n-boot";
 import { createTrace } from "./engine/trace";
 import { planDepsFrom } from "./engine/plans";
 import { createEngineUpdater, registryBusy } from "./engine/update-engine";
@@ -131,7 +132,7 @@ import { CONTEXT_DEFAULTS, readTranscriptsCfg, type TranscriptsCfg } from "./eng
 import type { ContextCfg, ReplayCfg } from "./engine/efficiency-cfg";
 import { HERMES_HARNESS, readReplayCfg } from "./engine/efficiency-cfg";
 import { createReplayRunner, type ReplayRunner } from "./engine/replay-runner";
-import type { GoldenGateDeps } from "./engine/golden-loop";
+import type { GoldenGateDeps, PaceSignal } from "./engine/golden-loop";
 import { goldenRunnerWiring } from "./engine/golden-wiring";
 import { CLAUDE_CODE_HARNESS } from "./engine/claude-code-harness";
 import { sweepSealedClones } from "./engine/sealed-clone";
@@ -209,6 +210,8 @@ async function main(): Promise<void> {
   const summaryGate: { meter?: Meter; cooldown?: ApiCooldown } = {};
   // Held API waits (ADR-0060): one registry for dispatch and the queue, so `todo retry` ends a limit wait now.
   const apiWaits = createApiWaits({ ledger });
+  /** The P0 pace signal, set once the spend journal exists (it is built after the queue). */
+  const paceGate: { signal?: PaceSignal } = {};
   const todo = createTodoQueue({
     ledger, registry, mainWorkspace:admission, onFailure: () => cfg.todoOnFailure, retryBackoffMs: () => cfg.todoRetryBackoffMs, waitAlertMs: () => cfg.todoWaitAlertMs, apiWaits, goalMode: () => cfg.goalMode,
     // A short human summary for each new todo (ADR-0059): AI proposes, the engine accepts or keeps its own.
@@ -222,6 +225,9 @@ async function main(): Promise<void> {
     lanes: () => cfg.lanes ?? DEFAULT_LANES_CFG,
     pr: prCfg,
     onDone: (t) => void notes.onTodoEnd(t, Date.now()).catch((e) => faults.report("notes.onTodoEnd", e, { todo: t.id })),
+    // Best of N (plan v2 Q.4, ADR-0120 amendment 3): `bestOfN.enabled` off at boot = no seam (today's path). On, the
+    // queue still forks only a prepared W8 worktree, and W8 has no workspace resources attached here yet.
+    ...bestOfNQueueDeps({ cfg: () => cfg, pace: () => paceGate.signal, now: Date.now }),
   });
   const cutTodos = todo.recover({ now: bootAt });
   await launchAdmission.recover();
@@ -448,6 +454,7 @@ async function main(): Promise<void> {
   const spend = bootSpend({ ledger, usage, cfg: () => cfg, now: Date.now });
   const meter = spend.meter;
   summaryGate.meter = meter;
+  paceGate.signal = spend.paceSignal;
   // The transcript archive (W4 §6.4): its task facts come from bounded reads; the config is read live.
   const transcriptsCfg = (): TranscriptsCfg => cfg.transcripts ?? readTranscriptsCfg(undefined, process.cwd()).cfg;
   const archive = bootArchive({

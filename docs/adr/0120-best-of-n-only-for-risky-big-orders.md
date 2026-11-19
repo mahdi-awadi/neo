@@ -1,7 +1,8 @@
 # Best of N only for risky big orders
 
 **Status:** accepted for build (plan v2 track Q, step Q.4, 2026-11-19). Built as a tested core on branch `track-q`.
-Off by default (`bestOfN.enabled: false`). Wired in the todo queue (amendment 2); not yet composed in the daemon.
+Off by default (`bestOfN.enabled: false`). Wired in the todo queue (amendment 2) and the daemon seam (amendment 3);
+W8 workspace resources are not composed, so every order still runs once.
 Plan: `docs/superpowers/plans/2026-11-19-neo-beyond-claude-code-and-hermes.md` §5 Q.4.
 Related: ADR-0072 (order sizes and risk rules), ADR-0109 (W8 main slots and owned worktrees), ADR-0113 (P0 pace
 signal), ADR-0115 (verdict, review vote, `review_findings`), ADR-0114 (golden set and replay).
@@ -100,6 +101,31 @@ runs once. The seam needs: the verify mode per project, the P0 pace signal, the 
 with the approved plan's paths, which no reader extracts yet), and `parallelSlots`. Changed lines are not measured
 per attempt yet, so that tie-break is skipped until a reader exists. The operator alert text is English only, as the
 queue's other alerts.
+
+## Amendment 3 (2026-11-19): the daemon seam
+
+- `src/engine/best-of-n-boot.ts` `bestOfNQueueDeps`: with `bestOfN.enabled` off at boot it returns `{}`, so the daemon
+  passes no seam (test: `tests/best-of-n-boot.test.ts`). On, the seam is read live at each launch and reads as absent
+  when the live config turns the knob off. Its facts: the todo's size; `verifyModeFor(cfg.verify, project)`;
+  `riskHitsBeforeLaunch` with the size-up only (no reader extracts the paths an approved plan names, so none are
+  passed: fewer hits, run once); P0's `paceAllowsBackground(now)` through a holder set once the spend journal exists
+  (before that, pace is unknown: run once); `parallelSlots[project] ?? 1`, as W8's boot admission reads it.
+- A fresh execution todo carries a size-up only when the size guard moved an earlier run of it up (a retry or a
+  continuation). So today most risky big orders have no risk hit before launch and run once.
+- Changed lines: the seam may give `changedLines(workspace)`. The queue reads it when an attempt's workspace is
+  finalized (before a discard removes it); `changedLinesOf` sums a `git diff --numstat --summary -z` with the size
+  guard's parser. A failed read is one fault report and leaves the measure absent. The daemon gives no reader yet:
+  an owned worktree is read only through W8's private git (`createMainWorkspaceGit(...).numstat`, run in the sealed
+  executor), and that is part of the W8 resources below. Host git on a worker-written checkout is not used.
+- **W8 resources are not attached.** No production code builds `MainWorkspaceDeps` (the checkout with its canonical
+  lock, hook reader, private container run and import approval, the operation lock, `reconcileResources`); only tests
+  do. `launch-admission.ts` fixes `gitAvailable`, `sealedProfileAvailable`, `localExecutorAvailable`, `dockerAvailable`,
+  `checkImageLocal` and `frozenChecksAvailable` to `false`: no probe runs, so no config value changes them. Before
+  those facts are read, every project has one slot (`parallelSlots` is empty), so placement is `canonical`; and
+  `parallel.checkImages` is empty and `parallel.localDockerHost` is unset (config of 19 Nov 2026). The queue forks only
+  a prepared worktree, so turning `bestOfN.enabled` on today changes nothing. Composing W8 is its own step (ADR-0109).
+- The alert and the result texts are engine texts on Telegram and in the todo row, in English as the queue's other
+  alerts; the web console shows the todo's result as stored data, not as catalogue text.
 
 ## Rejected
 

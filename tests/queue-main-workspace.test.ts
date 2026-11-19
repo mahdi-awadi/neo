@@ -511,6 +511,25 @@ test('Q.4: two verified attempts: attempt 1 kept on a full tie, it lands, the si
  }finally{q.cleanup();}
 });
 
+test('Q.4: the seam measures each attempt\'s changed lines before the pick; a failed measure is absent, never 0',async()=>{
+ const measured:number[]=[];
+ const changedLines=async(w:import('../src/engine/main-workspace-types').MainWorkspace)=>{measured.push(w.currentTodoId);if(measured.length===1)return 12;throw Error('numstat failed');};
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig(),changedLines})});
+ try{installFixtureRuntime(f,q);landingCheckout(f);const verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
+ await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big',planId:7},q.deps,1);
+ for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);
+ const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
+ for(const r of q.runs)verdicts.set(r.orderId,'ready');
+ q.runs[0]!.done({ok:true,sessionId:'a',summary:'a',costUsd:0});for(let i=0;i<20;i++)await turn();
+ q.runs[1]!.done({ok:true,sessionId:'b',summary:'b',costUsd:0});
+ await settled(q,2);
+ expect(measured.sort()).toEqual([one!.id,two!.id].sort());
+ const facts=f.ledger.listEvents({kind:'todo_best_of_n_picked',limit:10})[0]!.data!.facts as Array<{attempt:number;changedLines?:number}>;
+ const byAttempt=new Map(facts.map(x=>[x.attempt,x]));
+ expect(byAttempt.get(1)?.changedLines).toBe(12);expect('changedLines' in byAttempt.get(2)!).toBe(false);
+ }finally{q.cleanup();}
+});
+
 test('Q.4: off (absent seam, or enabled false) is the same single run: no sibling, no best-of-N event, same rows',async()=>{
  const shape=async(extra:Partial<import('../src/engine/todo-queue').TodoQueueDeps>)=>{
   const f=controllerFixture(),q=queueFixture(f,()=>{},extra);
