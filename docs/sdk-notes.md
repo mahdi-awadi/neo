@@ -540,8 +540,8 @@ No money value was printed: `extra_usage` is logged by its keys only.
 
 ## SDK update 0.3.316 to 0.3.328 (plan v2 2.15, 2026-11-19)
 
-`package.json` and `bun.lock` pin `@anthropic-ai/claude-agent-sdk` 0.3.328 (npm latest on 19 Nov 2026). The bundled
-native CLI is 2.1.328. Changelog read from 0.3.317 to 0.3.328. What matters for Neo:
+`package.json` and `bun.lock` pin `@anthropic-ai/claude-agent-sdk` 0.3.328 (npm latest on 19 Nov 2026). The native CLI
+package `@anthropic-ai/claude-agent-sdk-linux-x64` is 0.3.328 (the changelog says parity with Claude Code 2.1.328; the binary's own version was not read). Changelog read from 0.3.317 to 0.3.328. What matters for Neo:
 
 - **0.3.321:** a PreToolUse `ask` is no longer lost when another hook defers first; hooks are no longer all dropped
   when one event in `hooks` is `undefined`. Neo's governor hook depends on the `ask` reaching `canUseTool`.
@@ -560,7 +560,7 @@ native CLI is 2.1.328. Changelog read from 0.3.317 to 0.3.328. What matters for 
   `mcpServersDelivery: 'initialize'`. Not changed here; a later step can switch it (it also keeps the MCP config out of
   the worker's argv, see ADR-0062).
 
-Checks: `bunx tsc --noEmit` clean; governor, session-runner, sdk, customer-hardening, autonomous-sandbox and
+Checks: `bunx tsc --noEmit` exit 0; governor, session-runner, sdk, customer-hardening, autonomous-sandbox and
 claude-code-harness tests pass (424 tests, 23 files). No live probe was run; the plan's new baseline replay run follows
 after the reload.
 
@@ -577,3 +577,9 @@ the implementer, knob off and on; compare the helper's first-call `cache_creatio
 `input_tokens` in the transcript (about 30k characters, or roughly 8k tokens, less if the listing goes), and grep the
 helper's transcript for a known skill name. If the listing stays, the knob only removes the tool, and the next step
 is a per-helper `skillOverrides` setting or the top-level `skills` filter.
+
+## Always-loaded Neo tools for the company (plan v2 2.11, 2026-11-19)
+
+`createSdkMcpServer({ alwaysLoad: true })` (SDK 0.3.328) sets `_meta["anthropic/alwaysLoad"]: true` on every
+registered tool (checked on the server instance in `tests/token-diet-company.test.ts`). That the CLI then keeps them
+out of ToolSearch is the SDK's documented behaviour, not probed live here.
