@@ -1103,6 +1103,11 @@ export const MIGRATIONS: Migration[] = [
   { version: 34, name: "todo goal mode", up(db) {
     db.run("ALTER TABLE project_todos ADD COLUMN goal INTEGER");
   } },
+  // Plan v2 Q.4 (ADR-0120): a best-of-N sibling attempt names the todo it is an attempt of. The queue never
+  // starts such a row on its own: without its live group (after a restart) it is cancelled, so it never lands alone.
+  { version: 35, name: "todo best of N attempt", up(db) {
+    db.run("ALTER TABLE project_todos ADD COLUMN best_of INTEGER");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

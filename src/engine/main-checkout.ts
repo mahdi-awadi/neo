@@ -32,6 +32,9 @@ export interface MainCheckout {
   importResult(attempt: BoundWorkspaceAttempt, expectedHead: string): Promise<MainImportResult>;
   recoverImport(attempt: BoundWorkspaceAttempt): Promise<MainImportResult>;
   remove(workspace: MainWorkspace, expectedHead: string, settle: (disposition: "released" | "retained") => boolean): Promise<CheckoutRetirement>;
+  /** Remove a finalized attempt that was never imported (a best-of-N loser, ADR-0120). Nothing lands. Optional: a
+   *  checkout without it keeps the loser retained for the operator. */
+  discard?(workspace: MainWorkspace, settle: (disposition: "released") => boolean): Promise<CheckoutRetirement>;
   createSdkCwd(workspace: MainWorkspace, role: "lead" | "planner" | "reviewer" | "implementer"): Promise<string>;
 }
 export interface MainCheckoutOptions {
@@ -402,6 +405,24 @@ export function makeMainCheckout(input: MainCheckoutOptions, deps: MainCheckoutD
             || fresh.importedSha !== expectedHead || !finalized() || deps.ledger.hasNonterminalWorkspacePlan(fresh.rootTodoId) || await metadata(fresh) !== "git"
             || await canonicalRef(fresh) !== expectedHead) return { kind: "unavailable" };
           current(workspace);
+          await rm(fresh.path, { recursive: true });
+          storage.forgetDirectory(fresh.path);
+          return settle("released") ? { kind: "removed" } : { kind: "unavailable" };
+        }));
+      } catch { return { kind: "unavailable" }; }
+    },
+    async discard(workspace, settle) {
+      try {
+        return await deps.canonicalLock.run(workspace.projectFolder, () => deps.lock.withLease(workspace.rootTodoId, async lease => {
+          // A best-of-N loser (ADR-0120 amendment 2): never imported, so the canonical repository has no ref to keep.
+          const safe = (w: MainWorkspace) => w.state === "finalizing" && !!w.orderId && !w.container && !w.pendingImportSha && !w.importedSha
+            && w.nextTodoId === undefined && !deps.ledger.hasNonterminalWorkspacePlan(w.rootTodoId)
+            && deps.ledger.readTodoAttemptFinalization({ todoId: w.currentTodoId, orderId: w.orderId, workspace: w }) !== undefined;
+          let fresh = current(workspace);
+          if (!safe(fresh)) return { kind: "unavailable" };
+          await sealLease(deps.lock, fresh.rootTodoId, lease);
+          fresh = current(workspace);
+          if (!safe(fresh) || await metadata(fresh) !== "git" || await canonicalRef(fresh) !== null) return { kind: "unavailable" };
           await rm(fresh.path, { recursive: true });
           storage.forgetDirectory(fresh.path);
           return settle("released") ? { kind: "removed" } : { kind: "unavailable" };

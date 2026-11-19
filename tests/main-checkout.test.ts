@@ -413,3 +413,22 @@ test('released imported source refuses moved B before bootstrap',async()=>{
   await f.git(f.canonical,['update-ref',`refs/heads/${current.branch}`,f.baseSha,b]);const before=f.operations.filter(op=>op.kind==='bootstrap').length;
   expect((await f.checkout.prepare(restored)).kind).toBe('unavailable');expect(f.operations.filter(op=>op.kind==='bootstrap')).toHaveLength(before);
 });
+
+test("ADR-0120: discard removes a finalized attempt that was never imported; nothing reaches the canonical repository", async () => {
+  const f = await fixture(); await f.checkout.prepare(f.workspace()); f.finalize(); await f.makeResult();
+  const workspace = f.ledger.mainWorkspaceForTodo(f.todo.id)!;
+  expect(await f.checkout.discard!(workspace, disposition => f.ledger.settleWorkspaceAttempt(f.bound(), disposition, 12))).toEqual({ kind: "removed" });
+  await expect(readFile(join(f.paths.checkout, "README.md"))).rejects.toThrow();
+  expect(f.ledger.mainWorkspaceForTodo(f.todo.id)).toMatchObject({ state: "released" });
+  expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.importedSha).toBeUndefined();
+  expect(await f.git(f.canonical, ["rev-parse", "HEAD"])).toBe(f.baseSha);
+  expect(await f.git(f.canonical, ["for-each-ref", `refs/heads/neo/todo-${f.todo.id}`])).toBe("");
+});
+
+test("ADR-0120: discard refuses an imported attempt and keeps the checkout", async () => {
+  const f = await fixture(); await f.checkout.prepare(f.workspace()); f.finalize(); const next = await f.makeResult();
+  expect((await f.checkout.importResult(f.bound(), next)).ok).toBe(true);
+  let settled = false;
+  expect(await f.checkout.discard!(f.ledger.mainWorkspaceForTodo(f.todo.id)!, () => { settled = true; return true; })).toEqual({ kind: "unavailable" });
+  expect(settled).toBe(false); expect(await readFile(join(f.paths.checkout, "README.md"), "utf8")).toBe("base\n");
+});

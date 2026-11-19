@@ -7,7 +7,11 @@ import type { ParallelCfg } from "./parallel-cfg";
 import type { WorkspaceOperationLock } from "./main-workspace-resources";
 
 export interface PreparedMainWorkspace extends MainWorkspace { sdkCwd: string; scratch: string }
-export interface MainWorkspaceOutcome { success: boolean; verified: boolean; headSha?: string }
+export interface MainWorkspaceOutcome {
+  success: boolean; verified: boolean; headSha?: string;
+  /** A best-of-N loser (ADR-0120): never imported; removed through the checkout's `discard`, else retained. */
+  discard?: true;
+}
 export interface MainWorkspaceDeps {
   ledger: Pick<Ledger, "mainWorkspaceForTodo" | "listMainWorkspaces" | "reserveMainWorkspace" | "setMainWorkspace"
     | "settleWorkspacePreparation" | "settleWorkspaceAttempt" | "readTodoAttemptFinalization" | "hasNonterminalWorkspacePlan">;
@@ -124,7 +128,16 @@ export async function settleMainWorkspace(attempt: BoundWorkspaceAttempt, outcom
       });
       return;
     }
-    const removable = outcome.success && outcome.verified && deps.ledger.readTodoAttemptFinalization(attempt) === "complete"
+    if (outcome.discard && facts.kind === "ready" && deps.checkout.discard) {
+      const discarded = await deps.checkout.discard(workspace, disposition => {
+        const fresh = deps.ledger.mainWorkspaceForTodo(attempt.todoId);
+        return exact(fresh, attempt) && fresh.state === "finalizing" && !fresh.container && !fresh.pendingImportSha && !fresh.importedSha
+          && !!deps.ledger.readTodoAttemptFinalization(attempt) && deps.ledger.settleWorkspaceAttempt(attempt, disposition, deps.now());
+      });
+      if (discarded.kind === "unavailable") throw new Error("discard unavailable");
+      return;
+    }
+    const removable = !outcome.discard && outcome.success && outcome.verified && deps.ledger.readTodoAttemptFinalization(attempt) === "complete"
       && !workspace.nextTodoId && !deps.ledger.hasNonterminalWorkspacePlan(workspace.rootTodoId) && facts.kind === "ready" && !facts.dirty && facts.headSha === outcome.headSha;
     if (removable) {
       const headSha = facts.headSha;

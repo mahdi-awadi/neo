@@ -179,3 +179,15 @@ test('interrupted bound recovery retains from metadata without launching a fresh
  f.deps.checkout.inspect=async()=>{throw Error('fresh recovery container forbidden');};await recoverMainWorkspaces(f.deps);
  expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.state).toBe('retained');expect(f.effects).not.toContain('inspect');expect(f.effects).not.toContain('import');expect(f.effects).not.toContain('remove');
 });
+
+test("ADR-0120: a discarded attempt is never imported; with the checkout's discard it is removed, without it retained", async () => {
+  for (const has of [true, false]) {
+    const f = fixture(); const w = await prepareMainWorkspace(f.todo, f.deps); if ("wait" in w) throw new Error(w.wait);
+    if (has) f.deps.checkout.discard = async (ws, commit) => { f.effects.push("discard"); return commit("released") ? { kind: "removed" } : { kind: "unavailable" }; };
+    const attempt = f.bind(w); expect(f.ledger.setMainWorkspace(attempt, "running", { state: "finalizing", updatedAt: 6 })).toBe(true);
+    await settleMainWorkspace(attempt, { success: false, verified: false, headSha: w.baseSha, discard: true }, f.deps);
+    expect(f.effects).not.toContain("import"); expect(f.effects).not.toContain("remove");
+    expect(f.effects.includes("discard")).toBe(has);
+    expect(f.ledger.mainWorkspaceForTodo(f.todo.id)?.state).toBe(has ? "released" : "retained");
+  }
+});

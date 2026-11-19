@@ -455,8 +455,21 @@ test("v33 → v34 adds the todo goal column (plan v2 T.4): old rows read as no g
  db.run("INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p','/f','b','interactive','operator',1,'queued',1)");
  db.close();
  const db2=new Database(path);
- expect(migrate(db2,{path})).toEqual({from:33,to:34,backup:`${path}.bak-v33`});
+ const upTo34=MIGRATIONS.filter(m=>m.version<=34);
+ expect(migrate(db2,{path,migrations:upTo34})).toEqual({from:33,to:34,backup:`${path}.bak-v33`});
  expect(db2.query("SELECT goal, execution FROM project_todos").get()).toEqual({goal:null,execution:"auto"});
- expect(migrate(db2,{path})).toEqual({from:34,to:34,backup:undefined});
+ expect(migrate(db2,{path,migrations:upTo34})).toEqual({from:34,to:34,backup:undefined});
+ db2.close();
+});
+
+test("v34 → v35 adds the todo best_of column (ADR-0120): old rows are not sibling attempts, reopen is a no-op", () => {
+ const dir=mkdtempSync(join(tmpdir(),"neo-v35-")),path=join(dir,"ledger.db");
+ const db=new Database(path);migrate(db,{path,migrations:MIGRATIONS.filter(m=>m.version<=34)});
+ db.run("INSERT INTO project_todos (project, folder, brief, work_class, created_by, created_at, status, position) VALUES ('p','/f','b','interactive','operator',1,'queued',1)");
+ db.close();
+ const db2=new Database(path);
+ expect(migrate(db2,{path})).toEqual({from:34,to:35,backup:`${path}.bak-v34`});
+ expect(db2.query("SELECT best_of FROM project_todos").get()).toEqual({best_of:null});
+ expect(migrate(db2,{path})).toEqual({from:35,to:35,backup:undefined});
  db2.close();
 });

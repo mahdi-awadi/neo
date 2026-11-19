@@ -1184,6 +1184,8 @@ export interface Ledger {
       waitingOn?: string | null;
       /** `null` clears it (a side todo moved to the main lane, ADR-0057). */
       laneKind?: LaneKind | null;
+      /** `null` clears it: the kept best-of-N attempt becomes an ordinary todo (ADR-0120). */
+      bestOf?: number | null;
     },
   ): void;
   /** The decisions order `orderId` raised that are still open, oldest first; `plan` marks a plan
@@ -1921,6 +1923,8 @@ export interface NewTodo {
   changesetLegId?: number;
   /** Goal mode (ledger v34, plan v2 T.4): a failed check makes a fresh continuation until it passes or a budget ends. */
   goal?: boolean;
+  /** Best of N (ledger v35, ADR-0120): this row is a sibling attempt of todo `bestOf`. Never started on its own. */
+  bestOf?: number;
 }
 
 export interface TodoRow extends NewTodo {
@@ -2327,8 +2331,8 @@ export function openLedger(
         .get(rec.folder, rec.lane === "side" && rec.laneKind ? "side" : "main") as { next: number };
       const r = db
         .query(
-          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont, changeset_leg_id, execution, goal)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          `INSERT INTO project_todos (project, folder, brief, team, work_class, created_by, created_at, status, position, cause_msg_id, thread_id, plan_id, lane, lane_kind, summary, size, size_by, work_kind, acceptance, incident_id, pr_link_id, pr_round, pr_cont, changeset_leg_id, execution, goal, best_of)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
         .get(
           rec.project, rec.folder, rec.brief, rec.team ?? null, rec.workClass, rec.createdBy, at, next,
@@ -2336,7 +2340,7 @@ export function openLedger(
           rec.lane === "side" && rec.laneKind ? "side" : "main", rec.lane === "side" && rec.laneKind ? rec.laneKind : null,
           rec.summary ?? null, isOrderSize(rec.size) ? rec.size : "big", rec.sizeBy ?? null,
           rec.workKind ?? null, rec.acceptance?.length ? JSON.stringify(rec.acceptance) : null, rec.incidentId ?? null,
-          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null, rec.changesetLegId ?? null, rec.execution ?? "auto", rec.goal ? 1 : null,
+          rec.prLinkId ?? null, rec.prRound ?? null, rec.prCont ? 1 : null, rec.changesetLegId ?? null, rec.execution ?? "auto", rec.goal ? 1 : null, rec.bestOf ?? null,
         ) as { id: number };
       if (rec.prLinkId !== undefined && rec.prRound !== undefined) {
         db.query(`UPDATE pr_links SET delivered_round = MAX(delivered_round, ?) WHERE id = ?`).run(rec.prRound, rec.prLinkId);
@@ -4926,7 +4930,7 @@ export function openLedger(
             const cols: Record<string, string> = {
                 status: "status", orderId: "order_id", result: "result", startedAt: "started_at", endedAt: "ended_at",
                 attempts: "attempts", retryAt: "retry_at", failure: "failure", brief: "brief", waitingOn: "waiting_on",
-                lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes", acceptance: "acceptance",
+                lane: "lane", laneKind: "lane_kind", summary: "summary", size: "size", sizeBy: "size_by", sizeUp: "size_up", passes: "passes", acceptance: "acceptance", bestOf: "best_of",
             };
             const sets = Object.entries(patch)
                 .filter(([k, v]) => k in cols && v !== undefined)
@@ -6195,6 +6199,7 @@ interface TodoDbRow {
   execution: string; continuation_of: number | null;
   changeset_leg_id?: number | null;
   goal?: number | null;
+  best_of?: number | null;
   id: number;
   project: string;
   folder: string;
@@ -6303,6 +6308,7 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     id: r.id,
     execution: r.execution === "exclusive" ? "exclusive" : "auto",
     ...(r.goal === 1 ? { goal: true } : {}),
+    ...(r.best_of != null ? { bestOf: r.best_of } : {}),
     ...(r.continuation_of != null ? { continuationOf: r.continuation_of } : {}),
     project: r.project,
     folder: r.folder,
