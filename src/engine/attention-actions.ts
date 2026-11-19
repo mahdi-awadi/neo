@@ -58,10 +58,13 @@ export type AttentionAction =
   // W7 (ADR-0100): apply a proposed rule or memory tidy; run a memory tidy now.
   | "apply" | "tidy"
   // W5 (ADR-0096): take a drifted host's running images as the live version; acknowledge an unknown host op.
-  | "adopt" | "ack";
+  | "adopt" | "ack"
+  // Plan v2 R.4: a stuck queued todo's card retries or cancels the todo itself.
+  | "todo_retry" | "todo_cancel";
 const ACTIONS: AttentionAction[] = [
   "remove", "todo", "snooze", "dismiss", "accept", "reject", "reverify", "golive", "resolve", "deployed",
   "deps_test", "deps_test_all", "deps_security", "deps_handled", "watch", "resume", "apply", "tidy", "adopt", "ack",
+  "todo_retry", "todo_cancel",
 ];
 
 export { visibleRow };
@@ -89,6 +92,8 @@ export function attentionLabel(action: AttentionAction, snoozeHours: number): st
     case "apply": return "apply";
     case "adopt": return "adopt current";
     case "ack": return "acknowledge";
+    case "todo_retry": return "retry now";
+    case "todo_cancel": return "cancel todo";
     default: return "dismiss";
   }
 }
@@ -132,6 +137,8 @@ const DEPLOY_ACTIONS: Record<string, AttentionAction[]> = {
 /** The catalogue item's taps (W6 §4.4): Accept or Reject the version the card names (hash-bound). No → todo. */
 const CATALOG_ACTIONS: Record<string, AttentionAction[]> = {
   catalog_changed: ["accept", "reject", "snooze"],
+  // Plan v2 R.4: the stuck-todo card acts on the todo. No → todo: the todo already exists.
+  todo_wait: ["todo_retry", "todo_cancel", "snooze"],
 };
 /** Which kind a deploy tap works on. */
 const DEPLOY_TAP_KINDS: Partial<Record<AttentionAction, string>> = { adopt: "host_drift", ack: "host_unknown_op" };
@@ -424,6 +431,21 @@ async function apply(deps: AttentionActionDeps, id: number, action: AttentionAct
         faults.report("attention.w2Tap", e, { id, action });
         return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
       }
+    case "todo_retry":
+    case "todo_cancel": {
+      if (row.kind !== "todo_wait") return { ok: false, text: `${action} does not apply to ${row.kind}` };
+      const todoId = itemTodoId(row);
+      if (todoId === undefined) return { ok: false, text: `#${row.id} names no todo` };
+      if (!deps.todo) return { ok: false, text: "the todo queue is unavailable — this tap needs it" };
+      try {
+        const text = action === "todo_retry" ? deps.todo.retry(todoId) : deps.todo.cancel(todoId, { by: by ?? TAP_BY, reason: "cancelled from the stuck-todo card" });
+        // The card closes when the todo starts or is cancelled (settleWait); a retry that waits again keeps it.
+        return { ok: true, text, drop: ledger.attentionById(row.id)?.resolvedAt !== undefined };
+      } catch (e) {
+        faults.report("attention.todoTap", e, { id, action });
+        return { ok: false, text: `${action} failed: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    }
     case "snooze":
       snooze(ledger, id, now + deps.snoozeMs);
       return { ok: true, text: `#${id} snoozed for ${Math.round(deps.snoozeMs / 3_600_000)}h` };

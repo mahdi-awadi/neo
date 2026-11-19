@@ -26,7 +26,7 @@ import { normalizeTodoSubmission } from "./todo-admission";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
-import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitWords } from "./todo-wait";
+import { clearTodoWait, noteTodoWait, readTodoWait, waitAlertExempt, waitGuide, waitWords } from "./todo-wait";
 import { msgRef } from "./trace";
 import { summarizeBrief, todoLabel, todoTitle } from "./todo-title";
 import { faults } from "./fault";
@@ -1187,18 +1187,44 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     faults.guard("todo.waitAlert", () => {
       const t0 = now();
       for (const folder of ledger.queuedTodoFolders()) {
-        for (const t of queued(folder)) {
-          const w = readTodoWait(ledger, t.id);
+        const list = queued(folder);
+        for (const t of list) {
+          // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.
+          const w = readTodoWait(ledger, t.id) ?? (t === list[0] && !runningIn(folder) ? { reason: "no_reason", text: "Waiting: the queue recorded no reason.", since: t.createdAt, at: t.createdAt } : undefined);
           if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
           const mins = Math.round((t0 - w.since) / 60_000);
+          const guide = waitGuide(w.reason);
+          const held = waitHolder(t, w.reason);
+          const detail = [w.text, ...(held ? [`Held by: ${held}`] : []), `It ends when ${guide.ends}.`, `What you can do: ${guide.you}.`].join("\n");
           raise(ledger, {
             project: t.project, folder: t.folder, source: "verify", kind: "todo_wait", key: `todo:${t.id}`, severity: "high",
             title: `#${t.id} has waited ${mins} min and has not started`,
-            detail: w.text, facts: { todo: t.id, reason: w.reason, minutes: mins, text: w.text },
+            detail, facts: { todo: t.id, reason: w.reason, minutes: mins, text: w.text, ...(held ? { held } : {}) },
           }, t0);
         }
       }
     });
+  };
+
+  /** A running todo in the folder (main lane): the queue is busy, not stuck. */
+  const runningIn = (folder: string): boolean => ledger.listTodos({ folder, statuses: ["running"] }).length > 0;
+  /** R.4: for a wait on another run in the folder, which run holds it and whether that run is live in this process.
+   *  A holder that no live session runs is a leftover: waiting will not clear it. */
+  const waitHolder = (t: TodoRow, reason: string): string | undefined => {
+    if (!["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy"].includes(reason)) return undefined;
+    try {
+      const owners = ledger.mainAdmissionOwners().filter((o) => o.folder === t.folder);
+      if (!owners.length) return "no run is recorded in this folder now; tap retry now";
+      return owners.map((o) => {
+        const orderId = o.key.startsWith("order:") ? o.key.slice(6) : undefined;
+        const todo = orderId ? ledger.listTodos({ folder: t.folder, limit: 50 }).find((x) => x.orderId === orderId) : undefined;
+        const live = orderId ? q.registry.get(orderId)?.status === "running" || ledger.todoById(todo?.id ?? -1)?.status === "running" : false;
+        const who = todo ? `#${todo.id} (${todo.status})` : o.key;
+        return `${who}, ${live ? "running now" : "not running in this process: a leftover, waiting will not clear it"}`;
+      }).join("; ");
+    } catch {
+      return undefined;
+    }
   };
 
   const describePosition = (t: TodoRow): number => queued(t.folder).findIndex((x) => x.id === t.id) + 1;

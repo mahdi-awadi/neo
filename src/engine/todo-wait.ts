@@ -72,3 +72,83 @@ const EXPECTED_WAITS: ReadonlySet<string> = new Set(["busy", "paused"]);
 export function waitAlertExempt(reason: string): boolean {
   return EXPECTED_WAITS.has(reason);
 }
+
+/** What ends a wait on its own, and what the operator can do when it does not end (plan v2 R.3, 2026-11-19). */
+export interface WaitGuide { ends: string; you: string }
+const AUTO = "the next queue pass checks again";
+const RETRY = "tap retry now; if it comes back, report it";
+const g = (ends: string, you = RETRY): WaitGuide => ({ ends, you });
+/** Every reason a queued todo can wait. `tests/queue-liveness.test.ts` reads the source and fails when a reason
+ *  is missing here, so a new wait cannot be added without saying what ends it. */
+export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
+  // The queue working as designed (no stuck alert).
+  busy: g("the running task in this project ends", "wait, or stop the running task"),
+  paused: g("you resume the queue", "/todo resume <project>"),
+  // Folder-level holds in the queue.
+  preparing: g("the other launch for this project finishes preparing"),
+  "handing off": g("the handoff ends: a note from the worker, or Neo's own note after the failure limit (ADR-0021)"),
+  handoff: g("the handoff ends: a note from the worker, or Neo's own note after the failure limit (ADR-0021)"),
+  "finishing a commit": g("the commit of the last task finishes"),
+  "engine reloading": g("the restart finishes", "nothing; it starts after the restart"),
+  "API cooldown": g("the API cooldown ends (a rate limit or overload)", "wait; it is the API, not the queue"),
+  "interactive reserve": g("the usage window resets or your own work frees the reserve", "wait, or lower subscriptionInteractiveReservePct"),
+  closing: g("the closing session finishes"),
+  unknown: g(AUTO),
+  // Dispatch refusals.
+  budget: g("the budget window resets", "wait, or raise the budget"),
+  cooldown: g("the API cooldown ends", "wait"),
+  draining: g("the restart finishes", "nothing"),
+  worker_transition: g("the old session is handed off (a worker note, or Neo's own note after the failure limit)"),
+  plan_held: g("you answer the plan card", "approve or drop the plan"),
+  customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),
+  customer_wait: g("the customer lane is free"),
+  guard_mismatch: g("never on its own: the guard settings do not match", "cancel and dispatch it again"),
+  lane_unsupported: g("never: this lane cannot run here", "cancel, or dispatch it without the lane"),
+  lane_worktree: g("the side-lane worktree can be made"),
+  pr_worktree: g("the PR worktree can be made"),
+  replay_worktree: g("the replay worktree can be made"),
+  replay_misuse: g("never: a replay cannot run as a todo", "cancel the todo"),
+  not_found: g("never: the folder is gone (the todo fails)", "check the project folder"),
+  pr_branch: g("never: the branch moved (the todo fails)", "check the branch"),
+  stale_running_no_control: g("Neo clears the stale run"),
+  launcher_origin: g("never on its own: the todo came from another launcher", "cancel and dispatch it again"),
+  leg_session_open: g("the session open in this project closes (a change-set step is never delivered into one)", "close the project session"),
+  main_workspace_unavailable: g("the owned-workspace adapter is back after a restart", "restart Neo"),
+  // Main-slot placement (main-slots.ts).
+  queue_paused: g("you resume the queue", "/todo resume <project>"),
+  writer_conflict: g("the other writer in this folder ends"),
+  engine_draining: g("the restart finishes", "nothing"),
+  api_cooldown: g("the API cooldown ends", "wait"),
+  interactive_reserve: g("the usage window resets", "wait"),
+  commit_finish: g("the commit of the last task finishes"),
+  unsupported_state: g("never on its own", "cancel and dispatch it again"),
+  invalid_facts: g(AUTO),
+  fifo_head: g("the todos ahead of it start"),
+  exclusive_run: g("the run that holds this project ends (a run cut short by a restart is finalized at boot)"),
+  exclusive_drain: g("the runs in this project end"),
+  owned_retry_exclusive: g("the owned retry ends"),
+  canonical_session: g("the project's session is idle"),
+  project_capacity: g("a task in this project ends"),
+  host_capacity: g("a task anywhere on this host ends", "wait, or raise lanes.maxDispatchesHost"),
+  unsupported_provider: g("never: the worker SDK cannot run a private workspace", "cancel, or switch the SDK"),
+  git_unavailable: g("git can be read in the folder", "check the repository"),
+  sealed_profile_unavailable: g("the sealed profile is available"),
+  local_executor_unavailable: g("the local executor is available"),
+  check_image_missing: g("the check image exists", "build the check image"),
+  check_image_unavailable: g("the check image can be read"),
+  docker_unavailable: g("Docker runs", "start Docker"),
+  frozen_checks_unavailable: g("the frozen checks can be read"),
+  port_range_unavailable: g("a port range is free"),
+  // Workspace claims (queue-main-workspace.ts).
+  canonical_open_held: g("the hold ends (pause, reload, limit wait or commit)"),
+  canonical_pool_active: g("the project's other run ends"),
+  stale_canonical_claim: g(AUTO), stale_host_claim: g(AUTO), stale_host_session: g(AUTO), stale_resume_session: g(AUTO),
+  stale_workspace_claim: g(AUTO), workspace_attempt_mismatch: g(AUTO), workspace_placement_changed: g(AUTO),
+  // A head todo with no recorded reason at all (the silent-wait alert).
+  no_reason: g("unknown: the queue recorded no reason", "tap retry now; if it stays, report it"),
+};
+
+/** The guide for a reason; an unknown reason gets the generic one (and a test keeps that list empty). */
+export function waitGuide(reason: string): WaitGuide {
+  return WAIT_REASONS[reason] ?? g(AUTO);
+}
