@@ -74,7 +74,8 @@ function tokensOf(x: Usage | undefined): number {
 function allZero(x: Usage): boolean {
   return USAGE_KEYS.every((k) => x[k] === 0);
 }
-function anyBelow(reading: Usage, previous: Usage): boolean {
+/** True when one compared count of `reading` is below `previous` (a shrink, not growth). */
+export function anyBelow(reading: Usage, previous: Usage): boolean {
   return COMPARED_KEYS.some((k) => reading[k] < previous[k]);
 }
 
@@ -97,13 +98,13 @@ export function readingTotal(r: Reading | undefined): number {
 }
 
 /** reading − previous, for the total and for each model key (a model missing from previous counts 0). */
-function diffReading(reading: Reading, previous: Reading): Reading {
+export function diffReading(reading: Reading, previous: Reading): Reading {
   const byModel: Record<string, Usage> = {};
   for (const [m, x] of Object.entries(reading.byModel)) byModel[m] = minus(x, previous.byModel[m] ?? zeroUsage());
   return { ...minus(reading, previous), byModel };
 }
 
-const emptyReading = (): Reading => ({ ...zeroUsage(), byModel: {} });
+export const emptyReading = (): Reading => ({ ...zeroUsage(), byModel: {} });
 
 /** The reading's cost share for a streamed tally of an unknown base: the tally carries no cost, so the meter would miss
  *  the first resumed result. The share is by tokens, capped at 1; the reading's history is not booked. */
