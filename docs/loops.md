@@ -193,7 +193,7 @@ Built on `dev`, not live. Restart-gated. Config: `loops` in `docs/CONFIG.md`.
   writes a `loop_runs` row and sends the gate output as the report. Skips of busy and throttle checks do not apply.
 - **`at` trigger.** `triggerKind: "at"` with `atTime` (an ISO 8601 time in the future) fires once, then the loop
   is disabled.
-- **Caps.** `maxTokens` (per fire), `dailyFires` and `dailyTokens` (per day, scheduled fires). A spent cap skips the
+- **Caps.** `maxTokens` (per fire), `dailyFires` and `dailyTokens` (per day, scheduled fires). Config `loops.dailyTokenCaps` (by loop name) caps a loop without editing its definition; the lower cap applies. A spent cap skips the
   fire and tells the operator once per day. The loop budget also counts judge tokens, and the denials of the worker
   are summed.
 - **Silence token.** `loops.silentToken` (for example `NEO_SILENT`, off by default): a scheduled worker that answers

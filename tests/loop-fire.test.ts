@@ -121,6 +121,35 @@ test("a token cap caps too", async () => {
   expect(p.kind).toBe("skip");
 });
 
+test("loops.dailyTokenCaps (2.14): a config cap pauses a loop whose definition has none", async () => {
+  const { ledger, d } = mk({ dailyTokenCaps: { t: 500 } });
+  const id = ledger.startLoopRun({ loop: "t", folder: FOLDER, how: "scheduled", mode: "worker", observe: false, startedAt: T0 - 1000, gate: "none" });
+  ledger.endLoopRun(id, { endedAt: T0 - 500, outcome: "max-iterations", tokens: { input: 600, output: 0, cacheRead: 0, cacheCreation: 0 } });
+  const p = await preFire(loopOf(), "scheduled", d);
+  expect(p.kind).toBe("skip");
+  expect(p.kind === "skip" && p.notice).toBe("🔁 t: paused at its daily cap (1 fires · 600 tokens) until tomorrow");
+  expect(ledger.lastLoopRun("t")!.outcome).toBe("capped");
+  // Another loop's cap does not touch this one; a manual fire still runs.
+  expect((await preFire(loopOf({ name: "other" }), "scheduled", d)).kind).toBe("worker");
+  expect((await preFire(loopOf(), "manual", d)).kind).toBe("worker");
+});
+
+test("loops.dailyTokenCaps (2.14): the lower of the definition cap and the config cap wins", async () => {
+  const spent = (ledger: ReturnType<typeof mk>["ledger"]) => {
+    const id = ledger.startLoopRun({ loop: "t", folder: FOLDER, how: "scheduled", mode: "worker", observe: false, startedAt: T0 - 1000, gate: "none" });
+    ledger.endLoopRun(id, { endedAt: T0 - 500, outcome: "max-iterations", tokens: { input: 600, output: 0, cacheRead: 0, cacheCreation: 0 } });
+  };
+  const a = mk({ dailyTokenCaps: { t: 10_000 } });
+  spent(a.ledger);
+  expect((await preFire(loopOf({ bounds: { maxIterations: 3, dailyTokens: 500 } }), "scheduled", a.d)).kind).toBe("skip");
+  const b = mk({ dailyTokenCaps: { t: 500 } });
+  spent(b.ledger);
+  expect((await preFire(loopOf({ bounds: { maxIterations: 3, dailyTokens: 10_000 } }), "scheduled", b.d)).kind).toBe("skip");
+  const c = mk({ dailyTokenCaps: {} });
+  spent(c.ledger);
+  expect((await preFire(loopOf(), "scheduled", c.d)).kind).toBe("worker");
+});
+
 test("worker plan: no gate, row started with gate none; the gate context joins the prompt", async () => {
   const { ledger, d } = mk();
   const p = await preFire(loopOf(), "scheduled", d);
