@@ -18,7 +18,8 @@ import { BRIEFS_DEFAULTS } from "./efficiency-cfg";
 import type { ContextCfg } from "./efficiency-cfg";
 import { compacted, compactFacts, gcAllowed, preCompact, type ArchiveCtx, type ArchiveDeps } from "./transcript-archive";
 import { standingRulesBlock, type RuleOpts } from "./standing-rules";
-import { ORDER_VERDICTS, WORK_KINDS, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind, type Claim, type Verification } from "./verdict";
+import { forcesEnforce, kindRefusal, kindRunDeps, offeredKinds, BEYOND_CODE_GUIDE, type KindsCfg } from "./work-kinds";
+import { ORDER_VERDICTS, isBeyondCodeKind, verdictLine, type OrderVerdict, type RequiredKind, type RunEnd, type TodoVerdictEnd, type WorkKind, type Claim, type Verification } from "./verdict";
 import { profileFor } from "./operator-profile";
 import { assembleBrief, legSection, recoverySection, sizedBrief, verbatimSection, verificationSection, type BriefParts } from "./brief-sections";
 import { changesetTools, type ChangesetToolDeps } from "./changeset-tool";
@@ -399,6 +400,8 @@ export interface DispatchDeps {
   /** Order sizes (ADR-0072): the preambles, the upgrade guard's rules and limits, the quick result's
    *  clamp. Absent = DEFAULT_SIZES_CFG. */
   sizes?: SizesCfg;
+  /** Kinds of work beyond code (ADR-0121). Absent or `enabled: false` = the code kinds only, as before. */
+  kinds?: KindsCfg;
   /** Extra env vars merged into every spawned worker (see NeoConfig.workerEnv). */
   workerContext?: NeoConfig["workerContext"];
   workerToolOutput?: NeoConfig["workerToolOutput"];
@@ -924,6 +927,16 @@ export async function dispatchToProject(
   // The seam answers first; a start forces the lane, whatever the caller asked for.
   const customer = replyChat === CUSTOMER_CHAT;
   const customerCfg = deps.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG;
+  // ADR-0121: a kind beyond code needs the switch on and own work; otherwise it is refused, never run as code work.
+  // Fail closed: it needs Neo's verification (no hub = it would end on the worker's word) and a lane that can commit.
+  const kindRefused = kindRefusal(opts.workKind, { enabled: deps.kinds?.enabled === true, customer })
+    ?? (isBeyondCodeKind(opts.workKind) && !deps.verify ? `the kind "${opts.workKind}" needs Neo's verification, which is not set up here` : undefined)
+    ?? (isBeyondCodeKind(opts.workKind) && opts.lane?.kind && opts.lane.kind !== "code" ? `the kind "${opts.workKind}" cannot run in a ${opts.lane.kind} lane` : undefined);
+  if (kindRefused) {
+    event("dispatch_refused", { data: { project, workClass, reason: "work_kind", text: kindRefused } });
+    hooks.onRefused?.("work_kind");
+    return `Not started: ${kindRefused}.`;
+  }
   if (customer) {
     const placed = placeCustomerBrief(
       {
@@ -1051,7 +1064,8 @@ export async function dispatchToProject(
     : undefined;
   const legCs = legRow ? faults.guard("dispatch.leg", () => deps.ledger.changesetById(legRow.changesetId), { folder }) : undefined;
   const legOrder = legRow && legCs ? { row: legRow, cs: legCs } : undefined;
-  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : legOrder ? "enforce" : verifyHub.modeFor(verifyProject)) : "off";
+  // ADR-0121 (D7 a): a kind beyond code is always checked by Neo, so it verifies in enforce even where verification is off.
+  const verifyMode: VerifyMode = verifyHub && replyChat !== CUSTOMER_CHAT ? (replay ? replay.verifyMode : legOrder || forcesEnforce(deps.kinds, opts.workKind, customer) ? "enforce" : verifyHub.modeFor(verifyProject)) : "off";
   const verifyOn = verifyMode !== "off";
   // Prepare the guard before accepting a launch: setup failures change the model workflow,
   // and that exact selection must pass the resume transition gate too.
@@ -1092,6 +1106,8 @@ export async function dispatchToProject(
   // A live correction keeps its current worker; explicitly sized new work is checked separately.
   const selectionSize = wasRunning ? opts.size : size;
   const selectedRunDeps = profileDeps(providerCfg, "dispatch", {
+    // ADR-0121: a kind beyond code brings its model, skills, helpers and web rule; first, so the size fields below win.
+    ...(kindRunDeps(deps.kinds, opts.workKind, { customer, pathSkills: providerCfg.workers.dispatch?.skills }) ?? {}),
     ...(selectionSize ? { orderSize: selectionSize } : {}),
     ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
     ...(opts.longContext === true && !customer && !replay ? { longContext: true } : {}),
@@ -1908,7 +1924,7 @@ export async function dispatchToProject(
         ...(bugOn ? { bug: true } : {}),
         autoItems: acceptance.filter((a) => a.kind === "required-auto").length, cfg: vcfg,
       }));
-      if (frozen.kind === "frozen" && workKind !== "investigate" && !sideKind) {
+      if (frozen.kind === "frozen" && workKind !== "investigate" && !isBeyondCodeKind(workKind) && !sideKind) {
         const p = frozen.policy.paths;
         if (p.ui.length > 0) required.add("captures");
         if (p.migration.length > 0) required.add("migration");
@@ -3442,7 +3458,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   const hub = deps.verify;
   const VERIFY_ARGS: ZodRawShape = hub
     ? {
-        workKind: z.enum(WORK_KINDS).optional().describe(WORK_KIND_GUIDE),
+        // ADR-0121: the kinds beyond code are offered only with `kinds.enabled`; off, the schema and text are today's.
+        workKind: z.enum(offeredKinds(deps.kinds)).optional().describe(deps.kinds?.enabled === true ? `${WORK_KIND_GUIDE} ${BEYOND_CODE_GUIDE}` : WORK_KIND_GUIDE),
         acceptance: z
           .array(z.object({ text: z.string(), kind: z.string(), check: z.array(z.string()).optional() }))
           .optional()
@@ -3458,6 +3475,8 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
     args: { workKind?: WorkKind; acceptance?: unknown; goal?: boolean },
   ): { refusal: string } | { fields: { workKind?: WorkKind; acceptance?: AcceptanceItem[]; execution?: "goal" }; note: string } => {
     if (!hub) return { fields: {}, note: "" };
+    const refusedKind = kindRefusal(args.workKind, { enabled: deps.kinds?.enabled === true, customer: replyChat === CUSTOMER_CHAT });
+    if (refusedKind) return { refusal: `Not queued: ${refusedKind}.` };
     const folder = resolveProject(project, deps.workRoot);
     const parsed = parseAcceptance(args.acceptance, {
       ...(folder ? { programs: hub.acceptancePrograms(folder) } : {}),

@@ -932,6 +932,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     customerSessions: deps.cfg.customerSessions,
     sandbox: deps.cfg.sandbox,
     sizes: deps.cfg.sizes,
+    kinds: deps.cfg.kinds,
     toolControl: deps.cfg.toolControl,
     verbatimOrder: deps.cfg.verbatimOrder, // W1 (ADR-0085): the operator's words after the brief; absent/off = today
     ...(deps.cfg.resultEvidence ? { resultEvidence: () => deps.cfg.resultEvidence! } : {}), // plan v2 Q.1: off by default

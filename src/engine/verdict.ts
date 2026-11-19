@@ -27,15 +27,27 @@ export interface Claim {
 export const ORDER_VERDICTS = [...CLAIM_STATUSES, "unreported", "stale"] as const;
 export type OrderVerdict = (typeof ORDER_VERDICTS)[number];
 
+/** The code kinds (W1.5). The list offered and validated everywhere a kind of CODE work is named. */
 export const WORK_KINDS = ["feature", "bug", "chore", "docs", "ui", "migration", "contract", "investigate"] as const;
-export type WorkKind = (typeof WORK_KINDS)[number];
+/** Plan P5 / v2 K (ADR-0121): kinds of work beyond code. Offered only with `kinds.enabled`; each has an engine check. */
+export const BEYOND_CODE_KINDS = ["research", "document", "slides", "sheet", "data", "browser"] as const;
+export type BeyondCodeKind = (typeof BEYOND_CODE_KINDS)[number];
+/** Every kind a stored order may carry (a stored kind beyond code must never read back as `feature`). */
+export const ALL_WORK_KINDS = [...WORK_KINDS, ...BEYOND_CODE_KINDS] as const;
+export type WorkKind = (typeof WORK_KINDS)[number] | BeyondCodeKind;
+export const isBeyondCodeKind = (k: string | undefined): k is BeyondCodeKind => (BEYOND_CODE_KINDS as readonly string[]).includes(k ?? "");
+export const isWorkKind = (k: unknown): k is WorkKind => typeof k === "string" && (ALL_WORK_KINDS as readonly string[]).includes(k);
 
 /** What a verification profile can require (§4.2). */
-export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance" | "reproduction" | "trailers" | "tester";
-export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals" | "cause" | "reproduction" | "trailers" | "tester";
+/** ADR-0121: `research` (links + sample judge), `render` (the file opens and renders), `rerun` (the data script gives
+ *  the same numbers twice), `browse` (before and after captures of a browser task). */
+export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance" | "reproduction" | "trailers" | "tester"
+  | "research" | "render" | "rerun" | "browse";
+export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals" | "cause" | "reproduction" | "trailers" | "tester"
+  | "research" | "render" | "rerun" | "browse";
 
-const REQUIRED_KINDS: readonly string[] = ["checks", "review", "captures", "migration", "contract", "heldout", "acceptance", "reproduction", "trailers", "tester"];
-const EVIDENCE_KINDS: readonly string[] = ["setup", "check", "acceptance", "heldout", "capture", "migration", "contract", "review", "signals", "cause", "reproduction", "trailers", "tester"];
+const REQUIRED_KINDS: readonly string[] = ["checks", "review", "captures", "migration", "contract", "heldout", "acceptance", "reproduction", "trailers", "tester", "research", "render", "rerun", "browse"];
+const EVIDENCE_KINDS: readonly string[] = ["setup", "check", "acceptance", "heldout", "capture", "migration", "contract", "review", "signals", "cause", "reproduction", "trailers", "tester", "research", "render", "rerun", "browse"];
 export const isRequiredKind = (s: string): s is RequiredKind => REQUIRED_KINDS.includes(s);
 export const isEvidenceKind = (s: string): s is EvidenceKind => EVIDENCE_KINDS.includes(s);
 

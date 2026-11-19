@@ -21,7 +21,7 @@ import { CACHE_OBS_WINDOW } from "./context-policy";
 import type { StructuredAsk } from "./structured-question";
 import type { Priority } from "./priority";
 import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
-import { assignVerdict, type TodoVerdictEnd, WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
+import { assignVerdict, type TodoVerdictEnd, isWorkKind, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
 import { totalTokens, type RunTokens } from "./session-runner";
 import type { AgentKind, Reading, SpendRule } from "./spend";
 import type { RateLimitInfo } from "./usage";
@@ -6329,7 +6329,8 @@ function mapTodoRow(r: TodoDbRow): TodoRow {
     size: isOrderSize(r.size) ? r.size : "big",
     ...(SIZE_BYS.includes(r.size_by as SizeBy) ? { sizeBy: r.size_by as SizeBy } : {}),
     ...(sizeUp ? { sizeUp } : {}),
-    workKind: (WORK_KINDS as readonly string[]).includes(r.work_kind ?? "") ? (r.work_kind as WorkKind) : "feature",
+    // ADR-0121: a stored kind beyond code reads back as itself (never as `feature`, which would verify it as code work).
+    workKind: isWorkKind(r.work_kind) ? r.work_kind : "feature",
     acceptance: parseJson<AcceptanceItem[]>(r.acceptance) ?? [],
     passes: parseJson<AcceptancePasses>(r.passes) ?? {},
     ...(r.incident_id !== null && r.incident_id !== undefined ? { incidentId: r.incident_id } : {}),

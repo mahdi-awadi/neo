@@ -99,7 +99,7 @@ export function entryFromRow(r: ReplayRow): ReplayEntry | undefined {
   const rec = r.recorded as Partial<ReplayRecorded> | null;
   if (!rec || typeof rec !== "object") return undefined;
   if (!REPLAY_LABELS.includes(r.label as ReplayLabel)) return undefined;
-  if (!WORK_KINDS.includes(r.workKind as WorkKind) || !(ORDER_SIZES as readonly string[]).includes(r.size)) return undefined;
+  if (!(WORK_KINDS as readonly string[]).includes(r.workKind) || !(ORDER_SIZES as readonly string[]).includes(r.size)) return undefined;
   if (!VERIFY_MODES.includes(r.verifyMode)) return undefined;
   if (typeof rec.verdict !== "string" || !isNum(rec.tokens) || !isNum(rec.interventions) || !isNum(rec.minutes) || !Array.isArray(rec.orderIds)) return undefined;
   if (rec.tokensSource !== "journal" && rec.tokensSource !== "corrected" && rec.tokensSource !== "raw") return undefined;
@@ -241,7 +241,7 @@ export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" |
   toolLoopExempt: "kept", dispatcher: "replaced", liveness: "kept", dispatchGraceMs: "kept", apiRetryLadderMs: "kept",
   apiRetryJitterFrac: "kept", contextPolicy: "kept", workers: "kept", models: "kept", providers: "kept", governor: "stripped",
   lanes: "kept", customerSessions: "kept", customerSandboxCheck: "kept", sandbox: "kept", protectedFolders: "kept", toolControl: "kept",
-  sizes: "kept", workerContext: "kept", workerToolOutput: "kept", workerEnv: "kept", lifecycle: "kept", subagents: "kept", leads: "kept", spendBook: "kept", archive: "kept", contextCfg: "kept", briefs: "kept", drainWindowMs: "kept", cooldown: "kept", apiWaits: "kept",
+  sizes: "kept", kinds: "kept", workerContext: "kept", workerToolOutput: "kept", workerEnv: "kept", lifecycle: "kept", subagents: "kept", leads: "kept", spendBook: "kept", archive: "kept", contextCfg: "kept", briefs: "kept", drainWindowMs: "kept", cooldown: "kept", apiWaits: "kept",
   apiLimitWakeEarly: "kept", apiLimitWakeJitterMs: "kept", projectMessage: "stripped", workRoot: "kept", projects: "kept",
   github: "kept", neoFolder: "kept", codebaseMemory: "kept", companyFolder: "stripped", todo: "stripped", trace: "kept",
 };

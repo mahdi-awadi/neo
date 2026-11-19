@@ -2,6 +2,7 @@
 // These sections are engine blocks: `history/extract.ts` strips them from task history using the markers
 // exported here. The verification section is appended after the brief when the project's mode is not `off`;
 // the verbatim section carries the operator's own words when `verbatimOrder` is on.
+import { kindBriefLines } from "./work-kinds";
 import type { AcceptanceItem } from "./acceptance";
 import type { BriefCarrier } from "./efficiency-cfg";
 import type { LegRole } from "./changeset-types";
@@ -120,6 +121,7 @@ export function verificationSection(i: VerificationSectionInput): string {
     );
   }
   if (i.required.includes("migration")) lines.push("- Migration: set `migration.compat` (backward or forward_only) in `report`.");
+  lines.push(...kindBriefLines(i.required, i.run)); // ADR-0121: only the kinds beyond code add lines
   if (i.acceptance.length > 0) {
     lines.push(`- Acceptance: ${i.acceptance.map((a) => `${a.id} (${ACCEPTANCE_WHO[a.kind]}): ${a.text}`).join(" · ")}`);
   }

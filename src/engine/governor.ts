@@ -102,6 +102,10 @@ export interface GovernorCtx {
   instructionFiles?: InstructionGuard;
   /** Plan P2 2.3: refuse a `fork` helper (it copies the whole conversation). Config `subagents.denyForks`. */
   denyForks?: boolean;
+  /** ADR-0121: a research-kind order may fetch web pages (WebFetch) without a card. Absent = the default escalation. */
+  webFetch?: boolean;
+  /** ADR-0121: a browser-kind order: the browser's read and input tools are allowed, a publish, pay or send asks. */
+  browserTask?: boolean;
 }
 
 /** Why a `fork` helper is refused on a worker path (plan P2 2.3). */
@@ -626,8 +630,57 @@ function decideRest(tool: string, input: Record<string, unknown>, ctx: GovernorC
     return { allow: true };
   }
 
+  // ADR-0121: a browser-kind order works in the browser; the actions that publish, pay or send ask the operator first.
+  if (ctx.browserTask === true) {
+    const v = browserTaskVerdict(tool, input);
+    if (v) return v;
+  }
+
+  // ADR-0121: a research-kind order reads the web by design; its links are re-fetched and judged by the engine.
+  if (tool === "WebFetch" && ctx.webFetch === true) return { allow: true };
+
   // Default: escalate. New/unknown SDK tools, WebFetch (exfiltration channel), foreign MCP.
   return { escalate: unknownToolReason(tool) };
+}
+
+const BROWSER_PREFIXES = ["mcp__playwright__", "mcp__chrome__"];
+/** Browser tools that only read or move around. */
+const BROWSER_READ = new Set([
+  "browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot", "browser_wait_for", "browser_tabs",
+  "browser_console_messages", "browser_network_requests", "browser_network_request", "browser_hover", "browser_resize", "browser_find",
+  "browser_close", "list_pages", "select_page", "new_page", "close_page", "navigate_page", "take_snapshot", "take_screenshot",
+  "wait_for", "list_console_messages", "get_console_message", "list_network_requests", "get_network_request", "hover", "resize_page",
+]);
+/** Input that cannot publish, pay or send by itself (typing into a field, picking an option). */
+const BROWSER_INPUT = new Set(["browser_type", "browser_fill_form", "browser_select_option", "browser_drag", "browser_drop", "fill", "fill_form", "type_text", "drag"]);
+/** Words of an action that publishes, pays or sends. */
+export const BROWSER_RISKY = /\b(publish|post|tweet|share|send|submit|pay|payment|buy|purchase|order|checkout|check out|confirm|donate|transfer|subscribe|book|reserve|delete|remove|sign up|register|upload)\b/i;
+
+/** ADR-0121: the browser-task rule. Undefined: not a browser tool (the other rules decide). A click is allowed only when its
+ *  description names a safe target; an empty or risky one asks (fails closed). Script, upload and key presses that can
+ *  submit (Enter) always ask. Every ask is fenced: trust never approves it. */
+export function browserTaskVerdict(tool: string, input: Record<string, unknown>): Verdict | undefined {
+  const prefix = BROWSER_PREFIXES.find((p) => tool.startsWith(p));
+  if (!prefix) return undefined;
+  const name = tool.slice(prefix.length);
+  const ask = (what: string): Verdict => ({ escalate: `browser task: ${what} may publish, pay or send. Confirm it first.`, fenced: true });
+  if (BROWSER_READ.has(name)) return { allow: true };
+  if (BROWSER_INPUT.has(name)) {
+    if (input.submit === true) return ask(`${name} with submit`);
+    return { allow: true };
+  }
+  if (name === "browser_press_key" || name === "press_key") {
+    const key = typeof input.key === "string" ? input.key : "";
+    return /^(enter|return)$/i.test(key.trim()) || key.trim() === "" ? ask(`pressing ${key || "a key"}`) : { allow: true };
+  }
+  if (name === "browser_click" || name === "click") {
+    const what = [input.element, input.text, input.name].filter((x) => typeof x === "string").join(" ").trim();
+    if (what === "" || BROWSER_RISKY.test(what)) return ask(`clicking ${what ? `"${what.slice(0, 120)}"` : "an element with no description"}`);
+    return { allow: true };
+  }
+  if (name === "browser_handle_dialog" || name === "handle_dialog") return input.accept === false ? { allow: true } : ask("accepting a dialog");
+  // Script, file upload and anything new: always asks.
+  return ask(name);
 }
 
 /** The reason of the default escalation for a tool the governor does not know. The ONE builder (plan v2 S.3). */
