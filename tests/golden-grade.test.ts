@@ -114,6 +114,13 @@ describe("gradeRun", () => {
     expect(g.detail).toContain("setup install failed");
   });
 
+  test("no base policy grades unavailable", async () => {
+    const { e, clone, deps } = setup();
+    commit(clone.path, { "src/sum.ts": FIXED }, "work");
+    const g = await gradeRun(e, clone.path, { ...deps, policy: undefined });
+    expect(g).toMatchObject({ grade: "unavailable", tests: "unavailable", detail: "no base policy" });
+  });
+
   test("project checks are recorded, not graded", async () => {
     const policy: ResolvedPolicy = { ...POLICY, checks: [{ name: "ok", argv: ["true"] }, { name: "lint", argv: ["false"] }] };
     const { e, clone, deps } = setup({ policy });

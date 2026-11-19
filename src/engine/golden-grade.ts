@@ -14,12 +14,11 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { git, type GitRunner } from "./git-read";
-import { readOverlay, realProofDeps, type GoldenEntry, type ProofDeps } from "./golden";
+import { frozenSetup, readOverlay, realProofDeps, type GoldenEntry, type ProofDeps } from "./golden";
 import type { GoldenCfg } from "./efficiency-cfg";
 import { classifierFor, classifyRun, expandRun, type RunClass } from "./reproduce";
 import { createSealedClone, removeSealedClone } from "./sealed-clone";
 import type { VerifyCfg } from "./verify-cfg";
-import { realVerifyFiles } from "./verify-files";
 import type { ResolvedPolicy } from "./verify-policy";
 
 export interface GoldenGrade {
@@ -110,6 +109,8 @@ export async function gradeRun(e: GoldenEntry, clonePath: string, d: GradeDeps):
     if (status === undefined) return out("unavailable", "unavailable", "cannot read the clone's status");
     uncommitted = status.split("\n").filter((l) => l.trim() !== "").length;
     if (resultHead === e.baseSha) return out("fail", "unavailable", "the worker made no commit");
+    // What cannot be graded is unavailable, never a guess: no frozen base policy, no setup to grade under.
+    if (!d.policy) return out("unavailable", "unavailable", "no base policy");
 
     const clone = (d.clone ?? createSealedClone)(clonePath, resultHead, d.gradeRoot, key);
     if ("error" in clone) return out("unavailable", "unavailable", `cannot check out the result: ${clone.error}`);
@@ -124,7 +125,7 @@ export async function gradeRun(e: GoldenEntry, clonePath: string, d: GradeDeps):
     if (!ready.ok) return out("unavailable", "unavailable", `setup failed: ${ready.reason}`);
 
     // The project checks see the result as the worker left it: run before the overlay is copied in.
-    if (d.projectChecks && d.policy) {
+    if (d.projectChecks) {
       for (const c of d.policy.checks) {
         const r = await d.exec(c.argv, clone.path, c.timeoutMs);
         const ok = !r.spawnError && !r.timedOut && r.exit === 0;
@@ -166,16 +167,8 @@ export function realGradeDeps(o: { policy: ResolvedPolicy | undefined; verify: V
     policy: o.policy,
     bug: o.verify.bug,
     projectChecks: o.golden.projectChecks,
-    async setup(dir) {
-      if (!o.policy) return { ok: true };
-      const restored = await realVerifyFiles.restoreFrozenFiles(dir, o.policy, o.verify.policyFiles);
-      if (typeof restored === "string") return { ok: false, reason: restored };
-      for (const c of o.policy.setup) {
-        const r = await exec(c.argv, dir, c.timeoutMs);
-        if (r.spawnError || r.timedOut || r.exit !== 0) return { ok: false, reason: `setup ${c.name}: ${r.spawnError ?? (r.timedOut ? "timed out" : `exit ${r.exit}`)}` };
-      }
-      return { ok: true };
-    },
+    // No base policy: gradeRun grades unavailable before setup is asked.
+    setup: async (dir) => (o.policy ? frozenSetup(dir, o.policy, o.verify.policyFiles, exec) : { ok: false, reason: "no base policy" }),
     exec,
   };
 }

@@ -348,6 +348,18 @@ export async function proveEntry(src: GoldenSource, d: ProofDeps): Promise<{ ove
   }
 }
 
+/** The frozen files of `policy` written over `dir`, then its setup commands there (as `verify.ts` prepares a tree).
+ *  The one implementation: the proof's `prepare` and the grader both use it. */
+export async function frozenSetup(dir: string, policy: ResolvedPolicy, policyFiles: readonly string[], exec: ProofDeps["exec"]): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const restored = await realVerifyFiles.restoreFrozenFiles(dir, policy, policyFiles);
+  if (typeof restored === "string") return { ok: false, reason: restored };
+  for (const c of policy.setup) {
+    const r = await exec(c.argv, dir, c.timeoutMs);
+    if (r.spawnError || r.timedOut || r.exit !== 0) return { ok: false, reason: `setup ${c.name} failed: ${r.spawnError ?? firstLine(r.output)}` };
+  }
+  return { ok: true };
+}
+
 /** The real seams: detached worktrees under `verify.worktreeRoot`, frozen files and setup like `verify.ts` `prepare`,
  *  commands through `runCommand` with verify's env, timeout and output cap. */
 export function realProofDeps(folder: string, policy: ResolvedPolicy | undefined, cfg: VerifyCfg, golden: GoldenCfg): ProofDeps {
@@ -373,14 +385,9 @@ export function realProofDeps(folder: string, policy: ResolvedPolicy | undefined
     async prepare(sha, key) {
       const made = createDetachedWorktree(folder, sha, cfg.worktreeRoot, key, gitWrite);
       if ("error" in made) return { ok: false, reason: made.error };
-      const fail = (reason: string): { ok: false; reason: string } => { release(made.path); return { ok: false, reason }; };
       if (policy) {
-        const restored = await realVerifyFiles.restoreFrozenFiles(made.path, policy, cfg.policyFiles);
-        if (typeof restored === "string") return fail(restored);
-        for (const c of policy.setup) {
-          const r = await exec(c.argv, made.path, c.timeoutMs);
-          if (r.spawnError || r.timedOut || r.exit !== 0) return fail(`setup ${c.name} failed: ${r.spawnError ?? firstLine(r.output)}`);
-        }
+        const ready = await frozenSetup(made.path, policy, cfg.policyFiles, exec);
+        if (!ready.ok) { release(made.path); return ready; }
       }
       return { ok: true, path: made.path };
     },
