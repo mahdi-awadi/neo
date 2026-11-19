@@ -3363,7 +3363,8 @@ _Avoid_: profile (alone: that is the worker profile), checklist
 
 **Work kind**:
 What kind of change an order makes: `feature`, `bug`, `chore`, `docs`, `ui`, `migration`, `contract` or
-`investigate`. The chief of staff sets it; without one it is `feature`.
+`investigate`. The chief of staff sets it; without one it is `feature`. With `kinds.enabled` (ADR-0121) there are also kinds of work
+beyond code: `research`, `document`, `slides`, `sheet`, `data` and `browser`, each with its own engine check.
 _Avoid_: task kind (a todo is not a task), kind (alone: that is the lane kind), type
 
 **Evidence**:
