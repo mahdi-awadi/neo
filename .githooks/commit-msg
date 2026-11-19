@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # neo change gate (ADR-0114, spec section 11): a change to a watched worker surface needs a replay comparison
 # or an exemption trailer. Watched surfaces: tools/change-gate/surfaces.json. Not installed by tools/security.
+# The hooks folder is shared by every worktree (core.hooksPath): a checkout older than the gate has no script,
+# so there is nothing to check there (19 Nov 2026: it blocked every commit on an older branch).
 repo="$(git rev-parse --show-toplevel)"
-exec bun --no-env-file "$repo/tools/change-gate.ts" msg "$1"
+gate="$repo/tools/change-gate.ts"
+if [ ! -f "$gate" ]; then
+  echo "change gate: not in this checkout (older than ADR-0114 T9); skipped" >&2
+  exit 0
+fi
+exec bun --no-env-file "$gate" msg "$1"
