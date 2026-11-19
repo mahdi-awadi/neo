@@ -1058,6 +1058,8 @@ export interface Ledger {
   /** First calls of fresh queries in `since <= at <= until`, by the carrier of the order's newest `dispatch_start` event
    *  (`unknown` when the order has none) and by source. */
   freshByCarrier(since: number, until: number): FreshCarrierRow[];
+  /** Plan P2 2.12: per run key in `since <= at <= until`, the input-side tokens and the cache writes among them. */
+  spendCacheByRun(since: number, until: number): Array<{ runKey: string; project?: string; inputSide: number; cacheWrite: number; at: number }>;
   /** The tokens an order spent, or undefined when it has no rows. */
   orderTokens(orderId: string): RunTokens | undefined;
   /** The model API calls the spend journal booked for one order (`SUM(api_calls)`, 0 when none): the "turns" of plan v2 L.1. */
@@ -4400,6 +4402,18 @@ export function openLedger(
       return rows.map((r) => ({
         runKey: r.run_key as string, source: r.source as string, ...(r.project !== null ? { project: r.project as string } : {}),
         total: (r.total as number | null) ?? 0, forkTotal: (r.fork_total as number | null) ?? 0,
+      }));
+    },
+    spendCacheByRun(since, until) {
+      const rows = db
+        .query(
+          `SELECT run_key, MAX(project) AS project, SUM(input + cache_read + cache_write) AS input_side, SUM(cache_write) AS cache_write, MAX(at) AS at
+           FROM spend WHERE at >= ? AND at <= ? GROUP BY run_key ORDER BY run_key`,
+        )
+        .all(since, until) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        runKey: r.run_key as string, ...(r.project !== null ? { project: r.project as string } : {}),
+        inputSide: (r.input_side as number | null) ?? 0, cacheWrite: (r.cache_write as number | null) ?? 0, at: r.at as number,
       }));
     },
     freshByCarrier(since, until) {

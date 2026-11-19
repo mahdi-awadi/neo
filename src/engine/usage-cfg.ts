@@ -36,6 +36,10 @@ export interface UsageCfg {
     helperStartTokens: number;
     sessionTokensPerHour: number;
     findingHours: number;
+    /** Plan P2 2.12: alert when a run's cache writes pass this share of its input-side tokens (0 = off). */
+    cacheWriteShare: number;
+    /** Plan P2 2.12: the input-side tokens a run needs before its share counts (the first call is nearly all writes). */
+    cacheWriteMinTokens: number;
   };
   directGuard: { enabled: boolean; forkContextTokens: number };
 }
@@ -44,7 +48,7 @@ export const USAGE_DEFAULTS: Readonly<UsageCfg> = Object.freeze({
   meter: { entrypoints: ["cli"], backfillDays: 7, rescanSlackMs: 7_200_000, projectsDir: "" },
   plan: { read: false, everyMs: 3_600_000, timeoutMs: 5000 },
   pace: { windows: ["seven_day"], maxSampleAgeMs: 10_800_000 },
-  alerts: { enabled: false, projectedShare: 1.0, modelWeekShare: 0.7, helperStartTokens: 200_000, sessionTokensPerHour: 200_000_000, findingHours: 24 },
+  alerts: { enabled: false, projectedShare: 1.0, modelWeekShare: 0.7, helperStartTokens: 200_000, sessionTokensPerHour: 200_000_000, findingHours: 24, cacheWriteShare: 0, cacheWriteMinTokens: 2_000_000 },
   directGuard: { enabled: false, forkContextTokens: 200_000 },
 });
 
@@ -75,6 +79,8 @@ export function readUsageCfg(raw: unknown): UsageCfg {
       helperStartTokens: posInt(a.helperStartTokens, d.alerts.helperStartTokens),
       sessionTokensPerHour: posInt(a.sessionTokensPerHour, d.alerts.sessionTokensPerHour),
       findingHours: posInt(a.findingHours, d.alerts.findingHours),
+      cacheWriteShare: share(a.cacheWriteShare, d.alerts.cacheWriteShare),
+      cacheWriteMinTokens: posInt(a.cacheWriteMinTokens, d.alerts.cacheWriteMinTokens),
     },
     directGuard: {
       enabled: bool(g.enabled, d.directGuard.enabled),
