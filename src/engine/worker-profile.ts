@@ -129,6 +129,9 @@ export function profileDeps(
   // The path names the profile this run came from, so the budget-stop line can name the `workers.<path>` knob.
   // W4: helper-agent controls are Claude SDK only; a Codex run drops them. Unset stays unset.
   if (sdkProvider(d.provider) === "subscription") {
+    // Plan P2 2.7: tool schemas with no recorded use leave the prompt. Joined into the call site's list, never replacing
+    // it (consult, ingress and read-only loops carry their own denies). Claude only: Codex has no such field.
+    if (p.denyTools?.length) d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), ...p.denyTools])];
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
     if (p.maxConcurrentSubagents !== undefined && d.maxConcurrentSubagents === undefined) d.maxConcurrentSubagents = p.maxConcurrentSubagents;
   }

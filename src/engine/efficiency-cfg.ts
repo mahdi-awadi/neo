@@ -319,14 +319,20 @@ export interface WorkerEfficiency {
   maxConcurrentSubagents?: number;
   /** A whole number >= 1; unset = none. */
   taskBudgetTokens?: number;
+  /** Plan P2 2.7: tool names this path's Claude workers never get (SDK `disallowedTools`); unset = none. */
+  denyTools?: string[];
 }
 
-/** The three new worker-profile fields, validated; an invalid or absent field is left out (unset). */
+/** The new worker-profile fields, validated; an invalid or absent field is left out (unset). */
 export function readWorkerEfficiency(raw: unknown): WorkerEfficiency {
   const r = obj(raw);
   const out: WorkerEfficiency = {};
   if (SUBAGENT_CACHE_TTLS.includes(r.subagentCacheTtl as SubagentCacheTtl)) out.subagentCacheTtl = r.subagentCacheTtl as SubagentCacheTtl;
   if (typeof r.maxConcurrentSubagents === "number" && Number.isInteger(r.maxConcurrentSubagents) && r.maxConcurrentSubagents >= 0) out.maxConcurrentSubagents = Math.min(r.maxConcurrentSubagents, MAX_COUNT);
   if (typeof r.taskBudgetTokens === "number" && Number.isInteger(r.taskBudgetTokens) && r.taskBudgetTokens >= 1) out.taskBudgetTokens = Math.min(r.taskBudgetTokens, MAX_COUNT);
+  if (Array.isArray(r.denyTools)) {
+    const names = [...new Set(r.denyTools.filter((t): t is string => typeof t === "string" && t.trim() !== "").map((t) => t.trim()))];
+    if (names.length > 0) out.denyTools = names;
+  }
   return out;
 }

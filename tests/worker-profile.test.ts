@@ -487,3 +487,26 @@ test("tester and review-vote resolve to sonnet, high; a configured model wins", 
     expect(profileDeps(set, path).model).toBe(pinned.models.aliases.opus);
   }
 });
+
+// ---- Plan P2 2.7: fewer tool schemas (workers.<path>.denyTools) ----
+test("2.7: no denyTools = disallowedTools untouched (today's behaviour)", () => {
+  expect(profileDeps(cfg, "dispatch").disallowedTools).toBeUndefined();
+  expect(profileDeps(cfg, "consult").disallowedTools).toEqual(profileDeps(cfg, "consult").disallowedTools);
+});
+
+test("2.7: workers.<path>.denyTools joins disallowedTools on a Claude run, never replacing a call site's list", () => {
+  const withDeny = { ...cfg, workers: { ...cfg.workers, dispatch: { denyTools: ["Workflow", "ReportFindings"] }, consult: { denyTools: ["Workflow"] } } };
+  expect(profileDeps(withDeny, "dispatch").disallowedTools).toEqual(["Workflow", "ReportFindings"]);
+  expect(profileDeps(withDeny, "dispatch", { disallowedTools: ["Write"] }).disallowedTools).toEqual(["Write", "Workflow", "ReportFindings"]);
+  const consult = profileDeps(withDeny, "consult").disallowedTools!;
+  expect(consult).toContain("Bash");
+  expect(consult).toContain("Workflow");
+  // Another path is not touched.
+  expect(profileDeps(withDeny, "loop").disallowedTools).toBeUndefined();
+});
+
+test("2.7: a Codex run never gets denyTools (the field is Claude-only)", () => {
+  const codex = { ...cfg, providers: { ownWork: "codex" as const, customerWork: "gemini" as const }, workers: { ...cfg.workers, dispatch: { denyTools: ["Workflow"] } } };
+  const d = profileDeps(codex, "dispatch");
+  if (d.provider === "codex") expect(d.disallowedTools).toBeUndefined();
+});

@@ -758,6 +758,17 @@ test("workers: the new profile fields are validated, other fields pass through",
   expect(w.company).toEqual({});
 });
 
+test("workers.<path>.denyTools (plan P2 2.7): a list of tool names; bad entries dropped, a non-list ignored", () => {
+  const d = dir();
+  writeFileSync(join(d, "config.json"), JSON.stringify({ workers: {
+    dispatch: { denyTools: ["Workflow", "ReportFindings", "", 7, "Workflow"] },
+    loop: { denyTools: "Workflow" },
+  } }));
+  const w = loadConfig(d).workers;
+  expect(w.dispatch).toEqual({ denyTools: ["Workflow", "ReportFindings"] });
+  expect(w.loop).toEqual({});
+});
+
 test("contextPolicy.maxTurns defaults to 100 (it counts responses); an explicit 200 is kept", () => {
   expect(loadConfig(dir()).contextPolicy.maxTurns).toBe(100);
   const d = dir();
