@@ -34,7 +34,16 @@ export type RateLimitInfo = {
   rateLimitType?: string; // five_hour | seven_day | seven_day_opus | seven_day_sonnet | overage
   resetsAt?: number; // epoch seconds
   utilization?: number; // present as you approach the limit
+  /** Epoch ms when the number was read (the plan reading sets it); kept with the number when a later sample has none. */
+  sampledAt?: number;
 };
+
+/** The newer info for one window type (ADR-0113 §5): for the same reset, a sample without a number keeps the held
+ *  number (and its age); a new reset replaces everything. */
+export function mergeRateLimit(held: RateLimitInfo | undefined, next: RateLimitInfo): RateLimitInfo {
+  if (!held || typeof next.utilization === "number" || typeof held.utilization !== "number" || held.resetsAt !== next.resetsAt) return next;
+  return { ...next, utilization: held.utilization, ...(held.sampledAt !== undefined ? { sampledAt: held.sampledAt } : {}) };
+}
 
 /** A reported utilization as a fraction: a value over 1 is a percent (spec 4.7). The one normaliser for the guard and `/usage`. */
 export function utilizationShare(u: number): number {
@@ -270,11 +279,17 @@ export function createUsageMeter(opts: {
     },
     rateLimits: () => [...rateLimits.values()],
     noteRateLimit(info) {
-      if (info.rateLimitType) rateLimits.set(info.rateLimitType, info);
+      if (info.rateLimitType) rateLimits.set(info.rateLimitType, mergeRateLimit(rateLimits.get(info.rateLimitType), info));
     },
     seed(samples) {
       for (const info of samples) {
-        if (info.rateLimitType && !rateLimits.has(info.rateLimitType)) rateLimits.set(info.rateLimitType, info);
+        if (!info.rateLimitType) continue;
+        const held = rateLimits.get(info.rateLimitType);
+        if (!held) rateLimits.set(info.rateLimitType, info);
+        // A held type is kept (it is newer); a saved share of the same reset fills its missing number.
+        else if (typeof held.utilization !== "number" && typeof info.utilization === "number" && held.resetsAt === info.resetsAt) {
+          rateLimits.set(info.rateLimitType, { ...held, utilization: info.utilization, ...(info.sampledAt !== undefined ? { sampledAt: info.sampledAt } : {}) });
+        }
       }
     },
   };

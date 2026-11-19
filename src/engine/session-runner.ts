@@ -25,6 +25,7 @@ import { assertClaudeAuthSource, ClaudeAuthMismatch, currentClaudeAuth, prepareC
 import { codexReading, createStreamTally, modelUsageReading, partialDelta, spendDelta, sumReadings, type Delta, type Reading, type SpendRule, type StreamTally, type TallySpan } from "./spend";
 import { dayKey } from "./local-day";
 import { rateLimitSampleSink, spendSink, type SpendLabels, type SpendSink } from "./spend-sink";
+import { claimPlanUsage, planUsageTimeoutMs, readPlanUsage, type PlanUsageQuery } from "./plan-usage";
 import { codexBinaryPath, codexMcpDisableOverrides, discoverCodexMcpServers, registeredCodexMcpTools, startCodexMcpBridge } from "./codex-mcp-bridge";
 import { createCodexIgnoreUserConfigWrapper, prepareCodexWorkspace, type CodexWorkspace, type CodexWorkspaceOptions } from "./codex-workspace";
 import { effectiveWorkerNetwork, effectiveWorkerProvider, requiresReadOnlyWorker } from "./worker-network";
@@ -576,7 +577,7 @@ type QueryObject = AsyncIterable<SdkMessage> & {
   stopTask?: (taskId: string) => Promise<void>;
   /** The live context window (SDK `getContextUsage`; docs/sdk-notes.md K.7). */
   getContextUsage?: (opts?: { detail?: "summary" | "full" }) => Promise<unknown>;
-};
+} & PlanUsageQuery;
 type QueryFn = (args: {
   prompt: string | AsyncIterable<SdkUserMessage>;
   options: Record<string, unknown>;
@@ -935,6 +936,26 @@ function observe(fn: () => void): void {
   }
 }
 
+/** ADR-0113 §4: after a result of a Claude run on subscription auth, at most once per `usage.plan.everyMs` engine-wide,
+ *  read the plan windows without awaiting the stream (probe P3: the call must start before the query closes). Each
+ *  window is one `rate_limit_sample` (`via: "usage"`) and one `onRateLimit`. API-key auth never reads. */
+function readPlanAfterResult(queryObj: QueryObject, handlers: RunHandlers, deps: RunDeps): void {
+  if (deps.claudeAuth?.mode !== "subscription") return;
+  const now = Date.now();
+  if (!claimPlanUsage(now)) return;
+  void readPlanUsage(queryObj, planUsageTimeoutMs()).then((windows) => {
+    for (const w of windows ?? []) {
+      const sample = { type: w.type, utilization: w.utilization, resetsAt: w.resetsAt, status: null, via: "usage" as const };
+      const toLedger = rateLimitSampleSink();
+      observe(() => (toLedger ? toLedger(sample) : handlers.onEvent?.("rate_limit_sample", sample)));
+      observe(() => handlers.onRateLimit?.({
+        rateLimitType: w.type, sampledAt: now,
+        ...(w.utilization !== null ? { utilization: w.utilization } : {}), ...(w.resetsAt !== null ? { resetsAt: w.resetsAt } : {}),
+      }));
+    }
+  }, () => undefined);
+}
+
 /** The CLI's refusal of a helper spawn over its concurrency cap (verified, docs/sdk-notes.md). */
 export const SUBAGENT_REFUSED_PREFIX = "Concurrent subagent limit reached";
 /** The tools whose spawn the CLI can refuse. */
@@ -1167,6 +1188,7 @@ async function consumeStream(queryObj: QueryObject, handlers: RunHandlers, deps:
           }
         }
       } else if (msg.type === "result") {
+        readPlanAfterResult(queryObj, handlers, deps);
         // is_error marks an API failure that the SDK could not recover from — the subtype is still
         // "success", so it MUST be read too or a throttled turn passes as a completed one.
         const failed = msg.is_error === true;

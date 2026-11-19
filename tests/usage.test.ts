@@ -184,3 +184,26 @@ test("review 22: futureReset gives the latest reset of a type that is still in t
   expect(futureReset(limits, "seven_day", 800_000)).toBeUndefined();
   expect(futureReset([], "five_hour", 0)).toBeUndefined();
 });
+
+// ---- P0 T6 (ADR-0113 §5): a sample with no number keeps the last number of the same window ------------------------
+test("a stream sample without a number keeps the last number for the same reset", () => {
+  const meter = createUsageMeter({ projectsDir: "/nonexistent-neo" });
+  meter.noteRateLimit({ rateLimitType: "seven_day", resetsAt: 900, utilization: 0.61, sampledAt: 1000 });
+  meter.noteRateLimit({ rateLimitType: "seven_day", resetsAt: 900, status: "allowed" });
+  expect(meter.rateLimits()).toEqual([{ rateLimitType: "seven_day", resetsAt: 900, status: "allowed", utilization: 0.61, sampledAt: 1000 }]);
+  // At boot: the newest sample (no number) is seeded, then the newest share of the same window fills the number.
+  const boot = createUsageMeter({ projectsDir: "/nonexistent-neo" });
+  boot.seed([{ rateLimitType: "seven_day", resetsAt: 900, status: "allowed" }]);
+  boot.seed([{ rateLimitType: "seven_day", resetsAt: 900, utilization: 0.5, sampledAt: 7 }]);
+  expect(boot.rateLimits()).toEqual([{ rateLimitType: "seven_day", resetsAt: 900, status: "allowed", utilization: 0.5, sampledAt: 7 }]);
+});
+
+test("a new reset replaces the old number", () => {
+  const meter = createUsageMeter({ projectsDir: "/nonexistent-neo" });
+  meter.noteRateLimit({ rateLimitType: "seven_day", resetsAt: 900, utilization: 0.99 });
+  meter.noteRateLimit({ rateLimitType: "seven_day", resetsAt: 1500, status: "allowed" });
+  expect(meter.rateLimits()).toEqual([{ rateLimitType: "seven_day", resetsAt: 1500, status: "allowed" }]);
+  // A share of an older reset does not fill a newer window at boot.
+  meter.seed([{ rateLimitType: "seven_day", resetsAt: 900, utilization: 0.4 }]);
+  expect(meter.rateLimits()).toEqual([{ rateLimitType: "seven_day", resetsAt: 1500, status: "allowed" }]);
+});
