@@ -8,7 +8,7 @@ import { DEFAULT_LANES_CFG } from "./lanes";
 import { CUSTOMER_SESSION_REFUSAL } from "./customer-session";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_TRACE, type NeoConfig } from "../config";
+import { DEFAULT_TRACE, type NeoConfig, type WorkerPathName, type WorkerProfile } from "../config";
 import type { FollowUpTiming, Order, OrderSource, SessionInfo } from "../types";
 import type { Cause, Ledger, MessageKind } from "./ledger";
 import type { Registry } from "./registry";
@@ -950,6 +950,12 @@ function companyLink(deps: PipelineDeps, chatId: number): DispatcherLink {
   return { deliver: (text, opts) => deliverToCompany(text, chatId, deps, opts) };
 }
 
+/** Plan P2 2.11: the company session gets Neo's own tools always loaded when `workers.company.alwaysLoadNeoTools`
+ *  is exactly true. Project sessions never do. */
+export function neoToolsAlwaysLoad(workers: Partial<Record<WorkerPathName, WorkerProfile>> | undefined, isCompany: boolean): boolean {
+  return isCompany && workers?.company?.alwaysLoadNeoTools === true;
+}
+
 /**
  * Build the SDK run-config for a session. Every project gets `send_file`. The default project
  * ("the company") also gets the `dispatch` tool and runs at "low" effort (fast routing/deciding).
@@ -973,7 +979,7 @@ function runConfigFor(
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
     codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
-    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true }),
+    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
   };
   return profileDeps(deps.cfg, isCompany ? "company" : "project", base);
 }

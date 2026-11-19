@@ -3316,6 +3316,9 @@ export interface NeoToolOpts {
    *  operator project worker can drive a real browser for web/UI testing. Never on the customer
    *  path (browser automation there would let customer-tainted work reach arbitrary URLs). */
   playwright?: boolean;
+  /** Plan P2 2.11: Neo's own tools are always in the prompt, never deferred behind ToolSearch (SDK `alwaysLoad`).
+   *  Set for the company session when `workers.company.alwaysLoadNeoTools` is true. Absent = today's (deferred). */
+  alwaysLoad?: boolean;
   /** Set by `dispatchToProject` for a run whose project mode is not `off` (WCCA W1, spec §6.5): with
    *  `deps.verify`, an order id, a non-consult profile and a non-customer chat it attaches `report`. */
   verify?: {
@@ -4027,7 +4030,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
   // (CONSULT_CHAT shares the id -3, so a consult profile is excluded by name.)
   if (replyChat === CUSTOMER_CHAT && !consult) tools.splice(0, tools.length, ...tools.filter((t) => t.name === "dispatch"));
   if (opts.extraTools?.length && replyChat !== CUSTOMER_CHAT) tools.push(...opts.extraTools);
-  const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools });
+  const makeServer = () => createSdkMcpServer({ name: "neo", version: "1.0.0", tools, ...(opts.alwaysLoad ? { alwaysLoad: true } : {}) });
   const server = makeServer();
   registerCodexMcpTools(server, tools.map((t) => t.name), makeServer);
   const servers: Record<string, unknown> = { neo: server };

@@ -113,6 +113,8 @@ export interface WorkerProfile {
   taskBudgetTokens?: number;
   /** Plan P2 2.7: tools this path's Claude workers never get (joined into `disallowedTools`); unset = none. */
   denyTools?: string[];
+  /** Plan P2 2.11: read on `workers.company` only — Neo's own MCP tools always loaded (no ToolSearch). Only `true` counts. */
+  alwaysLoadNeoTools?: boolean;
 }
 
 /** Which model workers run. OPERATOR CHOICE, stated once: before this existed no key set a model
