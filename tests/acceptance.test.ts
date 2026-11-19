@@ -164,6 +164,61 @@ describe("P1b contract helpers", () => {
     expect(mergeProposal(cur, prop(["changed", "required-human"]), same).ok).toBe(false);
   });
 
+  test("P1b T12: a reordered list after the edit keeps every item by id, adds nothing", () => {
+    const cur = [...company, w("a2", "first", { kind: "required-human" }), w("a3", "second")];
+    const r = mergeProposal(cur, prop(["second", "info"], ["first", "required-human"]), { ...f, codeEdited: true, ids: ["a3", "a2"] });
+    expect(r.ok).toBe(true);
+    if (r.ok) { expect(r.items).toEqual(cur); expect(r.added).toEqual([]); }
+  });
+  test("P1b T12: a reordered list without ids matches by normalized text; only the new item is late", () => {
+    const cur = [...company, w("a2", "First thing", { kind: "required-human" }), w("a3", "second")];
+    const r = mergeProposal(cur, prop(["second", "info"], ["new", "info"], ["  first   THING ", "required-human"]), { ...f, codeEdited: true });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.items.slice(0, 3)).toEqual(cur);
+      expect(r.items[3]).toMatchObject({ id: "a4", text: "new", phase: "late" });
+      expect(r.added).toEqual(["a4"]);
+    }
+  });
+  test("P1b T12: a known id with changed text or kind is a problem; a re-word without an id is still a problem", () => {
+    const cur = [...company, w("a2", "keep", { kind: "required-human" })];
+    const same = { ...f, codeEdited: true };
+    expect(mergeProposal(cur, prop(["keep it", "required-human"]), { ...same, ids: ["a2"] }).ok).toBe(false);
+    expect(mergeProposal(cur, prop(["keep", "info"]), { ...same, ids: ["a2"] }).ok).toBe(false);
+    const reword = mergeProposal(cur, prop(["keep, reworded", "required-human"]), same);
+    expect(reword.ok).toBe(false);
+    if (!reword.ok) expect(reword.problems.join(" ")).toContain("a2: missing");
+  });
+  test("P1b T12: duplicate texts each match at most once", () => {
+    const cur = [...company, w("a2", "same"), w("a3", "same")];
+    const one = mergeProposal(cur, prop(["same", "info"]), { ...f, codeEdited: true });
+    expect(one.ok).toBe(false); // one of the two is missing
+    const two = mergeProposal(cur, prop(["same", "info"], ["same", "info"], ["same", "info"]), { ...f, codeEdited: true });
+    expect(two.ok).toBe(true);
+    if (two.ok) expect(two.added).toEqual(["a4"]);
+  });
+  test("P1b T12: an unknown id, an id sent twice, or a changed company item is refused (fail closed); an unchanged echo is fine", () => {
+    const cur = [...company, w("a2", "mine")];
+    const same = { ...f, codeEdited: true };
+    expect(mergeProposal(cur, prop(["mine", "info"], ["x", "info"]), { ...same, ids: ["a2", "a9"] }).ok).toBe(false);
+    expect(mergeProposal(cur, prop(["mine", "info"], ["mine", "info"]), { ...same, ids: ["a2", "a2"] }).ok).toBe(false);
+    expect(mergeProposal(cur, prop(["co changed", "required-human"], ["mine", "info"]), { ...same, ids: ["a1", "a2"] }).ok).toBe(false);
+    for (const ff of [same, { ...f, codeEdited: false }]) {
+      const echo = mergeProposal(cur, prop(["co", "required-human"], ["mine", "info"]), { ...ff, ids: ["a1", undefined] });
+      expect(echo.ok).toBe(true);
+      if (echo.ok) expect(echo.items.map((i) => i.id)).toEqual(["a1", "a2"]);
+    }
+  });
+  test("P1b T12: before the edit a matched own item keeps its id and takes the new text; the rest is replaced", () => {
+    const cur = [...company, w("a2", "old"), w("a3", "drop me")];
+    const r = mergeProposal(cur, prop(["new", "info"], ["old, better", "required-human"]), { ...f, codeEdited: false, ids: [undefined, "a2"] });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.items.map((i) => [i.id, i.text, i.phase])).toEqual([["a1", "co", undefined], ["a3", "new", "agreed"], ["a2", "old, better", "agreed"]]);
+      expect(r.added).toEqual(["a3"]);
+    }
+  });
+
   test("maxItems caps the merged list", () => {
     const r = mergeProposal(company, prop(["a", "info"], ["b", "info"]), { now: 1, maxItems: 2, codeEdited: false });
     expect(r.ok).toBe(false);

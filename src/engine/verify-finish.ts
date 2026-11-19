@@ -6,7 +6,9 @@
 // Every path fails closed: a verification that throws, a missing claim or an unreadable HEAD never produces
 // `pass`/`ready`. `atStop` never throws (a hook must not break the session).
 import { join } from "node:path";
-import type { AcceptanceItem } from "./acceptance";
+import { agreedRequired, type AcceptanceItem } from "./acceptance";
+import type { AcceptanceMinSize } from "./verify-cfg";
+import { ORDER_SIZES } from "./order-size";
 import type { WorkClass } from "./budget";
 import { REPORT_FINISH } from "./brief-sections";
 import type { LaneKind } from "./lanes";
@@ -24,7 +26,10 @@ export interface VerifyFinishCtx {
   mode: "observe" | "enforce";
   frozen: Frozen;
   baseSha?: string;
-  acceptance: AcceptanceItem[];
+  /** The todo's items. A function is read at each verification (ADR-0115 1.7: items a worker adds during the run count). */
+  acceptance: AcceptanceItem[] | (() => AcceptanceItem[]);
+  /** ADR-0115 decision 4: the contract rule for this order (`acceptance.minSize` and `lateCounts`). Absent: off. */
+  contract?: { minSize: AcceptanceMinSize; lateCounts: boolean };
   provider: "claude" | "codex";
   /** W2: the order's find-the-bug flag, decided once at the order's start (never read live again). */
   bug?: boolean;
@@ -113,12 +118,15 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
     running++;
     try {
       const own = deps.ownPaths?.(order.folder);
+      const acceptance = typeof ctx.acceptance === "function" ? ctx.acceptance() : ctx.acceptance;
+      const doneContract = contractOf(acceptance);
       const v = await hub.verify({
         orderId: order.id, ...(order.todoId !== undefined ? { todoId: order.todoId } : {}), project: order.project,
         folder: order.folder, repoFolder: order.repoFolder, workKind: order.workKind, size: order.size,
         ...(order.laneKind ? { laneKind: order.laneKind } : {}), brief: order.brief, claim,
         ...(ctx.bug !== undefined ? { bug: ctx.bug } : {}),
-        ...(ctx.baseSha ? { baseSha: ctx.baseSha } : {}), frozen: ctx.frozen, acceptance: ctx.acceptance, trigger,
+        ...(ctx.baseSha ? { baseSha: ctx.baseSha } : {}), frozen: ctx.frozen, acceptance, trigger,
+        ...(doneContract ? { doneContract } : {}),
         evidenceInbox: join(order.folder, ".neo", "evidence", order.id.slice(0, 8)),
         ...(deps.signal ? { signal: deps.signal } : {}),
         ...(deps.workClass ? { workClass: deps.workClass } : {}),
@@ -130,6 +138,15 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
     } finally {
       running--;
     }
+  }
+
+  /** The done contract's facts for `verify` (ADR-0115): on at or above `minSize`; late items count only with `lateCounts`. */
+  function contractOf(items: AcceptanceItem[]): { required: boolean; agreed: number; noTodo?: true } | undefined {
+    const c = ctx.contract;
+    if (!c) return undefined;
+    const required = c.minSize !== "off" && ORDER_SIZES.indexOf(order.size) >= ORDER_SIZES.indexOf(c.minSize);
+    const agreed = c.lateCounts ? items.filter((i) => i.kind !== "info").length : agreedRequired(items);
+    return { required, agreed, ...(required && order.todoId === undefined ? { noTodo: true as const } : {}) };
   }
 
   const retriesLeft = (): boolean => failureSends < ctx.checkRetries;

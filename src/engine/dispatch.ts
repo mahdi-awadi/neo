@@ -26,9 +26,10 @@ import { DEFAULT_CHANGESETS_CFG } from "./changeset-cfg";
 import type { ProjectGraph } from "./project-graph";
 import { anchoredVerdict } from "./history/firewall";
 import { createVerifyFinish, type VerifyFinish } from "./verify-finish";
-import { projectVerifyCfg, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyMode } from "./verify-cfg";
+import { acceptanceFor, projectVerifyCfg, testerFor, DEFAULT_VERBATIM_ORDER_CFG, DEFAULT_VERIFY_CFG, type NoProgressCfg, type VerbatimOrderCfg, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { lintLine } from "./diff-lint";
-import { ACCEPTANCE_GUIDE, governorAllows, parseAcceptance, type AcceptanceItem } from "./acceptance";
+import { ACCEPTANCE_GUIDE, codeEdited, governorAllows, mergeProposal, parseAcceptance, type AcceptanceItem } from "./acceptance";
+import { ACCEPTANCE_ARGS, ACCEPTANCE_DESCRIPTION, ACCEPTANCE_TOOL, acceptanceReply } from "./acceptance-tool";
 import { REPORT_ARGS, REPORT_DESCRIPTION, REPORT_TOOL, normalizeClaim, reportReply } from "./report-tool";
 import { WORK_KIND_GUIDE, requiredEvidence } from "./verify-profile";
 import type { HubVerifyInput, VerifyHub } from "./verify-hub";
@@ -157,7 +158,7 @@ import { parseEngineMarker } from "./engine-decisions";
 import { answerable, textAnswerRefusal } from "./decision-settle";
 import { NOTES_TOOL_DESCRIPTION, runNoteAction, type ConsultRunner, type NoteToolArgs, type NoteToolSender, type ProjectNotes } from "./project-notes";
 import { diagnosisPrompt } from "./consult";
-import { firstErrorLine, failureSignature } from "./verify";
+import { firstErrorLine, failureSignature, realVerifyGit } from "./verify";
 import {
   apiFailureNotice,
   apiHoldMessage,
@@ -676,6 +677,37 @@ async function workerReport(raw: unknown, ctx: {
   ctx.hub.recordClaim(ctx.orderId,ctx.folder,normalized.claim,ctx.now());
   const checks=ctx.frozen.kind==='frozen'?ctx.frozen.policy.checks.map(c=>c.name):[];
   return {content:[{type:'text' as const,text:reportReply(normalized.claim,{headSha:await ctx.head(),checks,mode:ctx.mode})}]};
+}
+/** The `acceptance` handler (ADR-0115 1.7): read the todo's items, decide "code edited" from git (fail closed: a
+ *  read error counts as edited), validate like `todo add`, merge (`mergeProposal`), store and record one event.
+ *  An invalid call writes nothing. Shared by the plain and the private dispatch paths. */
+async function workerAcceptance(raw: unknown, ctx: {
+  ledger: Pick<Ledger, "todoById" | "updateTodo" | "recordEvent">; todoId: number; orderId: string; folder: string; project: string;
+  workKind: WorkKind; cfg: VerifyCfg; programs: string[] | undefined; allowed: (argv: string[]) => boolean; docs: string[];
+  edited(): Promise<string[] | undefined>; now(): number;
+}) {
+  const refuse = (problems: string[]) => ({ isError: true, content: [{ type: "text" as const, text: problems.map((p) => `- ${p}`).join("\n") }] });
+  const todo = ctx.ledger.todoById(ctx.todoId);
+  if (!todo) return refuse(["no todo to hold acceptance items"]);
+  const list = (raw as { items?: unknown } | null)?.items;
+  if (!Array.isArray(list)) return refuse(["items must be a list"]);
+  const ids = list.map((e) => { const id = (e as { id?: unknown } | null)?.id; return typeof id === "string" && id !== "" ? id : undefined; });
+  const bare = list.map((e) => { if (!e || typeof e !== "object") return e; const { id: _id, ...rest } = e as Record<string, unknown>; return rest; });
+  const acfg = acceptanceFor(ctx.cfg, ctx.project);
+  const tcfg = testerFor(ctx.cfg, ctx.project);
+  const parsed = parseAcceptance(bare, { programs: ctx.programs, allowed: ctx.allowed, testerKinds: tcfg.enabled && tcfg.kinds.includes(ctx.workKind), origin: "worker" });
+  if (!parsed.ok) return refuse(parsed.problems);
+  const human = parsed.items.filter((i) => i.kind === "required-human");
+  if (human.length && !acfg.workerHuman) return refuse(human.map((i) => `${i.id}: required-human items come from the operator (verify.acceptance.workerHuman is off)`));
+  let paths: string[] | undefined;
+  try { paths = await ctx.edited(); } catch { paths = undefined; }
+  const edited = paths === undefined ? true : codeEdited(paths, { docs: ctx.docs, scratch: ctx.cfg.scratchGlobs });
+  const merged = mergeProposal(todo.acceptance ?? [], parsed.items, { codeEdited: edited, now: ctx.now(), maxItems: 10, ids });
+  if (!merged.ok) return refuse(merged.problems);
+  ctx.ledger.updateTodo(ctx.todoId, { acceptance: merged.items });
+  const late = merged.items.filter((i) => merged.added.includes(i.id) && i.phase === "late").map((i) => i.id);
+  ctx.ledger.recordEvent("acceptance_proposed", { orderId: ctx.orderId, folder: ctx.folder, data: { todo: ctx.todoId, added: merged.added, late, codeEdited: edited } });
+  return { content: [{ type: "text" as const, text: acceptanceReply(merged.items, { codeEdited: edited }) }] };
 }
 async function workerCause(raw: unknown, ctx: {
   check: Parameters<typeof normalizeCause>[1];mode:'observe'|'enforce';head():string|undefined|Promise<string|undefined>;
@@ -1734,6 +1766,21 @@ export async function dispatchToProject(
                 record:(c,headSha)=>causeHub.recordCause({orderId:order.id,todoId,project:verifyProject,folder,kind:'noDefectFound' in c?'no_defect':'suspected',...('noDefectFound' in c?{}:{file:c.file,line:c.line}),body:c,...(headSha?{headSha}:{})})});
             }};
           }
+          // ADR-0115 1.7: the done contract on the private path, under the same knob; edits read from the confined git.
+          const accNow = verifyOn && verifyHub ? acceptanceFor(verifyHub.cfg(), verifyProject) : undefined;
+          if (accNow?.workerItems && verifyHub && todoId !== undefined) {
+            const hubA = verifyHub, todoA = todoId, kindA: WorkKind = opts.workKind ?? 'feature';
+            handlers.acceptance={schema:z.object(ACCEPTANCE_ARGS),handler:raw=>{const cfg=hubA.cfg();return workerAcceptance(raw,{ledger:deps.ledger,todoId:todoA,orderId:order.id,folder,project:verifyProject,workKind:kindA,cfg,
+              programs:hubA.acceptancePrograms(folder),allowed:governorAllows(order.folder),
+              docs:ctx.frozen.kind==='frozen'&&ctx.frozen.policy.paths.docs.length?ctx.frozen.policy.paths.docs:cfg.pathKinds.docs,
+              edited:async()=>{
+                const dirty=ctx.commitFinishGit.status(order.folder);const head=await ctx.git.head(order.folder);
+                const base=faults.guard('dispatch.todoBase',()=>deps.ledger.todoBaseSha(todoA),{folder}) ?? ctx.startSha;
+                const diff=head?await ctx.git.diff(order.folder,base,head):undefined;
+                if(dirty===undefined||diff===undefined)return undefined;
+                return [...dirty,...parseDiff(diff).flatMap(f=>[f.newPath,f.oldPath]).filter(p=>p!==''&&p!=='/dev/null')];
+              },now});}};
+          }
           if (deps.postDecision) {
             const ask=askOperatorTool({raise:p=>raiseOperatorDecision(deps,p),replyChat,folder,projectName:name,orderId:order.id,sessionId:session.id,causeFor:()=>liveCause()});
             handlers.ask_operator={schema:z.object(ask.inputSchema),handler:raw=>ask.handler(raw as Record<string,unknown>,{})};
@@ -2000,6 +2047,8 @@ export async function dispatchToProject(
           },
         }
       : undefined;
+    // ADR-0115 1.7: the project's done-contract knobs (all off by default: the start copy of the items, no contract).
+    const accCfg = verifyCfgNow ? acceptanceFor(verifyCfgNow, verifyProject) : DEFAULT_VERIFY_CFG.acceptance;
     const finish: VerifyFinish | undefined =
       verifying && finishHub && projectCfg && verifyCfgNow && (verifyMode === "observe" || verifyMode === "enforce")
         ? faults.guard("dispatch.verifyFinish", () => createVerifyFinish({
@@ -2008,7 +2057,10 @@ export async function dispatchToProject(
               id: order.id, folder: order.folder, repoFolder: replay?.sealed ? order.folder : folder, project: verifyProject, brief: task, size, workKind,
               ...(todoId !== undefined ? { todoId } : {}), ...(sideKind ? { laneKind: sideKind } : {}),
             },
-            mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), acceptance, provider: verifyProvider, bug: bugOn,
+            mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), provider: verifyProvider, bug: bugOn,
+            // ADR-0115 1.7: with worker items on, the finish reads the todo's items live (items added during the run count).
+            acceptance: accCfg.workerItems && todoId !== undefined ? () => faults.guard("dispatch.acceptanceLive", () => deps.ledger.todoById(todoId)?.acceptance, { folder }) ?? acceptance : acceptance,
+            ...(accCfg.minSize !== "off" ? { contract: { minSize: accCfg.minSize, lateCounts: accCfg.lateCounts } } : {}),
             checkRetries: projectCfg.checkRetries,
             ...(stopHookOn ? { stopHook: { maxContinues: verifyCfgNow.stopHook.maxContinues } } : {}),
           }, {
@@ -2461,7 +2513,7 @@ export async function dispatchToProject(
         // way to ask the operator anything. `dispatch:false` (no recursive dispatch). The sub-worker inherits THIS
         // dispatch's work class, so a sub-dispatch would follow the same originating trigger (inert
         // while recursive dispatch stays off — the invariant holds by construction, not by memory).
-        mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}) } } : {}) }),
+        mcpServers: requestedOwnWork === "codex" && sideKind === "read-only" ? {} : neoMcpServers(deps, replyChat, { dispatch: false, ...(sideKind ? { deploySide: true } : {}), workClass, folder, projectName: name, sessionId: session.id, orderId: order.id, cause: liveCause, ...(finish ? { verify: { mode: verifyMode as "observe" | "enforce", frozen, headFolder: order.folder, ...(bugOn && bugCfg ? { ...(todoId !== undefined ? { todoId } : {}), bug: { testGlobs: bugTestGlobs, scratchGlobs: bugCfg.scratchGlobs, maxBytes: bugCfg.bug.causeFileMaxBytes } } : {}), ...(accCfg.workerItems && todoId !== undefined ? { acceptance: { todoId, workKind, ...(verifyBase ? { baseSha: verifyBase } : {}) } } : {}) } } : {}) }),
         ...(worker === "codex" && sideKind === "read-only" ? { codexSandboxMode: "read-only" as const, codexApprovalPolicy: "never" as const } : {}),
         ...(teamAgents ? { agents: { ...selectedRunDeps.agents, ...teamAgents } } : {}),
         // The governor denies what this side lane's kind may not do (ADR-0057).
@@ -3180,6 +3232,8 @@ export interface NeoToolOpts {
     todoId?: number;
     /** WCCA W2: set only for a bug-flow order (spec §2.1); with it the `cause` tool is attached. */
     bug?: { testGlobs: string[]; scratchGlobs: string[]; maxBytes: number };
+    /** ADR-0115 1.7: the order's todo, work kind and base; with `verify.acceptance.workerItems` the `acceptance` tool is attached. */
+    acceptance?: { todoId: number; workKind: WorkKind; baseSha?: string };
   };
 }
 
@@ -3352,6 +3406,41 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         },
       ),
     );
+  }
+  // `acceptance` (ADR-0115 1.7): beside `report`, under the same conditions plus a todo and `acceptance.workerItems`.
+  const accOpts = verifyOpts?.acceptance;
+  if (!consult && deps.verify && verifyOpts && accOpts && opts.orderId && replyChat !== CUSTOMER_CHAT) {
+    const hub = deps.verify;
+    const vcfg = hub.cfg();
+    const project = opts.projectName ?? basename(opts.folder);
+    if (acceptanceFor(vcfg, project).workerItems) {
+      const orderId = opts.orderId;
+      const folder = opts.folder;
+      const frozenNow = verifyOpts.frozen;
+      tools.push(
+        tool(
+          ACCEPTANCE_TOOL,
+          ACCEPTANCE_DESCRIPTION,
+          ACCEPTANCE_ARGS,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          async (args: any) => {
+            const cfg = hub.cfg();
+            return workerAcceptance(args, {
+              ledger: deps.ledger, todoId: accOpts.todoId, orderId, folder, project, workKind: accOpts.workKind, cfg,
+              programs: hub.acceptancePrograms(folder), allowed: governorAllows(folder),
+              docs: frozenNow.kind === "frozen" && frozenNow.policy.paths?.docs?.length ? frozenNow.policy.paths.docs : cfg.pathKinds.docs,
+              edited: async () => {
+                const dirty = await realVerifyGit(cfg).dirtyOwn(verifyOpts.headFolder ?? folder);
+                const base = accOpts.baseSha;
+                const committed = base ? git(verifyOpts.headFolder ?? folder, ["diff", "--name-only", `${base}..HEAD`]) : "";
+                return dirty === undefined || committed === undefined ? undefined : [...dirty, ...committed.split("\n").filter(Boolean)];
+              },
+              now: Date.now,
+            });
+          },
+        ),
+      );
+    }
   }
   // `cause` (WCCA W2, spec §5.1): beside `report`, under the same conditions plus `verify.bug` (set only for a bug-flow
   // order) and a hub that has the cause methods. Never on a consult or a customer chat.

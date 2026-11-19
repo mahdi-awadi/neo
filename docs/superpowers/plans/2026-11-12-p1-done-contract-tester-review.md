@@ -180,7 +180,7 @@ items do not count toward the "no items, no ready" rule.
 **Checkpoint C:** tsc + full suite green, commit.
 
 ### T12 — The `acceptance` tool in dispatch, live items in the finish (D)
-- [ ] **Goal:** spec §6 1.7: attach the tool on both paths; per call read todo items, compute `codeEdited`
+- [x] **Goal:** spec §6 1.7: attach the tool on both paths; per call read todo items, compute `codeEdited`
   (fail closed), validate, `mergeProposal`, `updateTodo`, event `acceptance_proposed`; the finish reads items live
   and passes `contract` to `verify`.
 - **Owns:** `src/engine/dispatch.ts` (tool attach near `:3264`, private handler near `:1652`, start facts near

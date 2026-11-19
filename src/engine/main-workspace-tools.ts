@@ -1,5 +1,6 @@
 // Engine-owned W8 facade. All execution/governance producers are required injected services;
 // none of the worker's JSON can select lineage, a command, a model or a filesystem root.
+import { ACCEPTANCE_DESCRIPTION, ACCEPTANCE_TOOL } from "./acceptance-tool";
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type {WorkspaceOutputArtifacts} from './worker-tool-output';
@@ -88,7 +89,10 @@ export interface MainWorkspaceToolsDeps {
   /** Required for lead construction. Reuses the attempt/session-bound managed writer;
    * accepting content never publishes a note or clears continuity. Helpers need no writer. */
   handoff?: Pick<ManagedWorkspaceHandoff, 'write'>;
-  handlers: Record<'report' | 'cause' | 'ask_operator' | 'plan', ExistingWorkspaceHandler>;
+  handlers: Record<'report' | 'cause' | 'ask_operator' | 'plan', ExistingWorkspaceHandler> & {
+    /** ADR-0115 1.7: the done contract; registered only when given. */
+    acceptance?: ExistingWorkspaceHandler;
+  };
   /** Test seam for the existing bounded command runner. Production default is runCommand. */
   run?: typeof runCommand;
   /** Fault-injection seam for file-open exhaustion; never worker-controlled. */
@@ -382,10 +386,11 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
       return {written:true};
     }
     if (name === 'workspace_fetch') {await before({kind:'fetch'});return currentAfter(deps.fetch(binding,(parsed as {url:string}).url,cancellation.signal));}
-    if (name in deps.handlers) {
+    const handler = name in deps.handlers ? deps.handlers[name as keyof typeof deps.handlers] : undefined;
+    if (handler) {
       if (reportAction) await before(reportAction);
-      else if (name !== 'report') await before({kind:name as 'cause'|'ask_operator'|'plan'});
-      return currentAfter(deps.handlers[name as keyof typeof deps.handlers].handler(parsed));
+      else if (name !== 'report') await before({kind:name as 'cause'|'ask_operator'|'plan'|'acceptance'});
+      return currentAfter(handler.handler(parsed));
     }
     let authorized: WorkspaceMutationIntent | undefined;
     if (name === 'workspace_edit') {
@@ -445,10 +450,12 @@ export function makeMainWorkspaceTools(inputBinding: WorkspaceToolBinding, deps:
   // Pass full strict Zod objects to the public MCP registration API. SDK tool(shape) would
   // reconstruct a stripping object and erase unknown authority fields before our handler saw them.
   const server = createSdkMcpServer({name:MAIN_WORKSPACE_SERVER,tools:[]});
-  const tools = [...allowed].map(name => {
-    const schema = name in shapes ? shapes[name as keyof typeof shapes] : deps.handlers[name as keyof typeof deps.handlers].schema.strict();
+  // An optional handler (acceptance) is registered only when the caller gave it.
+  const tools = [...allowed].filter(name => name in shapes || deps.handlers[name as keyof typeof deps.handlers] !== undefined).map(name => {
+    const schema = name in shapes ? shapes[name as keyof typeof shapes] : deps.handlers[name as keyof typeof deps.handlers]!.schema.strict();
     const description = name === 'workspace_read'
       ? 'Read owned UTF-8 text or a bound neo-output handle. offset and limit count UTF-16 characters, zero based; files must fit maxFileBytes.'
+      : name === ACCEPTANCE_TOOL ? ACCEPTANCE_DESCRIPTION
       : `Governed ${name} for the bound private workspace. Unknown fields refuse.`;
     server.instance.registerTool(name,{description,inputSchema:schema},async(raw:unknown)=>invoke(name,raw));
     return {name,description,inputSchema:schema};

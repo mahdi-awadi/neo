@@ -278,3 +278,55 @@ test("W2 final review: the order's frozen bug flag goes into every verification"
   await off.finish.atSettle();
   expect(off.inputs[0]?.bug).toBe(false);
 });
+
+// ADR-0115 P1b T12: live items and the done contract.
+test("S7.8 the finish verifies with items added during the run", async () => {
+  const live = [{ id: "a1", text: "t", kind: "info" as const }];
+  const r = rig([ver()], { acceptance: () => live });
+  r.state.claim = claim();
+  live.push({ id: "a2", text: "late add", kind: "info" });
+  await r.finish.atSettle();
+  expect(r.inputs[0]!.acceptance.map((i) => i.id)).toEqual(["a1", "a2"]);
+});
+
+test("S7.6/S7.7 observe and enforce verdicts with minSize standard; lateCounts", async () => {
+  const lateOnly = [{ id: "a2", text: "t", kind: "required-human" as const, origin: "worker" as const, phase: "late" as const }];
+  const blocked = ver({ result: "blocked", reason: "no acceptance items agreed before the first code edit" });
+  const enforce = rig([blocked], { acceptance: lateOnly, contract: { minSize: "standard", lateCounts: false } });
+  enforce.state.claim = claim();
+  expect(await enforce.finish.atSettle()).toBeUndefined(); // not worker-fixable: no follow-up
+  expect(enforce.inputs[0]!.doneContract).toEqual({ required: true, agreed: 0 });
+  expect((await enforce.finish.end({ kind: "settled" })).verdict).toMatchObject({ verdict: "blocked", reason: "no acceptance items agreed before the first code edit" });
+
+  const observe = rig([blocked], { mode: "observe", acceptance: lateOnly, contract: { minSize: "standard", lateCounts: false } });
+  observe.state.claim = claim();
+  const out = await observe.finish.end({ kind: "settled" });
+  expect((await out.observe!).verdict).toMatchObject({ verdict: "blocked" });
+  expect(observe.inputs[0]!.doneContract).toEqual({ required: true, agreed: 0 });
+
+  const counts = rig([ver()], { acceptance: lateOnly, contract: { minSize: "standard", lateCounts: true } });
+  counts.state.claim = claim();
+  await counts.finish.atSettle();
+  expect(counts.inputs[0]!.doneContract).toEqual({ required: true, agreed: 1 });
+
+  const big = rig([ver()], { acceptance: lateOnly, contract: { minSize: "big", lateCounts: false } });
+  big.state.claim = claim();
+  await big.finish.atSettle();
+  expect(big.inputs[0]!.doneContract).toEqual({ required: false, agreed: 0 });
+
+  const none = rig([ver()]);
+  none.state.claim = claim();
+  await none.finish.atSettle();
+  expect(none.inputs[0]!.doneContract).toBeUndefined();
+});
+
+test("no todo + rule on → the verification is told there is no todo", async () => {
+  const r = rig([ver()], { contract: { minSize: "standard", lateCounts: false } });
+  r.state.claim = claim();
+  const noTodo = rig([ver()], { contract: { minSize: "standard", lateCounts: false }, order: { id: "o1", folder: "/p", repoFolder: "/p", project: "p", brief: "b", size: "standard", workKind: "feature" } });
+  noTodo.state.claim = claim();
+  await noTodo.finish.atSettle();
+  expect(noTodo.inputs[0]!.doneContract).toEqual({ required: true, agreed: 0, noTodo: true });
+  await r.finish.atSettle();
+  expect(r.inputs[0]!.doneContract).toEqual({ required: true, agreed: 0 });
+});

@@ -578,3 +578,12 @@ describe("verify: tester step and the done contract (ADR-0115 P1b T9)", () => {
     expect(h.rows[0].reviewFindings).toEqual([f]);
   });
 });
+
+test("ADR-0115 P1b T12: no todo + rule on → blocked 'no todo to hold acceptance items'", async () => {
+  const r = mkRepo([run("ok", "exit 0")]);
+  const h = harness();
+  const claim = { status: "ready" as const, summary: "done", ran: [], changed: [], ref: null, risks: [], assumptions: [] };
+  const v = await verify(input(r, h, { claim, doneContract: { required: true, agreed: 0, noTodo: true } }), h.deps);
+  expect(v.result).toBe("blocked");
+  expect(v.reason).toBe("no todo to hold acceptance items");
+});

@@ -113,42 +113,74 @@ export function codeEdited(paths: string[], globs: { docs: string[]; scratch: st
   return paths.some((p) => !skip.some((g) => g.match(p)));
 }
 
+/** The text an item is matched by when the worker gives no id: lower case, one space between words. */
+const matchText = (t: string): string => t.toLowerCase().replace(/\s+/g, " ").trim();
+
+/** Same terms: same kind, check, surface and visible, and the same text up to case and spacing. */
 const sameItem = (a: AcceptanceItem, b: AcceptanceItem): boolean =>
-  a.kind === b.kind && a.text === b.text && JSON.stringify(a.check ?? null) === JSON.stringify(b.check ?? null) &&
+  a.kind === b.kind && matchText(a.text) === matchText(b.text) && JSON.stringify(a.check ?? null) === JSON.stringify(b.check ?? null) &&
   (a.surface ?? null) === (b.surface ?? null) && (a.visible ?? null) === (b.visible ?? null);
 
 /**
- * Merge a worker's proposal (its FULL own list; ids are assigned here) into the todo's items.
- * Before the first code edit the worker's set is replaced. After it the worker's existing items must come back
- * unchanged, in order, and only additions follow; they are marked `late`. Operator and company items never change.
+ * Merge a worker's proposal (its FULL own list) into the todo's items (ADR-0115 1.7).
+ * Each proposal entry is matched to an existing item by the id the worker gives (`f.ids[n]`), else by its normalized
+ * text; each existing item matches at most once, so a reordered list never misfiles an item. Unmatched entries are
+ * new. Before the first code edit the worker's set is replaced (a matched own item keeps its id). After it every own
+ * item must come back unchanged, and new entries are added as `late`. Operator and company items never change: an
+ * entry matched to one must be an unchanged echo. An unknown id or an id sent twice is refused (fail closed).
  */
 export function mergeProposal(
   current: AcceptanceItem[],
   proposal: AcceptanceItem[],
-  f: { codeEdited: boolean; now: number; maxItems: number },
+  f: { codeEdited: boolean; now: number; maxItems: number; ids?: Array<string | undefined> },
 ): { ok: true; items: AcceptanceItem[]; added: string[] } | { ok: false; problems: string[] } {
   const keep = current.filter((i) => i.origin !== "worker");
   const own = current.filter((i) => i.origin === "worker");
   const nextId = (used: AcceptanceItem[]) => 1 + Math.max(0, ...used.map((i) => Number(/^a(\d+)$/.exec(i.id)?.[1] ?? 0)));
+  const problems: string[] = [];
+  const matched = new Map<number, AcceptanceItem>();
+  const used = new Set<string>();
+  proposal.forEach((_p, n) => {
+    const given = f.ids?.[n];
+    if (given === undefined) return;
+    const c = current.find((i) => i.id === given);
+    if (!c) { problems.push(`${given}: no such item`); return; }
+    if (used.has(c.id)) { problems.push(`${given}: sent twice`); return; }
+    used.add(c.id);
+    matched.set(n, c);
+  });
+  proposal.forEach((p, n) => {
+    if (f.ids?.[n] !== undefined) return;
+    const c = [...own, ...keep].find((i) => !used.has(i.id) && matchText(i.text) === matchText(p.text));
+    if (c) { used.add(c.id); matched.set(n, c); }
+  });
+  for (const [n, c] of matched) if (c.origin !== "worker" && !sameItem(c, proposal[n]!)) problems.push(`${c.id}: set by the operator or the company; it cannot change`);
+  const fresh = (p: AcceptanceItem, id: number, phase: "agreed" | "late"): AcceptanceItem => ({ ...strip(p), id: `a${id}`, origin: "worker", phase, addedAt: f.now });
   if (f.codeEdited) {
-    const problems: string[] = [];
-    own.forEach((o, n) => {
-      const p = proposal[n];
-      if (!p) problems.push(`${o.id}: missing; after the first code edit items are only added`);
-      else if (!sameItem(o, p)) problems.push(`${o.id}: changed; after the first code edit items are only added`);
-    });
+    for (const [n, c] of matched) if (c.origin === "worker" && !sameItem(c, proposal[n]!)) problems.push(`${c.id}: changed; after the first code edit items are only added`);
+    for (const o of own) if (!used.has(o.id)) problems.push(`${o.id}: missing; after the first code edit items are only added`);
     if (problems.length) return { ok: false, problems };
     let id = nextId(current);
-    const added = proposal.slice(own.length).map((p): AcceptanceItem => ({ ...strip(p), id: `a${id++}`, origin: "worker", phase: "late", addedAt: f.now }));
+    const added = proposal.filter((_p, n) => !matched.has(n)).map((p) => fresh(p, id++, "late"));
     const items = [...current, ...added];
     if (items.length > f.maxItems) return { ok: false, problems: [`at most ${f.maxItems} acceptance items`] };
     return { ok: true, items, added: added.map((a) => a.id) };
   }
-  let id = nextId(keep);
-  const fresh = proposal.map((p): AcceptanceItem => ({ ...strip(p), id: `a${id++}`, origin: "worker", phase: "agreed", addedAt: f.now }));
-  const items = [...keep, ...fresh];
+  if (problems.length) return { ok: false, problems };
+  const keptOwn = [...matched.values()].filter((c) => c.origin === "worker");
+  let id = nextId([...keep, ...keptOwn]);
+  const added: string[] = [];
+  const worker = proposal.flatMap((p, n): AcceptanceItem[] => {
+    const c = matched.get(n);
+    if (c && c.origin !== "worker") return []; // an unchanged echo of an operator or company item
+    if (c) return [{ ...strip(p), id: c.id, origin: "worker", phase: "agreed", addedAt: c.addedAt ?? f.now }];
+    const item = fresh(p, id++, "agreed");
+    added.push(item.id);
+    return [item];
+  });
+  const items = [...keep, ...worker];
   if (items.length > f.maxItems) return { ok: false, problems: [`at most ${f.maxItems} acceptance items`] };
-  return { ok: true, items, added: fresh.map((a) => a.id) };
+  return { ok: true, items, added };
 }
 
 /** A proposal item without engine fields a worker must not set. */

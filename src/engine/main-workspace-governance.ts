@@ -12,7 +12,7 @@ import type {Claim} from './verdict';
 import type {WorkspaceOperationLease} from './main-workspace-resources';
 import type {WorkspaceToolBinding,WorkspaceMutationIntent,WorkspaceEditAuthorization} from './main-workspace-tools';
 export type WorkspaceGovernanceAction =
- | {kind:'read'|'search'|'fetch'|'cause'|'ask_operator'|'plan'|'handoff'}
+ | {kind:'read'|'search'|'fetch'|'cause'|'ask_operator'|'plan'|'handoff'|'acceptance'}
  | {kind:'check';checkId:string} | {kind:'commit';paths:readonly string[]}
  | {kind:'consult';role:'planner'|'reviewer'|'implementer'} | {kind:'report';claim:Claim};
 export interface WorkspaceGovernanceFacts {measure:ChangeMeasure;snapshotGuardFiles:GuardFiles}
@@ -113,7 +113,7 @@ export function makeMainWorkspaceGovernance(deps:MainWorkspaceGovernanceDeps) {
    const touch=emptyTouch(); let access:'read'|'control'|'work'='control',safe=false;
    switch(action.kind) {
     case 'read':case 'search':case 'fetch':access='read';safe=true;break;
-    case 'cause':case 'ask_operator':case 'plan':case 'handoff':safe=true;break;
+    case 'cause':case 'ask_operator':case 'plan':case 'handoff':case 'acceptance':safe=true;break;
     case 'report': {const normalized=normalizeClaim(action.claim);if(!normalized.ok) throw new Error('Malformed report');safe=true;break;}
     case 'consult':touch.planner=action.role==='planner';access=action.role==='implementer'?'work':'control';break;
     case 'commit':touch.commit=true;access='work';safe=true;break;

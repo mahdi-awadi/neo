@@ -68,7 +68,7 @@ export interface VerifyInput {
   leg?: true;
   /** ADR-0115 1.7 the done contract: `required` = the rule is on for this order (size at or above `acceptance.minSize`);
    *  `agreed` = required items agreed before the first code edit (`agreedRequired`, late ones only with `lateCounts`). */
-  doneContract?: { required: boolean; agreed: number };
+  doneContract?: { required: boolean; agreed: number; noTodo?: true };
   /** ADR-0115 1.8: the project's resolved tester switch; absent = `verify.tester.enabled`. */
   tester?: boolean;
   /** W6 §7.6: a compatibility cell: only `contract` is required, only consumer-side checks for the cell's API run, after the frozen setup. */
@@ -320,6 +320,8 @@ const PRODUCER_ORDER: ProducerKind[] = ["acceptance", "heldout", "captures", "mi
 const NEEDS_POLICY: RequiredKind[] = ["checks", "migration", "contract", "acceptance", "heldout", "reproduction", "tester"];
 /** ADR-0115 decision 4: the contract rule's reason (not worker-fixable in the same run: no follow-up). */
 export const NO_CONTRACT_REASON = "no acceptance items agreed before the first code edit";
+/** ADR-0115 spec §8: the contract rule is on but the order has no todo to hold items. */
+export const NO_TODO_REASON = "no todo to hold acceptance items";
 
 /** A verification plus the acceptance items it proved (§6.2 step 8). The ids are on the row's evidence too. */
 export type VerifyOutcome = Verification & { acceptancePasses?: string[] };
@@ -389,7 +391,7 @@ function inputSigOf(i: VerifyInput, fingerprint: string): string {
   const leg = i.leg ? "\0leg" : "";
   const contract = i.contract ? `\0contract:${sha256(JSON.stringify(i.contract))}` : "";
   // ADR-0115: the done contract and the tester switch join only when set (items added late can change the count).
-  const done = i.doneContract ? `\0done:${i.doneContract.required ? 1 : 0}:${i.doneContract.agreed}` : "";
+  const done = i.doneContract ? `\0done:${i.doneContract.required ? 1 : 0}:${i.doneContract.agreed}${i.doneContract.noTodo ? ":notodo" : ""}` : "";
   const tester = i.tester !== undefined ? `\0tester:${i.tester ? 1 : 0}` : "";
   return sha256(JSON.stringify(i.claim ?? null) + "\0" + fingerprint + bug + cause + trailers + revision + leg + contract + done + tester).slice(0, 24);
 }
@@ -444,6 +446,7 @@ async function core(i: VerifyInput, d: VerifyDeps, s: State): Promise<Outcome> {
   if (s.required.length === 0) return { result: "pass", reason: "no change to verify" };
   // ADR-0115 decision 4: a success claim with the contract rule on needs an agreed item. Before any worktree.
   const success = i.claim?.status === "ready" || i.claim?.status === "no_change_needed";
+  if (i.doneContract?.required && success && i.doneContract.noTodo) return { result: "blocked", reason: NO_TODO_REASON, cacheable: true };
   if (i.doneContract?.required && success && i.doneContract.agreed <= 0) return { result: "blocked", reason: NO_CONTRACT_REASON, cacheable: true };
 
   // 4. The policy.

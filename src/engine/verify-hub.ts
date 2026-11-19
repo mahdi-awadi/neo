@@ -466,7 +466,12 @@ export function createVerifyHub(d: {
       // so its verification (and its reviewer prompt) is exactly the W1 one.
       const bug = input.bug ?? cfgBugFor(cfg, input.project);
       const cause = bug ? (input.cause ?? hub.latestCause({ ...(input.todoId !== undefined ? { todoId: input.todoId } : {}), orderId: input.orderId })) : undefined;
-      let i: HubVerifyInput = { ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}) };
+      // ADR-0115: a project's own tester switch (only when it sets one, so other inputs hash as before).
+      const projectTester = cfg.projects[input.project]?.tester?.enabled;
+      let i: HubVerifyInput = {
+        ...input, ...(input.bug === undefined && bug ? { bug } : {}), ...(cause ? { cause } : {}),
+        ...(input.tester === undefined && projectTester !== undefined ? { tester: projectTester } : {}),
+      };
       // W6 §7.3: the contract context, built only when the frozen policy declares a sided check (defaults unchanged otherwise).
       if (hasSided(i.frozen) && bundle) {
         try { i = { ...i, contract: await bundle.contractContext(i) }; }

@@ -13,11 +13,12 @@ export const ACCEPTANCE_DESCRIPTION =
   "A big order's planner registers its plan's acceptance criteria here. Kinds: required-auto (Neo runs `check`, " +
   "an argv), required-tester (Neo's tester checks it in the running app; surface ui or api; visible for user text), " +
   "required-human (the operator confirms), info (never blocks). After your first edit: additions only, marked late. " +
-  "Max 10 items.";
+  "Resend each item with its id. Max 10 items.";
 
 /** SDK-level shape: types only and permissive; `parseAcceptance` applies every rule. */
 export const ACCEPTANCE_ARGS: ZodRawShape = {
   items: z.array(z.object({
+    id: z.string().optional().describe("The item's id (a2) when you send an existing item again."),
     text: z.string().describe("1-300 chars: what must be true."),
     kind: z.string().describe("required-auto, required-tester, required-human or info."),
     check: z.array(z.string()).optional().describe("required-auto only: the argv Neo runs."),

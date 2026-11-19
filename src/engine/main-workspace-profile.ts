@@ -33,7 +33,7 @@ export type MainWorkspaceRunContext = WorkspaceTransportBinding & {
 import { assertWorkspaceReadView, type WorkspaceReadView } from "./main-workspace-read-view";
 
 const ROLE_TOOLS: Record<MainWorkspaceRole, readonly string[]> = {
-  lead: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "workspace_commit", "workspace_fetch", "workspace_consult", "workspace_handoff", "report", "cause", "ask_operator", "plan"],
+  lead: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "workspace_commit", "workspace_fetch", "workspace_consult", "workspace_handoff", "report", "cause", "ask_operator", "plan", "acceptance"],
   planner: ["workspace_read", "workspace_search", "workspace_fetch", "report"],
   reviewer: ["workspace_read", "workspace_search", "workspace_fetch", "report"],
   implementer: ["workspace_read", "workspace_search", "workspace_edit", "workspace_check", "report"],
