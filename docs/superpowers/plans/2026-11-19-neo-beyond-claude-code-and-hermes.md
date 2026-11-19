@@ -220,3 +220,18 @@ T.1–T.4 (ADR-0118, ledger v34), S.1–S.4 (ADR-0117), Q.1, Q.3, Q.4 (ADR-0120)
 (ADR-0122, SDK 0.3.328), K (ADR-0121), Q.2 (= P1b T7–T10), Q.4 queue wiring (ledger v35). Open: 2.10 (other projects' CLAUDE.md files, queued after the restart), the daemon seam for Q.4,
 L.5 (embedder install), P0 T13 (after probe P5). After the restart: the first race, the live probes
 (tester, 2.4 skill list, 2.11 routes) and switching knobs on one by one, each with its race result.
+
+### Update 2026-11-19 21:00 (live boot 20:01 = dev 0491442; dev now dd3a87d)
+
+- Live since 20:01: everything above up to 0491442 (SDK 0.3.328, ledger v35). The #1437 "exclusive drain" stall is fixed
+  (0491442 + 34059d4).
+- B.1: the golden set has 13 neo entries (the target was 12).
+- L.5: the embedder is installed and up (loopback, bge-m3); the engine reads its key at the next restart.
+- 2.4 probe: denying `Skill` also removes the skill list (23,582 to 12,960 first-call tokens).
+- P1b T15 live probe: passes after 2869553 (Chromium `--no-sandbox` only as root).
+- Q.4: wired into the daemon (dd3a87d). It runs only once W8 parallel worktrees are composed: `launch-admission.ts` sets
+  the W8 facts to literal `false`, and `parallelSlots` is `{}`. W8 composition is roadmap work outside this plan.
+- At the next restart: `policy.prodReach` and `replay`/`golden` (in config.json), and the embedder key. The operator
+  then sends `/loop golden-replay on` and `/replay run golden-v1 --candidate claude-code` (the first race).
+- Open: 2.10 (the operator orders it on Telegram), P0 T13 (needs probe P5, which needs an interactive status line).
+  Knobs go on one by one after the race, each with its result.
