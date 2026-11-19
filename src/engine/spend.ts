@@ -14,7 +14,9 @@ export interface Usage extends RunTokens {
 export interface Reading extends Usage {
   byModel: Record<string, Usage>;
 }
-export type SpendRule = "zeroed" | "turn" | "next" | "reset" | "fresh" | "unknown_base" | "continued" | "restarted" | "partial";
+export type SpendRule = "zeroed" | "turn" | "next" | "reset" | "fresh" | "unknown_base" | "continued" | "restarted" | "partial" | "metered" | "rebased";
+/** Whose work a journal row is: the main agent, a helper (subagent) or a fork. */
+export type AgentKind = "main" | "helper" | "fork";
 export interface Delta {
   rule: SpendRule;
   spent: Reading;

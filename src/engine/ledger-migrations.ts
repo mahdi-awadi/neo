@@ -1079,6 +1079,11 @@ export const MIGRATIONS: Migration[] = [
     db.run("ALTER TABLE replay_runs ADD COLUMN grade_json TEXT");                           // JSON GoldenGrade
     db.run("CREATE INDEX idx_replay_runs_harness ON replay_runs (cohort, harness_sha, harness_cfg, todo_id)");
   } },
+  { version: 32, name: "direct sessions", up(db) {
+    db.run("ALTER TABLE spend ADD COLUMN agent_kind TEXT"); // main | helper | fork; null for engine rows
+    db.run("ALTER TABLE spend ADD COLUMN agent_type TEXT"); // the subagent type, when one is named
+    db.run("CREATE INDEX idx_spend_run_key ON spend (run_key)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

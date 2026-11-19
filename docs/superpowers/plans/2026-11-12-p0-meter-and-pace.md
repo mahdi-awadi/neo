@@ -37,7 +37,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: quick.
 
 ### T2 — Ledger v32 and the spend types (standard) · reload: yes (migration at boot)
-- [ ] Goal: direct rows fit the one journal (spec §3.1, §4 ledger part).
+- [x] Goal: direct rows fit the one journal (spec §3.1, §4 ledger part).
 - Owns: `src/engine/ledger-migrations.ts`, `src/engine/ledger.ts`, `src/engine/spend.ts`, `src/engine/spend-sink.ts`,
   `tests/ledger-spend-direct.test.ts`.
 - Adds: migration `{ version: 32, name: "direct sessions" }`: `ALTER TABLE spend ADD COLUMN agent_kind TEXT`,

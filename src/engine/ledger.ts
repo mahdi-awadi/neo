@@ -23,7 +23,7 @@ import type { Priority } from "./priority";
 import type { AcceptanceItem, AcceptancePasses } from "./acceptance";
 import { assignVerdict, type TodoVerdictEnd, WORK_KINDS, type Claim, type ClaimStatus, type OrderVerdict, type Verification, type WorkKind } from "./verdict";
 import { totalTokens, type RunTokens } from "./session-runner";
-import type { Reading, SpendRule } from "./spend";
+import type { AgentKind, Reading, SpendRule } from "./spend";
 import type { RateLimitInfo } from "./usage";
 import type { CauseInput, CauseRow, CauseStatus } from "./cause";
 import type { FireHow, FireMode, GateMark, LoopRunOutcome, LoopRunRow } from "./loop-types";
@@ -530,6 +530,8 @@ export interface SpendInput {
   todoId?: number;
   loopRunId?: number;
   replayRunId?: number;
+  agentKind?: AgentKind;
+  agentType?: string;
   spent: Reading;
   booked: Reading;
   streamed: boolean;
@@ -564,6 +566,8 @@ export interface SpendRow {
   total: number;
   costUsd: number;
   firstCall?: unknown;
+  agentKind?: AgentKind;
+  agentType?: string;
 }
 /** The journal summed by (work class, source), as `spendSums` returns it. */
 export interface SpendSumRow {
@@ -1042,7 +1046,15 @@ export interface Ledger {
   spendByLimitWindow(type: string, resetsAt: number): SpendRow[];
   /** The journal summed in SQL by (work class, source): one group per pair. The filter is a time range (optionally one
    *  folder) or a limit window (`resetsAt` of the 5h or 7d reset; any other type has none). */
-  spendSums(f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number }): SpendSumRow[];
+  spendSums(
+    f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number },
+    opts?: { excludeSources?: readonly string[] },
+  ): SpendSumRow[];
+  /** The `n` biggest run keys in a time range or limit window, by total tokens; `forkTotal` is the part booked by fork rows. */
+  spendTop(
+    f: { limitWindow: SpendLimitWindow; resetsAt: number } | { since: number; until: number },
+    n: number,
+  ): Array<{ runKey: string; source: string; project?: string; total: number; forkTotal: number }>;
   /** First calls of fresh queries in `since <= at <= until`, by the carrier of the order's newest `dispatch_start` event
    *  (`unknown` when the order has none) and by source. */
   freshByCarrier(since: number, until: number): FreshCarrierRow[];
@@ -1056,6 +1068,8 @@ export interface Ledger {
   pruneSpend(before: number): number;
   /** The newest `rate_limit_sample` event for each window type. */
   latestRateLimitSamples(): RateLimitInfo[];
+  /** The newest `rate_limit_sample` per window type that carries a utilization number. */
+  latestRateLimitShares(): RateLimitInfo[];
   /** Record a transcript archive; returns its id. */
   insertArchive(a: ArchiveInput): number;
   /** Change the listed fields of one archive row; an empty patch changes nothing. */
@@ -2050,8 +2064,24 @@ export function verificationsOfOrder(db: Database, orderId: string): StoredVerif
 }
 
 const SPEND_COLS =
-  "id, at, provider, sdk_session_id, source, work_class, folder, project, order_id, todo_id, input, output, cache_read, cache_write, cache_write_1h, cache_write_5m, total, cost_usd, first_call";
+  "id, at, provider, sdk_session_id, source, work_class, folder, project, order_id, todo_id, input, output, cache_read, cache_write, cache_write_1h, cache_write_5m, total, cost_usd, first_call, agent_kind, agent_type";
 const SPEND_SUMS = "COUNT(*) AS n, SUM(input) AS i, SUM(output) AS o, SUM(cache_read) AS r, SUM(cache_write) AS w";
+
+/** The WHERE of a spend filter and its args; undefined where for a limit type with no column. */
+function spendWhere(
+  f: { since: number; until: number; folder?: string } | { limitWindow: SpendLimitWindow; resetsAt: number },
+): [string | undefined, Array<string | number>] {
+  if ("limitWindow" in f) {
+    const col = f.limitWindow === "five_hour" ? "w5h_reset" : f.limitWindow === "seven_day" ? "w7d_reset" : undefined;
+    return col ? [`${col} = ?`, [f.resetsAt]] : [undefined, []];
+  }
+  const folder = "folder" in f ? f.folder : undefined;
+  return folder === undefined ? ["at >= ? AND at <= ?", [f.since, f.until]] : ["at >= ? AND at <= ? AND folder = ?", [f.since, f.until, folder]];
+}
+/** ` AND source NOT IN (?, ...)` for the listed sources, or nothing. */
+function exclusion(sources: readonly string[] | undefined): string {
+  return sources?.length ? ` AND source NOT IN (${sources.map(() => "?").join(", ")})` : "";
+}
 
 function spendRowOf(r: Record<string, string | number | null>): SpendRow {
   return {
@@ -2065,6 +2095,8 @@ function spendRowOf(r: Record<string, string | number | null>): SpendRow {
     cacheWrite1h: r.cache_write_1h as number, cacheWrite5m: r.cache_write_5m as number, total: r.total as number,
     costUsd: r.cost_usd as number,
     ...(r.first_call !== null ? { firstCall: parseJson<unknown>(r.first_call as string) } : {}),
+    ...(r.agent_kind != null ? { agentKind: r.agent_kind as AgentKind } : {}),
+    ...(r.agent_type != null ? { agentType: r.agent_type as string } : {}),
   };
 }
 
@@ -4268,8 +4300,8 @@ export function openLedger(
           .query(
             `INSERT INTO spend (at, provider, sdk_session_id, resumed_from, run_key, seq, rule, source, work_class, folder, project,
                order_id, todo_id, loop_run_id, replay_run_id, input, output, cache_read, cache_write, cache_write_1h, cache_write_5m,
-               total, cost_usd, reading, by_model, streamed, api_calls, subagent_calls, context_tokens, model, first_call, w5h_reset, w7d_reset)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+               total, cost_usd, reading, by_model, streamed, api_calls, subagent_calls, context_tokens, model, first_call, w5h_reset, w7d_reset, agent_kind, agent_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
           )
           .get(
             r.at, r.provider, r.sdkSessionId, r.resumedFrom ?? null, r.runKey, r.seq, r.rule, r.source, r.workClass,
@@ -4277,7 +4309,7 @@ export function openLedger(
             t.input, t.output, t.cacheRead, t.cacheCreation, t.write1h, t.write5m, total, t.costUsd,
             JSON.stringify(r.booked), JSON.stringify(t.byModel), r.streamed ? 1 : 0, r.apiCalls, r.subagentCalls,
             r.contextTokens ?? null, r.model ?? null, r.firstCall === undefined ? null : JSON.stringify(r.firstCall),
-            r.w5hReset ?? null, r.w7dReset ?? null,
+            r.w5hReset ?? null, r.w7dReset ?? null, r.agentKind ?? null, r.agentType ?? null,
           ) as { id: number }
       ).id;
     },
@@ -4301,18 +4333,9 @@ export function openLedger(
       if (!col) return [];
       return (db.query(`SELECT ${SPEND_COLS} FROM spend WHERE ${col} = ? ORDER BY id`).all(resetsAt) as Array<Record<string, string | number | null>>).map(spendRowOf);
     },
-    spendSums(f) {
-      let where: string;
-      let args: Array<string | number>;
-      if ("limitWindow" in f) {
-        const col = f.limitWindow === "five_hour" ? "w5h_reset" : f.limitWindow === "seven_day" ? "w7d_reset" : undefined;
-        if (!col) return [];
-        where = `${col} = ?`;
-        args = [f.resetsAt];
-      } else {
-        where = f.folder === undefined ? "at >= ? AND at <= ?" : "at >= ? AND at <= ? AND folder = ?";
-        args = f.folder === undefined ? [f.since, f.until] : [f.since, f.until, f.folder];
-      }
+    spendSums(f, opts) {
+      const [where, args] = spendWhere(f);
+      if (where === undefined) return [];
       const rows = db
         .query(
           `SELECT work_class, source, COUNT(*) AS n, SUM(total) AS total, SUM(cache_read) AS cache_read,
@@ -4321,13 +4344,28 @@ export function openLedger(
                   SUM(COALESCE(json_extract(first_call, '$.cacheRead'), 0)) AS fresh_read,
                   SUM(COALESCE(json_extract(first_call, '$.input'), 0) + COALESCE(json_extract(first_call, '$.cacheRead'), 0)
                       + COALESCE(json_extract(first_call, '$.cacheWrite'), 0)) AS fresh_side
-           FROM spend WHERE ${where} GROUP BY work_class, source ORDER BY work_class, source`,
+           FROM spend WHERE ${where}${exclusion(opts?.excludeSources)} GROUP BY work_class, source ORDER BY work_class, source`,
         )
-        .all(...args) as Array<Record<string, string | number | null>>;
+        .all(...args, ...(opts?.excludeSources ?? [])) as Array<Record<string, string | number | null>>;
       return rows.map((r) => ({
         workClass: r.work_class as string, source: r.source as string, entries: r.n as number,
         total: (r.total as number | null) ?? 0, cacheRead: (r.cache_read as number | null) ?? 0, inputSide: (r.input_side as number | null) ?? 0,
         freshStarts: (r.fresh_starts as number | null) ?? 0, freshCacheRead: (r.fresh_read as number | null) ?? 0, freshInputSide: (r.fresh_side as number | null) ?? 0,
+      }));
+    },
+    spendTop(f, n) {
+      const [where, args] = spendWhere(f);
+      if (where === undefined) return [];
+      const rows = db
+        .query(
+          `SELECT run_key, MIN(source) AS source, MAX(project) AS project, SUM(total) AS total,
+                  SUM(CASE WHEN agent_kind = 'fork' THEN total ELSE 0 END) AS fork_total
+           FROM spend WHERE ${where} GROUP BY run_key ORDER BY total DESC, run_key LIMIT ?`,
+        )
+        .all(...args, n) as Array<Record<string, string | number | null>>;
+      return rows.map((r) => ({
+        runKey: r.run_key as string, source: r.source as string, ...(r.project !== null ? { project: r.project as string } : {}),
+        total: (r.total as number | null) ?? 0, forkTotal: (r.fork_total as number | null) ?? 0,
       }));
     },
     freshByCarrier(since, until) {
@@ -4370,6 +4408,29 @@ export function openLedger(
           `SELECT data FROM (
              SELECT data, ROW_NUMBER() OVER (PARTITION BY json_extract(data, '$.type') ORDER BY at DESC, rowid DESC) AS rn
              FROM events WHERE kind = 'rate_limit_sample' AND json_extract(data, '$.type') IS NOT NULL
+           ) WHERE rn = 1`,
+        )
+        .all() as Array<{ data: string }>;
+      const out: RateLimitInfo[] = [];
+      for (const r of rows) {
+        const d = parseJson<{ type?: string; utilization?: number | null; resetsAt?: number | null; status?: string | null }>(r.data);
+        if (!d || typeof d.type !== "string") continue;
+        out.push({
+          rateLimitType: d.type,
+          ...(typeof d.utilization === "number" ? { utilization: d.utilization } : {}),
+          ...(typeof d.resetsAt === "number" ? { resetsAt: d.resetsAt } : {}),
+          ...(typeof d.status === "string" ? { status: d.status } : {}),
+        });
+      }
+      return out;
+    },
+    latestRateLimitShares() {
+      const rows = db
+        .query(
+          `SELECT data FROM (
+             SELECT data, ROW_NUMBER() OVER (PARTITION BY json_extract(data, '$.type') ORDER BY at DESC, rowid DESC) AS rn
+             FROM events WHERE kind = 'rate_limit_sample' AND json_extract(data, '$.type') IS NOT NULL
+               AND json_type(data, '$.utilization') IN ('integer', 'real')
            ) WHERE rn = 1`,
         )
         .all() as Array<{ data: string }>;

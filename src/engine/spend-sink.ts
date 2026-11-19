@@ -8,7 +8,7 @@ import type { Delta, Reading, TallySpan } from "./spend";
 
 export type SpendSource =
   | "dispatch" | "project" | "company" | "loop" | "judge" | "review" | "consult" | "ingress"
-  | "summary" | "handoff" | "secretary" | "dream" | "replay" | "unlabelled";
+  | "summary" | "handoff" | "secretary" | "dream" | "replay" | "direct" | "unlabelled";
 
 /** What a run was launched for: the source, the work class and the ids a spend entry carries. */
 export interface SpendLabels {
@@ -67,6 +67,8 @@ export interface RateLimitSampleData {
   utilization: number | null;
   resetsAt: number | null;
   status: string | null;
+  /** Where the number came from: a rate-limit event or the usage endpoint. */
+  via?: "event" | "usage";
 }
 /** Records one sample. Never needs to be awaited; a throw is ignored by the runner. */
 export type RateLimitSink = (sample: RateLimitSampleData) => void;
