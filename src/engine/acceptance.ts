@@ -107,6 +107,19 @@ export function agreedRequired(items: AcceptanceItem[]): number {
   return items.filter((i) => i.kind !== "info" && i.phase !== "late").length;
 }
 
+/** The done-contract facts of one verification (ADR-0115 decision 4): the rule is on at or above `minSize`; late items
+ *  count only with `lateCounts`; with the rule on and no todo, `noTodo`. Undefined when the rule is off. Shared by the
+ *  verify finish and the hub's reverify. */
+export function doneContractFacts(
+  c: { minSize: "off" | "standard" | "big"; lateCounts: boolean }, size: "quick" | "standard" | "big", items: AcceptanceItem[], hasTodo: boolean,
+): { required: boolean; agreed: number; noTodo?: true } | undefined {
+  if (c.minSize === "off") return undefined;
+  const order = ["quick", "standard", "big"];
+  const required = order.indexOf(size) >= order.indexOf(c.minSize);
+  const agreed = c.lateCounts ? items.filter((i) => i.kind !== "info").length : agreedRequired(items);
+  return { required, agreed, ...(required && !hasTodo ? { noTodo: true as const } : {}) };
+}
+
 /** True when any path is outside the docs globs and the scratch globs. Test files count as code. */
 export function codeEdited(paths: string[], globs: { docs: string[]; scratch: string[] }): boolean {
   const skip = [...globs.docs, ...globs.scratch].map((g) => new Bun.Glob(g));
@@ -173,7 +186,8 @@ export function mergeProposal(
   const worker = proposal.flatMap((p, n): AcceptanceItem[] => {
     const c = matched.get(n);
     if (c && c.origin !== "worker") return []; // an unchanged echo of an operator or company item
-    if (c) return [{ ...strip(p), id: c.id, origin: "worker", phase: "agreed", addedAt: c.addedAt ?? f.now }];
+    // A late item stays late: a clean tree later (stash, revert) never promotes it to the contract.
+    if (c) return [{ ...strip(p), id: c.id, origin: "worker", phase: c.phase ?? "agreed", addedAt: c.addedAt ?? f.now }];
     const item = fresh(p, id++, "agreed");
     added.push(item.id);
     return [item];

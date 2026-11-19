@@ -6,9 +6,8 @@
 // Every path fails closed: a verification that throws, a missing claim or an unreadable HEAD never produces
 // `pass`/`ready`. `atStop` never throws (a hook must not break the session).
 import { join } from "node:path";
-import { agreedRequired, type AcceptanceItem } from "./acceptance";
+import { doneContractFacts, type AcceptanceItem } from "./acceptance";
 import type { AcceptanceMinSize } from "./verify-cfg";
-import { ORDER_SIZES } from "./order-size";
 import type { WorkClass } from "./budget";
 import { REPORT_FINISH } from "./brief-sections";
 import type { LaneKind } from "./lanes";
@@ -140,13 +139,9 @@ export function createVerifyFinish(ctx: VerifyFinishCtx, deps: VerifyFinishDeps)
     }
   }
 
-  /** The done contract's facts for `verify` (ADR-0115): on at or above `minSize`; late items count only with `lateCounts`. */
+  /** The done contract's facts for `verify` (ADR-0115). */
   function contractOf(items: AcceptanceItem[]): { required: boolean; agreed: number; noTodo?: true } | undefined {
-    const c = ctx.contract;
-    if (!c) return undefined;
-    const required = c.minSize !== "off" && ORDER_SIZES.indexOf(order.size) >= ORDER_SIZES.indexOf(c.minSize);
-    const agreed = c.lateCounts ? items.filter((i) => i.kind !== "info").length : agreedRequired(items);
-    return { required, agreed, ...(required && order.todoId === undefined ? { noTodo: true as const } : {}) };
+    return ctx.contract ? doneContractFacts(ctx.contract, order.size, items, order.todoId !== undefined) : undefined;
   }
 
   const retriesLeft = (): boolean => failureSends < ctx.checkRetries;

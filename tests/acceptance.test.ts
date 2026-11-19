@@ -219,6 +219,12 @@ describe("P1b contract helpers", () => {
     }
   });
 
+  test("P1b T12: a late item stays late when the tree later reads clean (never promoted to the contract)", () => {
+    const cur = [...company, w("a2", "early"), w("a3", "added late", { phase: "late" })];
+    const r = mergeProposal(cur, prop(["early", "info"], ["added late", "info"]), { ...f, codeEdited: false });
+    expect(r.ok && r.items.map((i) => [i.id, i.phase])).toEqual([["a1", undefined], ["a2", "agreed"], ["a3", "late"]]);
+  });
+
   test("maxItems caps the merged list", () => {
     const r = mergeProposal(company, prop(["a", "info"], ["b", "info"]), { now: 1, maxItems: 2, codeEdited: false });
     expect(r.ok).toBe(false);

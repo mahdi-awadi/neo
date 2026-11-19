@@ -790,3 +790,23 @@ describe("ADR-0115 P1b T11: findings, tester and vote wiring", () => {
     expect(reader.verificationsForOrder("ord-hub-0001")).toHaveLength(1);
   });
 });
+
+describe("ADR-0115 P1b T12: reverify keeps the done-contract rule", () => {
+  test("a reverify of an order with no agreed item is blocked, like its run", async () => {
+    const h = rig({ cfg: { acceptance: { ...DEFAULT_VERIFY_CFG.acceptance, workerItems: true, minSize: "standard" } } });
+    const r = mkRepo();
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+    const todo = h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator", workKind: "chore", size: "standard",
+      acceptance: [{ id: "a1", text: "late", kind: "info", origin: "worker", phase: "late" }] } as never);
+    const orderId = "ord-rv-c001";
+    h.ledger.updateTodo(todo.id, { orderId });
+    h.ledger.recordOrder({ id: orderId, source: "neo", folder: r.dir, task: "t", chatId: 1, createdAt: 1 });
+    h.ledger.setOrderStart(orderId, { todoId: todo.id, baseSha: r.base, verifyMode: "enforce" });
+    h.ledger.recordOutcome(orderId, "done", "s", 2);
+    h.hub.recordClaim(orderId, r.dir, claim(), 1);
+    const out = await h.hub.reverify(orderId, "operator");
+    expect(out.ok).toBe(true);
+    expect(h.ledger.verificationsForOrder(orderId).at(-1)?.reason).toBe("no acceptance items agreed before the first code edit");
+  });
+});

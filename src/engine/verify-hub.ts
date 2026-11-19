@@ -31,11 +31,12 @@ import { buildContractCtx, type ContractCtx, type ContractCtxDeps, type Contract
 import type { LegRole } from "./changeset-types";
 import type { Environment } from "./deploy-types";
 import { createVerifySlots, realVerifyGit, verify, type CellInput, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
-import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, testerFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
+import { DEFAULT_VERIFY_CFG, acceptanceFor, bugFor as cfgBugFor, testerFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, freezeResolvedPolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
 import type { StartAppOpts, StartedApp } from "./app-under-test";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "./order-size";
+import { doneContractFacts } from "./acceptance";
 import { oldSideRanges, resolveOpen } from "./review-findings";
 import { testerGate, type runTester, type TesterInput, type TesterResult } from "./tester";
 import type { ScorecardReader } from "./verify-scorecard";
@@ -605,6 +606,7 @@ export function createVerifyHub(d: {
           workKind: dispatchWorkKind(todo), size: todo.size, ...(todo.laneKind ? { laneKind: todo.laneKind } : {}),
           brief: todo.brief, claim, ...(facts.baseSha ? { baseSha: facts.baseSha } : {}),
           frozen, acceptance: todo.acceptance, trigger: "reverify", workClass: todo.workClass,
+          ...(() => { const c = doneContractFacts(acceptanceFor(live(), todo.project), todo.size, todo.acceptance ?? [], true); return c ? { doneContract: c } : {}; })(),
         });
         const a = assignVerdict({ end: { kind: "settled" }, claim, last: v, headNow: head });
         if (!a) return { ok: false, text: `no verdict for ${orderId}` };
