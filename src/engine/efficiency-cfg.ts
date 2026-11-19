@@ -28,9 +28,15 @@ export interface SpendCfg {
   viewDays: number;
   /** Booking failures in a row after which the meter holds background work (fail closed) and reports. */
   sinkFailureHold: number;
+  /** The weekly pace rule (ADR-0113 §7): holds background work while a window in `usage.pace.windows` is over pace. */
+  paceGuard: WindowGuardMode;
+  /** The share above the elapsed part of a window that is still on pace (0 to 1). */
+  paceSlack: number;
 }
 
-export const SPEND_DEFAULTS: Readonly<SpendCfg> = { keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5 };
+export const SPEND_DEFAULTS: Readonly<SpendCfg> = {
+  keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5, paceGuard: "off", paceSlack: 0.05,
+};
 
 export function readSpendCfg(raw: unknown): SpendCfg {
   const r = obj(raw);
@@ -40,6 +46,8 @@ export function readSpendCfg(raw: unknown): SpendCfg {
     windowGuard: oneOf(r.windowGuard, WINDOW_GUARD_MODES, SPEND_DEFAULTS.windowGuard),
     viewDays: posInt(r.viewDays, SPEND_DEFAULTS.viewDays),
     sinkFailureHold: posInt(r.sinkFailureHold, SPEND_DEFAULTS.sinkFailureHold),
+    paceGuard: oneOf(r.paceGuard, WINDOW_GUARD_MODES, SPEND_DEFAULTS.paceGuard),
+    paceSlack: typeof r.paceSlack === "number" && Number.isFinite(r.paceSlack) && r.paceSlack >= 0 && r.paceSlack <= 1 ? r.paceSlack : SPEND_DEFAULTS.paceSlack,
   };
 }
 

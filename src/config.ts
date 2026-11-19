@@ -50,6 +50,7 @@ import {
   type SpendCfg, type BriefsCfg, type ContextCfg, type TranscriptsCfg, type SubagentsCfg, type DocsAuditCfg, type ReplayCfg,
   type SubagentCacheTtl,
 } from "./engine/efficiency-cfg";
+import { readUsageCfg, type UsageCfg } from "./engine/usage-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
@@ -428,6 +429,8 @@ export interface NeoConfig {
   engineTimeouts?: EngineTimeoutsCfg;
   /** W4 efficiency (ADR-0090, spec §14). All optional; `loadConfig` always fills them. */
   spend?: SpendCfg;
+  /** P0 meter and pace (ADR-0113): direct-session meter, plan reading, pace, alerts, direct guard. `loadConfig` always fills it. */
+  usage?: UsageCfg;
   briefs?: BriefsCfg;
   context?: ContextCfg;
   transcripts?: TranscriptsCfg;
@@ -927,6 +930,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
     spend: readSpendCfg(fileCfg.spend),
+    usage: readUsageCfg(fileCfg.usage),
     briefs: readBriefsCfg(fileCfg.briefs),
     context: readContextCfg(fileCfg.context),
     transcripts: transcripts.cfg,
