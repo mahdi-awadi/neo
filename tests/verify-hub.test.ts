@@ -51,7 +51,11 @@ interface Rig {
   ledger: Ledger; cfg: VerifyCfg; calls: Array<{ argv: string[]; cwd: string }>; reviews: ReviewInput[]; signals: Array<AbortSignal | undefined>;
   held: { value: boolean }; hub: ReturnType<typeof createVerifyHub>; evidenceDir: string; heldRoot: string; neo: string;
 }
-function rig(over: { cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: string) => RunCommandResult | Promise<RunCommandResult>; review?: ReviewResult; reservedAlways?: boolean } = {}): Rig {
+function rig(over: {
+  cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: string) => RunCommandResult | Promise<RunCommandResult>; review?: ReviewResult; reservedAlways?: boolean;
+  /** ADR-0115: a review answer per call, extra hub deps and more NeoConfig. */
+  reviewFn?: (i: ReviewInput, rd: { path?: string }) => ReviewResult; hubExtra?: Record<string, unknown>; neoCfg?: Record<string, unknown>;
+} = {}): Rig {
   const neo = tmp("neo-folder-");
   const evidenceDir = join(neo, "ev");
   const heldRoot = join(neo, "held");
@@ -62,9 +66,10 @@ function rig(over: { cfg?: Partial<VerifyCfg>; run?: (argv: string[], cwd: strin
   const signals: Array<AbortSignal | undefined> = [];
   const held = { value: over.reservedAlways ?? false };
   const hub = createVerifyHub({
-    ledger, cfg: () => ({ verify: cfg } as unknown as NeoConfig),
+    ledger, cfg: () => ({ verify: cfg, ...(over.neoCfg ?? {}) } as unknown as NeoConfig),
     run: async (argv, opts) => { calls.push({ argv, cwd: opts.cwd }); return over.run ? over.run(argv, opts.cwd) : ok(); },
-    review: (async (i: ReviewInput, rd: { signal?: AbortSignal }) => { reviews.push(i); signals.push(rd.signal); return over.review ?? { called: true, deficiencies: [], costUsd: 0 }; }) as never,
+    review: (async (i: ReviewInput, rd: { signal?: AbortSignal; path?: string }) => { reviews.push(i); signals.push(rd.signal); return over.reviewFn ? over.reviewFn(i, rd) : over.review ?? { called: true, deficiencies: [], costUsd: 0 }; }) as never,
+    ...(over.hubExtra ?? {}),
     runOrder: (async () => { throw new Error("no real runs in tests"); }) as never,
     meter: { shouldThrottleBackground: () => held.value, note: () => {} } as never,
     neoFolder: neo, now: () => Date.now(),
@@ -662,4 +667,126 @@ describe("causes in the hub (T22)", () => {
     expect(h.reviews[0]?.cause).toBeUndefined();
     expect(h.ledger.causeById(c.id)!.status).toBe("suspected");
   }, 30_000);
+});
+
+describe("ADR-0115 P1b T11: findings, tester and vote wiring", () => {
+  function accepted(h: Rig, r: Repo): void {
+    const f = h.hub.freeze(r.dir, r.base, "proj") as { resolvedHash: string };
+    h.ledger.acceptPolicy(r.dir, f.resolvedHash, "operator");
+  }
+  const reviewOn = { review: { ...DEFAULT_VERIFY_CFG.review, enabled: true, minSize: "standard" as const } };
+  const def = (file: string, line: number, text: string) => ({ severity: "major" as const, file, line, text });
+  const todoOf = (h: Rig, r: Repo) => h.ledger.addTodo({ project: "proj", folder: r.dir, brief: "b", workClass: "interactive", createdBy: "operator" } as never);
+
+  test("findings stored with verification id, todo, profile, kept", async () => {
+    const h = rig({ cfg: reviewOn, reviewFn: () => ({ called: true, costUsd: 0, deficiencies: [def("src.ts", 1, "no test for x")] }) });
+    const r = mkRepo();
+    accepted(h, r);
+    const t = todoOf(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "standard", claim: claim(), todoId: t.id, workClass: "interactive" }));
+    expect(v.result).toBe("fail");
+    const rows = h.ledger.openFindings({ todoId: t.id, orderId: "ord-hub-0001" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ verificationId: v.id, todoId: t.id, profile: "review", pass: 0, kept: true, file: "src.ts", line: 1, headSha: r.head, status: "open" });
+  });
+
+  test("a later review at a new head resolves fixed / persisted / dropped; same head resolves nothing", async () => {
+    let answer = [def("src.ts", 1, "x is never checked"), def("a.txt", 1, "a is wrong"), def("other.ts", 40, "a stray finding")];
+    const h = rig({ cfg: reviewOn, reviewFn: () => ({ called: true, costUsd: 0, deficiencies: answer }) });
+    const r = mkRepo();
+    writeFileSync(join(r.dir, "other.ts"), Array.from({ length: 50 }, (_, i) => `l${i}`).join("\n") + "\n");
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "other");
+    const h1 = sh(r.dir, "rev-parse", "HEAD");
+    accepted(h, r);
+    const t = todoOf(h, r);
+    const at = (head: string) => h.hub.verify(vin(r, h, { workKind: "feature", size: "standard", claim: claim(), todoId: t.id, workClass: "interactive", endHead: head, endClean: true }));
+    await at(h1);
+    expect(h.ledger.openFindings({ todoId: t.id, orderId: "x" })).toHaveLength(3);
+    clearVerifyCache();
+    await at(h1); // same head: nothing resolves (the rows of the second review are new open rows)
+    const same = h.ledger.openFindings({ todoId: t.id, orderId: "x" });
+    expect(same).toHaveLength(6);
+    // Fix src.ts line 1; keep a.txt reported; other.ts untouched and not reported again.
+    writeFileSync(join(r.dir, "src.ts"), "export const x = 2;\n");
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "fix");
+    const h2 = sh(r.dir, "rev-parse", "HEAD");
+    answer = [def("a.txt", 1, "a is wrong")];
+    clearVerifyCache();
+    const v2 = await at(h2);
+    const all = h.ledger.findingStats({ since: 0, until: Date.now() + 1 });
+    const byStatus = (st: string) => all.filter((x) => x.status === st).length;
+    expect(byStatus("fixed")).toBe(2);
+    expect(byStatus("persisted")).toBe(2);
+    expect(byStatus("dropped")).toBe(2);
+    expect(byStatus("open")).toBe(1); // the new a.txt row of v2
+    expect(v2.id).toBeGreaterThan(0);
+  });
+
+  test("codex own-work: tester unavailable unless tester.provider is claude", async () => {
+    const testerCfg = { tester: { ...DEFAULT_VERIFY_CFG.tester, enabled: true } };
+    const items = [{ id: "a1", text: "t", kind: "required-tester" as const, surface: "ui" as const, visible: true }];
+    let ran = 0;
+    const extra = {
+      runTester: async () => { ran++; return { called: true, items: [{ id: "a1", result: "unknown", note: "x" }], requests: [], costUsd: 0 }; },
+      startApp: async () => ({ ok: true, url: "http://127.0.0.1:1", stop: async () => {}, log: () => "" }),
+      playwright: { command: "playwright-mcp", args: [] },
+    };
+    const app = { app: { start: ["true"], url: "http://127.0.0.1:{port}", ready: { path: "/" } } };
+    const h = rig({ cfg: testerCfg, neoCfg: { providers: { ownWork: "codex" } }, hubExtra: extra });
+    const r = mkRepo("unit-test", app);
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "chore", claim: claim(), acceptance: items, workClass: "interactive" }));
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("codex");
+    expect(ran).toBe(0);
+    clearVerifyCache();
+    const h2 = rig({ cfg: { tester: { ...testerCfg.tester, provider: "claude" } }, neoCfg: { providers: { ownWork: "codex" } }, hubExtra: extra });
+    accepted(h2, r);
+    const v2 = await h2.hub.verify(vin(r, h2, { workKind: "chore", claim: claim(), acceptance: items, workClass: "interactive" }));
+    expect(ran).toBe(1);
+    expect(v2.reason).toBe("missing evidence: tester could not check a1");
+  });
+
+  test("budget reserve holds the tester and the vote (unavailable)", async () => {
+    const testerCfg = { tester: { ...DEFAULT_VERIFY_CFG.tester, enabled: true } };
+    let ran = 0;
+    const extra = {
+      runTester: async () => { ran++; return { called: true, items: [], requests: [], costUsd: 0 }; },
+      startApp: async () => ({ ok: true, url: "http://127.0.0.1:1", stop: async () => {}, log: () => "" }),
+      playwright: { command: "playwright-mcp", args: [] },
+    };
+    const h = rig({ cfg: testerCfg, reservedAlways: true, hubExtra: extra });
+    const r = mkRepo("unit-test", { app: { start: ["true"], url: "http://127.0.0.1:{port}", ready: { path: "/" } } });
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "chore", claim: claim(), acceptance: [{ id: "a1", text: "t", kind: "required-tester", surface: "api" }], workClass: "background" }));
+    expect(v.result).toBe("unavailable");
+    expect(v.reason).toContain("budget reserve");
+    expect(ran).toBe(0);
+
+    const paths: string[] = [];
+    const hv = rig({ cfg: { ...reviewOn, reviewVote: { ...DEFAULT_VERIFY_CFG.reviewVote, enabled: true } }, reservedAlways: true, reviewFn: (_i, rd) => { paths.push(rd.path ?? "review"); return { called: true, costUsd: 0, deficiencies: [] }; } });
+    const rv = mkRepo();
+    writeFileSync(join(rv.dir, "login.ts"), "export const login = 1;\n");
+    sh(rv.dir, "add", "-A"); sh(rv.dir, "commit", "-qm", "auth");
+    accepted(hv, rv);
+    const vv = await hv.hub.verify(vin(rv, hv, { workKind: "feature", size: "big", claim: claim(), workClass: "background", endHead: sh(rv.dir, "rev-parse", "HEAD"), endClean: true }));
+    expect(vv.result).toBe("unavailable");
+    expect(vv.reason).toBe("review vote: 0 of 3 passes");
+    expect(paths).toEqual([]);
+  });
+
+  test("the vote runs on path review-vote for a big risky order; scorecardReader reads the ledger", async () => {
+    const paths: string[] = [];
+    const h = rig({ cfg: { ...reviewOn, reviewVote: { ...DEFAULT_VERIFY_CFG.reviewVote, enabled: true } }, reviewFn: (_i, rd) => { paths.push(rd.path ?? "review"); return { called: true, costUsd: 0, deficiencies: [] }; } });
+    const r = mkRepo();
+    writeFileSync(join(r.dir, "login.ts"), "export const login = 1;\n");
+    sh(r.dir, "add", "-A"); sh(r.dir, "commit", "-qm", "auth");
+    accepted(h, r);
+    const v = await h.hub.verify(vin(r, h, { workKind: "feature", size: "big", claim: claim(), workClass: "interactive", endHead: sh(r.dir, "rev-parse", "HEAD"), endClean: true }));
+    expect(v.result).toBe("pass");
+    expect(paths).toEqual(["review-vote", "review-vote", "review-vote"]);
+    const reader = h.hub.scorecardReader();
+    expect(typeof reader.verifiedRows).toBe("function");
+    expect(reader.verificationsForOrder("ord-hub-0001")).toHaveLength(1);
+  });
 });

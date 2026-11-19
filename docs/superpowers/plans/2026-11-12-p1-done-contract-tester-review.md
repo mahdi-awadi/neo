@@ -166,7 +166,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** big (split vote into its own commit). **Depends:** T5, T7, T8, T9.
 
 ### T11 — Hub and daemon wiring (C)
-- [ ] **Goal:** the hub gives the producers their deps (tester runner, `startApp`, size rules, provider check),
+- [x] **Goal:** the hub gives the producers their deps (tester runner, `startApp`, size rules, provider check),
   writes `review_findings` after it records a verification, resolves open findings with `git diff -U0`, and exposes
   `scorecardReader()`.
 - **Owns:** `src/engine/verify-hub.ts`, `src/daemon.ts`, `tests/verify-hub.test.ts`.

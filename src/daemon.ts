@@ -35,7 +35,7 @@ import { DEFAULT_OBSERVABILITY_CFG } from "./engine/diagnose-cfg";
 import { attentionActions, attentionDepsFrom, runDigest, type AttentionAction } from "./engine/attention-actions";
 import { createProjectNotes, DEFAULT_NOTES_CFG, noteNowText, notesWiring } from "./engine/project-notes";
 import { createConsultRunner } from "./engine/consult";
-import { SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
+import { PLAYWRIGHT_MCP, SUB_CHAT, raiseOperatorDecision } from "./engine/dispatch";
 import { dispatchDepsFrom } from "./engine/pipeline";
 import { DEFAULT_GITHUB_CFG } from "./engine/producers/github";
 import { createGitRead } from "./engine/git-read";
@@ -53,6 +53,8 @@ import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots, setSkillInstallG
 import { DEFAULT_INSTRUCTION_FILES_CFG } from "./engine/instruction-files";
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
+import { runTester } from "./engine/tester";
+import { realAppDeps, startApp } from "./engine/app-under-test";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
 import { createUsageMeter } from "./engine/usage";
@@ -479,6 +481,8 @@ async function main(): Promise<void> {
   const verifyHub = createVerifyHub({
     ledger, cfg: () => cfg, run: runCommand, review: reviewChange, runOrder, meter, neoFolder, now: Date.now,
     contracts: hubContractsOf({ ledger, registry: projectRegistry, git: csGit, contracts: contractsCfg }),
+    // ADR-0115 1.8: the tester (inert unless `verify.tester.enabled` and a todo has a required-tester item).
+    runTester, playwright: PLAYWRIGHT_MCP, startApp: (spec, wt, o) => startApp(spec, wt, realAppDeps, o),
   });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
   // Skill and plugin installs ask the operator on every run (plan v2 S.4); the lists live in governor.instructionFiles.

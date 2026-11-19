@@ -264,6 +264,8 @@ export async function reviewChange(
     signal?: AbortSignal;
     /** Where the end-of-run instruction check (ADR-0094) is recorded. */
     ledger?: Pick<Ledger, "recordEvent">;
+    /** The worker path (ADR-0115 1.9b): `review-vote` for a vote pass. Absent: `review`. */
+    path?: "review" | "review-vote";
   },
 ): Promise<ReviewResult> {
   const vcfg = d.cfg.verify ?? DEFAULT_VERIFY_CFG;
@@ -277,7 +279,7 @@ export async function reviewChange(
   const onReview = (list: Deficiency[]): void => { if (exec) attemptGot ??= list; else got ??= list; };
   const sealedOk = (r: RunResult): boolean => r.ok && r.instructionObservation !== "unavailable";
   const run = await runFreshHelper<Deficiency[]>({
-    path: "review", prompt, folder: i.worktree, project: i.project, ...(i.orderId !== undefined ? { orderId: i.orderId } : {}),
+    path: d.path ?? "review", prompt, folder: i.worktree, project: i.project, ...(i.orderId !== undefined ? { orderId: i.orderId } : {}),
     tools: [reviewToolDef(onReview)],
     disallowed: [...CONSULT_DISALLOWED_TOOLS, "WebFetch", "WebSearch", ...REVIEW_SECRET_DENY],
     attempts: rc.attempts, timeoutMs: rc.timeoutMs, maxTurns: rc.maxTurns,

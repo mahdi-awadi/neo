@@ -31,9 +31,16 @@ import { buildContractCtx, type ContractCtx, type ContractCtxDeps, type Contract
 import type { LegRole } from "./changeset-types";
 import type { Environment } from "./deploy-types";
 import { createVerifySlots, realVerifyGit, verify, type CellInput, type VerifyDeps, type VerifyInput, type VerifyOutcome } from "./verify";
-import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
+import { DEFAULT_VERIFY_CFG, bugFor as cfgBugFor, testerFor, verifyModeFor, type VerifyCfg, type VerifyMode } from "./verify-cfg";
 import { freezePolicy, freezeResolvedPolicy, realPolicyGit, resolvePolicy, type Frozen, type PolicyStore, type ResolvedPolicy } from "./verify-policy";
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
+import type { StartAppOpts, StartedApp } from "./app-under-test";
+import { compileSizeRules, DEFAULT_SIZES_CFG } from "./order-size";
+import { oldSideRanges, resolveOpen } from "./review-findings";
+import { testerGate, type runTester, type TesterInput, type TesterResult } from "./tester";
+import type { ScorecardReader } from "./verify-scorecard";
+import type { AppSpec } from "./verify-policy";
+import { git as gitRead } from "./git-read";
 
 /** What `hub.verify` takes: a verification input plus the dispatch's work class (a background one is held by the reserve). */
 export type HubVerifyInput = VerifyInput & {
@@ -77,6 +84,8 @@ export interface VerifyHub {
     Promise<{ ok: true; end: TodoVerdictEnd; text: string } | { ok: false; text: string }>;
   acceptancePrograms(projectFolder: string): string[] | undefined;
   heldOutRoots(): string[];
+  /** ADR-0115: the ledger as the scorecard's reader (no model call). */
+  scorecardReader(): ScorecardReader;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -384,6 +393,11 @@ export function createVerifyHub(d: {
   /** W6: what the contract contexts read (accepted catalogue, providers, live commits, `git show`). Absent: sided checks are unavailable. */
   resolveWorkspaceSource?: (ref: WorkspaceVerificationRef) => Promise<WorkspaceVerificationBundle>;
   contracts?: { deps: () => ContractCtxDeps; primaryEnv?: (project: string) => Environment | undefined };
+  /** ADR-0115 1.8: the tester runner, the base Playwright launch and the app starter. Absent: no tester producer
+   *  (a required tester is blocked "evidence producer missing: tester", never a pass). */
+  runTester?: typeof runTester;
+  playwright?: { command: string; args: string[] };
+  startApp?: (spec: AppSpec, worktree: string, o: StartAppOpts) => Promise<StartedApp>;
 }): VerifyHub {
   const live = (): VerifyCfg => d.cfg().verify ?? DEFAULT_VERIFY_CFG;
   const slot = createVerifySlots(live().maxConcurrent);
@@ -464,13 +478,24 @@ export function createVerifyHub(d: {
       }
       const workClass = i.workClass ?? DEFAULT_WORK_CLASS;
       const git = bundle?.git ?? realVerifyGit(cfg);
-      const review = async (ri: ReviewInput): Promise<ReviewResult> => {
-        if (d.meter && heldByReserve(workClass, d.meter, d.now())) {
+      const held = (): boolean => d.meter !== undefined && heldByReserve(workClass, d.meter, d.now());
+      const review = async (ri: ReviewInput, o?: { path?: "review" | "review-vote" }): Promise<ReviewResult> => {
+        if (held()) {
           return { called: false, deficiencies: [], costUsd: 0, error: "budget reserve" };
         }
+        // A sealed workspace has one reviewer surface; a vote pass there runs as a plain review.
         if (bundle) return bundle.review(ri);
-        return d.review(ri, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}) });
+        return d.review(ri, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}), ...(o?.path && o.path !== "review" ? { path: o.path } : {}) });
       };
+      // ADR-0115 1.8: the tester (held by the reserve like the review; gated by provider and the sealed workspace).
+      const runT = d.runTester;
+      const tester = runT && d.playwright
+        ? async (ti: TesterInput): Promise<TesterResult> => {
+            if (held()) return { called: false, items: [], requests: [], costUsd: 0, error: "budget reserve" };
+            return runT(ti, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, playwright: d.playwright!, ...(i.signal ? { signal: i.signal } : {}) });
+          }
+        : undefined;
+      const sizes = d.cfg().sizes ?? DEFAULT_SIZES_CFG;
       const deps: VerifyDeps = {
         cfg, run: bundle?.run ?? d.run, git, ...(bundle ? {files:bundle.files} : {}),
         policyAtHead: bundle?.policyAtHead ?? ((folder, sha) => resolvePolicy(folder, sha, realPolicyGit, cfg)),
@@ -480,6 +505,9 @@ export function createVerifyHub(d: {
           heldOut: bundle?.heldOut ?? ((project) => readSuite(heldRoot(), project)),
           review,
           securityScan: bundle?.securityScan ?? ((worktree, files) => scanSignals(d.run, cfg, d.neoFolder, worktree, files, d.now())),
+          ...(tester && d.startApp ? { tester, startApp: d.startApp } : {}),
+          testerGate: (project) => testerGate({ ownWork: d.cfg().providers?.ownWork, tester: testerFor(cfg, project), sealed: bundle !== undefined }),
+          sizeRules: (project) => compileSizeRules(sizes, project, []),
         }),
         slot, now: d.now,
         record: (v, meta) => record(v, meta, cfg),
@@ -587,6 +615,8 @@ export function createVerifyHub(d: {
     acceptancePrograms: (folder) => ledgerPolicyStore(d.ledger).accepted(folder)?.policy.programs,
 
     heldOutRoots: () => [heldRoot(), join(heldRoot(), ".work")],
+
+    scorecardReader: () => d.ledger,
   };
   return hub;
 
@@ -668,6 +698,35 @@ export function createVerifyHub(d: {
     }
   }
 
+  /** ADR-0115 1.9a: store the review's findings, then resolve the open findings of the same todo (else order) from
+   *  an earlier head by a fixed rule over `git diff -U0 <H1> <H2>`. Never a model call. Contained: a failure here
+   *  never changes the verification. */
+  function recordFindings(v: Verification, id: number, meta: { folder: string; todoId?: number }, cfg: VerifyCfg): void {
+    try {
+      const rows = v.reviewFindings ?? [];
+      if (rows.length > 0) d.ledger.recordReviewFindings(id, rows, d.now());
+      // Only a review that ran resolves anything (a review that did not run says nothing about the old findings).
+      const reviewed = v.evidence.some((e) => e.kind === "review");
+      if (!reviewed || !v.headSha) return;
+      const h2 = v.headSha;
+      const open = d.ledger.openFindings({ ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}), orderId: v.orderId }).filter((f) => f.headSha !== h2);
+      if (open.length === 0) return;
+      const next = rows.filter((r) => r.kept);
+      const knobs = cfg.reviewFix;
+      const updates: Array<{ id: number; status: "fixed" | "persisted" | "dropped"; by: number; at: number }> = [];
+      const byHead = new Map<string, typeof open>();
+      for (const f of open) byHead.set(f.headSha, [...(byHead.get(f.headSha) ?? []), f]);
+      for (const [h1, list] of byHead) {
+        if (!/^[0-9a-f]{7,64}$/.test(h1) || !/^[0-9a-f]{7,64}$/.test(h2)) continue;
+        const files = [...new Set(list.map((f) => f.file).filter((x): x is string => x !== undefined))];
+        const diff = files.length ? gitRead(meta.folder, ["diff", "-U0", "--no-color", "--no-ext-diff", h1, h2, "--", ...files]) : "";
+        if (diff === undefined) continue; // git could not say: resolve nothing (fail closed)
+        for (const r of resolveOpen(list, next, oldSideRanges(diff), knobs)) updates.push({ ...r, by: id, at: d.now() });
+      }
+      if (updates.length > 0) d.ledger.resolveFindings(updates);
+    } catch { /* the verification stands; findings are data, not a gate */ }
+  }
+
   /** The ledger row, the engine passes in the todo, the `verification_end` event, and the store prune cadence. */
   function record(v: Verification, meta: { folder: string; project: string; todoId?: number }, cfg: VerifyCfg): number {
     const id = d.ledger.recordVerification({ ...v, folder: meta.folder, project: meta.project, ...(meta.todoId !== undefined ? { todoId: meta.todoId } : {}) });
@@ -688,6 +747,7 @@ export function createVerifyHub(d: {
         d.ledger.recordEvent("cause_supported", { orderId: v.orderId, folder: meta.folder, data: { causeId, verificationId: id, project: meta.project } });
       }
     }
+    recordFindings(v, id, meta, cfg);
     d.ledger.recordEvent("verification_end", {
       orderId: v.orderId, folder: meta.folder,
       data: { id, project: meta.project, result: v.result, reason: v.reason, trigger: v.trigger, headSha: v.headSha, ...(meta.todoId !== undefined ? { todo: meta.todoId } : {}) },
