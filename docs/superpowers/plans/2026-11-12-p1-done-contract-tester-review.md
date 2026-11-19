@@ -48,7 +48,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** none.
 
 ### T2 — Ledger v33: review findings (A)
-- [ ] **Goal:** spec §4 table and methods; `VerifiedRow.verifyMode`.
+- [x] **Goal:** spec §4 table and methods; `VerifiedRow.verifyMode`.
 - **Owns:** `src/engine/ledger-migrations.ts`, `src/engine/ledger.ts`.
 - **Adds:** migration `{ version: 33, name: "review findings" }`; `recordReviewFindings`, `openFindings({ todoId? ,
   orderId })`, `resolveFindings([{ id, status, by, at }])`, `findingStats({ since, until, folder? })` → rows of
@@ -60,7 +60,7 @@ items do not count toward the "no items, no ready" rule.
 - **Size:** standard. **Depends:** v31 and v32 merged on `dev` (ADR-0114, P0). Do not renumber them.
 
 ### T3 — Types: tester kind, item fields, contract helpers (A, beside T1)
-- [ ] **Goal:** spec §4 item fields and §5 `acceptance.ts` functions.
+- [x] **Goal:** spec §4 item fields and §5 `acceptance.ts` functions.
 - **Owns:** `src/engine/verdict.ts` (`RequiredKind`/`EvidenceKind` + their arrays gain `"tester"`),
   `src/engine/acceptance.ts`, `src/engine/brief-sections.ts` (only `ACCEPTANCE_WHO["required-tester"]`).
 - **Adds:** `required-tester`; `origin`, `phase`, `addedAt`, `surface`, `visible`; `parseAcceptance` ctx

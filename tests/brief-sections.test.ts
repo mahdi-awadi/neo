@@ -187,3 +187,10 @@ test("AC 2.7.2: without bug the section equals W1's; stripEngineBlocks removes t
   expect(verificationSection(input)).not.toContain("Bug:");
   expect(stripEngineBlocks(`fix it\n\n${verificationSection({ ...base, bug })}`)).toBe("fix it");
 });
+
+test("W1 section unchanged without tester items; a tester item reads 'Neo's tester checks'", () => {
+  const without = verificationSection({ ...base, required: ["checks", "acceptance"], acceptance: [{ id: "a1", text: "it builds", kind: "required-auto" }] });
+  expect(without).toContain("a1 (Neo checks): it builds");
+  const withT = verificationSection({ ...base, required: ["checks", "acceptance"], acceptance: [{ id: "a1", text: "page loads", kind: "required-tester" }] });
+  expect(withT).toContain("a1 (Neo's tester checks): page loads");
+});

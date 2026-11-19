@@ -128,3 +128,91 @@ test("a21: ACCEPTANCE_GUIDE is short", () => {
   expect(ACCEPTANCE_GUIDE.length).toBeLessThanOrEqual(350);
   expect(ACCEPTANCE_GUIDE).toContain("required-auto");
 });
+
+// P1b T3 (ADR-0115 spec §4, §5, S7.1-S7.3)
+import { agreedRequired, codeEdited, mergeProposal } from "../src/engine/acceptance";
+
+describe("P1b contract helpers", () => {
+  const company: AcceptanceItem[] = [{ id: "a1", text: "co", kind: "required-human" }];
+  const w = (id: string, text: string, extra: Partial<AcceptanceItem> = {}): AcceptanceItem =>
+    ({ id, text, kind: "info", origin: "worker", phase: "agreed", addedAt: 1, ...extra });
+  const f = { now: 50, maxItems: 10 };
+  const prop = (...t: Array<[string, AcceptanceItem["kind"]]>): AcceptanceItem[] => t.map(([text, kind], i) => ({ id: `a${i + 1}`, text, kind }));
+
+  test("S7.1 worker set replaced before the edit, company items kept", () => {
+    const cur = [...company, w("a2", "old")];
+    const r = mergeProposal(cur, prop(["new one", "info"], ["new two", "required-human"]), { ...f, codeEdited: false });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.items.map((i) => [i.id, i.text, i.origin ?? "company"])).toEqual([["a1", "co", "company"], ["a2", "new one", "worker"], ["a3", "new two", "worker"]]);
+    expect(r.items.slice(1).every((i) => i.phase === "agreed" && i.addedAt === 50)).toBe(true);
+    expect(r.added).toEqual(["a2", "a3"]);
+  });
+
+  test("S7.2 after the edit only additions, marked late; removal, kind or text change refused", () => {
+    const cur = [...company, w("a2", "keep", { kind: "required-human" })];
+    const same = { ...f, codeEdited: true };
+    const ok = mergeProposal(cur, prop(["keep", "required-human"], ["extra", "info"]), same);
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.items.at(-1)).toMatchObject({ id: "a3", text: "extra", origin: "worker", phase: "late", addedAt: 50 });
+      expect(ok.items.slice(0, 2)).toEqual(cur);
+      expect(ok.added).toEqual(["a3"]);
+    }
+    expect(mergeProposal(cur, [], same).ok).toBe(false);
+    expect(mergeProposal(cur, prop(["keep", "info"]), same).ok).toBe(false);
+    expect(mergeProposal(cur, prop(["changed", "required-human"]), same).ok).toBe(false);
+  });
+
+  test("maxItems caps the merged list", () => {
+    const r = mergeProposal(company, prop(["a", "info"], ["b", "info"]), { now: 1, maxItems: 2, codeEdited: false });
+    expect(r.ok).toBe(false);
+  });
+
+  test("S7.3 codeEdited ignores docs and scratch, counts tests", () => {
+    const g = { docs: ["docs/**", "**/*.md"], scratch: [".neo/scratch/**"] };
+    expect(codeEdited([], g)).toBe(false);
+    expect(codeEdited(["docs/a.md", "README.md", ".neo/scratch/x.ts"], g)).toBe(false);
+    expect(codeEdited(["docs/a.md", "tests/a.test.ts"], g)).toBe(true);
+    expect(codeEdited(["src/a.ts"], g)).toBe(true);
+  });
+
+  test("tester item needs testerKinds; surface and visible only on tester items", () => {
+    const t = { text: "page shows title", kind: "required-tester", surface: "ui", visible: true };
+    expect(parseAcceptance([t], ctx).ok).toBe(false);
+    const ok = parseAcceptance([t], { ...ctx, testerKinds: true });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.items[0]).toEqual({ id: "a1", text: "page shows title", kind: "required-tester", surface: "ui", visible: true });
+    expect(parseAcceptance([{ text: "x", kind: "info", surface: "ui" }], { ...ctx, testerKinds: true }).ok).toBe(false);
+    expect(parseAcceptance([{ text: "x", kind: "info", visible: true }], { ...ctx, testerKinds: true }).ok).toBe(false);
+    expect(parseAcceptance([{ ...t, surface: "cli" }], { ...ctx, testerKinds: true }).ok).toBe(false);
+    expect(parseAcceptance([{ ...t, check: ["bun"] }], { ...ctx, testerKinds: true }).ok).toBe(false);
+  });
+
+  test("origin and firstId are applied to parsed items", () => {
+    const r = parseAcceptance([{ text: "x", kind: "info" }], { ...ctx, origin: "worker", firstId: 4 });
+    expect(r).toEqual({ ok: true, items: [{ id: "a4", text: "x", kind: "info", origin: "worker" }] });
+  });
+
+  test("old rows read as company + agreed", () => {
+    expect(agreedRequired([{ id: "a1", text: "t", kind: "required-human" }])).toBe(1);
+    const r = mergeProposal([{ id: "a1", text: "t", kind: "required-human" }], [], { ...f, codeEdited: false });
+    expect(r.ok && r.items).toEqual([{ id: "a1", text: "t", kind: "required-human" }]);
+  });
+
+  test("agreedRequired ignores info and late", () => {
+    expect(agreedRequired([
+      { id: "a1", text: "t", kind: "required-auto", check: ["bun"] },
+      { id: "a2", text: "t", kind: "required-tester" },
+      { id: "a3", text: "t", kind: "info" },
+      { id: "a4", text: "t", kind: "required-human", phase: "late" },
+    ])).toBe(2);
+  });
+
+  test("acceptanceState counts tester items with the engine items", () => {
+    const s = acceptanceState([{ id: "a1", text: "t", kind: "required-tester" }], {});
+    expect(s.complete).toBe(false);
+    expect(s.unmetAuto.map((i) => i.id)).toEqual(["a1"]);
+    expect(acceptanceState([{ id: "a1", text: "t", kind: "required-tester" }], { a1: { by: "engine", at: 1 } }).complete).toBe(true);
+  });
+});

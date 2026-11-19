@@ -82,6 +82,7 @@ function bugLines(i: VerificationSectionInput, bug: BugSectionInput): string[] {
 
 const ACCEPTANCE_WHO: Record<AcceptanceItem["kind"], string> = {
   "required-auto": "Neo checks",
+  "required-tester": "Neo's tester checks",
   "required-human": "the operator checks",
   info: "note",
 };

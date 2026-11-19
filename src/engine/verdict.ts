@@ -31,11 +31,11 @@ export const WORK_KINDS = ["feature", "bug", "chore", "docs", "ui", "migration",
 export type WorkKind = (typeof WORK_KINDS)[number];
 
 /** What a verification profile can require (§4.2). */
-export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance" | "reproduction" | "trailers";
-export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals" | "cause" | "reproduction" | "trailers";
+export type RequiredKind = "checks" | "review" | "captures" | "migration" | "contract" | "heldout" | "acceptance" | "reproduction" | "trailers" | "tester";
+export type EvidenceKind = "setup" | "check" | "acceptance" | "heldout" | "capture" | "migration" | "contract" | "review" | "signals" | "cause" | "reproduction" | "trailers" | "tester";
 
-const REQUIRED_KINDS: readonly string[] = ["checks", "review", "captures", "migration", "contract", "heldout", "acceptance", "reproduction", "trailers"];
-const EVIDENCE_KINDS: readonly string[] = ["setup", "check", "acceptance", "heldout", "capture", "migration", "contract", "review", "signals", "cause", "reproduction", "trailers"];
+const REQUIRED_KINDS: readonly string[] = ["checks", "review", "captures", "migration", "contract", "heldout", "acceptance", "reproduction", "trailers", "tester"];
+const EVIDENCE_KINDS: readonly string[] = ["setup", "check", "acceptance", "heldout", "capture", "migration", "contract", "review", "signals", "cause", "reproduction", "trailers", "tester"];
 export const isRequiredKind = (s: string): s is RequiredKind => REQUIRED_KINDS.includes(s);
 export const isEvidenceKind = (s: string): s is EvidenceKind => EVIDENCE_KINDS.includes(s);
 

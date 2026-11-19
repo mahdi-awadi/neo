@@ -175,3 +175,9 @@ describe("row 13 with reproduction evidence (W2 T1)", () => {
     expect(r?.reason).toBe(`1 checks passed at ${A.slice(0, 7)}`);
   });
 });
+
+test("tester is a required and an evidence kind", async () => {
+  const { isRequiredKind, isEvidenceKind } = await import("../src/engine/verdict");
+  expect(isRequiredKind("tester")).toBe(true);
+  expect(isEvidenceKind("tester")).toBe(true);
+});
