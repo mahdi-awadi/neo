@@ -23,6 +23,8 @@ import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
 import { normalizeTodoSubmission } from "./todo-admission";
+import { DEFAULT_GOAL_MODE_CFG, goalBrief, goalStep, type GoalModeCfg } from "./goal-mode";
+import { totalTokens } from "./session-runner";
 import { dispatchToProject, resolveProject, DESKS_DIR, planWaitTail, type DispatchDeps, type DispatchOpts, type ReplyMeta, type TodoEnd } from "./dispatch";
 import { lastCommitIn, uncommittedIn } from "./dispatch-report";
 import { raise } from "./attention";
@@ -103,6 +105,8 @@ export interface TodoQueueDeps {
   /** A todo ended done — finished, not handed on as a continuation (project notes resolve on it,
    *  ADR-0043). Contained: a throw here never breaks the queue. */
   onDone?: (todo: TodoRow) => void;
+  /** Goal mode's budget (plan v2 T.4, config `goalMode`); absent = the defaults. */
+  goalMode?: () => GoalModeCfg | undefined;
   /** Side lanes (ADR-0057), read live so a config reload applies. Absent = DEFAULT_LANES_CFG. */
   lanes?: () => LanesCfg;
   /** Held API waits (ADR-0060): `retry` on a running todo held in one ends the wait now. */
@@ -150,7 +154,8 @@ export interface TodoQueue {
       /** The change-set leg this todo carries (W6, ledger v25); engine callers only. One open todo per leg: a second submit
        *  answers with the open one and makes none. */
       changesetLegId?: number;
-      execution?: "auto" | "exclusive";
+      /** `goal` (plan v2 T.4): continue on a failed check until it passes or a `goalMode` budget ends. */
+      execution?: "auto" | "exclusive" | "goal";
     },
     deps: DispatchDeps,
     replyChat: number,
@@ -400,7 +405,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const next: NewTodo = { project: t.project, folder: t.folder, brief, team: t.team, workClass: t.workClass, createdBy: t.createdBy, cause: t.cause, lane: t.lane, laneKind: t.laneKind, summary: todoLabel(t), size: handoff ? "standard" : t.size, ...(t.sizeBy ? { sizeBy: t.sizeBy } : {}),
         // A PR round's continuation stays that round's: the lane finds its link, the round stays open (ADR-0097).
         ...(t.prLinkId !== undefined && t.prRound !== undefined ? { prLinkId: t.prLinkId, prRound: t.prRound, prCont: true } : {}),
-        execution: t.execution, workKind: t.workKind, acceptance: t.acceptance };
+        execution: t.execution, ...(t.goal ? { goal: true } : {}), workKind: t.workKind, acceptance: t.acceptance };
     const attempt = t.orderId ? attempts.get(t.orderId) : undefined;
     const c = ledger.continueTodo(t.id, {...next,summary:next.summary??summarizeBrief(next.brief)}, now(), attempt?.workspace);
     const provenance = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).find((e) => e.data?.id === t.id);
@@ -409,6 +414,19 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const sizeUp: SizeUp | undefined = handoff ? { from: "quick", to: "standard", rule: "handoff", at: now() } : t.sizeUp;
     if (sizeUp) ledger.updateTodo(c.id, { sizeUp });
     return ledger.todoById(c.id) ?? c;
+  };
+  /** Goal mode's budget (plan v2 T.4), read live; the default when the daemon gives none. */
+  const goalCfg = (): GoalModeCfg => q.goalMode?.() ?? DEFAULT_GOAL_MODE_CFG;
+  /** The round that just ended (runs in the continuation chain, this one included) and the chain's tokens. */
+  const goalChain = (t: TodoRow): { round: number; tokens: number } => {
+    let round = 0, tokens = 0;
+    const seen = new Set<number>();
+    for (let x: TodoRow | undefined = t; x && !seen.has(x.id); x = x.continuationOf === undefined ? undefined : ledger.todoById(x.continuationOf)) {
+      seen.add(x.id);
+      round++;
+      if (x.orderId) tokens += faults.guard("todo.goalTokens", () => totalTokens(ledger.orderTokens(x!.orderId!))) ?? 0;
+    }
+    return { round, tokens };
   };
   /** A line about a todo's run: a result-like line under the todo's own cause (its thread's ref). */
   const todoLine = (t: TodoRow): ReplyMeta => ({ kind: "result", folder: t.folder, ...(t.cause ? { cause: t.cause } : {}) });
@@ -825,7 +843,17 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       !decided && !cont && end.ok && t.lane === "main" && ledger.orderFacts(end.orderId).verifyMode === "enforce"
         ? ledger.openDecisionsForOrder(end.orderId).find((d) => !d.plan)
         : undefined;
-    if (parkedOn) {
+    // Goal mode (plan v2 T.4): a failed check continues as a fresh todo at the head, until a budget ends.
+    const goal = t.goal && raw.verdict
+      ? goalStep({ goal: true, verdict: raw.verdict, transient: !!cls?.transient, handedOff: !!cont, needsOperator: awaiting || !!parkedOn, ...goalChain(t) }, goalCfg())
+      : undefined;
+    const goalCont = goal?.kind === "continue" ? continuationOf(t, goalBrief(t.brief, goal.round, goalCfg().maxRounds, raw.verdict!)) : undefined;
+    if (goalCont && goal?.kind === "continue") {
+      ledger.moveTodo(goalCont.id, 1);
+      carryLinks(t.id, goalCont.id);
+      ledger.updateTodo(t.id, { status: "done", result: `goal round ${goal.round - 1}: check ${raw.verdict!.verdict} — ${end.summary} → continuing as #${goalCont.id}`, endedAt: now() });
+      ledger.recordEvent("todo_goal_continued", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, continuation: goalCont.id, round: goal.round, verdict: raw.verdict!.verdict }, cause: t.cause });
+    } else if (parkedOn) {
       ledger.updateTodo(t.id, { status: "waiting", waitingOn: parkedOn.id, result: `${end.summary} → waiting on the operator's answer`, endedAt: now() });
       ledger.recordEvent("todo_waiting_decision", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, decision: parkedOn.id }, cause: t.cause });
     } else if (awaiting) {
@@ -847,7 +875,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const gaveUp = cls?.transient ? `gave up after ${t.attempts + 1} attempts: ` : "";
       // One durable change: a crash cannot leave the failure recorded but release successors on boot.
       ledger.transaction(() => {
-        ledger.updateTodo(t.id, { status: "failed", result: `${gaveUp}${end.summary}`, endedAt: now(), retryAt: null, ...failure });
+        ledger.updateTodo(t.id, { status: "failed", result: `${goal?.kind === "stop" ? `${goal.why} ` : ""}${gaveUp}${end.summary}`, endedAt: now(), retryAt: null, ...failure });
         if (end.failure === SESSION_CONFLICT_FAILURE && !ledger.todoPaused(t.folder)) {
           ledger.setTodoPaused(t.folder, writerConflictPause(t.id), now());
         }
@@ -855,21 +883,28 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       });
     }
     // A finished run closes the earlier failed/retry todos of its thread and folder (ADR-0027 §6).
-    const closed = end.ok && !awaiting && !parkedOn && !cont && t.cause && t.createdBy !== "customer" ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
+    const closed = end.ok && !awaiting && !parkedOn && !cont && !goalCont && t.cause && t.createdBy !== "customer" ? ledger.closeSupersededTodos(t.cause.threadId, t.folder, t.id, now()) : [];
     if (closed.length) ledger.recordEvent("todo_superseded", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, closed }, cause: t.cause });
-    if (t.prLinkId !== undefined && !again && !cont && !parkedOn && !awaiting) onRoundEnd(t, end);
+    if (t.prLinkId !== undefined && !again && !cont && !goalCont && !parkedOn && !awaiting) onRoundEnd(t, end);
+    if (goal?.kind === "stop") {
+      ledger.recordEvent("todo_goal_stopped", { folder: t.folder, orderId: end.orderId, data: { project: t.project, id: t.id, why: goal.why }, cause: t.cause });
+      // The one alert that names the cause and the operator's action.
+      await (launcher() ?? l).deps.reply((launcher() ?? l).replyChat, `${t.project}: #${t.id} ${goal.why}`, t.project, "alert", todoLine(t));
+    }
     refresh(launcher()?.deps ?? l.deps, t.cause);
-    if (t.lane === "main" && !end.ok && !again && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
+    if (t.lane === "main" && !end.ok && !again && !goalCont && end.failure !== SESSION_CONFLICT_FAILURE && q.onFailure() === "pause" && queued(t.folder).length > 0) {
       ledger.setTodoPaused(t.folder, `#${t.id} failed`, now());
     }
     // A side lane never reports the folder's uncommitted files: they are the main task's work. A code
     // lane reports its own worktree instead, and its commits become a main-lane merge todo (ADR-0057).
     if (t.lane === "side") return finishSide(t, end, again, l);
     const privateAttempt=attempts.get(raw.orderId)?.workspace;
-    const left = cont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t);
+    const left = cont || goalCont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t);
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`
+        : goalCont && goal?.kind === "continue"
+        ? `${t.project}: #${t.id} check ${raw.verdict!.verdict} — goal round ${goal.round}, continuing as #${goalCont.id}`
         : parkedOn
           ? `${t.project}: #${t.id} waiting on your answer (decision #${parkedOn.id.slice(0, 8)})`
           : awaiting

@@ -156,6 +156,15 @@ describe("work kind and acceptance on dispatch / todo add (spec §7.4)", () => {
     expect(d.submitted[1]).toMatchObject({ workKind: "bug" });
     expect(d.submitted[1]!.acceptance).toBeUndefined();
   });
+  test("plan v2 T.4: goal: true on dispatch / todo add reaches the queue as execution goal; absent = none", async () => {
+    const { dispatch, todo, d } = tools();
+    await dispatch.handler({ project: "p", task: "x", goal: true }, {});
+    await todo.handler({ action: "add", project: "p", task: "y", goal: true }, {});
+    await todo.handler({ action: "add", project: "p", task: "z" }, {});
+    expect(d.submitted[0]).toMatchObject({ execution: "goal" });
+    expect(d.submitted[1]).toMatchObject({ execution: "goal" });
+    expect(d.submitted[2]!.execution).toBeUndefined();
+  });
   test("1.9.7 mode off: items are stored and the reply says they are not checked", async () => {
     const { dispatch, d } = tools("off");
     const r = text(await dispatch.handler({ project: "p", task: "x", acceptance: [{ kind: "info", text: "looks fine" }] }, {}));

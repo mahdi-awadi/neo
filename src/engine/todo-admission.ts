@@ -10,7 +10,8 @@ import type { WorkKind } from './verdict';
 import type { AcceptanceItem } from './acceptance';
 
 export interface TodoSubmission {
-  execution?: "auto" | "exclusive";
+  /** `goal` (plan v2 T.4) is stored as the todo's `goal` flag, not as `execution`; never for customer work. */
+  execution?: "auto" | "exclusive" | "goal";
   project: string; workClass: WorkClass; team?: 'frontend-backend'; lane?: 'side' | 'queue'; kind?: LaneKind;
   size?: OrderSize; operatorSize?: OrderSize; engineSize?: OrderSize;
   workKind?: WorkKind; acceptance?: AcceptanceItem[]; incidentId?: number; prLinkId?: number; prRound?: number; changesetLegId?: number;
@@ -23,8 +24,10 @@ export function normalizeTodoSubmission(p: TodoSubmission, deps: AdmissionDeps, 
   const sized = resolveSize({ chosen: p.size, override: p.operatorSize, engine: p.engineSize,
     ...(sideKind ? { side: sideKind } : {}), ...(forced ? { forced } : {}) }, deps.sizes ?? DEFAULT_SIZES_CFG);
   const sizeFields = { size: sized.size, sizeBy: sized.by };
-  const verifyFields: Pick<NewTodo, 'workKind' | 'acceptance' | 'incidentId' | 'prLinkId' | 'prRound' | 'changesetLegId' | 'execution'> = {
-    ...(p.execution ? { execution: p.execution } : {}),
+  const verifyFields: Pick<NewTodo, 'workKind' | 'acceptance' | 'incidentId' | 'prLinkId' | 'prRound' | 'changesetLegId' | 'execution' | 'goal'> = {
+    ...(p.execution && p.execution !== 'goal' ? { execution: p.execution } : {}),
+    // Goal mode keeps a run going on its own: own work only, never a customer's todo.
+    ...(p.execution === 'goal' && !customer ? { goal: true } : {}),
     ...(p.workKind ? { workKind: p.workKind } : {}), ...(p.acceptance?.length ? { acceptance: p.acceptance } : {}),
     ...(p.incidentId !== undefined ? { incidentId: p.incidentId } : {}),
     ...(p.prLinkId !== undefined && p.prRound !== undefined ? { prLinkId: p.prLinkId, prRound: p.prRound } : {}),

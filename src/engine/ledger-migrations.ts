@@ -1098,6 +1098,11 @@ export const MIGRATIONS: Migration[] = [
     db.run("CREATE INDEX idx_review_findings_scope ON review_findings (todo_id, order_id, status)");
     db.run("CREATE INDEX idx_review_findings_created ON review_findings (created_at, profile)");
   } },
+  // Plan v2 T.4: goal mode. A separate column: `execution` keeps its CHECK (auto/exclusive) and its meaning
+  // (queue exclusivity), so a goal todo can still be exclusive.
+  { version: 34, name: "todo goal mode", up(db) {
+    db.run("ALTER TABLE project_todos ADD COLUMN goal INTEGER");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */
