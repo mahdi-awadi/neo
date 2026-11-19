@@ -6,7 +6,7 @@ import { startLimitTimer, timerMs } from "./limits";
 import { encodeCwd } from "./encode-cwd";
 import { CLAUDE_TIER_MODELS } from "./model-resolver";
 import type { IntegrationGap } from "./producers/restart";
-import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { Order, SessionInfo, Provider } from "../types";
@@ -1090,16 +1090,54 @@ export function handoffFailureBlock(
   return { blocked: limit > 0 && failures >= limit, failures, ...(lastAt !== undefined ? { lastAt } : {}), windowMs };
 }
 
+/** A required handoff accepts only a note this turn wrote. A worker that finds its complete note already saved may
+ *  rightly write nothing ("nothing has changed"), and then every try fails (prod-ops #1435, 2026-11-19). So the old
+ *  note moves to `<note>.prev` first: the worker reads it there and must write a fresh one. `settle` keeps the new
+ *  note on success and puts the old one back on failure. */
+function setNoteAside(folder: string): { prev?: string; settle: (ok: boolean) => void } {
+  const path = neoNotePath(folder);
+  const prev = `${path}.prev`;
+  try {
+    if (!existsSync(path)) return { settle: () => {} };
+    renameSync(path, prev);
+  } catch {
+    return { settle: () => {} };
+  }
+  return {
+    prev,
+    settle: (ok) => {
+      try {
+        if (ok) rmSync(prev, { force: true });
+        else renameSync(prev, path);
+      } catch {}
+    },
+  };
+}
+
 async function handoffTurnThenComplete(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps): Promise<boolean> {
+  const aside = deps.requireContinuity ? setNoteAside(session.order.folder) : { settle: () => {} };
+  let ok = false;
+  try {
+    ok = await handoffTurn(session, cfg, deps, aside.prev);
+    return ok;
+  } finally {
+    aside.settle(ok);
+  }
+}
+
+async function handoffTurn(session: SessionInfo, cfg: ContextPolicyCfg, deps: HandoffDeps, prevNote: string | undefined): Promise<boolean> {
   const now = deps.now ?? (() => Date.now());
   const sig = measureContext(session.order.folder, session.sdkSessionId, { facts: journalFacts(deps.ledger), windowTokensByModel: contextWindows(deps.ledger, cfg.windowTokensByModel, session.sdkSessionId), now });
   const before = noteStamp(session.order.folder);
+  const prevLine = prevNote
+    ? `\n\nYour previous note is at ${prevNote}; read it if it helps. Write the file again in full even if nothing changed: Neo accepts only a note written in this turn.`
+    : "";
   const order: Order = {
     id: crypto.randomUUID(),
     source: "neo",
     folder: session.order.folder,
     // A guarded turn is denied every instruction/memory write (ADR-0094): it must not be asked to save memory.
-    task: deps.runDeps?.instructionFiles ? handoffPrompt(session.order.folder) : FACTS_LINE + "\n\n" + handoffPrompt(session.order.folder),
+    task: (deps.runDeps?.instructionFiles ? handoffPrompt(session.order.folder) : FACTS_LINE + "\n\n" + handoffPrompt(session.order.folder)) + prevLine,
     chatId: session.order.chatId,
     createdAt: now(),
   };
