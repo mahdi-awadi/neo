@@ -1,5 +1,7 @@
 import type { QueueMainWorkspace, MainClaim, QueueAdmissionFacts } from "./queue-main-workspace";
-import type { TodoAttempt } from "./main-workspace-types";
+import { bestOfNPlan, runBestOfN, type AttemptFacts } from "./best-of-n";
+import { attemptFactsFor, siblingTodo, type BestOfNQueueSeam } from "./best-of-n-queue";
+import type { FinalizationResult, TodoAttempt } from "./main-workspace-types";
 import type { PreparedMainWorkspace } from "./main-workspace";
 import { applyTodoVerdictEffects, settleTodoVerifyItems, raiseTodoAcceptance, raiseTodoVerifyFailure } from "./todo-verdict-effects";
 import { isReverifyEligible } from "./reverify-eligibility";
@@ -117,6 +119,8 @@ export interface TodoQueueDeps {
   /** The `pr` config (ADR-0097), read live: `reactions.forkOwner` decides whether a PR-lane round forks the owner's
    *  session. Absent = DEFAULT_PR_CFG. */
   pr?: () => PrCfg;
+  /** Best of N (plan v2 Q.4, ADR-0120), read live at each launch. Absent or off = every order runs once. */
+  bestOfN?: () => BestOfNQueueSeam | undefined;
 }
 
 export interface TodoQueue {
@@ -544,8 +548,139 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }, { todo: t.id });
   };
 
+  // ---- Best of N (plan v2 Q.4, ADR-0120) ----
+  // An eligible execution todo runs as N attempts: the original row is attempt 1, each other attempt is a sibling row
+  // (`bestOf`) with its own W8 worktree. Each attempt runs and is verified as usual, but its end and its workspace
+  // finalization wait for the pick: only the kept attempt is finished (one set of todo effects) and may import; every
+  // other attempt is cancelled and its worktree removed through W8's discard. Off: `forkBestOfN` returns at once.
+  interface GroupMember { ended(end: TodoEnd): void; finalized(captured: TodoAttempt, result: FinalizationResult): void }
+  interface GroupAttempt { claim: MainClaim; prepared: PreparedMainWorkspace; member?: GroupMember }
+  interface Sibling { t: TodoRow; claim: MainClaim; prepared?: PreparedMainWorkspace }
+  const cancelSibling = (row: TodoRow, text: string): void => {
+    const cur = ledger.todoById(row.id);
+    if (cur && (cur.status === "queued" || cur.status === "running" || cur.status === "retry")) ledger.updateTodo(row.id, { status: "cancelled", endedAt: now(), result: text });
+    settleWait(row);
+  };
+  /** The sibling attempts of `t`, claimed and prepared, or undefined to run once (the reason is one event). */
+  const forkBestOfN = async (t: TodoRow, l: TodoLauncher): Promise<{ siblings: Sibling[]; siblingWaitMs: number } | undefined> => {
+    const seam = q.bestOfN?.();
+    if (!seam?.cfg.enabled || !q.mainWorkspace || t.bestOf !== undefined) return undefined;
+    const once = (reason: string): undefined => {
+      ledger.recordEvent("todo_best_of_n_once", { folder: t.folder, data: { project: t.project, id: t.id, reason }, cause: t.cause });
+      return undefined;
+    };
+    const f = faults.guard("todo.bestOfNFacts", () => seam.facts(t), { todo: t.id });
+    if (!f) return once("a fact could not be read");
+    const plan = bestOfNPlan(seam.cfg, { ...f, slots: { configured: f.configuredSlots, placeable: f.configuredSlots } });
+    if (plan.n < 2) return once(plan.reason);
+    // The extra attempts are background work: a held background (the interactive reserve, a cooldown) runs it once.
+    const hold = holdReason(l.deps, "background", now());
+    if (hold) return once(`background work is held: ${hold}`);
+    const siblings: Sibling[] = [];
+    const undo = async (reason: string): Promise<undefined> => {
+      for (const s of siblings) { cancelSibling(s.t, `best of N: not run — ${reason}`); await q.mainWorkspace!.refused(s.claim); }
+      return once(reason);
+    };
+    for (let k = 2; k <= plan.n; k++) {
+      const row = ledger.addTodo(siblingTodo(t, t.brief, k, plan.n), now());
+      // No await between the row and its claim: the release loop skips a row that is preparing.
+      const c = q.mainWorkspace.claim(row, admissionHolds(row, l), () => admissionHolds(row, l));
+      if ("wait" in c || c.placement !== "worktree") {
+        cancelSibling(row, "best of N: not run — W8 could not place this attempt");
+        if (!("wait" in c)) await q.mainWorkspace.refused(c);
+        return undo(`W8 cannot place ${plan.n} worktrees (${"wait" in c ? c.wait : "canonical placement"})`);
+      }
+      siblings.push({ t: row, claim: c });
+    }
+    for (const s of siblings) {
+      const p = await q.mainWorkspace.prepare(s.claim);
+      if (!p || "wait" in p) return undo(`W8 could not prepare attempt #${s.t.id} (${p ? p.wait : "canonical placement"})`);
+      s.prepared = p;
+    }
+    ledger.recordEvent("todo_best_of_n_fork", { folder: t.folder, data: { project: t.project, id: t.id, n: plan.n, reason: plan.reason, attempts: [t.id, ...siblings.map((s) => s.t.id)] }, cause: t.cause });
+    return { siblings, siblingWaitMs: seam.cfg.siblingWaitMs };
+  };
+  /** Run the attempts, pick one through `runBestOfN`, finish the kept one and discard the rest. Returns attempt 1's
+   *  launch outcome at once; the pick happens in the background when the attempts end. */
+  const runGroup = async (t: TodoRow, l: TodoLauncher, quiet: boolean, first: GroupAttempt, fork: { siblings: Sibling[]; siblingWaitMs: number }): Promise<LaunchOutcome> => {
+    type Slot = { i: number; t: TodoRow; claim: MainClaim; prepared: PreparedMainWorkspace; end?: TodoEnd;
+      fin?: { captured: TodoAttempt; result: FinalizationResult }; role?: "keep" | "discard"; settled?: boolean;
+      resolve(f: AttemptFacts): void; reject(e: unknown): void; done: Promise<AttemptFacts> };
+    const slot = (i: number, row: TodoRow, claim: MainClaim, prepared: PreparedMainWorkspace): Slot => {
+      const s = { i, t: row, claim, prepared } as Slot;
+      s.done = new Promise<AttemptFacts>((res, rej) => { s.resolve = res; s.reject = rej; });
+      return s;
+    };
+    const slots = [slot(1, t, first.claim, first.prepared), ...fork.siblings.map((x, k) => slot(k + 2, x.t, x.claim, x.prepared!))];
+    const settle = async (s: Slot): Promise<void> => {
+      if (s.settled || !s.fin || !s.role) return;
+      s.settled = true;
+      const { captured, result } = s.fin, end = s.end;
+      if (s.role === "keep") {
+        // The kept attempt's end gets today's full effects, once (finish reads its own row by the order id).
+        if (end) await finish(end, l);
+        else if (ledger.todoById(s.t.id)?.status === "running") ledger.updateTodo(s.t.id, { status: "failed", endedAt: now(), result: "best of N: no attempt reported an end" });
+        await q.mainWorkspace!.finalized(captured, result, { success: end?.ok === true,
+          verified: ledger.todoById(captured.todoId)?.status === "done" && ["ready", "no_change_needed"].includes(end?.verdict?.verdict ?? ledger.orderFacts(captured.orderId).verdict ?? ""), headSha: end?.workspace?.headSha });
+      } else {
+        live.delete(captured.orderId);
+        await q.mainWorkspace!.finalized(captured, result, { success: false, verified: false, discard: true });
+      }
+      await q.onFinalized?.();
+      await pumpAll();
+    };
+    const member = (s: Slot): GroupMember => ({
+      ended: (end) => { s.end = end; },
+      finalized: (captured, result) => {
+        s.fin = { captured, result };
+        if (s.role) void settle(s).catch((e) => faults.report("todo.bestOfNSettle", e, { todo: s.t.id }));
+        else s.resolve(attemptFactsFor(ledger, s.i, captured.orderId, s.end));
+      },
+    });
+    const outcome = await launch(t, l, quiet, { ...first, member: member(slots[0]!) });
+    if (outcome.kind !== "run") {
+      for (const s of slots.slice(1)) { cancelSibling(s.t, "best of N: not run — attempt 1 did not start"); await q.mainWorkspace!.refused(s.claim); }
+      return outcome;
+    }
+    const n = slots.length;
+    void runBestOfN(n, {
+      start: (i) => {
+        const s = slots[i - 1]!;
+        if (i > 1) void launch(s.t, l, true, { claim: s.claim, prepared: s.prepared, member: member(s) })
+          .then((o) => { if (o.kind !== "run") s.reject(new Error(o.kind === "refused" ? o.reason : o.kind)); }, (e) => s.reject(e));
+        return { done: s.done, abort: () => { const id = ledger.todoById(s.t.id)?.orderId; if (id) void registry.getControl(id)?.interrupt(); } };
+      },
+      keep: async (i) => {
+        const s = slots[i - 1]!;
+        s.role = "keep";
+        // A sibling kept: it becomes the order's todo. The original row's links (plan, notes, legs) move to it.
+        if (i > 1) { ledger.updateTodo(s.t.id, { bestOf: null }); carryLinks(t.id, s.t.id); }
+        await settle(s);
+      },
+      discard: async (i) => {
+        const s = slots[i - 1]!;
+        s.role = "discard";
+        const kept = slots.find((x) => x.role === "keep");
+        cancelSibling(s.t, `best of ${n}: discarded — attempt ${kept?.i ?? "?"}${kept ? ` (#${kept.t.id})` : ""} was kept`);
+        await settle(s);
+      },
+      alert: (text) => void faults.guard("todo.bestOfNAlert", () => l.deps.reply(l.replyChat, `${t.project}: #${t.id} ${text}`, t.project, "alert"), { todo: t.id }),
+    }, { siblingWaitMs: fork.siblingWaitMs }).then((r) => {
+      ledger.recordEvent("todo_best_of_n_picked", { folder: t.folder, data: { project: t.project, id: t.id, winner: slots[r.winner - 1]!.t.id, attempt: r.winner, reason: r.reason, facts: r.facts }, cause: t.cause });
+    }).catch((e) => faults.report("todo.bestOfN", e, { todo: t.id }));
+    return outcome;
+  };
+
   /** Start one todo through dispatchToProject, recording what happened on the row. */
-  const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean): Promise<LaunchOutcome> => {
+  const launch = async (t: TodoRow, l: TodoLauncher, quiet: boolean, pre?: GroupAttempt): Promise<LaunchOutcome> => {
+    // A best-of-N sibling row is started only by its live group (ADR-0120). Found on its own (after a restart, or its
+    // group already ended), it is cancelled: it never runs, and so never lands, alone.
+    if (t.bestOf !== undefined && !pre) {
+      ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: `best of N: attempt of #${t.bestOf} without its group (an engine restart); not run` });
+      ledger.recordEvent("todo_best_of_n_orphan", { folder: t.folder, data: { project: t.project, id: t.id, of: t.bestOf }, cause: t.cause });
+      settleWait(t);
+      return { kind: "refused", reason: "best_of_n_orphan", text: "Not started: a best-of-N attempt without its group." };
+    }
     // The origin check (ADR-0093): a customer todo starts only with the customer launcher, any other todo
     // never with it. Checked here, the one launch point, so no caller can get it wrong.
     if ((t.createdBy === "customer") !== (l.replyChat === CUSTOMER_CHAT)) {
@@ -574,9 +709,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     }
     // Durable private ancestry never falls through to the canonical serial launcher on reboot.
     if(t.lane==='main' && !q.mainWorkspace && ledger.mainWorkspaceForTodo(t.id))return {kind:'refused',reason:'main_workspace_unavailable',text:'Not started: the owned workspace adapter is unavailable.'};
-    let claim: MainClaim | undefined;
-    let prepared: PreparedMainWorkspace | undefined;
-    if(t.lane==='main' && q.mainWorkspace) {
+    let claim: MainClaim | undefined = pre?.claim;
+    let prepared: PreparedMainWorkspace | undefined = pre?.prepared;
+    if(t.lane==='main' && q.mainWorkspace && !pre) {
       const claimed=q.mainWorkspace.claim(t,admissionHolds(t,l),()=>admissionHolds(t,l));
       if('wait' in claimed)return {kind:'refused',reason:claimed.wait,text:`Not started: ${claimed.wait}.`};
       claim=claimed;
@@ -588,6 +723,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         const check=q.mainWorkspace.recheck(claim);
         if(freshHold || check) { await q.mainWorkspace.refused(claim);return refusedWait(t,freshHold??check!.wait,`Not started: ${freshHold??check!.wait}.`); }
       } catch(e) {await q.mainWorkspace.refused(claim);throw e;}
+      // Best of N (ADR-0120): only a prepared worktree attempt forks. Off: `forkBestOfN` reads nothing more.
+      if(claim.placement==='worktree' && prepared) {
+        const siblings=await forkBestOfN(t,l);
+        if(siblings)return runGroup(t,l,quiet,{claim,prepared},siblings);
+      }
     }
     waitsNoted.delete(t.id);
     let outcome: "run" | "delivered" | undefined;
@@ -647,12 +787,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         resultNote: (ok, failure, size) => nextNote(ledger.todoById(t.id) ?? t, ok, failure, size),
         onEnd: (end) => {
           if(captured && (end.orderId!==captured.orderId || ledger.todoById(captured.todoId)?.orderId!==captured.orderId || ledger.todoById(captured.todoId)?.status!=="running"))return;
+          // A best-of-N attempt's end waits for the pick: only the kept attempt is finished (ADR-0120).
+          if(pre?.member){pre.member.ended(end);return;}
           if(requiresFinalization && captured)ends.set(captured.orderId,end);
           return finish(end, l);
         },
         ...(requiresFinalization ? {onFinalized:async (attempt:TodoAttempt,result:import('./main-workspace-types').FinalizationResult)=>{
           if(!captured || attempt.orderId!==captured.orderId || attempt.todoId!==captured.todoId
             || attempt.workspace?.generation!==captured.workspace?.generation)return;
+          if(pre?.member){attempts.delete(attempt.orderId);pre.member.finalized(captured,result);return;}
           const end=ends.get(attempt.orderId);
           if(claim)await q.mainWorkspace!.finalized(captured,result,{success:end?.ok===true,
             verified:ledger.todoById(attempt.todoId)?.status==='done' && ['ready','no_change_needed'].includes(end?.verdict?.verdict??ledger.orderFacts(attempt.orderId).verdict??''),headSha:end?.workspace?.headSha});
@@ -660,7 +803,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           ends.delete(attempt.orderId);attempts.delete(attempt.orderId);
           await q.onFinalized?.();await pumpAll();
         }} : {}),
-        onHandoff: ({ orderId, next, note, size }) => afterHandoff(orderId, next, note, size),
+        // A best-of-N attempt queues no continuation of its own: the kept attempt's end carries any (ADR-0120).
+        onHandoff: pre?.member ? undefined : ({ orderId, next, note, size }) => afterHandoff(orderId, next, note, size),
         // ADR-0072: the row follows the order's size — a move up, or a brief that went out big (fail closed).
         onSizeUp: (up) => { if(!captured || (ledger.todoById(t.id)?.orderId===captured.orderId && ledger.todoById(t.id)?.status==='running')) ledger.updateTodo(t.id, { size: up.to, sizeUp: up }); },
         onSizeForced: (why) => {
@@ -726,6 +870,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         refresh(l.deps, next.cause);
         continue;
       }
+      if (r.reason === "best_of_n_orphan") continue;
       if (r.reason === "not_found") {
         ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
         settleWait(next);

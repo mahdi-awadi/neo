@@ -12,8 +12,8 @@
  *   counts as crashed, and one still running `siblingWaitMs` after the first ended is aborted and discarded with ONE
  *   alert that names the cause and the action (plan v2 §3 rule 2).
  *
- * Not wired into the todo queue yet: W8's worktree execution is dormant (no workspace is attached to the queue
- * admission), so `slots.placeable` is never 2 on a live build and every order runs once. See ADR-0120.
+ * The todo queue runs it (`todo-queue.ts` `forkBestOfN`/`runGroup`, ADR-0120 amendment 2). The daemon does not yet
+ * pass the queue's `bestOfN` seam or attach W8 resources, so on a live build every order still runs once.
  */
 import type { OrderSize, SizeRules, SizeUp } from "./order-size";
 import { riskRulesHit } from "./order-size";

@@ -1,7 +1,7 @@
 # Best of N only for risky big orders
 
 **Status:** accepted for build (plan v2 track Q, step Q.4, 2026-11-19). Built as a tested core on branch `track-q`.
-Off by default (`bestOfN.enabled: false`). **Not wired to the todo queue**: see "What is built".
+Off by default (`bestOfN.enabled: false`). Wired in the todo queue (amendment 2); not yet composed in the daemon.
 Plan: `docs/superpowers/plans/2026-11-19-neo-beyond-claude-code-and-hermes.md` §5 Q.4.
 Related: ADR-0072 (order sizes and risk rules), ADR-0109 (W8 main slots and owned worktrees), ADR-0113 (P0 pace
 signal), ADR-0115 (verdict, review vote, `review_findings`), ADR-0114 (golden set and replay).
@@ -52,9 +52,7 @@ signal), ADR-0115 (verdict, review vote, `review_findings`), ADR-0114 (golden se
   seam: start, keep, discard, alert). Tests: `tests/best-of-n.test.ts` (eligibility, pick, crash, a sibling that never
   ends, a failed discard).
 - Config `bestOfN` (`src/engine/proof-cfg.ts`, `docs/CONFIG.md`).
-- **Not built:** the todo-queue wiring (two sibling attempts of one execution todo, their W8 claims, the verdict per
-  attempt). It waits for W8's worktree execution to be live. Until then `slots.placeable` is never `n`, so every
-  order runs once even with the knob on.
+- Queue wiring: see amendment 2. Not built: the daemon composition (the `bestOfN` seam and W8 resources).
 
 ## Amendment 1 (2026-11-19): a tie-break that can decide
 
@@ -68,6 +66,40 @@ had zero kept findings, so attempt 1 won every tie. `pickAttempt` now continues 
 A signal decides only when both attempts measured it; an absent value is skipped, never guessed. A full tie still
 goes to attempt 1. Findings stay first: fewer tokens never beats fewer blockers. Rejected: cost in USD (it follows
 the model price, not the work) and wall time (it follows the host load).
+
+## Amendment 2 (2026-11-19): wired in the todo queue
+
+The queue (`todo-queue.ts`, `best-of-n-queue.ts`) now runs best of N through W8's own admission. Off is today's path:
+with no `bestOfN` seam, or `enabled` false, the queue reads nothing more (test: same todo rows, events and workspace
+states as a queue built without the seam).
+
+1. **Fork.** After the execution todo's own W8 claim is a prepared *worktree* (never canonical), the queue reads the
+   seam's facts and `bestOfNPlan`. When it says `n`, the queue adds `n - 1` sibling todo rows (ledger v35 `best_of`
+   = the original todo; same brief, size, checks; work class `background`) and claims and prepares a worktree for
+   each through the same admission. A held background (reserve, cooldown), a claim that waits or comes back
+   canonical, or a failed prepare cancels the siblings and runs the order once, with one `todo_best_of_n_once` event.
+   W8 keys a worktree by its root todo, so each attempt is its own row: two attempts never share a folder.
+2. **Run.** Each attempt is an ordinary dispatch in its own worktree and is verified as usual. Its end and its
+   workspace finalization are held for the pick; no attempt queues a handoff continuation of its own.
+3. **Pick.** `runBestOfN` waits (with `siblingWaitMs`) and `pickAttempt` decides from the measured facts
+   (`attemptFactsFor`: verdict and verification from the end or the order's recorded outcome, kept findings, tokens).
+4. **Keep.** The kept attempt's end goes through today's `finish` once (all todo effects), then W8 settles it with
+   its real outcome, so only it can import. A kept sibling becomes an ordinary todo (`best_of` cleared) and takes the
+   original row's links (plan, notes, legs).
+5. **Discard.** Every other attempt's todo is cancelled ("discarded — attempt k was kept") and W8 settles it with
+   `discard`: the new `MainCheckout.discard` removes a finalized checkout that was never imported, under the same
+   canonical lock and root lease as `remove`, after a check that no canonical ref exists. This replaces decision 4's
+   "no delete code": a loser is removed, not kept. A checkout without `discard`, or a discard that fails, keeps the
+   loser (retained or quarantined, with W8's attention item).
+6. **Restart.** A sibling row found without its live group (after a restart) is cancelled, never run alone
+   (`todo_best_of_n_orphan`). Its worktree is recovered by W8 as any other and never imported.
+
+**Not done yet:** the daemon does not pass the `bestOfN` seam, and it does not attach W8 workspace resources
+(`attachWorkspace`; its boot facts say git, Docker and the sealed profile are unavailable). Until both exist every order
+runs once. The seam needs: the verify mode per project, the P0 pace signal, the risk hits (`riskHitsBeforeLaunch`
+with the approved plan's paths, which no reader extracts yet), and `parallelSlots`. Changed lines are not measured
+per attempt yet, so that tie-break is skipped until a reader exists. The operator alert text is English only, as the
+queue's other alerts.
 
 ## Rejected
 

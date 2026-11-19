@@ -110,13 +110,13 @@ import {join} from 'node:path';
 import type {DispatchDeps} from '../src/engine/dispatch';
 import type {RunResult} from '../src/engine/session-runner';
 const turn=()=>new Promise<void>(r=>setTimeout(r,5));
-function queueFixture(f:ReturnType<typeof controllerFixture>,reply:DispatchDeps['reply']=()=>{}){
+function queueFixture(f:ReturnType<typeof controllerFixture>,reply:DispatchDeps['reply']=()=>{},extra:Partial<import('../src/engine/todo-queue').TodoQueueDeps>={}){
  const root=mkdtempSync('/tmp/neo-queue-workspace-');mkdirSync(join(root,'p'));
  const deps:DispatchDeps={ledger:f.ledger,registry:f.registry,meter:createMeter({windowBudgetUsd:100,reservePct:.2}),trust:openTrustStore(':memory:'),reply,askApproval:async()=> 'deny',workRoot:root};
  const runs:Array<{done:(value:RunResult)=>void;orderId:string}>=[];
  const queue=createTodoQueue({ledger:f.ledger,registry:f.registry,onFailure:()=> 'continue',mainWorkspace:f.controller,uncommitted:()=>[],dispatchOpts:{start:((order:any,handlers:any,deps:any)=>{
   let done!:(r:RunResult)=>void;let active=true;const promise=new Promise<RunResult>(r=>done=value=>{active=false;if(value.sessionId)handlers.onEvent?.('worker_context_launch',{sdkSessionId:value.sessionId,provider:deps.provider??'subscription',model:deps.model,effort:deps.effort,orderSize:deps.orderSize,contextTokens:deps.contextTokens});r(value);});runs.push({done,orderId:order.id});return {followUp(){},queued:()=>0,active:()=>active,closed:()=>false,close(){},interrupt:async()=>{},done:promise};
- }) as never},onFinalized:async()=>{finalized++;}});
+ }) as never},onFinalized:async()=>{finalized++;},...extra});
  let finalized=0;queue.setLauncher(()=>({deps,replyChat:1}));
  return {root,deps,queue,runs,finalized:()=>finalized,cleanup:()=>rmSync(root,{recursive:true,force:true})};
 }
@@ -408,4 +408,127 @@ test('host binding validates persisted identity and actual side/customer/PR/repl
  const f=controllerFixture(),pr=f.controller.claimHost('/p',{hostCap:4,lane:'pr'});if('wait'in pr)throw Error(pr.wait);
  const order={id:'side-only',folder:'/isolated',task:'x',source:'neo' as const,chatId:1,createdAt:1};f.ledger.recordOrder(order);f.registry.add(order,1,{lane:{kind:'code',projectFolder:'/p'}});expect(f.controller.bindHost(pr,order.id)).toBe(false);
  const customer=f.controller.claimHost('/p',{hostCap:4,lane:'customer'});if('wait'in customer)throw Error(customer.wait);expect(f.controller.bindHost(customer,order.id)).toBe(false);
+});
+
+// ---- Plan v2 Q.4 (ADR-0120): best of N through the real queue, real admission and two W8 worktrees ----
+import {DEFAULT_BEST_OF_N} from '../src/engine/best-of-n';
+import type {BestOfNQueueSeam} from '../src/engine/best-of-n-queue';
+const riskyBig=():BestOfNQueueSeam['facts']=>()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:{ok:true,reason:'on pace'},configuredSlots:2});
+function landingCheckout(f:ReturnType<typeof controllerFixture>){
+ const imports:number[]=[],discards:number[]=[];
+ f.workspace.checkout.inspect=async w=>({kind:'ready',headSha:w.baseSha,dirty:false});
+ f.workspace.checkout.importResult=async(attempt,head)=>{imports.push(attempt.todoId);
+  if(!f.ledger.beginWorkspaceImport(attempt,null,head,20)||!f.ledger.completeWorkspaceImport(attempt,head,21))return {ok:false,reason:'ledger'};return {ok:true,headSha:head};};
+ f.workspace.checkout.remove=async(_w,_head,settle)=>settle('released')?{kind:'removed'}:{kind:'unavailable'};
+ f.workspace.checkout.discard=async(w,settle)=>{discards.push(w.currentTodoId);return settle('released')?{kind:'removed'}:{kind:'unavailable'};};
+ // What each attempt's settlement was told. Only an outcome with verified true may import (W8, settleMainWorkspace).
+ const outcomes:Array<[number,import('../src/engine/main-workspace').MainWorkspaceOutcome]>=[];
+ const fin=f.controller.finalized;f.controller.finalized=async(a,r,o)=>{outcomes.push([a.todoId,o]);return fin(a,r,o);};
+ return {imports,discards,outcomes};
+}
+/** Neo's check, faked at the ledger: the order's recorded outcome says `verdict`, with a stored verification. */
+function checkSays(f:ReturnType<typeof controllerFixture>,verdicts:Map<string,'ready'|'failed'>){
+ const record=f.ledger.recordOutcome.bind(f.ledger);
+ f.ledger.recordOutcome=(orderId,status,summary,at)=>{record(orderId,status,summary,at);const v=verdicts.get(orderId);if(!v)return;
+  const t=f.ledger.todoByOrder(orderId)!;
+  const id=f.ledger.recordVerification({orderId,folder:t.folder,project:t.project,todoId:t.id,trigger:'settle',workKind:'feature',required:['review'],headSha:'a'.repeat(40),envId:'e',result:v==='ready'?'pass':'fail',reason:'fixture',evidence:[],findings:[],startedAt:1,endedAt:2});
+  f.ledger.setOrderEnd(orderId,{verdict:v,verificationId:id});};
+}
+const settled=async(q:{finalized():number},n:number)=>{for(let i=0;i<80&&q.finalized()<n;i++)await turn();};
+
+test('Q.4: an eligible order runs two attempts in two worktrees; the verified sibling lands alone, attempt 1 is discarded and removed',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+ try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
+ await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big'},q.deps,1);
+ for(let i=0;i<40&&q.runs.length<2;i++)await turn();
+ expect(q.runs).toHaveLength(2);
+ const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
+ expect(two!.bestOf).toBe(one!.id);expect(one!.bestOf).toBeUndefined();expect(two!.workClass).toBe('background');expect(two!.brief).toBe(one!.brief);
+ const running=f.ledger.listMainWorkspaces({states:['running']});
+ expect(running).toHaveLength(2);expect(new Set(running.map(w=>w.path)).size).toBe(2); // never two attempts in one folder
+ expect(f.ledger.listEvents({kind:'todo_best_of_n_fork',limit:10})).toHaveLength(1);
+ verdicts.set(q.runs[0]!.orderId,'failed');verdicts.set(q.runs[1]!.orderId,'ready');
+ q.runs[0]!.done({ok:true,sessionId:'attempt-one',summary:'one done',costUsd:0});
+ for(let i=0;i<20;i++)await turn();
+ // Attempt 1 ended, but nothing is finished or settled before its sibling ends.
+ expect(f.ledger.todoById(one!.id)?.status).toBe('running');expect(land.imports).toEqual([]);expect(land.discards).toEqual([]);
+ q.runs[1]!.done({ok:true,sessionId:'attempt-two',summary:'two done',costUsd:0});
+ await settled(q,2);
+ // Exactly one attempt is settled as verified (the one W8 may import); the other is discarded and removed, never imported.
+ expect(land.outcomes).toEqual([[two!.id,{success:true,verified:true,headSha:'a'.repeat(40)}],[one!.id,{success:false,verified:false,discard:true}]]);
+ expect(land.discards).toEqual([one!.id]);expect(land.imports).not.toContain(one!.id);
+ expect(f.ledger.mainWorkspaceForTodo(one!.id)).toMatchObject({state:'released'});expect(f.ledger.mainWorkspaceForTodo(one!.id)?.importedSha).toBeUndefined();
+ // The fixture runtime has no private verification consumer (finalization 'not_required'), so W8 keeps the kept
+ // attempt retained here instead of importing it; with Neo's check composed the same outcome imports (main-workspace.test).
+ expect(f.ledger.mainWorkspaceForTodo(two!.id)?.state).toBe('retained');
+ expect(f.ledger.todoById(two!.id)).toMatchObject({status:'done'});expect(f.ledger.todoById(two!.id)?.bestOf).toBeUndefined();
+ expect(f.ledger.todoById(one!.id)?.status).toBe('cancelled');expect(f.ledger.todoById(one!.id)?.result).toContain(`attempt 2 (#${two!.id}) was kept`);
+ const picked=f.ledger.listEvents({kind:'todo_best_of_n_picked',limit:10});expect(picked).toHaveLength(1);expect(picked[0]!.data).toMatchObject({id:one!.id,winner:two!.id,attempt:2,reason:'only attempt 2 was verified'});
+ expect(f.ledger.listPendingTodoFinalizations(10)).toHaveLength(0);
+ }finally{q.cleanup();}
+});
+
+test('Q.4: two verified attempts: attempt 1 kept on a full tie, it lands, the sibling is discarded',async()=>{
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+ try{installFixtureRuntime(f,q);const land=landingCheckout(f),verdicts=new Map<string,'ready'|'failed'>();checkSays(f,verdicts);
+ await q.queue.submit({project:'p',brief:'move money',workClass:'background',size:'big'},q.deps,1);
+ for(let i=0;i<40&&q.runs.length<2;i++)await turn();expect(q.runs).toHaveLength(2);
+ const [one,two]=q.runs.map(r=>f.ledger.todoByOrder(r.orderId)!);
+ for(const r of q.runs)verdicts.set(r.orderId,'ready');
+ q.runs[1]!.done({ok:true,sessionId:'b',summary:'b',costUsd:0});q.runs[0]!.done({ok:true,sessionId:'a',summary:'a',costUsd:0});
+ await settled(q,2);
+ expect(land.outcomes.map(([id,o])=>[id,o.verified,o.discard??false])).toEqual([[one!.id,true,false],[two!.id,false,true]]);
+ expect(land.discards).toEqual([two!.id]);expect(f.ledger.mainWorkspaceForTodo(two!.id)?.state).toBe('released');
+ expect(f.ledger.todoById(one!.id)?.status).toBe('done');expect(f.ledger.todoById(two!.id)?.status).toBe('cancelled');
+ }finally{q.cleanup();}
+});
+
+test('Q.4: off (absent seam, or enabled false) is the same single run: no sibling, no best-of-N event, same rows',async()=>{
+ const shape=async(extra:Partial<import('../src/engine/todo-queue').TodoQueueDeps>)=>{
+  const f=controllerFixture(),q=queueFixture(f,()=>{},extra);
+  try{installFixtureRuntime(f,q);landingCheckout(f);
+  let reads=0;const seam=extra.bestOfN;if(seam)extra.bestOfN=()=>{reads++;return seam();};
+  await q.queue.submit({project:'p',brief:'change the login check',workClass:'background',size:'big'},q.deps,1);
+  for(let i=0;i<20;i++)await turn();
+  const runs=q.runs.length;q.runs[0]?.done({ok:true,sessionId:'only',summary:'done',costUsd:0});await settled(q,1);
+  const strip=(r:any)=>{const {createdAt,startedAt,endedAt,orderId,folder,...rest}=r;return rest;};
+  return {runs,reads,todos:f.ledger.listTodos({}).map(strip),events:f.ledger.listEvents({limit:1000}).map(e=>e.kind).filter(k=>k.startsWith('todo_')).sort(),
+   workspaces:f.ledger.listMainWorkspaces({states:['reserved','running','finalizing','retained','released','quarantined']}).map(w=>w.state)};
+  }finally{q.cleanup();}
+ };
+ const absent=await shape({}),off=await shape({bestOfN:()=>({cfg:DEFAULT_BEST_OF_N,facts:()=>{throw Error('read while off');}})});
+ expect(absent.runs).toBe(1);expect(off.runs).toBe(1);
+ const {reads:_a,...a}=absent,{reads:_o,...o}=off;expect(o).toEqual(a);
+ expect(a.events.some(k=>k.includes('best_of_n'))).toBe(false);
+});
+
+test('Q.4: on but not eligible (or W8 cannot place two) runs once and says why in one event',async()=>{
+ for(const [facts,why] of [[()=>({size:'standard',verifyMode:'enforce',riskHits:['auth'],pace:{ok:true,reason:'x'},configuredSlots:2}),'not a big order'],
+   [()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:{ok:false,reason:'behind'},configuredSlots:2}),'not on pace: behind'],
+   [()=>({size:'big',verifyMode:'enforce',riskHits:['auth'],pace:undefined,configuredSlots:2}),'the weekly pace is unknown']] as const){
+  const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:facts as never})});
+  try{installFixtureRuntime(f,q);
+  await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big'},q.deps,1);for(let i=0;i<20;i++)await turn();
+  expect(q.runs).toHaveLength(1);expect(f.ledger.listTodos({}).some(t=>t.bestOf!==undefined)).toBe(false);
+  expect(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason).toBe(why);
+  }finally{q.cleanup();}
+ }
+ // W8 has one slot left: the sibling claim waits, its row is cancelled, the order runs once.
+ const f=controllerFixture(),q=queueFixture(f,()=>{},{bestOfN:()=>({cfg:{...DEFAULT_BEST_OF_N,enabled:true},facts:riskyBig()})});
+ try{installFixtureRuntime(f,q);f.hostCap(1);
+ await q.queue.submit({project:'p',brief:'x',workClass:'background',size:'big'},q.deps,1);for(let i=0;i<20;i++)await turn();
+ expect(q.runs).toHaveLength(1);const sib=f.ledger.listTodos({}).find(t=>t.bestOf!==undefined);expect(sib?.status).toBe('cancelled');
+ expect(String(f.ledger.listEvents({kind:'todo_best_of_n_once',limit:10})[0]?.data?.reason)).toContain('W8 cannot place 2 worktrees');
+ }finally{q.cleanup();}
+});
+
+test('Q.4: a sibling row found without its group (after a restart) is cancelled, never run alone',async()=>{
+ const f=controllerFixture(),q=queueFixture(f);try{installFixtureRuntime(f,q);
+ const folder=join(q.root,'p');const t=f.ledger.addTodo({project:'p',folder,brief:'x',workClass:'background',createdBy:'company',size:'big'},1);
+ f.ledger.updateTodo(t.id,{status:'cancelled'});
+ const sib=f.ledger.addTodo({project:'p',folder,brief:'x',workClass:'background',createdBy:'company',size:'big',bestOf:t.id},2);
+ await q.queue.pump();for(let i=0;i<10;i++)await turn();
+ expect(q.runs).toHaveLength(0);expect(f.ledger.todoById(sib.id)?.status).toBe('cancelled');
+ expect(f.ledger.listEvents({kind:'todo_best_of_n_orphan',limit:10})).toHaveLength(1);
+ }finally{q.cleanup();}
 });
