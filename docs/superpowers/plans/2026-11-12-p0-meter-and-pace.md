@@ -184,7 +184,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T5, T7. Size: standard.
 
 ### T11 — The direct guard hook script (quick) · reload: no (read on each call); install is the operator's
-- [ ] Goal: step 0.6 (spec §5 0.6, A11). The knob is off by default; Neo installs nothing.
+- [x] Goal: step 0.6 (spec §5 0.6, A11). The knob is off by default; Neo installs nothing.
 - Owns: `tools/usage/direct-guard.ts` (new), `tests/direct-guard.test.ts`.
 - Adds: `decideDirectGuard(input: { env: Record<string, string | undefined>; cfg: UsageCfg["directGuard"]; hook: unknown;
   contextTokens: () => number | undefined }): { deny?: string }` (pure) and the `main` that reads stdin, the config
