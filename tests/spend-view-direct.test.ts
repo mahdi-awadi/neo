@@ -1,0 +1,59 @@
+// P0 T8 (ADR-0113 §5 0.3, A6): the spend view with direct rows: cache figures leave them out, the split and the pace.
+import { expect, test } from "bun:test";
+import { openLedger, type SpendInput } from "../src/engine/ledger";
+import { createSpendBook } from "../src/engine/spend-book";
+import { spendView } from "../src/engine/dashboard";
+import type { Reading } from "../src/engine/spend";
+import type { Pace } from "../src/engine/pace";
+
+const NOW = Date.parse("2026-11-17T12:00:00Z");
+const R = NOW / 1000 + 3 * 86_400;
+const rd = (input: number, cacheRead = 0): Reading => ({ input, output: 0, cacheRead, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} });
+const row = (o: Partial<SpendInput>): SpendInput => ({
+  at: NOW - 1000, provider: "claude", sdkSessionId: "s", runKey: "r", seq: 1, rule: "fresh", source: "dispatch", workClass: "background",
+  spent: rd(20, 80), booked: rd(20, 80), streamed: false, apiCalls: 1, subagentCalls: 0, w7dReset: R, ...o,
+});
+const limits = [{ rateLimitType: "seven_day", resetsAt: R, utilization: 0.5 }];
+
+function rig() {
+  const ledger = openLedger(":memory:");
+  const book = createSpendBook({ ledger, limits: () => [], now: () => NOW });
+  return { ledger, book };
+}
+const view = (b: ReturnType<typeof rig>, pace?: Pace[]) => spendView({ book: b.book, limits, now: NOW, days: 7, ...(pace ? { pace } : {}) });
+
+test("cache shares ignore direct rows (A6)", () => {
+  const r = rig();
+  r.ledger.bookSpend(row({}));
+  r.ledger.bookSpend(row({ runKey: "d", sdkSessionId: "direct:d", source: "direct", workClass: "interactive", agentKind: "main", spent: rd(1, 9000), booked: rd(1, 9000) }));
+  expect(view(r)!.cache!.readShare).toBeCloseTo(0.8, 5);
+});
+
+test("split gives Neo and direct parts and top three run keys", () => {
+  const r = rig();
+  r.ledger.bookSpend(row({ spent: rd(100), booked: rd(100) }));
+  for (const [k, n, kind] of [["direct:a", 500, "main"], ["direct:b", 900, "fork"], ["direct:c", 300, "main"], ["direct:d", 100, "main"]] as const) {
+    r.ledger.bookSpend(row({ runKey: k, sdkSessionId: k, source: "direct", workClass: "interactive", agentKind: kind, project: "eticket-v3", spent: rd(n), booked: rd(n) }));
+  }
+  const v = view(r)!;
+  expect(v.split).toBeDefined();
+  expect(v.split!.neo).toBe(100);
+  expect(v.split!.direct).toBe(1800);
+  expect(v.split!.top.map((t) => t.runKey)).toEqual(["direct:b", "direct:a", "direct:c"]);
+  expect(v.split!.top[0]).toMatchObject({ total: 900, forkTotal: 900, source: "direct", project: "eticket-v3" });
+});
+
+test("no split without direct rows", () => {
+  const r = rig();
+  r.ledger.bookSpend(row({}));
+  expect(view(r)!.split).toBeUndefined();
+});
+
+test("pace in the view only when a share is known", () => {
+  const r = rig();
+  r.ledger.bookSpend(row({}));
+  const p: Pace = { type: "seven_day", share: 0.58, resetsAt: R, sampledAt: NOW, elapsed: 0.5, daysLeft: 2.4, gained24h: 0.18, projected: 1.012 };
+  expect(view(r, [p])!.pace).toEqual([p]);
+  expect(view(r, [])!.pace).toBeUndefined();
+  expect(view(r)!.pace).toBeUndefined();
+});

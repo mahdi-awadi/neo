@@ -115,6 +115,8 @@ export interface DeployMetrics {
 export interface SpendStats {
   /** Journal tokens (input + output + cache read + cache write); with `--corrected`, plus the old `dispatch_end` tokens booked again. */
   tokens: number;
+  /** Tokens of direct sessions (the operator's own Claude Code, ADR-0113): kept out of `tokens`, the shares and the cache figures. */
+  directTokens: number;
   /** Each work class's and each source's share of `tokens` (0..1); empty with no tokens. */
   spendShare: { byClass: Record<string, number>; bySource: Record<string, number> };
   /** Cache-read tokens / (input + cache read + cache write) over the journal rows. */
@@ -258,6 +260,7 @@ const HOUR_MS = 3_600_000;
 
 interface SpendAcc {
   tokens: number;
+  directTokens: number;
   byClass: Map<string, number>;
   bySource: Map<string, number>;
   cacheRead: number;
@@ -268,12 +271,13 @@ interface SpendAcc {
   minutes: number;
   solved: number;
 }
-const newSpendAcc = (): SpendAcc => ({ tokens: 0, byClass: new Map(), bySource: new Map(), cacheRead: 0, inputSide: 0, freshRead: 0, freshSide: 0, freshCarrier: new Map(), minutes: 0, solved: 0 });
+const newSpendAcc = (): SpendAcc => ({ tokens: 0, directTokens: 0, byClass: new Map(), bySource: new Map(), cacheRead: 0, inputSide: 0, freshRead: 0, freshSide: 0, freshCarrier: new Map(), minutes: 0, solved: 0 });
 const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
 function finishSpend(a: SpendAcc): SpendStats {
   const share = (m: Map<string, number>) => Object.fromEntries([...m].sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => [k, v / a.tokens]));
   return {
     tokens: a.tokens,
+    directTokens: a.directTokens,
     spendShare: a.tokens > 0 ? { byClass: share(a.byClass), bySource: share(a.bySource) } : { byClass: {}, bySource: {} },
     cacheReadShare: ratio(a.cacheRead, a.inputSide),
     freshStartCacheShare: ratio(a.freshRead, a.freshSide),
@@ -330,6 +334,10 @@ function spendOf(db: Database, since: number, until: number, corrected: boolean)
     )
     .all(since, until) as Array<{ at: number; work_class: string; source: string; input: number; cache_read: number; cache_write: number; total: number; first_call: string | null; carrier: string | null }>;
   for (const r of rows) {
+    if (r.source === "direct") {
+      bump(r.at, (a) => (a.directTokens += r.total));
+      continue;
+    }
     bump(r.at, (a) => {
       a.tokens += r.total;
       a.byClass.set(r.work_class, (a.byClass.get(r.work_class) ?? 0) + r.total);

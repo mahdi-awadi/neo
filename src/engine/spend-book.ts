@@ -25,7 +25,7 @@ export function ledgerRateLimitSink(ledger: Pick<Ledger, "recordEvent">): RateLi
 /** The ledger methods the book uses. */
 export type SpendLedger = Pick<
   Ledger,
-  "bookSpend" | "bookedTotal" | "spendSums" | "freshByCarrier" | "costUsdIn" | "orderTokens" | "sessionFacts"
+  "bookSpend" | "bookedTotal" | "spendSums" | "spendTop" | "freshByCarrier" | "costUsdIn" | "orderTokens" | "sessionFacts"
 >;
 
 /** What the journal knows about one session's context (spec §3.4): the one type lives in the context meter. */
@@ -51,7 +51,10 @@ export interface WindowSpend {
 
 export interface SpendBook extends SpendSink {
   costUsdIn(since: number, until: number): number;
-  window(q: { since: number; until: number; folder?: string }): WindowSpend;
+  /** `excludeSources` leaves those sources out (the cache figures leave out `direct`: they are Neo's own). */
+  window(q: { since: number; until: number; folder?: string }, opts?: { excludeSources?: readonly string[] }): WindowSpend;
+  /** The `n` biggest run keys of a 7-day limit window (a direct session and its helpers share one), by tokens. */
+  topRuns(resetsAt: number, n: number): Array<{ runKey: string; source: string; project?: string; total: number; forkTotal: number }>;
   /** `resetsAt` (epoch seconds) of the window; an unknown or past reset for `five_hour` falls back to the last 5 hours. */
   inLimitWindow(type: "five_hour" | "seven_day", resetsAt: number): WindowSpend;
   /** First calls of fresh queries by the order's carrier and by source (spec §5.5). */
@@ -172,7 +175,8 @@ export function createSpendBook(d: {
     },
     failing: () => failures >= holdAfter,
     costUsdIn: (since, until) => ledger.costUsdIn(since, until),
-    window: (q) => sumGroups(ledger.spendSums(q)),
+    window: (q, opts) => sumGroups(ledger.spendSums(q, opts)),
+    topRuns: (resetsAt, n) => ledger.spendTop({ limitWindow: "seven_day", resetsAt }, n),
     freshByCarrier: (since, until) => ledger.freshByCarrier(since, until),
     inLimitWindow(type, resetsAt) {
       if (type === "five_hour" && !(resetsAt > d.now() / 1000)) {

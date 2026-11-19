@@ -20,7 +20,8 @@ import type { Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import type { NeoConfig } from "../config";
 import { utilizationShare, type UsageMeter, type RateLimitInfo } from "./usage";
-import { spendView, type SpendView, type SpendViewBook, type SpendWindowView } from "./dashboard";
+import type { Pace } from "./pace";
+import { paceView, spendView, type SpendView, type SpendViewBook, type SpendWindowView } from "./dashboard";
 import { SPEND_DEFAULTS } from "./efficiency-cfg";
 import type { TrustStore } from "./trust";
 import type { Inbox } from "./inbox";
@@ -106,7 +107,7 @@ export interface CommandDeps {
   requestReload?: () => void;
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
-  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections">>;
+  cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
   /** The per-project todo queues (for /todo, ADR-0008). Absent → /todo says it is unavailable. */
   todo?: TodoQueue;
   /** The toolchain updater (for /updates, ADR-0009). Absent → /updates says it is unavailable. */
@@ -1250,7 +1251,7 @@ function renderRateLine(r: RateLimitInfo): string {
 function renderUsage(usage: UsageMeter | undefined, now: number, ledger?: Ledger, verify?: VerifyCfg, deps?: CommandDeps): string {
   const spend = deps?.spendBook && usage
     ? faults.guard("usage.spend", () =>
-        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince }),
+        spendView({ book: deps.spendBook!, days: deps.cfg?.spend?.viewDays ?? SPEND_DEFAULTS.viewDays, limits: usage.snapshot(now).rateLimits, now, ledger, windowGuard: deps.cfg?.spend?.windowGuard, since: deps.spendSince, pace: ledger ? paceView({ ledger, limits: usage.snapshot(now).rateLimits, cfg: deps.cfg?.usage, now }) : [] }),
       )
     : undefined;
   const base = renderMeter(usage, now, spend);
@@ -1275,19 +1276,42 @@ function prUsageLines(m: PrMetrics): string[] {
 
 const pct = (part: number, whole: number): string => ltrIsolate(`${whole > 0 ? Math.round((part / whole) * 100) : 0}%`);
 
-/** The "Neo in this window" lines (spec 11.1): the total, the class split, then the sources. */
+/** The "this window" lines (spec 11.1): the total, the class split, then the sources. */
 function spendWindowLines(w: SpendWindowView): string[] {
   const head = w.lastFiveHours
-    ? "Neo in the last 5 hours (no 5-hour sample yet)"
-    : w.type === "seven_day" ? "Neo in this 7-day window" : "Neo in this 5-hour window";
+    ? "The last 5 hours (no 5-hour sample yet)"
+    : w.type === "seven_day" ? "This 7-day window" : "This 5-hour window";
   const lines = [`${head}: ${ltrIsolate(formatTokens(w.total))} tokens · background ${pct(w.background, w.total)} · interactive ${pct(w.interactive, w.total)}`];
   if (w.sources.length) lines.push("  " + w.sources.map((x) => `${x.source} ${pct(x.total, w.total)}`).join(" · "));
   return lines;
 }
 
+/** The window's name in a pace line: `week`, `5 hours`, or the model's week (`fable week`). */
+function paceName(type: string): string {
+  if (type === "five_hour") return "5 hours";
+  if (type.startsWith("model:")) return `${type.slice(6)} week`;
+  return type === "seven_day" ? "week" : type.replace(/^seven_day_?/, "") + " week";
+}
+
+/** One pace line per window: `week 58% used (2.4 days left) · +18% in 24 h · 101% at reset if the last 24 h repeat`. */
+function paceLine(p: Pace): string {
+  const pc = (n: number): string => ltrIsolate(`${Math.round(n * 100)}%`);
+  const parts = [`${paceName(p.type)} ${pc(p.share)} used (${ltrIsolate(p.daysLeft)} days left)`];
+  if (p.gained24h !== undefined) parts.push(`${ltrIsolate(`${p.gained24h >= 0 ? "+" : "-"}${Math.abs(Math.round(p.gained24h * 100))}%`)} in 24 h`);
+  if (p.projected !== undefined) parts.push(`${pc(p.projected)} at reset if the last 24 h repeat`);
+  return parts.join(" · ");
+}
+
+/** The split line: `this week: Neo workers 34% · direct 66% · top: eticket-v3 fork 795M · …`. */
+function splitLine(s: NonNullable<SpendView["split"]>): string {
+  const all = s.neo + s.direct;
+  const top = s.top.map((t) => `${t.project ?? t.runKey.replace(/^direct:/, "")}${t.forkTotal > 0 ? " fork" : ""} ${ltrIsolate(formatTokens(t.total))}`);
+  return `this week: Neo workers ${pct(s.neo, all)} · direct ${pct(s.direct, all)}${top.length ? ` · top: ${top.join(" · ")}` : ""}`;
+}
+
 /** The spend, cache and guard lines; a part with no data adds no line. */
 function spendLines(v: SpendView): string[] {
-  const lines = v.windows.flatMap(spendWindowLines);
+  const lines = [...(v.pace ?? []).map(paceLine), ...(v.split ? [splitLine(v.split)] : []), ...v.windows.flatMap(spendWindowLines)];
   if (v.cache?.readShare !== undefined) {
     const fresh = v.cache.freshShare !== undefined ? ` · fresh starts ${ltrIsolate(Math.round(v.cache.freshShare * 100) + "%")} from cache (${ltrIsolate(v.cache.freshStarts)} starts, ${ltrIsolate(v.cache.days)} days)` : "";
     lines.push(`cache: ${ltrIsolate(Math.round(v.cache.readShare * 100) + "%")} of input read from cache${fresh}`);

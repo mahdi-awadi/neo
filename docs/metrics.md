@@ -36,6 +36,7 @@ Metrics are in tokens and window share, never dollars.
 count a resumed session's running total again, so they can be too high. Per UTC day and in total:
 
 - `tokens`: the sum of journal `total` (input + output + cache read + cache write).
+- `directTokens`: tokens of direct sessions (source `direct`, booked by `tools/usage/meter.ts`, ADR-0113). `tokens`, the shares and the cache figures leave them out, so they stay Neo-only.
 - `spendShare`: each work class's and each source's part of `tokens`, 0 to 1.
 - `cacheReadShare`: cache-read tokens divided by the input side (input + cache read + cache write).
 - `freshStartCacheShare`: the same share over the first call of fresh queries only (rows with a `first_call`).

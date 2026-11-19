@@ -138,7 +138,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T2, T4, T6. Size: standard.
 
 ### T8 — Pace line and split in `/usage`, views and metrics (standard) · reload: yes
-- [ ] Goal: step 0.3 views (spec §5 0.3) for Telegram and the dashboard data; Neo-only figures stay Neo-only (A6).
+- [x] Goal: step 0.3 views (spec §5 0.3) for Telegram and the dashboard data; Neo-only figures stay Neo-only (A6).
 - Owns: `src/engine/dashboard.ts`, `src/engine/spend-book.ts`, `src/engine/commands.ts`, `tools/metrics-snapshot.ts`,
   `docs/metrics.md`, `tests/spend-view-direct.test.ts`, `tests/commands-usage-pace.test.ts`.
 - Adds: `SpendView.pace?: Pace[]`, `SpendView.split?: { neo: number; direct: number; top: Array<{ runKey; project?;

@@ -135,8 +135,8 @@ describe("pace hold text (P0 fix 3)", () => {
   const iso = ltrIsolate(new Date(R * 1000).toISOString());
 
   test("the catalogue has the pace hold text in en and ar", async () => {
-    const en = (await import("../src/frontends/web/locales/en/console.json")).default as { usage: Record<string, string> };
-    const ar = (await import("../src/frontends/web/locales/ar/console.json")).default as { usage: Record<string, string> };
+    const en = (await import("../src/frontends/web/locales/en/console.json")).default as unknown as { usage: Record<string, string> };
+    const ar = (await import("../src/frontends/web/locales/ar/console.json")).default as unknown as { usage: Record<string, string> };
     expect(en.usage.paceHold).toContain("{{share}}");
     expect(ar.usage.paceHold).toMatch(/[؀-ۿ]/);
     for (const slot of ["{{type}}", "{{share}}", "{{elapsed}}", "{{resets}}"]) expect(ar.usage.paceHold).toContain(slot);

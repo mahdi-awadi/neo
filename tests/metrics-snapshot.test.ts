@@ -597,3 +597,18 @@ test("S.5 the text carries the change-set lines and --json is the same data", ()
   expect(text).toContain("leg failure by role");
   expect(JSON.parse(JSON.stringify(s)).changesets).toEqual(s.changesets);
 });
+
+test("P0 T8: metrics tokens leave out direct and directTokens has them (A6)", () => {
+  const { ledger, db } = spendFixture();
+  const before = metricsSnapshot(db, SINCE, NOW).spend!;
+  const r: Reading = { input: 700, output: 0, cacheRead: 9000, cacheCreation: 0, write1h: 0, write5m: 0, costUsd: 0, byModel: {} };
+  ledger.bookSpend({ at: D1 + 2000, provider: "claude", sdkSessionId: "direct:x", runKey: "direct:x", seq: 1, rule: "metered", source: "direct", workClass: "interactive", spent: r, booked: r, streamed: false, apiCalls: 1, subagentCalls: 0 });
+  const s = metricsSnapshot(db, SINCE, NOW).spend!;
+  expect(s.total.tokens).toBe(before.total.tokens);
+  expect(s.total.spendShare).toEqual(before.total.spendShare);
+  expect(s.total.cacheReadShare).toBe(before.total.cacheReadShare);
+  expect(s.days[0]!.tokens).toBe(before.days[0]!.tokens);
+  expect(s.total.directTokens).toBe(9700);
+  expect(s.days[0]!.directTokens).toBe(9700);
+  expect(before.total.directTokens).toBe(0);
+});

@@ -555,7 +555,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         registry: opts.engine.registry,
         ledger: opts.engine.ledger,
         usage: opts.usage,
-        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays } : {}),
+        ...(opts.efficiency?.spendBook ? { spendBook: opts.efficiency.spendBook, windowGuard: opts.engine.cfg.spend?.windowGuard, spendViewDays: opts.engine.cfg.spend?.viewDays, usageCfg: opts.engine.cfg.usage } : {}),
         ...(opts.efficiency?.spendSince !== undefined ? { spendSince: opts.efficiency.spendSince } : {}),
         chatId: opts.chatId,
         reposRoot: opts.engine.cfg.workRoot, // scan the operator's configured project root

@@ -1046,9 +1046,9 @@ test("U.1 /usage shows the spend, cache, guard and since lines as LTR isolates, 
   const ledger = openLedger(":memory:");
   const d = { ...deps({ usage, ledger }), spendBook: fakeBook({ seven: winOf(), five: winOf({ total: 3_100_000, byClass: { interactive: 930_000, background: 2_170_000 }, bySource: { dispatch: 3_100_000 }, lastFiveHours: true }) }), spendSince: Date.UTC(2026, 10, 7), cfg: { providers: { ownWork: "claude", customerWork: "gemini" }, spend: { windowGuard: "observe" } } as never };
   const out = handleCommand("/usage", 1, d)!.text;
-  expect(out).toContain(`Neo in this 7-day window: ${isoNum("41.2M")} tokens · background ${isoNum("63%")} · interactive ${isoNum("37%")}`);
+  expect(out).toContain(`This 7-day window: ${isoNum("41.2M")} tokens · background ${isoNum("63%")} · interactive ${isoNum("37%")}`);
   expect(out).toContain(`dispatch ${isoNum("52%")} · project ${isoNum("31%")} · loop ${isoNum("7%")}`);
-  expect(out).toContain(`Neo in the last 5 hours (no 5-hour sample yet): ${isoNum("3.1M")} tokens`);
+  expect(out).toContain(`The last 5 hours (no 5-hour sample yet): ${isoNum("3.1M")} tokens`);
   expect(out).toContain(`cache: ${isoNum("92%")} of input read from cache · fresh starts ${isoNum("58%")} from cache (${isoNum("40")} starts, ${isoNum("7")} days)`);
   expect(out).toContain(`window guard: observe — would have held ${isoNum("0")} times in ${isoNum("7")} days`);
   expect(out).toContain(`measured on this host (Claude Code transcripts, each response once): hourly`);
