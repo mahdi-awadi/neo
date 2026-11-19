@@ -49,7 +49,8 @@ import type { BootRow } from "./engine/ledger";
 import { openLedger, LEDGER_PATH } from "./engine/ledger";
 import { openAdminStore } from "./engine/admin";
 import { createRegistry } from "./engine/registry";
-import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots } from "./engine/governor";
+import { DEFAULT_GOVERNOR_CFG, setBisectGuard, setHeldOutRoots, setSkillInstallGuard } from "./engine/governor";
+import { DEFAULT_INSTRUCTION_FILES_CFG } from "./engine/instruction-files";
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
@@ -480,6 +481,8 @@ async function main(): Promise<void> {
     contracts: hubContractsOf({ ledger, registry: projectRegistry, git: csGit, contracts: contractsCfg }),
   });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
+  // Skill and plugin installs ask the operator on every run (plan v2 S.4); the lists live in governor.instructionFiles.
+  faults.guard("governor.skillInstalls", () => setSkillInstallGuard(cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG));
   faults.guard("verify.bootSweep", () => sweepVerifyRoots([verifyHub.cfg().worktreeRoot, verifyHub.heldOutRoots()[1]!], gitWrite));
   // The prod rule set (W5, ADR-0095): off unless `policy.prodRules` or `neoEnv`; recompiled by each `/rules` change.
   const policyBoot = bootPolicy({ cfg, ledger, registry: projectRegistry, dataDir: join(process.cwd(), "data"), now: Date.now });

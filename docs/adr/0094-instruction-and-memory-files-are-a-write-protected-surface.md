@@ -64,3 +64,26 @@ write protection there, and no change on the operator's own paths.
 - Rollback without code: `governor.instructionFiles.enabled: false` and a reload.
 - No ledger migration, no preamble change. Built after todo #1194 and ADR-0092. Not live until the operator's reload
   (ADR-0054).
+
+## Amendment (2026-11-19, plan v2 S.4): skills stay local or signed
+
+A skill or plugin runs with the operator's rights in every later session, and public skill hubs have shipped
+malicious skills. So an install is not left to the autonomous-path rule above:
+
+- **What counts.** A write under a `governor.instructionFiles.skillDirs` folder (default `.claude/skills` and
+  `.claude/plugins`, anywhere: a project, `~/.claude/skills`, `~/.claude/plugins`), through the shared write reader
+  (`writeItemsOf`); an unpack into one (`git clone` destination, a git write in a repository there, `unzip -d`,
+  `tar -x -C`, `wget -P`, `curl -O`); and an installer command (`claude plugin install|add|update|enable`,
+  `claude plugin marketplace add|update`, `skills add|install|update`, also through `npx`, `bunx`, `pnpm dlx`,
+  `npm exec`). Reading or running an installed skill (`python ~/.claude/skills/x/run.py`) is not an install.
+- **Where.** On every governed run, the operator's own sessions and interactive dispatches included. The rule is a
+  module setting of the governor (`setSkillInstallGuard`, set at boot), not the run's `instructionFiles` guard: that
+  guard also fences every escalation of a run and drives the end-of-run check, which an operator run must not get.
+- **Verdict.** A fenced escalation that names the install: an approval card that project trust never approves. The
+  strictest of it and the other rules wins, so a loop still gets the plain deny of this ADR, and another escalation
+  of the same command (a `git push`) is shown on the same card. A reader that throws asks.
+- **Switch.** `instructionFiles.enabled: false` turns it off with the rest; `skillDirs: []` turns off only this rule.
+  There is no separate on/off knob: the plan's goal is that an install is never silently allowed.
+
+Rejected: a keyword regex on the command (a skill script run would ask every time); signing or a hub allowlist now
+(no signer exists yet; the card is the gate until one does).

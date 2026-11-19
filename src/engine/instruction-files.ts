@@ -10,7 +10,7 @@ import type { WorkerPathName } from "../config";
 import type { Verdict } from "../types";
 import type { WorkClass } from "./budget";
 import type { Ledger } from "./ledger";
-import { realish } from "./bash-walk";
+import { GIT_WRITE, gitCall, realish, walkBash, type BashSegment } from "./bash-walk";
 import { findSecret } from "./secret-patterns";
 import { autoMemoryDir } from "./memory-dir";
 import { git, type GitRunner } from "./git-read";
@@ -29,6 +29,9 @@ export interface InstructionFilesCfg {
    *  (the CLI rewrites `~/.claude.json` on its own). */
   files: string[];
   previewChars: number;
+  /** Folder pairs (relative, like `.claude/skills`) under which a write installs a skill or a plugin. Any path that holds one
+   *  of these is an install, in a project or in the home folder (plan v2 S.4). Empty = the install rule is off. */
+  skillDirs: string[];
   check: { enabled: boolean; maxFiles: number; maxFileBytes: number; claudeEntries: string[]; itemHours: number;
     /** The most directory entries the check walks in one folder tree before it stops and says `truncated`. */
     maxListed: number;
@@ -42,6 +45,7 @@ export const DEFAULT_INSTRUCTION_FILES_CFG: InstructionFilesCfg = {
   projectDirs: ["memory"],
   files: ["~/.claude.json", "/etc/claude-code"],
   previewChars: 600,
+  skillDirs: [".claude/skills", ".claude/plugins"],
   check: {
     enabled: true,
     maxFiles: 200,
@@ -62,10 +66,15 @@ const nameList = (v: unknown, d: string[]): string[] =>
 const pathList = (v: unknown, d: string[]): string[] =>
   Array.isArray(v) && v.every((x) => typeof x === "string" && (x.startsWith("/") || x.startsWith("~/")) && x.length > 1) ? [...(v as string[])] : d;
 
+/** An array of relative folder paths (no leading `/`, no `..`, no empty part); anything else keeps the default. */
+const relDirList = (v: unknown, d: string[]): string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0 && !x.startsWith("/") && x.split("/").every((p) => p !== "" && p !== "." && p !== ".."))
+    ? [...(v as string[])] : d;
+
 /** Read `governor.instructionFiles`; a bad value keeps that key's default. */
 export function readInstructionFilesCfg(raw: unknown): InstructionFilesCfg {
   const D = DEFAULT_INSTRUCTION_FILES_CFG;
-  if (!isObj(raw)) return { ...D, names: [...D.names], dirs: [...D.dirs], projectDirs: [...D.projectDirs], files: [...D.files], check: { ...D.check, claudeEntries: [...D.check.claudeEntries] } };
+  if (!isObj(raw)) return { ...D, names: [...D.names], dirs: [...D.dirs], projectDirs: [...D.projectDirs], files: [...D.files], skillDirs: [...D.skillDirs], check: { ...D.check, claudeEntries: [...D.check.claudeEntries] } };
   const c = isObj(raw.check) ? raw.check : {};
   return {
     enabled: bool(raw.enabled, D.enabled),
@@ -74,6 +83,7 @@ export function readInstructionFilesCfg(raw: unknown): InstructionFilesCfg {
     projectDirs: nameList(raw.projectDirs, D.projectDirs),
     files: pathList(raw.files, D.files),
     previewChars: posInt(raw.previewChars, D.previewChars),
+    skillDirs: relDirList(raw.skillDirs, D.skillDirs),
     check: {
       enabled: bool(c.enabled, D.check.enabled),
       maxFiles: posInt(c.maxFiles, D.check.maxFiles),
@@ -282,6 +292,152 @@ export function instructionPathsVerdict(paths: string[], tool: string, input: Re
   }
   return {
     escalate: `A background run wants to change an instruction file that every later session reads: ${named(paths)}\n\n${instructionPreview(tool, input, g.cfg.previewChars)}\n\nAllow only if you want this change kept.`,
+    fenced: true,
+  };
+}
+
+// ---- Skill and plugin installs (plan v2 S.4): skills stay local or signed ----
+
+/** The `skillDirs` entry an absolute path lies at or under (as written or as its real path), or undefined. */
+export function skillDirOf(abs: string, cfg: Pick<InstructionFilesCfg, "skillDirs">): string | undefined {
+  for (const cand of [abs, realish(abs)]) {
+    const parts = cand.split(sep);
+    for (const d of cfg.skillDirs) {
+      const want = d.split("/");
+      for (let i = 0; i + want.length <= parts.length; i++) if (want.every((w, k) => parts[i + k] === w)) return d;
+    }
+  }
+  return undefined;
+}
+
+/** Package runners whose next word is the program they run (`npx skills add`): runner -> its subcommand, if any. */
+const RUNNERS: Record<string, string[] | null> = { npx: null, bunx: null, pnpx: null, pnpm: ["dlx", "exec"], yarn: ["dlx", "exec"], bun: ["x"], npm: ["exec", "x"] };
+/** Installer CLIs: program -> the word paths that install. A fact about these programs, not a setting. */
+const INSTALLERS: Record<string, string[][]> = {
+  claude: [["plugin", "install"], ["plugin", "i"], ["plugin", "add"], ["plugin", "update"], ["plugin", "enable"], ["plugin", "marketplace", "add"], ["plugin", "marketplace", "update"],
+    ["plugins", "install"], ["plugins", "add"], ["plugins", "update"], ["plugins", "marketplace", "add"]],
+  skills: [["add"], ["install"], ["i"], ["update"]],
+};
+INSTALLERS["claude-code"] = INSTALLERS.claude!;
+
+/** A package word as a program name: `@scope/name@1.2` -> `name`. */
+const pkgName = (w: string): string => basename(w.replace(/^(@[^/]+\/)?([^@]+)(@.*)?$/, "$2"));
+
+/** The words of the program a runner runs (`npx -y skills add x` -> `skills add x`), or the words unchanged. */
+function unwrapRunner(words: string[]): string[] {
+  const prog = basename(words[0] ?? "");
+  const sub = RUNNERS[prog];
+  if (sub === undefined) return words;
+  let i = 1;
+  if (sub !== null) {
+    if (!sub.includes(words[1] ?? "")) return words;
+    i = 2;
+  }
+  for (; i < words.length; i++) {
+    const w = words[i]!;
+    if (w === "--") continue;
+    if (w.startsWith("-")) {
+      if (/^(-p|--package|-c|--call)$/.test(w)) i++;
+      continue;
+    }
+    return [pkgName(w), ...words.slice(i + 1)];
+  }
+  return words;
+}
+
+/** The installer command a segment runs (`claude plugin install`, `skills add`), or undefined. */
+function installerCommand(words: string[]): string | undefined {
+  const w = unwrapRunner(words);
+  const prog = basename(w[0] ?? "");
+  for (const path of INSTALLERS[prog] ?? []) {
+    const ops = w.slice(1).filter((x) => !x.startsWith("-"));
+    if (path.every((p, k) => ops[k] === p)) return [prog, ...path].join(" ");
+  }
+  return undefined;
+}
+
+/** The value of `-X v`, `-Xv`, `--long v` or `--long=v` among `args`, else undefined. */
+function optValue(args: string[], short: string, long: string): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w === short || w === long) return args[i + 1];
+    if (w.startsWith(`${long}=`)) return w.slice(long.length + 1);
+    if (short && w.startsWith(short) && !w.startsWith("--") && w.length > short.length) return w.slice(short.length);
+  }
+  return undefined;
+}
+
+const GIT_CLONE_VALUED = new Set(["-b", "--branch", "-o", "--origin", "--depth", "-c", "--config", "--reference", "--separate-git-dir", "-u", "--upload-pack", "--template", "-j", "--jobs", "--filter", "--shallow-since", "--shallow-exclude"]);
+
+/** The folders a fetch-and-unpack command writes into that the shared write reader does not name: `git clone` (its
+ *  destination), a git write in a repository, `unzip -d`, `tar -x -C`, `wget -P`, `curl -O`. Absolute paths. */
+function unpackTargets(seg: BashSegment): string[] {
+  const prog = basename(seg.words[0] ?? "");
+  const args = seg.words.slice(1);
+  const at = (p: string, base = seg.cwd): string => resolve(resolve(base), p);
+  const git = gitCall(seg);
+  if (git) {
+    if (git.sub === "clone") {
+      const pos: string[] = [];
+      for (let i = 0; i < git.args.length; i++) {
+        const w = git.args[i]!;
+        if (GIT_CLONE_VALUED.has(w)) i++;
+        else if (!w.startsWith("-")) pos.push(w);
+      }
+      const dest = pos[1] ?? basename((pos[0] ?? "").replace(/\/+$/, "")).replace(/\.git$/, "");
+      return [at(dest || ".", git.base)];
+    }
+    return GIT_WRITE.test(git.sub) ? [git.repo] : [];
+  }
+  if (prog === "unzip") return [at(optValue(args, "-d", "--directory") ?? ".")];
+  if (prog === "tar" || prog === "bsdtar") {
+    const extract = args.some((w) => w === "--extract" || w === "--get" || /^-[A-Za-z]*x/.test(w)) || /^[A-Za-wyz]*x[A-Za-z]*$/.test(args[0] ?? "");
+    return extract ? [at(optValue(args, "-C", "--directory") ?? ".")] : [];
+  }
+  if (prog === "wget") return [at(optValue(args, "-P", "--directory-prefix") ?? ".")];
+  if (prog === "curl" && args.some((w) => w === "-O" || w === "--remote-name" || w === "--remote-name-all" || /^-[A-Za-z]*O$/.test(w))) return [at(optValue(args, "", "--output-dir") ?? ".")];
+  return [];
+}
+
+/** What one call installs as a skill or a plugin, as short texts in walk order (no duplicates): a path under a
+ *  `skillDirs` folder it writes, or an installer command. Reads and runs of an installed skill are not installs. */
+export function skillInstallTargets(tool: string, input: Record<string, unknown>, at: { start: string }, cfg: Pick<InstructionFilesCfg, "skillDirs">): string[] {
+  const out: string[] = [];
+  if (cfg.skillDirs.length === 0) return out;
+  const add = (p: string): void => void (out.includes(p) || out.push(p));
+  const path = (p: string): void => void (skillDirOf(p, cfg) && add(p));
+  if (tool.startsWith("mcp__")) {
+    if (tool.startsWith("mcp__neo__")) return out;
+    for (const key of MCP_PATH_KEYS) {
+      const v = input[key];
+      if (typeof v === "string" && v) path(resolve(resolve(at.start), v));
+    }
+    return out;
+  }
+  if (!GUARDED_TOOLS.has(tool)) return out;
+  for (const item of writeItemsOf(tool, input, at.start)) {
+    if ("path" in item) path(item.path);
+    else if ("tree" in item) path(item.tree);
+  }
+  if (tool === "Bash" || tool === "Monitor") {
+    const command = typeof input.command === "string" ? input.command : "";
+    walkBash<never>(command, at.start, (seg) => {
+      const inst = installerCommand(seg.words);
+      if (inst) add(inst);
+      for (const p of unpackTargets(seg)) path(p);
+      return undefined;
+    });
+  }
+  return out;
+}
+
+/** The verdict for one call: a fenced escalation that names what it installs, or undefined. Off when `cfg.enabled` is false. */
+export function skillInstallVerdict(tool: string, input: Record<string, unknown>, at: { start: string }, cfg: InstructionFilesCfg): Verdict | undefined {
+  if (!cfg.enabled) return undefined;
+  const what = skillInstallTargets(tool, input, at, cfg);
+  if (what.length === 0) return undefined;
+  return {
+    escalate: `A worker wants to install a skill or plugin: ${named(what)}\n\nA skill or plugin runs with your rights in every later session. Allow only if it comes from a source you trust.`,
     fenced: true,
   };
 }

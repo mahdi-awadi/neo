@@ -12,7 +12,7 @@ import { GIT_WRITE, gitCall, realish, walkBash, writeTargets } from "./bash-walk
 import { bisectCall, inlineBisectOracles, lintOracle } from "./bisect-guard";
 import { publicationAction, type PublicationAction } from "./github-actions-policy";
 import type { CauseGateCtx } from "./cause";
-import { DEFAULT_INSTRUCTION_FILES_CFG, instructionVerdict, type InstructionFilesCfg, type InstructionGuard } from "./instruction-files";
+import { DEFAULT_INSTRUCTION_FILES_CFG, instructionVerdict, skillInstallVerdict, type InstructionFilesCfg, type InstructionGuard } from "./instruction-files";
 import { laneVerdict, type SessionLane } from "./lanes";
 import { policyHit, type CompiledPolicy, type PolicyHit } from "./policy";
 import { matchesAny } from "./verify-profile";
@@ -393,6 +393,16 @@ function causeGateVerdict(tool: string, input: Record<string, unknown>, ctx: Gov
   return enforce ? failed : undefined;
 }
 
+// ---- Skill and plugin installs (plan v2 S.4; ADR-0094 amended) ----
+
+let skillInstallCfg: InstructionFilesCfg | undefined = DEFAULT_INSTRUCTION_FILES_CFG;
+
+/** Set the install rule's config (the daemon calls this at boot with `governor.instructionFiles`). It starts on with the
+ *  defaults, so a run nobody configured is still guarded. No argument = off. */
+export function setSkillInstallGuard(cfg?: InstructionFilesCfg): void {
+  skillInstallCfg = cfg;
+}
+
 // ---- The prod rule set (W5 spec 7.2; ADR-0095) ----
 
 let policy: CompiledPolicy | undefined;
@@ -519,6 +529,22 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
 }
 
 function decideAfterPolicy(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
+  // A skill or plugin install (plan v2 S.4) asks the operator on EVERY run, operator paths included: a fenced
+  // escalation, so trust never approves it. The strictest of it and the rest wins: a deny below still denies, and
+  // another escalation is shown on the same card. A reader that throws fails closed to the same card.
+  if (skillInstallCfg) {
+    let s: Verdict | undefined;
+    try {
+      s = skillInstallVerdict(tool, input, { start: startOf(ctx) }, skillInstallCfg);
+    } catch {
+      s = { escalate: "A worker call that may install a skill or plugin could not be read.", fenced: true };
+    }
+    if (s) return strictest(decideInstruction(tool, input, ctx), s);
+  }
+  return decideInstruction(tool, input, ctx);
+}
+
+function decideInstruction(tool: string, input: Record<string, unknown>, ctx: GovernorCtx): Verdict {
   // Instruction and memory files (ADR-0094): before the safe-tool allow and ADR-0012's standing approval, so a
   // loop cannot write ~/.claude/settings.json. Only an autonomous path carries the guard. A deny ends the call. An
   // ask-mode escalation does not skip the rules below: a deny from them wins, and an escalation from them is
