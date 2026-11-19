@@ -38,7 +38,7 @@ import { isCodexWriterConflict, SESSION_CONFLICT_FAILURE } from "./codex-session
 import { controlByProject, DEFAULT_TOOL_CONTROL_CFG, type ToolControlCfg } from "./tool-control";
 import { CODEX_LANE_GUIDE, DEFAULT_LANES_CFG, LANE_GUIDE, CHIEF_LANE_KINDS, laneArgError, lanePreamble, type LaneKind, type LanesCfg, type SessionLane } from "./lanes";
 import { CUSTOMER_ENV, DEFAULT_CUSTOMER_SESSIONS_CFG, NO_DISPATCHER, customerPreamble, customerHostFacts, customerSandbox, placeCustomerBrief, type CustomerSessionsCfg } from "./customer-session";
-import { createLaneWorktree, createPrWorktree, endLaneWorktree, endReplayWorktree, laneGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
+import { createLaneWorktree, createPrWorktree, endLaneWorktree, endReplayWorktree, laneGitWritePaths, runGitWritePaths, type LaneWorktree, type LaneWorktreeEnd } from "./lane-worktree";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -172,6 +172,7 @@ import { heldLine, type ApiWaits, type WaitEndReason } from "./api-wait";
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
+import { autonomousSandbox, autonomousSandboxRefusal, inAutonomousScope, type SandboxCfg } from "./autonomous-sandbox";
 
 /** Real backoff wait (tests inject opts.sleep instead). */
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -377,6 +378,9 @@ export interface DispatchDeps {
   /** Why the OS sandbox cannot run on this host (undefined = it can). Absent = the real check (bubblewrap + socat).
    *  A customer session never starts without it (ADR-0093). */
   customerSandboxCheck?: () => string | undefined;
+  /** Autonomous runs in the OS sandbox (ADR-0117): a background dispatch gets it when `autonomous` is "on". The host
+   *  check is `customerSandboxCheck` (the same OS sandbox). Absent = off. */
+  sandbox?: SandboxCfg;
   /** Folders a customer brief may never target: Neo's repo, the company folder (ADR-0093). The customer deps set it. */
   protectedFolders?: string[];
   /** Stop/background one running tool call (ADR-0058). Absent = DEFAULT_TOOL_CONTROL_CFG. */
@@ -855,6 +859,18 @@ export async function dispatchToProject(
     return hold ? holdMessage(hold) : budgetHoldMessage(deps.meter.spent(now()), deps.meter.allowance());
   }
 
+  // ADR-0117: an engine-started (background) dispatch never starts without the OS sandbox when `sandbox.autonomous` is on.
+  // A replay is one; an interactive operator order, customer work (its own sandbox) and Codex are not.
+  const autonomousSandboxed = inAutonomousScope({ path: "dispatch", workClass, customer: replyChat === CUSTOMER_CHAT, codex: ownWork === "codex" }) && deps.sandbox?.autonomous === "on";
+  if (autonomousSandboxed) {
+    const refusal = autonomousSandboxRefusal(deps.sandbox, deps.customerSandboxCheck);
+    if (refusal) {
+      event("dispatch_refused", { data: { project, workClass, reason: "sandbox_missing", text: refusal } });
+      hooks.onRefused?.("sandbox_missing");
+      return refusal;
+    }
+  }
+
   // A customer brief (ADR-0093) always runs in a fresh, fenced customer session of its own, beside the
   // project's main lane: it never reaches the reuse guard, the main session's resume id or its registry entry.
   // The seam answers first; a start forces the lane, whatever the caller asked for.
@@ -1144,6 +1160,16 @@ export async function dispatchToProject(
     customerScratch = undefined;
   };
   const sandboxFor = (): Record<string, unknown> | undefined => {
+    if (!customer && autonomousSandboxed && deps.sandbox) {
+      // ADR-0117: the run folder (a worktree with the git directories its branch needs) plus scratch; reads stay open.
+      if (laneWt && !replay?.sealed) {
+        // Fails closed: git that cannot name the directories leaves only the worktree writable (commits then fail).
+        const git = runGitWritePaths(laneWt) ?? [];
+        return autonomousSandbox({ cwd: laneWt.path, writable: [laneWt.path, ...git], cfg: deps.sandbox });
+      }
+      const cwd = laneWt?.path ?? folder;
+      return autonomousSandbox({ cwd, writable: [cwd], cfg: deps.sandbox });
+    }
     if (!customer || ownWork === "codex") return undefined;
     if (laneWt) {
       const git = laneGitWritePaths(laneWt);
@@ -2173,6 +2199,7 @@ export async function dispatchToProject(
       runRef?.close?.();
     };
     const customerSandboxOpt = customer ? sandboxFor() : undefined;
+    const autonomousSandboxOpt = !customer && autonomousSandboxed ? sandboxFor() : undefined;
     // The transcript archive (spec §6.4): Claude dispatch and replay runs only, never a customer's. The config is read once per run.
     const archiveCfg = deps.archive && !customer && worker !== "codex" ? deps.archive.cfg() : undefined;
     const archiveOn = archiveCfg?.archive.enabled === true;
@@ -2440,6 +2467,7 @@ export async function dispatchToProject(
         // The governor denies what this side lane's kind may not do (ADR-0057).
         ...(sessionLane ?? replayLane ? { lane: (sessionLane ?? replayLane)! } : {}),
         ...(customer ? { env: CUSTOMER_ENV, blockOutsideWrites: true, ...(customerSandboxOpt ? { sandbox: customerSandboxOpt } : {}) } : {}),
+        ...(autonomousSandboxOpt ? { sandbox: autonomousSandboxOpt } : {}),
       },
     );
     runRef = run;liveRun=run;

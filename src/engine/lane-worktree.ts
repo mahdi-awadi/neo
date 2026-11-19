@@ -102,6 +102,18 @@ export function laneGitWritePaths(wt: LaneWorktree, run: GitRunner = gitWrite): 
   return [gitDir, join(common, "objects"), join(common, "refs", "heads", prefix), join(common, "logs", "refs", "heads", prefix)];
 }
 
+/** The git directories an autonomous run in `wt` writes (ADR-0117): `laneGitWritePaths` when its branch has a prefix; for a
+ *  branch with none (a PR's own branch) the loose-ref and reflog roots, since git writes its ref lock there. Ref moves
+ *  of other branches stay refused by the lane rules of the governor (ADR-0057). Undefined when git cannot say. */
+export function runGitWritePaths(wt: LaneWorktree, run: GitRunner = gitWrite): string[] | undefined {
+  const scoped = laneGitWritePaths(wt, run);
+  if (scoped) return scoped;
+  const gitDir = run(wt.path, ["rev-parse", "--absolute-git-dir"])?.trim();
+  const common = run(wt.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim();
+  if (!gitDir || !common) return undefined;
+  return [gitDir, join(common, "objects"), join(common, "refs", "heads"), join(common, "logs", "refs", "heads")];
+}
+
 export interface LaneWorktreeEnd {
   /** The worktree folder (gone when `removed`). */
   path: string;

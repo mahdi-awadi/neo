@@ -108,6 +108,7 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   pr_worktree: g("the PR worktree can be made"),
   replay_worktree: g("the replay worktree can be made"),
   replay_misuse: g("never: a replay cannot run as a todo", "cancel the todo"),
+  sandbox_missing: g("bubblewrap and socat are installed, or sandbox.autonomous is off (ADR-0117)", 'install bubblewrap and socat, or set sandbox.autonomous to "off"'),
   not_found: g("never: the folder is gone (the todo fails)", "check the project folder"),
   pr_branch: g("never: the branch moved (the todo fails)", "check the branch"),
   stale_running_no_control: g("Neo clears the stale run"),

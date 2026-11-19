@@ -54,6 +54,7 @@ import { readUsageCfg, type UsageCfg } from "./engine/usage-cfg";
 import { DEFAULT_ENGINE_TIMEOUTS, DEFAULT_UPDATE_TIMEOUTS, nonNegMs, readEngineTimeoutsCfg, readUpdateTimeoutsCfg, type EngineTimeoutsCfg, type UpdateTimeoutsCfg } from "./engine/limits";
 import { DEFAULT_RUN_COMMAND_CFG, readRunCommandCfg, type RunCommandCfg } from "./engine/run-command";
 import { DEFAULT_WORKER_NETWORK_CFG, readWorkerNetworkCfg, type WorkerNetworkCfg } from "./engine/worker-network";
+import { readSandboxCfg, type SandboxCfg } from "./engine/autonomous-sandbox";
 import { readGithubCfg, type GithubCfg } from "./engine/producers/github";
 import { readProjectsCfg, type ProjectCfg } from "./engine/producers/git";
 import { DISPATCH_SPIN_DIGESTS_DEFAULT, TOOL_LOOP_EXEMPT_DEFAULT, TOOL_LOOP_LIMIT_DEFAULT } from "./engine/dispatch-report";
@@ -425,6 +426,8 @@ export interface NeoConfig {
   runCommand?: RunCommandCfg;
   /** Public networking for own-work workers; customer and restricted workers remain isolated. */
   workerNetwork?: WorkerNetworkCfg;
+  /** Autonomous runs in the OS sandbox (plan v2 S.1, ADR-0117). Optional; `loadConfig` always fills it (off). */
+  sandbox?: SandboxCfg;
   /** Engine-internal guards + the worktree git bound (ms). See `readEngineTimeoutsCfg`. */
   engineTimeouts?: EngineTimeoutsCfg;
   /** W4 efficiency (ADR-0090, spec §14). All optional; `loadConfig` always fills them. */
@@ -928,6 +931,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     restart: readRestartCfg(fileCfg.restart),
     runCommand: readRunCommandCfg(fileCfg.runCommand),
     workerNetwork: readWorkerNetworkCfg(fileCfg.workerNetwork, (message) => console.warn(message)),
+    sandbox: readSandboxCfg(fileCfg.sandbox, (message) => console.warn(message)),
     engineTimeouts: readEngineTimeoutsCfg(fileCfg.engineTimeouts),
     spend: readSpendCfg(fileCfg.spend),
     usage: readUsageCfg(fileCfg.usage),

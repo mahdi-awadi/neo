@@ -240,7 +240,7 @@ export const REPLAY_DEPS_CLASS: Record<keyof DispatchDeps, "kept" | "stripped" |
   procFs: "kept", dispatchProgressMs: "kept", dispatchSpinDigests: "kept", dispatchSpinPolicy: "kept", toolLoopLimit: "kept",
   toolLoopExempt: "kept", dispatcher: "replaced", liveness: "kept", dispatchGraceMs: "kept", apiRetryLadderMs: "kept",
   apiRetryJitterFrac: "kept", contextPolicy: "kept", workers: "kept", models: "kept", providers: "kept", governor: "stripped",
-  lanes: "kept", customerSessions: "kept", customerSandboxCheck: "kept", protectedFolders: "kept", toolControl: "kept",
+  lanes: "kept", customerSessions: "kept", customerSandboxCheck: "kept", sandbox: "kept", protectedFolders: "kept", toolControl: "kept",
   sizes: "kept", workerContext: "kept", workerToolOutput: "kept", workerEnv: "kept", lifecycle: "kept", subagents: "kept", spendBook: "kept", archive: "kept", contextCfg: "kept", briefs: "kept", drainWindowMs: "kept", cooldown: "kept", apiWaits: "kept",
   apiLimitWakeEarly: "kept", apiLimitWakeJitterMs: "kept", projectMessage: "stripped", workRoot: "kept", projects: "kept",
   github: "kept", neoFolder: "kept", codebaseMemory: "kept", companyFolder: "stripped", todo: "stripped", trace: "kept",

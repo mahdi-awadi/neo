@@ -928,6 +928,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     commitFinish: deps.cfg.commitFinish,
     lanes: deps.cfg.lanes,
     customerSessions: deps.cfg.customerSessions,
+    sandbox: deps.cfg.sandbox,
     sizes: deps.cfg.sizes,
     toolControl: deps.cfg.toolControl,
     verbatimOrder: deps.cfg.verbatimOrder, // W1 (ADR-0085): the operator's words after the brief; absent/off = today

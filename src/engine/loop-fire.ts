@@ -49,6 +49,8 @@ export interface FireDeps {
   ledger?: Ledger;
   run?: typeof runCommand;
   now: () => number;
+  /** The OS sandbox check (ADR-0117); default `sandboxMissing`. */
+  sandboxCheck?: () => string | undefined;
 }
 
 export type FirePlan =
@@ -82,6 +84,7 @@ import { dayKey } from "./local-day";
 /** Server-local midnight of the day containing `at`. */
 export { dayStart } from "./local-day";
 import { dayStart } from "./local-day";
+import { autonomousSandboxRefusal } from "./autonomous-sandbox";
 
 export function effectiveObserve(loop: LoopDef, store?: FireStore): boolean {
   return store?.getObserve(loop.name) ?? loop.observe ?? false;
@@ -177,6 +180,14 @@ async function plan(loop: LoopDef, how: FireHow, d: FireDeps): Promise<FirePlan>
 
   const runId = startRow(d, loop, how, mode, observe);
   const withId = runId !== undefined ? { runId } : {};
+  // ADR-0117: with `sandbox.autonomous` on, a Claude worker fire never starts without the OS sandbox. Refused here, before
+  // the gate and the worker, with a clear text; a scheduled fire says it at most once a day (the gate-error notice).
+  const refusal = mode === "worker" && d.cfg?.providers?.ownWork !== "codex" ? autonomousSandboxRefusal(d.cfg?.sandbox, d.sandboxCheck) : undefined;
+  if (refusal) {
+    const notice = errorNotice(d, loop, how, refusal, refusal);
+    endRow(d, runId, { outcome: "error", detail: refusal });
+    return { kind: "skip", outcome: stopped(refusal), ...(notice ? { notice } : {}), ...withId };
+  }
   const gate = loop.gate;
   if (!gate) return { kind: "worker", loop: workerLoop(loop, observe, undefined), observe, readOnly: observe, ...withId };
 

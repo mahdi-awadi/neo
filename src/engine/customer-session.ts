@@ -89,6 +89,18 @@ export function sandboxMissing(which: (cmd: string) => string | null = (c) => Bu
  *  The plain Claude Code baseline (ADR-0116) uses the same sandbox with three options: `denyRead` in place of the
  *  whole home, `autoAllowBash` (no one answers a prompt in `claude -p`) and `allowedDomains`. */
 export function customerSandbox(i: { cwd: string; writable: string[]; home: string; denyWrite?: string[]; denyRead?: string[]; autoAllowBash?: boolean; allowedDomains?: string[] }) {
+  return osSandbox({
+    writable: i.writable, ...(i.denyWrite ? { denyWrite: i.denyWrite } : {}),
+    read: { deny: i.denyRead ? [...i.denyRead] : [i.home], allow: [i.cwd, ...i.writable] },
+    allowedDomains: i.allowedDomains ?? [], ...(i.autoAllowBash === true ? { autoAllowBash: true } : {}),
+  });
+}
+
+/** The one builder of the SDK `sandbox` option (customer sessions, ADR-0093; the baseline, ADR-0116; autonomous runs,
+ *  ADR-0117): on, fails closed when the OS sandbox is missing, no unsandboxed escape, auto-allows a command only when
+ *  asked (`claude -p` has no one to answer; Neo's own runs keep the governor deciding), writes only `writable`, reads
+ *  limited only when `read` is given, network only to `allowedDomains`. */
+export function osSandbox(i: { writable: string[]; denyWrite?: string[]; read?: { deny: string[]; allow: string[] }; allowedDomains: string[]; autoAllowBash?: boolean }) {
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -97,10 +109,9 @@ export function customerSandbox(i: { cwd: string; writable: string[]; home: stri
     filesystem: {
       allowWrite: [...i.writable],
       ...(i.denyWrite?.length ? { denyWrite: [...i.denyWrite] } : {}),
-      denyRead: i.denyRead ? [...i.denyRead] : [i.home],
-      allowRead: [i.cwd, ...i.writable],
-    },
-    network: { allowedDomains: [...(i.allowedDomains ?? [])], strictAllowlist: true },
+      ...(i.read ? { denyRead: [...i.read.deny], allowRead: [...i.read.allow] } : {}),
+    } as { allowWrite: string[]; denyWrite?: string[]; denyRead?: string[]; allowRead?: string[] },
+    network: { allowedDomains: [...i.allowedDomains], strictAllowlist: true },
   };
 }
 

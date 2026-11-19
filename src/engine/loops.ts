@@ -27,6 +27,7 @@ import type { runOrder, RunDeps, RunHandlers } from "./session-runner";
 import { LOOP_PUSH_RULE, PUSH_RULE, loopBrief, loopRulesBlock, standingRulesBlock } from "./standing-rules";
 import { validateLoopInput, type LoopInput } from "./loop-validate";
 import { profileDeps } from "./worker-profile";
+import { autonomousSandbox, inAutonomousScope } from "./autonomous-sandbox";
 import { uncommittedIn } from "./dispatch-report";
 import { sessionContext, contextWindows, recordSessionWindow, recordSessionContextLaunch, workerSelection, sessionWorkerSelection, legacyAwareWorkerSelection, decideWorkerTransition, handoffDeferred, decideContext, effectiveCacheTtlMs, CACHE_OBS_WINDOW, windowTokensFor } from "./context-policy";
 import { DEFAULT_TRACE, type NeoConfig } from "../config";
@@ -112,6 +113,8 @@ export interface LoopDeps {
   /** Config for per-path worker profiles (loop/judge via profileDeps) + context-policy resume
    *  gating. Omitted (e.g. in tests that don't care) ⇒ today's behavior: no profile, no gate. */
   cfg?: NeoConfig;
+  /** The OS sandbox check (ADR-0117; default `sandboxMissing`): a test injects a missing sandbox. */
+  sandboxCheck?: () => string | undefined;
   /** The cause seam (ADR-0015): each fire roots its own `loop` thread and files its lines there.
    *  Absent → no thread, exactly as before. */
   trace?: Trace;
@@ -851,6 +854,11 @@ function loopRunExtras(
     const codexNetworkDomains = alwaysReadOnly || !companyFolder || resolve(loop.folder) === resolve(companyFolder)
       ? undefined : cfg.projects?.[basename(loop.folder)]?.codexNetworkDomains;
     const runDeps = profileDeps(cfg, loop.secretary ? "secretary" : "loop", { ...(codexDockerSocket ? { codexDockerSocket } : {}), ...(codexNetworkDomains ? { codexNetworkDomains } : {}) });
+    // ADR-0117: with `sandbox.autonomous` on, a Claude loop worker's shell runs in the OS sandbox (its folder + scratch).
+    // The fire was already refused when the sandbox is missing (loop-fire.ts); Codex keeps its own sandbox.
+    if (cfg.sandbox?.autonomous === "on" && runDeps.provider !== "codex" && inAutonomousScope({ path: loop.secretary ? "secretary" : "loop", customer: false, codex: false })) {
+      runDeps.sandbox = autonomousSandbox({ cwd: loop.folder, writable: [loop.folder], cfg: cfg.sandbox });
+    }
     if (asking && ledger && deps.postDecision && chatId !== undefined) {
       runDeps.mcpServers = { ...runDeps.mcpServers, neo: loopAskServer(loop, ledger, deps.postDecision, chatId, deps.trace) };
     }
@@ -953,12 +961,13 @@ export function launchLoop(loop: LoopDef, chatId: number, deps: LoopDeps): void 
 const OBSERVE_PREFIX = "🔎 observe · ";
 
 /** The fire controller's deps from a fire's own deps (W2 §4.1): no store/ledger → no rows, caps or counter. */
-function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number }): FireDeps {
+function fireDepsOf(deps: { cfg?: NeoConfig; store?: unknown; now?: () => number; sandboxCheck?: () => string | undefined }): FireDeps {
   const store = asFireStore(deps.store);
   const ledger = asLedger(deps.store);
   return {
     loops: deps.cfg?.loops ?? DEFAULT_LOOPS_CFG,
     ...(deps.cfg ? { cfg: deps.cfg } : {}),
+    ...(deps.sandboxCheck ? { sandboxCheck: deps.sandboxCheck } : {}),
     ...(store ? { store } : {}),
     ...(ledger ? { ledger } : {}),
     now: deps.now ?? Date.now,
@@ -1040,6 +1049,8 @@ export interface ScheduledLoopDeps {
   /** Config for per-path worker profiles (loop/judge via profileDeps) + context-policy resume
    *  gating. Omitted (e.g. in tests that don't care) ⇒ today's behavior: no profile, no gate. */
   cfg?: NeoConfig;
+  /** The OS sandbox check (ADR-0117; default `sandboxMissing`): a test injects a missing sandbox. */
+  sandboxCheck?: () => string | undefined;
   /** Loop store — only `listCacheObservations` is used here, to derive the LEARNED cache TTL for
    *  the resume gate. Omitted ⇒ the gate falls back to cacheTtlFallbackMs (no observations). */
   store?: LoopStore;
