@@ -212,3 +212,11 @@ path stays parked, the eticket API v1 stays frozen.
 - Whether Hermes runs well on this host with a Claude model (B.3 starts with a probe).
 - The reason for 28 cancels and 4 boots in the week (not recorded; R.5).
 - Whether `1ee09a6` unblocks #1435 in the live build — it needs a reload and a check.
+
+## Build status (2026-11-19, dev 92196d1, not live until the restart)
+
+Built on dev, every switch off by default: R, B.1, B.2, B.4, P0 (except T13), P1b T1–T15, L.1–L.4 and L.6 (ADR-0119),
+T.1–T.4 (ADR-0118, ledger v34), S.1–S.4 (ADR-0117), Q.1, Q.3, Q.4 (ADR-0120), M.1–M.3 with the v1 steps 2.1–2.9 and 2.11–2.15
+(ADR-0122, SDK 0.3.328), K (ADR-0121). Open: 2.10 (other projects' CLAUDE.md files, queued after the restart), Q.2, B.3,
+L.5 (embedder install), P0 T13 (after probe P5), Q.4 admission wiring. After the restart: the first race, the live probes
+(tester, 2.4 skill list, 2.11 routes) and switching knobs on one by one, each with its race result.
