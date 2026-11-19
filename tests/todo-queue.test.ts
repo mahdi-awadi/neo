@@ -514,7 +514,8 @@ test("/todo parsing: verbs ignore case, ids are plain digits (optional #), extra
   expect(cmd("/todo pause eticket-v3 now")).toContain("Usage");
   expect(ledger.todoById(2)?.status).toBe("queued");
   expect(cmd("/todo UP #3")).toContain("position 1");
-  expect(cmd("/todo Cancel #2")).toContain("cancelled #2");
+  expect(cmd("/todo Cancel #2 duplicate of the first")).toContain("cancelled #2");
+  expect(ledger.todoById(2)?.result).toBe("cancelled: duplicate of the first"); // plan v2 R.5
 });
 
 // ADR-0021: a todo handed off at a safe checkpoint is not finished — its continuation goes to the

@@ -78,3 +78,21 @@ and the old session is idle, the handoff now runs with uncommitted files present
 (`HandoffDeps.allowUncommitted`). Git must still be readable. The continuity note lists the
 uncommitted files, so the next worker knows about them. A running session still waits
 ("active"), and mid-task boundaries keep rule 4 unchanged.
+
+## Amendment 2026-11-19: a handoff never waits for a person; Neo writes the note after the failure limit
+
+Two more stalls on prod-ops #1435 (13 hours): the old session would not rewrite a complete note that was
+already saved ("nothing has changed, I wrote nothing"), and the failure limit of 17 Nov then waited for
+`todo retry`. Two rules (operator decision D9, plan v2 step R.2):
+
+1. Before a required handoff turn the engine moves the saved note to `<note>.prev` and names it in the prompt,
+   so the turn must write a fresh note. A failed turn puts the old note back (`1ee09a6`).
+2. When the same session has failed `handoffFailureLimit` times inside the window, the engine does not resume
+   it again. It writes the note itself (`engineHandoffNote`): a complete saved note is kept with a mark;
+   otherwise the note is built from the open order and the session's last three messages. The engine facts
+   block is added as for every note, the `handoff` row carries `writtenBy: "engine"`, and the todo starts.
+   Only when git or the notes folder cannot be read does the todo still wait.
+
+Rejected: waiting for the operator (the 17 Nov rule; it held a queue for 13 hours); starting cold with no note
+(loses the facts the engine can still give); retrying the worker turn without a limit (a full-context call each
+try).

@@ -173,7 +173,8 @@ export interface TodoQueue {
   recover(opts: { now: number; lastCommit?: (folder: string) => string | undefined }): number;
   /** Text view: all projects with work (no arg), or one project with its recent history. */
   list(project?: string): string;
-  cancel(id: number): string;
+  /** `why` is recorded on the `todo_cancelled` event (plan v2 R.5): who cancelled and, when given, the reason. */
+  cancel(id: number, why?: { by: string; reason?: string }): string;
   /** Re-run a todo (ADR-0027): a `failed` one joins the end of the queue with a fresh retry budget; a
    *  `retry` one goes to the head now, without waiting for its backoff. The same row — never a copy. */
   retry(id: number): string;
@@ -1646,7 +1647,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return folders.map((f) => renderProject(f, false)).join("\n\n");
     },
 
-    cancel(id) {
+    cancel(id, why) {
       const t = ledger.todoById(id);
       if (!t) return `No todo #${id}.`;
       if (t.status === "running") {
@@ -1673,10 +1674,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       // A failed todo waits for the operator (ADR-0027); cancel is giving up on it (ADR-0065).
       if (t.status !== "queued" && t.status !== "retry" && t.status !== "waiting" && t.status !== "failed") return `#${id} is already ${t.status}.`;
-      ledger.updateTodo(id, { status: "cancelled", endedAt: now(), result: "cancelled", retryAt: null, waitingOn: null });
+      ledger.updateTodo(id, { status: "cancelled", endedAt: now(), result: why?.reason ? `cancelled: ${why.reason}` : "cancelled", retryAt: null, waitingOn: null });
       settleWait(t);
       parents.delete(id);
-      ledger.recordEvent("todo_cancelled", { folder: t.folder, data: { project: t.project, id }, cause: t.cause });
+      ledger.recordEvent("todo_cancelled", { folder: t.folder, data: { project: t.project, id, by: why?.by ?? "unknown", ...(why?.reason ? { reason: why.reason } : {}) }, cause: t.cause });
       refresh(launcher()?.deps, t.cause);
       return `cancelled #${id} for ${t.project}: ${todoLabel(t)}`;
     },
@@ -1806,6 +1807,6 @@ export function createLegQueue(queue: Pick<TodoQueue, "submit" | "retry" | "canc
       );
     },
     retry: (id) => queue.retry(id),
-    cancel: (id) => queue.cancel(id),
+    cancel: (id) => queue.cancel(id, { by: "changeset" }),
   };
 }

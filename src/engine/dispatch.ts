@@ -3648,6 +3648,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             project: z.string().optional().describe("project folder name, e.g. \"eticket-v3\""),
             id: z.number().int().optional().describe("todo number (#N)"),
             position: z.number().int().min(1).optional().describe("new 1-based queue position, for reorder"),
+            reason: z.string().max(300).optional().describe("why, for cancel: recorded so the operator can see it later"),
             task: z.string().optional().describe("the brief, for add — a clear, self-contained prompt"),
             team: z.enum(["frontend-backend"]).optional().describe("opt-in team mode, for add (as in dispatch)"),
             lane: LANE_ARG,
@@ -3656,7 +3657,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
             thread: THREAD_ARG,
             ...VERIFY_ARGS,
           },
-          async (args: { action: string; project?: string; id?: number; position?: number; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
+          async (args: { action: string; project?: string; id?: number; position?: number; reason?: string; task?: string; team?: "frontend-backend"; lane?: "side" | "queue"; kind?: LaneKind; size?: OrderSize; thread?: string; workKind?: WorkKind; acceptance?: unknown }) => {
             const need = (what: string) => `todo ${args.action} needs ${what}.`;
             const text = await (async () => {
               switch (args.action) {
@@ -3683,7 +3684,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
                   return todo.move(args.id, args.position);
                 case "cancel":
                   if (args.id === undefined) return need("`id`");
-                  return todo.cancel(args.id);
+                  return todo.cancel(args.id, { by: "company", ...(args.reason ? { reason: args.reason } : {}) });
                 case "retry":
                   if (args.id === undefined) return need("`id`");
                   return todo.retry(args.id);

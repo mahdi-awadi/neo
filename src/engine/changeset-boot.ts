@@ -297,7 +297,7 @@ export function legQueueOf(todo: ChangesetBootDeps["todo"]): LegQueue {
       );
     },
     retry: (id) => todo.retry(id),
-    cancel: (id) => todo.cancel(id),
+    cancel: (id) => todo.cancel(id, { by: "changeset" }),
   };
 }
 

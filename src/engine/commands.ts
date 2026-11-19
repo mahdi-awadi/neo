@@ -586,15 +586,18 @@ export function killProject(id: string, chatId: number, deps: CommandDeps): Comm
   return renderList(deps, now, chatId);
 }
 
-const TODO_USAGE = "Usage: /todo · /todo <project> · /todo cancel <id> · /todo up <id> · /todo retry <id> · /todo pause <project> · /todo resume <project>";
+const TODO_USAGE = "Usage: /todo · /todo <project> · /todo cancel <id> [reason] · /todo up <id> · /todo retry <id> · /todo pause <project> · /todo resume <project>";
 
 /** /todo — read and steer the per-project todo queues. Thin: the queue owns every rule. */
 function todoCommand(args: string, todo: TodoQueue | undefined): string {
   if (!todo) return "The todo queue is unavailable on this channel.";
   const words = args.split(/\s+/).filter(Boolean);
-  if (words.length > 2) return TODO_USAGE; // never act on half of what was typed
   const [first = "", arg = ""] = words;
   const verb = first.toLowerCase();
+  // Only cancel takes free text after the id (its reason, plan v2 R.5); elsewhere never act on half of what was typed.
+  // A second id ("cancel 2 3") is still refused: cancelling only #2 would be half of what was typed.
+  if (words.length > 2 && (verb !== "cancel" || /^#?\d+$/.test(words[2]!))) return TODO_USAGE;
+  const reason = verb === "cancel" ? words.slice(2).join(" ").slice(0, 300) : "";
   const id = /^#?\d+$/.test(arg) ? Number(arg.replace(/^#/, "")) : NaN; // plain digits only: no 0x2, 2e0
   switch (verb) {
     case "":
@@ -603,7 +606,7 @@ function todoCommand(args: string, todo: TodoQueue | undefined): string {
     case "up":
     case "retry":
       if (!(id > 0)) return TODO_USAGE;
-      return verb === "cancel" ? todo.cancel(id) : verb === "up" ? todo.up(id) : todo.retry(id);
+      return verb === "cancel" ? todo.cancel(id, { by: "operator", ...(reason ? { reason } : {}) }) : verb === "up" ? todo.up(id) : todo.retry(id);
     case "pause":
     case "resume":
       if (!arg) return TODO_USAGE;

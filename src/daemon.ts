@@ -1,6 +1,7 @@
 // Neo engine — entry point. Loads config, opens the ledger, owns the shared live-session
 // registry + budget meter + idle watchdog + admin store, and starts the operator frontends:
 // the Telegram bot and the web console (both drive the same source:"neo" SDK pipeline).
+import { bootReason, noteShutdown } from "./engine/boot-reason";
 import { bootLaunchAdmission } from "./engine/launch-admission";
 import { createWorkerSdkSelection } from "./engine/sdk-choice";
 import { configureClaudeAuth } from "./engine/claude-auth";
@@ -251,6 +252,9 @@ async function main(): Promise<void> {
     ledger.recordBoot(boot);
     return boot;
   });
+  // Why the previous run stopped (plan v2 R.5): a graceful stop left its cause; none = an unclean stop.
+  const lastStop = bootReason(ledger, !prevBoot);
+  console.log(`  last stop -> ${lastStop.previous}${lastStop.stoppedAt ? ` at ${new Date(lastStop.stoppedAt).toISOString()}` : ""}`);
   // Every order ends (ADR-0054): one silent through the whole previous daemon life was cut off. Its own
   // guard: a failure here never costs the boot record.
   if (prevBoot) {
@@ -557,6 +561,7 @@ async function main(): Promise<void> {
   const shutdown = (why: string): void => {
     if (drainStarted) return;
     drainStarted = true;
+    noteShutdown(ledger, why, Date.now());
     lifecycle.beginDrain(); // refuse new orders/dispatches immediately, before we stop polling
     // Own our shutdown deadline instead of leaning on a systemd stop timeout: force-exit after the
     // config-derived failsafe if any bounded phase overruns. Lets the unit use TimeoutStopSec=infinity
