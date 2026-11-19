@@ -3619,3 +3619,26 @@ children's final outcomes kept by the engine. _Avoid_: parallel session group, s
 
 **Synthesis todo**: Ordinary governed work that reports a dispatch batch's final outcomes after all logical children
 finish. It does not merge their branches or change their verdicts. _Avoid_: automatic merge, batch success.
+
+### The golden set (ADR-0114)
+
+**Golden entry**: A finished past todo kept for replay: its base commit, its order text, the real head and its
+overlay. A replay of it shows whether a harness version still solves it.
+_Avoid_: benchmark task, test case.
+
+**Overlay**: The test files the real change added or changed, held out from the worker and copied in only to grade.
+_Avoid_: hidden tests, answer key.
+
+**Sealed clone**: A fresh repository with only the base history and no remote, made for one golden run and removed after it.
+_Avoid_: sandbox, worktree.
+
+**Grade**: The result of one golden run: `pass`, `fail` or `unavailable` (could not be graded; never counted as a pass).
+_Avoid_: verdict (that is the verify step's word), score.
+
+**Harness**: What a run was made with: the engine commit (`harness_sha`) and the worker settings (`harness_cfg`).
+**Comparison id** `<cohort>@<harnessA>..<harnessB>` names two harnesses that both ran every entry.
+_Avoid_: version, build (a build is only the engine commit).
+
+**Change gate**: The commit-msg check that asks a change to a watched worker surface for a comparison id or an exemption.
+_Avoid_: CI gate, review gate.
+

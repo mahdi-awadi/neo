@@ -1,8 +1,11 @@
 # A golden entry is graded by held-out tests in a sealed clone
 
-**Status:** accepted (operator order, 2026-11-12). Partly built on dev, not live: plan tasks T1-T5
-(`6277dcb`..`1cb677a`: ledger v31, knobs, sealed clone, golden core, replay seams). T6-T12 are not built yet;
-the golden loop does not run.
+**Status:** accepted (operator order, 2026-11-12). Built on dev, not live: T1-T5 (`6277dcb`..`1cb677a`) and, on
+19 Nov 2026, T6 `337e94e`, T7 `55e4a85`, T9 `224dafa` (+ hook fix `32d5b1e`), T11 `b42ecb9`, T8 `1b0ae46`, T10
+`53b5685`+`ae21ae4`, T12 `f791727`. The golden loop is off by default. Known limits (19 Nov): a candidate that
+changes `verify` changes the harness hash but not the run's verify setup; an entry that can never start is picked
+again each night (a started-but-unavailable run counts as graded). Until P0 lands, switch it on with
+`replay.golden.paceSource: "guard"`.
 
 **Spec:** `docs/superpowers/specs/2026-11-12-p1-golden-set-design.md`.
 **Plan:** `docs/superpowers/plans/2026-11-12-p1-golden-set.md`.

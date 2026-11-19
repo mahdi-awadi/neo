@@ -103,7 +103,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/replay.test.ts tests/dispatch-replay.test.ts`.
   - Depends: T2.
 
-- [ ] **T6 — `tools/replay.ts golden add|list|remove` and neo's reproduce command** (standard)
+- [x] **T6 — `tools/replay.ts golden add|list|remove` and neo's reproduce command** (standard)
   - Goal: `golden add <cohort> <todoId> [--range a..b] [--size quick|standard|big]` runs `findSource` +
     `proveEntry`, stores the overlay, writes the row; prints the reason on reject (exit 1). `golden list`
     prints id, size, base class, test files, symbols. `golden remove` deletes row and store folder. Add
@@ -115,7 +115,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/replay-tool.test.ts`.
   - Depends: T4. Operator step after commit: accept the changed neo policy.
 
-- [ ] **T7 — Candidate finder** (quick)
+- [x] **T7 — Candidate finder** (quick)
   - Goal: `tools/replay-candidates.ts <project> [--max-lines n] [--json]` and `--todo <id> --range a..b`
     (spec §6 "Candidate finder"). Read-only: ledger opened read-only, git through the bounded reader.
   - Owns: `tools/replay-candidates.ts` (new), `tests/replay-candidates.test.ts` (new).
@@ -125,7 +125,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/replay-candidates.test.ts`.
   - Depends: T4 (`findSource`, `splitChange`).
 
-- [ ] **T8 — Dispatch runs a sealed replay** (standard; restart-gated)
+- [x] **T8 — Dispatch runs a sealed replay** (standard; restart-gated)
   - Goal: `opts.replay.sealed = { path, branch, fence }`: dispatch uses that folder as the run directory (no
     `createLaneWorktree`, no removal in `closeWorktree`), sets `SessionLane { kind: "code", projectFolder,
     sealed: fence }`, resolves preamble project-doc paths against the clone, and books spend with
@@ -137,7 +137,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/dispatch-replay.test.ts tests/dispatch-lanes.test.ts`.
   - Depends: T3, T5.
 
-- [ ] **T9 — Change gate** (standard; the hook works without reload)
+- [x] **T9 — Change gate** (standard; the hook works without reload)
   - Goal: `tools/change-gate.ts msg <file>` and `range <a>..<b>` (audit mode, prints, never blocks) per spec §11.
     Pure `checkCommit(input, surfaces, mode, coverage)`; the CLI reads staged names and diff via git, the
     message file, `config.json` `changeGate` through `readChangeGateCfg`, and the ledger read-only with plain
@@ -154,7 +154,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Depends: T2, T4 (`parseComparisonId`). Check that `tools/security/init.ts` leaves `commit-msg` alone (it
     manages only `pre-commit` and `pre-push`, `init.ts:11`).
 
-- [ ] **T10 — Grader and the golden runner path** (big; restart-gated)
+- [x] **T10 — Grader and the golden runner path** (big; restart-gated)
   - Goal: `src/engine/golden-grade.ts` `gradeRun` per spec §8 (worker head, uncommitted count, clean clone of the
     result, leak check, hash check, overlay copy, frozen base setup, overlay argv once, optional project checks;
     never throws). `replay-runner.ts`: a golden cohort run creates the sealed clone, dispatches with
@@ -171,7 +171,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/golden-grade.test.ts tests/replay-runner-golden.test.ts tests/replay.test.ts`.
   - Depends: T4, T5, T8.
 
-- [ ] **T11 — Reports and compare** (standard)
+- [x] **T11 — Reports and compare** (standard)
   - Goal: `src/engine/golden-report.ts` (`goldenReport`, `compareHarnesses`, `renderGolden`, numbers as LTR
     isolates); `tools/replay.ts golden report <cohort> [--json]` and `golden compare <cohort> <A> <B> [--json]`;
     `/replay report` shows the golden report for a golden cohort.
@@ -184,7 +184,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
   - Accept: `bun --no-env-file test tests/golden-report.test.ts tests/replay-tool.test.ts tests/commands-replay.test.ts`.
   - Depends: T1, T4, T6 (shares `tools/replay.ts`).
 
-- [ ] **T12 — Nightly loop, pace seam and daemon wiring** (standard; restart-gated)
+- [x] **T12 — Nightly loop, pace seam and daemon wiring** (standard; restart-gated)
   - Goal: `src/engine/golden-loop.ts`: `PaceSignal`, `goldenBudget`, `pickRotation`, `goldenReplayGate` (spec §9);
     built-in gate `golden-replay` in `loop-gate.ts` BUILTINS; loop def `GOLDEN_REPLAY` in `loops.ts` (script-only,
     cron from `replay.golden.cron`, off by default); daemon passes the runner, the pace provider (the P0 one when
@@ -205,7 +205,7 @@ it stops and the lead adds it to T1 or T2 in a follow-up commit, never in parall
 ## Lead steps after the build (not implementer tasks)
 
 - [ ] Full gate once, after another process has finished with the suite: `bunx tsc --noEmit` and `bun --no-env-file test`.
-- [ ] Add the spec §2 terms to `CONTEXT.md`; set ADR-0114 to "built on dev, not live" with the commit range.
+- [x] Add the spec §2 terms to `CONTEXT.md`; set ADR-0114 to "built on dev, not live" with the commit range.
 - [ ] Run `tools/replay-candidates.ts neo`; pick 12 (target 4 quick, 5 standard, 3 big). The ledger holds only one
       quick neo order with a recorded base, so name ranges with `--todo --range` for older todos, and record the
       real split if 4/5/3 is not reachable. Send the list to the operator to read once.
