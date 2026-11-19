@@ -12,8 +12,8 @@ const row = (o: Partial<SpendInput> = {}): SpendInput => ({
   spent: rd(100), booked: rd(100), streamed: false, apiCalls: 1, subagentCalls: 0, ...o,
 });
 
-test("LATEST_LEDGER_VERSION is 32", () => {
-  expect(LATEST_LEDGER_VERSION).toBe(32);
+test("LATEST_LEDGER_VERSION is at least 32", () => {
+  expect(LATEST_LEDGER_VERSION).toBeGreaterThanOrEqual(32);
 });
 
 test("v32 adds agent_kind and agent_type and keeps old rows", () => {

@@ -1084,6 +1084,20 @@ export const MIGRATIONS: Migration[] = [
     db.run("ALTER TABLE spend ADD COLUMN agent_type TEXT"); // the subagent type, when one is named
     db.run("CREATE INDEX idx_spend_run_key ON spend (run_key)");
   } },
+  { version: 33, name: "review findings", up(db) {
+    db.run(`CREATE TABLE review_findings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, verification_id INTEGER NOT NULL, order_id TEXT NOT NULL,
+      todo_id INTEGER, project TEXT NOT NULL, folder TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      pass INTEGER NOT NULL DEFAULT 0,
+      kept INTEGER NOT NULL DEFAULT 1,
+      severity TEXT NOT NULL, file TEXT, line INTEGER, text TEXT NOT NULL, norm TEXT NOT NULL, head_sha TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      resolved_by INTEGER, resolved_at INTEGER, created_at INTEGER NOT NULL
+    )`);
+    db.run("CREATE INDEX idx_review_findings_scope ON review_findings (todo_id, order_id, status)");
+    db.run("CREATE INDEX idx_review_findings_created ON review_findings (created_at, profile)");
+  } },
 ];
 
 /** The newest schema version the code knows: a tool that must not migrate compares a db's `user_version` with it. */

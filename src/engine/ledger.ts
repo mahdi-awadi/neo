@@ -1233,6 +1233,14 @@ export interface Ledger {
   newestPolicy(folder: string): StoredPolicy | undefined;
   /** Raw per-order cohort rows (orders with an outcome ended in [since, until)) for `verify-metrics.ts`. */
   verifiedRows(opts: { folder?: string; since: number; until: number }): VerifiedRow[];
+  /** Store one review's deficiencies as rows of verification `verificationId` (ledger v33). */
+  recordReviewFindings(verificationId: number, rows: NewReviewFinding[], at?: number): void;
+  /** Open kept findings of a todo (else of the order). */
+  openFindings(scope: { todoId?: number; orderId: string }): ReviewFindingRow[];
+  /** Close open findings; a row already resolved is left as it is. Returns how many changed. */
+  resolveFindings(updates: Array<{ id: number; status: Exclude<FindingStatus, "open">; by: number; at: number }>): number;
+  /** Findings created in [since, until), for the fix rate. */
+  findingStats(opts: { since: number; until: number; folder?: string }): FindingStatRow[];
   /** The PR metrics of a window (ADR-0097, spec §11): a plain wrapper of `pr-metrics.ts` over this ledger. */
   prMetrics(since: number, until: number): PrMetrics;
   /** Days to keep verification excerpts (default 90). */
@@ -1731,7 +1739,22 @@ export interface StoredPolicy { folder: string; hash: string; body: unknown; cre
 export interface VerifiedRow {
   orderId: string; todoId?: number; folder: string; verdict?: OrderVerdict; claimStatus?: ClaimStatus;
   tokens?: RunTokens; createdAt: number; endedAt: number;
+  /** `orders.verify_mode` (observe | enforce); absent when the order was never verified. */
+  verifyMode?: string;
 }
+/** One reviewer deficiency to store (ledger v33, ADR-0115). `kept` defaults true, `pass` 0. */
+export interface NewReviewFinding {
+  profile: "review" | "review-vote" | "review-settle"; pass?: number; kept?: boolean;
+  severity: string; file?: string; line?: number; text: string; norm: string; headSha: string;
+}
+export type FindingStatus = "open" | "fixed" | "persisted" | "dropped";
+export interface ReviewFindingRow {
+  id: number; verificationId: number; orderId: string; todoId?: number; project: string; folder: string;
+  profile: string; pass: number; kept: boolean; severity: string; file?: string; line?: number;
+  text: string; norm: string; headSha: string; status: FindingStatus; createdAt: number;
+}
+/** One row of `findingStats`: enough for a fix rate per profile. `todoEnded`: the todo is done, failed or cancelled. */
+export interface FindingStatRow { profile: string; status: FindingStatus; kept: boolean; todoEnded: boolean }
 
 /** `retry`: kept after a transient end, waiting until `retryAt` to go back to the queue (ADR-0027). */
 /** `waiting`: a continuation parked on an open decision; the answer queues it (ADR-0029). */
@@ -2038,10 +2061,10 @@ export function verifiedRowsOf(db: Database, { folder, since, until }: { folder?
   const rows = db
     .query(
       `SELECT o.id AS order_id, o.todo_id AS todo_id, o.folder AS folder, o.created_at AS created_at,
-              x.verdict AS verdict, x.claim AS claim, x.tokens AS tokens, x.at AS ended_at
+              x.verdict AS verdict, x.claim AS claim, x.tokens AS tokens, x.at AS ended_at, o.verify_mode AS verify_mode
        FROM orders o JOIN outcomes x ON x.order_id = o.id WHERE ${where.join(" AND ")} ORDER BY x.at, o.id`,
     )
-    .all(...params) as Array<{ order_id: string; todo_id: number | null; folder: string; created_at: number; verdict: string | null; claim: string | null; tokens: string | null; ended_at: number }>;
+    .all(...params) as Array<{ order_id: string; todo_id: number | null; folder: string; created_at: number; verdict: string | null; claim: string | null; tokens: string | null; ended_at: number; verify_mode: string | null }>;
   return rows.map((r) => {
     const claim = parseJson<Claim>(r.claim);
     const tokens = parseJson<RunTokens>(r.tokens);
@@ -2054,6 +2077,7 @@ export function verifiedRowsOf(db: Database, { folder, since, until }: { folder?
       ...(tokens ? { tokens } : {}),
       createdAt: r.created_at,
       endedAt: r.ended_at,
+      ...(r.verify_mode !== null ? { verifyMode: r.verify_mode } : {}),
     };
   });
 }
@@ -4779,6 +4803,47 @@ export function openLedger(
       return r ? mapPolicy(r) : undefined;
     },
     verifiedRows: (opts) => verifiedRowsOf(db, opts),
+    recordReviewFindings(verificationId, rows, at = Date.now()) {
+      const v = db.query(`SELECT order_id, todo_id, project, folder FROM verifications WHERE id = ?`).get(verificationId) as
+        { order_id: string; todo_id: number | null; project: string; folder: string } | null;
+      if (!v || !rows.length) return;
+      const ins = db.query(
+        `INSERT INTO review_findings (verification_id, order_id, todo_id, project, folder, profile, pass, kept, severity, file, line, text, norm, head_sha, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      db.transaction(() => {
+        for (const r of rows) {
+          ins.run(verificationId, v.order_id, v.todo_id, v.project, v.folder, r.profile, r.pass ?? 0, r.kept === false ? 0 : 1,
+            r.severity, r.file ?? null, r.line ?? null, r.text, r.norm, r.headSha, at);
+        }
+      })();
+    },
+    openFindings(scope) {
+      const [where, arg] = scope.todoId !== undefined ? ["todo_id = ?", scope.todoId] : ["order_id = ?", scope.orderId];
+      return (db.query(`SELECT * FROM review_findings WHERE ${where} AND kept = 1 AND status = 'open' ORDER BY id`).all(arg) as Array<Record<string, unknown>>)
+        .map((r) => ({
+          id: r.id as number, verificationId: r.verification_id as number, orderId: r.order_id as string,
+          ...(r.todo_id !== null ? { todoId: r.todo_id as number } : {}), project: r.project as string, folder: r.folder as string,
+          profile: r.profile as string, pass: r.pass as number, kept: r.kept === 1, severity: r.severity as string,
+          ...(r.file !== null ? { file: r.file as string } : {}), ...(r.line !== null ? { line: r.line as number } : {}),
+          text: r.text as string, norm: r.norm as string, headSha: r.head_sha as string, status: r.status as FindingStatus,
+          createdAt: r.created_at as number,
+        }));
+    },
+    resolveFindings(updates) {
+      const upd = db.query(`UPDATE review_findings SET status = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'`);
+      let n = 0;
+      db.transaction(() => { for (const u of updates) n += upd.run(u.status, u.by, u.at, u.id).changes; })();
+      return n;
+    },
+    findingStats({ since, until, folder }) {
+      const rows = db.query(
+        `SELECT f.profile, f.status, f.kept, (t.status IN ('done','failed','cancelled')) AS ended
+         FROM review_findings f LEFT JOIN project_todos t ON t.id = f.todo_id
+         WHERE f.created_at >= ? AND f.created_at < ?${folder !== undefined ? " AND f.folder = ?" : ""} ORDER BY f.id`,
+      ).all(...(folder !== undefined ? [since, until, folder] : [since, until])) as Array<{ profile: string; status: string; kept: number; ended: number | null }>;
+      return rows.map((r) => ({ profile: r.profile, status: r.status as FindingStatus, kept: r.kept === 1, todoEnded: r.ended === 1 }));
+    },
     prMetrics: (since, until) => prMetricsOf(db, since, until),
     setVerificationRetention(days) {
       excerptKeepDays = days;

@@ -430,3 +430,20 @@ test("v31 keeps old replay rows as recorded",()=>{
  expect(db.query("SELECT kind,head_sha,overlay FROM replay_entries").get()).toEqual({kind:"recorded",head_sha:null,overlay:null});
  db.close();
 });
+
+test("v32 → v33 keeps counts, writes .bak-v32, reopen is a no-op", () => {
+ const dir=mkdtempSync(join(tmpdir(),"neo-v33-")),path=join(dir,"ledger.db");
+ const db=new Database(path);migrate(db,{path,migrations:MIGRATIONS.filter(m=>m.version<=32)});
+ db.run("INSERT INTO orders (id, source, folder, task, chat_id, created_at) VALUES ('o1','neo','/f','x',-2,1)");
+ db.run("INSERT INTO outcomes (order_id, status, summary, at) VALUES ('o1','done','s',2)");
+ db.close();
+ const db2=new Database(path);
+ expect(migrate(db2,{path})).toEqual({from:32,to:33,backup:`${path}.bak-v32`});
+ expect(existsSync(`${path}.bak-v32`)).toBe(true);
+ expect((db2.query("SELECT count(*) n FROM orders").get() as {n:number}).n).toBe(1);
+ expect((db2.query("SELECT count(*) n FROM outcomes").get() as {n:number}).n).toBe(1);
+ expect((db2.query("SELECT count(*) n FROM review_findings").get() as {n:number}).n).toBe(0);
+ for(const n of ["idx_review_findings_scope","idx_review_findings_created"])expect(db2.query("SELECT name FROM sqlite_master WHERE type='index' AND name=?").get(n)).toEqual({name:n});
+ expect(migrate(db2,{path})).toEqual({from:33,to:33,backup:undefined});
+ db2.close();
+});
