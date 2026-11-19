@@ -537,3 +537,29 @@ No money value was printed: `extra_usage` is logged by its keys only.
   Neo worker. Result: _not run yet._
 - **P5 (manual, optional, open):** a status line command logs its stdin; check for `rate_limits` and its shape.
   Result: _not run yet._
+
+## SDK update 0.3.316 to 0.3.328 (plan v2 2.15, 2026-11-19)
+
+`package.json` and `bun.lock` pin `@anthropic-ai/claude-agent-sdk` 0.3.328 (npm latest on 19 Nov 2026). The bundled
+native CLI is 2.1.328. Changelog read from 0.3.317 to 0.3.328. What matters for Neo:
+
+- **0.3.321:** a PreToolUse `ask` is no longer lost when another hook defers first; hooks are no longer all dropped
+  when one event in `hooks` is `undefined`. Neo's governor hook depends on the `ask` reaching `canUseTool`.
+- **0.3.317:** the `file_unchanged` Read result is gone; a repeated Read returns the whole file again. Plan 2.8
+  (`workerToolOutput.reads`) adds Neo's own "unchanged" answer behind a knob.
+- **0.3.323:** when a tool's permission check errors after a PreToolUse hook allowed it, the call now goes to
+  `canUseTool` (stricter, not looser).
+- **0.3.325:** sandboxed Bash is no longer auto-approved unless `autoAllowBashIfSandboxed: true`. Neo sets that field
+  explicitly on every sandbox it builds (`customer-session.ts`, `autonomous-sandbox.ts`), so no change. Deny rules now
+  also remove in-process SDK MCP tools from the tool list. Read-only git in a foreign repository now goes through the
+  permission flow (the governor judges it).
+- **0.3.327 (breaking):** a hook event value and a matcher's `hooks` must be arrays; options that cannot be serialized
+  are refused. Neo passes arrays only. `createSdkMcpServer()` servers inside an agent definition's `mcpServers` are
+  ignored; Neo attaches its servers at the top level only.
+- **0.3.326:** `mcpServers` on the command line (`'argv'`, still the default) is deprecated in favour of
+  `mcpServersDelivery: 'initialize'`. Not changed here; a later step can switch it (it also keeps the MCP config out of
+  the worker's argv, see ADR-0062).
+
+Checks: `bunx tsc --noEmit` clean; governor, session-runner, sdk, customer-hardening, autonomous-sandbox and
+claude-code-harness tests pass (424 tests, 23 files). No live probe was run; the plan's new baseline replay run follows
+after the reload.
