@@ -162,6 +162,11 @@ export function checkRuleProposal(p: RuleProposalInput, ctx: RuleCheckCtx): Rule
     if (!ctx.gateIds.has(id)) return no(`correction #${id} was not in this review`);
     if (row.proposal && row.outcome !== "rejected") return no(`correction #${id} already backs a proposal`);
   }
+  // Plan v2 L.3: the same correction in separate orders, not one order corrected twice.
+  if (cfg.minOrders > 1) {
+    const orders = new Set(ids.map((id) => ctx.rows.get(id)!.orderId).filter((o): o is string => typeof o === "string" && o !== ""));
+    if (orders.size < cfg.minOrders) return no(`needs corrections from at least ${cfg.minOrders} separate orders`);
+  }
 
   let body: string;
   let texts: string[];

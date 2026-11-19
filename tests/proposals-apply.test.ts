@@ -97,6 +97,8 @@ test("C.6 policy_rule: one rule row with created_by proposal:att:<id>; no store 
   expect(res.ok).toBe(true);
   expect(rows).toEqual([{ folder: r.folder, tool: "Bash", pattern: "git push", effect: "ask", createdBy: `proposal:att:${p.id}` }]);
   expect(r.briefs).toHaveLength(0);
+  // Plan v2 L.3: the applied event names the rule row, so the golden probation can remove it.
+  expect(r.ledger.listEvents({ kind: "proposal_applied" })[0]!.data).toMatchObject({ kind: "policy_rule", rule: "op-7" });
 
   const r2 = rig({ policyRules: true });
   const p2 = await raiseRuleProposal(r2.deps, { project: "gold", kind: "policy_rule", policy: { tool: "Bash", pattern: "rm", effect: "deny" }, why: "w", evidence: r2.ids });

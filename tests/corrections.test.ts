@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CORRECTIONS_DEFAULTS } from "../src/engine/learn-cfg";
+import { CORRECTIONS_DEFAULTS, readCorrectionsCfg } from "../src/engine/learn-cfg";
 import type { CorrectionRow } from "../src/engine/ledger";
 import {
   checkRuleProposal, correctionPattern, groupKey, reviewCandidates,
@@ -178,5 +178,31 @@ describe("checkRuleProposal (C.5)", () => {
     expect(reason(rule(), ctx({ cfg: { ...cfg, maxProposalsPerRun: 1 }, raisedThisRun: 1 }))).toContain("already raised");
     expect(reason(rule(), ctx({ cfg: { ...cfg, maxProposalsPerRun: 1 }, raisedThisRun: 0 }))).toBe("OK");
     expect(reason(rule(), ctx({ raisedThisRun: 50 }))).toBe("OK");
+  });
+});
+
+describe("plan v2 L.3: corrections from separate orders (corrections.minOrders)", () => {
+  const two = [row({ orderId: "o1" }), row({ orderId: "o1" }), row({ orderId: "o2" }), row({})];
+  const ctx = (minOrders: number): RuleCheckCtx => ({
+    cfg: { ...cfg, minOrders }, now: NOW, policyRules: true,
+    rows: new Map(two.map((r) => [r.id, r])), gateIds: new Set(two.map((r) => r.id)), proposals: [], raisedThisRun: 0,
+  });
+  const p = (evidence: number[]): RuleProposalInput => ({ project: "a", kind: "policy_rule", policy: { tool: "Bash", pattern: "git push", effect: "ask" }, why: "twice", evidence });
+
+  test("the default (1) keeps today's check: two rows of one order are enough", () => {
+    expect(CORRECTIONS_DEFAULTS.minOrders).toBe(1);
+    expect(checkRuleProposal(p([two[0]!.id, two[1]!.id]), ctx(1)).ok).toBe(true);
+  });
+  test("with 2: rows of one order, or rows without an order, are refused; two orders pass", () => {
+    const r = checkRuleProposal(p([two[0]!.id, two[1]!.id]), ctx(2));
+    expect(r.ok ? "OK" : r.reason).toContain("2 separate orders");
+    expect(checkRuleProposal(p([two[0]!.id, two[3]!.id]), ctx(2)).ok).toBe(false);
+    expect(checkRuleProposal(p([two[0]!.id, two[2]!.id]), ctx(2)).ok).toBe(true);
+  });
+  test("readCorrectionsCfg reads minOrders, goldenCheck and probationDays; bad values keep the defaults", () => {
+    const c = readCorrectionsCfg({ minOrders: 2, goldenCheck: true, probationDays: 7 });
+    expect([c.minOrders, c.goldenCheck, c.probationDays]).toEqual([2, true, 7]);
+    const d = readCorrectionsCfg({ minOrders: 0, goldenCheck: "yes", probationDays: -1 });
+    expect([d.minOrders, d.goldenCheck, d.probationDays]).toEqual([1, false, 14]);
   });
 });

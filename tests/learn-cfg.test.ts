@@ -40,7 +40,7 @@ describe("readCorrectionsCfg", () => {
     expect(CORRECTIONS_DEFAULTS).toEqual({
       record: true, followUpWindowMs: 0, minRepeats: 2, lookbackDays: 30, rejectCooldownDays: 30, maxProposalsPerRun: 0,
       textMaxChars: 600, ruleMaxChars: 600, kinds: ["rule_line", "check", "policy_rule"], verifyChecks: true,
-      review: { cron: "0 9 * * 1", maxTokens: 200_000 },
+      review: { cron: "0 9 * * 1", maxTokens: 200_000 }, minOrders: 1, goldenCheck: false, probationDays: 14,
     });
     for (const raw of [undefined, null, "x", []]) expect(readCorrectionsCfg(raw)).toEqual(CORRECTIONS_DEFAULTS);
   });

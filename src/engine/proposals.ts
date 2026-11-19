@@ -436,6 +436,7 @@ async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Pr
   let done: string;
   let where: string;
   let text: string;
+  let ruleKey: string | undefined;
   if (b.kind === "policy_rule") {
     const { tool, pattern, effect } = b;
     if (typeof tool !== "string" || typeof pattern !== "string" || (effect !== "ask" && effect !== "deny")) return no("proposal refused: its text is not valid");
@@ -448,6 +449,7 @@ async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Pr
       return no(`the governor rule was not added: ${errMsg(e)}`);
     }
     done = `governor rule #${id} added (${tool} ${pattern} → ${effect})`;
+    ruleKey = `op-${id}`;
     where = `the governor rules: ${tool} ${pattern} → ${effect}`;
     text = `${tool} ${pattern} → ${effect}`;
   } else {
@@ -474,7 +476,7 @@ async function applyRule(deps: ProposalDeps, row: AttentionRow, now: number): Pr
 
   deps.ledger.updateAttention(row.id, { resolvedAt: now });
   deps.ledger.settleCorrections(ref, "applied", now);
-  deps.ledger.recordEvent("proposal_applied", { folder, at: now, data: { project, kind: b.kind, hash, item: row.id } });
+  deps.ledger.recordEvent("proposal_applied", { folder, at: now, data: { project, kind: b.kind, hash, item: row.id, ...(ruleKey ? { rule: ruleKey } : {}) } });
   const ids = factStr(row, "evidence").split(",").filter(Boolean).map((n) => `#${n}`);
   try {
     rules.remember?.(

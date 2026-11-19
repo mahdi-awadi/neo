@@ -65,12 +65,19 @@ export interface CorrectionsCfg {
   kinds: RuleProposalKind[];
   verifyChecks: boolean;
   review: { cron: string; maxTokens: number };
+  /** Plan v2 L.3: a proposal's evidence must come from at least this many separate orders (rows with no order do not
+   *  count once it is above 1). 1 = today's check (only `minRepeats` rows). */
+  minOrders: number;
+  /** Plan v2 L.3: an applied proposal stays live only when the golden set of its project does not get worse. */
+  goldenCheck: boolean;
+  /** Days a golden check waits for runs on both sides; after it the proposal is recorded as unproven and kept. */
+  probationDays: number;
 }
 
 export const CORRECTIONS_DEFAULTS: Readonly<CorrectionsCfg> = {
   record: true, followUpWindowMs: 0, minRepeats: 2, lookbackDays: 30, rejectCooldownDays: 30, maxProposalsPerRun: 0,
   textMaxChars: 600, ruleMaxChars: 600, kinds: [...RULE_PROPOSAL_KINDS], verifyChecks: true,
-  review: { cron: "0 9 * * 1", maxTokens: 200_000 },
+  review: { cron: "0 9 * * 1", maxTokens: 200_000 }, minOrders: 1, goldenCheck: false, probationDays: 14,
 };
 
 const obj = (v: unknown): Raw => (v && typeof v === "object" && !Array.isArray(v) ? (v as Raw) : {});
@@ -131,6 +138,9 @@ export function readCorrectionsCfg(raw: unknown): CorrectionsCfg {
     kinds: listOf(r.kinds, RULE_PROPOSAL_KINDS, d.kinds),
     verifyChecks: bool(r.verifyChecks, d.verifyChecks),
     review: { cron: cron(rv.cron, d.review.cron), maxTokens: int(rv.maxTokens, d.review.maxTokens) },
+    minOrders: int(r.minOrders, d.minOrders),
+    goldenCheck: bool(r.goldenCheck, d.goldenCheck),
+    probationDays: int(r.probationDays, d.probationDays),
   };
 }
 

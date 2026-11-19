@@ -111,6 +111,7 @@ const CLASS: Record<string, AttentionClass> = {
   memory_near_limit: "housekeeping", // the memory index is near the load limit
   history_degraded: "housekeeping", // a service down or slow: it may come back by itself
   skill_promoted: "housekeeping", // a one-project skill the golden set proved went live (plan v2 L.2, D10 a): the brief line
+  rule_golden_worse: "needs_you", // a rule from corrections made the golden set worse: the operator reverts it (plan v2 L.3)
   skill_shared: "needs_you", // a skill for every project the golden set proved: the operator installs it or not (D10 b)
   ...Object.fromEntries(DOCS_ATTENTION_KINDS.map((k) => [k, "housekeeping" as const])), // docs-audit findings (W4 §11.4)
   ...Object.fromEntries(CATALOG_HOUSEKEEPING_KINDS.map((k) => [k, "housekeeping" as const])), // the file or the graph fixes them (W6 §10.4)
