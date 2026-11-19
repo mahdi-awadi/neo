@@ -3,7 +3,7 @@ import { profileDeps, resetNeoEnvWarning } from "../src/engine/worker-profile";
 import { alwaysStripped, scrubWorkerEnv } from "../src/engine/worker-env";
 import type { WorkerPathName } from "../src/config";
 
-const PATHS: WorkerPathName[] = ["company", "project", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review"];
+const PATHS: WorkerPathName[] = ["company", "project", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review", "tester", "review-vote"];
 const workers = Object.fromEntries(PATHS.map((p) => [p, {}])) as Record<WorkerPathName, object>;
 const base = { workers, workerEnv: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "70" } } as never;
 const on = (extra: object = {}) => ({ ...(base as object), neoEnv: { enabled: true }, localEnv: "dev", ...extra }) as never;

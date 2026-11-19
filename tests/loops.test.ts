@@ -232,7 +232,7 @@ function loopCfg(over: Partial<NeoConfig> = {}): NeoConfig {
     faults: DEFAULT_FAULTS,
     health: DEFAULT_HEALTH,
     sqliteBusyTimeoutMs: 5_000,
-    workers: { company: {}, project: {}, dispatch: {}, loop: { model: "loop-test-model" }, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {} },
+    workers: { company: {}, project: {}, dispatch: {}, loop: { model: "loop-test-model" }, judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {}, tester: {}, "review-vote": {} },
     workerContext: { defaultTokens: 200000, bigTokens: 1000000, plannerTokens: 200000 },
     workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },
     workerEnv: {},

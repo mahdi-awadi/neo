@@ -285,7 +285,7 @@ test("worker profiles: shipped cost defaults stay out of explicit configured ove
   // Cost defaults belong to the resolver so they cannot masquerade as configured path overrides.
   expect(cfg.workers).toEqual({
     company: {}, project: {}, dispatch: {}, loop: {},
-    judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {},
+    judge: {}, ingress: {}, handoff: {}, secretary: {}, consult: {}, review: {}, tester: {}, "review-vote": {},
   });
   expect(cfg.workerEnv).toEqual({});
 });
@@ -874,4 +874,10 @@ test("changeGate is read from config.json", () => {
   expect(loadConfig(d).changeGate).toEqual({ mode: "auto" });
   writeFileSync(join(d, "config.json"), JSON.stringify({ changeGate: { mode: "warn" } }));
   expect(loadConfig(d).changeGate).toEqual({ mode: "warn" });
+});
+
+test("workers.tester and workers.review-vote exist and are empty", () => {
+  const cfg = loadConfig(dir());
+  expect(cfg.workers.tester).toEqual({});
+  expect(cfg.workers["review-vote"]).toEqual({});
 });

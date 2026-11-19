@@ -11,7 +11,7 @@ const cfg = {
     company: { effort: "low" as const }, project: {}, dispatch: {},
     loop: { model: "sonnet", skills: [] as string[] },
     judge: { model: "haiku", effort: "low" as const },
-    ingress: { effort: "low" as const }, handoff: { model: "haiku", effort: "low" as const }, secretary: {}, consult: {}, review: {},
+    ingress: { effort: "low" as const }, handoff: { model: "haiku", effort: "low" as const }, secretary: {}, consult: {}, review: {}, tester: {}, "review-vote": {},
   },
   workerEnv: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "70" },
 };
@@ -477,4 +477,13 @@ test("big profile helpers preserve lower targets but cannot inherit the parent's
   expect(deps.agents?.custom).toMatchObject({ autoCompactWindow: 200000, effort: "high" });
   expect(deps.agents?.frontend).toMatchObject({ autoCompactWindow: 200000, effort: "high" });
   expect(deps.agents?.backend).toMatchObject({ autoCompactWindow: 100000, effort: "medium" });
+});
+
+test("tester and review-vote resolve to sonnet, high; a configured model wins", () => {
+  const empty = { ...pinned, workers: Object.fromEntries(Object.keys(pinned.workers).map((path) => [path, {}])) as typeof pinned.workers };
+  for (const path of ["tester", "review-vote"] as const) {
+    expect(profileDeps(empty, path)).toMatchObject({ model: pinned.models.aliases.sonnet, effort: "high" });
+    const set = { ...empty, workers: { ...empty.workers, [path]: { model: "opus" } } };
+    expect(profileDeps(set, path).model).toBe(pinned.models.aliases.opus);
+  }
 });

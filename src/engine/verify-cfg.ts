@@ -15,7 +15,34 @@ export interface VerifyProjectCfg {
   stopHook?: boolean;
   /** W2: the find-the-bug flow for this project (overrides `verify.bug.enabled`). */
   bug?: boolean;
+  /** P1: partial overrides of the global `verify.acceptance`, `.tester` and `.reviewVote` for this project. */
+  acceptance?: Partial<AcceptanceCfg>;
+  tester?: Partial<TesterCfg>;
+  reviewVote?: Partial<ReviewVoteCfg>;
 }
+
+export type AcceptanceMinSize = "off" | "standard" | "big";
+const ACCEPT_SIZES: readonly AcceptanceMinSize[] = ["off", "standard", "big"];
+export interface AcceptanceCfg { workerItems: boolean; minSize: AcceptanceMinSize; workerHuman: boolean; lateCounts: boolean }
+export type TesterProvider = "ownWork" | "claude";
+export interface TesterCfg {
+  enabled: boolean; kinds: string[]; provider: TesterProvider; maxTurns: number; timeoutMs: number; attempts: number;
+  maxCaptures: number; cdpEndpoint: string; tools: string[]; appStartTimeoutMs: number; appStopTimeoutMs: number;
+}
+export type ReviewVoteSettle = "off" | "opus";
+const SETTLES: readonly ReviewVoteSettle[] = ["off", "opus"];
+export interface ReviewVoteCfg {
+  enabled: boolean; passes: number; quorum: number; rules: string[]; concurrency: number; settle: ReviewVoteSettle;
+}
+export interface ReviewFixCfg { lineSlack: number; textJaccard: number }
+
+/** The browser tools a tester may use (read-only Playwright MCP names). Deny wins over any configured list. */
+export const TESTER_TOOLS: readonly string[] = [
+  "browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_take_screenshot", "browser_click",
+  "browser_type", "browser_fill_form", "browser_select_option", "browser_hover", "browser_press_key",
+  "browser_wait_for", "browser_resize", "browser_console_messages", "browser_network_requests", "browser_tabs", "browser_close",
+];
+const TESTER_DENY: ReadonlySet<string> = new Set(["browser_run_code_unsafe", "browser_file_upload", "browser_evaluate"]);
 
 /** W2 spec §11 `verify.bug`: the cause gate and the reproduction classifier. */
 export interface BugCfg {
@@ -74,6 +101,13 @@ export interface VerifyCfg {
   bug: BugCfg;
   /** W6 spec 13: the contract-gate readers (`verify.contracts`). */
   contracts: ContractsCfg;
+  /** P1 (spec §7). All off by default. */
+  observeUnreportedLine: boolean;
+  scorecard: { enabled: boolean; days: number };
+  acceptance: AcceptanceCfg;
+  tester: TesterCfg;
+  reviewVote: ReviewVoteCfg;
+  reviewFix: ReviewFixCfg;
 }
 
 /** W6 spec 13 `verify.contracts`: which exit codes mean a check could not run, and the compatibility matrix. */
@@ -152,6 +186,15 @@ export const DEFAULT_VERIFY_CFG: VerifyCfg = {
     causeFileMaxBytes: 2_097_152,
   },
   contracts: DEFAULT_CONTRACTS_CFG,
+  observeUnreportedLine: false,
+  scorecard: { enabled: false, days: 7 },
+  acceptance: { workerItems: false, minSize: "off", workerHuman: false, lateCounts: false },
+  tester: {
+    enabled: false, kinds: ["ui", "contract"], provider: "ownWork", maxTurns: 60, timeoutMs: 900_000, attempts: 1,
+    maxCaptures: 24, cdpEndpoint: "", tools: [...TESTER_TOOLS], appStartTimeoutMs: 120_000, appStopTimeoutMs: 10_000,
+  },
+  reviewVote: { enabled: false, passes: 3, quorum: 2, rules: ["auth", "money", "migration"], concurrency: 1, settle: "off" },
+  reviewFix: { lineSlack: 3, textJaccard: 0.6 },
 };
 
 const obj = (v: unknown): Record<string, unknown> =>
@@ -173,6 +216,64 @@ const strMap = (v: unknown, d: Record<string, string>): Record<string, string> =
 const expandHome = (p: string): string => p.replace(/^~(?=\/|$)/, homedir());
 const underNeo = (p: string, neoFolder: string): string => (isAbsolute(p) ? p : resolve(neoFolder, p));
 
+/** Per-field readers: `base` supplies the fallback. A project reader returns only the fields that were valid. */
+const NONE: unique symbol = Symbol("none");
+const partialBase: typeof NONE = NONE;
+const pick = <T>(o: Record<string, unknown>, key: string, ok: (v: unknown) => boolean, dv: T): T => (o[key] !== undefined && ok(o[key]) ? (o[key] as T) : dv);
+const isBool = (v: unknown) => typeof v === "boolean";
+const isPosInt = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v > 0;
+const isNonNegMs = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+function readAcceptance(raw: unknown, base: AcceptanceCfg | typeof NONE): AcceptanceCfg {
+  const r = obj(raw);
+  const d = base === NONE ? DEFAULT_VERIFY_CFG.acceptance : base;
+  const out: Partial<AcceptanceCfg> = {};
+  if (isBool(r.workerItems)) out.workerItems = r.workerItems as boolean;
+  if (ACCEPT_SIZES.includes(r.minSize as AcceptanceMinSize)) out.minSize = r.minSize as AcceptanceMinSize;
+  if (isBool(r.workerHuman)) out.workerHuman = r.workerHuman as boolean;
+  if (isBool(r.lateCounts)) out.lateCounts = r.lateCounts as boolean;
+  return base === NONE ? (out as AcceptanceCfg) : { ...d, ...out };
+}
+
+const testerTools = (v: unknown): string[] | undefined => {
+  if (!Array.isArray(v) || v.length === 0 || !v.every((x) => typeof x === "string" && x.trim())) return undefined;
+  const l = (v as string[]).filter((x) => !TESTER_DENY.has(x));
+  return l.length > 0 ? l : undefined;
+};
+
+function readTester(raw: unknown, base: TesterCfg | typeof NONE): TesterCfg {
+  const r = obj(raw);
+  const out: Partial<TesterCfg> = {};
+  if (isBool(r.enabled)) out.enabled = r.enabled as boolean;
+  const kinds = r.kinds; if (Array.isArray(kinds) && kinds.length > 0 && kinds.every((x) => typeof x === "string" && x.trim())) out.kinds = (kinds as string[]).slice();
+  if (r.provider === "ownWork" || r.provider === "claude") out.provider = r.provider;
+  if (isPosInt(r.maxTurns)) out.maxTurns = r.maxTurns as number;
+  if (isNonNegMs(r.timeoutMs)) out.timeoutMs = r.timeoutMs as number;
+  if (isPosInt(r.attempts)) out.attempts = r.attempts as number;
+  if (isPosInt(r.maxCaptures)) out.maxCaptures = r.maxCaptures as number;
+  if (typeof r.cdpEndpoint === "string") out.cdpEndpoint = r.cdpEndpoint.trim();
+  const tools = testerTools(r.tools); if (tools) out.tools = tools;
+  if (isPosInt(r.appStartTimeoutMs)) out.appStartTimeoutMs = r.appStartTimeoutMs as number;
+  if (isPosInt(r.appStopTimeoutMs)) out.appStopTimeoutMs = r.appStopTimeoutMs as number;
+  return base === NONE ? (out as TesterCfg) : { ...base, ...out };
+}
+
+function readReviewVote(raw: unknown, base: ReviewVoteCfg | typeof NONE): ReviewVoteCfg {
+  const r = obj(raw);
+  const out: Partial<ReviewVoteCfg> = {};
+  if (isBool(r.enabled)) out.enabled = r.enabled as boolean;
+  if (isPosInt(r.passes)) out.passes = r.passes as number;
+  if (isPosInt(r.quorum)) out.quorum = r.quorum as number;
+  const rules = r.rules; if (Array.isArray(rules) && rules.length > 0 && rules.every((x) => typeof x === "string" && x.trim())) out.rules = (rules as string[]).slice();
+  if (isPosInt(r.concurrency)) out.concurrency = r.concurrency as number;
+  if (SETTLES.includes(r.settle as ReviewVoteSettle)) out.settle = r.settle as ReviewVoteSettle;
+  if (base === NONE) return out as ReviewVoteCfg;
+  const m = { ...base, ...out };
+  // quorum above passes is invalid: fall back to the base quorum, or to passes when that is too big too
+  if (m.quorum > m.passes) m.quorum = base.quorum <= m.passes ? base.quorum : m.passes;
+  return m;
+}
+
 function readProjects(raw: unknown): Record<string, VerifyProjectCfg> {
   const out: Record<string, VerifyProjectCfg> = {};
   for (const [name, v] of Object.entries(obj(raw))) {
@@ -184,6 +285,9 @@ function readProjects(raw: unknown): Record<string, VerifyProjectCfg> {
     if (typeof r.checkRetries === "number" && Number.isInteger(r.checkRetries) && r.checkRetries >= 0) p.checkRetries = r.checkRetries;
     if (typeof r.stopHook === "boolean") p.stopHook = r.stopHook;
     if (typeof r.bug === "boolean") p.bug = r.bug;
+    if (r.acceptance !== undefined) p.acceptance = readAcceptance(r.acceptance, partialBase);
+    if (r.tester !== undefined) p.tester = readTester(r.tester, partialBase);
+    if (r.reviewVote !== undefined) p.reviewVote = readReviewVote(r.reviewVote, partialBase);
     out[name] = p;
   }
   return out;
@@ -312,7 +416,32 @@ export function readVerifyCfg(raw: unknown, neoFolder: string, warn?: (message: 
     pathKinds: { docs: strList(obj(r.pathKinds).docs, d.pathKinds.docs) },
     bug: readBugCfg(r.bug),
     contracts: readContractsCfg(r.contracts, warn),
+    observeUnreportedLine: bool(r.observeUnreportedLine, d.observeUnreportedLine),
+    scorecard: {
+      enabled: bool(obj(r.scorecard).enabled, d.scorecard.enabled),
+      days: posInt(obj(r.scorecard).days, d.scorecard.days),
+    },
+    acceptance: readAcceptance(r.acceptance, d.acceptance),
+    tester: readTester(r.tester, d.tester),
+    reviewVote: readReviewVote(r.reviewVote, d.reviewVote),
+    reviewFix: {
+      lineSlack: nonNegInt(obj(r.reviewFix).lineSlack, d.reviewFix.lineSlack),
+      textJaccard: pick(obj(r.reviewFix), "textJaccard", (v) => typeof v === "number" && v >= 0 && v <= 1, d.reviewFix.textJaccard),
+    },
   };
+}
+
+/** P1 per-project readers: the project's valid fields win over the global ones. */
+export function acceptanceFor(cfg: VerifyCfg, project: string): AcceptanceCfg {
+  return { ...cfg.acceptance, ...(cfg.projects[project]?.acceptance ?? {}) };
+}
+export function testerFor(cfg: VerifyCfg, project: string): TesterCfg {
+  return { ...cfg.tester, ...(cfg.projects[project]?.tester ?? {}) };
+}
+export function reviewVoteFor(cfg: VerifyCfg, project: string): ReviewVoteCfg {
+  const m = { ...cfg.reviewVote, ...(cfg.projects[project]?.reviewVote ?? {}) };
+  if (m.quorum > m.passes) m.quorum = m.passes;
+  return m;
 }
 
 /** The mode for one project folder: its own `mode` wins over the global one. */

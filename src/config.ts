@@ -126,7 +126,7 @@ export function readGovernorCfg(raw: unknown): GovernorCfg & { instructionFiles:
 }
 
 export type WorkerPathName =
-  | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult" | "review";
+  | "company" | "project" | "dispatch" | "loop" | "judge" | "ingress" | "handoff" | "secretary" | "consult" | "review" | "tester" | "review-vote";
 
 /** Worker shell timeouts in ms; 0 = no limit. `bgWaitCeilingMs` is Claude Code's
  *  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (how long a print-mode run waits for background tasks); 0 = wait indefinitely. */
@@ -704,6 +704,9 @@ const DEFAULTS = {
     consult: {},
     // The verification review pass (W1 spec §10); empty keeps the pinned model.
     review: {},
+    // The P1 tester run and the review vote passes (spec §7); empty keeps the role model (sonnet, high).
+    tester: {},
+    "review-vote": {},
   } satisfies Record<WorkerPathName, WorkerProfile>,
   workerContext: { ...DEFAULT_WORKER_CONTEXT },
   workerToolOutput: { ...DEFAULT_WORKER_TOOL_OUTPUT },

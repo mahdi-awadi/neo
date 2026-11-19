@@ -86,7 +86,7 @@ export function profileDeps(
   const selected = effectiveWorkerProvider({ source: "neo" }, d);
   const sized = d.orderSize ? p.bySize?.[d.orderSize] : undefined;
   const shipped = d.orderSize && PLANNER_PATHS.has(path) ? SIZE_DEFAULTS[d.orderSize] : undefined;
-  const roleModel = path === "review" ? "opus" : undefined;
+  const roleModel = path === "review" ? "opus" : path === "tester" || path === "review-vote" ? "sonnet" : undefined;
   const roleEffort = path === "company" || path === "ingress" ? "low" : "high";
   const selectedModel = modelValue(base.model) ?? modelValue(sized?.model) ?? modelValue(p.model) ?? shipped?.model ?? roleModel;
   const selectedEffort = effortValue(base.effort) ?? effortValue(sized?.effort) ?? effortValue(p.effort) ?? shipped?.effort ?? roleEffort;

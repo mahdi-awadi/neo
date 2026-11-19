@@ -11,6 +11,9 @@ import {
   readVerbatimOrderCfg,
   verifyModeFor,
   projectVerifyCfg,
+  acceptanceFor,
+  testerFor,
+  reviewVoteFor,
 } from "../src/engine/verify-cfg";
 import { loadConfig } from "../src/config";
 
@@ -194,4 +197,59 @@ test("bugFor: the project's value over the global one", () => {
   const off = readVerifyCfg({ projects: { b: { bug: true } } }, "/n");
   expect(bugFor(off, "b")).toBe(true);
   expect(bugFor(off, "z")).toBe(false);
+});
+
+test("P1 knobs default off and match spec §7", () => {
+  const c = readVerifyCfg(undefined, NEO);
+  expect(c.observeUnreportedLine).toBe(false);
+  expect(c.scorecard).toEqual({ enabled: false, days: 7 });
+  expect(c.acceptance).toEqual({ workerItems: false, minSize: "off", workerHuman: false, lateCounts: false });
+  expect(c.tester).toMatchObject({
+    enabled: false, kinds: ["ui", "contract"], provider: "ownWork", maxTurns: 60, timeoutMs: 900000, attempts: 1,
+    maxCaptures: 24, cdpEndpoint: "", appStartTimeoutMs: 120000, appStopTimeoutMs: 10000,
+  });
+  expect(c.tester.tools).toContain("browser_navigate");
+  for (const bad of ["browser_run_code_unsafe", "browser_file_upload", "browser_evaluate"]) expect(c.tester.tools).not.toContain(bad);
+  expect(c.reviewVote).toEqual({ enabled: false, passes: 3, quorum: 2, rules: ["auth", "money", "migration"], concurrency: 1, settle: "off" });
+  expect(c.reviewFix).toEqual({ lineSlack: 3, textJaccard: 0.6 });
+});
+
+test("a bad minSize, negative passes, quorum > passes, textJaccard outside 0..1 keep defaults", () => {
+  const c = readVerifyCfg({
+    acceptance: { minSize: "huge", workerItems: "yes" },
+    reviewVote: { passes: -1, quorum: 9, settle: "gpt" },
+    reviewFix: { textJaccard: 1.5, lineSlack: -2 },
+    tester: { provider: "x", attempts: 0, tools: ["browser_evaluate", "browser_run_code_unsafe"] },
+  }, NEO);
+  expect(c.acceptance.minSize).toBe("off");
+  expect(c.acceptance.workerItems).toBe(false);
+  expect(c.reviewVote.passes).toBe(3);
+  expect(c.reviewVote.quorum).toBe(2);
+  expect(c.reviewVote.settle).toBe("off");
+  expect(c.reviewFix).toEqual({ lineSlack: 3, textJaccard: 0.6 });
+  expect(c.tester.provider).toBe("ownWork");
+  expect(c.tester.attempts).toBe(1);
+  expect(c.tester.tools).toContain("browser_navigate");
+  const q = readVerifyCfg({ reviewVote: { passes: 2, quorum: 3 } }, NEO);
+  expect(q.reviewVote.passes).toBe(2);
+  expect(q.reviewVote.quorum).toBe(2);
+  const d = readVerifyCfg({ tester: { tools: ["browser_snapshot", "browser_evaluate", "browser_file_upload"] } }, NEO);
+  expect(d.tester.tools).toEqual(["browser_snapshot"]);
+});
+
+test("project acceptance/tester/reviewVote win", () => {
+  const c = readVerifyCfg({
+    acceptance: { workerItems: false, minSize: "big" },
+    tester: { enabled: false, maxTurns: 10 },
+    reviewVote: { enabled: false, passes: 5, quorum: 3 },
+    projects: {
+      a: { acceptance: { workerItems: true }, tester: { enabled: true, provider: "claude" }, reviewVote: { enabled: true, quorum: 1 } },
+    },
+  }, NEO);
+  expect(acceptanceFor(c, "a")).toMatchObject({ workerItems: true, minSize: "big" });
+  expect(testerFor(c, "a")).toMatchObject({ enabled: true, provider: "claude", maxTurns: 10 });
+  expect(reviewVoteFor(c, "a")).toMatchObject({ enabled: true, passes: 5, quorum: 1 });
+  expect(acceptanceFor(c, "b").workerItems).toBe(false);
+  expect(testerFor(c, "b").enabled).toBe(false);
+  expect(reviewVoteFor(c, "b").enabled).toBe(false);
 });

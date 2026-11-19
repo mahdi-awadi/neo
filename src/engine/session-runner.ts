@@ -1558,7 +1558,7 @@ function codexTurnInput(input: string, deps: RunDeps): string {
 }
 
 /** The `workers.<path>` names of config (the spend sources that are also worker paths). */
-const WORKER_PATH_NAMES: ReadonlySet<string> = new Set(["company", "project", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review"]);
+const WORKER_PATH_NAMES: ReadonlySet<string> = new Set(["company", "project", "dispatch", "loop", "judge", "ingress", "handoff", "secretary", "consult", "review", "tester", "review-vote"]);
 
 /** The config key that set this run's token budget: `workers.<path>.taskBudgetTokens`, the path from the run's own
  *  `workerPath` or, failing that, its spend label when that names a worker path. */
