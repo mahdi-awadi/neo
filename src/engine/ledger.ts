@@ -1060,6 +1060,8 @@ export interface Ledger {
   freshByCarrier(since: number, until: number): FreshCarrierRow[];
   /** The tokens an order spent, or undefined when it has no rows. */
   orderTokens(orderId: string): RunTokens | undefined;
+  /** The model API calls the spend journal booked for one order (`SUM(api_calls)`, 0 when none): the "turns" of plan v2 L.1. */
+  orderApiCalls(orderId: string): number;
   /** The tokens a loop run spent, or undefined when it has no rows. */
   loopRunTokens(runId: number): RunTokens | undefined;
   /** Context reading, response count and first and last times of a session, or undefined with no rows. */
@@ -4409,6 +4411,7 @@ export function openLedger(
       return rows.map((r) => ({ carrier: r.carrier, source: r.source, starts: r.starts, cacheRead: r.cache_read ?? 0, inputSide: r.input_side ?? 0 }));
     },
     orderTokens: (orderId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE order_id = ?`).get(orderId)),
+    orderApiCalls: (orderId) => (db.query(`SELECT COALESCE(SUM(api_calls), 0) AS n FROM spend WHERE order_id = ?`).get(orderId) as { n: number }).n,
     loopRunTokens: (runId) => spendTokens(db.query(`SELECT ${SPEND_SUMS} FROM spend WHERE loop_run_id = ?`).get(runId)),
     sessionFacts(sessionId) {
       const agg = db

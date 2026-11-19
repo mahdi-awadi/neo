@@ -663,6 +663,21 @@ right type and range is kept, any other value keeps its default. `0` means "no l
 **Retired:** every `memory.*` key (Neo memory Phase 2, ADR-0100). The engine ignores them and sends one alert at boot
 that names them (`Config.retiredMemoryKeys`).
 
+## Learning (`learn`) — ADR-0119 (plan v2 track L)
+
+`readLearnCfg` (`src/engine/learn-cfg.ts`) reads the section key by key; a bad value keeps its default. Every default
+keeps today's behaviour: nothing is drafted, gated, loaded or reviewed until a switch is turned on.
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `learn.skills.propose` | `false` | L.1: after a verified order, a fresh drafter run (zero tools) writes a skill draft. The engine checks and writes it; customer and replayed orders never qualify. |
+| `learn.skills.minApiCalls` | `40` | A todo qualifies only when its orders booked more model API calls than this (`spend.api_calls`). |
+| `learn.skills.lookbackHours` | `24` | How far back the tick looks for verified orders. |
+| `learn.skills.model` | `sonnet` | The drafter model (an alias is pinned through `models`). |
+| `learn.skills.summaryChars` / `draftMaxChars` | `12000` / `8000` | What the drafter sees; the largest draft the engine accepts. |
+| `learn.skills.maxPerTick` | `1` | Drafts per heartbeat pass; `0` = no limit. |
+| `learn.skills.dir` | `.neo/skills/proposed` | Where drafts go, relative to the project (kept out of git by the local exclude). |
+
 ## Disk guard (`diskGuard`) — ADR-0068
 
 A heartbeat step that runs the installed disk kit's Tier A at once under disk pressure and once in its
