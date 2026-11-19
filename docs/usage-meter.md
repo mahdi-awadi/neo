@@ -54,8 +54,24 @@ shape, treat the hook as untested.
 
 ## Optional status line writer
 
-A status line reader (plan T13) is not built: probe P5 (does the status line input carry `rate_limits`) has not run,
-and the operator declined changes to their own files for now. The plan reading through the SDK is the source of the real percent.
+Probe P5 (`docs/sdk-notes.md`) found that the status line input carries `rate_limits.five_hour` and
+`rate_limits.seven_day` (`used_percentage` 0 to 100, `resets_at` in epoch seconds), for subscribers after the first
+response. The reader (plan T13) is built and off by default. Neo installs nothing in `~/.claude` (decision D1). To
+use it:
+
+1. Add the example writer as your status line in `~/.claude/settings.json` (your file; Neo does not change it):
+
+   ```json
+   "statusLine": { "type": "command", "command": "bun --no-env-file /home/neo/tools/usage/statusline-writer.ts /root/.claude/neo-rate-limits.json" }
+   ```
+
+   The writer keeps only `rate_limits`, writes the file with mode 600, and prints `5h 24% · 7d 41%`. It replaces an
+   existing status line; merge it by hand if you have one.
+2. Set `usage.statusLine.path` in Neo's `config.json` to the same file.
+
+Each `book` pass then records the two windows as `rate_limit_sample` events (`via: "statusline"`) when the file is
+newer than the last one read. The file only changes while a direct session runs, so the plan reading through the SDK
+stays the main source; the pace guard treats an old sample as unknown (`usage.pace.maxSampleAgeMs`).
 
 ## The fan-out card
 

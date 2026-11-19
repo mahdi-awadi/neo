@@ -212,7 +212,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: none. Size: quick.
 
 ### T13 — Optional: status line reader (quick) · only after probe P5 · reload: no
-- [ ] Goal: the second source of 0.2, when the operator installs a status line writer. Skipped (2026-11-19): probe P5 is still open in `docs/sdk-notes.md` ("not run yet"), and decision D1 declines changes to the operator's own files.
+- [x] Goal: the second source of 0.2, when the operator installs a status line writer. Built 2026-11-19 after probe P5 was answered from the status line docs and the CLI binary (`docs/sdk-notes.md`). Off by default; the example writer `tools/usage/statusline-writer.ts` is never installed by Neo (D1).
 - Owns: `tools/usage/statusline.ts` (new), `tools/usage/meter.ts` (after T5), `tests/usage-statusline.test.ts`.
 - Adds: knob `usage.statusLine.path` (default `""` = off) — this one edit to `src/config.ts`/`docs/CONFIG.md` is
   done by T4 up front if the lead wants T13, else T13 waits. The meter reads the file, records `rate_limit_sample`
@@ -240,8 +240,8 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - **Live probes (T1):** the phase lead runs the live file once. The turns are short. The result goes in `docs/sdk-notes.md`.
 - **The `usage-meter` loop:** T14 ships the definition file. Nobody creates the loop before the operator's reload,
   because the meter refuses a ledger below v32.
-- **T13 (status line reader):** not built now. The operator declined changes to their own files (decision D1).
-  `docs/usage-meter.md` describes it as an option.
+- **T13 (status line reader):** built 2026-11-19 behind `usage.statusLine.path` (default off). Neo still changes none
+  of the operator's files (decision D1); `docs/usage-meter.md` shows the writer install as an operator step.
 - **Ledger version:** v31 belongs to the golden set (ADR-0114). This phase uses v32 and is built after that phase.
 
 ## Lead steps (not tasks)
