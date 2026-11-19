@@ -26,7 +26,7 @@ test("undefined gives every default of spec 13, everything off", () => {
   });
   expect(readPolicyCfg(undefined, warn)).toEqual(DEFAULT_POLICY_CFG);
   expect(DEFAULT_POLICY_CFG).toEqual({
-    prodRules: "off", prodShellFolders: [], observeEventEveryMs: 3_600_000,
+    prodRules: "off", prodShellFolders: [], observeEventEveryMs: 3_600_000, prodReach: { hosts: [], keys: [], exemptFolders: [], sshIdentities: false },
     browserTools: ["mcp__playwright__browser_navigate", "mcp__playwright__browser_tabs", "mcp__chrome__navigate_page", "mcp__chrome__new_page"],
   });
   expect(readNeoEnvCfg(undefined)).toEqual({ enabled: false });

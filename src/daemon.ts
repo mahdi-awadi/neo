@@ -484,7 +484,8 @@ async function main(): Promise<void> {
   // Skill and plugin installs ask the operator on every run (plan v2 S.4); the lists live in governor.instructionFiles.
   faults.guard("governor.skillInstalls", () => setSkillInstallGuard(cfg.governor?.instructionFiles ?? DEFAULT_INSTRUCTION_FILES_CFG));
   faults.guard("verify.bootSweep", () => sweepVerifyRoots([verifyHub.cfg().worktreeRoot, verifyHub.heldOutRoots()[1]!], gitWrite));
-  // The prod rule set (W5, ADR-0095): off unless `policy.prodRules` or `neoEnv`; recompiled by each `/rules` change.
+  // The prod rule set (W5, ADR-0095): built-ins off unless `policy.prodRules` or `neoEnv`; the floor, operator rows and
+  // `policy.prodReach` (plan v2 S.2) always apply. Recompiled by each `/rules` change.
   const policyBoot = bootPolicy({ cfg, ledger, registry: projectRegistry, dataDir: join(process.cwd(), "data"), now: Date.now });
   policyBoot.recompile();
   // Hosts, deploy cards and the runner (W5): built only with `deploy.enabled` and a remote host; otherwise nothing runs.

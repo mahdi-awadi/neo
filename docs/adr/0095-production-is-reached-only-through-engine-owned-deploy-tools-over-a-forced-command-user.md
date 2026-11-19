@@ -93,3 +93,25 @@ holds. Decision 6 chose the shape: a forced-command user per host, the key with 
   emergency stop.
 - Stated limits: a determined worker process can read the deploy key (bounded as in Decision 6); a host name built at
   run time (`ssh $(…)`) is not caught by the rules.
+
+## Amendment (2026-11-19, plan v2 S.2, D6 a): prod rules that hold
+
+`policy_rules` held no rows and `prodRules` is `off`, so trust passed risky prod shell calls with no human (plan v1
+3.7: 7,106 auto-approved risky calls). The built-in `prod-endpoint` rule needs the host registry and `prodRules`
+on, and it has no key rule. A new rule, `prod-reach`, closes that gap without switching the whole rule set on:
+
+- **What.** A Bash call that names a host of `policy.prodReach.hosts` (read like `prod-endpoint`: text programs never
+  count) or a key of `policy.prodReach.keys` (any token that resolves to the file, through links too).
+- **Effect.** `ask`: a fenced escalation, so project trust never approves it. It applies whatever `prodRules` says,
+  like the operator rows. On a loop the escalation is denied, as every loop escalation is.
+- **Where not.** A session whose project folder is in `exemptFolders` (prod-ops, allowed by ADR-0070). The exemption
+  judges the session's project folder, not the shell folder, so `cd /home/prod-ops && ssh …` from another project
+  still asks.
+- **Facts, not code.** The hosts and keys live in config. `sshIdentities: true` reads the ADR-0070
+  `ssh-identities.json` (paths only): each identity's key is a prod key and its folder is exempt. The deploy key of a
+  registry host stays with the `deploy-identity` floor (a deny everywhere); it is not a `prod-reach` key.
+- **Default.** Everything empty: today's behaviour. The rule is inert until the operator sets the values.
+
+Rejected: seeding `policy_rules` operator rows of kind `endpoint` (a row has no folder exemption and no key matcher; a
+key in a row would be a host fact in the ledger); putting the prod key in `hosts.<name>.ssh.key` (the floor would then
+deny it in prod-ops too); a keyword regex over the command (bypassable and noisy).

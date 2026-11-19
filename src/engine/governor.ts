@@ -442,11 +442,11 @@ export function strictest(a: Verdict, b: Verdict): Verdict {
 }
 
 /** The policy's verdict for one call, or undefined for "no opinion". Observe-only hits only notify. Fails closed. */
-function policyVerdict(tool: string, input: Record<string, unknown>, folder: string): Verdict | undefined {
+function policyVerdict(tool: string, input: Record<string, unknown>, folder: string, project?: string): Verdict | undefined {
   if (!policy) return undefined;
   let hit: PolicyHit | undefined;
   try {
-    hit = policyHit(policy, tool, input, folder);
+    hit = policyHit(policy, tool, input, folder, project);
   } catch {
     return { deny: "The prod rule set could not read this call." };
   }
@@ -520,7 +520,7 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
   // The prod rule set (W5, ADR-0095): after the rules above, so their denies win; the strictest of this
   // verdict and today's decision wins, so a policy hit never loosens the fence, a publication rule or the
   // instruction rule. No policy set = today's decision, untouched.
-  const pol = policyVerdict(tool, input, startOf(ctx));
+  const pol = policyVerdict(tool, input, startOf(ctx), ctx.folder || undefined);
   if (pol) {
     if ("deny" in pol) return pol;
     return strictest(decideAfterPolicy(tool, input, ctx), pol);

@@ -60,7 +60,11 @@ export interface DeployCfg {
 
 export const PROD_RULES_MODES = ["off", "observe", "enforce"] as const;
 export type ProdRulesMode = (typeof PROD_RULES_MODES)[number];
-export interface PolicyCfg { prodRules: ProdRulesMode; prodShellFolders: string[]; observeEventEveryMs: number; browserTools: string[] }
+/** `policy.prodReach` (plan v2 S.2, ADR-0095 amendment): a shell call that names one of `hosts` or `keys` asks the operator
+ *  (fenced) in every folder except `exemptFolders`, whatever `prodRules` says. `sshIdentities` adds each ADR-0070 identity of
+ *  `~/.claude/security/ssh-identities.json`: its key to `keys`, its folder to `exemptFolders`. Empty = today's behaviour. */
+export interface ProdReachCfg { hosts: string[]; keys: string[]; exemptFolders: string[]; sshIdentities: boolean }
+export interface PolicyCfg { prodRules: ProdRulesMode; prodShellFolders: string[]; observeEventEveryMs: number; browserTools: string[]; prodReach: ProdReachCfg }
 export interface NeoEnvCfg { enabled: boolean }
 
 export const DEFAULT_PROD_CONFIG_GLOBS: readonly string[] = [
@@ -84,8 +88,10 @@ export const DEFAULT_DEPLOY_CFG: Readonly<DeployCfg> = {
   audit: { scanProjectEnvFiles: true, maxEnvFileBytes: 65_536 },
 };
 
+export const DEFAULT_PROD_REACH_CFG: Readonly<ProdReachCfg> = { hosts: [], keys: [], exemptFolders: [], sshIdentities: false };
+
 export const DEFAULT_POLICY_CFG: Readonly<PolicyCfg> = {
-  prodRules: "off", prodShellFolders: [], observeEventEveryMs: 3_600_000,
+  prodRules: "off", prodShellFolders: [], observeEventEveryMs: 3_600_000, prodReach: { ...DEFAULT_PROD_REACH_CFG },
   browserTools: ["mcp__playwright__browser_navigate", "mcp__playwright__browser_tabs", "mcp__chrome__navigate_page", "mcp__chrome__new_page"],
 };
 
@@ -187,6 +193,22 @@ export function readPolicyCfg(raw: unknown, warn: Warn): PolicyCfg {
     prodShellFolders: pick(r, "prodShellFolders", "policy", [...d.prodShellFolders], isStrList, NOTE.list, warn),
     observeEventEveryMs: pick(r, "observeEventEveryMs", "policy", d.observeEventEveryMs, isInt1, NOTE.int1, warn),
     browserTools: pick(r, "browserTools", "policy", [...d.browserTools], isStrList, NOTE.list, warn),
+    prodReach: readProdReach(r.prodReach, warn),
+  };
+}
+
+const isAbsList = (v: unknown): v is string[] => isStrList(v) && v.every((x) => isAbsolute(x) && !x.split("/").includes(".."));
+
+/** `policy.prodReach`, key by key. Paths must be absolute, with no `..`. */
+function readProdReach(raw: unknown, warn: Warn): ProdReachCfg {
+  const r = sub(raw) ?? {};
+  const d = DEFAULT_PROD_REACH_CFG;
+  const p = "policy.prodReach";
+  return {
+    hosts: pick(r, "hosts", p, [...d.hosts], isStrList, NOTE.list, warn),
+    keys: pick(r, "keys", p, [...d.keys], isAbsList, "must be a list of absolute paths", warn),
+    exemptFolders: pick(r, "exemptFolders", p, [...d.exemptFolders], isAbsList, "must be a list of absolute paths", warn),
+    sshIdentities: pick(r, "sshIdentities", p, d.sshIdentities, isBool, NOTE.bool, warn),
   };
 }
 

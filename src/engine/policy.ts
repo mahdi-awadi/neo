@@ -75,6 +75,10 @@ interface Compiled extends CompiledPolicy {
   engineOnly: string[]; // absolute, lexical and realish forms
   deployUser: string;
   workRoot: string;
+  /** `policy.prodReach` (plan v2 S.2): normalized host -> as written; key paths (absolute and realish); exempt folders. */
+  reachNames: Map<string, string>;
+  reachKeys: string[];
+  reachExempt: string[];
 }
 
 const FILE_TOOLS: ReadonlySet<string> = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"]);
@@ -82,7 +86,19 @@ const MODE_RANK: Record<"deny" | "ask" | "ask_trusted", number> = { deny: 3, ask
 
 export function compilePolicy(i: {
   registry: PolicyRegistry; rows: PolicyRow[]; cfg: PolicyCfg; neoEnv: boolean; engineOnlyPaths: string[]; deployUser: string; workRoot: string;
+  /** The ADR-0070 identities (`ssh-identities.json`); used only when `cfg.prodReach.sshIdentities` is on. */
+  identities?: ReadonlyArray<{ key: string; cwd: string }>;
 }): CompiledPolicy {
+  const reach = i.cfg.prodReach ?? { hosts: [], keys: [], exemptFolders: [], sshIdentities: false };
+  const ids = reach.sshIdentities ? (i.identities ?? []).filter((x) => isAbsolute(x.key) && isAbsolute(x.cwd) && resolve(x.cwd) !== "/") : [];
+  const reachNames = new Map<string, string>();
+  for (const h of reach.hosts) if (h.trim()) reachNames.set(normalizeHostName(h.trim()), h.trim());
+  const reachKeys = new Set<string>();
+  for (const k of [...reach.keys, ...ids.map((x) => x.key)]) {
+    reachKeys.add(resolve(k));
+    reachKeys.add(realish(resolve(k)));
+  }
+  const reachExempt = [...new Set([...reach.exemptFolders, ...ids.map((x) => x.cwd)].map((f) => trimSlash(realish(resolve(f)))))];
   const ep = i.registry.endpoints();
   const names = new Map<string, string>();
   for (const k of ep.names.keys()) names.set(normalizeHostName(k), k);
@@ -111,6 +127,9 @@ export function compilePolicy(i: {
     engineOnly: [...engine],
     deployUser: i.deployUser,
     workRoot: resolve(i.workRoot),
+    reachNames,
+    reachKeys: [...reachKeys],
+    reachExempt,
   };
   return out;
 }
@@ -155,6 +174,7 @@ const LEAD: Record<string, (d: string) => string> = {
   "remote-change": (d) => `This command changes something on a remote host (${d}). ${WAY} ${WHO}`,
   "remote-db": (d) => `This command runs a database client on a remote host (${d}). ${WAY} ${WHO}`,
   "prod-browser": (d) => `This opens a production address in a browser (${d}). ${WAY} ${WHO}`,
+  "prod-reach": (d) => `This command names a production host or the production key (${d}). Outside the prod-ops folder it always asks the operator, also in a trusted project. Do production work from prod-ops; otherwise the operator decides.`,
 };
 /** The plain reason of a hit: names the rule key and the way forward. */
 export function ruleReason(key: string, detail: string): string {
@@ -596,6 +616,47 @@ function endpointRule(look: Lookup, items: Item[]): string | undefined {
   return undefined;
 }
 
+// ---------------------------------------------------------------- prod reach (plan v2 S.2)
+
+/** The path-like tokens of a segment that can name a key file: each word, its `=` value, the value glued to `-i`, every
+ *  whitespace-separated piece of an assignment (`GIT_SSH_COMMAND="ssh -i k"`), and the redirections. */
+function keyTokens(seg: BashSegment): string[] {
+  const out: string[] = [];
+  const add = (t: string): void => {
+    if (!t) return;
+    out.push(t);
+    const eq = t.indexOf("=");
+    if (eq >= 0) out.push(t.slice(eq + 1));
+    if (/^-i./.test(t)) out.push(t.slice(2));
+  };
+  for (const w of [...seg.words, ...seg.redirects]) for (const t of w.split(/\s+/)) add(t);
+  for (const a of seg.assigns) for (const t of a.value.split(/\s+/)) add(t);
+  return out;
+}
+
+/** What a shell call names of `policy.prodReach`: a host (as `prod-endpoint` reads hosts: text programs never count), or
+ *  the key path (any token that resolves to it, as written or through a link). */
+function prodReachRule(p: Compiled, items: Item[]): string | undefined {
+  if (p.reachNames.size) {
+    const hit = endpointRule((h) => p.reachNames.get(h), items);
+    if (hit) return hit;
+  }
+  if (p.reachKeys.length) {
+    for (const { seg } of items) {
+      for (const t of keyTokens(seg)) {
+        const abs = resolve(resolve(seg.cwd), t);
+        if (p.reachKeys.includes(abs) || p.reachKeys.includes(realish(abs))) return "the production key";
+      }
+    }
+  }
+  return undefined;
+}
+
+const reachExempt = (p: Compiled, folder: string): boolean => {
+  const f = trimSlash(realish(resolve(folder)));
+  return p.reachExempt.some((s) => under(f, s));
+};
+
 // ---------------------------------------------------------------- one call
 
 interface Ctx {
@@ -697,7 +758,8 @@ function operatorMatch(row: PolicyRow, c: Ctx): string | undefined {
 }
 
 /** The strictest hit for one tool call, or undefined. Pure apart from `realish`. Never throws. */
-export function policyHit(pol: CompiledPolicy, tool: string, input: Record<string, unknown>, folder: string): PolicyHit | undefined {
+/** `project` is the session's project folder (the exempt check of `prod-reach` judges it, never the shell folder); absent = `folder`. */
+export function policyHit(pol: CompiledPolicy, tool: string, input: Record<string, unknown>, folder: string, project?: string): PolicyHit | undefined {
   const p = impl(pol);
   if (EMERGENCY.has(pol)) {
     try {
@@ -708,7 +770,7 @@ export function policyHit(pol: CompiledPolicy, tool: string, input: Record<strin
     }
   }
   try {
-    return evaluate(p, tool, input, folder);
+    return evaluate(p, tool, input, folder, project ?? folder);
   } catch {
     return mk("deploy-identity", "deny", "the call could not be read", folder, `${tool}`, false);
   }
@@ -718,9 +780,10 @@ function mk(rule: string, effect: "deny" | "ask" | "ask_trusted", detail: string
   return { rule, effect, reason: ruleReason(rule, detail), observeOnly, fingerprint: sha(`${rule}\0${folder}\0${text}`) };
 }
 
-function evaluate(p: Compiled, tool: string, input: Record<string, unknown>, folder: string): PolicyHit | undefined {
+function evaluate(p: Compiled, tool: string, input: Record<string, unknown>, folder: string, session: string): PolicyHit | undefined {
   let cache: Item[] | undefined;
-  const raw = tool === "Bash" ? input.command : undefined;
+  // Monitor runs a shell command too; only the prod-reach rule reads it (the other readers check for Bash themselves).
+  const raw = tool === "Bash" || tool === "Monitor" ? input.command : undefined;
   const command = typeof raw === "string" ? raw : "";
   const ctx: Ctx = { p, tool, input, folder, command, items: () => (cache ??= collect(command, folder)) };
   const text = callText(ctx);
@@ -748,6 +811,17 @@ function evaluate(p: Compiled, tool: string, input: Record<string, unknown>, fol
     if (effect === "off") return;
     cands.push({ rule, effect: downgrade && effect === "ask" && trusted ? "ask_trusted" : effect, detail, observeOnly, order });
   };
+
+  // Prod reach (plan v2 S.2): whatever the mode, a fenced ask outside the exempt folders. A reader that fails asks.
+  if ((tool === "Bash" || tool === "Monitor") && (p.reachNames.size || p.reachKeys.length) && !reachExempt(p, session)) {
+    let detail: string | undefined;
+    try {
+      detail = prodReachRule(p, ctx.items());
+    } catch {
+      detail = "the call could not be read";
+    }
+    if (detail !== undefined) push("prod-reach", "ask", detail, false, 50, false);
+  }
 
   if (p.mode !== "off") {
     BUILTIN_RULES.forEach((name, order) => {

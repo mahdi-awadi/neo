@@ -71,8 +71,9 @@ const GROUP_OTHER = 0o077;
 const modeOct = (m: number): string => (m & 0o777).toString(8).padStart(3, "0");
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-interface Identity { key: string; cwd: string }
-function identitiesOf(fs: AuditFs, file: string): Identity[] {
+export interface Identity { key: string; cwd: string }
+/** The ADR-0070 identities in `ssh-identities.json` (paths only; never a key's content). Missing file = none. */
+export function identitiesOf(fs: Pick<AuditFs, "read">, file: string): Identity[] {
   const raw = fs.read(file);
   if (raw === undefined) return [];
   const allow = (JSON.parse(raw) as { allow?: unknown }).allow;

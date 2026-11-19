@@ -9,7 +9,7 @@ import type { NeoConfig } from "../config";
 import { isSecretName } from "../../tools/security/guard";
 import { raise as raiseAttention } from "./attention";
 import type { AuditCheck } from "./audit";
-import { runAudit } from "./audit";
+import { identitiesOf, nodeAuditFs, runAudit, type Identity } from "./audit";
 import type { DeployTapDeps } from "./attention-actions";
 import type { ChangesetFrontendDeps } from "./changeset-boot";
 import type { CommandDeps } from "./commands";
@@ -118,7 +118,11 @@ function resolvePolicyUnavailable(ledger: Ledger, now: number): void {
 /** What a recompile did, for `/rules` to answer truthfully: the mode in force and whether the rows compiled cleanly. */
 export interface PolicyStatus { mode: "off" | "observe" | "enforce"; ok: boolean }
 
-export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry: ProjectRegistry; dataDir: string; now: () => number }): { recompile(): PolicyStatus } {
+export function bootPolicy(d: {
+  cfg: DeployBootConfig; ledger: Ledger; registry: ProjectRegistry; dataDir: string; now: () => number;
+  /** The ADR-0070 identities file, read for `policy.prodReach.sshIdentities` (default `~/.claude/security/ssh-identities.json`). */
+  identitiesFile?: string;
+}): { recompile(): PolicyStatus } {
   const failedStages = new Set<string>(); // one event per failing stage until a compile succeeds
   const recompile = (): PolicyStatus => {
     const policy = d.cfg.policy ?? DEFAULT_POLICY_CFG;
@@ -134,12 +138,22 @@ export function bootPolicy(d: { cfg: DeployBootConfig; ledger: Ledger; registry:
         );
       }
       const remote = d.registry.hosts().find((h) => h.ssh);
+      // Plan v2 S.2: the ADR-0070 identities give `prod-reach` the prod key and its exempt folder. Unreadable = none (reported).
+      let identities: Identity[] | undefined;
+      if (policy.prodReach?.sshIdentities) {
+        try {
+          identities = identitiesOf(nodeAuditFs, d.identitiesFile ?? join(homedir(), ".claude", "security", "ssh-identities.json"));
+        } catch (e) {
+          faults.report("deploy.policyIdentities", e);
+          identities = [];
+        }
+      }
       const compileWith = (builtinOnly: boolean): CompiledPolicy => {
         const rows: PolicyRow[] = d.ledger.policyRows().filter((r) => !builtinOnly || r.origin === "builtin").map((r) => ({
           key: r.ruleKey, origin: r.origin, matcher: r.matcher as PolicyMatcher, effect: r.effect, ...(r.project ? { project: r.project } : {}),
         }));
         return compilePolicy({
-          registry: d.registry, rows, cfg: policy, neoEnv,
+          registry: d.registry, rows, cfg: policy, neoEnv, ...(identities ? { identities } : {}),
           engineOnlyPaths: [join(d.dataDir, "deploy")], deployUser: remote?.ssh?.user ?? "neo-deploy", workRoot: d.cfg.workRoot,
         });
       };
