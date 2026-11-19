@@ -24,6 +24,7 @@ import { readNotesCfg, type NotesCfg } from "./engine/project-notes";
 import { readLanesCfg, type LanesCfg } from "./engine/lanes";
 import { readPrCfg, type PrCfg } from "./engine/pr-cfg";
 import { readProofCfg, type PrReviewCfg, type ResultEvidenceCfg } from "./engine/proof-cfg";
+import type { BestOfNCfg } from "./engine/best-of-n";
 import { readCustomerSessionsCfg, type CustomerSessionsCfg } from "./engine/customer-session";
 import { readSizesCfg, type SizesCfg } from "./engine/order-size";
 import { readToolControlCfg, type ToolControlCfg } from "./engine/tool-control";
@@ -472,6 +473,8 @@ export interface NeoConfig {
   resultEvidence?: ResultEvidenceCfg;
   /** Plan v2 Q.3: the projects whose linked PRs get the measured reviewer (`prProjects`, empty by default). */
   review?: PrReviewCfg;
+  /** Plan v2 Q.4 (ADR-0120): best of N for big risky orders. Off by default; not wired to the queue while W8 is dormant. */
+  bestOfN?: BestOfNCfg;
   /** Repeated-failing-command detector (W1 spec §10). Off by default. */
   noProgress?: NoProgressCfg;
   /** Keep the operator's order text verbatim in the brief (W1 spec §10). Off by default. */
@@ -977,7 +980,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     replay: readReplayCfg(fileCfg.replay),
     changeGate: readChangeGateCfg(fileCfg.changeGate),
     verify: readVerifyCfg(fileCfg.verify, dir, (m) => console.warn(m)),
-    ...(() => { const p = readProofCfg(fileCfg, (m) => console.warn(m)); return { resultEvidence: p.resultEvidence, review: p.review}; })(),
+    ...(() => { const p = readProofCfg(fileCfg, (m) => console.warn(m)); return { resultEvidence: p.resultEvidence, review: p.review, bestOfN: p.bestOfN }; })(),
     noProgress: readNoProgressCfg(fileCfg.noProgress),
     verbatimOrder: readVerbatimOrderCfg(fileCfg.verbatimOrder),
     loops: readLoopsCfg(fileCfg.loops),

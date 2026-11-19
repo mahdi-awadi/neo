@@ -1,0 +1,81 @@
+# Best of N only for risky big orders
+
+**Status:** accepted for build (plan v2 track Q, step Q.4, 2026-11-19). Built as a tested core on branch `track-q`.
+Off by default (`bestOfN.enabled: false`). **Not wired to the todo queue**: see "What is built".
+Plan: `docs/superpowers/plans/2026-11-19-neo-beyond-claude-code-and-hermes.md` §5 Q.4.
+Related: ADR-0072 (order sizes and risk rules), ADR-0109 (W8 main slots and owned worktrees), ADR-0113 (P0 pace
+signal), ADR-0115 (verdict, review vote, `review_findings`), ADR-0114 (golden set and replay).
+
+## Context
+
+- An order of size `big` that touches auth, money or a migration is where a wrong change costs most. Today it runs
+  once. The engine verdict (ADR-0085) and the measured reviewer (ADR-0115) can already judge one attempt.
+- Other agents run several attempts and keep the best one. That costs N times the tokens of the order.
+- W8 (ADR-0109) can give an order its own main worktree, but its execution path is dormant: on 2026-11-19 no code
+  calls `attachWorkspace` on the queue admission (`queue-main-workspace.ts`), and `docs/CONFIG.md` lists the parallel
+  configuration as dormant. So two worktrees for one order cannot be placed on a live build yet.
+- Plan v2 §3 rule 4: a feature that claims to make Neo better carries its golden-set race result. There is none yet.
+
+## Decision
+
+1. **Who.** An order runs `bestOfN.n` (default 2) attempts only when all of these hold; any missing fact runs it once
+   (`bestOfNPlan`, fail closed):
+   - `bestOfN.enabled` is on;
+   - the order is `big`;
+   - before launch it hits a rule in `bestOfN.rules` (default `auth`, `money`, `migration`): the rule that moved it up
+     (its size-up), or a path its approved plan names (`riskHitsBeforeLaunch`). Never the end-of-run diff;
+   - verify is `enforce` for the project (the verdict must decide);
+   - the P0 pace signal says the week is on pace (`paceAllowsBackground`); unknown pace is not on pace;
+   - W8 can place `n` main worktrees now (configured slots and placement). Neo never raises a cap to make room.
+2. **Where.** The fork is at the execution todo, after the plan is approved: one plan, one plan card, N attempts.
+3. **Which one is kept** (`pickAttempt`, pure): a verified attempt (run ended ok, verdict `ready`, verification `pass`)
+   beats one that is not; between verified attempts, fewer kept review blockers, then fewer majors; a tie goes to
+   attempt 1. When none is verified, the first attempt that ran to its end (not crashed, not stopped) stands: the
+   same outcome as today's single attempt.
+   **Known limit:** with today's reviewer any kept finding makes the review evidence fail, and a failed review fails
+   the verification. So two verified attempts both have zero kept findings, and the blocker and major tie-breaks
+   never decide: attempt 1 wins every tie. They are kept so a later reviewer setting (findings that do not fail the
+   check) needs no new rule.
+4. **The rest are discarded** through W8's own settle path (the runner's `discard` seam). This ADR adds no delete,
+   reset or merge code. A discard that fails is one alert; the worktree is kept for the operator.
+5. **The wait ends by itself** (plan v2 §3 rule 2). An attempt that throws counts as `crashed`. Each attempt is a
+   dispatch run, which already ends on a stall abort, `/kill` or a reload. As a last bound, an attempt still running
+   `bestOfN.siblingWaitMs` (default 2 hours) after the first one ended is stopped, discarded and named in ONE alert.
+6. **Cost.** An eligible order costs about `n` times its tokens and minutes (two full runs, two verifications, two
+   reviews). It runs only on pace, so it spends only the week's slack. No gain is claimed: the knob stays off until a
+   before-and-after replay table on the risky big entries of the golden set (ADR-0114) shows a better pass rate per
+   token. The operator turns it on.
+
+## What is built
+
+- `src/engine/best-of-n.ts`: `bestOfNPlan`, `riskHitsBeforeLaunch`, `pickAttempt`, `runBestOfN` (the runner takes a
+  seam: start, keep, discard, alert). Tests: `tests/best-of-n.test.ts` (eligibility, pick, crash, a sibling that never
+  ends, a failed discard).
+- Config `bestOfN` (`src/engine/proof-cfg.ts`, `docs/CONFIG.md`).
+- **Not built:** the todo-queue wiring (two sibling attempts of one execution todo, their W8 claims, the verdict per
+  attempt). It waits for W8's worktree execution to be live. Until then `slots.placeable` is never `n`, so every
+  order runs once even with the knob on.
+
+## Rejected
+
+- **Best of N on every order, or every big order.** N times the cost where a wrong change is cheap to fix.
+- **Pick by the worker's claim or its summary.** Text is not evidence (ADR-0085); the verdict and the kept findings are.
+- **Pick by a model judge reading both diffs.** A new model call per order and a second grader beside the measured
+  reviewer. The reviewer already ran on each attempt; its kept findings are data.
+- **Decide eligibility from the end-of-run diff** (as the review vote does). The attempts must start before the diff
+  exists.
+- **Run both attempts in one worktree, one after the other.** It doubles the time and the second attempt sees the
+  first one's files.
+- **Fork the order before the plan.** Two plans and two plan cards for one order; the operator approves one plan.
+- **Raise the slot or host caps for the second attempt.** The caps are the operator's; best of N waits for room and
+  otherwise runs once.
+- **Let the laggard run on after a pick.** Its tokens buy nothing once one attempt is kept.
+- **N = 3 or more by default.** No measurement says a third attempt pays; `n` is a knob.
+
+## Consequences
+
+- Off by default and not wired: today's behaviour, byte for byte.
+- To switch it on: W8 worktree execution live, verify `enforce` on the project, a replay table that shows the gain,
+  then `bestOfN.enabled: true` (restart-gated).
+- The fix rate (ADR-0115) counts the kept attempt's findings only; a discarded attempt's verification stays in the
+  ledger as data.
