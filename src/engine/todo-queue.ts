@@ -141,6 +141,9 @@ export interface TodoQueue {
       size?: OrderSize;
       operatorSize?: OrderSize;
       engineSize?: OrderSize;
+      /** Plan P2 2.2 (ADR-0121): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
+       *  in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. */
+      longContext?: boolean;
       /** What kind of work it is (WCCA W1); none = `feature`. Already validated by the tool layer. */
       workKind?: WorkKind;
       /** Acceptance items, already validated by the tool layer; stored on the todo. */
@@ -410,7 +413,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     const c = ledger.continueTodo(t.id, {...next,summary:next.summary??summarizeBrief(next.brief)}, now(), attempt?.workspace);
     const provenance = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).find((e) => e.data?.id === t.id);
     ledger.recordEvent("todo_size_set", { folder: t.folder, data: { project: t.project, id: c.id, size: c.size,
-      trusted: t.sizeUp?.to === t.size || !!(provenance && (provenance.data?.chosen !== undefined || provenance.data?.override !== undefined || provenance.data?.engine !== undefined || provenance.data?.trusted === true)), continuationOf: t.id }, cause: t.cause });
+      trusted: t.sizeUp?.to === t.size || !!(provenance && (provenance.data?.chosen !== undefined || provenance.data?.override !== undefined || provenance.data?.engine !== undefined || provenance.data?.trusted === true)), continuationOf: t.id, ...(provenance?.data?.long === true ? { long: true } : {}) }, cause: t.cause });
     const sizeUp: SizeUp | undefined = handoff ? { from: "quick", to: "standard", rule: "handoff", at: now() } : t.sizeUp;
     if (sizeUp) ledger.updateTodo(c.id, { sizeUp });
     return ledger.todoById(c.id) ?? c;
@@ -604,8 +607,13 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       parentOrderId: parents.get(t.id),
       ...(t.lane === "side" && t.laneKind === "pr" ? prLaneOf(t) : t.lane === "side" && t.laneKind ? { lane: { kind: t.laneKind, todoId: t.id } } : {}),
       size: t.size,
-      trustedSize: t.sizeUp?.to === t.size || ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).some((e) =>
-        e.data?.id === t.id && (e.data.chosen !== undefined || e.data.override !== undefined || e.data.engine !== undefined || e.data.trusted === true)),
+      ...(() => {
+        const sizeSets = ledger.listEvents({ kind: "todo_size_set", limit: 100000 }).filter((e) => e.data?.id === t.id);
+        return {
+          trustedSize: t.sizeUp?.to === t.size || sizeSets.some((e) => e.data!.chosen !== undefined || e.data!.override !== undefined || e.data!.engine !== undefined || e.data!.trusted === true),
+          ...(sizeSets.some((e) => e.data!.long === true) ? { longContext: true } : {}),
+        };
+      })(),
       todoId: t.id,
       ...(prepared ? {mainWorkspace:prepared} : {}),
       workKind: dispatchWorkKind(t),
@@ -1391,7 +1399,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
       const { sideKind, forced, sized, sizeFields, verifyFields } = normalized;
       const sizeSet = (t: TodoRow) =>
-        ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced }, cause: p.cause });
+        ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced, ...(p.longContext === true && sized.size === "big" ? { long: true } : {}) }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;
       // A side brief (ADR-0057) for a project whose main lane cannot take it now runs beside it, or
       // waits for a side slot. For a free project it simply runs in the main lane, below. A big one runs
