@@ -46,3 +46,17 @@ test('startup recovery follows ordinary todo recovery and settles only recorded 
  expect(admission.hostRuns()).toBe(2);queue.recover({now:10});await recover();
  expect(ledger.listPendingTodoFinalizations(10).map(r=>r.orderId)).toEqual(['unknown']);expect(registry.list()).toHaveLength(1);expect(registry.getDefault()?.status).toBe('idle');expect(ledger.listMainWorkspaces({})).toEqual([]);
 });
+// Bug (2026-11-19, eticket-v3 #1437): a restart cut a todo's canonical run short. Boot recovery recorded its
+// dispatch_end ("interrupted: engine restart") but no outcome, so finalization recovery kept the order pending:
+// it counted as an active run in the folder, and the re-queued todo waited on "exclusive run" behind itself.
+test('a run the boot recovery recorded as interrupted by a restart is finalized, so its re-queued todo is not blocked by itself',async()=>{
+ const ledger=openLedger(':memory:'),registry=createRegistry();
+ const {recover,admission}=bootLaunchAdmission({ledger,registry,cfg:{companyFolder:'/company',providers:{ownWork:'subscription',customerWork:'gemini'}},now:()=>10});
+ const t=ledger.addTodo({project:'p',folder:'/p',brief:'work',workClass:'background',createdBy:'company'},1);
+ ledger.recordOrder({id:'cut',folder:'/p',task:'work',source:'neo',chatId:1,createdAt:2});ledger.updateTodo(t.id,{status:'queued',orderId:'cut'});ledger.requireTodoFinalization({todoId:t.id,orderId:'cut'},3);
+ ledger.recordEvent('dispatch_end',{orderId:'cut',folder:'/p',data:{project:'p',ok:false,timedOut:false,interrupted:'engine restart'},at:5});
+ expect(admission.hostRuns()).toBe(1);
+ await recover();
+ expect(ledger.listPendingTodoFinalizations(10)).toEqual([]);
+ expect(admission.hostRuns()).toBe(0);
+});
