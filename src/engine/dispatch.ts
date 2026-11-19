@@ -139,7 +139,7 @@ import { knownProjects, projectDeps, projectSummaries, summaryLine } from "./pro
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./liveness";
 import type { CodebaseMemoryIndexer, IndexResult } from "./codebase-memory";
 import type { TodoQueue } from "./todo-queue";
-import { profileDeps, searcherOn } from "./worker-profile";
+import { pinnedModel, profileDeps, searcherOn } from "./worker-profile";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor, type InstructionFilesCfg } from "./instruction-files";
 import { markedPids, realProcFs, type ProcFs } from "./proc-tree";
 import { DRAIN_WINDOW_MS_DEFAULT } from "./reload";
@@ -1107,7 +1107,7 @@ export async function dispatchToProject(
   const selectionSize = wasRunning ? opts.size : size;
   const selectedRunDeps = profileDeps(providerCfg, "dispatch", {
     // ADR-0121: a kind beyond code brings its model, skills, helpers and web rule; first, so the size fields below win.
-    ...(kindRunDeps(deps.kinds, opts.workKind, { customer, pathSkills: providerCfg.workers.dispatch?.skills }) ?? {}),
+    ...(kindRunDeps(deps.kinds, opts.workKind, { customer, pathSkills: providerCfg.workers.dispatch?.skills, pin: (m) => pinnedModel(providerCfg.models, m) ?? m }) ?? {}),
     ...(selectionSize ? { orderSize: selectionSize } : {}),
     ...(!(opts.size === "big" && opts.trustedSize !== false) ? { contextTokens: 200000 as const } : {}),
     ...(opts.longContext === true && !customer && !replay ? { longContext: true } : {}),

@@ -143,7 +143,7 @@ const WEB_SEARCHER_TOOLS = ["WebSearch", "WebFetch", "Read", "Grep", "Glob"];
  * `pathSkills` is the path's configured skill list: a kind's skills are added to a LIST only ("all" already shows them).
  */
 export function kindRunDeps(
-  cfg: KindsCfg | undefined, kind: WorkKind | undefined, o: { customer: boolean; pathSkills?: RunDeps["skills"] },
+  cfg: KindsCfg | undefined, kind: WorkKind | undefined, o: { customer: boolean; pathSkills?: RunDeps["skills"]; pin?: (model: string) => string },
 ): Partial<RunDeps> | undefined {
   if (!cfg || !isBeyondCodeKind(kind) || kindRefusal(kind, { enabled: cfg.enabled, customer: o.customer })) return undefined;
   const out: Partial<RunDeps> = {};
@@ -157,7 +157,8 @@ export function kindRunDeps(
     out.webFetch = true;
     out.agents = {
       searcher: {
-        description: WEB_SEARCHER_DESCRIPTION, prompt: webSearcherPrompt(), model: r.searcherModel, effort: r.searcherEffort,
+        // A helper's model is not pinned by profileDeps (only the lead's is), so the call site's pin expands a tier word.
+        description: WEB_SEARCHER_DESCRIPTION, prompt: webSearcherPrompt(), model: (o.pin ? o.pin(r.searcherModel) : r.searcherModel).replace(/\[1m\]$/i, ""), effort: r.searcherEffort,
         omitClaudeMd: true, autoCompactWindow: 100_000, tools: [...WEB_SEARCHER_TOOLS],
       },
     };
