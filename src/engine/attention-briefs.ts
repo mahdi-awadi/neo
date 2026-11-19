@@ -17,6 +17,12 @@ interface BriefTemplate {
 }
 
 export const ATTENTION_BRIEFS: Record<string, BriefTemplate> = {
+  // The weekly trace review (plan v2 L.6): a pattern over the week's failed, slow or costly orders, with its evidence.
+  trace_pattern: {
+    size: "standard",
+    task: "The weekly trace review found a pattern in this project: {title}. Check the cited todos, then do the proposed order below if the evidence holds.",
+    doneWhen: "the pattern's cause is fixed or guarded by a check, or the evidence is shown not to hold",
+  },
   approval_stuck: {
     size: "standard",
     task: "An approval has been pending a long time in this project: {title}. Find what the worker was trying to do and finish it another way, or report why it needs that approval.",
