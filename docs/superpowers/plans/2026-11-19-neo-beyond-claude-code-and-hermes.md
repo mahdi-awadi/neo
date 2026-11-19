@@ -176,6 +176,11 @@ before most new features because it is how we know a feature made Neo better.
 
 ## 7. Decisions for you
 
+**Answered by you on 19 Nov 2026:** "go with your recommendations and start phase R". So D8 (b), D9 (a), D10 (a) for
+one-project skills and (b) for shared skills, D11 (c) GitHub first, D12 (a). Phase R is ordered; R.1 includes the reload.
+
+The questions as they were asked:
+
 1. **D8. The race baseline.** (a) Plain Claude Code only. (b) Plain Claude Code, and Hermes once a week.
    (c) No race. **I recommend (b).** Claude Code is the bar you named; Hermes is the strongest open self-improving
    agent. Both run inside the D2 replay budget.
