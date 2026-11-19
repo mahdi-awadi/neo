@@ -747,8 +747,10 @@ export async function dispatchToProject(
     acceptance?: AcceptanceItem[];
     /** A replay run (W4 T19, spec §10): the recorded order again, in a worktree of its own at the recorded base
      *  commit (never the project folder), under the recorded policy and verify mode, on `REPLAY_CHAT`. It is no lane,
-     *  no todo and no session of the project: nothing it does reaches the queue, the history or the operator. */
-    replay?: { batch: string; todoId: number; baseSha: string; policyHash: string; verifyMode: VerifyMode; worktreeRoot: string; runId?: number };
+     *  no todo and no session of the project: nothing it does reaches the queue, the history or the operator.
+     *  `sealed` (ADR-0114 §5, §7): a golden run in the sealed clone the runner made. Dispatch uses that folder as the
+     *  run folder, never creates or removes it, and the governor denies every tool the `fence` roots. */
+    replay?: { batch: string; todoId: number; baseSha: string; policyHash: string; verifyMode: VerifyMode; worktreeRoot: string; runId?: number; sealed?: { path: string; branch: string; fence: string[] } };
   } = {},
 ): Promise<string> {
   const now = opts.now ?? (() => Date.now());
@@ -907,7 +909,17 @@ export async function dispatchToProject(
   }
   // A replay works in a detached-from-the-project worktree at the recorded base commit, on a branch of its own; it is
   // removed, branch too, when the run ends. A refusal never runs the replay (a replay is never run on a guess).
-  if (replay) {
+  // A sealed replay (ADR-0114) runs in the runner's clone as it is: no worktree of the project, nothing removed here.
+  if (replay?.sealed) {
+    const s = replay.sealed;
+    const isDir = (() => { try { return statSync(s.path).isDirectory(); } catch { return false; } })();
+    if (!isDir) {
+      event("dispatch_refused", { data: { project, workClass, reason: "replay_worktree", error: `no sealed clone at ${s.path}` } });
+      hooks.onRefused?.("replay_worktree");
+      return `Not started: the replay has no sealed clone at ${s.path}.`;
+    }
+    laneWt = { path: s.path, branch: s.branch, base: s.branch, baseSha: replay.baseSha };
+  } else if (replay) {
     const key = `${replay.batch}-${replay.todoId}`.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "_");
     const wt = createLaneWorktree(folder, key, replay.worktreeRoot, undefined, { baseSha: replay.baseSha, branch: `replay/${key}` });
     if ("error" in wt) {
@@ -937,6 +949,7 @@ export async function dispatchToProject(
   const closeWorktree = (): LaneWorktreeEnd | undefined => {
     if (!laneWt) return undefined;
     const wt = laneWt;
+    if (replay?.sealed) return undefined; // the runner owns the clone and removes it after grading
     if (replay) {
       faults.guard("dispatch.replayWorktree", () => endReplayWorktree(folder, wt), { folder });
       return undefined;
@@ -1142,7 +1155,8 @@ export async function dispatchToProject(
   };
   // A replay's worker meets the code-lane rules (ADR-0057): no ref moves, no branch delete, no stash, no container lifecycle,
   // and no write in the main folder, whose repository its worktree shares. It is not a lane session in the registry.
-  const replayLane: SessionLane | undefined = replay ? { kind: "code", projectFolder: folder } : undefined;
+  // A sealed replay also carries its fence: the live project folder (and the like) is denied to every tool (ADR-0114 §7).
+  const replayLane: SessionLane | undefined = replay ? { kind: "code", projectFolder: folder, ...(replay.sealed ? { sealed: [...replay.sealed.fence] } : {}) } : undefined;
   const sessionLane = sideKind
     ? {
         kind: sideKind, projectFolder: folder, ...(opts.lane?.todoId !== undefined ? { todoId: opts.lane.todoId } : {}), ...(customer ? { customer: true as const } : {}),
@@ -1571,7 +1585,7 @@ export async function dispatchToProject(
       // paths in `hintPaths`. No deps.tools (ingress) → none. Recorded so the ledger equals what the worker gets.
       const toolsHint =
         deps.tools && deps.tools.cfg.hintPaths.includes("dispatch")
-          ? faults.guard("dispatch.toolsHint", () => deps.tools!.hint(task, { project: name, folder }), { project: name })
+          ? faults.guard("dispatch.toolsHint", () => deps.tools!.hint(task, { project: name, folder: replay?.sealed ? order.folder : folder }), { project: name })
           : undefined;
       if (toolsHint) {
         parts.tools = toolsHint;
@@ -1964,7 +1978,8 @@ export async function dispatchToProject(
       verifying && finishHub && projectCfg && verifyCfgNow && (verifyMode === "observe" || verifyMode === "enforce")
         ? faults.guard("dispatch.verifyFinish", () => createVerifyFinish({
             order: {
-              id: order.id, folder: order.folder, repoFolder: folder, project: verifyProject, brief: task, size, workKind,
+              // A sealed clone is its own repository: the worker's commits are only there (ADR-0114).
+              id: order.id, folder: order.folder, repoFolder: replay?.sealed ? order.folder : folder, project: verifyProject, brief: task, size, workKind,
               ...(todoId !== undefined ? { todoId } : {}), ...(sideKind ? { laneKind: sideKind } : {}),
             },
             mode: verifyMode, frozen, ...(verifyBase ? { baseSha: verifyBase } : {}), acceptance, provider: verifyProvider, bug: bugOn,
@@ -2054,7 +2069,7 @@ export async function dispatchToProject(
     let lastNote: string | undefined; // the worker's latest prose line — never a tool line
     let lastActivity: string | undefined; // the worker's latest activity label
     let lastDigestAt = startedAt;
-    const stopPoint = (): StopPoint => ({ lastCommit: privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(folder), lastNote, lastActivity });
+    const stopPoint = (): StopPoint => ({ lastCommit: privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(replay?.sealed ? order.folder : folder), lastNote, lastActivity });
     // Spinning (spec §8.1): active, but nothing changes — counted, never judged by AI.
     const spinDigests = Math.max(2, deps.dispatchSpinDigests ?? DISPATCH_SPIN_DIGESTS_DEFAULT);
     const loopLimit = Math.max(2, deps.toolLoopLimit ?? TOOL_LOOP_LIMIT_DEFAULT);
@@ -2479,7 +2494,7 @@ export async function dispatchToProject(
         if (progressMs > 0 && t - lastDigestAt >= progressMs) {
           if (lastActivityAt > lastDigestAt) {
             if (privateRuntime) await privateRuntime.refresh();
-            const lastCommit = privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(folder);
+            const lastCommit = privateRuntime ? privateRuntime.commitFinishGit.headLine(order.folder) : readCommit(replay?.sealed ? order.folder : folder);
             const counts = workSinceDigest && !deps.registry.get(session.id)?.blockedOn && t >= retryingUntil && !finish?.busy();
             workSinceDigest = false;
             const fp = counts ? spin.digest(digestFingerprint(lastActivity, lastNote, lastCommit, lastWaitOutput)) : { changed: false, spinning: false };

@@ -491,3 +491,138 @@ test("W4 review 10: compactFacts is its own switch: the archive off still gets t
   drive.ctl.resolve!(good);
   await wait();
 });
+
+// ---- ADR-0114 T8: a sealed replay runs in the clone the runner made ----
+import { createSealedClone } from "../src/engine/sealed-clone";
+import { SEALED_DENY } from "../src/engine/governor";
+import { BRIEFS_DEFAULTS } from "../src/engine/efficiency-cfg";
+import type { SessionLane } from "../src/engine/lanes";
+
+/** A project plus a sealed clone of it at the base, as the golden runner makes one. */
+function sealedProject() {
+  const p = project();
+  const c = createSealedClone(p.dir, p.base, join(p.root, "golden"), "g1-7");
+  if ("error" in c) throw new Error(c.error);
+  return { p, clone: c, sealed: { path: c.path, branch: c.branch, fence: [p.dir] } };
+}
+const projectRefs = (dir: string) => ({ branches: sh(dir, "branch", "--list"), worktrees: sh(dir, "worktree", "list", "--porcelain"), head: sh(dir, "rev-parse", "HEAD") });
+
+test("T8: a sealed replay runs in the given folder and never removes it", async () => {
+  const { p, clone, sealed } = sealedProject();
+  const before = projectRefs(p.dir);
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed }), hooks: { onEnd: () => {} } });
+  await wait();
+  expect(drive.ctl.order!.folder).toBe(clone.path);
+  expect(drive.ctl.seen).toEqual({ head: p.base, branch: clone.branch, exists: true });
+  expect(existsSync(p.wtRoot)).toBe(false); // no replay worktree was made
+  writeFileSync(join(clone.path, "work.ts"), "w\n");
+  sh(clone.path, "add", ".");
+  sh(clone.path, "commit", "-qm", "work");
+  writeFileSync(join(clone.path, "dirty.ts"), "d\n");
+  drive.ctl.resolve!(good);
+  await wait(80);
+  expect(existsSync(join(clone.path, "dirty.ts"))).toBe(true);
+  expect(sh(clone.path, "branch", "--list", clone.branch)).toContain(clone.branch);
+  expect(projectRefs(p.dir)).toEqual(before);
+
+  // a launch that throws leaves the clone too
+  const t = sealedProject();
+  const thrown = drivenStart({ throws: true });
+  const ended: unknown[] = [];
+  await dispatchToProject("proj", "fix", makeDeps().d, REPLAY_CHAT, { start: thrown.start as never, root: t.p.root, replay: replayOpts(t.p, { sealed: t.sealed }), hooks: { onEnd: (e) => void ended.push(e) } });
+  await wait(80);
+  expect(ended).toHaveLength(1);
+  expect(existsSync(t.clone.path)).toBe(true);
+  expect(sh(t.clone.path, "branch", "--list", t.clone.branch)).toContain(t.clone.branch);
+});
+
+test("T8: a sealed replay with a missing folder is refused, and nothing is made", async () => {
+  const { p, sealed } = sealedProject();
+  const refused: string[] = [];
+  const drive = drivenStart();
+  const out = await dispatchToProject("proj", "fix", makeDeps().d, REPLAY_CHAT, {
+    start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed: { ...sealed, path: join(p.root, "golden", "nope") } }), hooks: { onRefused: (r) => void refused.push(r) },
+  });
+  expect(out).toContain("Not started");
+  expect(refused).toEqual(["replay_worktree"]);
+  expect(drive.ctl.order).toBeUndefined();
+  expect(existsSync(p.wtRoot)).toBe(false);
+});
+
+test("T8: the session lane carries the sealed roots", async () => {
+  const { p, clone, sealed } = sealedProject();
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed }) });
+  await wait();
+  const lane = drive.ctl.runDeps!.lane as SessionLane;
+  expect(lane).toEqual({ kind: "code", projectFolder: p.dir, sealed: [p.dir] });
+  const ctx = { folder: clone.path, lane };
+  expect(decide("Read", { file_path: join(p.dir, "later.ts") }, ctx)).toEqual({ deny: SEALED_DENY });
+  expect(decide("Read", { file_path: join(clone.path, "a.ts") }, ctx)).not.toMatchObject({ deny: SEALED_DENY });
+  expect(d.registry.list().every((s) => !s.lane)).toBe(true);
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("T8: project doc paths in the brief point into the clone", async () => {
+  const { p, clone, sealed } = sealedProject();
+  const hinted: string[] = [];
+  const tools = { cfg: { hintPaths: ["dispatch"] }, find: () => [], relay: async () => "x", hint: (_b: string, ctx: { folder: string }) => (hinted.push(ctx.folder), `see ${join(ctx.folder, "docs/tools/x.md")}\n\n`) } as never;
+  for (const carrier of ["brief", "system"] as const) {
+    hinted.length = 0;
+    const { d } = makeDeps({ tools, briefs: { ...BRIEFS_DEFAULTS, carrier } });
+    const drive = drivenStart();
+    await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed }) });
+    await wait();
+    expect(hinted).toEqual([clone.path]);
+    const append = (drive.ctl.runDeps?.systemPrompt as { append?: string } | undefined)?.append ?? "";
+    for (const text of [drive.ctl.order!.task, append]) expect(text.includes(p.dir)).toBe(false);
+    expect(drive.ctl.order!.task + append).toContain(join(clone.path, "docs/tools/x.md"));
+    drive.ctl.resolve!(good);
+    await wait();
+  }
+});
+
+test("T8: spend rows carry replay_run_id", async () => {
+  const { p, clone, sealed } = sealedProject();
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed, runId: 41 }) });
+  await wait();
+  expect(drive.ctl.order!.folder).toBe(clone.path);
+  const labels = (drive.ctl.runDeps!.spend as { labels: Record<string, unknown> }).labels;
+  expect(labels).toMatchObject({ source: "replay", replayRunId: 41, folder: p.dir });
+  drive.ctl.resolve!(good);
+  await wait();
+});
+
+test("T8: a sealed replay on another chat is refused", async () => {
+  const { p, clone, sealed } = sealedProject();
+  const refused: string[] = [];
+  const drive = drivenStart();
+  const hooks = { onRefused: (r: string) => void refused.push(r) };
+  for (const chat of [1, CUSTOMER_CHAT]) {
+    await dispatchToProject("proj", "x", makeDeps().d, chat, { start: drive.start as never, root: p.root, replay: replayOpts(p, { sealed }), hooks });
+  }
+  expect(refused).toEqual(["replay_misuse", "replay_misuse"]);
+  expect(drive.ctl.order).toBeUndefined();
+  expect(existsSync(clone.path)).toBe(true);
+});
+
+test("T8: an unsealed replay behaves as before", async () => {
+  const p = project();
+  const { d } = makeDeps();
+  const drive = drivenStart();
+  await dispatchToProject("proj", "fix", d, REPLAY_CHAT, { start: drive.start as never, root: p.root, replay: replayOpts(p), hooks: { onEnd: () => {} } });
+  await wait();
+  const wt = drive.ctl.order!.folder;
+  expect(wt.startsWith(p.wtRoot)).toBe(true);
+  expect(drive.ctl.runDeps!.lane).toEqual({ kind: "code", projectFolder: p.dir });
+  drive.ctl.resolve!(good);
+  await wait(80);
+  expect(existsSync(wt)).toBe(false);
+  expect(sh(p.dir, "branch", "--list", "replay/*")).toBe("");
+});
