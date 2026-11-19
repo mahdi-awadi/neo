@@ -142,6 +142,17 @@
     }
   },
   "usage": {
+    "pace": "{{name}} {{pct}} used ({{days}} days left)",
+    "gained24h": "{{pct}} in 24 h",
+    "projected": "{{pct}} at reset if the last 24 h repeat",
+    "split": "This week: Neo workers {{neo}} · direct sessions {{direct}}",
+    "top": "Top: {{list}}",
+    "topItem": "{{name}} {{tokens}}",
+    "topFork": "{{name}} fork {{tokens}}",
+    "spendTitleAll": "Spend in the window",
+    "modelWeek": "{{model}} week",
+    "headerPace": "{{name}} {{pct}}",
+    "headerPaceProjected": "{{name}} {{pct}} → {{projected}} at reset",
     "paceHold": "⏸ Background work is on hold — the {{type}} window is ahead of pace: {{share}} used with {{elapsed}} of the window elapsed. It resets at {{resets}}. This dispatch was NOT queued; re-send it once the window is back on pace, or open the project yourself with /open — your own turns are never held. Set `spend.paceGuard` to \"observe\" or \"off\" to stop this hold.",
     "title": "Subscription usage",
     "unavailable": "Usage unavailable.",
@@ -160,9 +171,9 @@
     "foot7d": "7d ✓",
     "live": "live",
     "spendTitle": "Neo spend",
-    "spend5h": "Neo in this 5-hour window",
-    "spend7d": "Neo in this 7-day window",
-    "spendLast5h": "Neo in the last 5 hours (no 5-hour sample yet)",
+    "spend5h": "This 5-hour window",
+    "spend7d": "This 7-day window",
+    "spendLast5h": "The last 5 hours (no 5-hour sample yet)",
     "classBackground": "background {{pct}}",
     "classInteractive": "interactive {{pct}}",
     "windowShare": "{{pct}} of the {{name}} limit used",
@@ -173,7 +184,7 @@
     "guard": "Window guard: {{mode}} — would have held {{n}} times in {{days}} days",
     "guardMode": { "observe": "observe", "enforce": "enforce" },
     "spendSince": "Spend counted once per result since {{when}}",
-    "sources": { "dispatch": "dispatch", "project": "project", "company": "company", "loop": "loop", "judge": "judge", "review": "review", "consult": "consult", "ingress": "ingress", "summary": "summary", "handoff": "handoff", "secretary": "secretary", "dream": "dream", "replay": "replay", "unlabelled": "other" }
+    "sources": { "direct": "direct sessions", "dispatch": "dispatch", "project": "project", "company": "company", "loop": "loop", "judge": "judge", "review": "review", "consult": "consult", "ingress": "ingress", "summary": "summary", "handoff": "handoff", "secretary": "secretary", "dream": "dream", "replay": "replay", "unlabelled": "other" }
   },
   "queue": {
     "title": "Todo queues",

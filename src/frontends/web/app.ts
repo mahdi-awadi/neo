@@ -23,7 +23,7 @@ import { resultLine, type ResultText } from "../../engine/card-text";
 import { answerFactOf, cardEffects, escalationState, requestFailure, whoLineHtml, type Failure } from "./card-ui";
 import { mountHistory, numericDate, type Fmt } from "./history";
 import { sizeChipHtml, sizeRowHtml } from "./todo-size";
-import { spendCardsHtml } from "./usage-render";
+import { paceFooter, spendCardsHtml } from "./usage-render";
 import { environmentsHtml, hostsHtml } from "./deploy-render";
 import { catalogBlockHtml, changesetSheetHtml, changesetsPanelHtml, matrixHtml } from "./changeset-render";
 import { depSheetHtml, engineCardHtml, engineTitleHtml, prBlockHtml, todoPrHtml } from "./pr-render";
@@ -639,8 +639,9 @@ function renderUsage(): void {
   h += "</div>";
   h += spendCardsHtml(S.spend, u.rateLimits || [], FMT, fmt);
   v.innerHTML = h;
+  const footPace = paceFooter(S.spend, FMT);
   $("ftl").textContent =
-    u.rateLimits && u.rateLimits.length ? u.rateLimits.map((r: Any) => tx(r.rateLimitType === "five_hour" ? "usage.foot5h" : "usage.foot7d")).join(" · ") : tx("usage.live");
+    (u.rateLimits && u.rateLimits.length ? u.rateLimits.map((r: Any) => tx(r.rateLimitType === "five_hour" ? "usage.foot5h" : "usage.foot7d")).join(" · ") : tx("usage.live")) + (footPace ? ` · ${footPace}` : "");
 }
 
 // Queue — per-project todo queues (ADR-0008): running first, then each queue in order.

@@ -142,6 +142,17 @@
     }
   },
   "usage": {
+    "pace": "{{name}}: مستهلك {{pct}} (متبقٍّ {{days}} يوم)",
+    "gained24h": "{{pct}} خلال 24 ساعة",
+    "projected": "{{pct}} عند التجدد إذا تكرر آخر 24 ساعة",
+    "split": "هذا الأسبوع: عمال Neo {{neo}} · الجلسات المباشرة {{direct}}",
+    "top": "الأكبر: {{list}}",
+    "topItem": "{{name}} {{tokens}}",
+    "topFork": "{{name}} (فرع) {{tokens}}",
+    "spendTitleAll": "الاستهلاك في النافذة",
+    "modelWeek": "أسبوع {{model}}",
+    "headerPace": "{{name}} {{pct}}",
+    "headerPaceProjected": "{{name}} {{pct}} ← {{projected}} عند التجدد",
     "paceHold": "⏸ العمل في الخلفية متوقف مؤقتا — نافذة {{type}} متقدمة عن وتيرتها: المستخدم {{share}} بينما مضى {{elapsed}} من النافذة. تتجدد في {{resets}}. لم يوضع هذا الطلب في الطابور؛ أعد إرساله عندما تعود النافذة إلى وتيرتها، أو افتح المشروع بنفسك بالأمر /open — أدوارك أنت لا تتوقف أبدا. اضبط `spend.paceGuard` على \"observe\" أو \"off\" لإيقاف هذا التوقف.",
     "title": "استهلاك الاشتراك",
     "unavailable": "الاستهلاك غير متاح.",
@@ -160,9 +171,9 @@
     "foot7d": "7 أ ✓",
     "live": "مباشر",
     "spendTitle": "استهلاك Neo",
-    "spend5h": "Neo في نافذة 5 ساعات الحالية",
-    "spend7d": "Neo في نافذة 7 أيام الحالية",
-    "spendLast5h": "Neo في آخر 5 ساعات (لا توجد عينة 5 ساعات بعد)",
+    "spend5h": "نافذة 5 ساعات الحالية",
+    "spend7d": "نافذة 7 أيام الحالية",
+    "spendLast5h": "آخر 5 ساعات (لا توجد عينة 5 ساعات بعد)",
     "classBackground": "خلفية {{pct}}",
     "classInteractive": "تفاعلي {{pct}}",
     "windowShare": "{{pct}} من حد {{name}} مستهلك",
@@ -173,7 +184,7 @@
     "guard": "حارس النافذة: {{mode}} — كان سيوقف العمل {{n}} مرات خلال {{days}} أيام",
     "guardMode": { "observe": "مراقبة", "enforce": "إنفاذ" },
     "spendSince": "يُحتسب الاستهلاك مرة واحدة لكل نتيجة منذ {{when}}",
-    "sources": { "dispatch": "الإرسال", "project": "المشروع", "company": "الشركة", "loop": "الحلقات", "judge": "الحكم", "review": "المراجعة", "consult": "الاستشارة", "ingress": "الوارد", "summary": "الملخصات", "handoff": "التسليم", "secretary": "السكرتير", "dream": "الأحلام", "replay": "الإعادة", "unlabelled": "أخرى" }
+    "sources": { "direct": "الجلسات المباشرة", "dispatch": "الإرسال", "project": "المشروع", "company": "الشركة", "loop": "الحلقات", "judge": "الحكم", "review": "المراجعة", "consult": "الاستشارة", "ingress": "الوارد", "summary": "الملخصات", "handoff": "التسليم", "secretary": "السكرتير", "dream": "الأحلام", "replay": "الإعادة", "unlabelled": "أخرى" }
   },
   "queue": {
     "title": "طوابير المهام",

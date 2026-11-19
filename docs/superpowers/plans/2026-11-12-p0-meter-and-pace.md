@@ -153,7 +153,7 @@ Single owners of shared files, so no two tasks edit them: `src/config.ts` and `d
 - Deps: T2, T7. Size: standard.
 
 ### T9 — Console usage card and header, AR and EN (standard) · reload: yes (the daemon serves the console)
-- [ ] Goal: step 0.3 in the web console (spec §5 0.3).
+- [x] Goal: step 0.3 in the web console (spec §5 0.3).
 - Owns: `src/frontends/web/usage-render.ts`, `src/frontends/web/app.ts`, `src/frontends/web/locales/en/console.json`,
   `src/frontends/web/locales/ar/console.json`, `tests/console-usage-rtl.test.ts` (new cases),
   `tests/console-usage-pace.test.ts`.

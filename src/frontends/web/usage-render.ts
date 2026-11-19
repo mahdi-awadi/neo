@@ -3,6 +3,7 @@
 // catalogues; every number, percentage and date is an isolated left-to-right run (`f.ltr`), so Arabic text never
 // reorders them (operator rule).
 import type { SpendView, SpendWindowView } from "../../engine/dashboard";
+import type { Pace } from "../../engine/pace";
 import type { Fmt } from "./history";
 
 /** The latest known utilization (0..100) of a limit window, when the sample carries one. */
@@ -39,6 +40,49 @@ function windowHtml(w: SpendWindowView, limits: ReadonlyArray<{ rateLimitType?: 
   return h;
 }
 
+/** A window's name in the pace block: the limit window's own name, or the model's week. */
+function paceName(type: string, f: Fmt): string {
+  if (type.startsWith("model:")) return f.esc(f.tx("usage.modelWeek", { model: type.slice(6) }));
+  return f.esc(f.tx(type === "five_hour" ? "usage.fiveHour" : "usage.sevenDay"));
+}
+
+const pctOf = (n: number): string => `${Math.round(n * 100)}%`;
+
+/** The pace block: one line per window with a known share, then the direct split with the biggest run keys. */
+function paceHtml(spend: SpendView, f: Fmt, tokens: (n: number) => string): string {
+  let h = "";
+  for (const p of spend.pace ?? []) {
+    h += `<div class="ls pace"><b>${f.tx("usage.pace", { name: paceName(p.type, f), pct: f.ltr(pctOf(p.share)), days: f.ltr(p.daysLeft) })}</b>`;
+    const parts: string[] = [];
+    if (p.gained24h !== undefined) parts.push(f.tx("usage.gained24h", { pct: f.ltr(`${p.gained24h < 0 ? "-" : "+"}${Math.abs(Math.round(p.gained24h * 100))}%`) }));
+    if (p.projected !== undefined) parts.push(f.tx("usage.projected", { pct: f.ltr(pctOf(p.projected)) }));
+    if (parts.length) h += ` · ${parts.join(" · ")}`;
+    h += "</div>";
+  }
+  const s = spend.split;
+  if (s) {
+    const all = s.neo + s.direct;
+    h += `<div class="ls split">${f.tx("usage.split", { neo: f.ltr(`${percent(s.neo, all)}%`), direct: f.ltr(`${percent(s.direct, all)}%`) })}</div>`;
+    if (s.top.length) {
+      const list = s.top.map((t) => f.tx(t.forkTotal > 0 ? "usage.topFork" : "usage.topItem", { name: f.esc(t.project ?? t.runKey.replace(/^direct:/, "")), tokens: f.ltr(tokens(t.total)) })).join(" · ");
+      h += `<div class="ls">${f.tx("usage.top", { list })}</div>`;
+    }
+  }
+  return h;
+}
+
+/** The footer text of the usage view: the week's share and its projection, with every number in an LTR isolate
+ *  (plain text: the footer is set with `textContent`). Empty without a week share. */
+export function paceFooter(spend: SpendView | undefined | null, f: Fmt): string {
+  const p = spend?.pace?.find((x) => x.type === "seven_day");
+  if (!p) return "";
+  const iso = (s: string): string => `\u2066${s}\u2069`;
+  const name = f.tx("usage.sevenDay");
+  return p.projected !== undefined
+    ? f.tx("usage.headerPaceProjected", { name, pct: iso(pctOf(p.share)), projected: iso(pctOf(p.projected)) })
+    : f.tx("usage.headerPace", { name, pct: iso(pctOf(p.share)) });
+}
+
 /** The Neo spend card and the Cache card; empty when the view has nothing to show. */
 export function spendCardsHtml(
   spend: SpendView | undefined | null,
@@ -48,8 +92,9 @@ export function spendCardsHtml(
 ): string {
   if (!spend) return "";
   let h = "";
-  if (spend.windows.length || spend.guard || spend.since !== undefined) {
-    h += `<div class="card"><h3>${f.t("usage.spendTitle")}</h3>`;
+  if (spend.windows.length || spend.guard || spend.since !== undefined || spend.pace?.length) {
+    h += `<div class="card"><h3>${f.t("usage.spendTitleAll")}</h3>`;
+    h += paceHtml(spend, f, tokens);
     h += spend.windows.map((w) => windowHtml(w, limits, f, tokens)).join("");
     if (spend.guard) {
       h += `<div class="ls">${f.tx("usage.guard", { mode: f.esc(f.tx(`usage.guardMode.${spend.guard.mode}`)), n: f.ltr(spend.guard.holds), days: f.ltr(spend.guard.days) })}</div>`;

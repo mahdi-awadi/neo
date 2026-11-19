@@ -48,7 +48,7 @@ for (const lang of ["en", "ar"] as const) {
 
 test("Arabic text comes from the Arabic catalogue", () => {
   const h = spendCardsHtml(SPEND, LIMITS, fmt("ar"), tok);
-  expect(h).toContain((ar as any).usage.spendTitle);
+  expect(h).toContain((ar as any).usage.spendTitleAll);
   expect(h).toContain((ar as any).usage.cacheTitle);
   expect(h).toContain("الإرسال");
 });
