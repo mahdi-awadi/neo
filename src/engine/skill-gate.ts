@@ -27,6 +27,9 @@ import { SKILL_FILE, SKILL_PROPOSED_EVENT } from "./skill-proposals";
 export const SKILL_TRIAL_PREFIX = "skill:";
 export const SKILL_GATE_EVENT = "skill_gate";
 export const SKILL_GATE_OBSERVED_EVENT = "skill_gate_observed";
+/** One trial batch started for a draft (its retry gap and cap are counted from these). */
+export const SKILL_GATE_BATCH_EVENT = "skill_gate_batch";
+const HOUR_MS = 3_600_000;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -64,6 +67,7 @@ export function placeTrialSkill(clonePath: string, slug: string, text: string): 
     const dir = join(clonePath, ".claude", "skills", slug);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, SKILL_FILE), text);
+    mkdirSync(join(clonePath, ".git", "info"), { recursive: true });
     // The clone is the runner's own throwaway repository: a plain append to its exclude is enough.
     appendFileSync(join(clonePath, ".git", "info", "exclude"), `\n/.claude/skills/${slug}/\n`);
     return undefined;
@@ -133,7 +137,7 @@ export interface SkillGateDeps {
   /** Test seam: the folder a draft lives in (default: the folder its event recorded). */
   folderOf?: (d: Draft) => string;
   /** Test seam (default `ensureLocalExclude`). */
-  exclude?: (folder: string, line: string) => unknown;
+  exclude?: (folder: string, line: string) => { error: string } | undefined;
 }
 
 const pct = (v: number | undefined): string => (v === undefined ? "n/a" : ltrIsolate(`${Math.round(v * 1000) / 10}%`));
@@ -144,6 +148,7 @@ export function skillGateTick(d: SkillGateDeps): string {
   const cfg = d.cfg();
   if (cfg.gate === "off") return "skill gate off";
   const replay = d.golden.replay();
+  if (!replay.enabled || !replay.golden.enabled) return "replay or golden runs are off";
   const cohort = replay.golden.cohort;
   const entriesAll = d.golden.ledger.goldenEntries(cohort).map(goldenFromRow).filter((e): e is GoldenEntry => e !== undefined);
   const observed = new Set(d.ledger.listEvents({ kind: SKILL_GATE_OBSERVED_EVENT, limit: 5000 }).map((e) => `${String(e.data?.project)}\u0000${String(e.data?.slug)}\u0000${String(e.data?.would)}`));
@@ -165,12 +170,22 @@ export function skillGateTick(d: SkillGateDeps): string {
       const only = liveMissing.length > 0 ? liveMissing : missing(trialKey);
       if (only.length === 0) continue; // covered but not decidable (no verified run): wait for more runs
       if (cfg.gate !== "on") return `observe: would run ${only.length} golden entries for ${draft.slug}`;
+      const now = d.now();
+      const started = d.ledger.listEvents({ kind: SKILL_GATE_BATCH_EVENT, limit: 5000 }).filter((e) => e.data?.project === draft.project && e.data?.slug === draft.slug);
+      if (started.some((e) => now - e.at < cfg.batchRetryHours * HOUR_MS)) continue;
+      if (started.length >= cfg.maxBatches) {
+        d.ledger.recordEvent(SKILL_GATE_EVENT, { folder, at: now, data: { project: draft.project, slug: draft.slug, scope: draft.scope, result: "unproven", why: `${started.length} batches gave no result: ${v.why}` } });
+        return `skill ${draft.slug} unproven after ${started.length} batches`;
+      }
+
       const allow = goldenAllows(d.golden);
       if (!allow.ok) return `held: ${allow.reason}`;
       const runner = d.golden.runner();
       if (!runner) return "no replay runner";
       const r = runner.run(cohort, undefined, { only, repeat: replay.golden.runsPerEntry, allowNext: () => goldenAllows(d.golden), ...(liveMissing.length > 0 ? {} : { candidate: trialName }) });
-      return "refused" in r ? `batch refused: ${r.refused}` : `batch ${r.batch} for ${draft.slug}`;
+      if ("refused" in r) return `batch refused: ${r.refused}`;
+      d.ledger.recordEvent(SKILL_GATE_BATCH_EVENT, { folder, at: now, data: { project: draft.project, slug: draft.slug, side: liveMissing.length > 0 ? "live" : "trial", batch: r.batch } });
+      return `batch ${r.batch} for ${draft.slug}`;
     }
     const nums = { liveRate: v.liveRate, trialRate: v.trialRate, liveTokens: v.liveTokens, trialTokens: v.trialTokens };
     const base = { project: draft.project, slug: draft.slug, scope: draft.scope, why: v.why, live: liveKey, trial: trialKey, ...nums };
@@ -214,7 +229,12 @@ function settle(d: SkillGateDeps, cfg: LearnSkillsCfg, draft: Draft, folder: str
   }
   mkdirSync(liveDir, { recursive: true });
   writeFileSync(join(liveDir, SKILL_FILE), text, { flag: "wx" });
-  (d.exclude ?? ensureLocalExclude)(folder, `/${cfg.liveDir.replace(/\/+$/, "")}/${draft.slug}/`);
+  const ex = (d.exclude ?? ensureLocalExclude)(folder, `/${cfg.liveDir.replace(/\/+$/, "")}/${draft.slug}/`);
+  if (ex?.error) {
+    // An untracked skill would dirty the project tree (and stall its queue): not live without the exclude.
+    rmSync(liveDir, { recursive: true, force: true });
+    return `skill ${draft.slug} won, but its folder could not be kept out of git: ${ex.error}`;
+  }
   rmSync(draftDir, { recursive: true, force: true });
   raise(d.ledger, {
     project: draft.project, folder, source: "learn", kind: "skill_promoted", key: `skill:${draft.slug}`, severity: "low",

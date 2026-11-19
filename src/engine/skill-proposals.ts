@@ -7,17 +7,17 @@
 // The customer firewall: a todo made by customer activity, and any order whose lineage the task-history firewall
 // excludes (customer chat, ingress thread, a source other than neo, a replay, an unknown chain), never qualifies.
 // Each todo is handled once: a written draft (`skill_proposed`) or a refusal with its reason (`skill_draft_refused`).
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Order } from "../types";
 import { ensureLocalExclude } from "./git-local-exclude";
-import { orderVerdict } from "./history/firewall";
 import type { LearnSkillsCfg } from "./learn-cfg";
 import type { Ledger } from "./ledger";
 import { findSecret } from "./secret-patterns";
 import { runOrder, type RunDeps, type RunHandlers } from "./session-runner";
 import { scanStoredText } from "./text-scan";
 import { JUDGE_NO_TOOLS } from "./unknown-tool-judge";
+import { ownWorkOrder } from "./own-work";
 
 export const SKILL_PROPOSED_EVENT = "skill_proposed";
 export const SKILL_DRAFT_REFUSED_EVENT = "skill_draft_refused";
@@ -26,7 +26,7 @@ export const SKILL_FILE = "SKILL.md";
 const HOUR = 3_600_000;
 const SECTIONS = ["When to use", "Steps", "Traps"] as const;
 
-export type SkillLedger = Pick<Ledger, "verifiedRows" | "todoById" | "todoOrderSpans" | "orderApiCalls" | "historyLineage" | "listEvents" | "recordEvent">;
+export type SkillLedger = Pick<Ledger, "verifiedRows" | "todoById" | "todoOrderSpans" | "orderApiCalls" | "historyLineage" | "historyFolderOrders" | "listEvents" | "recordEvent">;
 
 export interface SkillCandidate {
   todoId: number;
@@ -61,9 +61,14 @@ export function skillCandidates(d: { ledger: SkillLedger; cfg: LearnSkillsCfg; n
     seen.add(r.todoId);
     const t = ledger.todoById(r.todoId);
     if (!t || t.status !== "done" || (t.createdBy !== "operator" && t.createdBy !== "company")) continue;
-    const orderIds = [...new Set([r.orderId, ...ledger.todoOrderSpans(r.todoId).map((s) => s.orderId)])];
-    const lineage = ledger.historyLineage(orderIds, { maxDepth: 8 });
-    if (!orderIds.every((id) => orderVerdict(lineage.get(id)).verdict === "ok")) continue;
+    const spans = ledger.todoOrderSpans(r.todoId);
+    const orderIds = [...new Set([r.orderId, ...spans.map((s) => s.orderId)])];
+    // The history firewall's order rules, and no customer brief delivered into any of its runs (ADR-0067, ADR-0093).
+    const window = (id: string): { from: number; to: number } => {
+      const s = spans.find((x) => x.orderId === id);
+      return id === r.orderId ? { from: r.createdAt, to: r.endedAt } : { from: s?.createdAt ?? r.createdAt, to: s?.endedAt ?? r.endedAt };
+    };
+    if (!orderIds.every((id) => ownWorkOrder(ledger, { orderId: id, folder: r.folder, ...window(id) }))) continue;
     const apiCalls = orderIds.reduce((n, id) => n + ledger.orderApiCalls(id), 0);
     if (apiCalls <= cfg.minApiCalls) continue;
     out.push({ todoId: t.id, project: t.project, folder: t.folder, brief: t.brief, result: t.result ?? "", apiCalls, orderIds });
@@ -159,7 +164,7 @@ export interface SkillTickDeps {
   /** The drafter (`realSkillDrafter` in the daemon; a fake in tests). */
   draft: (brief: string, folder: string) => Promise<string | undefined>;
   /** Keeps the draft folder out of git (default `ensureLocalExclude`). */
-  exclude?: (folder: string, line: string) => unknown;
+  exclude?: (folder: string, line: string) => { error: string } | undefined;
 }
 
 /** One pass: drafts for up to `maxPerTick` qualifying todos. Returns how many drafts were written. Never throws. */
@@ -204,7 +209,13 @@ export async function skillProposalTick(d: SkillTickDeps): Promise<number> {
       refuse(`the draft was not written: ${e instanceof Error ? e.message : String(e)}`);
       continue;
     }
-    (d.exclude ?? ensureLocalExclude)(c.folder, `/${cfg.dir.replace(/\/+$/, "")}/`);
+    const ex = (d.exclude ?? ensureLocalExclude)(c.folder, `/${cfg.dir.replace(/\/+$/, "")}/`) as { error?: string } | undefined;
+    if (ex?.error) {
+      // An untracked draft would dirty the project tree (and stall its queue): no draft without the exclude.
+      rmSync(dir, { recursive: true, force: true });
+      refuse(`the draft folder could not be kept out of git: ${ex.error}`);
+      continue;
+    }
     d.ledger.recordEvent(SKILL_PROPOSED_EVENT, {
       folder: c.folder,
       data: { todo: c.todoId, project: c.project, slug: checked.slug, name: checked.name, scope: checked.scope, apiCalls: c.apiCalls, path: join(cfg.dir, checked.slug, SKILL_FILE) },

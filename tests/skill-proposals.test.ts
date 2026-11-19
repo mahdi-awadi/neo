@@ -29,19 +29,20 @@ const GOOD = [
   "Never raise the timeout to hide it.",
 ].join("\n");
 
-interface Fake { verified: VerifiedRow[]; todos: Map<number, Partial<TodoRow>>; calls: Map<string, number>; lineage: Map<string, OrderLineage>; spans: Map<number, string[]>; events: Array<{ kind: string; data: Record<string, unknown> }> }
+interface Fake { folderOrders: string[]; verified: VerifiedRow[]; todos: Map<number, Partial<TodoRow>>; calls: Map<string, number>; lineage: Map<string, OrderLineage>; spans: Map<number, string[]>; events: Array<{ kind: string; data: Record<string, unknown> }> }
 
 function lineage(id: string, chatId = SUB_CHAT, source = "neo"): OrderLineage {
   return { orderId: id, chain: [{ id, chatId, source }], complete: true, tooDeep: false };
 }
 
 function fake(): Fake & { ledger: SkillLedger } {
-  const f: Fake = { verified: [], todos: new Map(), calls: new Map(), lineage: new Map(), spans: new Map(), events: [] };
+  const f: Fake = { folderOrders: [], verified: [], todos: new Map(), calls: new Map(), lineage: new Map(), spans: new Map(), events: [] };
   const ledger: SkillLedger = {
     verifiedRows: ({ since, until }) => f.verified.filter((r) => r.endedAt >= since && r.endedAt < until),
     todoById: (id) => f.todos.get(id) as TodoRow | undefined,
     todoOrderSpans: (id) => (f.spans.get(id) ?? []).map((orderId) => ({ orderId, source: "neo", createdAt: 0 })),
     orderApiCalls: (id) => f.calls.get(id) ?? 0,
+    historyFolderOrders: () => f.folderOrders,
     historyLineage: (ids) => new Map(ids.flatMap((i) => (f.lineage.has(i) ? [[i, f.lineage.get(i)!] as const] : []))),
     listEvents: ({ kind } = {}) => f.events.filter((e) => !kind || e.kind === kind).map((e, i) => ({ id: i + 1, kind: e.kind, at: NOW, data: e.data })) as never,
     recordEvent: (kind, o) => void f.events.push({ kind, data: (o?.data ?? {}) as Record<string, unknown> }),
@@ -97,6 +98,16 @@ describe("which orders qualify", () => {
       seed(f, c);
       expect(skillCandidates({ ledger: f.ledger, cfg: cfg(), now: NOW })).toEqual([]);
     }
+  });
+
+  test("a customer brief delivered into the same run (another order of the folder in its window) excludes it", () => {
+    const f = fake();
+    seed(f);
+    f.folderOrders = ["c1"];
+    f.lineage.set("c1", lineage("c1", CUSTOMER_CHAT));
+    expect(skillCandidates({ ledger: f.ledger, cfg: cfg(), now: NOW })).toEqual([]);
+    f.lineage.set("c1", lineage("c1"));
+    expect(skillCandidates({ ledger: f.ledger, cfg: cfg(), now: NOW }).map((c) => c.todoId)).toEqual([7]);
   });
 });
 
@@ -156,6 +167,15 @@ describe("the tick", () => {
     expect(f.events.find((e) => e.kind === SKILL_PROPOSED_EVENT)?.data).toMatchObject({ todo: 7, project: "app", slug: "fix-flaky-bun-tests", scope: "project" });
     // The next tick finds nothing to do.
     expect(await skillProposalTick({ ledger: f.ledger, cfg: cfg, now: () => NOW, draft: async () => GOOD })).toBe(0);
+  });
+
+  test("a draft whose folder cannot be kept out of git is removed and refused", async () => {
+    const f = fake();
+    const dir = folder();
+    seed(f, { todo: { folder: dir }, row: { folder: dir } });
+    await skillProposalTick({ ledger: f.ledger, cfg: cfg, now: () => NOW, draft: async () => GOOD, exclude: () => ({ error: "not a git repository" }) });
+    expect(existsSync(join(dir, ".neo/skills/proposed/fix-flaky-bun-tests"))).toBe(false);
+    expect(f.events.find((e) => e.kind === SKILL_DRAFT_REFUSED_EVENT)?.data.reason).toContain("not a git repository");
   });
 
   test("a refused draft writes nothing and is recorded with its reason (no retry); an existing draft is never overwritten", async () => {

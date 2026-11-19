@@ -108,11 +108,10 @@ export function buildProfileLines(f: ProfileFacts, _now: number): ProfileLine[] 
     out.push(l);
   };
   for (const file of f.files) {
-    for (const raw of file.text.split("\n")) {
-      const t = raw.trim();
+    for (const t of bullets(file.text)) {
       const m = STAMP.exec(t);
-      if (!t.startsWith("- ") || !m) continue;
-      add({ text: t.slice(2).replace(/[\u0000-\u001f]/g, " ").trim(), source: `file:${file.path}`, date: m[1]! });
+      if (!m) continue;
+      add({ text: t.replace(/[\u0000-\u001f]/g, " ").trim(), source: `file:${file.path}`, date: m[1]! });
     }
   }
   for (const c of [...f.corrections].sort((a, b) => a.at - b.at || a.id - b.id)) {
@@ -120,6 +119,19 @@ export function buildProfileLines(f: ProfileFacts, _now: number): ProfileLine[] 
     add({ text: flat(c.note), source: `correction:${c.id}`, date: iso(c.at) });
   }
   return out;
+}
+
+/** The bullet items of a markdown text, each with its wrapped continuation lines joined into one line. */
+function bullets(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split("\n")) {
+    const t = raw.trim();
+    const last = out.length - 1;
+    if (raw.startsWith("- ")) out.push(t.slice(2).trim());
+    else if (t && /^\s/.test(raw) && !t.startsWith("- ") && last >= 0 && out[last]) out[last] += ` ${t}`;
+    else out.push("");
+  }
+  return out.filter(Boolean);
 }
 
 export interface ProfileCheck { kept: ProfileLine[]; dropped: Array<{ line: ProfileLine; reason: string }> }
@@ -140,7 +152,7 @@ export function checkProfileLines(lines: ProfileLine[], f: ProfileFacts, now: nu
       why = f.decisions.get(ref) === "answered" ? undefined : "the decision is not an answered one";
     } else if (kind === "file") {
       const text = files.get(ref);
-      why = text === undefined ? "the file cannot be read" : text.includes(l.text) ? undefined : "the line is no longer in the file";
+      why = text === undefined ? "the file cannot be read" : bullets(text).includes(l.text) ? undefined : "the line is no longer in the file";
     } else why = "unknown source";
     if (!why && cfg.staleDays > 0 && now - Date.parse(`${l.date}T00:00:00Z`) > cfg.staleDays * DAY_MS) why = `older than ${cfg.staleDays} days`;
     if (why) r.dropped.push({ line: l, reason: why });

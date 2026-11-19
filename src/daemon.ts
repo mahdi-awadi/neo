@@ -1044,14 +1044,6 @@ async function main(): Promise<void> {
           // Corrections become checks (plan v2 L.3): an applied rule stays only when the golden set does not get worse.
           ["learn.ruleProbation", () => ruleProbationTick({
             cfg: () => cfg.corrections ?? CORRECTIONS_DEFAULTS, golden: goldenGate, ledger, now: Date.now,
-            removeRule: (key) => {
-              const removed = ledger.removeOperatorRule(key);
-              if (removed) {
-                ledger.recordEvent("policy_rule_changed", { data: { key, from: "operator", to: "none", by: "golden-check" } });
-                policyBoot.recompile();
-              }
-              return removed;
-            },
           })],
           // The golden gate for skill drafts (plan v2 L.2): off unless `learn.skills.gate`; one batch or one verdict a pass.
           ["learn.skillGate", () => {

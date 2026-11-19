@@ -4,7 +4,7 @@
 // project's entries under the live harness BEFORE the apply are compared with the runs AFTER it, by the existing golden
 // report (`goldenReport` + `compareHarnesses`, the two periods as two harness keys).
 //
-//   worse (a lower pass rate after) -> a governor rule row is removed; a rule line or a check raises one item to revert
+//   worse (a lower pass rate after) -> one item asks the operator to revert it (never removed by the engine)
 //   kept  (the same or better)      -> recorded; nothing changes
 //   none  (no runs on a side)       -> wait; after `probationDays` it is recorded as unproven and kept
 //
@@ -43,8 +43,6 @@ export interface ProbationDeps {
   golden: Pick<GoldenGateDeps, "replay" | "ledger" | "harness">;
   ledger: Pick<Ledger, "listEvents" | "recordEvent"> & RaiseLedger;
   now: () => number;
-  /** Removes an operator governor rule by its key (`op-<n>`) and recompiles; false when it was not removed. */
-  removeRule: (key: string) => boolean;
 }
 
 const pct = (v: number | undefined): string => (v === undefined ? "n/a" : ltrIsolate(`${Math.round(v * 1000) / 10}%`));
@@ -74,16 +72,16 @@ export function ruleProbationTick(d: ProbationDeps): number {
       d.ledger.recordEvent(RULE_GOLDEN_EVENT, { folder: e.folder, at: now, data: { ...base, result: "unproven" } });
     } else if (v.result === "kept") {
       d.ledger.recordEvent(RULE_GOLDEN_EVENT, { folder: e.folder, at: now, data: { ...base, result: "kept" } });
-    } else if (kind === "policy_rule" && typeof rule === "string" && d.removeRule(rule)) {
-      d.ledger.recordEvent(RULE_GOLDEN_EVENT, { folder: e.folder, at: now, data: { ...base, result: "worse", removed: rule } });
     } else {
+      // Worse: one item asks the operator. A governor rule is never removed by the engine (that would loosen it with no tap).
+      const named = typeof rule === "string" ? ` (governor rule ${rule})` : "";
       raise(d.ledger, {
         project, folder: e.folder ?? "", source: "learn", kind: "rule_golden_worse", key: `proposal:${item}`, severity: "high",
         title: `A rule from your corrections in ${project} made the golden set worse`,
-        detail: `Golden pass rate ${pct(v.before)} before the rule, ${pct(v.after)} after it (proposal item #${ltrIsolate(item)}, ${String(kind)}). Revert it, or keep it on purpose.`,
+        detail: `Golden pass rate ${pct(v.before)} before the rule, ${pct(v.after)} after it (proposal item #${ltrIsolate(item)}, ${String(kind)}${named}). Revert it, or keep it on purpose.`,
         facts: { item, before: pct(v.before), after: pct(v.after) },
       }, now);
-      d.ledger.recordEvent(RULE_GOLDEN_EVENT, { folder: e.folder, at: now, data: { ...base, result: "worse" } });
+      d.ledger.recordEvent(RULE_GOLDEN_EVENT, { folder: e.folder, at: now, data: { ...base, result: "worse", ...(typeof rule === "string" ? { rule } : {}) } });
     }
     settled++;
   }

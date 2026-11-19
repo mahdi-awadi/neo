@@ -30,7 +30,8 @@ AI proposes, the golden set decides, code enforces.
    `skill:<project>:<slug>`: the live config, with the draft placed in each sealed clone's own `.claude/skills/<slug>/`
    (ADR-0112 adds a project's own skills to any configured list) and the draft's hash in the harness key. The project's
    golden entries run under the live harness (when not yet covered) and then the candidate, one batch per pass, under
-   the golden pace and token caps. `goldenReport` + `compareHarnesses` decide: **won** = the same or a higher pass rate
+   the golden pace and token caps; a draft gets at most `maxBatches` batches, `batchRetryHours` apart, then ends
+   unproven. `goldenReport` + `compareHarnesses` decide: **won** = the same or a higher pass rate
    AND fewer tokens per verified order; **lost** = anything else that is measurable: the draft is deleted and the
    numbers are recorded (`skill_gate`); **no result** (no entries, partial coverage, no verified run, a hold) changes
    nothing. D10: a won skill with `scope: project` goes live in `<project>/.claude/skills/<slug>/` (not committed,
@@ -38,9 +39,9 @@ AI proposes, the golden set decides, code enforces.
    (`skill_shared`) and the operator installs it by hand.
 3. **L.3 Corrections become checks.** `corrections.minOrders` asks for evidence from separate orders.
    With `corrections.goldenCheck`, an applied rule is on probation: the golden runs of its project under the live
-   harness before and after the apply are compared by the same report. Worse removes a governor rule row (the
-   `proposal_applied` event now names it) or raises one `rule_golden_worse` item for a rule line or a check; kept and
-   unproven (after `probationDays`) are recorded. A rule cannot be raced as a candidate: it is not harness config.
+   harness before and after the apply are compared by the same report. Worse raises one `rule_golden_worse` item
+   (naming the governor rule row, which the `proposal_applied` event now records); the engine never removes a rule,
+   since that would loosen the governor with no tap. Kept and unproven (after `probationDays`) are recorded. A rule cannot be raced as a candidate: it is not harness config.
 4. **L.4 The operator model** (`learn.operatorModel.file`, empty). Neo's own file under the engine folder: one line
    per stated preference with its source (`correction:<id>`, `decision:<id>`, `file:<path>`) and date; a line without
    both is not read. Built from typed corrections and dated `(operator, YYYY-MM-DD)` lines of the instruction files
