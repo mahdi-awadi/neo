@@ -36,9 +36,13 @@ import { freezePolicy, freezeResolvedPolicy, realPolicyGit, resolvePolicy, type 
 import { makeProducers, type EvidenceStore, type HeldOutSuite } from "./verify-producers";
 import type { StartAppOpts, StartedApp } from "./app-under-test";
 import { compileSizeRules, DEFAULT_SIZES_CFG } from "./order-size";
-import { doneContractFacts } from "./acceptance";
+import { doneContractFacts, governorAllows } from "./acceptance";
 import { oldSideRanges, resolveOpen } from "./review-findings";
 import { testerGate, type runTester, type TesterInput, type TesterResult } from "./tester";
+import { fetchLink, pdfTextOf } from "./link-check";
+import type { JudgeInput, JudgeResult, runResearchJudge } from "./research-check";
+import { detectRenderer, type LookInput, type LookResult, type runRenderLook } from "./render-check";
+import { DEFAULT_KINDS_CFG } from "./work-kinds";
 import type { ScorecardReader } from "./verify-scorecard";
 import type { AppSpec } from "./verify-policy";
 import { git as gitRead } from "./git-read";
@@ -429,6 +433,10 @@ export function createVerifyHub(d: {
   /** ADR-0115 1.8: the tester runner, the base Playwright launch and the app starter. Absent: no tester producer
    *  (a required tester is blocked "evidence producer missing: tester", never a pass). */
   runTester?: typeof runTester;
+  /** ADR-0121: the research kind's judge (a fresh helper with no tools). Absent: a research order is `unavailable`. */
+  researchJudge?: typeof runResearchJudge;
+  /** ADR-0121: the look at a rendered office file against its `required-tester` items. */
+  renderLook?: typeof runRenderLook;
   playwright?: { command: string; args: string[] };
   startApp?: (spec: AppSpec, worktree: string, o: StartAppOpts) => Promise<StartedApp>;
 }): VerifyHub {
@@ -546,6 +554,29 @@ export function createVerifyHub(d: {
           ...(tester && d.startApp ? { tester, startApp: d.startApp } : {}),
           testerGate: (project) => testerGate({ ownWork: d.cfg().providers?.ownWork, tester: testerFor(cfg, project), sealed: bundle !== undefined }),
           sizeRules: (project) => compileSizeRules(sizes, project, []),
+          // ADR-0121: the research kind (never in a sealed workspace: its report is read from a real checkout).
+          ...(bundle ? {} : { research: {
+            cfg: () => (d.cfg().kinds ?? DEFAULT_KINDS_CFG).research,
+            fetchLink: (url, o) => fetchLink(url, { timeoutMs: o.timeoutMs, maxBytes: o.maxBytes, pdfText: (b) => pdfTextOf(b, o.timeoutMs) }),
+            ...(d.researchJudge ? { judge: async (ji: JudgeInput): Promise<JudgeResult> => {
+              if (held()) return { called: false, verdicts: [], costUsd: 0, error: "budget reserve" };
+              const kc = (d.cfg().kinds ?? DEFAULT_KINDS_CFG).research;
+              return d.researchJudge!(ji, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}) }, { timeoutMs: kc.judgeTimeoutMs });
+            } } : {}),
+          } }),
+          // ADR-0121: the data kind (its script follows the acceptance-command rule: a policy program the governor allows).
+          ...(bundle ? {} : { data: {
+            cfg: () => (d.cfg().kinds ?? DEFAULT_KINDS_CFG).data, allowed: (folder: string, argv: string[]) => governorAllows(folder)(argv),
+            ...(store ? { evidenceStore: store } : {}),
+          } }),
+          // ADR-0121: the document, slides and sheet kinds (not in a sealed workspace: the file is read from a real checkout).
+          ...(bundle ? {} : { render: {
+            cfg: () => (d.cfg().kinds ?? DEFAULT_KINDS_CFG).render, detect: detectRenderer, ...(store ? { evidenceStore: store } : {}),
+            ...(d.renderLook ? { look: async (li: LookInput): Promise<LookResult> => {
+              if (held()) return { called: false, items: [], costUsd: 0, error: "budget reserve" };
+              return d.renderLook!(li, { run: d.runOrder, cfg: d.cfg(), workClass, ledger: d.ledger, ...(i.signal ? { signal: i.signal } : {}) }, { timeoutMs: (d.cfg().kinds ?? DEFAULT_KINDS_CFG).render.lookTimeoutMs });
+            } } : {}),
+          } }),
         }),
         slot, now: d.now,
         record: (v, meta) => record(v, meta, cfg),

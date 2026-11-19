@@ -63,6 +63,8 @@ import { DEFAULT_INSTRUCTION_FILES_CFG } from "./engine/instruction-files";
 import { createVerifyHub } from "./engine/verify-hub";
 import { reviewChange } from "./engine/review";
 import { runTester } from "./engine/tester";
+import { runResearchJudge } from "./engine/research-check";
+import { runRenderLook } from "./engine/render-check";
 import { realAppDeps, startApp } from "./engine/app-under-test";
 import { gitWrite, sweepVerifyRoots } from "./engine/lane-worktree";
 import type { Meter } from "./engine/budget";
@@ -525,6 +527,8 @@ async function main(): Promise<void> {
     contracts: hubContractsOf({ ledger, registry: projectRegistry, git: csGit, contracts: contractsCfg }),
     // ADR-0115 1.8: the tester (inert unless `verify.tester.enabled` and a todo has a required-tester item).
     runTester, playwright: PLAYWRIGHT_MCP, startApp: (spec, wt, o) => startApp(spec, wt, realAppDeps, o),
+    // ADR-0121: the research kind's judge (only a research order, which needs `kinds.enabled`, reaches it).
+    researchJudge: runResearchJudge, renderLook: runRenderLook,
   });
   faults.guard("verify.heldOutRoots", () => setHeldOutRoots(verifyHub.heldOutRoots()));
   // Skill and plugin installs ask the operator on every run (plan v2 S.4); the lists live in governor.instructionFiles.

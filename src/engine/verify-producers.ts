@@ -19,7 +19,7 @@ import { reproduce } from "./reproduce";
 import { trailerLines } from "./trailers";
 import type { Deficiency, ReviewInput, ReviewResult, SecuritySignals } from "./review";
 import type { Evidence, ReviewFindingOut } from "./verdict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { StartAppOpts, StartedApp } from "./app-under-test";
 import type { AppSpec } from "./verify-policy";
@@ -29,6 +29,9 @@ import { gradeTester, type TesterInput, type TesterResult } from "./tester";
 import { reviewVoteFor, testerFor } from "./verify-cfg";
 import { addTokens } from "./session-runner";
 import type { EvidenceProducer, ProducerCtx, ProducerKind, ProducerOut, VerifyGit } from "./verify";
+import { researchProducer, type ResearchDeps } from "./research-check";
+import { renderProducer, type RenderDeps } from "./render-check";
+import { dataProducer, type DataDeps } from "./data-check";
 
 /** A held-out suite (§9.6): files laid over the checkout and the commands that run it. The reader is the hub's. */
 export interface HeldOutSuite { overlayDir?: string; run: string[][]; timeoutMs?: number }
@@ -53,6 +56,12 @@ export interface ProducerDeps {
   testerGate?: (project: string) => string | undefined;
   /** ADR-0115 1.9b: the project's compiled size rules (the vote's risk-rule check). Absent: no vote. */
   sizeRules?: (project: string) => SizeRules;
+  /** ADR-0121: the research kind's link fetcher and judge. Absent: a research order is blocked (producer missing). */
+  research?: ResearchDeps;
+  /** ADR-0121: the document, slides and sheet kinds' renderer and look. Absent: such an order is blocked. */
+  render?: RenderDeps;
+  /** ADR-0121: the data kind's rerun check. Absent: a data order is blocked. */
+  data?: DataDeps;
 }
 
 const MANIFEST = "captures.json";
@@ -584,6 +593,47 @@ export async function reviewVote(
 
 
 // ---------------------------------------------------------------------------------------------------------
+// Browser task (ADR-0121): a before and an after capture of each step, checked and stored.
+
+export const BROWSER_MANIFEST = "browser.json";
+
+function browseProducer(d: ProducerDeps & { evidenceStore: EvidenceStore }): EvidenceProducer {
+  return async (ctx) => {
+    const { cfg, input } = ctx;
+    const none = (why: string): ProducerOut => blocked(`missing evidence: browser task: ${why}`);
+    const inbox = input.evidenceInbox;
+    if (!inbox) return none("no evidence folder");
+    const files = d.files ?? realVerifyFiles;
+    let text: string;
+    try {
+      const p = join(inbox, BROWSER_MANIFEST);
+      if (!existsSync(p)) return none(`write ${BROWSER_MANIFEST} in the evidence folder`);
+      if (statSync(p).size > cfg.gitMaxBytes) return none(`${BROWSER_MANIFEST} is over ${cfg.gitMaxBytes} bytes`);
+      text = readFileSync(p, "utf8");
+    } catch { return none(`${BROWSER_MANIFEST} cannot be read`); }
+    let steps: unknown;
+    try { steps = (JSON.parse(text) as { steps?: unknown }).steps; } catch { return none(`${BROWSER_MANIFEST} is not valid JSON`); }
+    if (!Array.isArray(steps) || steps.length === 0) return none(`${BROWSER_MANIFEST} has no steps`);
+    if (steps.length * 2 > cfg.captures.maxFiles) return none(`at most ${Math.floor(cfg.captures.maxFiles / 2)} steps`);
+    const evidence: Evidence[] = [];
+    const problems: string[] = [];
+    for (const [k, raw] of steps.entries()) {
+      const s = raw as Record<string, unknown> | null;
+      const name = s && typeof s.name === "string" && s.name.trim() ? s.name.trim().slice(0, 80) : `step ${k + 1}`;
+      for (const phase of ["before", "after"] as const) {
+        const file = s?.[phase];
+        if (typeof file !== "string" || file === "") { problems.push(`${name}: no ${phase} capture`); continue; }
+        const got = await storeImage(files, d.evidenceStore, inbox, file, input.orderId, cfg.captures.maxBytes, !!d.files);
+        if ("problem" in got) { problems.push(`${name} ${phase}: ${got.problem}`); continue; }
+        evidence.push({ kind: "browse", name: `${name} ${phase}`, source: "worker", ok: true, ref: got.ref, sha256: got.sha256 });
+      }
+    }
+    if (problems.length) return { ...none(problems.slice(0, 10).join("; ")), evidence };
+    return { evidence, cleanup: () => files.removeInbox(inbox) };
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Reproduction (W2 §3.9, §3.10)
 
 function reproductionProducer(d: ProducerDeps): EvidenceProducer {
@@ -612,5 +662,9 @@ export function makeProducers(d: ProducerDeps): Partial<Record<ProducerKind, Evi
   if (d.evidenceStore) out.captures = capturesProducer({ ...d, evidenceStore: d.evidenceStore },approvals);
   if (d.review) out.review = reviewProducer({ ...d, review: d.review },approvals);
   if (d.tester && d.startApp) out.tester = testerProducer({ ...d, tester: d.tester, startApp: d.startApp });
+  if (d.research) out.research = researchProducer(d.research);
+  if (d.render) out.render = renderProducer(d.render);
+  if (d.data) out.rerun = dataProducer(d.data);
+  if (d.evidenceStore) out.browse = browseProducer({ ...d, evidenceStore: d.evidenceStore });
   return out;
 }
