@@ -13,7 +13,8 @@
 
 ## 1. The short version
 
-**What "super agent" means here.** Seven properties, each with a number in section 8:
+**What "super agent" means here.** Seven properties. Properties 1 to 5 have a number in section 8. Properties 6
+and 7 get theirs in the specs of waves 6 and 7:
 
 1. Neo repairs a stuck queue by itself, or tells you the true cause and one action.
 2. Each claim of "better" has a measured result on your own work.
@@ -65,12 +66,14 @@ Most fixes of plan v2 went live on 19 Nov. These numbers do not show them yet. S
 | Cost of one run of a standard golden entry | 4.4M to 8.0M tokens, $1.5 to $2.3 (4 entries measured) | ledger `spend` |
 | Cost of one run of the largest measured entry (#1436) | 22.3M tokens, $8.9 | ledger `spend` |
 | Entries with no cost record | 6 of 11 (the 5 big entries and #1266) | ledger `spend` |
-| Budget (your answer D2: up to 5% of the week, only on pace) | about 300M tokens or $100 | calibration of 12 Nov |
+| Budget (your answer D2: up to 5% of the week, only on pace) | about 300M tokens (list-price proxy about $100) | calibration of 12 Nov |
 | One pass over the 4 measured standard entries | 26.7M tokens, $7.4 | computed |
 | One A/B with 2 runs for each arm on those 4 entries | about 107M tokens, $29 | computed |
 | Paired tasks needed to see a 10-point change in pass rate | 115 to 233 | R4 §1 |
 | Paired tasks needed to see a 20% change in tokens | 6, 14 or 39 for a spread of 0.2, 0.3 or 0.5 | R4 §1 |
-| Built features that are switched off | about 40 knobs | D2 §7 |
+
+The budget stays a token cap (ADR-0114 §8), and no operator screen shows dollars (ADR-0090 §6). The dollar values
+in this plan are the list-price proxy. They are for planning only.
 
 **What follows from these numbers:**
 
@@ -86,7 +89,7 @@ Most fixes of plan v2 went live on 19 Nov. These numbers do not show them yet. S
 | E0 | Not worker behaviour (admission, alerts, screens, repair) | none | tests only, as plan v2 rule 1.4 says |
 | E1 | A check on recorded data (transcripts, diffs, ledger fixtures) | no tokens or few | reviewers, judges, the doctor, the optimizer |
 | E2 | A canary: a share of real own-work orders gets a bundle of knobs, with guard rails | no extra tokens | safety on real orders, and effects that are counts (compactions, calls, failed turns) |
-| E3 | The golden fast tier, paired, with a shared baseline | about $15 for each bundle on 4 entries | the token claim of a knob |
+| E3 | The golden fast tier, paired, with a shared baseline | about 54M tokens for each bundle on 4 entries | the token claim of a knob |
 | E4 | The full golden set and the race against plain Claude Code and Hermes | most of one week's budget | once a month |
 
 - **A canary does not measure a saving of 20% or 40%.** About 29 big todos end in a week, and their cost has a
@@ -94,8 +97,8 @@ Most fixes of plan v2 went live on 19 Nov. These numbers do not show them yet. S
   of about 4.7 times in one week, and about 2.2 times in four weeks. A canary shows that a bundle does no harm,
   and it measures effects that are counts. The token claim of a knob comes from the golden fast tier.
 - **The fast tier must grow.** With a spread of 0.3, a 20% change needs about 14 entries. A pass of 2 runs over
-  14 cheap entries costs about $56. So one or two bundles fit in a week of budget, and the first queue of 6
-  bundles takes about a month.
+  14 cheap entries costs about 190M tokens. So about one bundle fits in a week of budget, and the bundles that
+  need a golden result take more than a month. The bundles that are judged by counts do not wait for this.
 - Two defects block all of this and come first (wave 0): the comparison key uses the commit the engine booted on
   (8 boots on 8 commits since 12 Nov, D1 §6), and the pace guard answers "no" when its newest sample is older
   than 3 hours or has no number (D1 §8). `usage.plan.read` was off, so samples had a number only above the warning level.
@@ -136,7 +139,7 @@ The audit lists every hold that can keep a queued todo from starting (D1 §3). T
 
 Also: 4 of the 5 handoff paths have no exit after the failure limit. A reload makes a cut todo wait 15 minutes.
 No lock stops a second daemon, and its boot would cut the first daemon's live work (D1 §1). The running build is the
-git working tree, so a crash during a merge boots a half-merged tree. Two wait reasons have no guide and no test,
+git working tree, so a crash during a merge boots a half-merged tree. Six wait reasons (`order_finalization` and five `main_workspace_*`) have no guide and no test,
 because the test's scan reads only double-quoted text (D1 §3).
 
 ## 4. Rules
@@ -168,8 +171,10 @@ The rules of plan v1 and plan v2 hold. Six are new:
 | 7 | Containment for more autonomy | sandbox on for autonomous runs; secrets off the worker | standard each | needs spec |
 | 8 | Outside proof (optional) | one public benchmark slice a month | standard | needs spec |
 
-Waves 0, 1 and 2 start together. They touch different files (replay and rollout; queue and boot; worker profile
-and briefs).
+Waves 0, 1 and 2 start together. They share some files: `todo-queue.ts`, `daemon.ts`, `dispatch.ts`, `ledger.ts`,
+`ledger-migrations.ts`, `efficiency-cfg.ts` and the console locales. Tasks that touch the same file run one after
+the other, in the order of section 8. The ledger migrations are v36 `replay_entries.tier` (wave 0 T5), v37
+`check_results` (wave 1 T11) and v38 `rollouts` and `order_arms` (wave 0 T8).
 
 ### Wave 3 — One persisted lifecycle (after the simulation suite of wave 1)
 
@@ -255,9 +260,9 @@ Each has my recommended option first. "Go" with no other word means the recommen
 
 | # | Decision | Recommended | Other options |
 |---|---|---|---|
-| D13 | Evidence for a knob | (a) accept canary results from real orders, with guard rails and automatic stop, next to golden results | (b) golden runs only: about 2 knobs a week |
-| D14 | Evaluation budget | (a) 5% of the week in the list-price proxy (about $100), fast tier first | (b) token caps only, as now |
-| D15 | Planner guard | (a) build wave 2 task E1 first (a helper returns after 2 compactions), then switch it on for all projects; in the week of 12 to 19 Nov it would have acted on 7 helper runs, all planner runs in eticket-v3 | (b) wait for the canary machinery |
+| D13 | Evidence for a knob | (a) accept canary results from real orders for safety and for effects that are counts, with guard rails and automatic stop; a token claim still needs a golden result. A promotion is your tap and writes the keys into `config.json` | (b) golden runs only: about one bundle a week |
+| D14 | Evaluation budget | (a) keep token caps (ADR-0114 §8): 300M a week and 60M a night, fast tier first | (b) allow the list-price proxy as a cap and as a card number; this needs amendments to ADR-0090 §6 and ADR-0114 §8 |
+| D15 | Planner guard | (a) build wave 2 task E1 first (a helper returns after 2 compactions). Then it goes on for all projects as a rollout with a share of 1.0, watched by counts and the stop rule. In the week of 12 to 19 Nov it would have acted on 7 to 12 helper runs (7 had 3 or more compactions, all planner runs in eticket-v3) | (b) a canary on half of the big orders first |
 | D16 | Your rule "full rich plan" | (a) keep rich plans; cut their cost with sections, searchers and the guard | (b) also allow a lighter plan for standard-risk big orders when the measured result is equal |
 | D17 | The doctor | (a) observe for one week, then repair mode | (b) repair at once; (c) observe only |
 | D18 | The running build | (a) a pinned build folder; a promotion is your tap after a green suite | (b) keep running the working tree |
@@ -275,9 +280,9 @@ Each has my recommended option first. "Go" with no other word means the recommen
 | When | Work | Reload |
 |---|---|---|
 | Now (plan v2 leftovers) | The restart that makes the 19 Nov fixes and the config live (section 9) | **Reload A** |
-| Week 1 (20–26 Nov) | Wave 0: T1 to T6. Wave 1: T1 to T5. Wave 2: E1, E3, E8 | **Reload B** (the last reload from the working tree) |
-| Week 2 (27 Nov–3 Dec) | Wave 0: T7 to T9. Wave 1: T6 to T10. Wave 2: E2, E4, E5 | Reload C (first promoted build) |
-| Weeks 3–4 | Wave 0: T10 to T12. Wave 1: T11, T12. The first bundles go through canaries. Wave 3 spec | per bundle |
+| Week 1 (20–26 Nov) | Wave 0: T1 to T6. Wave 1: T1 to T5 and part a of T12. Wave 2: E1, step 1 of E3, E8 | **Reload B** (the last reload from the working tree) |
+| Week 2 (27 Nov–3 Dec) | Wave 0: T7 to T9. Wave 1: T11, then T6 to T10. Wave 2: E2, E4, E5, E6 | Reload C (first promoted build) |
+| Weeks 3–4 | Wave 0: T10 to T12. Wave 1: part b of T12. Wave 2: the rest of E3, E7. The first bundles go through rollouts. Wave 3 spec | per bundle |
 | Month 2 | Waves 3, 4 and 5 | per wave |
 | Months 2–3 | Waves 6 and 7. Wave 8 by decision | per step |
 
@@ -305,7 +310,9 @@ These are leftovers of plan v2 under your order of 19 Nov:
    (`34059d4`), the W8 probes (inactive with today's config), the prod-reach rule, golden replay, the plan usage
    read (`usage.plan.read`, set to true in `config.json` on 19 Nov) and the embedder key.
 2. Your two commands after that restart: `/loop golden-replay on`, and later `/loop golden-replay live`.
-   `tools/create-loop.ts` cannot switch on a built-in loop (D1 §6), so these stay yours.
+   `tools/create-loop.ts` cannot switch on a built-in loop (D1 §6), so these stay yours. The nightly loop runs
+   Neo's arm. For one night of the plain Claude Code baseline, set `replay.golden.candidate` to `"claude-code"`,
+   or send `/replay run golden-v1 --candidate claude-code`. Wave 0 T6 makes both arms run by themselves.
 3. Your order for the CLAUDE.md trims (plan v2 step 2.10).
 
 ## 10. Older plans: fold or close
@@ -327,6 +334,9 @@ These are leftovers of plan v2 under your order of 19 Nov:
 - Whether the spend book books all of a helper's tokens when the helper returns (checked on two orders only).
 - Speech quality for Iraqi Arabic and Sorani at any provider. No published error rate was found.
 - Whether a Fable advisor bills usage credits on this account, and the advisor's consult rate by role.
-- systemd behaviour for `KillMode=mixed` (read from the unit file and a code comment only).
+- systemd behaviour for `KillMode=mixed` (read from the unit file and a code comment only), and what systemd does
+  after an `ExecStartPost` failure beyond the start time limit.
+- Whether the neo checks fail because the suite loads `.env` (the policy runs `bun test` without `--no-env-file`).
+- The reviewer did not check the queue numbers of the two audits or the claims of the four research reports.
 - The cost of the 6 golden entries without a spend record.
 - The research reports list their own unverified points. They are not repeated here.

@@ -8,15 +8,17 @@ The four real stalls of 17 to 19 Nov replay as tests and end without you.
 
 **Architecture:** first make every hold visible (typed wait reasons, a view of the in-memory claims, a record for
 each skipped recovery). Then a pure `diagnose` function reads one snapshot of the queue and returns findings. A
-heartbeat step shows them (observe) or repairs them (repair). A simulation suite drives the real queue, admission
-and boot recovery through crashes and reloads. A pinned build folder and a single-instance lock protect the boot.
+heartbeat step shows them (observe) or repairs them (repair). The explanation of a wait extends the one read
+model that exists, `waitingWork()` (ADR-0054). A simulation suite drives the real queue, admission and boot
+recovery through crashes and reloads. A pinned build folder and a single-instance lock protect the boot.
 
 **Tech stack:** Bun 1.3.11, TypeScript, `bun:sqlite`. One new development dependency: `fast-check` 4.10.3 (MIT).
 It ran under `bun test` on this host in a probe (R2 §1).
 
 **Spec:** [`2026-11-19-neo-super-agent-v3.md`](2026-11-19-neo-super-agent-v3.md), sections 3.3, 4 (rules 3 and 6)
 and 7 (D17, D18, D19). Evidence: [`d1-engine-internals.md`](../../research/2026-11-19-v3/d1-engine-internals.md)
-and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.md). Line numbers are from commit `2129c6a`.
+and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.md). Line numbers are from commit
+`2129c6a`. A fresh reviewer checked this plan against the code on 19 Nov; its corrections are in the text.
 
 ## Global constraints
 
@@ -25,20 +27,30 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 - A repair is deterministic code. No model call decides a repair.
 - A repair never starts a second run in a folder that has a live run. When the facts are not certain, the doctor
   shows a finding and repairs nothing.
-- Everything here except T7 and the company rule of T5 is engine behaviour, not worker behaviour (class E0).
-  T7 and that rule sit behind knobs with `Replay-Exempt: behind-knob <key>`.
+- Everything here except the company rule of T5 is engine behaviour, not worker behaviour (class E0). That rule
+  sits behind the knob `briefs.whyRule` with `Replay-Exempt: behind-knob briefs.whyRule`.
+- One wait gives one card. A new finding replaces the old stuck alert for the same todo; it never adds a second card.
 - The default of each new knob is today's behaviour. Each knob gets a row in `docs/CONFIG.md`.
+- The ledger migration of this wave is v37 (`check_results`, T11). Wave 0 has v36 and v38.
 - User-facing text has Arabic and English. Numbers stay left-to-right.
-- No push, merge, CI or deploy. No restart inside a task. The unit file change of T9 is your step.
+- No push, merge, CI or deploy. No restart inside a task. The unit file changes of T1 and T9 are your steps.
 
 ## Review focus
 
 1. The doctor repairs a hold that a live run still owns. Expected: never; a finding must stand on two passes that
    are 60 seconds apart, and a live registry session blocks every repair for its folder. Tests in T4 and T6.
 2. A repair repeats for ever on one todo. Expected: one repair for each finding and todo, then one card. Test in T6.
-3. A second daemon starts by mistake. Expected: it exits before it reads or writes the ledger. Test in T1.
-4. A promoted build fails at boot. Expected: the previous build runs again within 2 minutes. Test in T9.
+3. A todo that crashes the daemon restarts it for ever. Expected: only a graceful stop gives the zero wait; an
+   unclean stop keeps the retry ladder and the attempt count. Test in T8.
+4. A promoted build fails at boot. Expected: the previous build runs again within 3 minutes. Test in T9.
 5. A test that fails only under load makes a verdict "failed". Expected: "pass" with a flaky record. Test in T11.
+
+## Known risks
+
+- **Disk.** The root disk is 89% full. A build folder with its `node_modules` is about 1.3 GB. T9 keeps 3 builds.
+- **The ledger copy.** A plain file copy of a live WAL database is not consistent. T9's preflight uses `VACUUM INTO`.
+- **The neo checks may load `.env`.** `.neo/checks.json` runs `bun test` without `--no-env-file`. That is a likely
+  cause of the 0 of 12 passes, beside load. T11 finds the real cause first.
 
 ---
 
@@ -51,30 +63,41 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 - **Interface:** `acquireInstanceLock(dir: string): { release(): void } | { heldBy: { pid: number; since: number } }`.
   The lock is a SQLite file `data/instance.lock.db` that the process holds with `BEGIN EXCLUSIVE` for its whole
   life. The operating system frees it when the process dies. The holder's pid and start time are in `data/instance.pid`.
-- **Behaviour:** when the lock is held, the new process prints one line with the holder's pid and exits with code 0.
-  It changes nothing.
+- **Behaviour:** when the lock is held, the new process prints one line with the holder's pid and exits with code
+  75. It changes nothing. The unit gets `RestartPreventExitStatus=75` (your step), so systemd does not start it
+  again every 2 seconds.
 - **Tests first:** `a second process gets heldBy and the first keeps the lock`;
-  `the lock is free after the holder gets SIGKILL`; `release frees the lock`.
+  `the lock is free after the holder gets SIGKILL`; `release frees the lock`; `the exit code is 75`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/instance-lock.test.ts tests/daemon-launch-admission.test.ts`
 
 ### T2 — Every refusal reason has a guide, by type (standard) · reload: yes
 
-- [ ] **Goal:** the compiler refuses a wait reason without a guide. The six missing guides exist.
-- **Facts:** the scan of `tests/queue-liveness.test.ts:17-36` reads only double-quoted text. `order_finalization`
-  (`dispatch.ts:1550`) and the `main_workspace_*` reasons (`dispatch.ts:878-890`, `:1356`) have no guide and no test.
-  A writer-conflict hold reports as `paused`, which is exempt from alerts (`todo-queue.ts:338-339`, `todo-wait.ts:71`).
-  `releaseOrphans` runs at boot only (`daemon.ts:255`). Side-lane waits write no wait record (`todo-queue.ts:1258-1305`).
+- [ ] **Goal:** the compiler refuses a wait reason without a guide. The six missing guides exist. A held writer
+  conflict raises an alert.
+- **Facts:** `WAIT_REASONS` is typed `Readonly<Record<string, WaitGuide>>` (`todo-wait.ts:83`), so its key type is
+  `string`, and `waitGuide` falls back for an unknown reason (`:156`). The scan of `tests/queue-liveness.test.ts:22-27`
+  reads only double-quoted text. `order_finalization` (`dispatch.ts:1550`) and five `main_workspace_*` reasons
+  (`dispatch.ts:878-887`, `:1356`) have no guide and no test. The reason `writer_conflict` exists with a guide
+  (`main-slots.ts:7`, `:77`, `todo-wait.ts:122`), but a held conflict reports as `paused`: the release check at
+  `todo-queue.ts:870` returns `paused` for it, and `decideMainPlacement` tests `paused` before `conflict`
+  (`main-slots.ts:76-77`). `paused` is exempt from alerts (`todo-wait.ts:71`). `releaseOrphans` runs at boot only
+  (`daemon.ts:255`). Side-lane waits write no wait record (`todo-queue.ts:1258-1305`).
 - **Owns:** `src/engine/todo-wait.ts`, `src/engine/dispatch.ts`, `src/engine/todo-queue.ts`, `src/engine/main-slots.ts`,
   `src/engine/queue-main-workspace.ts`, `src/daemon.ts` (one heartbeat step), `tests/queue-liveness.test.ts`.
-- **Adds:** `export type WaitReason = keyof typeof WAIT_REASONS`. `onRefused` and `refusedWait` take a `WaitReason`.
-  Guides for `order_finalization`, `main_workspace_binding`, `main_workspace_runtime`, `main_workspace_lifecycle`,
-  `main_workspace_mode` and `main_workspace_identity`. A new reason `writer_conflict` that is not exempt. A
-  heartbeat step `todo.orphans` that calls `releaseOrphans`. A wait record for a side-lane wait. An optional
-  `maxMs` in `WaitGuide` (T4 reads it).
-- **Tests first:** `a held writer conflict raises one alert after the limit`;
+- **Adds:**
+  - `export const WAIT_REASONS = { … } as const satisfies Record<string, WaitGuide>` and
+    `export type WaitReason = keyof typeof WAIT_REASONS`. `MainPlacementReason` (`main-slots.ts:7`) is a subset.
+    `onRefused` (`dispatch.ts:643`) and `refusedWait` (`todo-queue.ts:528`) take a `WaitReason`.
+  - Guides for `order_finalization`, `main_workspace_binding`, `main_workspace_runtime`, `main_workspace_lifecycle`,
+    `main_workspace_mode` and `main_workspace_identity`.
+  - The conflict branch of `todo-queue.ts:870` reports `writer_conflict`. `decideMainPlacement` tests `conflict`
+    before `paused`.
+  - A heartbeat step `todo.orphans` that calls `releaseOrphans`. A wait record for a side-lane wait.
+  - An optional `maxMs` in `WaitGuide`. It replaces `todoWaitAlertMs` for that one reason (one limit, one card).
+- **Tests first:** `a held writer conflict reports writer_conflict and raises one alert after the limit`;
   `an orphaned decision wait ends on the heartbeat, not only at boot`; `each new guide has one alert case`;
   `the scan also reads single-quoted and template reasons` (the scan stays as a second net).
-- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-liveness.test.ts tests/todo-queue.test.ts tests/todo-wait*.test.ts tests/dispatch.test.ts`
+- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-liveness.test.ts tests/todo-queue.test.ts tests/todo-wait*.test.ts tests/main-slots.test.ts tests/dispatch-main-workspace.test.ts`
 
 ### T3 — Claims and skipped recoveries become visible (standard) · reload: yes
 
@@ -98,9 +121,9 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 ### T4 — The queue doctor, observe mode (standard) · reload: yes
 
 - [ ] **Goal:** one pure function finds every hold that cannot end by itself. A heartbeat step shows each finding.
-- **Owns:** new `src/engine/queue-doctor.ts`, `src/daemon.ts` (step `queue.doctor` between `mainFinalization` and
-  `todo`, `:1041-1042`, synchronous), `src/config.ts` (knob), the attention kinds and both console locales,
-  `tests/queue-doctor.test.ts`.
+- **Owns:** new `src/engine/queue-doctor.ts`, `src/engine/waiting-work.ts` (an item carries its findings),
+  `src/daemon.ts` (step `queue.doctor` between `mainFinalization` and `todo`, `:1041-1042`, synchronous),
+  `src/config.ts` (knob), the attention kinds and both console locales, `tests/queue-doctor.test.ts`.
 - **Interfaces:**
   - `diagnose(s: QueueSnapshot, now: number): Finding[]` (pure).
   - `QueueSnapshot = { bootAt; todos; owners; claims; sessions; finalizations; waits; handoffs; decisions }`. It is
@@ -118,16 +141,16 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 | `leaked_claim` | a claim is older than `claimMaxMs`, and its todo is not queued, releasing or running, or its attempt is finalized |
 | `running_without_session` | a todo is `running` for longer than `runningGraceMs` with no running session and no held wait (limit reset or API wait) |
 | `handoff_without_progress` | a handoff wait is older than the handoff hold (360 s) and no handoff is in flight |
-| `wait_over_limit` | a wait is older than the `maxMs` of its guide |
+| `wait_over_limit` | a wait is older than its limit (`maxMs` of its guide, else `todoWaitAlertMs`) |
 | `head_without_record` | a queued head has no wait record for 10 minutes and nothing runs in its project |
 | `orphan_decision_wait` | a todo waits on a decision that is closed |
 
-- **Observe:** a new finding writes one event `queue_finding` and one attention item for each finding id and todo.
-  The item shows the facts, the cause and the action. It closes when the finding is gone. `dead_owner` is sound
-  only with the lock of T1.
+- **Observe:** a new finding writes one event `queue_finding`. With `doctor.mode` not `off`, the finding replaces
+  the existing stuck alert of that todo (`todo-queue.ts:1394-1421`): one attention item for each todo, with the
+  facts, the cause and the action. It closes when the finding is gone. `dead_owner` is sound only with the lock of T1.
 - **Tests first:** one test for each finding with the smallest snapshot that shows it. Then the guards:
   `a running todo with a live session gives no finding`; `a claim that prepares for 30 s gives no finding`;
-  `a handoff in flight for 100 s gives no finding`; `mode off does nothing`.
+  `a handoff in flight for 100 s gives no finding`; `mode off does nothing`; `a todo never has two cards for one wait`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-doctor.test.ts tests/queue-liveness.test.ts tests/catalog-sync.test.ts`
 - **Depends:** T1, T2, T3.
 
@@ -136,20 +159,21 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 - [ ] **Goal:** you and the company session read the cause of a wait from facts. The company session never guesses.
 - **Facts:** on 19 Nov the company session reported "a leftover entry in memory" and advised a restart. The true
   holder was the todo's own earlier order in the ledger, and a restart did not end it. The `todo` tool has no
-  action that explains a wait (`dispatch.ts:3944-3953`).
-- **Owns:** new `src/engine/todo-why.ts`, `src/engine/dispatch.ts` (tool action `why`), `src/engine/commands.ts`
-  (`/todo why <id>`, `:289-293`), `src/engine/attention-actions.ts` (a "Why" tap on the stuck-todo card), both
-  console locales, `src/engine/standing-rules.ts` (one company line behind a knob), `tests/todo-why.test.ts`.
-- **Interface:** `explainTodo(id: number, d: WhyDeps): WhyReport`, with `WhyReport = { state; position; wait?;
-  placement?; owners; claims; finalizations; handoff?; gate?; findings; endsWhen: string; actions: string[] }`.
-  `renderWhy(r, locale)` gives the text.
-- **Adds:** knob `why.companyRule` (default false). When it is true, the company session gets this rule: "Before you
+  action that explains a wait (`dispatch.ts:3944-3953`). One read model for waiting work exists: `waitingWork()`
+  (`src/engine/waiting-work.ts`, ADR-0054); `waitHolder` and `waitGuide` already explain part of a wait.
+- **Owns:** `src/engine/waiting-work.ts` (the item gains claims, finalizations and findings), new
+  `src/engine/todo-why.ts` (the renderer), `src/engine/dispatch.ts` (tool action `why`, and the company line in the
+  lead-line block), `src/engine/commands.ts` (`/todo why <id>`, `:289-293`), `src/engine/attention-actions.ts` (a "Why"
+  tap on the stuck-todo card), both console locales, `tests/todo-why.test.ts`, `tests/waiting-work.test.ts`.
+- **Interface:** `renderWhy(item: WaitingItem, locale): string`. The queue view, the console and the tool all
+  render the same item. No second explanation model exists.
+- **Adds:** knob `briefs.whyRule` (default false). When it is true, the company session gets this rule: "Before you
   say why a todo waits, call `todo why`. Say only what it returns. Advise a restart only when it says that a restart
-  ends the wait." Commit trailer: `Replay-Exempt: behind-knob why.companyRule`.
+  ends the wait." Commit trailer: `Replay-Exempt: behind-knob briefs.whyRule`.
 - **Tests first:** `a todo behind a normal running todo says so and offers no repair`;
   `a todo behind a leaked claim names the claim and its age`; `a todo behind its own unfinished order names that order`;
   `the rule text is absent when the knob is off`.
-- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/todo-why.test.ts tests/commands.test.ts tests/brief-ceilings.test.ts tests/catalog-sync.test.ts`
+- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/todo-why.test.ts tests/waiting-work.test.ts tests/commands.test.ts tests/brief-ceilings.test.ts tests/catalog-sync.test.ts`
 - **Depends:** T3, T4.
 
 ### T6 — Repair mode, proven on the real stalls (standard) · D17 · reload: yes
@@ -175,70 +199,81 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
   `doctor.maxRepairsPerHour` (default 6). After one repair of a finding on a todo, the same finding on that todo
   gives one card "the repair did not hold" and no second repair. Each repair writes one event `queue_repair`.
 - **Tests first:** for each fixture: `observe names the true holder`, `todo why renders that holder` and
-  `repair makes claim() admit the todo within two passes`. Then: `the same finding after a repair gives one card and no repair`;
-  `the hourly limit holds`; `a live session in the folder blocks every repair`.
+  `repair makes claim() admit the todo within two passes`. Then: `the same finding after a repair gives one card
+  and no repair`; `the hourly limit holds`; `a live session in the folder blocks every repair`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-doctor*.test.ts tests/queue-main-workspace.test.ts tests/todo-queue.test.ts`
-- **Depends:** T4. `handoff_without_progress` needs T7.
+- **Depends:** T4, T5. `handoff_without_progress` needs T7.
 
-### T7 — Every handoff path has an exit (standard) · behind a knob · reload: yes
+### T7 — Every handoff path has an exit (standard) · E0, no knob · reload: yes
 
 - [ ] **Goal:** no handoff path can block a queue after the failure limit.
-- **Facts:** `engineWrittenHandoff` (`context-policy.ts:1155-1161`) is called only in the worker-transition path
-  (`dispatch.ts:1176-1184`). The other four `runHandoff` call sites have no such exit: `pipeline.ts:358`,
-  `pipeline.ts:1443`, `dispatch.ts:1646`, `dispatch.ts:2928`. The transitions `legacy-context` and `unsafe` have
-  no automatic exit (D1 §2, §3).
+- **Facts:** your decision D9 of 19 Nov is in the ADR-0021 amendment: a handoff never waits for a person; Neo
+  writes the note after the failure limit. Today only the worker-transition path does it: `engineWrittenHandoff`
+  (`context-policy.ts:1155-1161`) is called at `dispatch.ts:1176-1184` only. The other four `runHandoff` call sites
+  have no such exit: `pipeline.ts:358`, `pipeline.ts:1443`, `dispatch.ts:1646`, `dispatch.ts:2928`. The
+  transitions `legacy-context` and `unsafe` have no automatic exit (D1 §2, §3).
 - **Owns:** `src/engine/context-policy.ts`, `src/engine/pipeline.ts`, `src/engine/dispatch.ts`, `docs/adr/0021-*.md`
-  (an amendment), `tests/context-policy*.test.ts`, `tests/queue-liveness.test.ts`.
-- **Adds:** knob `contextPolicy.engineNoteOnAllPaths` (default false). When it is true: after the failure limit on
-  any path, the engine writes the note with `engineWrittenHandoff` and completes the handoff. `legacy-context`
-  uses the same exit. `unsafe` (git cannot be read) stays one card, because that is the true cause.
-  Commit trailer: `Replay-Exempt: behind-knob contextPolicy.engineNoteOnAllPaths`. Evidence class E2.
+  (one line: the amendment now covers all five paths), `tests/context-policy*.test.ts`, `tests/queue-liveness.test.ts`.
+- **Change:** after the failure limit on any path, the engine writes the note with `engineWrittenHandoff` and
+  completes the handoff. `legacy-context` uses the same exit. `unsafe` (git cannot be read) stays one card, because
+  that is the true cause. This finishes an order that is already decided, so it has no knob. The commit carries
+  `Replay-Exempt: not-worker-behaviour: finishes the ADR-0021 amendment of 19 Nov on the four remaining handoff paths`.
 - **Tests first:** for each of the four call sites: `two failed note turns, then the engine note, then the queue moves`;
-  `a complete saved note is kept as it is`; `legacy-context ends with the engine note`; `the knob off is today's behaviour`.
+  `a complete saved note is kept as it is`; `legacy-context ends with the engine note`; `unsafe gives one card`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/context-policy*.test.ts tests/handoff*.test.ts tests/queue-liveness.test.ts tests/pipeline.test.ts`
 
 ### T8 — A reload resumes at once (standard) · D19 · reload: yes
 
-- [ ] **Goal:** a run that a reload or a restart cut starts again in the first queue pass after boot.
-- **Facts:** a reload-cut todo goes to `retry` with a 15-minute wait (`todo-retry.ts:11`, `todoRetryBackoffMs[0]`).
-  The queue sets `awaiting` and `earlyAnswers` are memory only, so an answer that arrives during a handoff is lost
-  at a restart (`todo-queue.ts:281-309`). The SDK cannot attach to a worker that is already running (R2 §4), so
-  workers cannot survive a restart.
-- **Owns:** `src/engine/todo-retry.ts`, `src/engine/todo-queue.ts` (`recover`, `:1831-1850`), `src/engine/reload.ts`,
-  `src/engine/commands.ts` (`/reload idle`, `/reload now`), `tests/todo-retry.test.ts`, `tests/reload.test.ts`.
-- **Adds:** knob `todoRetry.engineCutBackoffMs` (default 900000 = today; D19 sets 0). With 0, the failures `reload`
-  and `restart` give no wait and do not raise the attempt count. `/reload idle`: the engine restarts at the first
-  moment with no running session; after `reload.idleMaxWaitMs` (default 6 hours) it asks with one card.
-  `/reload now` is today's behaviour. Early answers are stored in ledger meta and read at boot.
-- **Tests first:** `a reload-cut todo starts in the first pump after boot`; `its attempt count does not change`;
-  `/reload idle restarts only when no session runs`; `an early answer survives a restart`;
-  `a run that failed for another cause keeps its wait`.
+- [ ] **Goal:** a run that a graceful reload or restart cut starts again in the first queue pass after boot.
+- **Facts:** a cut todo goes to `retry` with a 15-minute wait: `TODO_RETRY_BACKOFF_MS_DEFAULT` (`config.ts:78`),
+  applied by `recover` (`todo-queue.ts:1850`). The queue sets `awaiting` and `earlyAnswers` are memory only
+  (`todo-queue.ts:289`, `:307`), so an answer that arrives during a handoff is lost at a restart. The boot reason
+  is recorded (`boot-reason.ts`): `/reload`, `SIGTERM`, or an unclean stop. The SDK cannot attach to a worker that
+  is already running (R2 §4), so workers cannot survive a restart.
+- **Owns:** `src/engine/todo-queue.ts` (`recover`), `src/engine/reload.ts`, `src/engine/commands.ts` (`/reload idle`,
+  `/reload now`), `src/config.ts`, `tests/todo-retry.test.ts`, `tests/reload.test.ts`.
+- **Adds:** knob `todoRetryEngineCutMs` (default 900000 = today; D19 sets 0). With 0, a todo that a **graceful**
+  stop cut (`/reload` or `SIGTERM`) gets no wait and keeps its attempt count. After an unclean stop the retry
+  ladder and the attempt count stay as today, so a todo that crashes the daemon cannot restart it for ever. A todo
+  that two graceful stops in a row cut with no new commit counts one attempt. `/reload idle`: the engine restarts
+  at the first moment with no running session; after `reload.idleMaxWaitMs` (default 6 hours) it asks with one
+  card. `/reload now` is today's behaviour. Early answers are stored in ledger meta and read at boot.
+- **Tests first:** `a todo cut by /reload starts in the first pump after boot`; `its attempt count does not change`;
+  `after an unclean stop the 15-minute wait and the attempt count stay`; `/reload idle restarts only when no session runs`;
+  `an early answer survives a restart`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/todo-retry.test.ts tests/reload.test.ts tests/todo-queue.test.ts tests/commands.test.ts`
 
 ### T9 — A pinned build (standard) · D18 · reload: yes, and one unit change by you
 
 - [ ] **Goal:** the engine runs a promoted build folder. A build that fails at boot rolls back by itself.
 - **Facts:** the unit runs `bun run /home/neo/src/daemon.ts` with `Restart=always`. A crash during a merge boots a
-  half-merged tree. `update-engine.ts` updates the SDK pin, plugins and MCP servers only (D1 §1).
-- **Owns:** new `tools/build.ts`, new `src/preflight.ts`, `src/daemon.ts` and `src/engine/restart.ts` (the boot head
-  comes from the build folder), `.gitignore` (`builds/`, `current`), `docs/` (one page), `tests/build-promote.test.ts`.
+  half-merged tree. `update-engine.ts` updates the SDK pin, plugins and MCP servers only (D1 §1). The boot head and
+  the SDK version are read from `process.cwd()` (`daemon.ts:287`, `:297-302`), and `bootFacts` is in
+  `src/engine/producers/restart.ts:188`. The unit's start limit is 90 seconds (the systemd default).
+- **Owns:** new `tools/build.ts`, new `src/preflight.ts`, `src/daemon.ts` (`:287-305`: the boot head from
+  `$NEO_BUILD_DIR/BUILD`, the SDK version from the build's `node_modules`), `src/engine/producers/restart.ts`
+  (`bootFacts` compares `BUILD` with `dev`), `.gitignore` (`builds/`, `current`), `docs/` (one page),
+  `tests/build-promote.test.ts`, `tests/producer-restart.test.ts`.
 - **Design:**
   - `tools/build.ts promote <sha>`: 1) refuse when the check runner (T11) has no green record for `<sha>`, unless you
     pass `--force`. 2) `git archive <sha>` into `/home/neo/builds/<sha12>/` (no git worktree, so the attention scan
     stays quiet). 3) Write the file `BUILD` with the full sha. 4) `bun install --frozen-lockfile` there. 5) Run
-    `src/preflight.ts`: load the config, import the engine modules, run the migrations on a copy of the ledger.
-    6) Switch: make the link `current.new`, then `mv -T current.new current`. 7) Keep the last 5 builds.
+    `src/preflight.ts`: load the config, import the engine modules, copy the ledger with `VACUUM INTO` and run the
+    migrations on the copy, then delete the copy. 6) Switch: make the link `current.new`, then
+    `mv -T current.new current`. 7) Keep the last 3 builds.
   - `tools/build.ts rollback`: point `current` at the previous build.
   - `tools/build.ts health --timeout 120`: wait for the boot row of this start. On a timeout: roll back and exit 1.
-  - The unit drop-in (yours): `ExecStart=… bun run /home/neo/current/src/daemon.ts` and
-    `ExecStartPost=… bun /home/neo/current/tools/build.ts health --timeout 120`. `WorkingDirectory=/home/neo` stays,
-    so `data/`, `config.json` and `.env` are shared.
+  - The unit drop-in (yours): `Environment=NEO_BUILD_DIR=/home/neo/current`,
+    `ExecStart=… bun run /home/neo/current/src/daemon.ts`,
+    `ExecStartPost=… bun /home/neo/current/tools/build.ts health --timeout 120`, `TimeoutStartSec=180` and
+    `RestartPreventExitStatus=75` (T1). `WorkingDirectory=/home/neo` stays, so `data/`, `config.json` and `.env` are shared.
+  - Without `NEO_BUILD_DIR` the daemon reads the working tree, as today.
 - **Tests first** (a temporary repo): `promote makes the folder and BUILD holds the sha`;
   `the link always resolves during a switch`; `a failed preflight leaves current as it was`;
   `rollback restores the previous build`; `pruning never removes the target of current`;
-  `the boot head is read from BUILD`.
-- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/build-promote.test.ts tests/restart*.test.ts`
-- **Depends:** T11 for the green record (until then, `--force` with a full-suite log).
+  `with NEO_BUILD_DIR the boot head is read from BUILD`; `without it, from the working tree`.
+- **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/build-promote.test.ts tests/producer-restart.test.ts`
+- **Depends:** T11 for the green record. T11 lands first in week 2.
 
 ### T10 — The simulation suite (standard) · reload: no
 
@@ -250,8 +285,9 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
   `context-policy.ts` and `reload.ts` where they read `Date.now()` or make an id directly.
 - **Model commands:** `AddTodo`, `Pump`, `RunEnds` (ok, failed, handoff), `Crash` (drop the registry, the claims and
   the queue object; build them again with the real boot sequence: `bootLaunchAdmission`, `createTodoQueue`,
-  `todo.recover`, `admission.recover`, `releaseOrphans`), `ReloadDrain` (end each running run with `reload`, then
-  `Crash`), `HandoffNoteFails`, `ApprovalTimeout`, `Pause`, `Resume`, `AdvanceClock`, `DoctorPass`.
+  `todo.recover`, `launchAdmission.recover` (= `admission.recoverFinalizations`), `launchAdmission.recoverWorkspaces`,
+  `todo.releaseOrphans`), `ReloadDrain` (end each running run with `reload`, then `Crash`), `HandoffNoteFails`,
+  `ApprovalTimeout`, `Pause`, `Resume`, `AdvanceClock`, `DoctorPass`.
 - **Properties:**
   - Safety 1: one folder never has two canonical main runs.
   - Safety 2: a finalized order never owns a slot.
@@ -273,9 +309,12 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
   The cache is in memory and keyed on the order (`verify.ts:300-303`). No time limit is set. Golden grading
   (`golden-grade.ts:128-133`) and the SDK updater (`update-sdk.ts:68-101`) do not take the verify slot
   (`verify.ts:177-190`), so two full suites can run at once. A failed check is never run again (D1 §7). Full runs
-  took 963 s to 2,857 s with 3 to 55 failures, by host load (D2 §10).
+  took 963 s to 2,857 s with 3 to 55 failures, by host load (D2 §10). The neo policy runs `bun test` without
+  `--no-env-file`, so the suite can load `.env`.
+- **Step 1, the cause:** read the stored output of 3 failed neo verifications. Name the tests that failed and why.
+  If `.env` loading is a cause, the policy changes to `bun --no-env-file test …` and you accept the new policy.
 - **Owns:** `src/engine/verify.ts`, `src/engine/golden-grade.ts`, `src/engine/update-sdk.ts`, `src/engine/ledger.ts`
-  and `ledger-migrations.ts` (table `check_results`), new `tools/checks/flaky.ts`, `tests/verify*.test.ts`.
+  and `ledger-migrations.ts` (v37: table `check_results`), new `tools/checks/flaky.ts`, `tests/verify*.test.ts`.
 - **Adds:**
   - One host slot for each runner of a full suite: verification, golden grading and the SDK updater.
   - A result cache in the ledger, keyed on the tree hash of HEAD, the policy hash and the environment hash. It
@@ -287,14 +326,14 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 - **Tests first:** `two verifications of one tree run the suite once`; `fail then pass alone gives pass with a flaky record`;
   `fail twice gives fail`; `over the time limit gives unavailable`; `golden grading waits for the slot`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/verify*.test.ts tests/golden-grade*.test.ts tests/ledger-migrations.test.ts`
-- **Note:** `.neo/checks.json` does not change, so you do not accept a new policy.
 
-### T12 — SQLite hygiene and the engine health line (quick) · reload: yes
+### T12 — SQLite hygiene and the engine health line (quick, two parts) · reload: yes
 
-- [ ] **Goal:** two processes on the ledger do not fail a lifecycle write, and the brief shows the engine's health.
+- [ ] **Part a, week 1: immediate lifecycle writes.** Two processes on the ledger do not fail a lifecycle write.
+- [ ] **Part b, weeks 3 to 4: the engine health line** in the brief.
 - **Facts:** `db.transaction()` is deferred. About 104 call sites use it and one uses `.immediate()`. A deferred
   read-then-write can fail with a snapshot error when a tool writes at the same time (R2 §6). Tools such as
-  `tools/replay.ts` open the ledger while the daemon runs.
+  `tools/replay.ts` open the ledger while the daemon runs. The ledger is about 560 MB.
 - **Owns:** `src/engine/ledger.ts` (the lifecycle writes of todos, orders and finalization use `.immediate()`),
   `src/engine/sqlite.ts`, `src/daemon.ts` (a daily step `ledger.checkpoint`), `src/engine/daily-brief.ts`,
   `tests/ledger-concurrency.test.ts`, `tests/daily-brief.test.ts`.
