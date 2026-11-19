@@ -137,7 +137,52 @@ export interface SubagentCaps {
   denyAgent?: boolean;
 }
 
-export type SubagentsCfg = Record<SubagentName, SubagentCaps>;
+/** Plan P2 2.3 (v2 M.2): the cheap read-only `searcher` helper the lead uses in place of `Explore`. */
+export interface SearcherCfg {
+  enabled: boolean;
+  /** A model id or tier word (expanded through `models.aliases`). */
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max";
+  /** Its compact window (Haiku costs more above 100k). */
+  autoCompactWindow: number;
+  /** Its tool allowlist. Write, shell, helper and index-changing tools are always dropped. */
+  tools: string[];
+}
+
+export const SEARCHER_DEFAULTS: Readonly<SearcherCfg> = Object.freeze({
+  enabled: false,
+  model: "claude-haiku-5-5",
+  effort: "low",
+  autoCompactWindow: 100000,
+  tools: [
+    "Read", "Grep", "Glob",
+    "mcp__codebase-memory__search_graph", "mcp__codebase-memory__search_code", "mcp__codebase-memory__query_graph",
+    "mcp__codebase-memory__get_code_snippet", "mcp__codebase-memory__trace_path", "mcp__codebase-memory__get_architecture",
+    "mcp__codebase-memory__get_graph_schema", "mcp__codebase-memory__index_status", "mcp__codebase-memory__detect_changes",
+  ],
+}) as Readonly<SearcherCfg>;
+
+const SEARCHER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** The four helpers' caps, plus (plan P2 2.3) the searcher and the fork refusal. `loadConfig` always fills both;
+ *  they are optional so a caller may pass the caps alone. */
+export type SubagentsCfg = Record<SubagentName, SubagentCaps> & {
+  searcher?: SearcherCfg;
+  /** Refuse an `Agent` call with `subagent_type: "fork"` on every worker path (governor rule). */
+  denyForks?: boolean;
+};
+
+function readSearcherCfg(raw: unknown): SearcherCfg {
+  const r = obj(raw);
+  const tools = Array.isArray(r.tools) ? r.tools.filter((t): t is string => typeof t === "string" && t.trim() !== "").map((t) => t.trim()) : [];
+  return {
+    enabled: bool(r.enabled, SEARCHER_DEFAULTS.enabled),
+    model: str(r.model, SEARCHER_DEFAULTS.model).trim(),
+    effort: oneOf(r.effort, SEARCHER_EFFORTS, SEARCHER_DEFAULTS.effort),
+    autoCompactWindow: posInt(r.autoCompactWindow, SEARCHER_DEFAULTS.autoCompactWindow),
+    tools: tools.length > 0 ? [...new Set(tools)] : [...SEARCHER_DEFAULTS.tools],
+  };
+}
 
 export function readSubagentsCfg(raw: unknown): SubagentsCfg {
   const r = obj(raw);
@@ -145,7 +190,10 @@ export function readSubagentsCfg(raw: unknown): SubagentsCfg {
     const o = obj(v);
     return { maxTurns: nonNegCount(o.maxTurns, 0), autoCompactWindow: nonNegCount(o.autoCompactWindow, 0), ...(o.denyAgent === true ? { denyAgent: true } : {}) };
   };
-  return { planner: one(r.planner), implementer: one(r.implementer), backend: one(r.backend), frontend: one(r.frontend) };
+  return {
+    planner: one(r.planner), implementer: one(r.implementer), backend: one(r.backend), frontend: one(r.frontend),
+    searcher: readSearcherCfg(r.searcher), denyForks: bool(r.denyForks, false),
+  };
 }
 
 // ---- docsAudit ------------------------------------------------------------------------------------------------

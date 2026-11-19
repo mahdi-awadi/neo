@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { parseUsageLine } from "../claude-token-audit";
 import { inputSide } from "../../src/engine/direct-meter";
 import { readUsageCfg, type UsageCfg } from "../../src/engine/usage-cfg";
+import { isForkCall } from "../../src/engine/fork-call";
 
 /** How much of the transcript's end is read to find the newest main-thread response. */
 const TAIL_BYTES = 2_000_000;
@@ -28,10 +29,9 @@ export function decideDirectGuard(i: GuardInput): { deny?: string } {
   if (i.env.NEO_WORKER === "1") return {};
   const entry = i.env.CLAUDE_CODE_ENTRYPOINT;
   if (entry !== undefined && entry !== "" && entry !== "cli") return {};
-  const h = i.hook as { tool_name?: unknown; tool_input?: { subagent_type?: unknown } } | null;
-  if (!h || typeof h !== "object") return {};
-  if (h.tool_name !== "Agent" && h.tool_name !== "Task") return {};
-  if (h.tool_input?.subagent_type !== "fork") return {};
+  const h = i.hook as { tool_name?: unknown; tool_input?: unknown } | null;
+  if (!h || typeof h !== "object" || typeof h.tool_name !== "string") return {};
+  if (isForkCall(h.tool_name, h.tool_input) !== "fork") return {};
   let tokens: number | undefined;
   try { tokens = i.contextTokens(); } catch { return {}; }
   if (tokens === undefined || tokens < i.cfg.forkContextTokens) return {};

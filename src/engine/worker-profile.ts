@@ -6,7 +6,7 @@ import type { NeoConfig, ModelsCfg, WorkerPathName } from "../config";
 import type { RunDeps } from "./session-runner";
 import { DEFAULT_MODELS, filterSdkEnv, governedClaudeModel, sdkProvider, supportsRunConfigField, withLongContext } from "./model-resolver";
 import { DEFAULT_INGRESS, readImplementerCfg, readPlannerCfg, readWorkerContextCfg } from "../config";
-import { implementerPrompt, plannerPrompt } from "./standing-rules";
+import { implementerPrompt, plannerPrompt, searcherPrompt } from "./standing-rules";
 import { agentCaps } from "./agent-teams";
 import { effectiveWorkerProvider } from "./worker-network";
 import { DEFAULT_INSTRUCTION_FILES_CFG, instructionGuardFor } from "./instruction-files";
@@ -132,6 +132,8 @@ export function profileDeps(
     // Plan P2 2.7: tool schemas with no recorded use leave the prompt. Joined into the call site's list, never replacing
     // it (consult, ingress and read-only loops carry their own denies). Claude only: Codex has no such field.
     if (p.denyTools?.length) d.disallowedTools = [...new Set([...(d.disallowedTools ?? []), ...p.denyTools])];
+    // Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`).
+    if (cfg.subagents?.denyForks === true && d.denyForks === undefined) d.denyForks = true;
     if (p.subagentCacheTtl && d.subagentCacheTtl === undefined) d.subagentCacheTtl = p.subagentCacheTtl;
     if (p.maxConcurrentSubagents !== undefined && d.maxConcurrentSubagents === undefined) d.maxConcurrentSubagents = p.maxConcurrentSubagents;
   }
@@ -174,6 +176,7 @@ export function profileDeps(
     d.agents = {
       planner: { description: PLANNER_DESCRIPTION, prompt: plannerPrompt(), model: parentWindow === 200000 ? model.replace(/\[1m\]$/i, "") : model, effort: planner.effort, autoCompactWindow: Math.min(context.plannerTokens, parentWindow), ...agentCaps(cfg.subagents?.planner) },
       implementer: { description: d.orderSize === "quick" ? QUICK_IMPLEMENTER_DESCRIPTION : IMPLEMENTER_DESCRIPTION, prompt: implementerPrompt({ maxTurns: cfg.subagents?.implementer?.maxTurns }), model: implModel.replace(/\[1m\]$/i, ""), effort: impl.effort, autoCompactWindow: 200000, ...agentCaps(cfg.subagents?.implementer) },
+      ...searcherAgent(cfg),
       ...(d.agents ?? {}),
     };
   }
@@ -202,6 +205,30 @@ export function profileDeps(
   if (Object.keys(env).length) d.env = env;
   return d;
 }
+
+/** True when a run on this path and SDK gets the `searcher` helper, so its brief may name it (plan P2 2.3). The one
+ *  predicate both `profileDeps` and the brief builders use: the rule never names a helper the run does not have. */
+export function searcherOn(cfg: Pick<WorkerProfileConfig, "subagents">, path: WorkerPathName, provider: "claude" | "codex"): boolean {
+  return provider === "claude" && PLANNER_PATHS.has(path) && cfg.subagents?.searcher?.enabled === true;
+}
+
+/** Plan P2 2.3 (v2 M.2): the cheap read-only `searcher` helper, when `subagents.searcher.enabled`. Its tools never include
+ *  a write, shell, helper or index-changing tool (the consult deny list), whatever the config says. */
+function searcherAgent(cfg: WorkerProfileConfig): Record<string, NonNullable<RunDeps["agents"]>[string]> {
+  const s = cfg.subagents?.searcher;
+  if (!s?.enabled) return {};
+  const model = (pinnedModel(cfg.models, s.model) ?? s.model).replace(/\[1m\]$/i, "");
+  return {
+    searcher: {
+      description: SEARCHER_DESCRIPTION, prompt: searcherPrompt(), model, effort: s.effort, omitClaudeMd: true,
+      autoCompactWindow: s.autoCompactWindow, tools: s.tools.filter((t) => !CONSULT_DISALLOWED_TOOLS.includes(t)),
+    },
+  };
+}
+
+/** What the lead reads to decide when to use the searcher. */
+const SEARCHER_DESCRIPTION =
+  "Cheap, fast, read-only search on a small model: give it one question and the paths; it returns `path:line` items. Use it for every broad search, in place of Explore or a fork.";
 
 /** What the main worker reads to decide when to hand a build step to the implementer (ADR-0083). */
 const IMPLEMENTER_DESCRIPTION =

@@ -4,6 +4,7 @@
 // firewall). Wired into the SDK twice, through this ONE function: a PreToolUse hook (runs before a
 // project's settings allow rules; ADR-0006) and the `canUseTool` callback. Autonomous paths (loops,
 // customer-driven briefs) auto-deny escalations, so for them default-escalate = default-deny.
+import { isForkCall } from "./fork-call";
 import { closeSync, constants, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Verdict } from "../types";
@@ -99,7 +100,15 @@ export interface GovernorCtx {
   shellFolder?: string;
   /** Set on an autonomous path (ADR-0094): writes to an instruction file are denied or asked. Absent = an operator path. */
   instructionFiles?: InstructionGuard;
+  /** Plan P2 2.3: refuse a `fork` helper (it copies the whole conversation). Config `subagents.denyForks`. */
+  denyForks?: boolean;
 }
+
+/** Why a `fork` helper is refused on a worker path (plan P2 2.3). */
+export const FORK_DENY =
+  "Neo refuses a `fork` helper on worker runs: it copies this whole conversation into the helper. Start a fresh helper " +
+  "instead, with a short brief (the facts, the paths, the output format): a named subagent for its kind of work, or a " +
+  "general one.";
 
 /** The one choice of where a call's relative paths start: the shell's folder, else the project folder. */
 function startOf(ctx: GovernorCtx): string {
@@ -496,6 +505,10 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
         "Neo has no structured-question UI here. Ask the operator in plain text instead, written for a non-technical reader in their language: say what is happening and why a choice is needed, list the options numbered with what each one does and its risk, and say which you recommend and why. No code names or ADR numbers unless explained. Their reply arrives as a normal follow-up message. Do not assume a default — wait for the answer.",
     };
   }
+
+  // Plan P2 2.3: no fork helper on a worker path. Deterministic, before the safe-tool allow of `Agent`; a helper type
+  // that is not a string is refused too (fails closed).
+  if (ctx.denyForks && isForkCall(tool, input) !== undefined) return { deny: FORK_DENY };
 
   // The held-out suite is engine-only (ADR-0085 §9.6): checked before the lane rule and the safe-tool
   // allow, so no worker path reads or writes it. It only ever makes a decision stricter.

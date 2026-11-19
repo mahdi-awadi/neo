@@ -287,6 +287,8 @@ export interface RunDeps {
   /** Tools the worker must NOT use (e.g. read-only judge runs deny Write/Edit/Bash). Codex maps
    *  the standard read-only deny-list to sandboxMode:"read-only"; arbitrary deny-lists warn. */
   disallowedTools?: string[];
+  /** Plan P2 2.3: the governor refuses a `fork` helper on this run (config `subagents.denyForks`). Claude only. */
+  denyForks?: boolean;
   /** SDK model override for this run. Resolved through the SDK table: Claude tier aliases
    *  ("haiku" | "sonnet" | "opus") stay Claude aliases on subscription and become Codex effort
    *  tiers on Codex. Unset = inherit. */
@@ -604,7 +606,7 @@ export const NATIVE_ASK_STEER =
   "Not sent: AskUserQuestion cannot carry what the operator needs to decide. Raise this decision with the ask_operator tool instead, written for a non-technical reader: a plain title, a context (what is happening and why a choice is needed), 2–5 options each with a short label and an explanation of what happens if it is picked, and the recommended option with a one-line reason. One decision per call; then check-point and STOP.";
 
 /** The one place a governor context is built, so the hook and canUseTool judge alike. Undefined fields are omitted. */
-export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string; instructionFiles?: InstructionGuard; mainWorkspace?: MainWorkspaceRunContext }): GovernorCtx {
+export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFolderWrites; projectFence?: ProjectFence; lane?: SessionLane; mcpSource?: string; causeGate?: CauseGateCtx; shellFolder?: string; instructionFiles?: InstructionGuard; mainWorkspace?: MainWorkspaceRunContext; denyForks?: boolean }): GovernorCtx {
   return {
     folder: o.folder,
     ...(o.mainWorkspace ? { mainWorkspace: o.mainWorkspace } : {}),
@@ -615,6 +617,7 @@ export function governorCtxFor(o: { folder: string; outOfFolderWrites: OutOfFold
     ...(o.causeGate ? { causeGate: o.causeGate } : {}),
     ...(o.shellFolder ? { shellFolder: o.shellFolder } : {}),
     ...(o.instructionFiles ? { instructionFiles: o.instructionFiles } : {}),
+    ...(o.denyForks ? { denyForks: true } : {}),
   };
 }
 
@@ -635,6 +638,8 @@ export interface CallGovernance {
   subagentCacheTtl?: RunDeps["subagentCacheTtl"];
   taskBudgetTokens?: number;
   workerToolOutput?: WorkerToolOutputCfg;
+  /** Plan P2 2.3: the governor refuses a `fork` helper on this run. */
+  denyForks?: boolean;
 }
 
 // The governance hook: governor decides; risky tools escalate to the human. The allow
@@ -685,7 +690,7 @@ export function buildCanUseTool(
         unknownReported = true;
         handlers.onEvent?.("shell_folder_unknown", { tool });
       }
-      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace }));
+      const verdict = decide(tool, input, governorCtxFor({ folder, outOfFolderWrites: writes, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks }));
       if ("allow" in verdict) {
         report("allow");
         return { behavior: "allow", updatedInput: verdict.updatedInput ?? input };
@@ -773,7 +778,7 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
     let reason: string;
     try {
       const mcpSource = (input as { mcp_server?: { source?: string } }).mcp_server?.source;
-      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace }));
+      const verdict = decide(input.tool_name, input.tool_input as Record<string, unknown>, governorCtxFor({ folder, outOfFolderWrites, projectFence, lane, mcpSource, causeGate, shellFolder: at, instructionFiles: more?.instructionFiles, mainWorkspace: more?.mainWorkspace, denyForks: more?.denyForks }));
       // ADR-0058: every host process of a Bash call carries its tool-use id, so /stop can find exactly that
       // call's processes. The hook's updatedInput applies even when a settings rule skips canUseTool.
       if ("allow" in verdict) return markedBash(input.tool_name, input.tool_input, toolUseId, more?.workerToolOutput) ?? {};
@@ -791,8 +796,9 @@ export function buildGovernorHook(folder: string, outOfFolderWrites: OutOfFolder
 }
 
 /** The W4 per-run facts `sdkOptions` needs from the deps. */
-function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput" | "mainWorkspace"> {
+function runExtras(d: RunDeps): Pick<CallGovernance, "systemPrompt" | "subagentCacheTtl" | "taskBudgetTokens" | "workerToolOutput" | "mainWorkspace" | "denyForks"> {
   return {
+    ...(d.denyForks ? { denyForks: true } : {}),
     ...(d.mainWorkspace ? { mainWorkspace: d.mainWorkspace } : {}),
     ...(d.systemPrompt ? { systemPrompt: d.systemPrompt } : {}),
     ...(d.workerToolOutput ? { workerToolOutput: d.workerToolOutput } : {}),
