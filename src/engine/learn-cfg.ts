@@ -147,3 +147,52 @@ export function retiredMemoryAlert(keys: string[]): string | undefined {
   if (keys.length === 0) return undefined;
   return `\`memory.*\` is retired (ADR-0100): auto-memory is the project memory; this setting does nothing. Remove it. Keys: ${keys.join(", ")}.`;
 }
+
+// ------------------------------------------------------------------------------------------------- learn (plan v2 L)
+
+/** Config `learn.skills` (plan v2 L.1, L.2; ADR-0119): skill drafts from real wins and the golden gate for them. */
+export interface LearnSkillsCfg {
+  /** L.1: draft a skill after a verified order. Off by default: no draft, no model run. */
+  propose: boolean;
+  /** A todo qualifies only when its orders booked MORE model API calls than this (the spend journal's `api_calls`). */
+  minApiCalls: number;
+  /** How far back the tick looks for verified orders. */
+  lookbackHours: number;
+  /** The drafter model (an alias or id; `models` pins aliases). */
+  model: string;
+  /** The most characters of the order summary the drafter sees. */
+  summaryChars: number;
+  /** A draft over this many characters is refused. */
+  draftMaxChars: number;
+  /** The most drafts one tick writes; 0 = no limit. */
+  maxPerTick: number;
+  /** Where a draft is written, relative to the project folder (no `..`). */
+  dir: string;
+}
+
+export interface LearnCfg { skills: LearnSkillsCfg }
+
+export const LEARN_DEFAULTS: Readonly<LearnCfg> = {
+  skills: {
+    propose: false, minApiCalls: 40, lookbackHours: 24, model: "sonnet", summaryChars: 12_000, draftMaxChars: 8_000, maxPerTick: 1,
+    dir: ".neo/skills/proposed",
+  },
+};
+
+export function readLearnCfg(raw: unknown): LearnCfg {
+  const r = obj(raw);
+  const s = obj(r.skills);
+  const d = LEARN_DEFAULTS.skills;
+  return {
+    skills: {
+      propose: bool(s.propose, d.propose),
+      minApiCalls: int(s.minApiCalls, d.minApiCalls, 0),
+      lookbackHours: int(s.lookbackHours, d.lookbackHours),
+      model: text(s.model, d.model),
+      summaryChars: int(s.summaryChars, d.summaryChars),
+      draftMaxChars: int(s.draftMaxChars, d.draftMaxChars),
+      maxPerTick: int(s.maxPerTick, d.maxPerTick, 0),
+      dir: relDir(s.dir, d.dir),
+    },
+  };
+}

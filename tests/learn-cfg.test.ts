@@ -93,3 +93,17 @@ describe("F.6 new kinds and actions", () => {
     expect(isRequiredKind("bogus")).toBe(false);
   });
 });
+
+describe("readLearnCfg (plan v2 L, ADR-0119)", () => {
+  test("defaults keep today's behaviour: no drafts; a bad value keeps its default, key by key", async () => {
+    const { LEARN_DEFAULTS, readLearnCfg } = await import("../src/engine/learn-cfg");
+    for (const raw of [undefined, null, "x", [], 5]) expect(readLearnCfg(raw)).toEqual(LEARN_DEFAULTS as never);
+    expect(LEARN_DEFAULTS.skills.propose).toBe(false);
+    const c = readLearnCfg({ skills: { propose: true, minApiCalls: 0, dir: "../x", model: " ", maxPerTick: 0 } });
+    expect(c.skills.propose).toBe(true);
+    expect(c.skills.minApiCalls).toBe(0);
+    expect(c.skills.maxPerTick).toBe(0);
+    expect(c.skills.dir).toBe(LEARN_DEFAULTS.skills.dir);
+    expect(c.skills.model).toBe(LEARN_DEFAULTS.skills.model);
+  });
+});

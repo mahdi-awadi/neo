@@ -31,7 +31,7 @@ import { readProjectMessageCfg, type ProjectMessageCfg } from "./engine/project-
 import { readTodoSummaryCfg, type TodoSummaryCfg } from "./engine/todo-summary-cfg";
 import { readHistoryCfg } from "./engine/history/cfg";
 import { readDeployCfg, readHostsCfg, readNeoEnvCfg, readPolicyCfg, type DeployCfg, type NeoEnvCfg, type PolicyCfg, type RawHost } from "./engine/deploy-cfg";
-import { readAutoMemoryCfg, readCorrectionsCfg, retiredMemoryKeys, type AutoMemoryCfg, type CorrectionsCfg } from "./engine/learn-cfg";
+import { readAutoMemoryCfg, readCorrectionsCfg, readLearnCfg, retiredMemoryKeys, type AutoMemoryCfg, type CorrectionsCfg, type LearnCfg } from "./engine/learn-cfg";
 import { readBackupCfg, type BackupCfg } from "./engine/backup/cfg";
 import type { HistoryCfg } from "./engine/history/defaults";
 import { readWaitingSweepCfg, type WaitingSweepCfg } from "./engine/waiting-sweep";
@@ -314,6 +314,8 @@ export interface NeoConfig {
   autoMemory?: AutoMemoryCfg;
   /** ADR-0100: operator corrections and the `corrections-review` loop. Read by readCorrectionsCfg. */
   corrections?: CorrectionsCfg;
+  /** Plan v2 track L (ADR-0119): skill drafts from verified orders and their golden gate. Read by readLearnCfg. */
+  learn?: LearnCfg;
   /** `memory.*` keys config.json still sets: the section is retired (ADR-0100), ignored, and named in a boot alert. */
   retiredMemoryKeys?: string[];
   /** Config values the readers refused and read as their defaults (W4 F.3: `transcripts.localGc` without the archive).
@@ -926,6 +928,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     history: readHistoryCfg(fileCfg.history),
     autoMemory: readAutoMemoryCfg(fileCfg.autoMemory),
     corrections: readCorrectionsCfg(fileCfg.corrections),
+    learn: readLearnCfg(fileCfg.learn),
     retiredMemoryKeys: retiredMemoryKeys(fileCfg.memory),
     ...(transcripts.refused ? { configRefusals: [{ key: "transcripts.localGc", detail: transcripts.refused }] } : {}),
     backup: readBackupCfg(fileCfg.backup),

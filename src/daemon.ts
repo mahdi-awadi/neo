@@ -31,6 +31,8 @@ import { paceLine } from "./engine/commands";
 import { bootFacts, DEFAULT_RESTART_CFG, gatedText, integrationGap, restartDrafts, runningBuild, type IntegrationGap, type RestartDeps } from "./engine/producers/restart";
 import { reconcileAll } from "./engine/attention";
 import { skillifyTick } from "./engine/producers/skillify";
+import { realSkillDrafter, skillProposalTick } from "./engine/skill-proposals";
+import { LEARN_DEFAULTS } from "./engine/learn-cfg";
 import { createTargetList } from "./engine/memory-targets";
 import { repoTargets, runScan } from "./engine/producers/scan";
 import type { RepoTarget } from "./engine/history/repo-feed";
@@ -73,7 +75,7 @@ import { createApiCooldown, type ApiCooldown } from "./engine/api-retry";
 import { createApiWaits } from "./engine/api-wait";
 import { createTodoSummarizer } from "./engine/todo-summary";
 import { DEFAULT_TODO_SUMMARY_CFG } from "./engine/todo-summary-cfg";
-import { pinnedModel } from "./engine/worker-profile";
+import { pinnedModel, profileDeps } from "./engine/worker-profile";
 import { sweepStuck } from "./engine/watchdog";
 import { retiredMemoryAlert } from "./engine/learn-cfg";
 import { pruneProposals, type TidyCard } from "./engine/proposals";
@@ -355,6 +357,23 @@ async function main(): Promise<void> {
   const skillify = tools
     ? skillifyTick({ ledger, catalogue: tools, cfg: toolsCfg, keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })
     : undefined;
+  // Skill drafts from verified wins (plan v2 L.1, ADR-0119): off unless `learn.skills.propose`. One pass at a time; it
+  // waits while background work is throttled. The drafter runs on the judge path with zero tools, booked as `judge`.
+  const learnSkills = (() => {
+    let running = false;
+    const skillsCfg = () => (cfg.learn ?? LEARN_DEFAULTS).skills;
+    const draft = realSkillDrafter(
+      () => profileDeps(cfg, "judge", { spend: { labels: { source: "judge", workClass: "background" } } }),
+      () => pinnedModel(cfg.models, skillsCfg().model) ?? skillsCfg().model,
+    );
+    return (): void => {
+      if (running || !skillsCfg().propose || summaryGate.meter?.shouldThrottleBackground()) return;
+      running = true;
+      void skillProposalTick({ ledger, cfg: skillsCfg, now: () => Date.now(), draft })
+        .catch((e) => faults.report("learn.skills", e))
+        .finally(() => { running = false; });
+    };
+  })();
   // Scrub the worker env (ADR-0050 §7): relay keys never reach a worker; the engine's own file keys
   // are listed by name in `report` mode (the default) and removed only in `strip` mode.
   {
@@ -988,6 +1007,7 @@ async function main(): Promise<void> {
           ["notes.sweepQuestions", () => notes.sweepQuestions(Date.now())],
           ["attention.restart", () => reconcileAll(ledger, "restart", restartDrafts(restartDeps()), Date.now(), { keepResolvedMs: (cfg.attention ?? DEFAULT_ATTENTION_CFG).keepResolvedDays * 86_400_000 })],
           ["attention.skillify", () => skillify?.(Date.now())],
+          ["learn.skills", () => learnSkills()],
           // The task history (ADR-0067): one indexer pass (it starts its own follow-ups while a backlog
           // drains), and the change-feed prune, which runs also while history is off.
           ["history", () => historyRuntime.tick()],
