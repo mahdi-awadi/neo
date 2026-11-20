@@ -18,12 +18,13 @@ export const PUSH_RULE =
 /** The same rule for a loop iteration: it cannot ask the operator, and Neo denies its escalations. */
 export const LOOP_PUSH_RULE = "Commit locally; never `git push`, publish or execute CI/CD (a loop cannot ask for fresh operator approval).";
 
-/** Rules 2 and 3: rich, ambitious plans, made (and reviewed) with the strongest model at the highest effort. */
+/** Rules 2 and 3 (amended 2026-11-20, operator: no scope or test inflation): plans made (and reviewed) with the
+ *  strongest model, but only for what the order asks. */
 export const PLAN_RULE =
-  "Plans are complete and ambitious, never the minimum: the whole goal, every feature the domain needs, edge cases, UX, tests and ops.";
+  "Plan only what the order asks, completely: its goal, acceptance criteria and real edge cases. Extras are follow-ups, never built. Keep the spec short (about 150 lines, at most 10 acceptance criteria); tests cover the behaviour you change, not extra layers.";
 
 /** Rule 4: high-standard code always (it joins the engineering baseline). */
-export const QUALITY_RULE = "Code is production-grade and well tested.";
+export const QUALITY_RULE = "Code is production-grade; tests cover the behaviour you change.";
 
 /** Rule 5: the best technology, not the easy path, recorded in an ADR. */
 export const TECH_RULE =
@@ -56,7 +57,7 @@ export const SEARCHER_SENTENCE =
 export function leadRule(o?: RuleOpts): string {
   return (
     "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
-    "subagent as a small brief (files, change, tests to pass; paths, not pasted files), then check its diff and tests. " +
+    "subagent as a small brief (files, change, tests to pass; paths, not pasted files); you write no code yourself. Check its diff and its reported tests; do not rerun them. " +
     (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
   );
 }
@@ -239,8 +240,8 @@ export function bigHead(o?: RuleOpts): string {
     `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
     "only for a trivial edit; say so.)\n" +
     "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
-    "per acceptance criterion), then `superpowers:verification-before-completion`, a final `planner` " +
-    `review and \`requesting-code-review\` before claiming done. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
+    "per changed behaviour), then `superpowers:verification-before-completion` once, and one final `planner` " +
+    `review before claiming done. Run only the tests near the change, never the full suite, and add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
   );
 }
 export const BIG_HEAD = bigHead();
