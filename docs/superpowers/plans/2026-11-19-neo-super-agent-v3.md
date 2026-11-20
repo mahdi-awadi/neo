@@ -116,9 +116,13 @@ expensive orders of the week are all eticket-v3 big orders (834M tokens, 44% of 
 can cut this cost exist and are off (a planner turn limit, a lower planner effort, the searcher helper).
 
 Two more facts shape the fix. A turn limit alone does not work: the first compaction comes after 11 to 46 calls
-and one more about every 18 calls, while a healthy planner run has a median of 87 calls. And the spend book books
-a helper's tokens only when the helper returns, so a running helper is invisible to every budget rule. In the
-third run of #1437 the ledger showed 19M tokens while the planner had used more than 136M.
+and one more about every 18 calls, while a healthy planner run has a median of 87 calls. And the spend book writes
+a row only when a lead turn ends, so a helper that runs during a long turn or a wait is invisible to every budget
+rule. In the third run of #1437 the ledger showed 19M tokens for 19.6 hours while the planner used more than 600M.
+
+Update of 20 Nov (cost anatomy §6): the third run did not end. After 20.5 hours its planner helper had made 4,244
+calls with 229 compactions and had used 606.8M tokens. It wrote nothing to the plan file. The lead had launched it
+in the background and made no call for 19.6 hours, while the todo showed `running`.
 
 Other verified cost facts (R1): the advisor reads the whole transcript again on each call with no cache, and
 helpers inherit it. Anthropic's own test of a lead on Opus 5.5 with helpers on Sonnet 5.5 gave the same score for
@@ -142,6 +146,10 @@ No lock stops a second daemon, and its boot would cut the first daemon's live wo
 git working tree, so a crash during a merge boots a half-merged tree. Six wait reasons (`order_finalization` and five `main_workspace_*`) have no guide and no test,
 because the test's scan reads only double-quoted text (D1 §3).
 
+Found on 20 Nov: a running todo can also stand still. The lead of #1437 waited 19.6 hours for a background helper
+that did not return. The helper's calls looked like life to the stall monitor, so no alert came (cost anatomy §6).
+Wave 1 task T4 has a finding for this case.
+
 ## 4. Rules
 
 The rules of plan v1 and plan v2 hold. Six are new:
@@ -162,7 +170,7 @@ The rules of plan v1 and plan v2 hold. Six are new:
 | Wave | Goal | Proof | Size | Build plan |
 |---|---|---|---|---|
 | 0 | Make plan v2 measurable and live | the first weekly race table; canaries running | 12 tasks | [ready](2026-11-19-v3-wave0-make-v2-real.md) |
-| 1 | A self-healing engine | this week's 4 real stalls replay and get repaired or explained | 12 tasks | [ready](2026-11-19-v3-wave1-self-healing.md) |
+| 1 | A self-healing engine | this week's 5 real stalls replay and get repaired or explained | 12 tasks | [ready](2026-11-19-v3-wave1-self-healing.md) |
 | 2 | Economy: cut the largest waste | tokens for a big eticket-v3 order, compactions for each helper run | 8 tasks | [ready](2026-11-19-v3-wave2-economy.md) |
 | 3 | One persisted lifecycle | no hold in memory without a ledger row; 10,000 simulated crashes, 0 findings | big | needs spec |
 | 4 | Parallel work (W8) | 2 slots on eticket-v3; queue wait p90 | big | needs spec |
@@ -331,7 +339,8 @@ These are leftovers of plan v2 under your order of 19 Nov:
 - The cause of the 0 of 12 verification passes on neo (the test step failed; flaky tests under load are likely).
 - What a lead receives when a helper reaches `maxTurns`, and whether the `PreCompact` hook fires for a helper.
 - The saving of the planner guard. The 40% target is an estimate from one order's anatomy.
-- Whether the spend book books all of a helper's tokens when the helper returns (checked on two orders only).
+- Whether a spend row holds every helper token of its period (compared on three orders only; the ledger total is
+  5% to 11% above the planner transcript and includes the lead and the other helpers).
 - Speech quality for Iraqi Arabic and Sorani at any provider. No published error rate was found.
 - Whether a Fable advisor bills usage credits on this account, and the advisor's consult rate by role.
 - systemd behaviour for `KillMode=mixed` (read from the unit file and a code comment only), and what systemd does

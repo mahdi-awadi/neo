@@ -64,11 +64,15 @@ A fresh reviewer checked this plan against the code on 19 Nov; its corrections a
   turn limit alone cannot hold 2 compactions. `plannerPrompt()` has no sentence about a limit
   (`standing-rules.ts:82-95`). The `PreToolUse` hook input names the helper (`agent_id`, `session-runner.ts:818`,
   `:825`). A helper's transcript is `<session>/subagents/agent-<id>.jsonl`; it holds one `api-request` record for
-  each call and one `compact_boundary` record for each compaction. The spend book books a helper only when it returns.
+  each call and one `compact_boundary` record for each compaction. The spend book writes a row only when a lead
+  turn ends, so a helper that runs during a long turn or a wait is not booked until then (cost anatomy §6).
+  Update of 20 Nov: the third run reached 229 compactions, 4,244 calls and 606.8M tokens in 20.5 hours and wrote
+  nothing to the plan. That planner ran in the background: the lead ended its turn and made no call for 19.6 hours.
 - **Step 1, probe** (`tests/sdk-live/helper-limits.live.test.ts`): a) the `agent_id` of the hook input is the id in
   the transcript file name; b) `PreToolUse` fires for every tool call of a helper; c) what the lead receives when
   each tool call of a helper is denied, and when a helper reaches `maxTurns` (a toy helper); d) a denied helper can
-  still write one file before it returns. Write the answers into `docs/sdk-notes.md`.
+  still write one file before it returns; e) `PreToolUse` fires, with the `agent_id`, for a helper that the lead
+  launched in the background; f) the lead is woken when such a helper returns. Write the answers into `docs/sdk-notes.md`.
 - **Step 2, the helper watch:** new `src/engine/helper-watch.ts`. On a `PreToolUse` of a helper, at most once in
   30 seconds for each helper, read the new bytes of its transcript and update `{ calls, compactions, tokens, lastAt }`.
   `scanHelperChunk(text): { calls: number; compactions: number; tokens: number }` is pure. `helperStats(sessionId)`
@@ -78,7 +82,9 @@ A fresh reviewer checked this plan against the code on 19 Nov; its corrections a
   planner). When a helper reaches the limit, the tool call in flight ends normally. Then the engine denies its next
   tool calls, except one Write or Edit under `docs/superpowers/`, with: "Your context was compacted N times. Save
   your work to the plan or spec file now. Then return: what is done, what is open, and the next section to write."
-  With the knob above 0, the planner prompt carries the same rule in one sentence.
+  With the knob above 0, the planner prompt carries the same rule in one sentence. The guard does not depend on
+  how the helper was launched. If probe f) shows that an idle lead is not woken, the engine sends the lead one
+  message through `project_message` when the guard stops its helper.
 - **Step 4, a limit on replacements:** knob `subagents.planner.maxRunsPerOrder` (default 0 = off; value for the
   rollout: 8). At the limit, a new planner start is denied with: "This order used N planner runs. Continue with
   the plan as it is, or ask the operator."
@@ -92,6 +98,7 @@ A fresh reviewer checked this plan against the code on 19 Nov; its corrections a
 - **Tests first:** `scanHelperChunk counts calls, compactions and tokens of a fixture`;
   `a half-written last line is read again on the next pass`; `the guard denies after 2 compactions for that helper only`;
   `the lead and the other helpers are not denied`; `one Write under docs/superpowers/ is allowed after the stop`;
+  `the guard acts on a helper that was launched in the background`;
   `the ninth planner start of an order is denied at a limit of 8`; `helper_watch_blind is raised once`;
   `the planner prompt is byte for byte the same with the knob at 0`; `no transcript is read with every knob off`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/helper-watch.test.ts tests/token-diet-*.test.ts tests/worker-profile*.test.ts tests/governor*.test.ts tests/brief-ceilings.test.ts tests/catalog-sync.test.ts`
@@ -161,8 +168,9 @@ A fresh reviewer checked this plan against the code on 19 Nov; its corrections a
 ### E5 — An order budget with one card (standard) · E0 · reload: yes
 
 - [ ] **Goal:** you see an expensive order while it runs, with its cause, and you decide.
-- **Facts:** #1437 used 527M booked tokens in one day and raised no alert. The spend book books a helper only when
-  it returns: in the third run it showed 19M tokens while the planner had used more than 136M. The SDK's
+- **Facts:** #1437 used 527M booked tokens in one day and raised no alert. The spend book writes a row only when
+  a lead turn ends: in the third run it showed 19M tokens for 19.6 hours while the planner used more than 600M
+  (cost anatomy §6). The SDK's
   `maxBudgetUsd` stops helpers hard. Done todos of the week cost at most 2.4M (quick), 22.3M (standard) and 149.3M
   (big) tokens (cost anatomy §4).
 - **Depends:** E1 step 2 (the live helper numbers).

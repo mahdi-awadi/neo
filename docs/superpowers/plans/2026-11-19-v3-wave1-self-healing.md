@@ -4,7 +4,7 @@
 > superpowers:executing-plans to implement this plan task by task. Each task has a checkbox (`- [ ]`).
 
 **Goal:** a queued todo starts, or Neo repairs the cause, or you get one card with the true cause and one action.
-The four real stalls of 17 to 19 Nov replay as tests and end without you.
+The five real stalls of 17 to 20 Nov replay as tests and end without you.
 
 **Architecture:** first make every hold visible (typed wait reasons, a view of the in-memory claims, a record for
 each skipped recovery). Then a pure `diagnose` function reads one snapshot of the queue and returns findings. A
@@ -130,8 +130,11 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
     built from the ledger, the registry and `admission.snapshot()` (T3).
   - `Finding = { id: FindingId; todoId?: number; orderId?: string; folder: string; facts: Record<string, string | number>;
     cause: string; action: string; repair?: Repair }`.
-  - Knob `doctor.mode`: `"off"` (default), `"observe"`, `"repair"`. Knobs `doctor.claimMaxMs` (600000) and
-    `doctor.runningGraceMs` (300000).
+  - Knob `doctor.mode`: `"off"` (default), `"observe"`, `"repair"`. Knobs `doctor.claimMaxMs` (600000),
+    `doctor.runningGraceMs` (300000) and `doctor.leadIdleMs` (1800000).
+  - For `lead_idle_helper_active`, each session of the snapshot carries `lastLeadCallAt` and `lastHelperCallAt`.
+    The source is the helper watch of wave 2 task E1. Until E1 is live, the source is the change time of the
+    transcript files of the session and of its helpers.
 - **Findings:**
 
 | Id | Condition |
@@ -144,13 +147,15 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 | `wait_over_limit` | a wait is older than its limit (`maxMs` of its guide, else `todoWaitAlertMs`) |
 | `head_without_record` | a queued head has no wait record for 10 minutes and nothing runs in its project |
 | `orphan_decision_wait` | a todo waits on a decision that is closed |
+| `lead_idle_helper_active` | a todo is `running`, its lead made no call for longer than `leadIdleMs`, and one of its helpers made a call in the last 5 minutes (found on 20 Nov: #1437 stood 19.6 hours like this, cost anatomy §6) |
 
 - **Observe:** a new finding writes one event `queue_finding`. With `doctor.mode` not `off`, the finding replaces
   the existing stuck alert of that todo (`todo-queue.ts:1394-1421`): one attention item for each todo, with the
   facts, the cause and the action. It closes when the finding is gone. `dead_owner` is sound only with the lock of T1.
 - **Tests first:** one test for each finding with the smallest snapshot that shows it. Then the guards:
   `a running todo with a live session gives no finding`; `a claim that prepares for 30 s gives no finding`;
-  `a handoff in flight for 100 s gives no finding`; `mode off does nothing`; `a todo never has two cards for one wait`.
+  `a handoff in flight for 100 s gives no finding`; `mode off does nothing`; `a todo never has two cards for one wait`;
+  `a lead that waits 10 minutes for a helper gives no finding`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-doctor.test.ts tests/queue-liveness.test.ts tests/catalog-sync.test.ts`
 - **Depends:** T1, T2, T3.
 
@@ -178,13 +183,14 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 
 ### T6 — Repair mode, proven on the real stalls (standard) · D17 · reload: yes
 
-- [ ] **Goal:** the four real stalls replay from fixtures. Observe mode names the true cause. Repair mode starts the todo.
+- [ ] **Goal:** the five real stalls replay from fixtures. Observe mode names the true cause. Repair mode starts the todo.
 - **Owns:** `src/engine/queue-doctor.ts` (repairs), `src/engine/queue-main-workspace.ts` (`releaseClaim`), new
   `tools/doctor/fixture.ts`, new `tests/fixtures/stalls/*.json`, new `tests/queue-doctor-stalls.test.ts`,
   `src/engine/daily-brief.ts` (one line).
 - **Fixtures** (the smallest set of ledger rows, exported read-only with `tools/doctor/fixture.ts <todoId> --at <time>`):
   `1427-stale-claim` (17 Nov), `1435-handoff-note` (19 Nov 07:43), `1437-restart-cut` (19 Nov 09:30),
-  `1437-reload-drain` (19 Nov 16:38). The tool also turns a future stall into a fixture with one command.
+  `1437-reload-drain` (19 Nov 16:38), `1437-helper-wait` (20 Nov 15:49). The tool also turns a future stall into a
+  fixture with one command.
 - **Repairs:**
 
 | Finding | Repair |
@@ -194,13 +200,15 @@ and [`r2-reliability-tech.md`](../../research/2026-11-19-v3/r2-reliability-tech.
 | `running_without_session` | the one-todo form of `todo.recover`: the todo goes to `retry` |
 | `handoff_without_progress` | the engine-written handoff note of T7 |
 | `orphan_decision_wait` | `releaseOrphans` |
+| `lead_idle_helper_active` | one message to the lead through `project_message`: the helper's type, calls, compactions and written files. The lead decides to wait or to stop its helper. The doctor never stops a helper. |
 
 - **Guards:** a repair runs only when the same finding stood on two passes at least 60 seconds apart. At most
   `doctor.maxRepairsPerHour` (default 6). After one repair of a finding on a todo, the same finding on that todo
   gives one card "the repair did not hold" and no second repair. Each repair writes one event `queue_repair`.
 - **Tests first:** for each fixture: `observe names the true holder`, `todo why renders that holder` and
   `repair makes claim() admit the todo within two passes`. Then: `the same finding after a repair gives one card
-  and no repair`; `the hourly limit holds`; `a live session in the folder blocks every repair`.
+  and no repair`; `the hourly limit holds`; `a live session in the folder blocks every repair`. For
+  `1437-helper-wait`: `observe names the helper and its counts` and `repair sends one message to the lead and no second one`.
 - **Accept:** `bunx tsc --noEmit && bun --no-env-file test --timeout 30000 tests/queue-doctor*.test.ts tests/queue-main-workspace.test.ts tests/todo-queue.test.ts`
 - **Depends:** T4, T5. `handoff_without_progress` needs T7.
 

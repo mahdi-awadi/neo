@@ -6,6 +6,51 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-20: what the next restart makes live, what is not verified, and the host CPU limit
+
+From the direct session that built plan v2 (not a todo). That session does not restart Neo. The operator chose the
+restart after eticket-v3 #1437 ends, and one session only must own a restart.
+
+**The next restart makes live** (running build `0491442`, boot 19 Nov 20:01 UTC):
+- Code: `34059d4` (finalization recovery after a reload), `2869553` (tester browser as root), `dd3a87d` (best-of-N seam,
+  off), `d93e64c` (status line reader, off), `1e990a9` + `feb7661` + `2129c6a` (W8 launch probes and composition, behind
+  `parallelSlots`), `74c26dc` + `ef654de` (lag alerts, the entry below).
+- `config.json` (untracked, read at boot), changed on 19 Nov after the boot: `policy.prodReach` (4 hosts,
+  `sshIdentities`), `replay.enabled` and `replay.golden` (cohort `golden-v1`, 11 entries), `usage.plan.read: true`.
+  The file as it was before: `data/config.json.bak-2026-11-19-before-v2-switches`.
+- Live already, no restart needed: history search with vectors. The engine has called the `neo-embedder` container
+  since 19 Nov 20:24; `data/history.db` holds 8,632 vectors.
+
+**Not verified:** no full `bun test` run passed on `ef654de`. Under the CPU limit a full run cannot end in a useful
+time. `loadConfig()` reads the changed `config.json` without an error on `ef654de`. Focused checks: see the last line
+of this entry.
+
+**After the restart, check:** (1) the boot head is the `dev` head and `NRestarts` does not grow; (2) `/var/log/neo.log`
+has no boot error; (3) within 1 hour the pace has a usage sample with a number; (4) `/loop golden-replay on` is the
+operator's command. If the new build does not boot: put the config backup back and restart; if that fails, check out
+`0491442` and restart (not tested).
+
+**Host CPU limit (input for neo #1447, which is queued to find the cause of the lag):** netdata, 2-hour averages,
+percent of the 8 CPUs. 16 to 19 Nov: steal 8-20%. 19 Nov 22:00 to 20 Nov 06:00 UTC: user 43-49 plus system 19-22, steal
+10-13. From the 06:00-08:00 window on 20 Nov: steal 69-70%, flat, with user plus system held at about 29%. Read it with
+`docker exec netdata sh -c "curl -s 'http://127.0.0.1:19999/api/v1/data?chart=system.cpu&after=-345600&points=48&group=average&format=csv&dimensions=steal,user,system'"`.
+The pattern is the provider's CPU use limit: the host carries the marks of a Hostinger VPS (cloud-init file, Monarx
+agent), and Hostinger documents a limit for long high CPU use that shows as steal, lifts when use drops, and has a
+"Remove limitations now" button in hPanel (one use a week). Nobody read hPanel; only the operator can. What used the
+CPU in those 8 hours: the first indexing run against `neo-embedder` (about 1.3 cores for 8.5 hours, ended about 05:00),
+the two orphan `bun test` runs (stopped), the shell calls of the #1437 planner helper (4,317), other sessions. So the
+lag follows the steal; no single blocking engine call is needed to explain it.
+
+**eticket-v3 #1437, planner helper (the operator decides; asked on 19 Nov 23:55 and 20 Nov 16:50):** in 20.5 hours it
+made 4,244 Opus calls with 229 compactions and used 606.8M tokens. It wrote nothing to the plan file. The lead said at
+15:50 that it works from the spec and does not wait for the plan text. Facts: `docs/research/2026-11-19-v3/cost-anatomy-1437.md` §6.
+
+**Zombie processes:** 6,828 zombie `timeout` processes sit under the scanner containers `neo-sec-semgrep-*` and
+`neo-sec-gitleaks-*` (their PID 1 is `sleep infinity`, with no init). They use no CPU. A recreate with an init clears
+them; that needs the operator's yes.
+
+Focused checks on `ef654de`: not finished when this entry was written.
+
 # HANDOFF — 2026-11-20: event-loop lag alerts are damped (200+ degraded/recovered messages)
 
 Bug: the operator got 200+ "🩺 engine degraded — event-loop lag 27081ms" / "recovered" messages. `createHealthMonitor`
