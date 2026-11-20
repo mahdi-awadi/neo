@@ -1174,3 +1174,21 @@ test("the console chat box answers /memory from the auto-memory view, not 'unava
   expect(texts.length).toBeGreaterThan(0);
   expect(texts.some((t) => /unavailable/i.test(t))).toBe(false);
 });
+
+test("every feed event carries the time it happened, and a replay keeps the original time", async () => {
+  const dir = scratch();
+  const f = fakeStart((h) => h.onMessage("stamped output"));
+  const ch = createWebChannel({ engine: engine(f.start), chatId: 42 });
+  const before = Date.now();
+  await ch.send(`/open ${dir} x`);
+  const after = Date.now();
+  const live: WebEvent[] = [];
+  ch.subscribe((e) => live.push(e));
+  const msg = live.find((e) => e.type === "message" && e.text === "stamped output") as { at?: number } | undefined;
+  expect(msg?.at).toBeGreaterThanOrEqual(before);
+  expect(msg?.at).toBeLessThanOrEqual(after);
+  await new Promise((r) => setTimeout(r, 15));
+  const replayed: WebEvent[] = [];
+  ch.subscribe((e) => replayed.push(e));
+  expect((replayed.find((e) => e.type === "message" && e.text === "stamped output") as { at?: number }).at).toBe(msg!.at!);
+});

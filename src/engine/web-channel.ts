@@ -63,7 +63,9 @@ export type EngineDeps = Omit<PipelineDeps, "reply" | "askApproval">;
 
 // A feed line names its recorded message and thread when the engine traced it (spec §6), so the
 // console can open the thread a line belongs to.
-export type WebEvent =
+/** A feed event. `at` (ms) is when the engine emitted it: the console shows it on each row, and a replay keeps it. */
+export type WebEvent = WebEventBody & { at?: number };
+type WebEventBody =
   // `text` is safe HTML (feedLine, ADR-0025); `tone` is the row's colour class.
   | ({ type: "message"; text: string; tone: LineTone; project?: string } & LineIds)
   // The operator's own message typed on the OTHER surface (Telegram), mirrored here so both
@@ -198,6 +200,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
 
   function emit(e: WebEvent): number {
     const id = ++lastId;
+    e.at ??= Date.now(); // stamped once, here: a replay and every listener see the same time
     replay.push({ id, e });
     if (replay.length > opts.engine.cfg.webFeedWindow) replay.splice(0, replay.length - opts.engine.cfg.webFeedWindow);
     for (const l of listeners) l(e, id);
