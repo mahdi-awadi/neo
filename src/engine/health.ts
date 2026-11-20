@@ -1,6 +1,12 @@
 // The engine's self-health check (ADR-0010): event-loop lag (timer drift), resident memory, and a
 // `SELECT 1` on the ledger, sampled on an interval. Each metric reports ONCE when it crosses its
 // threshold and once when it recovers — a degraded engine is announced, never repeated every minute.
+//
+// Event-loop lag is noisy on a busy shared host (swap, load): a lone late timer is not an outage. So lag
+// alone has damping: it alerts only after `lagSustainSamples` bad samples in a row, recovers only after
+// `lagRecoverSamples` good ones, sends at most one degraded alert per `lagAlertCooldownMs`, and counts the
+// spikes it did not send so the next message says "lag spiked 37× in 30m, max 27s". When isolated spikes
+// pile up without ever being sustained, one digest goes out per cooldown window (`lagDigestSpikes`).
 export interface HealthCfg {
   /** How often the daemon samples. 0 turns the check off. */
   everyMs: number;
@@ -8,6 +14,14 @@ export interface HealthCfg {
   lagWarnMs: number;
   /** Resident memory (MB) above which the engine is degraded. */
   rssWarnMb: number;
+  /** Lag samples over the limit IN A ROW before the first degraded alert. */
+  lagSustainSamples: number;
+  /** Lag samples back under the limit IN A ROW before the "recovered" message. */
+  lagRecoverSamples: number;
+  /** At most one degraded alert (or digest) per this many ms; the spikes it holds back are counted and folded into the next message. 0 = no cooldown. */
+  lagAlertCooldownMs: number;
+  /** This many unsent spikes inside one cooldown window send one digest, even if none was sustained. 0 = no digest. */
+  lagDigestSpikes: number;
 }
 
 export interface HealthMonitor {
@@ -15,7 +29,13 @@ export interface HealthMonitor {
   sample(s: { lagMs: number }): void;
 }
 
-type Metric = "lag" | "memory" | "ledger";
+type Metric = "memory" | "ledger";
+
+/** "12m" under two hours, else "3h". */
+function span(ms: number): string {
+  const m = Math.max(1, Math.round(ms / 60_000));
+  return m < 120 ? `${m}m` : `${Math.round(m / 60)}h`;
+}
 
 export function createHealthMonitor(d: {
   cfg: () => HealthCfg;
@@ -23,8 +43,58 @@ export function createHealthMonitor(d: {
   /** Throws when the ledger cannot be read. */
   dbPing: () => void;
   report: (text: string) => void;
+  /** The clock (ms); tests inject it. */
+  now?: () => number;
 }): HealthMonitor {
+  const now = d.now ?? Date.now;
+  const send = (text: string) => {
+    try {
+      d.report(text);
+    } catch {
+      // reporting is best-effort
+    }
+  };
   const degraded = new Set<Metric>();
+  // Lag damping state (see the header).
+  const lag = { over: 0, ok: 0, announced: false, lastSentAt: undefined as number | undefined, windowStart: now(), spikes: 0, max: 0 };
+  const foldText = (t: number) => ` — lag spiked ${lag.spikes}× in ${span(t - lag.windowStart)}, max ${(lag.max / 1000).toFixed(lag.max < 10_000 ? 1 : 0).replace(/\.0$/, "")}s`;
+  const sent = (t: number) => {
+    lag.lastSentAt = t;
+    lag.windowStart = t;
+    lag.spikes = 0;
+    lag.max = 0;
+  };
+  const lagSample = (lagMs: number, cfg: HealthCfg) => {
+    const t = now();
+    const cooled = lag.lastSentAt === undefined || t - lag.lastSentAt >= cfg.lagAlertCooldownMs;
+    if (lagMs > cfg.lagWarnMs) {
+      lag.over++;
+      lag.ok = 0;
+      lag.spikes++;
+      lag.max = Math.max(lag.max, lagMs);
+      if (lag.announced) return;
+      if (lag.over >= cfg.lagSustainSamples && cooled) {
+        send(`🩺 engine degraded — event-loop lag ${Math.round(lagMs)}ms (limit ${cfg.lagWarnMs}ms)${lag.spikes > lag.over ? foldText(t) : ""}`);
+        lag.announced = true;
+        sent(t);
+        return;
+      }
+    } else {
+      lag.ok++;
+      lag.over = 0;
+      if (lag.announced && lag.ok >= cfg.lagRecoverSamples) {
+        send(`🩺 engine event-loop lag recovered${lag.spikes > 0 ? foldText(t) : ""}`);
+        lag.announced = false;
+        sent(t);
+        return;
+      }
+    }
+    // Isolated spikes that never lasted: one digest per cooldown window, never one message each.
+    if (!lag.announced && cfg.lagDigestSpikes > 0 && lag.spikes >= cfg.lagDigestSpikes && cooled) {
+      send(`🩺 engine degraded — event-loop lag is spiking (limit ${cfg.lagWarnMs}ms)${foldText(t)}`);
+      sent(t);
+    }
+  };
   const note = (m: Metric, bad: string | undefined, label: string) => {
     if (bad && !degraded.has(m)) {
       degraded.add(m);
@@ -45,7 +115,7 @@ export function createHealthMonitor(d: {
   return {
     sample({ lagMs }) {
       const cfg = d.cfg();
-      note("lag", lagMs > cfg.lagWarnMs ? `event-loop lag ${Math.round(lagMs)}ms (limit ${cfg.lagWarnMs}ms)` : undefined, "event-loop lag");
+      lagSample(lagMs, cfg);
       let mb: number | undefined;
       try {
         mb = Math.round(d.rssBytes() / (1024 * 1024));

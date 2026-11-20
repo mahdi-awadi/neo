@@ -588,7 +588,31 @@ export const DEFAULT_TRACE: TraceCfg = { showRefs: "auto" };
 export const DEFAULT_FAULTS: FaultCfg = { dedupeMs: 15 * 60_000, maxAlertsPerHour: 6, companyHandoff: true, maxHandoffsPerHour: 3 };
 /** Shipped health thresholds (ADR-0010): sample each minute; 2 s of timer drift or 2 GB resident
  *  memory is degraded. */
-export const DEFAULT_HEALTH: HealthCfg = { everyMs: 60_000, lagWarnMs: 2_000, rssWarnMb: 2_048 };
+export const DEFAULT_HEALTH: HealthCfg = {
+  everyMs: 60_000,
+  lagWarnMs: 2_000,
+  rssWarnMb: 2_048,
+  // Lag damping (operator 2026-11-20, after 200+ degraded/recovered pairs): alert only on 3 bad samples in a
+  // row, recover on 3 good ones, one alert per 30 min, a digest after 10 unsent spikes.
+  lagSustainSamples: 3,
+  lagRecoverSamples: 3,
+  lagAlertCooldownMs: 30 * 60_000,
+  lagDigestSpikes: 10,
+};
+
+/** Config `health` from config.json: the three thresholds merge as given; each lag-damping knob is kept only when a valid whole number. */
+export function readHealthCfg(raw: unknown): HealthCfg {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_HEALTH;
+  return {
+    ...d,
+    ...(r as Partial<HealthCfg>),
+    lagSustainSamples: wholeAtLeast(r.lagSustainSamples, 1, d.lagSustainSamples),
+    lagRecoverSamples: wholeAtLeast(r.lagRecoverSamples, 1, d.lagRecoverSamples),
+    lagAlertCooldownMs: wholeAtLeast(r.lagAlertCooldownMs, 0, d.lagAlertCooldownMs),
+    lagDigestSpikes: wholeAtLeast(r.lagDigestSpikes, 0, d.lagDigestSpikes),
+  };
+}
 
 /** The shipped updater policy (ADR-0009). OPERATOR CHOICES: check daily, apply what is safe, HOLD a
  *  release whose notes flag a breaking change until `/updates apply <item>`. The SDK bump only ever
@@ -1040,7 +1064,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       timeouts: readUpdateTimeoutsCfg(fileCfg.updates?.timeouts),
     },
     faults: { ...DEFAULT_FAULTS, ...(fileCfg.faults ?? {}) },
-    health: { ...DEFAULT_HEALTH, ...(fileCfg.health ?? {}) },
+    health: readHealthCfg(fileCfg.health),
     sqliteBusyTimeoutMs: fileCfg.sqliteBusyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
   };
 }

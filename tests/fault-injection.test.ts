@@ -84,7 +84,7 @@ test("health timer: a late timer is measured as event-loop lag and reported once
   let pingFails = false;
   const stop = startHealthTimer(
     createHealthMonitor({
-      cfg: () => ({ everyMs: 1000, lagWarnMs: 500, rssWarnMb: 1e9 }),
+      cfg: () => ({ everyMs: 1000, lagWarnMs: 500, rssWarnMb: 1e9, lagSustainSamples: 1, lagRecoverSamples: 1, lagAlertCooldownMs: 0, lagDigestSpikes: 0 }),
       rssBytes: () => 1,
       dbPing: () => {
         if (pingFails) throw new Error("disk I/O error");

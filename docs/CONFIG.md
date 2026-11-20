@@ -673,6 +673,10 @@ company to investigate. Then the engine continues. Only a failure **at startup**
 | `health.everyMs` | `60000` | How often the daemon samples its health. `0` turns the check off. |
 | `health.lagWarnMs` | `2000` | Event-loop lag (how late the sample timer fired) above which the engine is degraded. |
 | `health.rssWarnMb` | `2048` | Resident memory (MB) above which the engine is degraded. |
+| `health.lagSustainSamples` | `3` | Lag samples over the limit in a row before the first "degraded" alert. A lone late timer sends nothing. |
+| `health.lagRecoverSamples` | `3` | Lag samples under the limit in a row before the "recovered" message. |
+| `health.lagAlertCooldownMs` | `1800000` (30 min) | At most one lag "degraded" alert (or digest) per this window. Spikes held back are counted and folded into the next message ("lag spiked 37× in 30m, max 27s"). `0` = no cooldown. |
+| `health.lagDigestSpikes` | `10` | This many unsent spikes inside one window send one digest even if no spike lasted. `0` = no digest. |
 | `sqliteBusyTimeoutMs` | `5000` | How long a SQLite store waits on a locked database before the write fails. All stores open in WAL mode. |
 
 The health check reports a metric once when it crosses its limit and once when it recovers. It

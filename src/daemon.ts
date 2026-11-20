@@ -1292,7 +1292,7 @@ async function main(): Promise<void> {
     }),
     cfg.health.everyMs,
   );
-  console.log(`  health    -> ${cfg.health.everyMs > 0 ? `every ${cfg.health.everyMs / 1000}s (lag ${cfg.health.lagWarnMs}ms · rss ${cfg.health.rssWarnMb}MB · ledger)` : "OFF"}; faults -> log + engine_fault + alert + company`);
+  console.log(`  health    -> ${cfg.health.everyMs > 0 ? `every ${cfg.health.everyMs / 1000}s (lag ${cfg.health.lagWarnMs}ms ×${cfg.health.lagSustainSamples}, 1 alert/${Math.round(cfg.health.lagAlertCooldownMs / 60_000)}m · rss ${cfg.health.rssWarnMb}MB · ledger)` : "OFF"}; faults -> log + engine_fault + alert + company`);
 }
 
 // Startup is the one place an error is an UNRECOVERABLE STATE (ADR-0010): the ledger cannot open or
