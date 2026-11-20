@@ -107,6 +107,7 @@ import { createDiskGuardStep } from "./engine/disk-guard-runtime";
 import { CRON_RESOLUTION_MS, heartbeatMs, nextTickDelayMs, runHeartbeatTick, type HeartbeatLoop } from "./engine/heartbeat";
 import { configureFaults, createFaultReporter, faults, installSafetyNet } from "./engine/fault";
 import { createHealthMonitor, startHealthTimer } from "./engine/health";
+import { describeHostLoad } from "./engine/host-load";
 import { startTelegram, createEscalationPoster, sendOperatorLine, projectTagPrefix, createOperatorApi, createPlanPoster, createPlanEditor, createDecisionPoster, attentionKeyboard, createTidyCardPoster } from "./frontends/telegram";
 import { startWeb, type WebAppDeps } from "./frontends/web";
 import { createOperatorBus } from "./engine/operator-bus";
@@ -1285,6 +1286,7 @@ async function main(): Promise<void> {
       cfg: () => cfg.health,
       rssBytes: () => process.memoryUsage.rss(),
       dbPing: () => ledger.ping(),
+      context: describeHostLoad(),
       report: (text) => {
         console.error(`[health] ${text}`);
         alertOperator(text);

@@ -45,6 +45,8 @@ export function createHealthMonitor(d: {
   report: (text: string) => void;
   /** The clock (ms); tests inject it. */
   now?: () => number;
+  /** A short note on the host (load, CPU steal, swap), read at every sample and added to lag alerts, so the operator can tell a starved host from a blocked engine. Never throws. */
+  context?: () => string;
 }): HealthMonitor {
   const now = d.now ?? Date.now;
   const send = (text: string) => {
@@ -66,6 +68,13 @@ export function createHealthMonitor(d: {
   };
   const lagSample = (lagMs: number, cfg: HealthCfg) => {
     const t = now();
+    let ctx = "";
+    try {
+      ctx = d.context?.() ?? "";
+    } catch {
+      ctx = "";
+    }
+    const note = ctx ? `\n${ctx}` : "";
     const cooled = lag.lastSentAt === undefined || t - lag.lastSentAt >= cfg.lagAlertCooldownMs;
     if (lagMs > cfg.lagWarnMs) {
       lag.over++;
@@ -74,7 +83,7 @@ export function createHealthMonitor(d: {
       lag.max = Math.max(lag.max, lagMs);
       if (lag.announced) return;
       if (lag.over >= cfg.lagSustainSamples && cooled) {
-        send(`🩺 engine degraded — event-loop lag ${Math.round(lagMs)}ms (limit ${cfg.lagWarnMs}ms)${lag.spikes > lag.over ? foldText(t) : ""}`);
+        send(`🩺 engine degraded — event-loop lag ${Math.round(lagMs)}ms (limit ${cfg.lagWarnMs}ms)${lag.spikes > lag.over ? foldText(t) : ""}${note}`);
         lag.announced = true;
         sent(t);
         return;
@@ -91,7 +100,7 @@ export function createHealthMonitor(d: {
     }
     // Isolated spikes that never lasted: one digest per cooldown window, never one message each.
     if (!lag.announced && cfg.lagDigestSpikes > 0 && lag.spikes >= cfg.lagDigestSpikes && cooled) {
-      send(`🩺 engine degraded — event-loop lag is spiking (limit ${cfg.lagWarnMs}ms)${foldText(t)}`);
+      send(`🩺 engine degraded — event-loop lag is spiking (limit ${cfg.lagWarnMs}ms)${foldText(t)}${note}`);
       sent(t);
     }
   };

@@ -6,6 +6,21 @@ eticket-v3; local edits/tests/commits only in this task. See `docs/release-polic
 Do not push, trigger/retry workflows, publish artifacts, deploy or alter remote CI configuration on the
 strength of an old handoff or automatic main-release workflow. Preserve work and safe migration handling.
 
+# HANDOFF — 2026-11-20: event-loop lag alerts are damped (200+ degraded/recovered messages)
+
+Bug: the operator got 200+ "🩺 engine degraded — event-loop lag 27081ms" / "recovered" messages. `createHealthMonitor`
+(`src/engine/health.ts`) sent one message per change of a single sample, so one late timer a minute made a pair. /var/log/neo.log
+holds 245 degraded lines, almost all a single bad sample followed by a good one (lag 2.9-27 s). Fix (lag only; memory and ledger
+unchanged): alert after `health.lagSustainSamples` (3) bad samples in a row; recover after `lagRecoverSamples` (3) good ones; one
+degraded alert per `lagAlertCooldownMs` (30 min); spikes held back are counted and folded into the next message ("lag spiked 37× in
+30m, max 27s"); `lagDigestSpikes` (10) unsent spikes in one window send one digest. A recovery always follows an alert.
+Lag alerts also carry a host line (`src/engine/host-load.ts`: load, CPU steal since the last sample, swap use).
+Cause of the lag itself (evidence, not a single blocking call): the VM is starved. `vmstat` showed 70% CPU steal, load average
+40-70 on 8 cores, swap 100% full (the daemon alone has 267 MB swapped out); two orphan `bun test` runs from deleted worktrees
+(pids 520395, 789379, running over a day) burn ~40% CPU each. The log has no timestamps, so the individual spikes could not be tied to
+one engine call; spawnSync git reads (5 s bound) and bun:sqlite busy waits (5 s, ledger.db is 538 MB; 2 SQLITE_BUSY crashes in the log)
+block the loop and can add to a starved host. The new host line will show which one it is. Built on `dev`, not live: needs an operator reload (ADR-0054).
+
 # HANDOFF — 2026-11-18: the console can close a waiting question (todo #1436)
 
 Bug: the operator could not remove items from the Queue tab. "Waiting on someone" listed every open decision with no

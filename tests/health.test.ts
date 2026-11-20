@@ -139,3 +139,13 @@ test("a lag run that has reached the limit never alerts twice without a recovery
   feed(x, Array(200).fill(9_000));
   expect(x.out.filter((t) => t.includes("degraded"))).toHaveLength(1);
 });
+
+test("lag alerts carry the host note; a throwing note changes nothing", () => {
+  const out: string[] = [];
+  const m = createHealthMonitor({ cfg: () => CFG, rssBytes: () => 1, dbPing: () => {}, report: (t) => void out.push(t), context: () => "host: load 70.9 · CPU steal 70%" });
+  m.sample({ lagMs: 9_000 });
+  expect(out[0]).toContain("host: load 70.9 · CPU steal 70%");
+  const m2 = createHealthMonitor({ cfg: () => CFG, rssBytes: () => 1, dbPing: () => {}, report: (t) => void out.push(t), context: () => { throw new Error("x"); } });
+  m2.sample({ lagMs: 9_000 });
+  expect(out[1]).toContain("event-loop lag 9000ms");
+});
