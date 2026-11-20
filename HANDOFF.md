@@ -49,7 +49,7 @@ made 4,244 Opus calls with 229 compactions and used 606.8M tokens. It wrote noth
 `neo-sec-gitleaks-*` (their PID 1 is `sleep infinity`, with no init). They use no CPU. A recreate with an init clears
 them; that needs the operator's yes.
 
-Focused checks on `ef654de`: not finished when this entry was written.
+Focused checks on the source of `ef654de` (20 Nov 16:48 to 17:04 UTC, one process at a time, under the CPU limit): `bunx tsc --noEmit` exit 0; 59 test files passed with 1,087 tests and 0 failures. The files: the boot path (`best-of-n-boot`, `boot-reason`, `daemon-*`, `health`, `host-load`, `config`, `queue-main-workspace`) and the changed modules (`best-of-n`, `direct-meter`, `dispatch*`, `fault-injection`, `golden*`, `launch-probes`, `main-check-executor`, `main-workspace-compose`, `parallel-cfg`, `playwright-launch`, `queue-liveness`, `size-guard`, `todo-queue*`, `usage-*`, `spend*`, `launch-admission*`). The other 559 test files did not run on this head.
 
 # HANDOFF — 2026-11-20: event-loop lag alerts are damped (200+ degraded/recovered messages)
 
