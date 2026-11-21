@@ -42,3 +42,13 @@ record it in an ADR.
 
 - Planning and review cost more per task (max effort on Opus); config `planner` turns it down.
 - Restart-gated: the preamble and the subagent reach workers started by the new daemon.
+
+## Amendment 2026-11-20 (operator: no scope or test inflation)
+
+Rules 2 and 3 in `src/engine/standing-rules.ts` are narrower. "Rich, ambitious plans" became: plan only what the
+order asks, completely (goal, acceptance criteria, real edge cases). Extras are follow-ups and are not built. The
+spec stays near 150 lines with at most 10 acceptance criteria. "Well tested" became: tests cover the behaviour
+you change. The lead writes no code, checks the implementer's diff and reported tests, and does not rerun them;
+only the tests near the change run. The planner stays the strongest model (config `planner`; the tracked default
+in `src/config.ts` is unchanged). Rules 1, 4 and 5 (finish non-stop, production-grade code, best technology in an
+ADR) are unchanged.

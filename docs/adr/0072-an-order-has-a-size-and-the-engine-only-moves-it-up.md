@@ -168,3 +168,8 @@ Fixes from the final review (one line each):
   files pass the standard limit; a big run gets a guard with no opinion that measures its end for the record
   (`size_measured`, size big); a run moved to big that ends with its plan waiting adds `PLAN_WAITS_TEXT` to its
   result (AC 13).
+
+## Amendment 2026-11-20
+
+A big order plans only what the order asks, with one planner review and tests for the changed behaviour only
+(see the amendment in ADR-0063). Size decides which phases run; it does not widen the scope of the plan.

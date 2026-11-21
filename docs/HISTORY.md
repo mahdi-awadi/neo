@@ -1817,3 +1817,29 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
 - **Proof** (T15). `tests/tester-planted-defect.test.ts` (scripted tester) fails the planted a2 defect only. The live
   probe `tests/sdk-live/tester-planted-defect.live.test.ts` runs the real tester. It is skipped unless `NEO_LIVE=1`
   and is ready for one manual run. Cards: `docs/tools/acceptance.md` (candidate). Metrics: `docs/metrics.md`.
+
+## 2026-11-20 — Lag alerts are damped and show the host, console rows get a time, big-order briefs are narrower
+
+- **Lag alerts** (`74c26dc`, `ef654de`). An event-loop lag alert now needs the lag to last (sustain window) and
+  to clear (recover window). There is one alert per cooldown. Spikes held back are counted and added to the next
+  message. A chronic flapper gets one digest. The knobs are under `health.*` in `docs/CONFIG.md`. Each alert also
+  carries a host line from `src/engine/host-load.ts` (load, CPU steal since the last sample, swap use), so a
+  starved host is not mistaken for a blocked engine. Built on `dev`; it goes live at the next operator reload.
+- **Console time** (`196a40d`). `src/frontends/web/time-format.ts` is the one timestamp rule: the time for today,
+  the date and time for an older day, the year too for another year. "Today" is the viewer's own day. Digits stay
+  Latin, and the caller wraps the result as an LTR isolate. Every feed event now carries `at`, the time the engine
+  emitted it (`emit()` in `src/engine/web-channel.ts`, stamped once), so a replay shows the same time.
+  Not yet committed, in the working tree: `stampHtml` renders each feed row's time as a `<time class="ts">` with
+  an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN catalogues). Loop last-fire,
+  history hits, thread messages and the todo detail use the same `stamp()` instead of the plain clock.
+- **Big-order briefs** (`b4270f0`, operator, 2026-11-20: no scope or test inflation). In `src/engine/standing-rules.ts`
+  the plan rule now says: plan only what the order asks (goal, acceptance criteria, real edge cases); extras are
+  follow-ups; keep the spec near 150 lines with at most 10 acceptance criteria. The quality rule is "production-grade;
+  tests cover the behaviour you change". The lead writes no code (the `implementer` does), checks its diff and its
+  reported tests, and does not rerun them. Run only the tests near the change, never the full suite. See the
+  amendments in ADR-0063 and ADR-0072. The commit message also names planner effort `high` and a Sonnet default and
+  big lead. The tracked defaults in `src/config.ts` are unchanged (`planner` is still `opus`/`max`); such a change
+  would be in the local `config.json`, which is not tracked.
+- **In progress, not documented as a feature yet.** The PWA share target (`share.ts`, `isShareTarget` in
+  `sw-rules.ts`, the worker's `/share` handling) is in the working tree. The manifest `share_target` and the
+  server `POST /share` fallback, which `tests/console-pwa.test.ts` already expects, are not in `src/` yet.
