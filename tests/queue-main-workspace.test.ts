@@ -599,3 +599,15 @@ test('Q.4: a hold that arrives while the siblings prepare is read again: no atte
  expect(f.controller.preparing(t!.id)).toBe(false);expect(f.controller.preparing(sib!.id)).toBe(false);
  }finally{q.cleanup();}
 });
+
+test('a todo that first ran as a side lane (order in a neo-lanes worktree) and was moved to the main lane is not unsupported', () => {
+  const l = openLedger(':memory:');
+  const t = l.addTodo({project:'p',folder:'/p',brief:'x',workClass:'background',createdBy:'company'},1);
+  l.recordOrder({id:'side',folder:'/tmp/neo-lanes/p-side-1',task:'x',source:'neo',chatId:1,createdAt:2});
+  l.updateTodo(t.id,{status:'queued',orderId:'side',startedAt:2});
+  expect(l.mainTodoOrigin(t.id)).toBe('canonical');
+  const u = l.addTodo({project:'p',folder:'/p',brief:'y',workClass:'background',createdBy:'company'},1);
+  l.recordOrder({id:'other',folder:'/elsewhere',task:'y',source:'neo',chatId:1,createdAt:2});
+  l.updateTodo(u.id,{status:'queued',orderId:'other',startedAt:2});
+  expect(l.mainTodoOrigin(u.id)).toBe('unknown');
+});

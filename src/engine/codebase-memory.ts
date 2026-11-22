@@ -58,6 +58,16 @@ export function gitHead(folder: string, timeoutMs: number = engineTimeouts().rev
 /** Newline-delimited JSON-RPC 2.0 op timeouts. */
 export const CM_LIST_TIMEOUT_MS_DEFAULT = 15_000;
 export const CM_INDEX_TIMEOUT_MS_DEFAULT = 0; // 0 = no limit
+/** How long a dispatch waits for the index before it starts without it (22 Nov: eticket-v3 sat "preparing" for 10 h). */
+export const CM_DISPATCH_WAIT_MS_DEFAULT = 120_000;
+
+/** `p`, or `{}` once `ms` have passed. `p` itself keeps running and its in-flight entry stays until it ends. */
+function boundedWait(p: Promise<IndexResult>, ms: number, onGiveUp: () => void): Promise<IndexResult> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { onGiveUp(); resolve({}); }, ms);
+    void p.then((r) => { clearTimeout(timer); resolve(r); }, () => { clearTimeout(timer); resolve({}); });
+  });
+}
 
 /** Canonicalise a folder path for comparison/caching (symlink- and trailing-slash-insensitive). */
 function canonical(folder: string): string {
@@ -76,8 +86,9 @@ function canonical(folder: string): string {
  *  dispatch until a restart. */
 export function makeIndexer(
   client: CodebaseMemoryClient,
-  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined } = {},
+  opts: { log?: (msg: string) => void; store?: IndexStore; fingerprint?: (folder: string) => string | undefined; waitMs?: number } = {},
 ): CodebaseMemoryIndexer {
+  const waitMs = opts.waitMs ?? CM_DISPATCH_WAIT_MS_DEFAULT;
   const log = opts.log ?? (() => {});
   const memory = new Map<string, string>();
   const store: IndexStore = opts.store ?? { get: (f) => memory.get(f), set: (f, v) => void memory.set(f, v) };
@@ -111,11 +122,12 @@ export function makeIndexer(
   return {
     ensureIndexed(folder, onFirstIndex) {
       const path = canonical(folder);
-      const running = inFlight.get(path);
-      if (running) return running;
-      const p = run(path, onFirstIndex).finally(() => inFlight.delete(path));
-      inFlight.set(path, p);
-      return p;
+      let p = inFlight.get(path);
+      if (!p) {
+        p = run(path, onFirstIndex).finally(() => inFlight.delete(path));
+        inFlight.set(path, p);
+      }
+      return waitMs > 0 ? boundedWait(p, waitMs, () => log(`codebase-memory: ${path} still indexing after ${waitMs} ms — the dispatch goes on without it`)) : p;
     },
   };
 }

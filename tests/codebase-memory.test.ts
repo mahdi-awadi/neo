@@ -151,3 +151,25 @@ test("matching is trailing-slash insensitive", async () => {
   expect(await ix.ensureIndexed(d)).toEqual({ project: "p" });
   expect(calls.index).toEqual([]);
 });
+
+test("a hung index never holds a dispatch: ensureIndexed gives up waiting after waitMs, the index goes on, one run is shared", async () => {
+  const d = dir();
+  const { client, calls } = mockClient([], { indexMs: 300 });
+  const ix = makeIndexer(client, { store: memStore(), fingerprint: () => "sha1", waitMs: 40 });
+  const t0 = Date.now();
+  expect(await ix.ensureIndexed(d)).toEqual({});
+  expect(Date.now() - t0).toBeLessThan(250);
+  expect(await ix.ensureIndexed(d)).toEqual({}); // the same run, not a second index
+  expect(calls.index).toHaveLength(1);
+  await new Promise((r) => setTimeout(r, 400));
+  expect((await ix.ensureIndexed(d)).project).toBeDefined(); // finished in the background: the next dispatch gets it
+});
+
+test("a hung first-index notice (a stuck chat send) never holds a dispatch either", async () => {
+  const d = dir();
+  const { client } = mockClient([]);
+  const ix = makeIndexer(client, { store: memStore(), fingerprint: () => "sha1", waitMs: 40 });
+  const t0 = Date.now();
+  expect(await ix.ensureIndexed(d, () => new Promise<void>(() => {}))).toEqual({});
+  expect(Date.now() - t0).toBeLessThan(250);
+});

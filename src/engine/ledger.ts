@@ -2988,7 +2988,9 @@ export function openLedger(
       if (ledger.mainWorkspaceForTodo(todoId)) return 'worktree';
       const rows=db.query(`WITH RECURSIVE chain AS (SELECT id,continuation_of,folder,order_id,started_at FROM project_todos WHERE id=? UNION ALL SELECT p.id,p.continuation_of,p.folder,p.order_id,p.started_at FROM project_todos p JOIN chain c ON p.id=c.continuation_of) SELECT c.started_at,c.order_id,o.folder AS order_folder,c.folder FROM chain c LEFT JOIN orders o ON o.id=c.order_id WHERE c.started_at IS NOT NULL OR c.order_id IS NOT NULL`).all(todoId) as Array<{started_at:number|null;order_id:string|null;order_folder:string|null;folder:string}>;
       if (!rows.length) return 'fresh';
-      return rows.every(r=>r.order_id && r.order_folder===r.folder) ? 'canonical' : 'unknown';
+      // A side lane runs in a `neo-lanes` worktree; when it is sized up and moved to the main lane its earlier
+      // order still names that worktree. That is an ordinary canonical retry, not an unknown state (22 Nov, waselni #1459).
+      return rows.every(r=>r.order_id && (r.order_folder===r.folder || r.order_folder?.includes('/neo-lanes/'))) ? 'canonical' : 'unknown';
     },
     hasNonterminalWorkspacePlan(rootTodoId) {
       return !!db.query(`SELECT 1 FROM plans p WHERE p.status NOT IN ('done','abandoned') AND p.order_id IN (SELECT id FROM orders WHERE finalization_workspace_root=?) LIMIT 1`).get(rootTodoId);

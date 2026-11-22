@@ -345,7 +345,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       : canStartSide(
       {
         sideRunning: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy !== "customer").length,
-        hostRunning: q.mainWorkspace?.hostRuns() ?? ledger.listTodos({ statuses: ["running"] }).length,
+        hostRunning: ledger.listTodos({ statuses: ["running"] }).length, // the todos that run, never idle or waiting sessions (22 Nov: 5 phantom runs)
         codex: deps.providers?.ownWork === "codex",
         kind,
         hold: holdReason(deps, workClass, now()),
@@ -386,7 +386,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         ...customerHostFacts(folder, deps),
         gitRepo: git(folder, ["rev-parse", "--git-dir"]) !== undefined,
         running: ledger.listTodos({ folder, statuses: ["running"], lane: "side" }).filter((x) => x.createdBy === "customer").length,
-        hostRunning: q.mainWorkspace?.hostRuns() ?? ledger.listTodos({ statuses: ["running"] }).length,
+        hostRunning: ledger.listTodos({ statuses: ["running"] }).length, // the todos that run, never idle or waiting sessions (22 Nov: 5 phantom runs)
         hold: heldConflictTodo(folder) !== undefined ? "session writer conflict" : holdReason(deps, workClass, now()),
       },
       deps.customerSessions ?? DEFAULT_CUSTOMER_SESSIONS_CFG,
