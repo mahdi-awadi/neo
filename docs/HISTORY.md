@@ -1829,9 +1829,10 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   the date and time for an older day, the year too for another year. "Today" is the viewer's own day. Digits stay
   Latin, and the caller wraps the result as an LTR isolate. Every feed event now carries `at`, the time the engine
   emitted it (`emit()` in `src/engine/web-channel.ts`, stamped once), so a replay shows the same time.
-  Not yet committed, in the working tree: `stampHtml` renders each feed row's time as a `<time class="ts">` with
-  an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN catalogues). Loop last-fire,
-  history hits, thread messages and the todo detail use the same `stamp()` instead of the plain clock.
+  Not yet committed, in the working tree (22 Nov): `stampHtml` renders each feed row's time as a
+  `<time class="ts">` with an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN
+  catalogues; the `.ts` style is in `index.html`). `feedMsg` appends it, and a stream event passes its own `at`.
+  Loop last-fire, history hits, thread messages and the todo detail use the same `stamp()` instead of the plain clock.
 - **Big-order briefs** (`b4270f0`, operator, 2026-11-20: no scope or test inflation). In `src/engine/standing-rules.ts`
   the plan rule now says: plan only what the order asks (goal, acceptance criteria, real edge cases); extras are
   follow-ups; keep the spec near 150 lines with at most 10 acceptance criteria. The quality rule is "production-grade;
@@ -1840,6 +1841,24 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   amendments in ADR-0063 and ADR-0072. The commit message also names planner effort `high` and a Sonnet default and
   big lead. The tracked defaults in `src/config.ts` are unchanged (`planner` is still `opus`/`max`); such a change
   would be in the local `config.json`, which is not tracked.
-- **In progress, not documented as a feature yet.** The PWA share target (`share.ts`, `isShareTarget` in
-  `sw-rules.ts`, the worker's `/share` handling) is in the working tree. The manifest `share_target` and the
-  server `POST /share` fallback, which `tests/console-pwa.test.ts` already expects, are not in `src/` yet.
+- **PWA share target, in progress** (working tree, 22 Nov; ADR-0022 has no addendum yet). The service worker
+  takes a same-origin `POST /share` (`isShareTarget` in `src/frontends/web/sw-rules.ts`). `stashShare` in the new
+  `src/frontends/web/share.ts` parks the title, text, URL and files in the device cache `neo-share-v1` (one share at
+  a time, kept for one hour), and the worker answers 303 to `/?share=1` (`failed` if the stash fails). `takeShare`
+  reads it once. Not done yet: the manifest `share_target`, the server `POST /share` fallback (303 to
+  `/?share=unsupported`, reads no body) and the page code that calls `takeShare` and stages the files through
+  `/upload`. `tests/console-pwa.test.ts` already expects the manifest and the fallback, so it fails until they exist.
+  Do not call this a feature until they are in.
+
+## 2026-11-22 — Queue and index fixes (`1c82324`; waselni #1459, eticket-v3 #1439)
+
+- **Side todo moved to the main lane.** `mainTodoOrigin` in `src/engine/ledger.ts` returned `unknown` for a todo
+  whose earlier order ran in a `neo-lanes` worktree, so the main lane refused it as unsupported. A folder under
+  `/neo-lanes/` now counts as canonical, and the retry goes on.
+- **Host cap counts running todos only.** `src/engine/todo-queue.ts` no longer reads `mainWorkspace.hostRuns()`
+  for `hostRunning`. It counts todos with status `running`, so idle or waiting sessions (5 phantom runs on 22 Nov)
+  do not fill `lanes.maxDispatchesHost`.
+- **A hung index no longer holds a dispatch.** `ensureIndexed` waits at most 120 s, then the dispatch starts
+  without the index (eticket-v3 had sat "preparing" for 10 h). See the amendment in ADR-0028.
+- Tests: `tests/queue-main-workspace.test.ts`, `tests/codebase-memory.test.ts`. Built on `dev`; live only after
+  the next operator reload (ADR-0054).

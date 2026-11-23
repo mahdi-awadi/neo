@@ -65,3 +65,13 @@ operator saw the same on every project.
   about 36 s, before the stall clock starts.
 - The preamble shrank by about 700 characters; the name line is about 520.
 - Restart-gated: the running daemon keeps the old once-per-lifetime cache until it restarts.
+
+## Amendment 2026-11-22 (a hung index no longer holds a dispatch)
+
+On 22 Nov an eticket-v3 dispatch stayed "preparing" for 10 hours because `ensureIndexed` waited for an
+index run that did not end. Now the dispatch waits for the index at most `CM_DISPATCH_WAIT_MS_DEFAULT`
+(120 s, `src/engine/codebase-memory.ts`; the `waitMs` option of `makeIndexer`, 0 = wait without limit).
+After that the engine logs "still indexing … the dispatch goes on without it" and the dispatch starts with
+no index name. The index run itself keeps going and stays in the in-flight map until it ends, so a second
+dispatch to the same folder joins that run and does not start another. The wait is a code default; it is not
+yet in `config.json`.
