@@ -1829,10 +1829,14 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   the date and time for an older day, the year too for another year. "Today" is the viewer's own day. Digits stay
   Latin, and the caller wraps the result as an LTR isolate. Every feed event now carries `at`, the time the engine
   emitted it (`emit()` in `src/engine/web-channel.ts`, stamped once), so a replay shows the same time.
-  Not yet committed, in the working tree (22 Nov): `stampHtml` renders each feed row's time as a
+  Not yet committed, in the working tree (22 Nov, still so on 24 Nov): `stampHtml` renders each feed row's time as a
   `<time class="ts">` with an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN
-  catalogues; the `.ts` style is in `index.html`). `feedMsg` appends it, and a stream event passes its own `at`.
+  catalogues; the `.ts` style is in `index.html`). `feedMsg` appends it, and a stream event passes its own `at`
+  (an event from an older daemon has no `at`, so the page uses its own clock). The `/attention` list, the
+  escalation card and the file row show the stamp too.
   Loop last-fire, history hits, thread messages and the todo detail use the same `stamp()` instead of the plain clock.
+  Tests: `tests/console-time-format.test.ts` (`stampHtml`), `tests/console-i18n.test.ts` (every feed row ends with a
+  stamp).
 - **Big-order briefs** (`b4270f0`, operator, 2026-11-20: no scope or test inflation). In `src/engine/standing-rules.ts`
   the plan rule now says: plan only what the order asks (goal, acceptance criteria, real edge cases); extras are
   follow-ups; keep the spec near 150 lines with at most 10 acceptance criteria. The quality rule is "production-grade;
@@ -1847,8 +1851,9 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   a time, kept for one hour), and the worker answers 303 to `/?share=1` (`failed` if the stash fails). `takeShare`
   reads it once. Not done yet: the manifest `share_target`, the server `POST /share` fallback (303 to
   `/?share=unsupported`, reads no body) and the page code that calls `takeShare` and stages the files through
-  `/upload`. `tests/console-pwa.test.ts` already expects the manifest and the fallback, so it fails until they exist.
-  Do not call this a feature until they are in.
+  `/upload`. `tests/console-pwa.test.ts` already expects the manifest and the fallback: on 24 Nov its 2 share tests
+  fail and the other 14 pass. `tests/console-share.test.ts` (9 tests) covers the stash. The `sw-rules.ts` header
+  now says the share target is the one POST the worker takes. Do not call this a feature until they are in.
 
 ## 2026-11-22 — Queue and index fixes (`1c82324`; waselni #1459, eticket-v3 #1439)
 
