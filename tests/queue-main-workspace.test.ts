@@ -201,16 +201,16 @@ test('canonical registry association deduplicates ownership and stale release ca
  expect(f.controller.bindCanonical(a,'missing')).toBe(false);
  const order={id:'opened',folder:'/p',task:'work',source:'neo' as const,chatId:1,createdAt:1};f.registry.add(order);f.ledger.recordOrder(order);
  expect(f.controller.bindCanonical(a,'opened')).toBe(true);expect(f.controller.releaseCanonical(a)).toBe(true);
- expect(f.controller.claimCanonical('/q',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+ expect(f.controller.claimCanonical('/q',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
  f.registry.remove('opened');const b=f.controller.claimCanonical('/p',{...clear,hostCap:1});if('wait'in b)throw Error(b.wait);
  expect(f.controller.releaseCanonical(a)).toBe(false);expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'canonical_pool_active'});
  expect(f.controller.releaseCanonical(b)).toBe(true);
 });
-test('registry side/customer/provider owners count against the same host cap',()=>{
+test('registry side/customer/provider owners count against the host cap for todos, never for the operator\'s own opens',()=>{
  const f=controllerFixture();f.hostCap(1);
  f.registry.add({id:'side',folder:'/side/path',task:'work',source:'customer',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/other',customer:true} as never});
  expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});
- expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+ expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
 });
 
 import {makeMainWorkspaceRuntime} from '../src/engine/main-workspace-runtime';
@@ -299,7 +299,7 @@ test('side customer and independent PR review occupy the host but leave the main
 });
 test('side host ownership still enforces capacity for main claims and canonical opens',()=>{
  const f=controllerFixture();f.slots(1);f.hostCap(1);f.registry.add({id:'side-cap',folder:'/side/path',task:'read',source:'neo',chatId:1,createdAt:1},1,{lane:{kind:'read-only',projectFolder:'/p',todoId:999} as never});
- expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toEqual({wait:'host_capacity'});
+ expect(f.controller.claim(f.todo(),clear,()=>clear)).toEqual({wait:'host_capacity'});expect(f.controller.claimCanonical('/p',{...clear,hostCap:1})).toHaveProperty('kind','canonical-open');
 });
 
 test('durable side finalization and customer rows retain host-only classification after registry removal',()=>{

@@ -3880,7 +3880,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           laneGuide + " " + SIZE_GUIDE + (hub ? " " + WORK_KIND_GUIDE + " " + ACCEPTANCE_GUIDE : ""),
         {
           project: z.string().describe('project folder name under the operator\'s project root, e.g. "eticket-v3"'),
-          task: z.string().describe("a clear, self-contained brief/prompt for that project to execute"),
+          task: z.string().describe("the operator's own words, kept as they wrote them when they are clear; add only what the project cannot know (a resolved reference, an attached file path). Never invent parameters, steps or limits the operator did not give."),
           team: z
             .enum(["frontend-backend"])
             .optional()

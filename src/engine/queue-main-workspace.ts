@@ -124,7 +124,6 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
     if(e.binding?registry.get(e.binding.session.id)!==e.binding.session:e.resume&&(registry.get(e.resume.id)!==e.resume||e.resume.status!=='idle'))return {wait:'stale_resume_session'};
     const current=owners(claim);
     if([...current.values()].some(o=>o.main&&o.folder===claim.folder))return {wait:'canonical_pool_active'};
-    if(current.size>=f.hostCap)return {wait:'host_capacity'};
   }
   function facts(todo:TodoRow,holds:QueueAdmissionFacts,exclude?:MainClaim) {
     const all=[...owners(exclude).values()], project=all.filter(o=>o.main&&o.folder===todo.folder);
@@ -213,7 +212,7 @@ export function createQueueMainWorkspace(deps:QueueMainWorkspaceDeps):QueueMainW
         if(root===folder&&s!==resume)return {wait:'canonical_session'};
       }
       if([...current.values()].some(o=>o.main&&o.folder===folder))return {wait:'canonical_pool_active'};
-      if(current.size>=holds.hostCap)return {wait:'host_capacity'};
+      // The operator's own message is never held by the host cap: it counts todo runs, not a person (22-24 Nov).
       const claim:CanonicalOpenClaim=Object.freeze({kind:'canonical-open',token:randomUUID(),folder});
       claims.set(claim.token,{kind:'canonical-open',claim,resume,holds:{...holds}});return claim;
     },
