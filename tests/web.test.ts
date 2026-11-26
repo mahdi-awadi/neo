@@ -460,6 +460,9 @@ test("POST /api/todo accepts retry; an unknown action is a 400", async () => {
   expect(r.status).toBe(200);
   expect(((await r.json()) as { text: string }).text).not.toContain("required");
   expect((await post({ action: "explode", id: 1 })).status).toBe(400);
+  // The Queue tab's "Clear waiting" sends clear + project to the same /todo command.
+  expect((await post({ action: "clear", project: "nowhere" })).status).toBe(200); // not the 400 an unknown action gets
+  expect((await post({ action: "clear" })).status).toBe(400); // a project is required
 });
 
 // ADR-0038: the operator closes a thread from the console — behind the admin session.

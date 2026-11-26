@@ -714,6 +714,16 @@ function renderTodos(): void {
     pr.textContent = tx(paused ? "queue.resume" : "queue.pause");
     pr.onclick = () => void todoAct(paused ? "resume" : "pause", p, pr);
     card.appendChild(pr);
+    // Clear: every waiting (queued or retry) todo of the project, the same /todo clear the chat command runs.
+    if (by[p]!.some((x) => x.status === "queued" || x.status === "retry")) {
+      const cl = document.createElement("button");
+      cl.className = "chip no";
+      cl.textContent = tx("queue.clear");
+      cl.onclick = () => {
+        if (confirm(tx("queue.confirmClear", { project: p }))) void todoAct("clear", p, cl);
+      };
+      card.appendChild(cl);
+    }
     // Main-lane rows first, then the project's side lanes (ADR-0057) under their own heading.
     const rows: Any[] = by[p]!;
     rows.sort((a, b) => Number(a.lane === "side") - Number(b.lane === "side"));

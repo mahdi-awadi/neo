@@ -199,6 +199,8 @@
     "moveUp": "move up",
     "cancel": "Cancel",
     "confirmCancel": "Cancel #{{id}}?",
+    "clear": "Clear waiting",
+    "confirmClear": "Cancel every waiting todo of {{project}}? (a running one is not touched)",
     "retry": "Retry",
     "retryWait": "↻ retry {{n}} · in {{age}}",
     "failed": "✗ failed",
