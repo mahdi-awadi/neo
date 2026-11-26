@@ -518,6 +518,20 @@ test("/todo parsing: verbs ignore case, ids are plain digits (optional #), extra
   expect(ledger.todoById(2)?.result).toBe("cancelled: duplicate of the first"); // plan v2 R.5
 });
 
+test("/todo clear: a whole project's waiting todos, or the chosen ids; a running todo is never cleared", async () => {
+  const { queue, deps, ledger, registry } = setup();
+  for (const b of ["run", "a", "b", "c"]) await queue.submit({ project: "eticket-v3", brief: b, workClass: "interactive" }, deps, 1);
+  const cmd = (t: string) => handleCommand(t, 1, { registry, ledger, trust: deps.trust, todo: queue })!.text;
+  expect(ledger.todoById(1)?.status).toBe("running");
+  expect(cmd("/todo clear")).toContain("Usage");
+  expect(cmd("/todo clear 1")).toContain("Nothing to clear"); // running: left alone
+  expect(cmd("/todo clear 2 9")).toContain("cleared 1: #2");
+  expect(ledger.todoById(2)?.status).toBe("cancelled");
+  expect(cmd("/todo clear eticket-v3")).toContain("cleared 2: #3 #4");
+  expect(ledger.todoById(1)?.status).toBe("running");
+  expect(cmd("/todo clear eticket-v3")).toContain("No waiting todos");
+});
+
 // ADR-0021: a todo handed off at a safe checkpoint is not finished — its continuation goes to the
 // head of the project's queue and starts at once, from the handoff note.
 test("a checkpoint continuation becomes the next todo at the head of the queue and starts", async () => {

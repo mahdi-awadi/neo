@@ -288,9 +288,9 @@ const COMMANDS: Command[] = [
   {
     name: "todo",
     aliases: ["todos", "queue"],
-    usage: "/todo [<project>] · /todo cancel|up|retry <id> · /todo pause|resume <project>",
-    summary: "per-project todo queues: list, cancel, move up, retry a failed todo, pause, resume",
-    run: ({ deps, args }) => ({ text: todoCommand(args.trim(), deps.todo) }),
+    usage: "/todo [<project>] · /todo cancel|up|retry <id> · /todo clear <project>|<id> <id>… · /todo pause|resume <project>",
+    summary: "per-project todo queues: list, cancel, clear a project or chosen todos, move up, retry a failed todo, pause, resume",
+    run: ({ deps, args }) => ({ text: todoCommand(args.trim(), deps.todo, deps.ledger) }),
   },
   {
     name: "verify",
@@ -590,14 +590,27 @@ export function killProject(id: string, chatId: number, deps: CommandDeps): Comm
   return renderList(deps, now, chatId);
 }
 
-const TODO_USAGE = "Usage: /todo · /todo <project> · /todo cancel <id> [reason] · /todo up <id> · /todo retry <id> · /todo pause <project> · /todo resume <project>";
+const TODO_USAGE = "Usage: /todo · /todo <project> · /todo cancel <id> [reason] · /todo clear <project>|<id> <id>… · /todo up <id> · /todo retry <id> · /todo pause <project> · /todo resume <project>";
 
 /** /todo — read and steer the per-project todo queues. Thin: the queue owns every rule. */
-function todoCommand(args: string, todo: TodoQueue | undefined): string {
+function todoCommand(args: string, todo: TodoQueue | undefined, ledger?: Ledger): string {
   if (!todo) return "The todo queue is unavailable on this channel.";
   const words = args.split(/\s+/).filter(Boolean);
   const [first = "", arg = ""] = words;
   const verb = first.toLowerCase();
+  // clear: every waiting todo (queued or retry) of one project, or the todos chosen by id. A running todo is never
+  // touched (it is stopped with /kill); each id goes through the queue's own cancel, so its rules apply once.
+  if (verb === "clear") {
+    const rest = words.slice(1);
+    if (!rest.length || !ledger) return TODO_USAGE;
+    const ids = rest.every((w) => /^#?\d+$/.test(w)) ? rest.map((w) => Number(w.replace(/^#/, ""))) : undefined;
+    if (!ids && rest.length > 1) return TODO_USAGE;
+    const waiting = ledger.listTodos({ statuses: ["queued", "retry"] }).filter((t) => (ids ? ids.includes(t.id) : t.project === rest[0]));
+    const skipped = ids ? ids.filter((i) => !waiting.some((t) => t.id === i)) : [];
+    if (!waiting.length) return ids ? `Nothing to clear: ${skipped.map((i) => `#${i}`).join(" ")} not waiting (only queued or retry todos are cleared).` : `No waiting todos for ${rest[0]}.`;
+    for (const t of waiting) todo.cancel(t.id, { by: "operator", reason: "cleared by the operator" });
+    return `cleared ${waiting.length}: ${waiting.map((t) => `#${t.id}`).join(" ")}${skipped.length ? ` · not waiting: ${skipped.map((i) => `#${i}`).join(" ")}` : ""}`;
+  }
   // Only cancel takes free text after the id (its reason, plan v2 R.5); elsewhere never act on half of what was typed.
   // A second id ("cancel 2 3") is still refused: cancelling only #2 would be half of what was typed.
   if (words.length > 2 && (verb !== "cancel" || /^#?\d+$/.test(words[2]!))) return TODO_USAGE;
