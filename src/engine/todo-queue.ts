@@ -234,6 +234,9 @@ export function projectBusy(registry: Registry, folder: string): boolean {
   return c.closed?.() === true || c.active?.() === true || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined;
 }
 
+/** Wait reasons that come from a live session in the folder holding the project's slot. */
+const SESSION_HOLD_REASONS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy"]);
+
 /** The big plan the folder's live session is held at (ADR-0052), else undefined. */
 function heldPlanOf(registry: Registry, folder: string): string | undefined {
   const s = registry.findByFolder(folder);
@@ -526,6 +529,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  with one event when it changes, so the reply, `todo list`, `sessions` and the long-wait alert all say
    *  why. Contained: a ledger fault costs the note, never the refusal itself. */
   const refusedWait = (t: TodoRow, reason: string, text: string): LaunchOutcome => {
+    // The project's session is parked at a big plan the operator has not answered (ADR-0036/0052). The slot it holds
+    // reads as "exclusive run" / "session" to the admission code, but nothing is running and a commit changes nothing:
+    // name the real hold, so the card tells the operator to answer the plan (waselni #1510, 26 Nov).
+    const heldAt = SESSION_HOLD_REASONS.has(reason) ? heldPlanOf(registry, t.folder) : undefined;
+    if (heldAt !== undefined) {
+      reason = "plan_held";
+      text = `Waiting: ${t.project} is held at its big plan ${heldAt} until you tap Approve & build (or Changes / Drop) on its card. It starts by itself when the hold lifts.`;
+    }
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
       if (ledger.todoById(t.id)?.status !== "queued") return;

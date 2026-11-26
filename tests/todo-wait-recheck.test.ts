@@ -181,3 +181,18 @@ test("operator messages held by a transition keep their order across a restart a
   expect(running).toEqual(["next request"]); // the older queued request goes first, then each message in order
   expect(saved()).toEqual(["message one", "message two"]);
 });
+
+// waselni #1510 (26 Nov): the project's session sat parked at a big plan the operator had not answered. The slot it
+// holds read as "exclusive run", whose guide says to commit files; the wait must name the plan instead.
+test("a project held at an unanswered big plan says plan_held, not exclusive_run", async () => {
+  const { ledger, registry, queue, todo, state } = setup(true);
+  registry.setStatus("old-big", "running");
+  let held: string | undefined = "docs/plans/p.md";
+  registry.attachControl("old-big", { followUp() {}, interrupt: async () => {}, queued: () => 0, active: () => false, closed: () => false, held: () => held } as never);
+  await queue.pump(); await tick();
+  expect(state.started).toBe(0);
+  const w = readTodoWait(ledger, todo.id);
+  expect(w?.reason).toBe("plan_held");
+  expect(w?.text).toContain("docs/plans/p.md");
+  held = undefined;
+});
