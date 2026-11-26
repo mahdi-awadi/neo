@@ -712,3 +712,23 @@ test('semantic head stamps completion and planDepsFrom retains exact facts provi
  const {deps,ledger}=rig({git:()=>{throw Error('host Git forbidden');},readPlan:()=>content,changeFacts:facts});expect(planDepsFrom(deps,deps.cfg).changeFacts).toBe(facts);
  const run={project:'gold',folder:'/private',chatId:42};await onRunEndPlans(deps,run);content=BODY.replaceAll('[ ]','[x]');await onRunEndPlans(deps,run);expect(ledger.planByPath('/private',PLAN)?.doneSha).toBe('ddddddd');
 });
+
+test("a design spec of the same run is closed when its plan is built, and a spec edited later gets no card", async () => {
+  const dir = repo();
+  const { ledger, deps } = rig();
+  const SPEC = "docs/superpowers/specs/x-design.md";
+  const run = { project: "gold", folder: dir, cause, chatId: 42, orderId: "o1" };
+  put(dir, SPEC, BODY);
+  put(dir, PLAN, BODY);
+  await onRunEndPlans(deps, run);
+  const spec = ledger.planByPath(dir, SPEC)!;
+  const plan = ledger.planByPath(dir, PLAN)!;
+  expect(spec.status).toBe("sent");
+  const { todo } = fakeTodo(ledger);
+  expect((await applyPlanAction({ ...deps, todo }, plan.id, "execute")).ok).toBe(true);
+  expect(ledger.planById(spec.id)!.status).toBe("abandoned");
+  put(dir, SPEC, BODY + "- [ ] more\n");
+  const before = ledger.planByPath(dir, SPEC)!.sentSha256;
+  await onRunEndPlans(deps, run);
+  expect(ledger.planByPath(dir, SPEC)!.sentSha256).toBe(before);
+});

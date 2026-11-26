@@ -488,6 +488,8 @@ type SendOutcome = "sent" | "already" | "failed" | "off";
  *  A done or dropped plan is never sent again. */
 async function sendPlan(deps: PlanDeps, plan: PlanRow, run: PlanRun, more = 0): Promise<SendOutcome> {
   if (!deps.postPlan || !deps.cfg.send || plan.status === "done" || plan.status === "abandoned") return "off";
+  // A design spec edited after the run's plan is already building gets no card of its own (the plan covers it).
+  if (plan.orderId && /(^|\/)specs\//.test(plan.path) && deps.ledger.listPlans(plan.project, PAGE_MAX).some((o) => o.id !== plan.id && o.orderId === plan.orderId && /(^|\/)plans\//.test(o.path) && (o.status === "executing" || o.status === "approved" || o.status === "done"))) return "off";
   const key = `${plan.folder}\0${plan.path}\0${plan.sha256}`;
   if (plan.sentSha256 === plan.sha256 || posting.has(key)) return "already";
   posting.add(key);
@@ -961,6 +963,14 @@ async function executePlan(deps: PlanDeps, plan: PlanRow, anyway: boolean, after
   for (const { id } of before) {
     const row = ledger.planById(id);
     if (row) await refreshCard(deps, row, by);
+  }
+  // The design spec the same run wrote before this plan is covered by it: its card would sit "waiting for your approval"
+  // beside the building plan (waselni, 26 Nov: two cards for one job). Close it; a spec of another run is left alone.
+  if (target.orderId && /(^|\/)plans\//.test(target.path)) {
+    for (const o of ledger.listPlans(target.project, PAGE_MAX)) {
+      if (o.id === target.id || o.orderId !== target.orderId || o.status !== "sent" || !/(^|\/)specs\//.test(o.path)) continue;
+      await settle(deps, o, "abandoned", "drop", `Covered by ${target.path}`, by);
+    }
   }
   const where = verdict.notes.length ? ` — ${verdict.notes.join("; ")}` : "";
   return { ok: true, text: `Executing ${target.path} as todo #${todo.id}${where}` };
