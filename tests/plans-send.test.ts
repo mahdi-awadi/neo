@@ -1,6 +1,6 @@
 // Task 2.2 (ADR-0019, spec §10): the engine sends every plan once, tracks its status.
 import { test, expect, spyOn } from "bun:test";
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -270,7 +270,7 @@ test("Approve & build with no worker held is an Execute; Done and Drop move the 
   expect(await applyPlanAction(deps, a.id, "done")).toEqual({ ok: true, text: "Marked done" });
   expect(ledger.planById(a.id)!.status).toBe("done");
   expect(await applyPlanAction(deps, a.id, "drop")).toEqual({ ok: false, text: "this plan is already done" });
-  expect(await applyPlanAction(deps, b.id, "drop")).toEqual({ ok: true, text: "Dropped" });
+  expect(await applyPlanAction(deps, b.id, "drop")).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/b.md" });
   expect(ledger.planById(b.id)!.status).toBe("abandoned");
   expect(ledger.decisionById(b.decisionId!)).toMatchObject({ status: "answered", answer: "Drop" });
   expect(await applyPlanAction(deps, 999, "approve")).toEqual({ ok: false, text: "no plan #999" });
@@ -508,7 +508,7 @@ test("content changed since the newest card (not yet sent): approve and execute 
   expect(await applyPlanAction({ ...deps, todo }, plan.id, "execute", 1)).toEqual(refused);
   expect(submitted).toEqual([]);
   // Drop is always allowed: it acts on no content.
-  expect(await applyPlanAction(deps, plan.id, "drop", 1)).toEqual({ ok: true, text: "Dropped" });
+  expect(await applyPlanAction(deps, plan.id, "drop", 1)).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/fare.md" });
 });
 
 test("ticking steps of a sent plan keeps it sent and updates its step count", async () => {
@@ -731,4 +731,18 @@ test("a design spec of the same run is closed when its plan is built, and a spec
   const before = ledger.planByPath(dir, SPEC)!.sentSha256;
   await onRunEndPlans(deps, run);
   expect(ledger.planByPath(dir, SPEC)!.sentSha256).toBe(before);
+});
+
+test("Drop archives the plan file: moved out of plans/, the row is dropped, a name clash gets a suffix", async () => {
+  const dir = repo();
+  const { ledger, deps } = rig();
+  put(dir, PLAN, BODY);
+  await onRunEndPlans(deps, { project: "gold", folder: dir, cause, chatId: 42 });
+  const plan = ledger.planByPath(dir, PLAN)!;
+  put(dir, "docs/superpowers/archive/fare.md", "older");
+  const r = await applyPlanAction(deps, plan.id, "drop");
+  expect(r).toEqual({ ok: true, text: "Dropped — archived at docs/superpowers/archive/fare-2.md" });
+  expect(existsSync(join(dir, PLAN))).toBe(false);
+  expect(existsSync(join(dir, "docs/superpowers/archive/fare-2.md"))).toBe(true);
+  expect(ledger.planById(plan.id)!.status).toBe("abandoned");
 });

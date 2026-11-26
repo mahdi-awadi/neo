@@ -2,8 +2,9 @@
  *  ledger, send each new version to the operator once, and move its status on operator taps and on
  *  deterministic facts. Plain code over git and the filesystem — no AI. */
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { basename, extname, join } from "node:path";
 import type { AnswerBy, Cause, Ledger, PlanGate, PlanRow, PlanStatus } from "./ledger";
 import { PAGE_MAX } from "./ledger";
 import { git as defaultGit } from "./dispatch-report";
@@ -789,6 +790,23 @@ export async function offerPlanFile(deps: PlanDeps, p: PlanRun & { path: string 
   }
 }
 
+/** Where a dropped plan's file goes. Outside every `plans/` and `specs/` folder, so the plan scan never reads it again. */
+export const PLAN_ARCHIVE_DIR = "docs/superpowers/archive";
+
+/** Move a dropped plan's file to the project's archive folder (`git mv` when tracked, so history follows; a plain move
+ *  otherwise). Returns the new relative path, or undefined when there is no file or it is already archived. A name that
+ *  is taken gets a numeric suffix. The move is uncommitted: a worker commits it with its next change. */
+export function archivePlanFile(folder: string, path: string): string | undefined {
+  const from = join(folder, path);
+  if (path.startsWith(`${PLAN_ARCHIVE_DIR}/`) || !existsSync(from)) return undefined;
+  let rel = join(PLAN_ARCHIVE_DIR, basename(path));
+  for (let n = 2; existsSync(join(folder, rel)); n++) rel = join(PLAN_ARCHIVE_DIR, `${basename(path, extname(path))}-${n}${extname(path)}`);
+  mkdirSync(join(folder, PLAN_ARCHIVE_DIR), { recursive: true });
+  const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", path], { cwd: folder }).status === 0;
+  if (!tracked || spawnSync("git", ["mv", "--", path, rel], { cwd: folder }).status !== 0) renameSync(from, join(folder, rel));
+  return rel;
+}
+
 /** Close the plan's open decision with the action taken, and re-derive its thread. A todo parked on the
  *  card (ADR-0029) is released first: the plan is now built as its own todo, done or dropped, so that
  *  wait is over — it is cancelled with the reason, never left waiting on a closed card (ADR-0053). */
@@ -874,8 +892,10 @@ export async function applyPlanAction(deps: PlanDeps, planId: number, action: Pl
       if (open > 0) return { ok: false, text: `${plan.path} still has ${open} open step${open === 1 ? "" : "s"} — it is not done. Tick them, or Drop the plan.` };
       return settle(deps, plan, "done", action, "Marked done", opts.by);
     }
-    case "drop":
-      return settle(deps, plan, "abandoned", action, "Dropped", opts.by);
+    case "drop": {
+      const moved = faults.guard("plans.archiveFile", () => archivePlanFile(plan.folder, plan.path), { planId: plan.id }) ?? undefined;
+      return settle(deps, plan, "abandoned", action, moved ? `Dropped — archived at ${moved}` : "Dropped", opts.by);
+    }
     case "stop": {
       const live = deps.registry?.findByFolder(plan.folder);
       if (live?.status === "running") void deps.registry!.getControl(live.id)?.interrupt();
