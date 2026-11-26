@@ -139,3 +139,14 @@ test("Actions inspection and cancellation do not require operator approval", () 
     "echo 'gh workflow run ci.yml'", "rg 'gh run rerun' docs/",
   ]) expect(decide("Bash", { command }, CTX)).toEqual({ allow: true });
 });
+
+import { selfMatchingWaiter, SELF_WAIT_DENY } from "../src/engine/governor";
+test("a waiter loop on `pgrep -f text` is refused: it matches its own shell and never ends", () => {
+  const ctx = { folder: "/home/waselni", trust: "allow" } as never;
+  const bad = 'until ! pgrep -f "security/scan.sh" >/dev/null; do sleep 3; done; tail x';
+  expect(selfMatchingWaiter(bad)).toBe(true);
+  expect(selfMatchingWaiter("while pgrep -af build.sh; do sleep 1; done")).toBe(true);
+  expect(selfMatchingWaiter("while kill -0 123 2>/dev/null; do sleep 3; done")).toBe(false);
+  expect(selfMatchingWaiter("pgrep -f scan.sh || echo none")).toBe(false);
+  expect(decide("Bash", { command: bad }, ctx)).toEqual({ deny: SELF_WAIT_DENY });
+});

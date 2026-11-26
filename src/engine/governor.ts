@@ -527,6 +527,10 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
     if (why) return { deny: why };
   }
 
+  // A waiter loop that matches its own command line never ends (waselni #1517, 26 Nov: two `until ! pgrep -f
+  // "security/scan.sh"` loops held the project's slot for 1.5 h). Deterministic and strict: denied, with the fix.
+  if (tool === "Bash" && selfMatchingWaiter(typeof input.command === "string" ? input.command : "")) return { deny: SELF_WAIT_DENY };
+
   // The cause gate (ADR-0086): a bug order edits no code before a suspected cause is recorded. Only
   // for a run that carries the gate; it only ever denies, so it can make a decision stricter.
   if (ctx.causeGate) {
@@ -692,4 +696,11 @@ export function unknownToolReason(tool: string): string {
  *  ("Also: …") is not, so a second opinion never sees a call another rule also stopped. */
 export function isUnknownToolReason(reason: string, tool: string): boolean {
   return reason === unknownToolReason(tool);
+}
+
+export const SELF_WAIT_DENY = "This wait loop can never end: `pgrep -f \"<text>\"` also matches the shell that runs this very command, because the text is in its command line. Wait on a process ID instead (`while kill -0 $PID 2>/dev/null; do sleep 3; done`) with a counter that stops the loop, or run the command in the foreground.";
+
+/** A `while`/`until` loop whose condition is `pgrep -f` / `pgrep -af` on text: the loop's own shell matches it. */
+export function selfMatchingWaiter(command: string): boolean {
+  return /\b(?:while|until)\b[^;\n]*\bpgrep\s+(?:-[A-Za-z]*f[A-Za-z]*\s+)\S/.test(command);
 }
