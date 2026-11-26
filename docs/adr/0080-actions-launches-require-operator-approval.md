@@ -19,7 +19,7 @@ workflows use self-hosted runners; Neo's own repository is public. Those distinc
 matter when attributing the private-repository hosted-runner allowance.
 
 Exact billing attribution was unavailable: the authenticated token lacks the billing
-API's user scope. No new scopes were requested. GitNexus query/context tools were not
+API's user scope. No new scopes were requested. The codebase-memory tools were not
 available in this session; source and GitHub API evidence were inspected directly.
 
 ## Decision

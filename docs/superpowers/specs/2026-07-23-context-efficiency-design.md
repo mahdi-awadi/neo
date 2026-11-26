@@ -82,34 +82,29 @@ latter to plugin skills. Official guidance: CLAUDE.md < ~200 lines; prefer fresh
 handoff artifacts over resuming fat transcripts; `/clear` free, `/compact` of a big context is
 itself expensive; queue rather than parallelize near limits.
 
-## 4. Code-intelligence MCP: gitnexus vs codebase-memory — the measured verdict
+## 4. Code-intelligence MCP: codebase-memory — the measured verdict
 
-Head-to-head run 2026-07-23 on this server, Neo repo, 5 questions with hand-verified ground
-truth, scored on correctness + bytes a worker would pay. Setup: gitnexus (npm, indexed 2,586
-symbols) vs **DeusData/codebase-memory-mcp v0.9.0** (github.com/DeusData/codebase-memory-mcp —
-single static binary, installed to `~/.local/bin`, indexed Neo in **0.51s**: 1,560 nodes/3,976
-edges; this is the exact tool-set Neo's `codebase-memory.ts` was written for).
+Measured 2026-07-23 on this server, Neo repo, 5 questions with hand-verified ground truth,
+scored on correctness + bytes a worker would pay. Tool: **DeusData/codebase-memory-mcp v0.9.0**
+(github.com/DeusData/codebase-memory-mcp — single static binary, installed to `~/.local/bin`,
+indexed Neo in **0.51s**: 1,560 nodes/3,976 edges; this is the exact tool-set Neo's
+`codebase-memory.ts` was written for). It gave a correct answer on 4 of 5 questions:
 
-| Question | gitnexus | codebase-memory | Winner |
-|---|---|---|---|
-| Impact of `runOrder` (used via `deps.run ?? runOrder` DI) | `impact()`: 0 results, asserted **LOW risk** (dangerously wrong); Cypher: test caller only | `trace_call_path`: empty (broken tool); **`query_graph` over its `USAGE` edges: complete** — all 8 real usage sites incl. two the hand-built ground truth missed (631 B) | **cbm** |
-| Concept→flow: "how does dispatch work" | `query()`: **empty** (FTS index corrupt on this box) | top-4 = exactly the dispatch chain with line ranges (16.5 KB, needs a limit) | **cbm** |
-| Find budget-throttle logic | `query()`: empty | `shouldThrottle` ranked #1 + whole meter cluster (2.8 KB) | **cbm** |
-| Architecture overview | terse resources (4 modules), needs many follow-up reads | one call: entry points, hotspots (fan-in), boundaries, layers, 12 cohesion-scored clusters (22.9 KB, verbose) | **cbm** (substance) |
-| Symbol 360° `decideContext` | `context()`: all callers, ergonomic, ~1 KB | `query_graph` Cypher: same answer, 262 B (but `trace_call_path` broken) | tie |
+| Question | codebase-memory result |
+|---|---|
+| Impact of `runOrder` (used via `deps.run ?? runOrder` DI) | `trace_call_path`: empty (broken tool); **`query_graph` over its `USAGE` edges: complete** — all 8 real usage sites incl. two the hand-built ground truth missed (631 B) |
+| Concept→flow: "how does dispatch work" | top-4 = exactly the dispatch chain with line ranges (16.5 KB, needs a limit) |
+| Find budget-throttle logic | `shouldThrottle` ranked #1 + whole meter cluster (2.8 KB) |
+| Architecture overview | one call: entry points, hotspots (fan-in), boundaries, layers, 12 cohesion-scored clusters (22.9 KB, verbose) |
+| Symbol 360° `decideContext` | `query_graph` Cypher: all callers, 262 B (but `trace_call_path` broken) |
 
-**Decision: codebase-memory is the primary code-intel MCP for Neo workers** — 4/5, including the
-only complete impact answer (its `USAGE` edge type sees function *references*, which Neo's
-dependency-injection style makes essential; gitnexus's CALLS/IMPORTS graph structurally cannot).
-It is also what Neo's engine already natively speaks: `codebaseMemoryBin` is now set, the
-`ensureIndexed` guard and dispatch preamble work unchanged. Caveats encoded into the preamble
-guidance: prefer `search_graph`/`query_graph`/`get_architecture(aspects=…)`; avoid
-`trace_call_path` (broken in 0.9.0); cap result sizes (`MAX_MCP_OUTPUT_TOKENS`).
-**gitnexus is demoted to an optional operator-side tool** (its `context()`/`rename` ergonomics
-are nice interactively) — never loaded into the same worker as codebase-memory, and only kept at
-all if its corrupt-FTS + hook-noise warts get fixed; otherwise retire it. Fairness note:
-gitnexus's Q2/Q3 losses are partly an install-health failure (corrupt FTS), but
-reliability-as-deployed is precisely what a worker experiences.
+**Decision: codebase-memory is the one code-intel MCP for Neo workers** — including the only
+complete impact answer (its `USAGE` edge type sees function *references*, which Neo's
+dependency-injection style makes essential). It is also what Neo's engine already natively
+speaks: `codebaseMemoryBin` is now set, the `ensureIndexed` guard and dispatch preamble work
+unchanged. Caveats encoded into the preamble guidance: prefer
+`search_graph`/`query_graph`/`get_architecture(aspects=…)`; avoid `trace_call_path` (broken in
+0.9.0); cap result sizes (`MAX_MCP_OUTPUT_TOKENS`).
 
 ## 5. The Memory Plan (`Claude-Code-Memory-Plan-v`) — assessment and adoption
 
@@ -153,7 +148,7 @@ is found via different words *with its source cited*.
 
 When a project enters Neo (first `/open` or first dispatch to a new folder), a deterministic
 engine pipeline runs, config-gated (`onboarding.*` knobs), each step bounded + best-effort:
-1. **Index:** ensure the configured code-intel index exists (gitnexus `analyze --skip-agents-md`,
+1. **Index:** ensure the configured code-intel index exists (codebase-memory `index_repository`,
    engine-side, mirroring today's `ensureIndexed` shape). Re-index stays engine-triggered on
    dispatch, replacing the noisy per-Bash hook.
 2. **Memory scaffold:** create `memory/working-memory.md` (capped template) + `memory/log/` and
@@ -182,7 +177,7 @@ A ledger `onboarded` marker makes the pipeline idempotent (the doc's sentinel-fi
 - **Phase 2 — memory (co-primary goal):** §5 build — snapshot + injection, curated-writes skill,
   boundary capture, FTS5 recall with citations, ledger/transcript bootstrap, acceptance tests.
 - **Phase 3 — onboarding pipeline:** §6 build, incl. pointing engine indexing + the dispatch
-  preamble at the configured code-intel server (gitnexus today) and the concurrency-wart fix.
+  preamble at the configured code-intel server (codebase-memory) and the concurrency-wart fix.
 - **Phase 4 — telemetry & skill governance:** per-session token/context telemetry in the ledger
   (the quality-vs-economy scoreboard §2 needs); the **rate-limit-feedback governor** *retiring the
   USD budget meter outright* — subscription usage has no dollars; background work throttles on
@@ -200,7 +195,7 @@ A ledger `onboarded` marker makes the pipeline idempotent (the doc's sentinel-fi
 - No raw-API context-editing betas (subscription-only compliance stands).
 - No engine-side AI (FTS recall is deterministic; embeddings deferred behind the same interface).
 - No auto-installing MCP/skills from recommendations — operator approves; governor enforces.
-- No second code-intel MCP loaded alongside gitnexus.
+- No second code-intel MCP loaded alongside codebase-memory.
 
 ## 9. Measuring success
 
