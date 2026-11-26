@@ -196,3 +196,20 @@ test("a project held at an unanswered big plan says plan_held, not exclusive_run
   expect(w?.text).toContain("docs/plans/p.md");
   held = undefined;
 });
+
+// waselni #1511/#1513 (26 Nov): an open session that had finished its turn (status running, nothing in flight) held the
+// project's one slot for ever. A waiting todo retires it (it stays resumable); a session mid-turn is never touched.
+test("a session parked between turns is retired when a todo waits on its slot; one mid-turn is not", async () => {
+  for (const active of [false, true]) {
+    const { ledger, registry, queue, todo, state } = setup(true);
+    registry.setStatus("old-big", "running");
+    let interrupted = 0;
+    registry.attachControl("old-big", { followUp() {}, interrupt: async () => { interrupted++; }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined } as never);
+    state.now = 200_000; // well past the quiet grace
+    await queue.pump(); await tick();
+    expect(interrupted).toBe(active ? 0 : 1);
+    expect(ledger.listEvents({ kind: "session_retired_for_queue", limit: 5 }).length).toBe(active ? 0 : 1);
+    expect(state.started).toBe(0); // the retire only frees the slot; the next pass admits the todo
+    expect(ledger.todoById(todo.id)?.status).toBe("queued");
+  }
+});

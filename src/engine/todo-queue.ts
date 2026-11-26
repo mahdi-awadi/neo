@@ -237,6 +237,21 @@ export function projectBusy(registry: Registry, folder: string): boolean {
 /** Wait reasons that come from a live session in the folder holding the project's slot. */
 const SESSION_HOLD_REASONS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy"]);
 
+/** How long an open session must sit between turns before a waiting todo may retire it (ms). */
+const PARKED_GRACE_MS = 30_000;
+
+/** The folder's open session when it has FINISHED its turn and holds the project's slot for nothing: running status,
+ *  but no turn in flight, nothing queued behind it, no plan or operator answer pending, quiet past the grace.
+ *  The admission code counts a running session as the project's one main run, so such a session blocks every
+ *  queued todo for ever ("exclusive run" with nothing running: waselni #1511/#1513, 26 Nov). */
+export function parkedSessionOf(registry: Registry, folder: string, at: number): { id: string } | undefined {
+  const s = registry.findByFolder(folder);
+  if (!s || s.status !== "running" || s.lane || s.customerDriven || s.order.source === "customer" || s.blockedOn) return undefined;
+  const c = registry.getControl(s.id);
+  if (!c || c.active?.() !== false || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined || c.closed?.() === true) return undefined;
+  return at - s.lastActivityAt >= PARKED_GRACE_MS ? { id: s.id } : undefined;
+}
+
 /** The big plan the folder's live session is held at (ADR-0052), else undefined. */
 function heldPlanOf(registry: Registry, folder: string): string | undefined {
   const s = registry.findByFolder(folder);
@@ -536,6 +551,14 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (heldAt !== undefined) {
       reason = "plan_held";
       text = `Waiting: ${t.project} is held at its big plan ${heldAt} until you tap Approve & build (or Changes / Drop) on its card. It starts by itself when the hold lifts.`;
+    }
+    // A session parked between turns holds the slot: end it (it stays resumable) so the next pass admits the todo.
+    const parked = SESSION_HOLD_REASONS.has(reason) && heldAt === undefined ? parkedSessionOf(registry, t.folder, now()) : undefined;
+    if (parked) {
+      faults.guard("todo.retireParked", () => {
+        ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
+        void registry.getControl(parked.id)?.interrupt();
+      }, { todo: t.id });
     }
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
