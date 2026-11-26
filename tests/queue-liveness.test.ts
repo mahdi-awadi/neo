@@ -91,3 +91,43 @@ test("a stuck todo's card names a leftover holder, and its taps retry or cancel 
   expect(ledger.todoById(t.id)?.status).toBe("cancelled");
   expect(ledger.attentionById(row.id)?.resolvedAt).toBeDefined(); // the card closes with the todo
 });
+
+// A wait behind a healthy running todo in the same folder is the strict FIFO lane working, not a stall.
+const HOLDER_REASONS = ["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity"];
+function waitBehindRunning(reason: string, runOrder: "unset" | "dead") {
+  const { ledger, queue, clock } = rig(60_000);
+  const run = ledger.addTodo({ project: "p", folder: "/nonexistent/p", brief: "running", workClass: "interactive", createdBy: "operator" }, clock.t);
+  if (runOrder === "dead") {
+    ledger.recordOrder({ id: "dead-order", folder: "/nonexistent/p", task: "running", source: "neo", chatId: 1, createdAt: clock.t });
+    ledger.updateTodo(run.id, { orderId: "dead-order" });
+  }
+  ledger.updateTodo(run.id, { status: "running", startedAt: clock.t });
+  const t = ledger.addTodo({ project: "p", folder: "/nonexistent/p", brief: "next", workClass: "interactive", createdBy: "operator" }, clock.t);
+  noteTodoWait(ledger, t.id, reason, `Waiting: ${reason}.`, clock.t);
+  return { ledger, queue, clock, t };
+}
+
+test("a wait behind a live running todo never alerts, for each holder-type reason", async () => {
+  for (const reason of HOLDER_REASONS) {
+    const { ledger, queue, clock, t } = waitBehindRunning(reason, "unset");
+    clock.t += 61_000;
+    await queue.pump(); await queue.pump();
+    expect(openAlerts(ledger, t.id)).toHaveLength(0);
+  }
+});
+
+test("a holder-type wait whose running todo has no live session is a leftover and alerts once", async () => {
+  for (const reason of HOLDER_REASONS) {
+    const { ledger, queue, clock, t } = waitBehindRunning(reason, "dead");
+    clock.t += 61_000;
+    await queue.pump(); await queue.pump();
+    expect(openAlerts(ledger, t.id)).toHaveLength(1);
+  }
+});
+
+test("a non-holder wait still alerts while a todo runs in the folder", async () => {
+  const { ledger, queue, clock, t } = waitBehindRunning("host_capacity", "unset");
+  clock.t += 61_000;
+  await queue.pump(); await queue.pump();
+  expect(openAlerts(ledger, t.id)).toHaveLength(1);
+});

@@ -1429,7 +1429,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
   /** One attention item per todo that has waited longer than `todoWaitAlertMs` (bug 2026-11-12). It names
    *  the reason (with the dirty files), is idempotent per todo, and closes when the todo starts or is
-   *  cancelled (`settleWait`). A queue paused by the operator, or behind a running task, is not stuck. */
+   *  cancelled (`settleWait`). A queue paused by the operator, or behind a running task, is not stuck: a holder-type
+   *  wait (`HOLDER_WAITS`) stays quiet while a LIVE run holds the folder, and alerts only when no live run does
+   *  (a leftover holder). The skip lasts only while the run is live; the wait is not re-timed when it ends. */
   const waitAlerts = (): void => {
     const limit = q.waitAlertMs?.() ?? 0;
     if (!(limit > 0)) return;
@@ -1441,6 +1443,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.
           const w = readTodoWait(ledger, t.id) ?? (t === list[0] && !runningIn(folder) ? { reason: "no_reason", text: "Waiting: the queue recorded no reason.", since: t.createdAt, at: t.createdAt } : undefined);
           if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
+          if (HOLDER_WAITS.has(w.reason) && liveRunIn(folder)) continue;
           const mins = Math.round((t0 - w.since) / 60_000);
           const guide = waitGuide(w.reason);
           const held = waitHolder(t, w.reason);
@@ -1455,6 +1458,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     });
   };
 
+  /** Waits caused by another run holding the folder (strict FIFO): not stuck while that run is live. */
+  const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity"]);
+  /** A main-lane todo in the folder is running AND its order is live (just starting, or a running session). */
+  const liveRunIn = (folder: string): boolean =>
+    ledger.listTodos({ folder, statuses: ["running"] }).some((t) => t.lane !== "side" && (!t.orderId || q.registry.get(t.orderId)?.status === "running"));
   /** A running todo in the folder (main lane): the queue is busy, not stuck. */
   const runningIn = (folder: string): boolean => ledger.listTodos({ folder, statuses: ["running"] }).length > 0;
   /** R.4: for a wait on another run in the folder, which run holds it and whether that run is live in this process.
