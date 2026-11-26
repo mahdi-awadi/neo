@@ -84,10 +84,23 @@ that is missing or not executable fails the hook with exit 1 (ADR-0051): commit 
 `init.ts`, which drops a chained hook that is gone.
 
 **How much a push scans is the operator's host setting** (ADR-0024 amendment 2026-11-12). `pushScan` in
-`~/.claude/security/host.json` (the host's own file, kept by the installer): unset or `"deep"` runs every push
+`~/.claude/security/host.json` (the host's own file, kept by the installer): unset or `"auto"` scales to the change (below); `"deep"` runs every push
 layer; `"quick"` scans only the pushed commits for secrets and their changed files; `"off"` scans nothing at
 `git push`. The write-time and pre-commit layers and the nightly sweep do not change. `/security-scan` sets
 `NEO_PUSH_SCAN=deep` and always runs every layer; no variable lowers the level.
+
+**Auto scope (ADR-0024 amendment 2026-11-26).** A readable `host.json` with no `pushScan`, or
+`"auto"`, scales the push scan to the change. `tools/security/scope.ts` reads the pushed commits'
+paths and added lines and says `deep` or `quick`. Deep when a change touches a dependency manifest
+or lockfile, a Dockerfile, compose or workflow file, the security kit, `.env`/key files,
+migrations, a code file with a sensitive path word (auth, login, jwt, password, payment, billing,
+checkout, wallet, upload, credential, secret, crypto, permission) or an added line with an
+input-handling or sink pattern (eval, child_process, Bun.spawn, innerHTML, request body, a new route,
+password or crypto helpers). Test, text, style, locale, docs and image files never trigger it.
+Otherwise quick. A missing or unreadable `host.json`, or the scope check failing, means deep.
+`bash ~/.claude/security/scan.sh scope <repo> [range]` prints the verdict and scans nothing; the
+worker rule uses it to run `/security-scan` only on `deep`. `/security-scan` itself stays always-deep.
+A new high or critical finding blocks in every level.
 
 `/security-scan` (a Claude Code command) runs the push layer on the branch, triages, then the
 built-in `/security-review`.

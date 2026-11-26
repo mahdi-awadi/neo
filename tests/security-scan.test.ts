@@ -448,8 +448,8 @@ describe("push scan level is the operator's host setting (ADR-0024 amendment 202
   const secretsRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && l.includes("--log-opts"));
   const text = (r: { stdout: Buffer; stderr: Buffer }) => r.stdout.toString() + r.stderr.toString();
 
-  test("no setting: a push scans every layer, as before", () => {
-    const s = hostSetup({ hostEnv: "dev" });
+  test("deep: a push scans every layer, as before (no setting is now auto, see the auto block)", () => {
+    const s = hostSetup({ hostEnv: "dev", pushScan: "deep" });
     const r = s.run("push", s.repo);
     expect(osvRun(s.log())).toBeDefined();
     expect(trivyRun(s.log())).toBeDefined();
@@ -488,7 +488,7 @@ describe("push scan level is the operator's host setting (ADR-0024 amendment 202
   });
 
   test("the environment can only ask for more: NEO_PUSH_SCAN=off does not turn a deep host off", () => {
-    const s = hostSetup({ hostEnv: "dev" }, { NEO_PUSH_SCAN: "off" });
+    const s = hostSetup({ hostEnv: "dev", pushScan: "deep" }, { NEO_PUSH_SCAN: "off" });
     s.run("push", s.repo);
     expect(osvRun(s.log())).toBeDefined();
   });
@@ -505,5 +505,116 @@ describe("push scan level is the operator's host setting (ADR-0024 amendment 202
     const s = hostSetup({ hostEnv: "dev", pushScan: "off" });
     expect(s.run("baseline", s.repo).exitCode).toBe(0);
     expect(osvRun(s.log())).toBeDefined();
+  });
+});
+
+// ADR-0024 amendment 2026-11-26: the push level `auto` (host.json pushScan unset or "auto") lets the pushed change pick
+// deep or quick through tools/security/scope.ts. Any failure of the classifier means deep. `scan.sh scope` prints the
+// verdict and scans nothing. The tests use the real scope.ts when the kit has it, else a small stub in the temp kit.
+describe("push scan level auto: the change picks deep or quick (ADR-0024 amendment 2026-11-26)", () => {
+  const STUB = `const [pf, df] = process.argv.slice(2);
+const paths = (await Bun.file(pf).text()).split("\\0").filter(Boolean);
+await Bun.file(df).text();
+const hit = paths.filter((p) => /(^|\\/)package\\.json$/.test(p));
+console.log(hit.length ? "deep" : "quick");
+for (const p of hit.length ? hit : ["no sensitive change"]) console.log(p);
+`;
+  const FAIL_STUB = `console.error("boom"); process.exit(1);\n`;
+  const BAD_STUB = `console.log("maybe");\n`;
+  const kitSrc = join(import.meta.dir, "..", "tools", "security");
+  const autoSetup = (
+    host: Record<string, unknown> | null,
+    opts: { files?: string[]; env?: Record<string, string>; scope?: "real" | "fail" | "bad" } = {},
+  ) => {
+    const s = setup(opts.files ?? ["src/a.ts"], { testCmd: "echo ran-security-tests" }, opts.env ?? {});
+    const kit = mkdtempSync(join(tmpdir(), "neo-sec-kit-"));
+    require("node:fs").cpSync(kitSrc, kit, { recursive: true, filter: (f: string) => !f.endsWith("host.json") });
+    if (host) writeFileSync(join(kit, "host.json"), JSON.stringify(host));
+    if (opts.scope === "fail") writeFileSync(join(kit, "scope.ts"), FAIL_STUB);
+    else if (opts.scope === "bad") writeFileSync(join(kit, "scope.ts"), BAD_STUB);
+    else if (!existsSync(join(kit, "scope.ts"))) writeFileSync(join(kit, "scope.ts"), STUB);
+    const run = (...args: string[]) => Bun.spawnSync(["bash", join(kit, "scan.sh"), ...args], {
+      env: { ...process.env, PATH: `${join(s.lock, "..")}:${process.env.PATH}`, FAKE_DOCKER_LOG: join(s.lock, "..", "log"), NEO_SEC_OSV_LOCK: s.lock, ...(opts.env ?? {}) },
+    });
+    return { ...s, run };
+  };
+  const lines = (log: string) => log.split("\n");
+  const osvRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && (l.includes("/kit/osv-go.sh") || l.includes("scan source")));
+  const trivyRun = (log: string) => lines(log).find((l) => l.startsWith("run ") && l.includes(" fs "));
+  const text = (r: { stdout: Buffer; stderr: Buffer }) => r.stdout.toString() + r.stderr.toString();
+  const everyLayer = (s: { log: () => string }, r: { stdout: Buffer; stderr: Buffer }) => {
+    expect(osvRun(s.log())).toBeDefined();
+    expect(trivyRun(s.log())).toBeDefined();
+    expect(text(r)).toContain("ran-security-tests");
+  };
+
+  test("auto, a text-only change: quick layers only, and one line says quick", () => {
+    const s = autoSetup({ hostEnv: "dev" });
+    const r = s.run("push", s.repo);
+    expect(text(r)).toContain("auto push scan: quick");
+    expect(osvRun(s.log())).toBeUndefined();
+    expect(trivyRun(s.log())).toBeUndefined();
+    expect(text(r)).not.toContain("ran-security-tests");
+    expect(parts(s.log())).toHaveLength(1); // semgrep on the changed file
+  });
+
+  test("auto, a dependency manifest change: every layer, and the line says deep with the reason", () => {
+    const s = autoSetup({ hostEnv: "dev" }, { files: ["src/a.ts", "package.json"] });
+    const r = s.run("push", s.repo);
+    expect(text(r)).toContain("auto push scan: deep (");
+    expect(text(r)).toContain("package.json");
+    everyLayer(s, r);
+  });
+
+  test('an explicit "auto" is the same as unset', () => {
+    const s = autoSetup({ hostEnv: "dev", pushScan: "auto" });
+    const r = s.run("push", s.repo);
+    expect(text(r)).toContain("auto push scan: quick");
+    expect(osvRun(s.log())).toBeUndefined();
+  });
+
+  test("a missing host.json stays deep and never runs the classifier", () => {
+    const s = autoSetup(null);
+    const r = s.run("push", s.repo);
+    expect(text(r)).not.toContain("auto push scan");
+    everyLayer(s, r);
+  });
+
+  test("NEO_PUSH_SCAN=deep scans every layer even when auto would say quick", () => {
+    const s = autoSetup({ hostEnv: "dev" }, { env: { NEO_PUSH_SCAN: "deep" } });
+    const r = s.run("push", s.repo);
+    expect(text(r)).not.toContain("auto push scan");
+    everyLayer(s, r);
+  });
+
+  test("a classifier that fails or prints neither deep nor quick means deep, and says so", () => {
+    for (const scope of ["fail", "bad"] as const) {
+      const s = autoSetup({ hostEnv: "dev" }, { scope });
+      const r = s.run("push", s.repo);
+      expect(text(r)).toContain("auto push scan: scope check failed, running deep");
+      everyLayer(s, r);
+    }
+  });
+
+  test("scope mode prints the verdict and reasons, runs no scanner and no docker call", () => {
+    const quick = autoSetup({ hostEnv: "dev" });
+    const rq = quick.run("scope", quick.repo);
+    expect(rq.exitCode).toBe(0);
+    expect(rq.stdout.toString().split("\n")[0]).toBe("quick");
+    const deep = autoSetup({ hostEnv: "dev" }, { files: ["src/a.ts", "package.json"] });
+    const rd = deep.run("scope", deep.repo);
+    expect(rd.exitCode).toBe(0);
+    const out = rd.stdout.toString().split("\n");
+    expect(out[0]).toBe("deep");
+    expect(out.slice(1).join("\n")).toContain("package.json");
+    for (const s of [quick, deep]) expect(s.log().trim()).toBe("");
+  });
+
+  test("scope mode prints deep when the classifier fails", () => {
+    const s = autoSetup({ hostEnv: "dev" }, { scope: "fail" });
+    const r = s.run("scope", s.repo);
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString().split("\n")[0]).toBe("deep");
+    expect(s.log().trim()).toBe("");
   });
 });

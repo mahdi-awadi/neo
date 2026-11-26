@@ -73,3 +73,23 @@ ran even when no dependency changed.
 Consequence with `quick` or `off`: a dependency with a known vulnerability, a Dockerfile or misconfiguration finding,
 a newly reachable Go vulnerability and a failing project security test are found by `/security-scan` or the nightly
 sweep, not at `git push`. With `off`, a secret in a commit made without the pre-commit hook is not caught at push.
+
+## Amendment 2026-11-26: the scan scales to what the change touches
+
+Operator order: do what each task needs, not the whole scan after every small task. Unset `pushScan`
+used to mean `deep`; a text or style change paid for osv, trivy and the security tests.
+
+- New level `auto` (the default for a readable `host.json` with no `pushScan`): `tools/security/scope.ts`
+  classifies the pushed commits' paths and added lines as `deep` or `quick` (rules in
+  `docs/security-checks.md`). A missing or unreadable `host.json`, or any scope failure, is `deep`.
+- `scan.sh scope <repo> [range]` prints the verdict and scans nothing. The worker rule runs it and
+  calls `/security-scan` only on `deep`. `/security-scan` stays always-deep (operator rule).
+- Unchanged: `deep`/`quick`/`off`, `NEO_PUSH_SCAN=deep`, write-time, pre-commit, nightly, baseline.
+  A new high or critical finding blocks at every level.
+
+Rejected: keep `deep` and ask workers to set `quick` (a prompt, not code; the environment may only
+raise the level); default `quick` (misses dependency and Dockerfile changes); let an AI pick the
+scope (a code check on paths and added lines is cheap, repeatable and fails closed).
+Consequence: path and pattern rules can miss a risky change in a plain file; the nightly sweep and
+`/security-scan` still cover it. The installed kit at `~/.claude/security` changes only after
+`bun tools/security/install.ts` (ADR-0054: built on dev, not live).

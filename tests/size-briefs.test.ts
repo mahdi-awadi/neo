@@ -4,13 +4,13 @@ import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { stripEngineBlocks, unwrapContinuation } from "../src/engine/history/extract";
 import { continuationBrief } from "../src/engine/context-policy";
-import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
+import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, SCAN_SCOPE_RULE, STOP_RULE, TECH_RULE } from "../src/engine/standing-rules";
 import { ORDER_SIZES } from "../src/engine/order-size";
 
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "fcd776b8cc27032b2e5cb4257a0fed28fb4775015f44eedb7366932abfab6df2";
-const BIG_SHA = "1f396274b9e1662c515e76f67fca6a8eb6356882acfadeb6b0df00b4e70c6b8b"; // 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
+const BIG_SHA = "697056d26dde3f1f6b02409be52dc0bb82d98e15285d16f154a3d815763419c1"; // 2026-11-26: security paragraph adds the scan-scope step (ADR-0024 amendment); was 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
 const PRE_REVOCATION_PUSH_RULE = "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
@@ -32,6 +32,7 @@ test("characterization: the big preamble adds only the shared delivery policy", 
     .replace(`REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`, "")
     .replace(`REQUIRED — publication permission: ${PUBLICATION_REVOCATION_RULE}\n\n`, "")
     .replace(PUSH_RULE, PRE_REVOCATION_PUSH_RULE)
+    .replace(` ${SCAN_SCOPE_RULE}`, "") // 2026-11-26: scan-scope step (ADR-0024 amendment)
     // 2026-11-20 (operator: fewer tokens) reworded these three; put the earlier text back to compare.
     .replace(PLAN_RULE, "Plans are complete and ambitious, never the minimum: the whole goal, every feature the domain needs, edge cases, UX, tests and ops.")
     .replaceAll(QUALITY_RULE, "Code is production-grade and well tested.")
@@ -86,5 +87,15 @@ test("the task history strips each size's preamble to the operator's brief", () 
     const read = (b: string) => stripEngineBlocks(unwrapContinuation(stripEngineBlocks(b)));
     expect(read(briefForSize(size, continuationBrief(TASK)))).toBe(TASK);
     expect(read(continuationBrief(briefForSize(size, TASK)))).toBe(TASK);
+  }
+});
+
+test("security paragraph scales the scan to the change (scope, quick skips /security-scan, deep runs it)", () => {
+  for (const size of ORDER_SIZES) {
+    const b = briefForSize(size, TASK);
+    expect(b).toContain("Scale the scan to the change");
+    expect(b).toContain('bash ~/.claude/security/scan.sh scope "$(git rev-parse --show-toplevel)"');
+    expect(b).toContain("On quick, the per-file and commit checks are enough: do not run `/security-scan`.");
+    expect(b).toContain("On deep (or if it fails), run `/security-scan`.");
   }
 });

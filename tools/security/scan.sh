@@ -5,8 +5,10 @@
 #   scan.sh staged <repo>             pre-commit: staged files only, < ~10 s
 #   scan.sh push   <repo> [log-opts]  pre-push: the commits not yet pushed (default "HEAD --not --remotes"),
 #                                     their files, deps, Dockerfiles, security tests. The host's host.json
-#                                     "pushScan" lowers it: quick = secrets + changed files, off = nothing;
+#                                     "pushScan" sets it: auto (unset) = the change picks deep or quick (scope.ts),
+#                                     quick = secrets + changed files, off = nothing;
 #                                     NEO_PUSH_SCAN=deep always runs every layer
+#   scan.sh scope  <repo> [log-opts]  prints the push Scan scope (deep|quick, then one reason per line); scans nothing
 #   scan.sh full   <repo>             nightly: everything, full git history, images, SBOM, DAST on dev
 #   scan.sh baseline <repo>           record today's findings as the baseline (tracked, not blocking)
 #
@@ -70,6 +72,29 @@ semgrep_rule_timeout="${NEO_SEMGREP_RULE_TIMEOUT_S:-20}"
 [[ "$semgrep_rule_timeout" =~ ^[0-9]{1,5}$ ]] || semgrep_rule_timeout=20
 # A scan that produced no result is a missing part, recorded in the baseline/report (ADR-0051).
 missing_part() { printf '%s\t%s\n' "$1" "$2" >> "$work/missing"; } # tool detail
+
+# auto_scope <range> → sets scope_level (deep|quick) and scope_reasons (lines); scope_ok=0 when scope.ts failed
+# (the caller then runs deep, ADR-0024 amendment 2026-11-26). The classifier reads file names and added lines only.
+scope_level=deep; scope_reasons=(); scope_ok=0
+auto_scope() {
+  local logargs out
+  read -ra logargs <<<"$1"
+  scope_level=deep; scope_reasons=(); scope_ok=0
+  git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/scope.paths" 2>/dev/null || return 0
+  git -C "$repo" log -p -U0 --format= "${logargs[@]}" > "$work/scope.diff" 2>/dev/null || return 0
+  out="$(bun "$SEC_KIT/scope.ts" "$work/scope.paths" "$work/scope.diff" 2>/dev/null)" || return 0
+  case "${out%%$'\n'*}" in
+    deep|quick) scope_level="${out%%$'\n'*}"; scope_ok=1 ;;
+    *) return 0 ;;
+  esac
+  [[ "$out" == *$'\n'* ]] && mapfile -t scope_reasons <<<"${out#*$'\n'}"
+  return 0
+}
+if [[ "$mode" == scope ]]; then # no scanner and no Docker: only the verdict
+  auto_scope "${1:-HEAD --not --remotes}"
+  echo "$scope_level"; ((${#scope_reasons[@]})) && printf '%s\n' "${scope_reasons[@]}"
+  exit 0
+fi
 
 if ! sec_have_docker; then sec_warn "docker unavailable — security scan skipped"; exit 0; fi
 
@@ -259,15 +284,16 @@ tracked_inventory() {
 list_dockerfiles() { local f; for f in "$@"; do is_dockerfile "$f" && printf '%s\0' "$f"; done; }
 scannable() { local f; for f in "$@"; do sec_scannable "$src/$f" && printf '%s\0' "$f"; done; }
 
-# push_scan_level → deep | quick | off: what a push scans on this host. It is the operator's setting, host.json
-# "pushScan" next to the kit (the host's own file: the installer never overwrites it). Unset, unreadable or any
-# other value is deep, which is every layer. The environment can only ask for more: NEO_PUSH_SCAN=deep (the
+# push_scan_level → auto | deep | quick | off: what a push scans on this host. It is the operator's setting, host.json
+# "pushScan" next to the kit (the host's own file: the installer never overwrites it). A readable file with no
+# pushScan, or "auto", is auto: the pushed change picks deep or quick (scope.ts). A missing or unreadable file, or any
+# other value, is deep, which is every layer. The environment can only ask for more: NEO_PUSH_SCAN=deep (the
 # /security-scan command) scans every layer whatever the host says; no variable lowers the level.
 push_scan_level() {
   local v=""
   if [[ "${NEO_PUSH_SCAN:-}" == deep ]]; then echo deep; return; fi
-  [[ -f "$SEC_KIT/host.json" ]] && v="$(bun -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pushScan;if(typeof v==="string")console.log(v)}catch{}' "$SEC_KIT/host.json" 2>/dev/null)"
-  case "$v" in quick|off) echo "$v" ;; *) echo deep ;; esac
+  [[ -f "$SEC_KIT/host.json" ]] && v="$(bun -e 'try{const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pushScan;console.log(v===undefined?"auto":typeof v==="string"?v:"invalid")}catch{}' "$SEC_KIT/host.json" 2>/dev/null)"
+  case "$v" in auto|quick|off) echo "$v" ;; *) echo deep ;; esac
 }
 
 case "$mode" in
@@ -303,6 +329,16 @@ case "$mode" in
     fi
     # The commits not yet on any remote. The pre-push hook passes "<local sha>... --not --remotes".
     range="${1:-HEAD --not --remotes}"; read -ra logargs <<<"$range"
+    if [[ "$push_scan" == auto ]]; then
+      auto_scope "$range"
+      if ((scope_ok)); then
+        reasons=""; ((${#scope_reasons[@]})) && { printf -v reasons '%s, ' "${scope_reasons[@]}"; reasons="${reasons%, }"; }
+        echo "[security] auto push scan: $scope_level (${reasons})"
+      else
+        echo "[security] auto push scan: scope check failed, running deep"
+      fi
+      push_scan="$scope_level"
+    fi
     if [[ "$push_scan" == quick ]]; then
       echo "[security] quick push scan (host.json pushScan): secrets and changed files only — run /security-scan for dependencies, Dockerfiles and security tests"
       if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
@@ -372,5 +408,5 @@ case "$mode" in
     wait; mkdir -p "$repo/.security"
     bun "$SEC_KIT/findings.ts" baseline --root "$repo" --baseline "$baseline" --missing "$work/missing" \
       --osv-go-versions "$work/osv-meta/go-versions.txt" "${specs[@]}" ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac

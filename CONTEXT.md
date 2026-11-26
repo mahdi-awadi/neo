@@ -831,6 +831,12 @@ One point where the security checks run: **write-time** (each file a worker edit
 (ADR-0024).
 _Avoid_: stage, phase, gate
 
+**Scan scope**:
+The depth the pre-push **scan layer** runs, `deep` or `quick`, chosen by code from what the pushed
+commits changed (paths and added lines), not by a prompt. A missing fact or a failed check is `deep`
+(ADR-0024 amendment 2026-11-26).
+_Avoid_: scan level (that is the host's `pushScan` setting: auto, deep, quick, off)
+
 **Finding**:
 One problem a scanner reported, in one shape for every scanner: tool, rule, severity, repo-relative
 file and line, message, and a **fingerprint**. A secret's value is never part of it.

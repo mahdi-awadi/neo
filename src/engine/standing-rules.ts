@@ -153,13 +153,20 @@ export const BASELINE_PARAGRAPH =
   "hardcoding — values live in env/DB/config. (5) Read the existing code FIRST and REUSE it, never " +
   `a second implementation. (6) ${TECH_RULE} A change that misses one is not done.\n\n`;
 
+/** Scale the scan to the change (ADR-0024 amendment 2026-11-26). */
+export const SCAN_SCOPE_RULE =
+  "Scale the scan to the change: run " +
+  "`bash ~/.claude/security/scan.sh scope \"$(git rev-parse --show-toplevel)\"`; it prints quick or deep. " +
+  "On quick, the per-file and commit checks are enough: do not run `/security-scan`. " +
+  "On deep (or if it fails), run `/security-scan`.";
+
 /** The security kit's rules (ADR-0024; every size). */
 export const SECURITY_PARAGRAPH =
   "REQUIRED — security: a NEW high or critical scan finding (edit/commit/push) blocks; fix " +
   "the code. Never `--no-verify`, edit `.security/baseline.json` or disable a hook; report a false " +
   "positive instead. Never read or print secret files; you may write an operator-supplied dev secret into " +
   "`.env` (chmod 600). `/security-review` before finishing auth, " +
-  "payment, upload or input-handling work.\n\n";
+  `payment, upload or input-handling work. ${SCAN_SCOPE_RULE}\n\n`;
 
 /** The delivery policy (ADR-0079, ADR-0080; every size). */
 export const DELIVERY_PARAGRAPH = `REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`;
