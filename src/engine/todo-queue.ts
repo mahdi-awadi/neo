@@ -557,7 +557,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (parked) {
       faults.guard("todo.retireParked", () => {
         ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
-        void registry.getControl(parked.id)?.interrupt();
+        const c = registry.getControl(parked.id);
+        if (c?.close) c.close(); // graceful: the turn is over, so the run ends as done and the session goes idle
+        else void c?.interrupt();
       }, { todo: t.id });
     }
     faults.guard("todo.waitNote", () => {

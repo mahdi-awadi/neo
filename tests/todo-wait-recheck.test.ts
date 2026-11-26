@@ -204,7 +204,7 @@ test("a session parked between turns is retired when a todo waits on its slot; o
     const { ledger, registry, queue, todo, state } = setup(true);
     registry.setStatus("old-big", "running");
     let interrupted = 0;
-    registry.attachControl("old-big", { followUp() {}, interrupt: async () => { interrupted++; }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined } as never);
+    registry.attachControl("old-big", { followUp() {}, close() { interrupted++; }, interrupt: async () => { throw new Error("a parked session is closed, not interrupted"); }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined } as never);
     state.now = 200_000; // well past the quiet grace
     await queue.pump(); await tick();
     expect(interrupted).toBe(active ? 0 : 1);
