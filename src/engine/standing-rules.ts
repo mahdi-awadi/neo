@@ -155,10 +155,10 @@ export const BASELINE_PARAGRAPH =
 
 /** Scale the scan to the change (ADR-0024 amendment 2026-11-26). */
 export const SCAN_SCOPE_RULE =
-  "Scale the scan to the change: run " +
+  "Scale the scan to the change: commit your work first, then run " +
   "`bash ~/.claude/security/scan.sh scope \"$(git rev-parse --show-toplevel)\"`; it prints quick or deep. " +
-  "On quick, the per-file and commit checks are enough: do not run `/security-scan`. " +
-  "On deep (or if it fails), run `/security-scan`.";
+  "On quick, `/security-scan` is not required, except for auth, payment, upload, secrets or input-handling work. " +
+  "On deep, or if the command fails, run `/security-scan`.";
 
 /** The security kit's rules (ADR-0024; every size). */
 export const SECURITY_PARAGRAPH =

@@ -80,7 +80,7 @@ auto_scope() {
   local logargs out
   read -ra logargs <<<"$1"
   scope_level=deep; scope_reasons=(); scope_ok=0
-  git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/scope.paths" 2>/dev/null || return 0
+  git -C "$repo" log -z --name-only --format= --diff-filter=ACMRD "${logargs[@]}" > "$work/scope.paths" 2>/dev/null || return 0
   git -C "$repo" log -p -U0 --format= "${logargs[@]}" > "$work/scope.diff" 2>/dev/null || return 0
   out="$(bun "$SEC_KIT/scope.ts" "$work/scope.paths" "$work/scope.diff" 2>/dev/null)" || return 0
   case "${out%%$'\n'*}" in
@@ -329,18 +329,20 @@ case "$mode" in
     fi
     # The commits not yet on any remote. The pre-push hook passes "<local sha>... --not --remotes".
     range="${1:-HEAD --not --remotes}"; read -ra logargs <<<"$range"
+    from_auto=0
     if [[ "$push_scan" == auto ]]; then
+      from_auto=1
       auto_scope "$range"
       if ((scope_ok)); then
         reasons=""; ((${#scope_reasons[@]})) && { printf -v reasons '%s, ' "${scope_reasons[@]}"; reasons="${reasons%, }"; }
-        echo "[security] auto push scan: $scope_level (${reasons})"
+        echo "[security] auto push scan: $scope_level${reasons:+ ($reasons)}"
       else
         echo "[security] auto push scan: scope check failed, running deep"
       fi
       push_scan="$scope_level"
     fi
     if [[ "$push_scan" == quick ]]; then
-      echo "[security] quick push scan (host.json pushScan): secrets and changed files only — run /security-scan for dependencies, Dockerfiles and security tests"
+      ((from_auto)) || echo "[security] quick push scan (host.json pushScan): secrets and changed files only — run /security-scan for dependencies, Dockerfiles and security tests"
       if ! git -C "$repo" log -z --name-only --format= --diff-filter=ACMR "${logargs[@]}" > "$work/changed.paths" 2>/dev/null; then
         missing_part inventory "could not list publication changes"; report push; exit $?
       fi

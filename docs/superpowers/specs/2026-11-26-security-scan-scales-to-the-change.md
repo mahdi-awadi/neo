@@ -65,7 +65,7 @@ file content and no secret value). Any error, a missing file or bad output: `sca
    crypto.subtle|createHash|randomBytes`.
 Otherwise `quick`. Test files (`tests/`, `*.test.*`, `*.spec.*`, `*_test.go`) never match rule 3 or 4 (semgrep and
 gitleaks still scan them in quick). Text, style, locale, docs and image files (`.md .txt .css .scss .less .svg`
-images, `locales/`, `i18n/`, `docs/`) never match rule 3 or 4. An empty change list is `quick`.
+images, `locales/`, `i18n/`, `docs/`) never match rule 3 or 4. An empty change list is `deep` (fail closed: a promotion push has an empty unpushed range).
 
 ## Acceptance criteria
 
@@ -113,4 +113,4 @@ images, `locales/`, `i18n/`, `docs/`) never match rule 3 or 4. An empty change l
 - [x] 2. `scan.sh` auto level + `scope` mode + new tests (existing tests unchanged) (implementer B)
 - [x] 3. `standing-rules.ts` SECURITY_PARAGRAPH + test (implementer C)
 - [x] 4. Docs: security-checks.md, ADR-0024 amendment, CONTEXT.md term (lead)
-- [ ] 5. Verify (tsc, near tests), planner review, commit
+- [x] 5. Verify (tsc, near tests), planner review, commit

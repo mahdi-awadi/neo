@@ -617,4 +617,22 @@ for (const p of hit.length ? hit : ["no sensitive change"]) console.log(p);
     expect(r.stdout.toString().split("\n")[0]).toBe("deep");
     expect(s.log().trim()).toBe("");
   });
+  test("a pushed commit that only deletes a manifest or an auth file is deep (deleted paths count)", () => {
+    for (const f of ["package.json", "src/auth.ts"]) {
+      const s = autoSetup({ hostEnv: "dev" }, { files: ["src/a.ts", f] });
+      Bun.spawnSync(["git", "-C", s.repo, "rm", "-q", f]);
+      Bun.spawnSync(["git", "-C", s.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "del"]);
+      const r = s.run("scope", s.repo, "HEAD~1..HEAD");
+      const out = r.stdout.toString().split("\n");
+      expect(out[0]).toBe("deep");
+      expect(out.slice(1).join("\n")).toContain(f);
+    }
+  });
+
+  test("auto quick prints exactly one scan line (no second quick-push line)", () => {
+    const s = autoSetup({ hostEnv: "dev" });
+    const r = s.run("push", s.repo);
+    expect(text(r)).toContain("auto push scan: quick");
+    expect(text(r)).not.toContain("quick push scan (host.json pushScan)");
+  });
 });

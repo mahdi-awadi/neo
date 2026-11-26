@@ -15,10 +15,15 @@ export interface ScopeResult {
 }
 
 const MANIFEST_BASENAME =
-  /^(package\.json|bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.mod|go\.sum|requirements[^/]*\.txt|pyproject\.toml|Cargo\..+|Gemfile.*|composer\..+)$/;
+  /^(package\.json|bun\.lockb?|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.mod|go\.sum|requirements[^/]*\.txt|pyproject\.toml|Cargo\..+|Gemfile.*|composer\..+|mix\.(?:exs|lock))$/;
 
+// Each word may carry a plural `s`/`es` (payments, secrets, uploads, permissions).
 const SENSITIVE_WORD =
-  /(?:^|[^a-z0-9])(auth(?!ors?(?:[^a-z0-9]|$))[a-z]*|login|logout|oauth|jwt|passw(?:or)?d|payment|pay|billing|checkout|wallet|refund|upload|credential|secret|crypto|permission|rbac|acl)(?:[^a-z0-9]|$)/;
+  /(?:^|[^a-z0-9])(auth(?!ors?(?:[^a-z0-9]|$))[a-z]*|(?:login|logout|oauth|jwt|passw(?:or)?d|payment|pay|billing|checkout|wallet|refund|upload|credential|secret|crypto|permission|rbac|acl|guard|governor|middleware|router|cors|csrf)(?:e?s)?)(?:[^a-z0-9]|$)/;
+
+// Words that mark an auth check; a removed line holding one is a possibly dropped check.
+const AUTH_CHECK_WORD =
+  /\b(?:auth(?!ors?\b)[a-z]*|permission[a-z]*|rbac|csrf|cors|guard[a-z]*)\b/;
 
 const NON_CODE_EXT = /\.(md|txt|css|scss|less|svg|png|jpe?g|gif|webp|ico|bmp|avif)$/i;
 const NON_CODE_DIR = /(^|\/)(locales|i18n|docs)\//;
@@ -34,10 +39,20 @@ const PATTERNS: Array<[string, RegExp]> = [
   ["dangerouslySetInnerHTML", /dangerouslySetInnerHTML/],
   ["insertAdjacentHTML", /insertAdjacentHTML/],
   ["req.body|query|params", /\breq(?:uest)?\.(?:body|query|params)\b/],
-  ["request.json(", /request\.json\(/],
+  ["req|request.json|text|formData|body(", /\b(?:req|request)\.(?:json|text|formData|body)\(/],
   ["formData(", /\bformData\(/],
   ["Bun.serve(", /Bun\.serve\(/],
   ["route registration", /\b(?:app|router)\.(?:get|post|put|patch|delete)\(/],
+  [".query(", /\.query\(/],
+  [".unsafe(", /\.unsafe\(/],
+  ["exec.Command", /\bexec\.Command/],
+  ["Sprintf SQL", /Sprintf\(\s*["`]\s*(?:SELECT|INSERT|UPDATE|DELETE)\b/i],
+  ["System.cmd(", /System\.cmd\(/],
+  [":os.cmd(", /:os\.cmd\(/],
+  ["Code.eval", /Code\.eval/],
+  ["Ecto.Adapters.SQL.query", /Ecto\.Adapters\.SQL\.query/],
+  ["fragment(", /\bfragment\(/],
+  ["Phoenix route", /^\s*(?:get|post|put|patch|delete)\s+"\//],
   ["auth/crypto library", /jsonwebtoken|bcrypt|argon2|crypto\.subtle|createHash|randomBytes/],
 ];
 
@@ -57,7 +72,7 @@ function infraReason(path: string): boolean {
     path.startsWith("tools/security/") ||
     /^\.env/.test(base) ||
     /\.(pem|key)$/i.test(base) ||
-    /(^|\/)migrations\//.test(path)
+    /(^|\/)[^/]*migrations\//.test(path)
   );
 }
 
@@ -67,18 +82,31 @@ function sensitivePath(path: string): boolean {
   return SENSITIVE_WORD.test(words);
 }
 
-/** Added lines per file from `git log -p -U0` output. Unknown file counts as code (fail closed). */
-function addedByFile(diff: string): Array<{ file: string | null; line: string }> {
-  const out: Array<{ file: string | null; line: string }> = [];
+interface DiffLine {
+  file: string | null;
+  line: string;
+  kind: "added" | "removed";
+}
+
+/**
+ * Added and removed lines per file from `git log -p -U0` output. The current file comes only from
+ * `diff --git a/<x> b/<y>` lines (y, up to the last " b/"); `+++`/`---` lines are never used to
+ * switch file and never count as content, so an added line cannot spoof the file.
+ * Unknown file counts as code (fail closed).
+ */
+function changedByFile(diff: string): DiffLine[] {
+  const out: DiffLine[] = [];
   let file: string | null = null;
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       const i = raw.lastIndexOf(" b/");
       file = i >= 0 ? raw.slice(i + 3) : null;
-    } else if (raw.startsWith("+++ ")) {
-      if (raw.startsWith("+++ b/")) file = raw.slice(6);
+    } else if (raw.startsWith("+++ ") || raw.startsWith("--- ")) {
+      continue;
     } else if (raw.startsWith("+")) {
-      out.push({ file, line: raw.slice(1) });
+      out.push({ file, line: raw.slice(1), kind: "added" });
+    } else if (raw.startsWith("-")) {
+      out.push({ file, line: raw.slice(1), kind: "removed" });
     }
   }
   return out;
@@ -86,14 +114,22 @@ function addedByFile(diff: string): Array<{ file: string | null; line: string }>
 
 export function classifyScope(input: { paths: string[]; addedLines: string }): ScopeResult {
   const reasons = new Set<string>();
+  // Fail closed: a promotion push has an empty unpushed range, so no paths is not "nothing changed".
+  if (input.paths.length === 0) reasons.add("no changed paths listed");
 
   for (const path of input.paths) {
     if (MANIFEST_BASENAME.test(baseName(path)) || infraReason(path)) reasons.add(path);
     else if (isCodeFile(path) && sensitivePath(path)) reasons.add(path);
   }
 
-  for (const { file, line } of addedByFile(input.addedLines)) {
+  for (const { file, line, kind } of changedByFile(input.addedLines)) {
     if (file !== null && !isCodeFile(file)) continue;
+    if (kind === "removed") {
+      // Split camelCase so `requireAuth` reads as `require auth`.
+      const words = line.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+      if (AUTH_CHECK_WORD.test(words)) reasons.add("pattern: removed security check");
+      continue;
+    }
     for (const [name, re] of PATTERNS) if (re.test(line)) reasons.add(`pattern: ${name}`);
   }
 

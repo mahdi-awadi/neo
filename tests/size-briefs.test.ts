@@ -10,7 +10,7 @@ import { ORDER_SIZES } from "../src/engine/order-size";
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "fcd776b8cc27032b2e5cb4257a0fed28fb4775015f44eedb7366932abfab6df2";
-const BIG_SHA = "697056d26dde3f1f6b02409be52dc0bb82d98e15285d16f154a3d815763419c1"; // 2026-11-26: security paragraph adds the scan-scope step (ADR-0024 amendment); was 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
+const BIG_SHA = "0317ccf88603e02ab2f93069adf394d33eddcde5abd501cf6a2911321549193d"; // 2026-11-26: security paragraph adds the scan-scope step (ADR-0024 amendment); was 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
 const PRE_REVOCATION_PUSH_RULE = "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
@@ -95,7 +95,8 @@ test("security paragraph scales the scan to the change (scope, quick skips /secu
     const b = briefForSize(size, TASK);
     expect(b).toContain("Scale the scan to the change");
     expect(b).toContain('bash ~/.claude/security/scan.sh scope "$(git rev-parse --show-toplevel)"');
-    expect(b).toContain("On quick, the per-file and commit checks are enough: do not run `/security-scan`.");
-    expect(b).toContain("On deep (or if it fails), run `/security-scan`.");
+    expect(b).toContain("commit your work first, then run");
+    expect(b).toContain("On quick, `/security-scan` is not required, except for auth, payment, upload, secrets or input-handling work.");
+    expect(b).toContain("On deep, or if the command fails, run `/security-scan`.");
   }
 });
