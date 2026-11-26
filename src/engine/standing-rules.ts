@@ -57,7 +57,7 @@ export const SEARCHER_SENTENCE =
 export function leadRule(o?: RuleOpts): string {
   return (
     "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
-    "subagent as a small brief (files, change, tests to pass; paths, not pasted files); you write no code yourself. Check its diff and its reported tests; do not rerun them. " +
+    "subagent as a small brief (files, change, tests to pass; paths, not pasted files); you write no code yourself. Split the plan into steps and run the steps that touch different files at the same time: several `implementer` calls in ONE message, one owner per file; steps that share a file or need an earlier result run in order. Check each diff and its reported tests; do not rerun them. " +
     (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
   );
 }

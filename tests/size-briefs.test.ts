@@ -10,7 +10,7 @@ import { ORDER_SIZES } from "../src/engine/order-size";
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 // ADR-0079 adds only the delivery policy; retain the earlier characterization as well.
 const PRE_POLICY_BIG_SHA = "fcd776b8cc27032b2e5cb4257a0fed28fb4775015f44eedb7366932abfab6df2";
-const BIG_SHA = "07e3ff1700a89ffbb7e4e788cf358dbdb42b4a25bbc3403eb373914bca8839b1"; // 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
+const BIG_SHA = "1f396274b9e1662c515e76f67fca6a8eb6356882acfadeb6b0df00b4e70c6b8b"; // 2026-11-07: complete-then-act rule (ADR-0101), preamble tightened; was 2026-11-06: no-timeout + run_in_background rule, tightened (#1194 review)
 const PRE_REVOCATION_PUSH_RULE = "Commit locally in checkpoints. Do NOT `git push` during the task. Push once, only when the whole task is complete, and only after asking the operator (ask_operator).";
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
