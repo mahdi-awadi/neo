@@ -17,7 +17,7 @@ import { SOURCE_KINDS, type HistoryCfg } from "./defaults";
 import type { Embedder } from "./embedder";
 import { exactLookup, parseQuery, STOP_WORDS, type ParsedQuery } from "./exact";
 import { anchoredVerdict } from "./firewall";
-import { fuse, type ListName, type Ranked } from "./fuse";
+import { fuse, reservePlaces, type ListName, type Ranked } from "./fuse";
 import { normalize } from "./normalize";
 import type { MeaningOffReason, QueryGate } from "./services";
 import { inboundAdrMentions, provenanceOf, type Provenance } from "./provenance";
@@ -145,12 +145,17 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
       return src && c ? [{ ref: h.ref, at: src.at, chunkId: h.chunkId, textHash: c.textHash }] : [];
     });
 
+  // The curated kinds are also searched on their own, so a place can be kept for them. Not when the query
+  // names its kinds, and not for an id-only query.
+  const groups = q.kinds?.length || parsed.idOnly ? [] : cfg.search.reserved.groups;
+  const groupFilters = groups.map((g): HistoryFilter => ({ ...filter, kinds: g.kinds }));
+
   // Meaning goes first: it awaits the embedder and Qdrant while the local lists run.
   // The query is embedded only when the meaning list is used: not for an id-only query, not for worker
   // lines only, not with a meaning weight of 0.
-  const meaning: Promise<{ mode: MeaningMode; list: Ranked[] }> = parsed.idOnly || !storeOn || q.meaning === false || !(cfg.search.weights.meaning > 0)
-    ? Promise.resolve({ mode: { meaning: "skipped" }, list: [] })
-    : meaningList(deps, query, filter, ranked);
+  const meaning: Promise<MeaningAnswer> = parsed.idOnly || !storeOn || q.meaning === false || !(cfg.search.weights.meaning > 0)
+    ? Promise.resolve({ mode: { meaning: "skipped" }, list: [], groups: [] })
+    : meaningList(deps, query, filter, groupFilters, ranked);
 
   const exact = storeOn && parsed.tokens.length ? guard("exact", () => exactList(store, parsed, filter, listLimit, ranked)) : [];
   const words = storeOn && parsed.terms.length ? guard("words", () => wordsList(store, parsed, filter, listLimit, cfg.search.maxTerms, ranked)) : [];
@@ -162,11 +167,15 @@ export async function searchHistory(deps: SearchDeps, q: HistoryQuery): Promise<
         return { ref: `${LINE}${h.id}`, at: h.at };
       }))
     : [];
+  const groupWords = groupFilters.map((f) => (parsed.terms.length ? guard("words", () => wordsList(store, parsed, f, listLimit, cfg.search.maxTerms, ranked)) : []));
   const m = await meaning;
 
-  const fused = fuse({ exact, meaning: m.list, words, lines }, {
-    k: cfg.search.rrfK, weights: cfg.search.weights, exactBoost: cfg.search.exactBoost, limit,
-  });
+  const opts = { k: cfg.search.rrfK, weights: cfg.search.weights, exactBoost: cfg.search.exactBoost, limit };
+  const fused = reservePlaces(
+    fuse({ exact, meaning: m.list, words, lines }, opts),
+    groups.map((g, i) => ({ ...g, candidates: fuse({ meaning: m.groups[i] ?? [], words: groupWords[i]! }, { ...opts, limit: cfg.search.reserved.within + g.places }) })),
+    { within: cfg.search.reserved.within, limit, kindOf: (ref) => (ref.startsWith(LINE) ? "line" : (store.getSource(ref)?.kind ?? "")) },
+  );
   const highlight = [
     ...parsed.terms, ...arabicStems(parsed.terms.join(" ")).split(" "), ...parsed.tokens.map((t) => normalize(t.value.replace(/^[a-z]+:/i, ""))),
   ].filter(Boolean);
@@ -257,12 +266,19 @@ function wordsList(store: HistoryStore, parsed: ParsedQuery, filter: HistoryFilt
   return ranked(store.searchWords({ body, ...(stems ? { stems: safeFtsQuery(stems, { mode: "any", maxTerms }) } : {}) }, filter, limit));
 }
 
+interface MeaningAnswer {
+  mode: MeaningMode;
+  list: Ranked[];
+  /** One list per extra filter, from the same query vector. */
+  groups: Ranked[][];
+}
+
 /** The query's vector against the active tag's points, mapped back to chunks; the mode from the result and
  *  the coverage. A query in flight holds the gate, so the indexer's next embed batch waits for it. */
 async function meaningList(
-  deps: SearchDeps, query: string, filter: HistoryFilter, ranked: (h: Array<{ chunkId: number; ref: string }>) => Ranked[],
-): Promise<{ mode: MeaningMode; list: Ranked[] }> {
-  const off = (reason: MeaningOffReason) => ({ mode: { meaning: "off", reason } as MeaningMode, list: [] });
+  deps: SearchDeps, query: string, filter: HistoryFilter, extra: HistoryFilter[], ranked: (h: Array<{ chunkId: number; ref: string }>) => Ranked[],
+): Promise<MeaningAnswer> {
+  const off = (reason: MeaningOffReason): MeaningAnswer => ({ mode: { meaning: "off", reason }, list: [], groups: [] });
   // No embed call when the vectors cannot answer, and none behind an indexer batch in flight.
   const staticOff = deps.vectors.offReason();
   if (staticOff) return off(staticOff);
@@ -280,19 +296,25 @@ async function meaningList(
   }
   if (!qv.ok) return off(qv.reason);
   try {
-    const res = await deps.vectors.search(qv.vector, {
-      tag: deps.embedder.tag, ...(filter.project !== undefined ? { project: filter.project } : {}), ...(filter.kinds ? { kinds: filter.kinds } : {}),
-      ...(filter.since !== undefined ? { since: filter.since } : {}), ...(filter.until !== undefined ? { until: filter.until } : {}),
-    }, { limit: deps.cfg.vectors.knn, minScore: deps.cfg.vectors.minScore });
-    if (!res.ok) return off(res.reason);
-    const chunks = deps.store.chunksByPointIds(res.value.map((h) => h.id));
-    // The payload filter ran in Qdrant; the local check catches a payload older than its source.
-    const list = ranked(chunks).filter((r) => {
-      const src = deps.store.getSource(r.ref);
-      return !!src && passes(src, filter);
-    });
+    const nearest = async (f: HistoryFilter): Promise<{ ok: true; list: Ranked[] } | { ok: false; reason: MeaningOffReason }> => {
+      const res = await deps.vectors.search(qv.vector, {
+        tag: deps.embedder.tag, ...(f.project !== undefined ? { project: f.project } : {}), ...(f.kinds ? { kinds: f.kinds } : {}),
+        ...(f.since !== undefined ? { since: f.since } : {}), ...(f.until !== undefined ? { until: f.until } : {}),
+      }, { limit: deps.cfg.vectors.knn, minScore: deps.cfg.vectors.minScore });
+      if (!res.ok) return res;
+      // The payload filter ran in Qdrant; the local check catches a payload older than its source.
+      const list = ranked(deps.store.chunksByPointIds(res.value.map((h) => h.id))).filter((r) => {
+        const src = deps.store.getSource(r.ref);
+        return !!src && passes(src, f);
+      });
+      return { ok: true, list };
+    };
+    const [main, ...others] = await Promise.all([filter, ...extra].map(nearest));
+    if (!main!.ok) return off(main!.reason);
+    // A group that fails only loses its meaning matches; its word matches still count.
+    const groups = others.map((o) => (o.ok ? o.list : []));
     const coverage = deps.store.coverage(deps.embedder.tag).ratio;
-    return { mode: coverage >= deps.cfg.search.fullCoverage ? { meaning: "on" } : { meaning: "partial", coverage }, list };
+    return { mode: coverage >= deps.cfg.search.fullCoverage ? { meaning: "on" } : { meaning: "partial", coverage }, list: main!.list, groups };
   } catch {
     return off("vectors_down");
   }

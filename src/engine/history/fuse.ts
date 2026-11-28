@@ -75,3 +75,47 @@ export function fuse(lists: Partial<Record<ListName, Ranked[]>>, opts: FuseOpts)
   }
   return out.slice(0, Math.max(0, opts.limit));
 }
+
+/** Places kept in the top of the results for curated kinds, so logs on the same topic do not bury them. */
+export interface ReservedGroup {
+  kinds: readonly string[];
+  places: number;
+  /** The best hits of these kinds alone, best first. */
+  candidates: Fused[];
+}
+
+/** The places at the top of the window that always stay with the ranking. */
+const KEPT = 2;
+
+/** `main` with each group's places filled within the first `within` hits. A hit of the group already there
+ *  counts. The new hits take the places of the lowest ranked other hits, which follow the window; an exact
+ *  id hit and a hit of a reserved kind are never moved out. Pure. */
+export function reservePlaces(main: Fused[], groups: ReservedGroup[], opts: { within: number; limit: number; kindOf: (ref: string) => string }): Fused[] {
+  const w = Math.max(0, Math.min(opts.within, opts.limit, main.length));
+  const head = main.slice(0, w);
+  const reserved = new Set(groups.flatMap((g) => g.kinds));
+  const movable = head.flatMap((h, i) => (!h.via.includes("exact") && !reserved.has(opts.kindOf(h.ref)) ? [i] : []));
+  let room = Math.min(movable.length, Math.max(0, w - KEPT));
+  const refs = new Set(head.map((h) => h.ref));
+  const texts = new Set(head.flatMap((h) => (h.textHash !== undefined ? [h.textHash] : [])));
+  const added: Fused[] = [];
+  for (const g of groups) {
+    let need = Math.min(room, g.places - head.filter((h) => g.kinds.includes(opts.kindOf(h.ref))).length);
+    for (const c of g.candidates) {
+      if (need <= 0) break;
+      if (refs.has(c.ref) || (c.textHash !== undefined && texts.has(c.textHash))) continue;
+      refs.add(c.ref);
+      if (c.textHash !== undefined) texts.add(c.textHash);
+      added.push(c);
+      need--;
+      room--;
+    }
+  }
+  if (!added.length) return main.slice(0, Math.max(0, opts.limit));
+  const vacated = movable.slice(-added.length);
+  const out = [...head];
+  vacated.forEach((at, i) => (out[at] = added[i]!));
+  const moved = vacated.map((at) => head[at]!);
+  const taken = new Set(added.map((h) => h.ref));
+  return [...out, ...moved, ...main.slice(w).filter((h) => !taken.has(h.ref))].slice(0, Math.max(0, opts.limit));
+}

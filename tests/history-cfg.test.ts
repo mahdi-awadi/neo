@@ -51,6 +51,13 @@ describe("readHistoryCfg", () => {
     expect(c.degradedAlertMinutes).toBe(30);
   });
 
+  test("reserved places: read, wrong groups dropped, an empty list turns it off", () => {
+    expect(readHistoryCfg({ search: { reserved: { within: 8, groups: [{ kinds: ["adr", "term"], places: 3 }] } } }).search.reserved).toEqual({ within: 8, groups: [{ kinds: ["adr", "term"], places: 3 }] });
+    expect(readHistoryCfg({ search: { reserved: { groups: [] } } }).search.reserved.groups).toEqual([]);
+    expect(readHistoryCfg({ search: { reserved: { within: 0, groups: [{ kinds: ["email"], places: 1 }, { kinds: ["adr"], places: 0 }] } } }).search.reserved).toEqual(HISTORY_DEFAULTS.search.reserved);
+    expect(readHistoryCfg({ search: { reserved: { groups: "adr" } } }).search.reserved).toEqual(HISTORY_DEFAULTS.search.reserved);
+  });
+
   test("each wrong value keeps its default", () => {
     const c = readHistoryCfg({
       enabled: "yes", dbPath: "  ", retireAfterDays: -1, feedKeep: 1.5, reconcileCron: "every sunday", degradedAlertMinutes: "60",

@@ -390,3 +390,52 @@ describe("query checks and failures", () => {
     for (const word of ["booking", "payment", "seats"]) expect(all).not.toContain(word);
   });
 });
+
+describe("reserved places for curated kinds", () => {
+  /** Eight todos that match well and one ADR that matches with one word only. */
+  async function crowded() {
+    const b = setup();
+    const t = operatorThread(b.led);
+    for (let i = 1; i <= 8; i++) b.led.addTodo(todo({ brief: `Seat capacity release job ${i} for the cancelled booking.`, cause: { msgId: t, threadId: t } }));
+    b.store.putSource(
+      { ref: "adr:eticket/docs/adr/0001-x.md", kind: "adr", project: "eticket", at: T0, title: "A decision", hash: "h-adr", meta: {} },
+      [{ text: "Decision: the release of a hold is owned by one service only." }], T0,
+    );
+    await index(b);
+    return b;
+  }
+  const ADR = "adr:eticket/docs/adr/0001-x.md";
+  const QUERY = "seat capacity release job cancelled booking";
+  const reserved = (b: Bench, places: number) => ({ ...b.cfg, search: { ...b.cfg.search, reserved: { within: 5, groups: places ? [{ kinds: ["adr" as const], places }] : [] } } });
+
+  test("an ADR crowded out by logs gets a place in the top 5", async () => {
+    const b = await crowded();
+    const off = await search(b, QUERY, { cfg: reserved(b, 0) });
+    expect(off.hits.slice(0, 5).map((h) => h.ref)).not.toContain(ADR);
+    const on = await search(b, QUERY, { cfg: reserved(b, 1) });
+    expect(on.hits.slice(0, 5).map((h) => h.ref)).toContain(ADR);
+    expect(on.hits.filter((h) => h.ref === ADR)).toHaveLength(1);
+  });
+
+  test("a query that names its kinds is left as ranked", async () => {
+    const b = await crowded();
+    const r = await search(b, { query: QUERY, kinds: ["todo"] }, { cfg: reserved(b, 1) });
+    expect(r.hits.every((h) => h.kind === "todo")).toBe(true);
+  });
+
+  test("without meaning search the word list still fills the place, with one embed call at most", async () => {
+    const b = await crowded();
+    const before = b.embedCalls();
+    const r = await search(b, { query: QUERY, meaning: false }, { cfg: reserved(b, 1) });
+    expect(r.hits.slice(0, 5).map((h) => h.ref)).toContain(ADR);
+    expect(b.embedCalls()).toBe(before);
+    await search(b, "seat capacity release", { cfg: reserved(b, 1) });
+    expect(b.embedCalls()).toBe(before + 1);
+  });
+
+  test("the project filter holds for the reserved places too", async () => {
+    const b = await crowded();
+    const r = await search(b, { query: QUERY, project: "waselni" }, { cfg: reserved(b, 1) });
+    expect(r.hits.map((h) => h.ref)).not.toContain(ADR);
+  });
+});

@@ -123,7 +123,23 @@ function readSearch(raw: unknown, d: SearchCfg): SearchCfg {
     maxTerms: int(r.maxTerms, d.maxTerms),
     fullCoverage: num(r.fullCoverage, d.fullCoverage, Number.MIN_VALUE, 1),
     perSessionMinute: int(r.perSessionMinute, d.perSessionMinute),
+    reserved: readReserved(r.reserved, d.reserved),
   };
+}
+
+/** An empty `groups` list turns the places off; a list with no usable group keeps the default. */
+function readReserved(raw: unknown, d: SearchCfg["reserved"]): SearchCfg["reserved"] {
+  const r = obj(raw);
+  const groups = Array.isArray(r.groups)
+    ? r.groups.flatMap((g) => {
+      const x = obj(g);
+      const kinds = Array.isArray(x.kinds) ? x.kinds.filter((k): k is (typeof SOURCE_KINDS)[number] => (SOURCE_KINDS as readonly string[]).includes(k as string)) : [];
+      const places = int(x.places, 0);
+      return kinds.length && places > 0 ? [{ kinds, places }] : [];
+    })
+    : undefined;
+  const usable = groups !== undefined && (groups.length > 0 || (r.groups as unknown[]).length === 0);
+  return { within: int(r.within, d.within), groups: usable ? groups! : d.groups };
 }
 
 function readIndexer(raw: unknown, d: IndexerCfg): IndexerCfg {

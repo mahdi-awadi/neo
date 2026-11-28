@@ -150,11 +150,16 @@ export interface SearchCfg {
   fullCoverage: number;
   /** Searches one worker session may make in a minute (`history_search`; the operator surfaces are not limited). */
   perSessionMinute: number;
+  /** Places kept for curated kinds among the first `within` hits of a search that names no kinds; each
+   *  group is searched on its own too. No group = off. */
+  reserved: { within: number; groups: Array<{ kinds: Array<(typeof SOURCE_KINDS)[number]>; places: number }> };
 }
 
 export const SEARCH_DEFAULTS: Readonly<SearchCfg> = {
   rrfK: 60, weights: { meaning: 1, words: 1, lines: 0.5 }, exactBoost: 1, defaultLimit: 10, maxLimit: 50, listLimit: 50,
   snippetChars: 240, maxQueryChars: 500, maxTerms: 12, fullCoverage: 0.99, perSessionMinute: 30,
+  // Off: measured 2026-11-28, no clear gain (docs/research/2026-11-28-memo-vs-rag.md).
+  reserved: { within: 10, groups: [] },
 };
 
 /** A project name is a folder name: longer input is not one (every surface and the seam check it). */
