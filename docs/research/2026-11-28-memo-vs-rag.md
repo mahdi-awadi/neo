@@ -137,6 +137,45 @@ So meaning search can find these entries. Across all kinds, messages, orders, re
 
 **After the reload, check:** `admin.ts status` coverage goes to 100% (about 33,000 points wait; not timed); `history_step_error {step:"upload"}` events stop (if not, there is a second cause); shared Qdrant stays inside its 1 GiB cap (155 MiB now); then run `bun tools/history/eval.ts` on the live index.
 
+## Reserved places and token test (same day)
+
+### Reserved places for curated kinds (`ae5c336`, off by default)
+
+Hybrid, all points, offline copy. "Places" are inside the first 5 or 10 hits.
+
+| Setting | all 38 @5 | all 38 @10 |
+|---|---|---|
+| off | 34.2% | 40.8% |
+| adr+term+memory 2, commit 1 | 28.9% | 39.5% |
+| adr+term+memory 2 | 32.9% | 39.5% |
+| adr+term+memory 1, commit 1 | 30.3% | 40.8% |
+| adr 1, term 1, memory 1 | 34.2% | 44.7% |
+| all four kinds together, 2 | 34.2% | 43.4% |
+
+The 8 held-back questions scored the same with every setting (75.0% @5, 87.5% @10). The best gain is about 1.5 questions in 38, picked from several settings. This is not clear evidence, so the default is off. To try it: `history.search.reserved` in `docs/CONFIG.md`. The idea in "Next step" above did not hold.
+
+### Token test
+
+8 questions about Neo (written before the ranking results). Each ran twice, `claude-sonnet-5-5`, effort medium, read-only tools, no MCP: A without help, B with the top 5 history hits added to the task. One run each. B's order and A's order alternated. The hits came from a copy with all points uploaded (the state after a reload), reserved places off. The expected record was in the top 5 for 6 of 8.
+
+| Question | A tokens | B tokens | Expected record in hits | A right | B right |
+|---|---|---|---|---|---|
+| h1 reserve | 157,478 | 119,078 | yes | yes | yes |
+| h2 queue | 156,474 | 120,545 | yes | yes | yes |
+| h4 context window | 118,892 | 120,726 | no | yes | yes |
+| h5 updater restart | 115,790 | 80,734 | yes | yes | yes |
+| p1 pgrep waiter | 115,514 | 39,911 | yes | yes | yes |
+| p2 drop plan | 118,094 | 160,492 | no | yes | yes |
+| p3 second approval card | 800,336 | 119,113 | yes | **no** | yes |
+| p4 embedder restarts | 117,063 | 79,554 | yes | yes | yes |
+| total | 1,699,641 | 840,153 | | 7/8 | 8/8 |
+
+- Total tokens (input, cache write, cache read, output): −51%. **Without p3, the one very long run: −20%** (899,305 → 721,040).
+- Cost as the CLI reports it: $1.03 → $0.81 (−21%); without p3, −10%.
+- Fresh tokens (input + cache write): −12%; without p3, −8%. Most of the saving is cache reads from fewer turns (42 → 22).
+
+Limits: 8 questions, one run each; I wrote them, from facts that are in the history; they are short read-only questions, not coding orders; I graded the answers. B answers sometimes trusted a record and did not open the code (p1, h2 say so). A stale record could then mislead.
+
 ## Recommended plan
 
 The ideas in steps 3 and 4 come from MeMo. They are my proposals. I did not test them.
