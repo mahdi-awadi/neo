@@ -54,8 +54,9 @@ All figures are from the live ledger, `history.db` and the services, read on 202
 - `pointBody` in `src/engine/history/vector-index.ts:137` throws if `at` is not an integer.
 - 482 `memory` sources have such a value. The next upload batch of 128 holds 36 of them.
 - The throw stops the batch. The next pass takes the same batch again.
-- The ledger has 7,376 `history_step_error {step:"upload"}` events (2026-11-20 to 2026-11-28). Qdrant logs show no point upload in 24 h.
-- Not traced: some uploads still succeeded until 2026-11-26 23:29, after the first error.
+- The ledger has 7,376 `history_step_error {step:"upload"}` events (2026-11-21 to 2026-11-28). Qdrant logs show no point upload in 24 h.
+- The errors start on 2026-11-21 (4 that day, 205 the next, about 1,200 to 1,700 a day from 2026-11-24).
+- Not traced: some uploads still succeeded until 2026-11-26 23:29. The earlier errors can have another cause.
 
 Effect (uploaded chunks / all chunks):
 
@@ -100,6 +101,8 @@ Search by meaning cannot find any ADR, memory note or glossary term. Word search
 | meaning only | 29.5% | 0.274 | 3,071 ms |
 | hybrid | 45.5% | 0.455 | 3,002 ms |
 
+The same 22 queries in words-only mode gave recall@5 43.2% and MRR 0.430 on 2026-10-30 (ADR-0067). Today it is 38.6% and 0.282. The two runs used different stores (a ledger copy then, `history.db` now). A likely cause is that many more entries now compete, but I did not test that.
+
 Limits of this measure: coverage was 55%; 5 of 22 meaning queries did not run in meaning mode (timeouts or id-only); the set has no ADR, memory, term or commit target. So it does not show the damage in part 1.
 
 ## Recommended plan
@@ -109,7 +112,7 @@ The ideas in steps 3 and 4 come from MeMo. They are my proposals. I did not test
 1. **Fix the upload** (small). Make `at` an integer at upload and in the repo feed. One bad point must not block the batch. Raise an alert when upload errors repeat. Needs a Neo reload.
 2. **Measure again.** Add queries for ADR, memory, term and commit targets to the eval set. Record this as the baseline. Also check the 3 s query timeouts.
 3. **Push recall into the work** (MeMo does not wait for the worker to search for facts it never knew about; this is the Neo version). Put the top few cited hits into the dispatch brief. `context-pack.ts` today uses word search only.
-4. **A recall helper** (MeMo's 3-stage protocol). A small model asks `history_search` several narrow questions, then returns a short answer with refs, or "not found". The "model" being asked is the index, so forget and provenance still work.
+4. **A recall helper** (MeMo's 3-stage protocol). A small model asks `history_search` several narrow questions, then returns a short answer with refs, or "not found". In the paper's ablation (Table 16), 3 stages beat a free multi-turn loop on two benchmarks, but not on NarrativeQA with the same number of answer turns. So test a simple loop first. The "model" being asked is the index, so forget and provenance still work.
 5. **Reflections at write time** (MeMo steps 1 and 4). For each memory note, ADR and result, a small model writes a few question and entity lines. Index them as extra chunks that point to the source. Delete them with the source. This costs subscription tokens, so do it only if the eval after step 4 still shows misses.
 
 Keep each of steps 3 to 5 only if it improves the eval set or real use.
