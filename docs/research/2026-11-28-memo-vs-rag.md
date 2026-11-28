@@ -133,6 +133,10 @@ So meaning search can find these entries. Across all kinds, messages, orders, re
 
 **Next step (changes the plan below):** give ADR, term, memory and commit hits their own places in the results (a per-kind quota or a weight), and measure on this set. Do it before the recall helper and the reflections.
 
+**Also found:** 293 `term` entries come from test fixtures (`tests/fixtures/…/CONTEXT.md`), because `history.repos` reads `**/CONTEXT.md`. Exclude fixtures. One new query (`ar-term-adopted`) has such a twin; it was not in the top 5, so the scores above do not depend on it.
+
+**After the reload, check:** `admin.ts status` coverage goes to 100% (about 33,000 points wait; not timed); `history_step_error {step:"upload"}` events stop (if not, there is a second cause); shared Qdrant stays inside its 1 GiB cap (155 MiB now); then run `bun tools/history/eval.ts` on the live index.
+
 ## Recommended plan
 
 The ideas in steps 3 and 4 come from MeMo. They are my proposals. I did not test them.
