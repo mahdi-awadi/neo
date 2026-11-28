@@ -1,5 +1,5 @@
 {
-  "about": "The task-history eval set (ADR-0067), written by the verify step (plan task 20, 2026-10-30) from a read-only copy of the live ledger. Each query names the refs a good answer holds (ids only, no stored text). tools/history/eval.ts scores recall@k and MRR for words only, meaning only and hybrid. Schema: version 1; k (the cut-off); queries[] of { id (unique), lang (\"ar\" | \"en\"), query, expected (refs), project (optional), kinds (optional) }. Most Arabic queries ask in Arabic about work written in English (the history holds little Arabic text), so they test cross-language meaning search.",
+  "about": "The task-history eval set (ADR-0067). 16 queries on ADR, term, commit and memory targets were added on 2026-11-28 (ids *-adr-*, *-term-*, *-commit-*, *-mem-*). The first part was written by the verify step (plan task 20, 2026-10-30) from a read-only copy of the live ledger. Each query names the refs a good answer holds (ids only, no stored text). tools/history/eval.ts scores recall@k and MRR for words only, meaning only and hybrid. Schema: version 1; k (the cut-off); queries[] of { id (unique), lang (\"ar\" | \"en\"), query, expected (refs), project (optional), kinds (optional) }. Most Arabic queries ask in Arabic about work written in English (the history holds little Arabic text), so they test cross-language meaning search.",
   "version": 1,
   "k": 5,
   "queries": [
@@ -193,6 +193,134 @@
       "expected": [
         "dec:07a19626-c481-427b-9afd-a0f3b2f7958e",
         "result:9e2ab539-f915-4a7f-871b-a9dd7bd53471"
+      ]
+    },
+    {
+      "id": "en-adr-clock",
+      "lang": "en",
+      "query": "may a long running worker be stopped just because too much time passed",
+      "expected": [
+        "adr:neo/docs/adr/0007-a-dispatch-has-no-wall-clock-and-always-reports-to-its-dispatcher.md"
+      ]
+    },
+    {
+      "id": "ar-adr-trust",
+      "lang": "ar",
+      "query": "هل الثقة بمشروع تسمح للعامل بالكتابة خارج مجلده",
+      "expected": [
+        "adr:neo/docs/adr/0011-trust-never-lifts-the-fence.md"
+      ]
+    },
+    {
+      "id": "en-adr-crash",
+      "lang": "en",
+      "query": "one broken piece should not take the whole daemon down",
+      "expected": [
+        "adr:neo/docs/adr/0010-errors-are-contained-per-unit-and-reported-never-fatal.md"
+      ]
+    },
+    {
+      "id": "ar-adr-model",
+      "lang": "ar",
+      "query": "أين نحدد أي نموذج يستخدمه العامل",
+      "expected": [
+        "adr:neo/docs/adr/0005-the-worker-model-is-pinned-in-config-not-inherited.md"
+      ]
+    },
+    {
+      "id": "en-term-graph",
+      "lang": "en",
+      "query": "what do we call the map of which repository consumes whose interface",
+      "expected": [
+        "term:neo/CONTEXT.md#project-graph"
+      ]
+    },
+    {
+      "id": "ar-term-dac",
+      "lang": "ar",
+      "query": "صلاحيات نظام التشغيل التي تبقى سارية حتى بعد سماح الصندوق المعزول بالمسار",
+      "expected": [
+        "term:neo/CONTEXT.md#host-dac"
+      ]
+    },
+    {
+      "id": "en-term-scan",
+      "lang": "en",
+      "query": "how deep the check before pushing goes and who chooses it",
+      "expected": [
+        "term:neo/CONTEXT.md#scan-scope"
+      ]
+    },
+    {
+      "id": "ar-term-adopted",
+      "lang": "ar",
+      "query": "طلب دمج لم ينشئه النظام لكن المشغل طلب منه مراقبته",
+      "expected": [
+        "term:neo/CONTEXT.md#adopted-pr"
+      ]
+    },
+    {
+      "id": "en-commit-goal",
+      "lang": "en",
+      "query": "judge whether a loop reached its aim by the exit code of a script",
+      "expected": [
+        "commit:neo/2511dd36ac2f6b98fed09d56647e2020a1024300"
+      ]
+    },
+    {
+      "id": "ar-commit-pwa",
+      "lang": "ar",
+      "query": "تطبيق الويب المثبت يتبع لغة المستخدم المحفوظة",
+      "expected": [
+        "commit:neo/b4841a19c9d59c4b0ca88a7d9d66b888a33ecc00"
+      ]
+    },
+    {
+      "id": "en-commit-handoff",
+      "lang": "en",
+      "query": "the engine saves the resume summary on its own when the worker keeps failing to",
+      "expected": [
+        "commit:neo/d16b0952d14a93f85cdd7733b1cd6628c669b900"
+      ]
+    },
+    {
+      "id": "ar-commit-hooks",
+      "lang": "ar",
+      "query": "وضع خطافات المستودع وإعدادات الفحص الأمني تحت إدارة git",
+      "expected": [
+        "commit:neo/2fb3723fd3432b83b212ccafa724923a2d532103"
+      ]
+    },
+    {
+      "id": "en-mem-governor",
+      "lang": "en",
+      "query": "the permission hook fix was merged and the daemon restarted half way, what still needs checking",
+      "expected": [
+        "memory:neo/WIP-governor-hook-merge-reload-2026-10-01.md"
+      ]
+    },
+    {
+      "id": "ar-mem-asfoor",
+      "lang": "ar",
+      "query": "إصدار الإيتيكت إلى الإنتاج كان قيد التنفيذ وعصفور لا يعرض أي عروض",
+      "expected": [
+        "memory:neo/WIP-2026-10-30-eticket-full-release.md"
+      ]
+    },
+    {
+      "id": "en-mem-mirshad",
+      "lang": "en",
+      "query": "send the finishing job for the mirshad project again once the engine is back",
+      "expected": [
+        "memory:neo/WIP-mirshad-completion-redispatch-2026-10-01.md"
+      ]
+    },
+    {
+      "id": "ar-mem-gitnexus",
+      "lang": "ar",
+      "query": "حالة إزالة أداة تحليل الشيفرة القديمة من كل مشروع والقرارات المعلقة",
+      "expected": [
+        "memory:neo/WIP-2026-11-26-gitnexus-removal-and-open-orders.md"
       ]
     }
   ]

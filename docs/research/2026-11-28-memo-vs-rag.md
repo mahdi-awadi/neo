@@ -105,6 +105,34 @@ The same 22 queries in words-only mode gave recall@5 43.2% and MRR 0.430 on 2026
 
 Limits of this measure: coverage was 55%; 5 of 22 meaning queries did not run in meaning mode (timeouts or id-only); the set has no ADR, memory, term or commit target. So it does not show the damage in part 1.
 
+## After the fix (same day)
+
+The upload bug is fixed on `dev` (`27a2ade`). It is not live until Neo reloads.
+
+Measure: a temporary copy of `history.db` with an exact cosine search in place of Qdrant, and a 60 s embed timeout. "Before" uses only the points uploaded today. "After" uses all points. The eval set now has 38 queries: the 22 old ones, and 16 new ones (4 each for ADR, term, commit and memory targets). I wrote the new queries and targets, each with one correct entry.
+
+Hybrid search, all kinds:
+
+| Queries | Before recall@5 / MRR | After recall@5 / MRR |
+|---|---|---|
+| old 22 | 50.0% / 0.489 | 50.0% / 0.395 |
+| new 16 | 6.3% / 0.021 | 12.5% / 0.125 |
+| all 38 | 31.6% / 0.292 | 34.2% / 0.282 |
+
+The fix is necessary but its gain is small. The old queries rank lower because more entries now compete.
+
+New 16, "After", when the search is limited to the target's kind:
+
+| Mode | recall@5 |
+|---|---|
+| words | 25.0% |
+| meaning | 68.8% |
+| hybrid | 68.8% (English 87.5%, Arabic 50.0%) |
+
+So meaning search can find these entries. Across all kinds, messages, orders, results and plans on the same topic take the top places. A kind limit is an easier test, because it tells the search the type of the answer.
+
+**Next step (changes the plan below):** give ADR, term, memory and commit hits their own places in the results (a per-kind quota or a weight), and measure on this set. Do it before the recall helper and the reflections.
+
 ## Recommended plan
 
 The ideas in steps 3 and 4 come from MeMo. They are my proposals. I did not test them.
@@ -130,4 +158,4 @@ The `eticket-v3` memory index is 25,701 bytes. The load limit in `docs/memory.md
 ## What I did not do
 
 - I did not run MeMo code, train or serve any model.
-- I changed no engine code, config, service or data.
+- For the first study I changed no engine code. The later fix changed the history code only; it changed no config, service or live data.
