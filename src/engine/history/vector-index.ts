@@ -142,6 +142,16 @@ function pointBody(p: Point, dims: number): { id: string; vector: number[]; payl
   };
 }
 
+/** True when `p` can be sent: the indexer leaves a point that cannot out, so it never fails its batch. */
+export function pointFits(p: Point, dims: number): boolean {
+  try {
+    pointBody(p, dims);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const tagFilter = (tag: string) => ({ must: [{ key: "m", match: { value: tag } }] });
 
 function searchFilter(f: VectorFilter): { must: unknown[] } {

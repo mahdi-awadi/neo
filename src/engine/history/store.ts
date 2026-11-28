@@ -244,8 +244,9 @@ export interface HistoryStore {
   uploadedPoints(tag: string, afterChunkId: number, limit: number): Array<{ pointId: string; chunkId: number }>;
   /** Forget that these points were uploaded (the weekly sweep found them missing in Qdrant). */
   unmarkPoints(pointIds: string[]): void;
-  /** Points of `tag` not yet uploaded whose vector exists, with their payload fields. */
-  pointsToUpload(tag: string, limit: number): UploadPoint[];
+  /** Points of `tag` not yet uploaded whose vector exists, with their payload fields, in chunk order after
+   *  `afterChunk` (so a point that stays pending does not hide the ones behind it). */
+  pointsToUpload(tag: string, limit: number, afterChunk?: number): UploadPoint[];
   markUploaded(pointIds: string[], at: number): void;
   /** Forget which points of `tag` were uploaded (the collection lost them). Returns how many. */
   clearUploadMarks(tag: string): number;
@@ -740,15 +741,15 @@ export function openHistoryStore(path: string, opts: Partial<StoreCfg> & { busyT
       })();
     },
 
-    pointsToUpload(tag, limit) {
+    pointsToUpload(tag, limit, afterChunk = 0) {
       const rows = db
         .query(
           `SELECT p.point_id, p.chunk_id, v.vec, s.kind, s.project, s.at
            FROM points p JOIN chunks c ON c.id = p.chunk_id JOIN sources s ON s.ref = c.ref
              JOIN vectors v ON v.text_hash = c.text_hash AND v.tag = p.tag
-           WHERE p.tag = ? AND p.uploaded_at IS NULL ORDER BY p.chunk_id LIMIT ?`,
+           WHERE p.tag = ? AND p.uploaded_at IS NULL AND p.chunk_id > ? ORDER BY p.chunk_id LIMIT ?`,
         )
-        .all(tag, limit) as Array<{ point_id: string; chunk_id: number; vec: Uint8Array; kind: HistoryKind; project: string | null; at: number }>;
+        .all(tag, afterChunk, limit) as Array<{ point_id: string; chunk_id: number; vec: Uint8Array; kind: HistoryKind; project: string | null; at: number }>;
       return rows.map((r) => ({
         pointId: r.point_id, chunkId: r.chunk_id, vector: fromBlob(r.vec), kind: r.kind,
         ...(r.project !== null ? { project: r.project } : {}), at: r.at,

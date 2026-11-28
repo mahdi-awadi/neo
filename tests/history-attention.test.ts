@@ -96,6 +96,22 @@ test("history_degraded comes only after degradedAlertMinutes, for each down serv
   expect(engineDrafts(h.deps, T0 + 5 * MIN).length).toBe(2);
 });
 
+test("uploads that keep failing give history_degraded for upload, with the step and its translations", () => {
+  const h = setup();
+  const minutes = HISTORY_DEFAULTS.degradedAlertMinutes;
+  h.set({ ...services(), upload: { state: "down", since: T0, reason: "upload_failed" } } as never);
+  expect(engineDrafts(h.deps, T0 + (minutes - 1) * MIN)).toEqual([]);
+  const [d] = engineDrafts(h.deps, T0 + minutes * MIN);
+  expect(d).toMatchObject({ kind: "history_degraded", key: "upload" });
+  expect(String(d!.facts!.step)).toContain("history_step_error");
+  expect(factsOf({ kind: "history_degraded", key: "upload", title: d!.title })).toEqual({ service: "upload", reason: "upload_failed" });
+  for (const lang of ["en", "ar"] as const) expect(createConsoleI18n(lang).exists("history.reason.upload_failed"), lang).toBe(true);
+  // A good pass drops the field: the item resolves.
+  runEngineProducer(h.deps, T0 + minutes * MIN);
+  h.set(services());
+  expect(runEngineProducer(h.deps, T0 + (minutes + 1) * MIN).resolved.length).toBe(1);
+});
+
 test("history items resolve themselves on recovery; no report yet keeps them; history off resolves them", () => {
   const h = setup();
   h.set({ embedder: { state: "off", since: T0, reason: "embedder_refused" }, vectors: { state: "down", since: T0, reason: "vectors_down" } });

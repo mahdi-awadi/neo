@@ -22,7 +22,7 @@ import { countRule, type FirewallCounts, type FirewallRule } from "./firewall";
 import type { MeaningOffReason, QueryGate } from "./services";
 import { extractSource, ledgerLookups, ownBrief, prepareChunks, safeCommits, sameWorkRefs, type SourceCtx, type SourceExtract } from "./sources";
 import type { ChunkInput, HistoryKind, HistoryStore, SourceMeta, SourceRow } from "./store";
-import type { Point, VectorIndex, VectorProbe } from "./vector-index";
+import { pointFits, type Point, type VectorIndex, type VectorProbe } from "./vector-index";
 
 export interface ServiceReport {
   state: "up" | "down" | "off";
@@ -85,7 +85,7 @@ export interface Indexer {
   /** The newest report, if a pass ran. */
   latest(): IndexReport | undefined;
   /** The services as the newest pass saw them. */
-  services(): { embedder: ServiceReport; vectors: ServiceReport };
+  services(): { embedder: ServiceReport; vectors: ServiceReport; upload?: ServiceReport };
 }
 
 /** The ledger tables in the order a reconcile walks them, the ref prefixes of a row and the kinds it gives. */
@@ -200,6 +200,11 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   const lanes: Lane[] = [active, ...(deps.next ? [lane("next", deps.next.embedder, deps.next.vectors)] : [])];
   let running: Promise<IndexReport> | undefined;
   let latest: IndexReport | undefined;
+  /** Set while uploads fail (a throw, or a point that cannot be built), from the first failing pass. */
+  let uploadDown: ServiceReport | undefined;
+  const uploadFailed = (now: number): void => {
+    uploadDown ??= { state: "down", since: now, reason: "upload_failed" };
+  };
   /** The heartbeat clock of the pass that runs. */
   let clock: () => number = Date.now;
 
@@ -783,27 +788,47 @@ export function createIndexer(deps: IndexerDeps): Indexer {
   const payloadProject = (p: string | undefined): string | undefined => (p && p.length <= 64 ? p : undefined);
 
   async function upload(now: number, r: IndexReport): Promise<void> {
-    for (const l of lanes) {
-      const tag = l.embedder.tag;
-      for (let i = 0; l.vec.state === "up" && i < cfg.indexer.uploadBatchesPerPass; i++) {
-        const pts = store.pointsToUpload(tag, Math.max(1, cfg.vectors.uploadBatch));
-        if (!pts.length) break;
-        const points: Point[] = pts.map((p) => {
-          const project = payloadProject(p.project);
-          return { id: p.pointId, vector: p.vector, payload: { ...(project ? { project } : {}), kind: p.kind, at: p.at, m: tag } };
-        });
-        hold();
-        const res = await l.vectors.upsert(points);
-        if (!res.ok) {
-          setService(l, "vec", { state: stateOf(res.reason), reason: res.reason }, now);
-          break;
+    let tried = false;
+    let skipped = 0;
+    try {
+      for (const l of lanes) {
+        const tag = l.embedder.tag;
+        let after = 0;
+        for (let i = 0; l.vec.state === "up" && i < cfg.indexer.uploadBatchesPerPass; i++) {
+          tried = true;
+          const pts = store.pointsToUpload(tag, Math.max(1, cfg.vectors.uploadBatch), after);
+          if (!pts.length) break;
+          after = pts[pts.length - 1]!.chunkId;
+          const points: Point[] = pts.map((p) => {
+            const project = payloadProject(p.project);
+            // The index takes whole milliseconds only; a file time can carry a fraction.
+            return { id: p.pointId, vector: p.vector, payload: { ...(project ? { project } : {}), kind: p.kind, at: Math.trunc(p.at), m: tag } };
+          });
+          const good = points.filter((p) => pointFits(p, l.embedder.dims));
+          if (good.length < points.length) {
+            const n = points.length - good.length;
+            skipped += n;
+            if (!uploadDown) events("history_point_skip", { model: l.role, points: n });
+          }
+          if (!good.length) continue;
+          hold();
+          const res = await l.vectors.upsert(good);
+          if (!res.ok) {
+            setService(l, "vec", { state: stateOf(res.reason), reason: res.reason }, now);
+            break;
+          }
+          hold();
+          store.markUploaded(good.map((p) => p.id), now);
+          r.uploaded += good.length;
+          await yieldNow();
         }
-        hold();
-        store.markUploaded(pts.map((p) => p.pointId), now);
-        r.uploaded += pts.length;
-        await yieldNow();
       }
+    } catch (e) {
+      if (!(e instanceof LockLost)) uploadFailed(now);
+      throw e;
     }
+    if (skipped) uploadFailed(now);
+    else if (tried) uploadDown = undefined;
     // The queued deletes go to every collection a point may live in.
     const targets = [...new Set(lanes.map((l) => l.vectors))];
     for (let i = 0; active.vec.state === "up" && i < cfg.indexer.uploadBatchesPerPass; i++) {
@@ -949,6 +974,6 @@ export function createIndexer(deps: IndexerDeps): Indexer {
       return running;
     },
     latest: () => latest,
-    services: () => ({ embedder: { ...active.emb }, vectors: { ...active.vec } }),
+    services: () => ({ embedder: { ...active.emb }, vectors: { ...active.vec }, ...(uploadDown ? { upload: { ...uploadDown } } : {}) }),
   };
 }

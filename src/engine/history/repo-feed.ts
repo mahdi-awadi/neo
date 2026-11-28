@@ -416,7 +416,7 @@ export function createRepoFeed(d: RepoFeedDeps): RepoFeed {
       const title = p.description ?? p.name ?? firstLine ?? n.file;
       const ref = `memory:${project}/${n.file}`;
       const body = [p.description ?? "", p.body].map((s) => s.trim()).filter(Boolean).join("\n\n");
-      part.ops.push({ op: "put", source: repoSource("memory", ref, project, { at: p.modified ?? st.mtimeMs, title, text: body || title, stable: { file: n.file, noteType: p.type }, hashAt: true }) });
+      part.ops.push({ op: "put", source: repoSource("memory", ref, project, { at: Math.trunc(p.modified ?? st.mtimeMs), title, text: body || title, stable: { file: n.file, noteType: p.type }, hashAt: true }) });
       part.writes.push((s) => s.putRepoFile({ project, path: n.file, kind: "memory", sig, refs: [ref], seenAt: now }));
       read++;
     }

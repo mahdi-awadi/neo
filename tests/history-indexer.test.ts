@@ -421,6 +421,73 @@ describe("down states and recovery", () => {
   });
 });
 
+describe("upload health", () => {
+  const sql = (b: Bench, run: (db: Database) => void) => {
+    const db = new Database(b.dbPath);
+    try {
+      run(db);
+    } finally {
+      db.close();
+    }
+  };
+  /** Two orders indexed and embedded while Qdrant refuses points, so both wait for upload. */
+  async function twoWaiting() {
+    const b = setup();
+    const ix = indexer(b);
+    await ix.tick(T0);
+    b.qdrant.fail.set("PUT points", 503);
+    b.led.recordOrder(order({ id: "d1", task: "First order waiting for its upload." }));
+    b.led.recordOrder(order({ id: "d2", task: "Second order waiting for its upload." }));
+    expect((await ix.tick(T0 + MIN)).backlog.toUpload).toBe(2);
+    b.qdrant.fail.clear();
+    return { b, ix };
+  }
+
+  test("a stored timestamp with a fraction is uploaded as a whole number", async () => {
+    const { b, ix } = await twoWaiting();
+    sql(b, (db) => db.run("UPDATE sources SET at = at + 0.5 WHERE ref = 'order:d1'"));
+    const r = await ix.tick(T0 + 2 * MIN);
+    expect(r.uploaded).toBe(2);
+    expect(r.backlog.toUpload).toBe(0);
+    for (const p of b.qdrant.collections.get("neo_history")!.points.values()) expect(Number.isInteger(p.payload.at)).toBe(true);
+  });
+
+  test("a point that cannot be built is left out and the others still upload", async () => {
+    const { b, ix } = await twoWaiting();
+    const nan = new Uint8Array(new Float32Array(DIMS).fill(Number.NaN).buffer);
+    // The first point in upload order is the broken one.
+    sql(b, (db) => db.query("UPDATE vectors SET vec = ? WHERE text_hash = (SELECT text_hash FROM chunks ORDER BY id LIMIT 1)").run(nan));
+    const r = await ix.tick(T0 + 2 * MIN);
+    expect(r.uploaded).toBe(1);
+    expect(r.backlog.toUpload).toBe(1);
+    expect(b.events.find((e) => e.kind === "history_point_skip")?.data).toEqual({ model: "active", points: 1 });
+    expect(ix.services().upload).toEqual({ state: "down", since: T0 + 2 * MIN, reason: "upload_failed" });
+  });
+
+  test("a bad point beyond one batch does not stop the batches after it", async () => {
+    const { b } = await twoWaiting();
+    const nan = new Uint8Array(new Float32Array(DIMS).fill(Number.NaN).buffer);
+    sql(b, (db) => db.query("UPDATE vectors SET vec = ? WHERE text_hash = (SELECT text_hash FROM chunks ORDER BY id LIMIT 1)").run(nan));
+    const one = indexer(b, { cfg: { ...b.cfg, vectors: { ...b.cfg.vectors, uploadBatch: 1 } } });
+    expect((await one.tick(T0 + 2 * MIN)).uploaded).toBe(1);
+  });
+
+  test("a throwing upload step marks upload down from the first failure; a good pass clears it", async () => {
+    const { b } = await twoWaiting();
+    let broken = true;
+    const store = new Proxy(b.store, {
+      get: (t, p) => (p === "pointsToUpload" && broken ? () => { throw new Error("upload broke"); } : Reflect.get(t, p)),
+    }) as HistoryStore;
+    const ix = indexer(b, { store });
+    await ix.tick(T0 + 2 * MIN);
+    await ix.tick(T0 + 3 * MIN);
+    expect(ix.services().upload).toEqual({ state: "down", since: T0 + 2 * MIN, reason: "upload_failed" });
+    broken = false;
+    expect((await ix.tick(T0 + 4 * MIN)).uploaded).toBe(2);
+    expect(ix.services().upload).toBeUndefined();
+  });
+});
+
 describe("the model change", () => {
   test("with next set both tags are embedded and uploaded; after retireAfterDays the old tag goes", async () => {
     const b = setup();

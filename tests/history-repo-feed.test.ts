@@ -2,7 +2,7 @@
 // `repoTargets()` and the runtime wiring. Acceptance: S.6 (commits), S.7 (links), S.8 (unreachable), S.9 and S.14
 // (ADRs at HEAD), S.10 (terms), S.11 (notes), S.12 (targets, failures, deleted repository).
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGitRead } from "../src/engine/git-read";
@@ -441,6 +441,18 @@ describe("S.11 auto-memory notes", () => {
     const gone = b.store.getSource("memory:shop/small.md")!;
     expect(gone.goneAt).toBeDefined();
     expect(gone.meta.fileMissing).toBe(true);
+  });
+
+  test("the time of a note is whole milliseconds, even when the file time has a fraction", async () => {
+    const b = setup();
+    const dir = repo();
+    commit(dir, "Init the repo", { "a.txt": "a\n" });
+    const mem = tmp("mem3");
+    writeFileSync(join(mem, "timed.md"), note("Timed note", "user", "The file time of this note has a fraction."));
+    utimesSync(join(mem, "timed.md"), 1789682880.1234567, 1789682880.1234567);
+    expect(Number.isInteger(statSync(join(mem, "timed.md")).mtimeMs)).toBe(false); // the premise
+    await rig(b, [target(dir, mem)]).settle();
+    expect(b.store.getSource("memory:shop/timed.md")?.at).toBe(1789682880123);
   });
 
   test("a missing auto-memory folder is no error; an unchanged note is not read again", async () => {

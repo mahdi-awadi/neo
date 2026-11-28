@@ -9,14 +9,16 @@ export type MeaningOffReason =
   | "embedder_wrong_model" | "vectors_down" | "vectors_slow" | "vectors_refused" | "collection_missing"
   /** The probe: the shared Qdrant rejects Neo's key itself (a rotated key's bad signature, or no access). */
   | "vectors_key_rejected"
+  /** The indexer only: the upload step keeps failing, so new vectors do not reach the index. */
+  | "upload_failed"
   /** A search only: the indexer has an embed request in flight, so the query is not queued behind it. */
   | "embedder_busy";
 
 /** `off`: the operator must act (config, key, model, collection); `down`: it may come back by itself. */
 export type ServiceState = { state: "up" } | { state: "down" | "off"; reason: MeaningOffReason };
 
-/** The two outside services, by the name the attention items and the admin status use. */
-export type HistoryService = "embedder" | "vectors";
+/** The two outside services and the upload between them, by the name the attention items use. */
+export type HistoryService = "embedder" | "vectors" | "upload";
 
 /** What the operator does about a service state, one line. The names come from the config, so a renamed
  *  key, URL or collection reads right. English data, like every attention title. */
@@ -24,6 +26,8 @@ export function operatorStep(service: HistoryService, reason: MeaningOffReason, 
   const { embedder: e, vectors: v } = cfg;
   const install = "run `bun tools/history/install.ts`, then reload Neo";
   switch (reason) {
+    case "upload_failed":
+      return "read the history_step_error and history_point_skip events in the ledger, and check the coverage with `bun tools/history/admin.ts status`";
     case "not_configured":
       return service === "embedder"
         ? `the embedder is not installed: ${install} (it writes ${e.keyEnv} into .env)`

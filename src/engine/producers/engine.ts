@@ -141,7 +141,7 @@ export interface EngineProducerDeps {
   neoFolder?: string;
   /** The task history (ADR-0067), absent when it is off: its config and the service states of the newest
    *  indexer pass (undefined before the first pass — the live items are kept, never resolved by mistake). */
-  history?: { cfg: Pick<HistoryCfg, "embedder" | "vectors" | "degradedAlertMinutes">; services: () => { embedder: ServiceReport; vectors: ServiceReport } | undefined };
+  history?: { cfg: Pick<HistoryCfg, "embedder" | "vectors" | "degradedAlertMinutes">; services: () => { embedder: ServiceReport; vectors: ServiceReport; upload?: ServiceReport } | undefined };
   /** The snapshot backup schedule's state (ADR-0067 Decision 8). */
   backups?: () => Pick<BackupState, "failing">;
   /** How long an `instruction_files_changed` event stays an item (ADR-0094: `governor.instructionFiles.check.itemHours`). */
@@ -247,7 +247,9 @@ function engineScan(deps: EngineProducerDeps, now: number): { drafts: AttentionD
   const neo = at(deps.neoFolder);
   const services = deps.history ? faults.guard("attention.engine.history", () => deps.history!.services()) : undefined;
   if (deps.history && services === undefined) failed.add("history_off").add("history_degraded");
-  const serviceList: Array<[HistoryService, ServiceReport]> = services ? [["embedder", services.embedder], ["vectors", services.vectors]] : [];
+  const serviceList: Array<[HistoryService, ServiceReport]> = services
+    ? [["embedder", services.embedder], ["vectors", services.vectors], ...(services.upload ? [["upload", services.upload] as [HistoryService, ServiceReport]] : [])]
+    : [];
   kind("history_off", () => {
     for (const [service, s] of serviceList) {
       if (s.state !== "off" || !s.reason) continue;
