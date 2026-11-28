@@ -1,0 +1,130 @@
+# MeMo compared with Neo's task-history search (RAG) — 2026-11-28
+
+## Answer
+
+- Do not use the MeMo model in Neo. Keep the retrieval search.
+- The retrieval search has not had a fair test. A bug stops vector uploads, and 45% of the chunks have no point in Qdrant.
+- Fix the bug first. Then copy some MeMo ideas into the search. These ideas need no training and no GPU.
+
+## What MeMo is
+
+Sources: repo `github.com/arunv3rma/MeMo` (MIT) and paper `arxiv.org/abs/2605.15156`.
+
+1. A large model reads a fixed corpus and writes question-answer pairs in 5 steps: facts, consolidation, self-containment check, entity lookups, cross-document synthesis.
+2. A small "Memory" model is fine-tuned on those pairs. It never sees the documents again.
+3. At question time, a frozen "Executive" model asks the Memory model several sub-questions in 3 stages: grounding, entity, answer.
+4. To add a corpus, you train one more model and merge the weights.
+
+The repo is code to reproduce the paper's benchmarks (training, merging, evaluation). It is not a memory service that Neo can call.
+
+### Reported accuracy (%; Executive Qwen2.5-32B / Gemini-3-Flash; Memory model 14B)
+
+| Method | BrowseComp-Plus | NarrativeQA | MuSiQue |
+|---|---|---|---|
+| Perfect retrieval | 79.67 / 88.33 | 51.42 / 60.41 | 62.83 / 73.00 |
+| NV-Embed-V2 (embedding RAG) | 50.67 / 57.00 | 20.59 / 26.62 | 37.47 / 46.60 |
+| HippoRAG2 (graph RAG) | 56.11 / 66.33 | 21.39 / 23.21 | 42.17 / 57.00 |
+| MeMo | 54.22 / 66.67 | 26.85 / 53.58 | 48.30 / 60.20 |
+
+MeMo is strong on long-document questions. It does not win every case.
+
+## Why the MeMo model does not fit Neo
+
+| Neo needs | MeMo (paper) |
+|---|---|
+| Runs on this host: 8 vCPU, 31 GB, no GPU | Trained on H100/H200. One corpus: 150–240 GPU-hours to write the pairs, plus 90–180 to train |
+| New work all the time (524 sources indexed or updated in the last 24 h) | A new corpus needs new pairs, a new training run and a merge |
+| Merge many updates | Only 2-way merges were measured. NarrativeQA: 15.81% merged against 26.85% retrained (Qwen Executive) |
+| Forget an entry, remove a leaked secret | I found no deletion or unlearning method in the paper or the README |
+| Every hit names its source | Answers come from model weights. The paper says this may hide provenance |
+| Code, commits, Arabic | Not evaluated. Three English QA benchmarks only |
+| Fast answers | Up to about 16 Memory calls per question (turn budgets 1 + 7 + 8). Latency not reported |
+
+Scale: Neo holds about 57.5 million characters of chunks (about 14 million tokens, my estimate). The paper's corpora produced 0.66 to 1.64 million question-answer pairs each.
+
+The published checkpoints are trained on the benchmark corpora. They know nothing about Neo.
+
+## Why the current RAG was not helpful
+
+All figures are from the live ledger, `history.db` and the services, read on 2026-11-28.
+
+### 1. Vector uploads are blocked (a bug)
+
+- `src/engine/history/repo-feed.ts:419` sets `at: p.modified ?? st.mtimeMs`. `mtimeMs` has a fraction.
+- `pointBody` in `src/engine/history/vector-index.ts:137` throws if `at` is not an integer.
+- 482 `memory` sources have such a value. The next upload batch of 128 holds 36 of them.
+- The throw stops the batch. The next pass takes the same batch again.
+- The ledger has 7,376 `history_step_error {step:"upload"}` events (2026-11-20 to 2026-11-28). Qdrant logs show no point upload in 24 h.
+- Not traced: some uploads still succeeded until 2026-11-26 23:29, after the first error.
+
+Effect (uploaded chunks / all chunks):
+
+| Kind | Uploaded |
+|---|---|
+| adr | 0 / 4,730 |
+| memory | 0 / 2,693 |
+| term | 0 / 1,611 |
+| commit | 681 / 20,419 |
+| plan | 11,748 / 13,747 |
+| result | 8,657 / 9,022 |
+| all | 40,282 / 73,701 (55%) |
+
+Search by meaning cannot find any ADR, memory note or glossary term. Word search still finds them. The vectors are already computed (no chunk lacks one), so only the upload is missing.
+
+`admin.ts status` shows both services "up" while this happens. I found no alert for it.
+
+### 2. Meaning search almost never ran
+
+181 searches are logged since 2026-11-06:
+
+| Result | Count |
+|---|---|
+| Off: embedder down (last on 2026-11-19) | 137 |
+| Off: embedder busy | 11 |
+| Off: vectors slow | 2 |
+| Skipped (the query was only ids) | 26 |
+| Partial (some coverage) | 5 |
+| Fully on | 0 |
+
+### 3. Workers seldom search
+
+`history_search` ran 97 times in 54 orders since 2026-11-06. There were 619 orders in that period.
+
+### 4. Measured quality today
+
+`tools/history/eval.ts`, 22 queries, on a temporary copy of `history.db` (deleted after the run):
+
+| Mode | recall@5 | MRR | p95 |
+|---|---|---|---|
+| words only | 38.6% | 0.282 | 289 ms |
+| meaning only | 29.5% | 0.274 | 3,071 ms |
+| hybrid | 45.5% | 0.455 | 3,002 ms |
+
+Limits of this measure: coverage was 55%; 5 of 22 meaning queries did not run in meaning mode (timeouts or id-only); the set has no ADR, memory, term or commit target. So it does not show the damage in part 1.
+
+## Recommended plan
+
+The ideas in steps 3 and 4 come from MeMo. They are my proposals. I did not test them.
+
+1. **Fix the upload** (small). Make `at` an integer at upload and in the repo feed. One bad point must not block the batch. Raise an alert when upload errors repeat. Needs a Neo reload.
+2. **Measure again.** Add queries for ADR, memory, term and commit targets to the eval set. Record this as the baseline. Also check the 3 s query timeouts.
+3. **Push recall into the work** (MeMo does not wait for the worker to search for facts it never knew about; this is the Neo version). Put the top few cited hits into the dispatch brief. `context-pack.ts` today uses word search only.
+4. **A recall helper** (MeMo's 3-stage protocol). A small model asks `history_search` several narrow questions, then returns a short answer with refs, or "not found". The "model" being asked is the index, so forget and provenance still work.
+5. **Reflections at write time** (MeMo steps 1 and 4). For each memory note, ADR and result, a small model writes a few question and entity lines. Index them as extra chunks that point to the source. Delete them with the source. This costs subscription tokens, so do it only if the eval after step 4 still shows misses.
+
+Keep each of steps 3 to 5 only if it improves the eval set or real use.
+
+Step 3 and 4 note: the customer firewall of the history stays as it is.
+
+## When to look at MeMo again
+
+All of these: a GPU is available; a large corpus that almost never changes; no need to delete or cite; independent results on that type of data.
+
+## Side finding
+
+The `eticket-v3` memory index is 25,701 bytes. The load limit in `docs/memory.md` is 25,000, so its last lines are not loaded.
+
+## What I did not do
+
+- I did not run MeMo code, train or serve any model.
+- I changed no engine code, config, service or data.
