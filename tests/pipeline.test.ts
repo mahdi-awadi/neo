@@ -1806,7 +1806,7 @@ test("sized new project order queues once without steering a live old selection"
   const { recordSessionContextLaunch } = await import("../src/engine/context-policy");
   recordSessionContextLaunch(h.ledger, { sdkSessionId: "live-small", ...profileDeps(h.base.cfg, "project", { orderSize: "quick" }) });
   const queued: unknown[] = [];
-  const cause = { msgId: 771, threadId: 772 };
+  const cause = { msgId: h.ledger.insertMessage({ chatId: 77, role: "user", content: "/full a distinct big order", at: 1, surface: "telegram" }), threadId: 772 };
   const result = await handleMessage("/full a distinct big order", 77, {
     ...h.base,
     todo: { submit: async (p: unknown) => { queued.push(p); return "queued existing todo"; } } as never,
@@ -2071,10 +2071,23 @@ test("a message held by a worker transition is saved in the todo queue and the o
   const { s, base } = idleProjectHeldByTransition(h);
   h.registry.setFocus(77, s.id, "once");
   const queued: Array<Record<string, unknown>> = [];
-  const cause = { msgId: 5, threadId: 6 };
+  const cause = { msgId: h.ledger.insertMessage({ chatId: 77, role: "user", content: "ship the fix", at: 1, surface: "telegram" }), threadId: 6 };
   const todo = { submit: async (p: Record<string, unknown>) => { queued.push(p); return `queued as #${queued.length} for ${p.project}`; } } as never;
   expect(await handleMessage("ship the fix", 77, { ...base, todo }, "neo", cause)).toBeNull();
   expect(queued).toEqual([{ project: s.name, brief: "ship the fix", workClass: "interactive", lane: "queue", operatorMessageId: cause.msgId, cause }]);
+});
+
+test("an engine-marked cause whose msgId is an operator message does not carry operatorMessageId to the todo queue (ADR-0125)", async () => {
+  const h = harness();
+  const { s, base } = idleProjectHeldByTransition(h);
+  h.registry.setFocus(77, s.id, "once");
+  const queued: Array<Record<string, unknown>> = [];
+  const msgId = h.ledger.insertMessage({ chatId: 77, role: "user", content: "ship the fix", at: 1, surface: "telegram" });
+  const cause = { msgId, threadId: 6, engine: true as const };
+  const todo = { submit: async (p: Record<string, unknown>) => { queued.push(p); return `queued as #${queued.length} for ${p.project}`; } } as never;
+  expect(await handleMessage("ship the fix", 77, { ...base, todo }, "neo", cause)).toBeNull();
+  expect(queued).toHaveLength(1);
+  expect("operatorMessageId" in queued[0]!).toBe(false);
   const said = h.replies.join("\n");
   expect(said).toContain("saved");
   expect(said).not.toContain("not delivered");

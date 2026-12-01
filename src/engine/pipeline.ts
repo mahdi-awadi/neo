@@ -19,7 +19,7 @@ import { noteProjectStart, type TrustStore } from "./trust";
 import { parseOrder } from "./orders";
 import { route } from "./provider-router";
 import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./session-runner";
-import { neoMcpServers, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
+import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
 import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, uncommittedIn, type DispatcherLink } from "./dispatch-report";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
@@ -115,6 +115,13 @@ const runEnded = new Map<string, Promise<void>>();
 // Registry id → the cause msgId whose first reply already carried its ref this turn (spec §4.3).
 // Cleared at the turn's end and the run's end.
 const refShown = new Map<string, number>();
+
+/** The `operatorMessageId` a queued order carries (ADR-0125): only the operator's own line, never an engine turn or a
+ *  cause with no operator message behind it. Omitted entirely when there is none, so the todo never lifts a pause. */
+function operatorOrderRef(ledger: Pick<Ledger, "messageById">, cause: Cause | undefined): { operatorMessageId?: number } {
+  const m = operatorTurnMessage(ledger, cause);
+  return m ? { operatorMessageId: m.id } : {};
+}
 
 export type { ReplyMeta };
 
@@ -556,7 +563,7 @@ export async function handleMessage(
     : { resumeId: "", idleMs: 0 };
   if (gate.held) {
     const text = deps.todo
-      ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
+      ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
       : `⏸ worker is switching sessions — this order was not delivered; please send it again: "${parsed.task.trim().slice(0, 300)}"`;
     await deps.reply(chatId, text);
     return null;
@@ -613,7 +620,7 @@ async function holdMessage(live: SessionInfo, text: string, chatId: number, deps
     return "⏸ worker is switching sessions — your message is saved and will reach the company with its next wake or message";
   }
   if (!deps.todo) return `⏸ worker is switching sessions — not delivered; please send it again: "${words.slice(0, 300)}"`;
-  const queued = await deps.todo.submit({ project: live.name, brief: words, workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+  const queued = await deps.todo.submit({ project: live.name, brief: words, workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
   return `⏸ worker is switching sessions — your message is saved and will be sent automatically when it is ready\n${queued}`;
 }
 
@@ -697,7 +704,7 @@ export async function deliverToSession(
         active: true, safe: false, canResumeOldForHandoff: false });
       if (transition.kind !== "keep") {
         if (deps.todo) {
-          const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+          const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
           return { kind: "refused", text: queued };
         }
         return { kind: "held", live };
@@ -724,7 +731,7 @@ export async function deliverToSession(
   const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
-      const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+      const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", ...operatorOrderRef(deps.ledger, cause), operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
       return { kind: "refused", text: queued };
     }
     return { kind: "held", live };

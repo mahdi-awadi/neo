@@ -125,6 +125,8 @@ test("AC4: a failed writer-conflict todo blocks the lift; the reply gives the co
   await settle();
   expect(ledger.todoPaused(folder)?.reason).toBe(MANUAL_PAUSE_REASON);
   expect(out).toContain("session writer conflict — verify the writer has finished, then /todo retry 1");
+  expect(out).not.toContain("Ask the operator whether to resume");
+  expect(out.match(/paused/gi)).toHaveLength(1);
   expect(runs).toHaveLength(1);
   expect(resumedEvents()).toHaveLength(0);
 });

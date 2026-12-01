@@ -1632,10 +1632,12 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       let paused = ledger.todoPaused(folder);
       let liftNote = "";
       let lifted: { ahead: number } | undefined;
+      let conflictShown = false;
       if (paused) {
         if (p.operatorMessageId !== undefined && !sideKind && paused.reason === MANUAL_PAUSE_REASON) {
           const ahead = queued(folder).length;
           const r = liftPause(folder);
+          if (!r.lifted) conflictShown = true;
           if (r.lifted) {
             lifted = { ahead };
             paused = undefined;
@@ -1644,7 +1646,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
             liftNote = `${conflictPauseText(project, r.conflict)} `;
           }
         }
-        if (!lifted) liftNote += `Ask the operator whether to resume it now (/todo resume ${project}); until then it waits. `;
+        if (!lifted && !conflictShown) liftNote += `Ask the operator whether to resume it now (/todo resume ${project}); until then it waits. `;
       }
       const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
       const sizeSet = (t: TodoRow) =>
@@ -1727,7 +1729,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         });
         return (
           `queued as #${t.id} for ${project}, position ${position}` +
-          (paused
+          (paused && conflictShown
+            ? ` — ${liftNote}`
+            : paused
             ? ` — its queue is PAUSED (${paused.reason}); it starts after the queue is resumed. ${liftNote}`
             : lifted
               ? ` — ${liftNote}`
