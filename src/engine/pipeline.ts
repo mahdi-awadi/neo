@@ -556,7 +556,7 @@ export async function handleMessage(
     : { resumeId: "", idleMs: 0 };
   if (gate.held) {
     const text = deps.todo
-      ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
+      ? await deps.todo.submit({ project: basename(parsed.folder), brief: parsed.task, workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId)
       : `⏸ worker is switching sessions — this order was not delivered; please send it again: "${parsed.task.trim().slice(0, 300)}"`;
     await deps.reply(chatId, text);
     return null;
@@ -613,7 +613,7 @@ async function holdMessage(live: SessionInfo, text: string, chatId: number, deps
     return "⏸ worker is switching sessions — your message is saved and will reach the company with its next wake or message";
   }
   if (!deps.todo) return `⏸ worker is switching sessions — not delivered; please send it again: "${words.slice(0, 300)}"`;
-  const queued = await deps.todo.submit({ project: live.name, brief: words, workClass: "interactive", lane: "queue", ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+  const queued = await deps.todo.submit({ project: live.name, brief: words, workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
   return `⏸ worker is switching sessions — your message is saved and will be sent automatically when it is ready\n${queued}`;
 }
 
@@ -697,7 +697,7 @@ export async function deliverToSession(
         active: true, safe: false, canResumeOldForHandoff: false });
       if (transition.kind !== "keep") {
         if (deps.todo) {
-          const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+          const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
           return { kind: "refused", text: queued };
         }
         return { kind: "held", live };
@@ -724,7 +724,7 @@ export async function deliverToSession(
   const run = await resumeSession(live, body, chatId, deps, now, hooks.start, () => hooks.onResume?.(live) ?? Promise.resolve(), cause, sized?.size, hooks.beforeResume);
   if (!run) {
     if (sized && live.id !== registry.getDefault()?.id && deps.todo) {
-      const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
+      const queued = await deps.todo.submit({ project: live.name, brief: text.trim(), workClass: "interactive", lane: "queue", operatorMessageId: cause?.msgId, operatorSize: sized.size, ...(cause ? { cause } : {}) }, dispatchDepsFrom(deps, chatId), chatId);
       return { kind: "refused", text: queued };
     }
     return { kind: "held", live };

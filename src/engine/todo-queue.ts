@@ -145,6 +145,9 @@ export interface TodoQueue {
       size?: OrderSize;
       operatorSize?: OrderSize;
       engineSize?: OrderSize;
+      /** ADR-0125: the live operator message this brief answers (read by the caller from the live turn, never from a named
+       *  thread). With it, a main-queue brief lifts a pause whose reason is `MANUAL_PAUSE_REASON`, and nothing else lifts it. */
+      operatorMessageId?: number;
       /** Plan P2 2.2 (ADR-0122): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
        *  in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. */
       longContext?: boolean;
@@ -267,6 +270,10 @@ function holdReason(deps: DispatchDeps, workClass: WorkClass, now: number): stri
   return undefined;
 }
 
+/** The reason `/todo pause` records. An operator's order lifts a pause with exactly this reason (ADR-0125); every other
+ *  reason (a failed todo, a writer conflict, a restart cut) protects the project and is never lifted by a brief. */
+export const MANUAL_PAUSE_REASON = "paused by request";
+
 export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const { ledger, registry } = q;
   /** Every todo the queue makes (ADR-0059): with its summary — the one it carries (a continuation keeps its
@@ -355,6 +362,18 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     ledger.listTodos({ folder, statuses: ["failed"], failure: SESSION_CONFLICT_FAILURE, limit: 1 })[0]?.id;
   const heldConflictTodo = (folder: string): number | undefined =>
     conflictPausedTodo(ledger.todoPaused(folder)?.reason) ?? failedConflictTodo(folder);
+  const recordResumedByOrder = (folder: string, project: string, msgId: number | undefined, todoId: number | undefined, ahead: number, cause: Cause | undefined) =>
+    ledger.recordEvent("todo_queue_resumed", { folder, data: { project, by: "order", ...(todoId !== undefined ? { todoId } : {}), ahead, msgId }, cause });
+  const conflictPauseText = (project: string, conflict: number) =>
+    `${project}: session writer conflict — verify the writer has finished, then /todo retry ${conflict}. The project queue remains paused.`;
+  /** The one step that clears a project's pause (`resume` and an operator's order share it). It refuses while a failed
+   *  writer-conflict todo holds the project: the caller then says so and the pause stays. Records no event itself. */
+  const liftPause = (folder: string): { lifted: true } | { lifted: false; conflict: number } => {
+    const conflict = heldConflictTodo(folder);
+    if (conflict !== undefined && ledger.todoById(conflict)?.status === "failed") return { lifted: false, conflict };
+    ledger.setTodoPaused(folder, null);
+    return { lifted: true };
+  };
   const lanesCfg = (): LanesCfg => q.lanes?.() ?? DEFAULT_LANES_CFG;
   /** May a side todo of `folder` start now (the caps, the provider, a hold)? */
   const sideCheck = (folder: string, deps: DispatchDeps, workClass: WorkClass, kind?: LaneKind) =>
@@ -1607,9 +1626,27 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (!folder) return dispatchToProject(p.project, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced });
       const project = basename(folder);
       if (replyChat === CUSTOMER_CHAT) return submitCustomer(p, folder, project, deps);
-      const paused = ledger.todoPaused(folder);
-      const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
       const { sideKind, forced, sized, sizeFields, verifyFields } = normalized;
+      // ADR-0125: an operator's own order (the live turn, main queue) lifts a pause the operator set, and nothing else does.
+      // From here to `addTodo` the code is synchronous, so no pause can land in between.
+      let paused = ledger.todoPaused(folder);
+      let liftNote = "";
+      let lifted: { ahead: number } | undefined;
+      if (paused) {
+        if (p.operatorMessageId !== undefined && !sideKind && paused.reason === MANUAL_PAUSE_REASON) {
+          const ahead = queued(folder).length;
+          const r = liftPause(folder);
+          if (r.lifted) {
+            lifted = { ahead };
+            paused = undefined;
+            liftNote = `the queue was paused by request; resumed because this order came from you${ahead > 0 ? ` — ${ahead} older todo(s) run first` : ""}. `;
+          } else {
+            liftNote = `${conflictPauseText(project, r.conflict)} `;
+          }
+        }
+        if (!lifted) liftNote += `Ask the operator whether to resume it now (/todo resume ${project}); until then it waits. `;
+      }
+      const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced, ...(p.longContext === true && sized.size === "big" ? { long: true } : {}) }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;
@@ -1665,7 +1702,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       // A free project under a hold (reload, cooldown, reserve) is refused exactly as before, by
       // dispatch itself, and no todo is created — the queue never turns a refusal into a promise.
       if (!mustWait && holdReason(deps, p.workClass, now())) {
-        return dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced });
+        if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, undefined, lifted.ahead, p.cause);
+        return liftNote + (await dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced }));
       }
       const t = addTodo(
         { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, ...sizeFields, ...verifyFields },
@@ -1674,12 +1712,15 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       sizeSet(t);
       if (p.parentOrderId) parents.set(t.id, p.parentOrderId);
       refresh(deps, p.cause); // a queued todo is the thread's open work
+      if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, t.id, lifted.ahead, p.cause);
       if (mustWait) {
-        if(q.mainWorkspace && !paused) void release(folder,{deps,replyChat},true).catch(e=>faults.report("todo.parallelSubmit",e));
+        // A lifted pause releases the queue in every mode, so the older todos start first (FIFO). A free, empty queue never
+        // gets here: it keeps its one direct launch below, and a release there would start the same todo twice.
+        if((q.mainWorkspace && !paused) || lifted) void release(folder,{deps,replyChat},true).catch(e=>faults.report("todo.parallelSubmit",e));
         const position = describePosition(t);
         const heldAt = heldPlanOf(registry, folder);
         ledger.recordEvent("todo_queued", { folder, data: { project, id: t.id, position, paused: !!paused }, cause: p.cause });
-        await deps.reply(replyChat, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}`, project, undefined, {
+        await deps.reply(replyChat, `→ queued #${t.id} ${sizeTag(t)} for ${project} (position ${position}): ${todoLabel(t)}${lifted ? ` — ${liftNote.trim()}` : ""}`, project, undefined, {
           kind: "ack",
           folder,
           ...(p.cause ? { cause: p.cause } : {}),
@@ -1687,7 +1728,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         return (
           `queued as #${t.id} for ${project}, position ${position}` +
           (paused
-            ? ` — its queue is PAUSED (${paused.reason}); it starts after the queue is resumed.`
+            ? ` — its queue is PAUSED (${paused.reason}); it starts after the queue is resumed. ${liftNote}`
+            : lifted
+              ? ` — ${liftNote}`
             : heldAt !== undefined
               ? ` — ${project} is held at its big plan ${heldAt} until the operator taps Approve & build (or Changes / Drop) on its card; this brief starts by itself once the hold lifts. `
               : ` — ${project} is busy, so this brief waits and starts by itself when the work ahead of it is done. `) +
@@ -1720,7 +1763,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       // The size it runs at: a brief delivered into a live session went out big (ADR-0072, fail closed).
       const ran = ledger.todoById(t.id) ?? t;
-      return `${r.text} (todo #${t.id})${sideNote}${r.kind === "delivered" ? unverifiedTail(t, { deps, replyChat }) : ""} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
+      return `${liftNote}${r.text} (todo #${t.id})${sideNote}${r.kind === "delivered" ? unverifiedTail(t, { deps, replyChat }) : ""} ${ran.size === sized.size ? sizeNote(sized) : `— size big (${r.kind === "delivered" ? "delivered into a live session: no size guard there" : "Neo ran it big"})`}`;
     },
 
     async reverify(id, by) {
@@ -2035,18 +2078,16 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     pause(project) {
       const folder = findFolder(project);
       if (!folder) return `No project named "${project}".`;
-      ledger.setTodoPaused(folder, "paused by request", now());
-      return `⏸ ${basename(folder)}: queue paused — queued todos wait, new briefs join the end. Resume with /todo resume ${basename(folder)}.`;
+      ledger.setTodoPaused(folder, MANUAL_PAUSE_REASON, now());
+      return `⏸ ${basename(folder)}: queue paused — queued todos wait, your own new orders resume it. Resume with /todo resume ${basename(folder)}.`;
     },
 
     resume(project) {
       const folder = findFolder(project);
       if (!folder) return `No project named "${project}".`;
-      const conflict = heldConflictTodo(folder);
-      if (conflict !== undefined && ledger.todoById(conflict)?.status === "failed") {
-        return `${project}: session writer conflict — verify the writer has finished, then /todo retry ${conflict}. The project queue remains paused.`;
-      }
-      ledger.setTodoPaused(folder, null);
+      const r = liftPause(folder);
+      if (!r.lifted) return conflictPauseText(project, r.conflict);
+      ledger.recordEvent("todo_queue_resumed", { folder, data: { project: basename(folder), by: "command" } });
       void this.pump();
       const n = queued(folder).length;
       return `▶ ${basename(folder)}: queue resumed${n ? ` — ${n} queued, the next starts when the project is free` : " (nothing queued)"}.`;

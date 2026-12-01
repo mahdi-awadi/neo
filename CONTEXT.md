@@ -342,7 +342,9 @@ _Avoid_: retry policy, on-error
 
 **Paused queue**:
 A todo queue that is not released. Its todos stay queued, and new briefs for the project join the
-end of it, even when the project is free.
+end of it, even when the project is free. An operator's own message lifts a pause the operator set
+(`/todo pause`), and nothing else lifts it: a protective pause (failed todo, writer conflict, restart
+cut) and every company, loop, attention or plan brief leave it in place (ADR-0125).
 _Avoid_: stopped, frozen, disabled
 
 **Loop**:

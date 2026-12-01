@@ -1812,7 +1812,7 @@ test("sized new project order queues once without steering a live old selection"
     todo: { submit: async (p: unknown) => { queued.push(p); return "queued existing todo"; } } as never,
   }, "neo", cause);
   expect(result).toBeNull();
-  expect(queued).toEqual([{ project: s.name, brief: "/full a distinct big order", workClass: "interactive", lane: "queue", operatorSize: "big", cause }]);
+  expect(queued).toEqual([{ project: s.name, brief: "/full a distinct big order", workClass: "interactive", lane: "queue", operatorMessageId: cause.msgId, operatorSize: "big", cause }]);
   expect(f.followUps()).toEqual([]);
   expect(h.registry.get(s.id)?.sdkSessionId).toBe("live-small");
   expect(h.registry.getFocus(77)?.session.id).toBe(s.id);
@@ -2074,7 +2074,7 @@ test("a message held by a worker transition is saved in the todo queue and the o
   const cause = { msgId: 5, threadId: 6 };
   const todo = { submit: async (p: Record<string, unknown>) => { queued.push(p); return `queued as #${queued.length} for ${p.project}`; } } as never;
   expect(await handleMessage("ship the fix", 77, { ...base, todo }, "neo", cause)).toBeNull();
-  expect(queued).toEqual([{ project: s.name, brief: "ship the fix", workClass: "interactive", lane: "queue", cause }]);
+  expect(queued).toEqual([{ project: s.name, brief: "ship the fix", workClass: "interactive", lane: "queue", operatorMessageId: cause.msgId, cause }]);
   const said = h.replies.join("\n");
   expect(said).toContain("saved");
   expect(said).not.toContain("not delivered");

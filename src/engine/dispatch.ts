@@ -551,6 +551,14 @@ export function operatorMessageAmong(ledger: Pick<Ledger, "messageById">, ids: R
   return undefined;
 }
 
+/** The operator's own message behind the LIVE turn (ADR-0125): the live cause's message when it is a line the operator
+ *  wrote and the engine did not start the turn (a dispatch result carries `engine`). The size override and the
+ *  queue's pause lift both read it here, so there is one rule for "this turn is the operator's". */
+export function operatorTurnMessage(ledger: Pick<Ledger, "messageById">, live: Cause | undefined): { id: number; content: string } | undefined {
+  if (live?.engine) return undefined;
+  return operatorMessageAmong(ledger, [live?.msgId]);
+}
+
 /** The latest end for this project, including a verdict completed after its dispatch_end event.
  *  Read once per fresh brief; no previous text or identifiers are copied into the prompt. */
 function previousRecovery(ledger: Pick<Ledger, "eventsInWindow" | "orderFacts">, folder: string, at: number): string | undefined {
@@ -3424,14 +3432,20 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       const cfg = deps.sizes ?? DEFAULT_SIZES_CFG;
       const live = (opts.workCause ?? opts.cause)?.();
       if (live?.engine) return undefined;
-      for (const id of [live?.msgId, work?.threadId]) {
-        const m = operatorMessageAmong(deps.ledger, [id]);
+      for (const m of [operatorTurnMessage(deps.ledger, live), operatorMessageAmong(deps.ledger, [work?.threadId])]) {
         if (!m) continue;
         const o = parseSizeOverride(m.content, cfg);
         if (o) return o.size;
       }
       return undefined;
     });
+  /** ADR-0125: the live operator message a brief answers, passed to the queue so an order resumes a pause the operator set.
+   *  Read from the live turn only (never from a `thread` the tool names), and never on a customer chat. */
+  const operatorOrderArgs = (): { operatorMessageId?: number } => {
+    if (replyChat === CUSTOMER_CHAT) return {};
+    const m = faults.guard("dispatch.operatorTurn", () => operatorTurnMessage(deps.ledger, (opts.workCause ?? opts.cause)?.()));
+    return m ? { operatorMessageId: m.id } : {};
+  };
   /** The size fields a tool call hands to the todo queue: the chief of staff's and the operator's. */
   const sizeArgs = (size: OrderSize | undefined, work: Cause | undefined): { size?: OrderSize; operatorSize?: OrderSize } => {
     const operatorSize = operatorSizeFor(work);
@@ -3911,7 +3925,7 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
           const direct = () =>
             resolveSize({ chosen: sized.size, override: sized.operatorSize, ...(replyChat === CUSTOMER_CHAT ? { forced: "customer" as const } : {}) }, deps.sizes ?? DEFAULT_SIZES_CFG).size;
           const out = deps.todo
-            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized, ...longArgs(args.long_context, cause), ...vf.fields }, deps, replyChat)
+            ? await deps.todo.submit({ project: args.project, brief: args.task, team: args.team, workClass, cause, parentOrderId: opts.orderId, ...laneArgs(args), ...sized, ...operatorOrderArgs(), ...longArgs(args.long_context, cause), ...vf.fields }, deps, replyChat)
             : await dispatchToProject(args.project, args.task, deps, replyChat, { root: deps.workRoot, team: args.team, workClass, cause, parentOrderId: opts.orderId, size: direct(), ...longArgs(args.long_context, cause), ...vf.fields });
           return { content: [{ type: "text" as const, text: out + vf.note }] };
         },
