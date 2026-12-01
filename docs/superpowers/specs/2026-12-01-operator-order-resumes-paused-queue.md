@@ -61,14 +61,14 @@ all other pause reasons, leave the pause alone. The reply then tells the dispatc
 - **Out of scope (open):** `dispatch_batch` todos (created as company), plan "Approve & build" taps and attention
   taps. They get the AC 3 sentence and do not lift.
 
-## Plan (3 steps, TDD)
+## Plan (3 steps, TDD) — built in `02ed4c9`, reviewed in `9c2e759`
 
-1. **Test first:** new `tests/todo-pause-operator-order.test.ts`. Cover AC 1-6: manual pause + operator flag →
+1. [x] **Test first:** new `tests/todo-pause-operator-order.test.ts`. Cover AC 1-6: manual pause + operator flag →
    lifted, event recorded, head todo starts, FIFO order, reply text. A flag with a protective reason → stays paused
    and the reply asks. No flag (company or interactive) → stays paused and the reply asks. Failed writer-conflict →
    no lift. A side lane → no lift. Free empty queue → exactly one launch. Helper: an engine cause, or a non-user message → none. Run
    `bun test tests/todo-pause-operator-order.test.ts tests/todo-retry.test.ts tests/todo-queue.test.ts`.
-2. **Code:**
+2. [x] **Code:**
    - `src/engine/todo-queue.ts`: export `MANUAL_PAUSE_REASON` and use it in `pause()`. Extract
      `liftPause(folder)` from `resume()`: the conflict check, then `setTodoPaused(null)`. Each caller records its own
      event (`resume()`: `by: "command"`, and it keeps its `pump()`). In `submit`, before `mustWait`: if
@@ -82,6 +82,6 @@ all other pause reasons, leave the pause alone. The reply then tells the dispatc
    - `src/engine/pipeline.ts`: the 4 `todo.submit` calls in `handleMessage` paths pass `operatorMessageId: cause.msgId`.
      They are the operator's only entry point.
    - Add the field to the submit params type.
-3. **Docs and checks:** CONTEXT.md "Paused queue": an operator message lifts a pause the operator set, and
+3. [x] **Docs and checks:** CONTEXT.md "Paused queue": an operator message lifts a pause the operator set, and
    nothing else lifts it. Change the `pause()` reply line "new briefs join the end" to "your own new orders resume
    it". Run `bunx tsc --noEmit` and `bun test`. Commit locally on `dev`. No push or restart (it is restart-gated, ADR-0054).
