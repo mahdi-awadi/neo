@@ -18,9 +18,11 @@ export interface WaitingSweepCfg {
   /** A question older than this many days is overdue (ADR-0054): listed first with its age, and the
    *  reminder is sent once more when it crosses the line. */
   escalateAfterDays: number;
+  /** An OPEN thread idle this long is re-derived each pass (a thread with no work left becomes done). */
+  staleOpenAfterMs: number;
 }
 
-export const DEFAULT_WAITING_SWEEP_CFG: WaitingSweepCfg = { rejudgeAfterMs: 6 * 3_600_000, reminderMaxLines: 15, escalateAfterDays: 3 };
+export const DEFAULT_WAITING_SWEEP_CFG: WaitingSweepCfg = { rejudgeAfterMs: 6 * 3_600_000, reminderMaxLines: 15, escalateAfterDays: 3, staleOpenAfterMs: 6 * 3_600_000 };
 
 /** Parse the config value; a missing or bad field keeps its default. */
 export function readWaitingSweepCfg(raw: unknown): WaitingSweepCfg {
@@ -95,6 +97,24 @@ function waitingThreads(deps: SweepDeps) {
     since = Math.max(...page.map((t) => t.updatedAt));
   }
   return [...seen.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
+}
+
+/** Every OPEN thread idle for `staleOpenAfterMs`, oldest first. A thread nothing touched for hours with
+ *  no queued/running todo and no live session is not open: the state is only written when something
+ *  touches the thread, so a restart or a cancelled todo left these behind. The sweep runs in its own
+ *  process and cannot see live sessions, hence the idle threshold. */
+function staleOpenThreads(deps: SweepDeps) {
+  const until = deps.now() - deps.cfg.staleOpenAfterMs;
+  const out: ReturnType<SweepDeps["ledger"]["threadsByState"]> = [];
+  let since: number | undefined;
+  for (;;) {
+    const page = deps.ledger.threadsByState("open", { ...(since !== undefined ? { since } : {}), until, limit: PAGE });
+    const fresh = page.filter((t) => !out.some((o) => o.id === t.id));
+    out.push(...fresh);
+    if (page.length < PAGE || fresh.length === 0) break;
+    since = Math.max(...page.map((t) => t.updatedAt));
+  }
+  return out;
 }
 
 /** The repository a folder is in. A removed worktree falls back to the repo it was made from. */
@@ -220,6 +240,7 @@ const DAY_MS = 86_400_000;
  *  runs); none → met, and `out` is the reminder when it changed (else ""). */
 export function check(deps: SweepDeps): { met: boolean; out: string; toJudge: WaitingDecision[] } {
   for (const t of waitingThreads(deps)) deps.refresh(t.id);
+  for (const t of staleOpenThreads(deps)) deps.refresh(t.id);
   const list = waitingDecisions(deps);
   const judged = judgedMap(deps);
   const now = deps.now();

@@ -1294,12 +1294,13 @@ function openThreads(): void {
   $("tq").oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(() => loadThreads(true), 300);
+  $("tstate").addEventListener("change", loadThreadProjects); // the rail counts follow the state filter
   };
   loadThreadProjects();
   loadThreads(true);
 }
 function loadThreadProjects(): void {
-  void fetch("/api/thread-projects", { cache: "no-store" })
+  void fetch("/api/thread-projects" + (val("tstate") ? `?state=${encodeURIComponent(val("tstate"))}` : ""), { cache: "no-store" })
     .then((r) => r.json())
     .then((d) => {
       const box = $("tprojects");

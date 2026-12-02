@@ -172,6 +172,28 @@ test("threadProjects: projects with threads and their counts, most recently acti
   ]);
 });
 
+test("threadProjects(limit, state): counts only the threads in that state", () => {
+  const l = openLedger(":memory:");
+  const a = thread(l, { project: "gold", at: 100 });
+  thread(l, { project: "gold", at: 150, state: "done" });
+  const b = thread(l, { project: "waselni", at: 300 });
+  l.setThreadState(a, "open", 200);
+  l.setThreadState(b, "done", 300);
+  expect(l.threadProjects(10, "open")).toEqual([{ project: "gold", threads: 1 }]);
+  expect(l.threadProjects(10, "done")).toEqual([{ project: "waselni", threads: 1 }, { project: "gold", threads: 1 }]);
+});
+
+test("GET /api/thread-projects?state= follows the state filter; a bad state is ignored", async () => {
+  const a = app();
+  const t1 = thread(a.ledger, { project: "gold", at: 100 });
+  a.ledger.setThreadState(t1, "open", 120);
+  thread(a.ledger, { project: "gold", at: 150, state: "done" });
+  const cookie = (await a.instance.fetch(new Request(loginUrl(555)))).headers.get("set-cookie")!.split(";")[0]!;
+  const get = async (u: string) => (await a.instance.fetch(new Request(`http://neo.test${u}`, { headers: { cookie } }))).json() as Promise<any>;
+  expect((await get("/api/thread-projects?state=open")).rows).toEqual([{ project: "gold", threads: 1 }]);
+  expect((await get("/api/thread-projects?state=nonsense")).rows).toEqual([{ project: "gold", threads: 2 }]);
+});
+
 test("GET /api/thread-projects and a thread's plans with the actions their status offers", async () => {
   const a = app();
   const t1 = thread(a.ledger, { project: "gold", at: 100 });

@@ -51,7 +51,7 @@ import { routeThreadMessage } from "./reply-routing";
 import { createCardActions, currentAttentionStamp, type CardActions, type CardInboxDeps } from "./card-actions";
 import { WEB_CHAT } from "./chats";
 import { projectDeps, projectSummaries, projectView, type ProjectSummary, type ProjectView } from "./project-view";
-import { PAGE_MAX, type MessageRow, type PlanRow, type SearchHit, type ThreadArtifacts, type ThreadFilter, type ThreadListRow, type ThreadRow } from "./ledger";
+import { PAGE_MAX, type MessageRow, type PlanRow, type SearchHit, type ThreadArtifacts, type ThreadFilter, type ThreadListRow, type ThreadRow, type ThreadState } from "./ledger";
 import { waitingWork, type WaitingItem } from "./waiting-work";
 import { answerable, DEFAULT_KEEP_PATTERNS } from "./decision-settle";
 import { needsYou, pin, type NeedsYouItem } from "./needs-you";
@@ -163,7 +163,7 @@ export interface WebChannel {
   /** One thread: a page of its messages (newest first) and what it produced. Undefined: no such thread. */
   thread(id: number, page: { before?: number; limit: number }): ThreadView | undefined;
   /** The projects that have threads, with their thread counts (the console's project rail). */
-  threadProjects(): Array<{ project: string; threads: number }>;
+  threadProjects(state?: ThreadState): Array<{ project: string; threads: number }>;
   /** FTS5 search over every message, newest first, keyset-paged by id. `snippet` is safe HTML. */
   search(q: string, f: { project?: string; before?: number; limit: number }): { rows: Array<SearchHit & { ref?: string; threadRef?: string }>; next?: number };
   /** The operator closes a thread (ADR-0038). Undefined: no such thread (or no tracing). */
@@ -606,8 +606,8 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         toolActions: art.toolActions,
       };
     },
-    threadProjects() {
-      return opts.engine.ledger.threadProjects(PAGE_MAX);
+    threadProjects(state) {
+      return opts.engine.ledger.threadProjects(PAGE_MAX, state);
     },
     search(q, f) {
       const trace = opts.engine.trace;

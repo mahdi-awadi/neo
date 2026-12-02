@@ -56,7 +56,7 @@ function ask(s: ReturnType<typeof setup>, question = "Which bank?", folder = "/h
 
 test("config falls back to the defaults on bad values", () => {
   expect(readWaitingSweepCfg({ rejudgeAfterMs: -1, reminderMaxLines: "x" })).toEqual(DEFAULT_WAITING_SWEEP_CFG);
-  expect(DEFAULT_WAITING_SWEEP_CFG).toEqual({ rejudgeAfterMs: 21_600_000, reminderMaxLines: 15, escalateAfterDays: 3 });
+  expect(DEFAULT_WAITING_SWEEP_CFG).toEqual({ rejudgeAfterMs: 21_600_000, reminderMaxLines: 15, escalateAfterDays: 3, staleOpenAfterMs: 21_600_000 });
 });
 
 test("AC1: no WAITING thread → met, nothing to say", () => {
@@ -244,4 +244,23 @@ test("ADR-0054 C2: the reminder lists overdue items first, oldest first, with th
   expect(lines[0]).toBe("• ⚠ 9d m2 eticket-v3 — run the prod migration?");
   expect(lines[1]).toBe("• ⚠ 7d m3 prod-ops — q mid00000-3");
   expect(lines[2]).toBe("• m1 p — q fresh000-1");
+});
+
+test("a stale OPEN thread with no work is re-derived to done; a fresh one and one with a queued todo stay open", () => {
+  const s = setup(fakeGit());
+  const stale = s.root.threadId;
+  s.led.setThreadState(stale, "open", ASKED); // 10 h before `now`, nothing running
+  const fresh = s.t.inbound({ chatId: 7, text: "fresh", surface: "telegram" }).threadId;
+  s.led.setThreadState(fresh, "open", ASKED + 9 * 3_600_000); // 1 h before `now`
+  const busy = s.t.inbound({ chatId: 7, text: "busy", surface: "telegram" });
+  s.led.addTodo({ project: "p", folder: "/home/p", brief: "work", workClass: "interactive", createdBy: "operator", cause: busy }, ASKED);
+  s.led.setThreadState(busy.threadId, "open", ASKED);
+  check(s.deps);
+  expect(s.led.threadById(stale)?.state).toBe("done");
+  expect(s.led.threadById(fresh)?.state).toBe("open");
+  expect(s.led.threadById(busy.threadId)?.state).toBe("open");
+});
+
+test("readWaitingSweepCfg reads staleOpenAfterMs", () => {
+  expect(readWaitingSweepCfg({ staleOpenAfterMs: 3_600_000 }).staleOpenAfterMs).toBe(3_600_000);
 });

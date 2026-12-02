@@ -869,7 +869,7 @@ export interface Ledger {
   /** Held question rows (answers and failure lines) resolved before `before`. */
   heldAnswers(before: number): AttentionRow[];
   /** The projects that have threads and how many, most recently active first (bounded). */
-  threadProjects(limit: number): Array<{ project: string; threads: number }>;
+  threadProjects(limit: number, state?: ThreadState): Array<{ project: string; threads: number }>;
   /** FTS5 search over every message, newest first, keyset-paged by id. Operator characters in `q`
    *  are quoted (never a syntax error); any failure is an empty list. */
   searchMessages(q: string, f: { project?: string; before?: number; limit: number }): SearchHit[];
@@ -3745,10 +3745,10 @@ export function openLedger(
         .all(...params) as AttentionDbRow[];
       return rows.map(mapAttentionRow);
     },
-    threadProjects(limit) {
+    threadProjects(limit, state) {
       return db
-        .query(`SELECT project, count(*) AS threads FROM threads WHERE project IS NOT NULL GROUP BY project ORDER BY max(updated_at) DESC LIMIT ?`)
-        .all(clampPage(limit)) as Array<{ project: string; threads: number }>;
+        .query(`SELECT project, count(*) AS threads FROM threads WHERE project IS NOT NULL ${state ? "AND state = ?" : ""} GROUP BY project ORDER BY max(updated_at) DESC LIMIT ?`)
+        .all(...(state ? [state] : []), clampPage(limit)) as Array<{ project: string; threads: number }>;
     },
     searchMessages(q, f) {
       const where = ["messages_fts MATCH ?"];

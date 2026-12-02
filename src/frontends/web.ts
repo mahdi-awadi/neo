@@ -420,7 +420,8 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       return Response.json(channel.threads(f, { before: p.get("before") ?? undefined, limit: intParam(p, "limit") ?? PAGE_DEFAULT }), NO_STORE);
     }
     if (req.method === "GET" && path === "/api/thread-projects") {
-      return Response.json({ rows: channel.threadProjects() }, NO_STORE);
+      const st = url.searchParams.get("state") ?? "";
+      return Response.json({ rows: channel.threadProjects(THREAD_STATES.has(st) ? (st as ThreadState) : undefined) }, NO_STORE);
     }
     if (req.method === "GET" && /^\/api\/threads\/\d+$/.test(path)) {
       const view = channel.thread(Number(path.slice("/api/threads/".length)), { before: intParam(url.searchParams, "before"), limit: intParam(url.searchParams, "limit") ?? PAGE_DEFAULT });
