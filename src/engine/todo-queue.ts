@@ -252,6 +252,8 @@ export function parkedSessionOf(registry: Registry, folder: string, at: number):
   if (!s || s.status !== "running" || s.lane || s.customerDriven || s.order.source === "customer" || s.blockedOn) return undefined;
   const c = registry.getControl(s.id);
   if (!c || c.active?.() !== false || (c.queued?.() ?? 0) > 0 || c.held?.() !== undefined || c.closed?.() === true) return undefined;
+  // Between turns `active()` is false even while a backgrounded task runs: closing then would cut that work short.
+  if ((c.tools?.running?.().length ?? 0) > 0 || (c.tools?.liveBackground?.().length ?? 0) > 0) return undefined;
   return at - s.lastActivityAt >= PARKED_GRACE_MS ? { id: s.id } : undefined;
 }
 
@@ -559,6 +561,20 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     };
   };
 
+  /** End the folder's session when it holds the slot for nothing (see `parkedSessionOf`). Run on EVERY refused pass of
+   *  the head todo, not only when its wait reason changes: a session that was mid-turn when the todo first waited
+   *  settles later, and the reason stays "exclusive run" (eticket-v3 #1821/#1825, waselni #1639). */
+  const retireSettledHolder = (t: TodoRow, reason: string): void => {
+    const parked = SESSION_HOLD_REASONS.has(reason) ? parkedSessionOf(registry, t.folder, now()) : undefined;
+    if (!parked) return;
+    faults.guard("todo.retireParked", () => {
+      ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
+      const c = registry.getControl(parked.id);
+      if (c?.close) c.close(); // graceful: the turn is over, so the run ends as done and the session goes idle
+      else void c?.interrupt();
+    }, { todo: t.id });
+  };
+
   /** A refused start keeps its reason (bug 2026-11-12): written in plain words to the todo's wait record,
    *  with one event when it changes, so the reply, `todo list`, `sessions` and the long-wait alert all say
    *  why. Contained: a ledger fault costs the note, never the refusal itself. */
@@ -572,15 +588,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       text = `Waiting: ${t.project} is held at its big plan ${heldAt} until you tap Approve & build (or Changes / Drop) on its card. It starts by itself when the hold lifts.`;
     }
     // A session parked between turns holds the slot: end it (it stays resumable) so the next pass admits the todo.
-    const parked = SESSION_HOLD_REASONS.has(reason) && heldAt === undefined ? parkedSessionOf(registry, t.folder, now()) : undefined;
-    if (parked) {
-      faults.guard("todo.retireParked", () => {
-        ledger.recordEvent("session_retired_for_queue", { folder: t.folder, data: { project: t.project, todo: t.id, session: parked.id, reason }, cause: t.cause });
-        const c = registry.getControl(parked.id);
-        if (c?.close) c.close(); // graceful: the turn is over, so the run ends as done and the session goes idle
-        else void c?.interrupt();
-      }, { todo: t.id });
-    }
+    if (heldAt === undefined) retireSettledHolder(t, reason);
     faults.guard("todo.waitNote", () => {
       // A launch can end after the todo was cancelled (it waited on a handoff): only a still-queued todo waits.
       if (ledger.todoById(t.id)?.status !== "queued") return;
@@ -970,7 +978,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if (r.waits && !r.started && !r.delivered) {
       faults.guard("todo.waitNote", () => {
         const head = queued(folder)[0];
-        if (!head || readTodoWait(ledger, head.id)?.reason === r.waits) return;
+        if (!head) return;
+        if (readTodoWait(ledger, head.id)?.reason === r.waits) {
+          retireSettledHolder(head, r.waits!); // level-triggered: the reason is unchanged, but the holder may have settled since
+          return;
+        }
         refusedWait(head, r.waits!, waitWords(r.waits!));
       }, { folder });
     }

@@ -213,3 +213,26 @@ test("a session parked between turns is retired when a todo waits on its slot; o
     expect(ledger.todoById(todo.id)?.status).toBe("queued");
   }
 });
+
+// eticket-v3 #1821/#1825 (2 Dec): the project's own session was mid-turn when the todo first waited ("exclusive run"),
+// then went quiet. The wait reason did not change, so no pass re-checked the slot holder and the todo waited for ever.
+// Every pass must retire a settled holder (level-triggered), not only the pass where the reason changes.
+test("a session that finishes its turn after the todo began waiting is retired on a later pass with the same reason", async () => {
+  const { ledger, registry, queue, todo, state } = setup(true);
+  registry.setStatus("old-big", "running");
+  let active = true, closed = 0, bg = 0;
+  registry.attachControl("old-big", { followUp() {}, close() { closed++; }, interrupt: async () => { throw new Error("close, not interrupt"); }, queued: () => 0, active: () => active, closed: () => false, held: () => undefined, tools: { liveBackground: () => new Array(bg).fill({ toolUseId: "t", taskId: "k" }) } } as never);
+  state.now = 200_000;
+  await queue.pump(); await tick();
+  expect(readTodoWait(ledger, todo.id)?.reason).toBe("exclusive_run");
+  expect(closed).toBe(0); // mid-turn: never touched
+  active = false; state.now = 400_000; // the turn ended, quiet past the grace
+  bg = 1; // a backgrounded task is still running: not settled
+  await queue.pump(); await tick();
+  expect(closed).toBe(0);
+  bg = 0;
+  await queue.pump(); await tick();
+  expect(closed).toBe(1);
+  expect(ledger.listEvents({ kind: "session_retired_for_queue", limit: 5 }).length).toBe(1);
+  expect(readTodoWait(ledger, todo.id)?.reason).toBe("exclusive_run"); // unchanged: the old guard would have skipped the retire
+});

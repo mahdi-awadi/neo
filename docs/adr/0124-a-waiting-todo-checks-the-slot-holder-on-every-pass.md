@@ -58,3 +58,11 @@ alert said "no run is recorded; tap retry". Retry does not run the retire step, 
   the first refusal. It is now true on every pass.
 - A ghost background-task entry (a task whose end notification never came) can delay a retire. The maximum delay is
   the background ceiling. With a ceiling of 0, it is never retired. The alert then names the task.
+
+## Interim step built (2 Dec 2026, eticket-v3 #1821 and #1825)
+
+The same fault held eticket-v3: its project session was mid-turn when the todos first waited, ended its turn at
+04:34, and the wait stayed `exclusive_run`, so no pass looked at the holder again. The core of this ADR is built as
+a small step: `retireSettledHolder` in `todo-queue.ts` runs on every refused pass of the head todo (also when the
+reason is unchanged), and `parkedSessionOf` never counts a session with a running or backgrounded tool as settled.
+Not built yet: `slot-holders.ts`, the holder-naming alert and the background ceiling (they stay behind Approve & build).
