@@ -2363,6 +2363,7 @@ function startClaudeOrder(
       },
       logOf: (toolUseId) => toolCalls.logOf(toolUseId),
       liveBackground: () => toolCalls.liveBackground(),
+      liveTasks: () => toolCalls.liveTasks(),
     },
     done,
   };

@@ -142,6 +142,8 @@ export interface CommitFinish {
   atSettle(): { brief: string; files: string[] } | undefined;
   /** True once the follow-up was sent. */
   nudged(): boolean;
+  /** The run's own uncommitted files now (baseline paths excluded), or undefined when git cannot tell. */
+  ownDirty(): string[] | undefined;
   /** After the run: the outcome (undefined when no follow-up was sent). Releases the repository hold. */
   end(): CommitFinishOutcome | undefined;
 }
@@ -229,6 +231,7 @@ export function createCommitFinish(
       return { brief: commitFinishBrief(files, trailers ? trailerLines(trailers) : undefined), files };
     },
     nudged: () => sent,
+    ownDirty: () => (root ? own() : undefined),
     end() {
       drop();
       if (!sent) return undefined;

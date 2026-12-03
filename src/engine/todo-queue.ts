@@ -993,9 +993,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  resolve once it is committed, and the count for the todo's line. A handoff is not an end: its
    *  continuation goes on with the same files. Contained: a git or ledger fault costs the line its
    *  suffix, never the queue. */
-  const leftUncommitted = (t: TodoRow): number | undefined =>
+  /** `own`: the run's own uncommitted files when dispatch knows them (eticket-v3 #1850: the folder's whole
+   *  status counted older untracked folders as "left by" a todo that never touched them). */
+  const leftUncommitted = (t: TodoRow, own?: string[]): number | undefined =>
     faults.guard("todo.uncommitted", () => {
-      const files = (q.uncommitted ?? uncommittedIn)(t.folder);
+      const files = own ?? (q.uncommitted ?? uncommittedIn)(t.folder);
       if (!files?.length) return undefined;
       const shown = files.slice(0, 10).join(", ") + (files.length > 10 ? ` (+${files.length - 10} more)` : "");
       raise(ledger, {
@@ -1142,7 +1144,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // lane reports its own worktree instead, and its commits become a main-lane merge todo (ADR-0057).
     if (t.lane === "side") return finishSide(t, end, again, l);
     const privateAttempt=attempts.get(raw.orderId)?.workspace;
-    const left = cont || goalCont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t);
+    const left = cont || goalCont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t, raw.ownDirty);
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`

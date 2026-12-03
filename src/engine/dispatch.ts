@@ -500,6 +500,9 @@ export interface TodoEnd {
   size?: SizeEnd;
   /** The verdict (WCCA W1); set only in enforce mode. */
   verdict?: TodoVerdictEnd;
+  /** The run's own uncommitted files at its end (the commit finish's baseline excludes what was dirty
+   *  before it). Absent = unknown: the queue falls back to the folder's whole status. */
+  ownDirty?: string[];
 }
 
 /** Verdicts whose result line goes out as an alert (spec §7.1); `dropped` and `handback` are the worker's own words. */
@@ -2037,6 +2040,10 @@ export async function dispatchToProject(
     let trailerBrief: string | undefined; // the trailer finish follow-up, once sent (an API retry re-sends it)
     let trailerSent = false; // at most one trailer finish per run
     let questionNudged = false; // at most one unasked-question follow-up per run (eticket-v3 #1850)
+    // The task's own work ended before a reload drain began: its last pre-drain turn ended ok with nothing
+    // running and no tool call after it. The drain's wrap-up turn then does not make it a "reload" cut, so a
+    // finished task is never re-queued to run again (eticket-v3 #1850, 3 Dec 2026).
+    let finishedBeforeDrain = false;
     let trailerChecking = false; // a settle is reading git for the trailer finish
 
     // The verify finish (WCCA W1, spec §6.1 step 5, §3.9): the per-run controller for the settle sequence, the Claude
@@ -2441,6 +2448,7 @@ export async function dispatchToProject(
         },
         onToolUse: (id, toolName, input, shellFolder, mainThread) => {
           workSinceDigest = true;
+          if (!deps.lifecycle?.draining()) finishedBeforeDrain = false; // the task's work went on
           const inputHash = createHash("sha256").update(JSON.stringify(input ?? null)).digest("hex");
           const command = toolName === "Bash" ? (input as { command?: unknown } | undefined)?.command : undefined;
           let isWait = false;
@@ -2500,6 +2508,11 @@ export async function dispatchToProject(
           if (spinMark === "tool_loop") clearSpin(); // a tool loop is one turn's
           if (result.sessionId) lastSessionId = result.sessionId;
           lastTurn = result;
+          if (!deps.lifecycle?.draining()) {
+            const tools = runRef?.tools;
+            finishedBeforeDrain =
+              result.ok && !result.apiError && (tools?.running().length ?? 0) === 0 && (tools?.liveTasks?.() ?? 0) === 0 && (tools?.liveBackground?.().length ?? 0) === 0;
+          }
           const kind = result.sessionConflict ? undefined : result.apiError;
           if (kind) {
             deps.cooldown?.note(kind, now()); // sibling dispatches/loops back off too
@@ -2769,6 +2782,7 @@ export async function dispatchToProject(
     if (privateWarm) { privateWarmComplete=(await privateWarm.done).complete;if(privateWarmComplete && privateTaskEnd) result={...privateTaskEnd,sessionId:result.sessionId,costUsd:result.costUsd,...(result.tokens?{tokens:result.tokens}:{})}; }
     if (privateRuntime) { await privateRuntime.drain(result.ok ? 'complete' : 'abort'); await privateRuntime.runDeps.beforeInstructionEnd?.(); await privateRuntime.refresh(); }
     const finished = commitFinish ? faults.guard("dispatch.commitFinish", () => commitFinish.end(), { folder }) : undefined;
+    const ownDirty = commitFinish ? faults.guard("dispatch.ownDirty", () => commitFinish.ownDirty(), { folder }) : undefined;
     // After a verify follow-up the run's end is the LAST turn's: a stall or reload in the fix turn is a cut, not a settle.
     const verifyFollowed = verifyBrief !== undefined;
     // The trailer finish is a follow-up of the same kind: the run's end stays its first end.
@@ -2804,7 +2818,7 @@ export async function dispatchToProject(
     // An abnormal end (stall abort, error, crash, API give-up, interrupt) — or a run wrapped up early
     // for an engine reload — says where it stopped, so the dispatcher can resume.
     // A reload that starts inside the commit finish does not cut the task: its first end was a finish.
-    const reloading = deps.lifecycle?.draining() === true && (!tailFollowed || verifyFollowed);
+    const reloading = deps.lifecycle?.draining() === true && (!tailFollowed || verifyFollowed) && !finishedBeforeDrain;
     // Handed off at a safe checkpoint (ADR-0021)? Then the task is not done — it continues fresh.
     const armed = tailFollowed ? undefined : watch?.armed(); // armed in the commit finish's turn: not this task's checkpoint
     const atCheckpoint =
@@ -3036,7 +3050,7 @@ export async function dispatchToProject(
     cleanScratch();
     // Last: the result is out, so the todo queue may release the project's next brief (ADR-0008).
     try {
-      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}) });
+      await deliverEnd({ orderId: order.id, ok: good, summary, ...(continuation ? { continuation } : {}), ...(failure ? { failure } : {}), ...(laneEnd ? { lane: laneEnd } : {}), ...(sizeEnd ? { size: sizeEnd } : {}), ...(todoVerdict ? { verdict: todoVerdict } : {}), ...(ownDirty ? { ownDirty } : {}) });
     } catch {
       // observer only
     }
