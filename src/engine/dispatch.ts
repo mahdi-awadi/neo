@@ -1,3 +1,4 @@
+import { unaskedOperatorQuestion, unaskedQuestionBrief } from "./unasked-question";
 import type { PreparedMainWorkspace } from './main-workspace';
 import type { BoundWorkspaceAttempt, TodoAttempt, FinalizationResult } from './main-workspace-types';
 import type { MainWorkspaceRuntimeDeps, MainWorkspaceWatchContext, makeMainWorkspaceRuntime } from './main-workspace-runtime';
@@ -2035,6 +2036,7 @@ export async function dispatchToProject(
     let verifyBrief: string | undefined; // the verify finish's latest follow-up (an API retry re-sends it)
     let trailerBrief: string | undefined; // the trailer finish follow-up, once sent (an API retry re-sends it)
     let trailerSent = false; // at most one trailer finish per run
+    let questionNudged = false; // at most one unasked-question follow-up per run (eticket-v3 #1850)
     let trailerChecking = false; // a settle is reading git for the trailer finish
 
     // The verify finish (WCCA W1, spec §6.1 step 5, §3.9): the per-run controller for the settle sequence, the Claude
@@ -2288,6 +2290,21 @@ export async function dispatchToProject(
         void say(`📝 ${name} ended with uncommitted changes — asked it once to commit them`, undefined, { cause: liveCause() });
         lastActivityAt = now();
         runRef.followUp(brief, "after-turn");
+        return true;
+      }, { folder }) === true;
+    /** At a settled end: when the final message asks the operator for something and no decision card is
+     *  open for this order, send ONE follow-up asking the worker to raise it with ask_operator (or to say
+     *  nothing is needed). Only where the worker has ask_operator (a decision poster, never customer work). */
+    const questionFinishNow = (): boolean =>
+      faults.guard("dispatch.questionFinish", () => {
+        if (questionNudged || !deps.postDecision || customer || wrappingUp || !lastTurn?.ok || lastTurn.apiError) return false;
+        if (deps.lifecycle?.draining() || watch?.armed() || deps.registry.get(session.id)?.blockedOn || !runRef) return false;
+        const quote = unaskedOperatorQuestion(lastTurn.summary ?? "");
+        if (!quote || deps.ledger.openDecisionsForOrder(order.id).length > 0) return false;
+        questionNudged = true;
+        event("question_finish_sent", { orderId: order.id, folder, data: { project: name, quote: quote.slice(0, 300) } });
+        lastActivityAt = now();
+        runRef.followUp(unaskedQuestionBrief(quote), "after-turn");
         return true;
       }, { folder }) === true;
     /** At a settled end, after the commit finish: send the trailer follow-up when own, unpushed commits lack Neo's
@@ -2551,6 +2568,7 @@ export async function dispatchToProject(
           lastActivityAt = now();
           if (privateWarm || retryPending || watch?.pending() || (runRef?.queued() ?? 1) !== 0) return;
           if (commitFinishNow()) return; // one follow-up into this same run (ADR-0037); the next settle closes it
+          if (questionFinishNow()) return; // a question left in prose becomes a card, once (eticket-v3 #1850)
           if (trailerSet && !trailerSent) {
             // The trailer finish reads git (async), then either follows up or goes on to the verification / close.
             if (trailerChecking) return; // that read's own tail decides
