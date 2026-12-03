@@ -50,6 +50,8 @@ export interface ToolCallsTracker {
   /** The backgrounded calls whose SDK task has not ended. A backgrounded call has left `running()` (its result
    *  came back at once), so this is the only list of work that goes on without a running call. */
   liveBackground(): Array<{ toolUseId: string; taskId: string; log?: string }>;
+  /** How many SDK tasks (background shells and async subagents) have started and not yet notified. */
+  liveTasks(): number;
 }
 
 export function createToolCalls(now: () => number = () => Date.now()): ToolCallsTracker {
@@ -85,6 +87,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
     logOf: (id) => logs.get(id),
     // Backgrounded = its result named an output log; live = task_started seen and no task_notification yet.
     // A foreground call's task never has a log, so it is not listed.
+    liveTasks: () => tasks.size,
     liveBackground: () => [...tasks].filter(([id]) => logs.has(id)).map(([toolUseId, taskId]) => ({ toolUseId, taskId, log: logs.get(toolUseId) })),
   };
 }

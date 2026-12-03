@@ -8,7 +8,7 @@ import type { Provider } from "./types";
 import { DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, type WorkerToolOutputCfg } from "./engine/worker-tool-output";
 import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
-import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./engine/liveness";
+import { DEFAULT_LIVENESS_THRESHOLDS, TURN_IDLE_GRACE_MS_DEFAULT, type LivenessThresholds } from "./engine/liveness";
 import { CLAUDE_TIER_MODELS, DEFAULT_MODELS } from "./engine/model-resolver";
 export { DEFAULT_MODELS } from "./engine/model-resolver";
 import type { UpdatesCfg } from "./engine/updater";
@@ -149,6 +149,10 @@ export interface WorkerShellCfg {
   defaultTimeoutMs: number;
   maxTimeoutMs: number;
   bgWaitCeilingMs: number;
+  /** After a turn's `result` with no live tool call, no live task and no queued input, how long the engine
+   *  waits for the CLI's `idle` before it treats the turn as ended itself (eticket-v3 #1850, 3 Dec 2026:
+   *  a lost idle held a finished session "in turn" for 16 h). 0 = off. Absent = 180000. */
+  turnIdleGraceMs?: number;
 }
 
 /** No limit for either Claude Code shell timeout, and no ceiling on waiting for background tasks. */
@@ -918,6 +922,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
       maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),
       bgWaitCeilingMs: nonNegInt(fileCfg.workerShell?.bgWaitCeilingMs, DEFAULTS.workerShell.bgWaitCeilingMs),
+      turnIdleGraceMs: nonNegInt(fileCfg.workerShell?.turnIdleGraceMs, TURN_IDLE_GRACE_MS_DEFAULT),
     },
     ingress: {
       workerShell: {
