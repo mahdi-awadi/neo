@@ -1829,7 +1829,7 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   the date and time for an older day, the year too for another year. "Today" is the viewer's own day. Digits stay
   Latin, and the caller wraps the result as an LTR isolate. Every feed event now carries `at`, the time the engine
   emitted it (`emit()` in `src/engine/web-channel.ts`, stamped once), so a replay shows the same time.
-  Not yet committed, in the working tree (22 Nov, still so on 25 Nov): `stampHtml` renders each feed row's time as a
+  Not yet committed, in the working tree (22 Nov, still so on 3 Dec): `stampHtml` renders each feed row's time as a
   `<time class="ts">` with an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN
   catalogues; the `.ts` style is in `index.html`). `feedMsg` appends it, and a stream event passes its own `at`
   (an event from an older daemon has no `at`, so the page uses its own clock). The `/attention` list, the
@@ -1852,8 +1852,9 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   reads it once. Not done yet: the manifest `share_target`, the server `POST /share` fallback (303 to
   `/?share=unsupported`, reads no body) and the page code that calls `takeShare` and stages the files through
   `/upload`. `tests/console-pwa.test.ts` already expects the manifest and the fallback: on 25 Nov its 2 share tests
-  (manifest `share_target`, `POST /share` fallback) still fail. They are the only failures in `console-pwa`,
-  `console-share`, `console-time-format` and `queue-main-workspace` (80 pass). `tests/console-share.test.ts` (9 tests) covers the stash. The `sw-rules.ts` header
+  (manifest `share_target`, `POST /share` fallback) still fail. On 3 Dec the same 2 are the only failures in
+  `console-pwa`, `console-share`, `console-time-format` and `console-i18n` (65 pass; the 25 Nov run also covered
+  `queue-main-workspace`: 80 pass). `tests/console-share.test.ts` (9 tests) covers the stash. The `sw-rules.ts` header
   now says the share target is the one POST the worker takes. Do not call this a feature until they are in.
 
 ## 2026-11-22 — Queue and index fixes (`1c82324`; waselni #1459, eticket-v3 #1439)
@@ -1883,3 +1884,23 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   parameters, steps or limits.
 - Tests: `tests/queue-main-workspace.test.ts` (4 lines changed to match; passes on 25 Nov). The `dispatch.ts` change
   is a tool description, so no test covers it. Built on `dev`; live only after the next operator reload (ADR-0054).
+
+## 2026-12-03 — A waiting todo re-checks the slot holder every pass; stale open threads close (`b463856`, `9f6b9c0`)
+
+- **Queue hold, interim fix** (`b463856`; eticket-v3 #1821 and #1825, same fault as waselni #1639). In
+  `src/engine/todo-queue.ts`, `retireSettledHolder` now runs on every refused pass of the head todo, not only when
+  its wait reason changes. A session that was mid-turn when the todo first waited and settled later is now closed
+  (`close()`, the run ends as done and the SDK session stays resumable). `parkedSessionOf` never treats a session
+  with a running tool or a live background task as settled. This is the first step of ADR-0124 (see its "Interim
+  step built" section). Not built: `slot-holders.ts`, the holder-naming alert and the background ceiling.
+  Test: `tests/todo-wait-recheck.test.ts`.
+- **Stale open threads** (`9f6b9c0`). The hourly waiting sweep (`src/engine/waiting-sweep.ts`) now re-derives every
+  OPEN thread idle for `waitingSweep.staleOpenAfterMs` (default 6 h; `docs/CONFIG.md`), so a thread with no queued
+  todo and no live session becomes done. Before this, the state was written only when something touched the thread,
+  so a restart or a cancelled todo left such threads open. The sweep runs in its own process and cannot see live
+  sessions, hence the idle threshold.
+- **Console project rail.** `GET /api/thread-projects` takes an optional `state` (`ledger.threadProjects(limit,
+  state)`); a value that is not a thread state is ignored. The rail counts now follow the state filter on the
+  threads page. Tests: `tests/waiting-sweep.test.ts`, `tests/console-threads.test.ts`.
+- Built on `dev`; live only after the next operator reload (ADR-0054). The console time stamp and the PWA share target
+  (see 2026-11-20) are still working-tree changes and are not part of these commits.
