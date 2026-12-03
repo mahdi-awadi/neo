@@ -8,11 +8,15 @@
 // on the OPERATOR. Only three things earn an alert, and each states its evidence first:
 //   • wedged   — a turn is in flight and nothing has been seen for stuckAfterMs
 //   • starting — registered but its worker never attached (a dead prepare step)
+//   • lost idle — in turn on the turn-end label ("waiting") past stuckAfterMs: the result came, no idle did
 //   • long turn — an FYI: still alive, but on the same label past longTurnAlertMs
 // See docs/adr/0003-one-activity-clock-one-derived-session-state.md.
 import type { SessionInfo } from "../types";
 import type { Registry } from "./registry";
 import { humanAge } from "./liveness";
+
+/** The activity label a turn's `result` sets (session-runner: the worker waits for its next input). */
+const TURN_END_LABEL = "waiting";
 import { sessionEvidence } from "./session-status";
 
 export interface WatchdogOpts {
@@ -44,6 +48,13 @@ export function sweepStuck(registry: Registry, opts: WatchdogOpts): SessionInfo[
       reason =
         `${s.name} is wedged: a turn is in flight and there has been no activity for ` +
         `${humanAge(ev.lastActivityMs)}${ev.activity ? ` (last: ${ev.activity})` : ""}${stdin}`;
+    } else if (ev.inTurn && ev.state !== "awaiting-operator" && ev.activity === TURN_END_LABEL && (ev.activityForMs ?? 0) >= stuckAfterMs) {
+      // The turn's `result` came (it sets this label) yet the session never went idle: stream pulses keep
+      // it looking alive, but no turn is running (eticket-v3 #1850 held 16 h, 3 Dec 2026). A fault, not an FYI.
+      reason =
+        `${s.name} finished its turn ${humanAge(ev.activityForMs ?? 0)} ago but never went idle, so its task ` +
+        `still shows as running and its queue is held — the engine ends such a turn by itself after ` +
+        `workerShell.turnIdleGraceMs; if this repeats, that did not happen`;
     } else if (ev.state === "starting" && ev.lastActivityMs >= stuckAfterMs) {
       reason =
         `${s.name} has had no worker attached for ${humanAge(ev.lastActivityMs)} — ` +
