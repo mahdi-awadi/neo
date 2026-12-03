@@ -2209,7 +2209,14 @@ function startClaudeOrder(
   };
   const tracked: RunHandlers = {
     ...handlers,
+    // New turn content after a `result` (a queued message the CLI ran with no state change) is work: it
+    // cancels the idle grace; that turn's own `result` starts a new one. Stream pulses never cancel it.
+    onMessage: (text, kind) => {
+      clearIdleGrace();
+      handlers.onMessage(text, kind);
+    },
     onToolUse: (id, name, input, _shellFolder, mainThread) => {
+      clearIdleGrace();
       toolCalls.onToolUse(id, name, input);
       handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder, mainThread);
     },

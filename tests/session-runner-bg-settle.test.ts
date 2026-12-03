@@ -111,3 +111,46 @@ test("every CLI session state change is recorded", async () => {
   await startOrder(order(), h, { query: q(state("running"), state("idle")) }).done;
   expect(states).toEqual(["running", "idle"]);
 });
+
+// Review (3 Dec): `task_started` comes for FOREGROUND Bash too (docs/sdk-notes.md, is_backgrounded false) and such a
+// task gets no `task_notification`. Its tool result ends it, or the live-task count never reaches 0 and the
+// idle grace never fires in a real session.
+test("a foreground call's task ends with its tool result, so the idle grace still fires", async () => {
+  let settled = 0;
+  const h: RunHandlers = { onMessage() {}, onEscalation: async () => "deny", onSettled: () => void settled++ };
+  const fg = [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "f1", name: "Bash", input: { command: "git log -1" } }] } },
+    { type: "system", subtype: "task_started", task_id: "tf1", tool_use_id: "f1", is_backgrounded: false, task_type: "local_bash", session_id: "s" },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "f1", content: "abc123 fix" }] } },
+  ];
+  const run = startOrder(order(), h, { query: openAfter([state("running"), ...fg, assistantText, result], 150), workerShell: shell(40) });
+  await new Promise((r) => setTimeout(r, 100));
+  expect(settled).toBe(1);
+  await run.done;
+});
+
+test("an async subagent launch stays live after its launch result until its notification", async () => {
+  let settled = 0;
+  const h: RunHandlers = { onMessage() {}, onEscalation: async () => "deny", onSettled: () => void settled++ };
+  const agent = [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "a1", name: "Agent", input: { prompt: "x" } }] } },
+    { type: "system", subtype: "task_started", task_id: "ta1", tool_use_id: "a1", is_backgrounded: true, task_type: "local_agent", session_id: "s" },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a1", content: "Async agent launched successfully." }] } },
+  ];
+  const run = startOrder(order(), h, { query: openAfter([state("running"), ...agent, assistantText, result], 150), workerShell: shell(40) });
+  await new Promise((r) => setTimeout(r, 100));
+  expect(settled).toBe(0);
+  expect(run.active()).toBe(true);
+  await run.done;
+});
+
+test("new turn content after the result (a queued message the CLI ran) cancels the idle grace", async () => {
+  let settled = 0;
+  const h: RunHandlers = { onMessage() {}, onEscalation: async () => "deny", onSettled: () => void settled++ };
+  const more = { type: "assistant", message: { content: [{ type: "text", text: "on it — next step" }] } };
+  const run = startOrder(order(), h, { query: openAfter([state("running"), assistantText, result, more], 150), workerShell: shell(40) });
+  await new Promise((r) => setTimeout(r, 100));
+  expect(settled).toBe(0);
+  expect(run.active()).toBe(true);
+  await run.done;
+});

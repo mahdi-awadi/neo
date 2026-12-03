@@ -41,7 +41,7 @@ export interface ToolCallsTracker {
   onToolUse(id: string | undefined, tool: string, input: unknown): void;
   onToolResult(id: string | undefined, text?: string): void;
   /** A `system` task_* message from the SDK. */
-  onTask(m: { subtype?: unknown; task_id?: unknown; tool_use_id?: unknown; status?: unknown; output_file?: unknown }): void;
+  onTask(m: { subtype?: unknown; task_id?: unknown; tool_use_id?: unknown; status?: unknown; output_file?: unknown; is_backgrounded?: unknown }): void;
   running(): RunningCall[];
   /** The live SDK task of a call (running, or backgrounded and not ended). */
   taskOf(toolUseId: string): string | undefined;
@@ -58,6 +58,7 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
   const calls = new Map<string, RunningCall>();
   const tasks = new Map<string, string>(); // toolUseId -> live taskId
   const logs = new Map<string, string>(); // toolUseId -> output file of a backgrounded call
+  const background = new Set<string>(); // toolUseIds whose task was registered in the background (async agents)
   return {
     onToolUse(id, tool, input) {
       if (!id) return;
@@ -68,17 +69,24 @@ export function createToolCalls(now: () => number = () => Date.now()): ToolCalls
       calls.delete(id);
       const log = text ? logPathOf(text) : undefined;
       if (log) logs.set(id, log);
+      // A FOREGROUND call's task (task_started comes for those too, is_backgrounded false) gets no
+      // task_notification: its result ends it. A result that names an output log moved it to the background.
+      else if (!background.has(id)) tasks.delete(id);
     },
     onTask(m) {
       const toolUseId = typeof m.tool_use_id === "string" ? m.tool_use_id : undefined;
       const taskId = typeof m.task_id === "string" ? m.task_id : undefined;
       if (!toolUseId || !taskId) return;
       if (m.subtype === "task_started") {
+        // A foreground task whose call already returned (late bookend) has nothing left to run.
+        if (m.is_backgrounded !== true && !calls.has(toolUseId) && !logs.has(toolUseId)) return;
         tasks.set(toolUseId, taskId);
+        if (m.is_backgrounded === true) background.add(toolUseId);
         const c = calls.get(toolUseId);
         if (c) c.taskId = taskId;
       } else if (m.subtype === "task_notification") {
         tasks.delete(toolUseId);
+        background.delete(toolUseId);
         if (typeof m.output_file === "string") logs.set(toolUseId, m.output_file);
       }
     },
