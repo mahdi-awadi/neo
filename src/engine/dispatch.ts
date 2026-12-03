@@ -408,7 +408,7 @@ export interface DispatchDeps {
   workerToolOutput?: NeoConfig["workerToolOutput"];
   workerEnv?: Record<string, string>;
   /** Graceful-reload gate: while draining, dispatch refuses new sub-runs (see engine/reload.ts). */
-  lifecycle?: { draining(): boolean };
+  lifecycle?: { draining(): boolean; reloadPending?(): boolean };
   /** The reload drain window (ms): with a lifecycle, the liveness tick runs at least four times within it. */
   drainWindowMs?: number;
   /** Shared API-throttle gate (engine/api-retry.ts): while a throttle is fresh, a NEW sub-run is

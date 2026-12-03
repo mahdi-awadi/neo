@@ -531,6 +531,8 @@ export interface NeoConfig {
   stuckAfterMs: number;
   /** Alert when one activity label has run this long (ms). Default 20 min. */
   longTurnAlertMs: number;
+  /** How long a /reload waits for running tasks before it drains anyway (ms). Absent = 30 min. */
+  reloadWaitMaxMs?: number;
   /** Re-alert about the same session only after this long (ms). Default 15 min. */
   alertRepeatMs: number;
   /** Graceful reload: bounded wait (ms) for running turns to wrap up before the hard interrupt.
@@ -1041,6 +1043,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
     stuckAfterMs: fileCfg.stuckAfterMs ?? DEFAULTS.stuckAfterMs,
     longTurnAlertMs: fileCfg.longTurnAlertMs ?? DEFAULTS.longTurnAlertMs,
+    ...(typeof fileCfg.reloadWaitMaxMs === "number" && fileCfg.reloadWaitMaxMs >= 0 ? { reloadWaitMaxMs: fileCfg.reloadWaitMaxMs } : {}),
     alertRepeatMs: fileCfg.alertRepeatMs ?? DEFAULTS.alertRepeatMs,
     drainWindowMs: fileCfg.drainWindowMs ?? DEFAULTS.drainWindowMs,
     contextPolicy: contextPolicyFrom(fileCfg.contextPolicy),

@@ -823,3 +823,17 @@ test("required worker transition leaves the identical queued todo unstarted", as
   expect(runs).toHaveLength(0);
   expect(registry.get(old.id)?.sdkSessionId).toBe("old-big");
 });
+
+// 3 Dec 2026: a waiting /reload holds new todos (nothing new starts, nothing is cut); they start after it.
+test("a pending reload holds a queued todo as 'engine reloading' until it clears", async () => {
+  const { queue, runs, deps } = setup();
+  const pending = { on: true };
+  deps.lifecycle = { draining: () => false, reloadPending: () => pending.on };
+  await queue.submit({ project: "eticket-v3", brief: "only", workClass: "interactive" }, deps, 1);
+  await settle();
+  expect(runs).toHaveLength(0);
+  pending.on = false;
+  await queue.pump();
+  await settle();
+  expect(runs).toHaveLength(1);
+});
