@@ -1829,7 +1829,7 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   the date and time for an older day, the year too for another year. "Today" is the viewer's own day. Digits stay
   Latin, and the caller wraps the result as an LTR isolate. Every feed event now carries `at`, the time the engine
   emitted it (`emit()` in `src/engine/web-channel.ts`, stamped once), so a replay shows the same time.
-  Not yet committed, in the working tree (22 Nov, still so on 3 Dec): `stampHtml` renders each feed row's time as a
+  Not yet committed, in the working tree (22 Nov, still so on 4 Dec): `stampHtml` renders each feed row's time as a
   `<time class="ts">` with an LTR isolate and a full date-and-time tooltip (`time.at` in the AR and EN
   catalogues; the `.ts` style is in `index.html`). `feedMsg` appends it, and a stream event passes its own `at`
   (an event from an older daemon has no `at`, so the page uses its own clock). The `/attention` list, the
@@ -1852,7 +1852,7 @@ needs a reload (ADR-0054). Every part is off by default; the operator's rollout 
   reads it once. Not done yet: the manifest `share_target`, the server `POST /share` fallback (303 to
   `/?share=unsupported`, reads no body) and the page code that calls `takeShare` and stages the files through
   `/upload`. `tests/console-pwa.test.ts` already expects the manifest and the fallback: on 25 Nov its 2 share tests
-  (manifest `share_target`, `POST /share` fallback) still fail. On 3 Dec the same 2 are the only failures in
+  (manifest `share_target`, `POST /share` fallback) still fail. On 3 Dec and again on 4 Dec the same 2 are the only failures in
   `console-pwa`, `console-share`, `console-time-format` and `console-i18n` (65 pass; the 25 Nov run also covered
   `queue-main-workspace`: 80 pass). `tests/console-share.test.ts` (9 tests) covers the stash. The `sw-rules.ts` header
   now says the share target is the one POST the worker takes. Do not call this a feature until they are in.
