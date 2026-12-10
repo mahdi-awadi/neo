@@ -65,9 +65,9 @@ test("system mode: each size's body stays under its ceiling, also with the long 
 // measured floor of the lean text (ADR-0126, AC5 amended 10 Dec 2026): 85% would need a hard-rule clause to go
 const LEAN: RuleOpts = { rules: "lean" };
 const LEAN_BRIEF: Record<OrderSize, { plain: number; line: number }> = {
-  quick: { plain: 3_750, line: 4_150 },
-  standard: { plain: 5_300, line: 5_700 },
-  big: { plain: 5_400, line: 5_800 },
+  quick: { plain: 3_900, line: 4_300 },
+  standard: { plain: 5_400, line: 5_800 },
+  big: { plain: 5_600, line: 6_000 },
 };
 
 test("lean, brief mode: each size stays under its lean ceiling, also with the long codebase-memory line", () => {

@@ -31,13 +31,17 @@ publication rule is written three times (`standing-rules.ts:15,172,175`).
 **A. Three denials in the governor.** On own-work paths the governor denies `Monitor`, a Bash `timeout`
 parameter, and `--no-verify` or `commit -n` on a git call. Each message says what to do instead.
 Rejected: `disallowedTools`. It edits a watched `session-runner.ts` line and gives no reason.
+The denials run on every governed session except the main workspace (operator sessions, prod-ops, loops),
+wider than own-work worker paths. Customer runs have no tools. `git push --no-verify` gets a flat deny before
+the publication gate; a retry without the flag still reaches the approval card.
 
 **B. A shorter default text (Tier A).** One `PUBLICATION_RULE` replaces the repeated paragraphs. Security and scan
 scope merge. Every rule and ADR clause stays. Rejected: raising the ceilings. If the cuts cannot fit, we stop and
 raise a card.
 
 **C. A lean text behind a knob.** `briefs.rules: "full" | "lean"`, default `"full"`. It is a `RuleOpts` field, so
-`rulesHash` records it. Scope: Claude own-work and loop briefs. Rejected: lean as the default now. It is an
+`rulesHash` records it. Scope: Claude own-work and loop briefs. The AC5 85% ceiling was amended to the
+measured floor (7-12% below full), because 85% needs a hard-rule clause to go. Rejected: lean as the default now. It is an
 unmeasured change to every worker.
 
 **D. A final-review knob.** `briefs.finalReview`, default true. False removes one sentence from the big head.

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { decide, MONITOR_DENY, BASH_TIMEOUT_DENY, NO_VERIFY_DENY } from "../src/engine/governor";
+import { decide, skipsHooks, MONITOR_DENY, BASH_TIMEOUT_DENY, NO_VERIFY_DENY } from "../src/engine/governor";
 
 const CTX = { folder: "/p" } as never;
 const bash = (command: string, extra: Record<string, unknown> = {}) => decide("Bash", { command, ...extra }, CTX);
@@ -37,4 +37,22 @@ test("-n or --no-verify as a message, file text, echo, or push dry run is not de
   ]) expect(bash(c)).not.toEqual({ deny: NO_VERIFY_DENY });
   // a push dry run is not a skipped hook
   expect(bash("git push -n origin dev")).not.toEqual({ deny: NO_VERIFY_DENY });
+});
+
+test("hook skips hidden behind -o, abbreviations, values or aliases are denied", () => {
+  for (const c of [
+    "git commit -o -n -m x a.txt", "git commit --no-veri -m x", "git commit --no-verif -m x", "git push --no-verif", "git commit --no-verify=1",
+    "git -c alias.ci=commit ci --no-verify", "git -c alias.ci=commit ci -n -m x", "git -c alias.ci='commit -n' ci -m x",
+    "git -c alias.ci=!true ci -n", "git -C /p -c alias.p='push --force' p --no-verify",
+    "git -c core.hooksPath=/tmp/h commit -m x", "git -c core.hookspath=/tmp/h push",
+    "git commit -nm x", "git commit --amend -n", "git commit --no-verify -m x", "git push --no-verify",
+  ]) expect([c, skipsHooks(c, "/p")]).toEqual([c, true]);
+});
+
+test("values of options, ambiguous abbreviations and push -n are not hook skips", () => {
+  for (const c of [
+    "git commit -uno -m x", "git commit -Sn -m x", "git commit --trailer -n -m x", "git commit --no-ver -m x", "git commit --no-verbose -m x",
+    `git commit -m "-n"`, "git commit -m-n", "git push -n", "git push -o -n", "timeout 5 ls", "echo --no-verify",
+    "git -c alias.ci=commit ci -m x", "git -c user.name=x commit -m x",
+  ]) expect([c, skipsHooks(c, "/p")]).toEqual([c, false]);
 });

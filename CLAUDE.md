@@ -114,6 +114,7 @@ and ADR-0079; the shared dispatch/advice rule lives in `src/engine/standing-rule
 
 ## Security checks (ADR-0024)
 
+The host is a dev server but public, so the bar is a public server's, not a laptop's.
 The kit in `tools/security/` scans at four layers: each edited file (Claude Code hook), pre-commit,
 pre-push, and a nightly sweep (`docs/loops/security-sweep.json`). Only NEW high or critical findings
 block; a project's existing findings are its baseline (`.security/baseline.json`). Every scanner

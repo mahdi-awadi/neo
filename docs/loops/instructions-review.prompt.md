@@ -12,8 +12,11 @@ Q2 = Apr-Jun, Q3 = Jul-Sep, Q4 = Oct-Dec) and is committed locally. The engine c
    enforces, a stale reference, or a rule still cited by a recent incident. Hard rules (compliance,
    security, publication) stay unless the reason is a duplicate of another kept rule.
 4. List any issue you find in `~/.claude/CLAUDE.md` in its own section. Report it only.
-5. Commit the report locally.
+5. Commit the report locally with a pathspec commit, so other uncommitted edits in the working tree stay out:
+   `git add docs/reviews/<file>` then `git commit -m "<message>" -- docs/reviews/<file>`. Use these two
+   commands only; stage and commit that one path.
 
-Limits: the loop edits no rule or instruction file (CLAUDE.md, AGENTS.md, standing-rules code,
-`~/.claude/CLAUDE.md`, MEMORY.md); ADR-0094 blocks those writes on autonomous paths, so changes go to the
-operator as the report. Read MEMORY.md only. Never push.
+Limits: this loop changes nothing except its own report file. It edits no rule or instruction file, and it
+does not edit `src/engine/standing-rules.ts` or any other file. ADR-0094 guards CLAUDE.md, AGENTS.md,
+MEMORY.md, `.mcp.json`, `.claude/` and `.codex/` on autonomous paths, so changes to them go to the operator
+as the report. Read MEMORY.md and `~/.claude/CLAUDE.md` only. Never push.

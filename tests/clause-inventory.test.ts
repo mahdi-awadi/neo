@@ -14,8 +14,9 @@ const LEAN: RuleOpts = { rules: "lean" };
 /** What a worker reads per size: the brief carrier text, and the system carrier's rules block plus body. Lean (ADR-0126 C) is
  *  the same two carriers with `rules: "lean"`. */
 const texts = (size: (typeof SIZES)[number], o?: RuleOpts): string[] => [sizedBrief(size, "", o), `${standingRulesBlock(o)}\n\n${orderBody(size, "", o)}`];
-/** Phrases the lean text drops on purpose: the governor denies a Bash `timeout` on Claude (ADR-0126 A). */
-const LEAN_DROPPED = ["Never pass `timeout` to a shell call", "wrap a real test in `timeout`"];
+/** The one phrase the lean text drops on purpose: the governor denies the Bash `timeout` PARAMETER on Claude (ADR-0126 A).
+ *  It does not see the shell command `timeout 600 bun test`, so the rule against wrapping a test in `timeout` stays in lean. */
+const LEAN_DROPPED = ["Never pass `timeout` to a shell call"];
 /** Full text: exact match. Lean text: the same words, case-insensitive (lean writes "reuse it", not "REUSE it"). */
 const holds = (t: string, p: string, lean: boolean): boolean => (lean ? t.toLowerCase().includes(p.toLowerCase()) : t.includes(p));
 const rulesHold = (phrases: readonly string[], sizes: readonly (typeof SIZES)[number][] = SIZES): void => {
@@ -92,15 +93,47 @@ test("the engineering baseline: all six items (big and standard in full, quick i
 
 test("rules the governor does not see stay in the text: no timeout on shell calls, background long commands", () => {
   rulesHold(["Never pass `timeout` to a shell call", "wrap a real test in `timeout`", "`run_in_background`"]);
-  // Lean drops the timeout clause on purpose: the governor denies a Bash `timeout` on Claude (ADR-0126 A). Full keeps it.
-  for (const size of SIZES) expect(sizedBrief(size, "", LEAN)).not.toContain("`timeout`");
+  // Lean drops only the parameter clause (the governor denies it, ADR-0126 A); the wrap-a-test clause is NOT dropped.
+  for (const size of SIZES) {
+    expect(sizedBrief(size, "", LEAN)).not.toContain("Never pass `timeout` to a shell call");
+    for (const wait of [undefined, "claude", "codex"] as const) {
+      for (const t of texts(size, { rules: "lean", wait })) expect(t).toContain("never wrap a real test in `timeout`");
+    }
+  }
+});
+
+// The phrase inventory cannot see a reversed meaning: pin the exact lean wording of the three that were reversed.
+test("lean keeps the meaning of three clauses that a shorter wording once reversed", () => {
+  for (const size of ["standard", "big"] as const) for (const t of texts(size, LEAN)) {
+    expect(t).toContain("Check each diff and its reported tests; do not rerun them.");
+    expect(t).not.toContain("Trust each diff");
+  }
+  for (const size of SIZES) for (const t of texts(size, LEAN)) {
+    expect(t).toContain("fix the code, or report a false positive instead");
+    expect(t).not.toContain("fix the code and report a false positive");
+    expect(t).toContain("never wrap a real test in `timeout`");
+  }
+});
+
+test("ADR-0101: open work is never a reason to stop and report, in every size, full and lean", () => {
+  for (const size of SIZES) for (const o of [undefined, LEAN]) {
+    const brief = sizedBrief(size, "", o);
+    expect(brief).toContain("Open work is never a reason to stop and report.");
+    expect(brief).toContain("non-stop");
+  }
+});
+
+test("the planner keeps both halves of the plan rule: no extra test layers, and tests cover the behaviour you change", () => {
+  expect(plannerPrompt()).toContain("no extra test layers");
+  expect(plannerPrompt()).toContain("Code is production-grade; tests cover the behaviour you change.");
+  for (const size of SIZES) for (const o of [undefined, LEAN]) expect(sizedBrief(size, "", o)).toContain("tests cover the behaviour you change");
+  for (const o of [undefined, LEAN]) expect(sizedBrief("big", "", o)).toContain("no extra test layers");
 });
 
 test("the finish, complete-then-act and plan-gate clauses are in every size (lean too)", () => {
   for (const size of SIZES) for (const o of [undefined, LEAN]) {
     expect(sizedBrief(size, "", o)).toContain("finish the open work first, then do X (its approval rule applies)");
   }
-  for (const size of ["standard", "big"] as const) for (const o of [undefined, LEAN]) expect(sizedBrief(size, "", o)).toContain("non-stop");
   for (const o of [undefined, LEAN]) expect(sizedBrief("big", "", o)).toContain("Approve & build resumes you.");
 });
 

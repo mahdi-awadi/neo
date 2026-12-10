@@ -715,30 +715,66 @@ export const BASH_TIMEOUT_DENY = "Drop the timeout parameter. Run a long command
 export const NO_VERIFY_DENY = "Git hooks stay on. Fix the finding the hook reports; if you can show it is a false positive, say why in your report and let the operator decide.";
 
 /** Options of `git commit` / `git push` whose next word is a value, so a `-n` or `--no-verify` there is text, not a flag. */
-const VALUE_LONG = new Set(["--message", "--file", "--author", "--date", "--template", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--cleanup", "--push-option", "--receive-pack", "--exec", "--repo"]);
+const VALUE_LONG: Record<string, Set<string>> = {
+  commit: new Set(["--file", "--message", "--author", "--date", "--reedit-message", "--reuse-message", "--fixup", "--squash", "--template", "--cleanup", "--trailer", "--pathspec-from-file", "--unified", "--inter-hunk-context"]),
+  push: new Set(["--push-option", "--receive-pack", "--exec", "--repo"]),
+};
 /** Short letters that take a value (the rest of the cluster, or the next word). */
-const VALUE_SHORT = new Set(["m", "F", "C", "c", "t", "o"]);
+const VALUE_SHORT: Record<string, Set<string>> = { commit: new Set(["F", "m", "c", "C", "t", "U"]), push: new Set(["o"]) };
+/** Short letters whose value is only ever attached: the rest of the cluster is that value. */
+const ATTACHED_SHORT: Record<string, Set<string>> = { commit: new Set(["u", "S"]), push: new Set() };
+/** The config key that moves the hooks folder. */
+const HOOK_CONFIG = /^core\.hookspath$/i;
 
-/** True when a `git commit`/`git push` call in the shell command skips hooks: `--no-verify`, or `commit -n`.
- *  Found with the shell reader, so the same words in a message, a file or an `echo` never count. */
+/** The global `-c k=v` pairs and the subcommand with its args, read from the raw words of a git call. */
+function gitGlobals(words: string[]): { config: Map<string, string>; sub: string; args: string[] } {
+  const config = new Map<string, string>();
+  let i = 1;
+  for (; i < words.length && words[i]!.startsWith("-"); i++) {
+    const w = words[i]!;
+    if (w === "-c" && words[i + 1] !== undefined) {
+      const kv = words[++i]!;
+      const eq = kv.indexOf("=");
+      config.set((eq < 0 ? kv : kv.slice(0, eq)).toLowerCase(), eq < 0 ? "" : kv.slice(eq + 1));
+    } else if (w === "-C" || w === "--git-dir" || w === "--work-tree" || w === "--namespace") i++;
+  }
+  return { config, sub: words[i] ?? "", args: words.slice(i + 1) };
+}
+
+/** True when a `git commit`/`git push` call in the shell command skips hooks: `--no-verify` (or an unambiguous
+ *  abbreviation), `commit -n`, or `-c core.hooksPath`. Found with the shell reader, so the same words in a message,
+ *  a file or an `echo` never count. */
 export function skipsHooks(command: string, start: string): boolean {
   if (!/git/.test(command)) return false;
   return walkBash(command, start, (seg) => {
-    const git = gitCall(seg);
-    if (!git || (git.sub !== "commit" && git.sub !== "push")) return undefined;
-    for (let i = 0; i < git.args.length; i++) {
-      const a = git.args[i]!;
+    if (!gitCall(seg)) return undefined;
+    const g = gitGlobals(seg.words);
+    let sub = g.sub;
+    let args = g.args;
+    // `git -c alias.X=… X` runs X; an alias not readable as commit/push is scanned as a commit (stricter).
+    const alias = g.config.get(`alias.${sub.toLowerCase()}`) ?? g.config.get(`alias.${sub}`);
+    if (alias !== undefined) {
+      const w = alias.trim().split(/\s+/);
+      sub = w[0] === "commit" || w[0] === "push" ? w[0] : "commit";
+      args = [...w.slice(1), ...args];
+    }
+    if (sub !== "commit" && sub !== "push") return undefined;
+    for (const [k, v] of g.config) if (HOOK_CONFIG.test(k) && v !== "") return true;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i]!;
       if (a === "--") break;
-      if (a === "--no-verify") return true;
       if (a.startsWith("--")) {
-        if (!a.includes("=") && VALUE_LONG.has(a)) i++;
+        const name = a.split("=")[0]!;
+        if (name.length >= 9 && "--no-verify".startsWith(name)) return true;
+        if (!a.includes("=") && VALUE_LONG[sub]!.has(a)) i++;
         continue;
       }
       if (!/^-[A-Za-z]/.test(a)) continue;
       for (let k = 1; k < a.length; k++) {
         const ch = a[k]!;
-        if (VALUE_SHORT.has(ch)) { if (k === a.length - 1) i++; break; }
-        if (ch === "n" && git.sub === "commit") return true;
+        if (ATTACHED_SHORT[sub]!.has(ch)) break;
+        if (VALUE_SHORT[sub]!.has(ch)) { if (k === a.length - 1) i++; break; }
+        if (ch === "n" && sub === "commit") return true;
       }
     }
     return undefined;

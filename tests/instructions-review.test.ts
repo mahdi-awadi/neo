@@ -108,4 +108,15 @@ describe("the checked-in loop", () => {
     expect(prompt).toContain("MEMORY.md");
     expect(prompt).toMatch(/never push/i);
   });
+
+  test("commits the report by pathspec and states the ADR-0094 scope exactly", () => {
+    expect(prompt).toContain("git add docs/reviews/<file>");
+    expect(prompt).toContain('git commit -m "<message>" -- docs/reviews/<file>');
+    expect(prompt).not.toContain("git add -A");
+    expect(prompt).not.toMatch(/commit -a\b/);
+    expect(prompt).toContain("ADR-0094 guards CLAUDE.md, AGENTS.md,");
+    expect(prompt).toContain("`.mcp.json`, `.claude/` and `.codex/`");
+    expect(prompt).toContain("changes nothing except its own report file");
+    expect(prompt).not.toMatch(/standing-rules code/);
+  });
 });

@@ -185,7 +185,8 @@ test("lean AC4: no numbered or lettered step markers, and no verification-before
       expect(t).not.toMatch(/^\s*\(?\d+[.)]/m);
       expect(t).not.toMatch(/^\s*[A-Z]+ —/m);
       expect(t).not.toContain("verification-before-completion");
-      expect(t).not.toContain("`timeout`");
+      // Lean drops the parameter clause (the governor denies it); the wrap-a-test clause stays.
+      expect(t).not.toContain("pass `timeout`");
     }
     // The full text has the step labels this test would catch.
     expect(sizedBrief(size, "")).toMatch(/^\s*[A-Z]+ —/m);
@@ -257,4 +258,9 @@ test("lean AC6: a Claude own-work dispatch is lean; Codex and customer briefs eq
   const mk = (briefs: BriefsCfg) => makeDeps({ briefs, providers: { ownWork: "codex" } as never });
   expect((await dispatch(mk(LEAN_ONLY))).task).toBe((await dispatch(mk(OFF))).task);
   expect((await dispatch(makeDeps({ briefs: LEAN_ONLY }), true)).task).toBe((await dispatch(makeDeps({ briefs: OFF }), true)).task);
+});
+
+test("lean keeps two instructions the shorter text once dropped: leave untouched files as they are (quick), near tests only and no extra golden work (big)", () => {
+  expect(sizedBrief("quick", "", LEAN)).toContain("change the lines the fix needs and leave untouched files as they are");
+  expect(sizedBrief("big", "", LEAN)).toContain("run only the tests near the change; add golden, performance or evidence work only when the order asks");
 });

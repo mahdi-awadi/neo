@@ -9,7 +9,7 @@ export const FINISH_RULE =
 
 /** ADR-0101, operator order 2026-11-07: "if complete, release" means complete first; open work never ends a turn as a report. */
 export const COMPLETE_THEN_ACT_RULE =
-  "An order \"if complete, do X\" means: finish the open work first, then do X (its approval rule applies).";
+  "An order \"if complete, do X\" means: finish the open work first, then do X (its approval rule applies). Open work is never a reason to stop and report.";
 
 /** ADR-0069 amended by ADR-0081: local checkpoints do not authorize publication. `loops.ts` swaps this exact text for
  *  LOOP_PUSH_RULE, so it must stay verbatim in the dispatch brief. */
@@ -68,8 +68,8 @@ export const SEARCHER_SENTENCE =
  *  Quick workflows omit this rule and may implement inline; their helper remains optional. */
 export function leadRule(o?: RuleOpts): string {
   return (
-    "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
-    "subagent as a small brief (files, change, tests; paths, not pasted files); you write no code yourself. Run steps on different files " +
+    "Lead: plan, decide, verify and commit; keep your context small. Hand each build step to the `implementer` " +
+    "subagent as a small brief (files, change, tests; paths, not pasted files); you write no code. Run steps on different files " +
     "together (several `implementer` calls in ONE message, one owner per file); steps that share a file or need an earlier result run in order. " +
     "Check each diff and its reported tests; do not rerun them. " +
     (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
@@ -99,6 +99,7 @@ export function plannerPrompt(): string {
     "You are the planner: the main worker hands you the DESIGN phase (spec, plan) or a final review. Think deeply.",
     "Read the project's rule files and the code first (the codebase-memory map when there is one).",
     PLAN_RULE,
+    QUALITY_RULE,
     TECH_RULE,
     PUBLICATION_RULE,
     "Follow the project's design discipline: CONTEXT.md terms, an ADR per real decision with the rejected alternatives, acceptance criteria and edge cases, one clean seam.",
@@ -249,7 +250,7 @@ const LEAN_SCAN_SCOPE =
   "`/security-scan` is needed on quick only for that work or secrets, and on deep or if the command fails.";
 
 const LEAN_SECURITY_PARAGRAPH =
-  "Security: a new high or critical scan finding (edit/commit/push) blocks, so fix the code and report a false positive. " +
+  "Security: a new high or critical scan finding (edit/commit/push) blocks, so fix the code, or report a false positive instead. " +
   "Never `--no-verify`, edit `.security/baseline.json` or disable a hook. Never read or print secret files; you may " +
   "write an operator-supplied dev secret into `.env` (chmod 600). Run `/security-review` before finishing auth, " +
   `payment, upload or input-handling work. ${LEAN_SCAN_SCOPE}\n\n`;
@@ -275,11 +276,11 @@ const LEAN_CHALLENGE_PARAGRAPH =
   "each option and its effect, your pick and why; one decision per card, no jargon.\n\n";
 
 const LEAN_ALIVE_PARAGRAPH =
-  "Stay alive: run long commands (scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
+  "Stay alive: never wrap a real test in `timeout`; run long commands (scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
   "each its own log; keep working, poll in foreground steps under 90 s, and end your turn when every check has finished and its result is read.\n\n";
 
 const LEAN_ALIVE_NEUTRAL_PARAGRAPH =
-  "Stay alive: run long commands (pushes, scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
+  "Stay alive: never wrap a real test in `timeout`; run long commands (pushes, scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
   "each its own log, and keep working.\n\n";
 
 /** The shared rules block (WCCA W4 spec §5.1, ADR-0091): from the engineering baseline to the end of the stay-alive
@@ -307,7 +308,7 @@ function leanLeadRule(o?: RuleOpts): string {
   return (
     "Lead (keep your context small): you plan, verify and commit; the `implementer` subagent builds each step from a small brief " +
     "(files, change, tests, as paths), so you write no code. Steps on different files go in one message, one owner per file; " +
-    "steps that share a file run in order. Trust each diff and its reported tests. " +
+    "steps that share a file run in order. Check each diff and its reported tests; do not rerun them. " +
     (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
   );
 }
@@ -315,7 +316,8 @@ function leanLeadRule(o?: RuleOpts): string {
 const LEAN_FINISH_RULE = "Run the plan to the end, non-stop; end a turn only when no work you could still do remains.";
 const LEAN_PLAN_RULE =
   "Plan only what the order asks (goal, acceptance criteria, real edge cases); extras are follow-ups. " +
-  "Spec about 150 lines, at most 10 acceptance criteria, no extra test layers.";
+  "Spec about 150 lines, at most 10 acceptance criteria, no extra test layers; " +
+  "run only the tests near the change; add golden, performance or evidence work only when the order asks.";
 
 /** BIG order, lean: a goal and a done-when line, then the roles (design by the planner, then build). */
 function leanBigHead(o?: RuleOpts): string {
@@ -337,13 +339,13 @@ export function bigHead(o?: RuleOpts): string {
   return (
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, " +
     "docs this task touches); follow them with CLAUDE.md.\n\n" +
-    "Work in two phases: DESIGN, then BUILD.\n" +
+    "Two phases: DESIGN, then BUILD.\n" +
     "  DESIGN — think deeply; hand it to the `planner` subagent (strongest model). Use `domain-modeling` and " +
-    "`codebase-design`: the real terms in `CONTEXT.md`, a short ADR per decision, a spec as one clean seam behind a small, " +
+    "`codebase-design`: the real terms in `CONTEXT.md`, an ADR per decision, a spec as one clean seam behind a small, " +
     "testable interface, a plan via `superpowers:brainstorming` → `writing-plans`. " +
-    `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
+    `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` first. (Skip CONTEXT.md/ADR ` +
     "only for a trivial edit; say so.)\n" +
-    "  BUILD — against that spec: `superpowers:test-driven-development` (failing test first, " +
+    "  BUILD — to that spec: `superpowers:test-driven-development` (failing test first, " +
     "per changed behaviour), `superpowers:verification-before-completion` once" +
     `${o?.finalReview === false ? "" : ", one final `planner` review before claiming done"}. Run only the tests near the change, never the full suite; add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
   );
@@ -366,8 +368,9 @@ const LEAN_QUICK_HEAD =
   "QUICK order — Neo's rules for a small fix: fix, check, commit once; no planner, spec, ADR or plan file.\n" +
   "First read the rule .md files this fix touches (AGENTS.md, DESIGN.md): they hold its rules; follow them with CLAUDE.md.\n\n" +
   "Goal: the root cause fixed the standard way in the fewest lines, reusing what exists (`superpowers:systematic-debugging` for a bug); " +
+  "change the lines the fix needs and leave untouched files as they are; " +
   "a logic change gets a failing test first, a UI change one Arabic (RTL) and one English screenshot, numbers LTR.\n" +
-  `Done when: typecheck and near tests are green, one commit exists, and 2–3 lines name the cause, the fix (files) and the commit. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
+  `Done when: typecheck and near tests are green, one commit exists, and 2–3 lines name the cause, the fix (files) and the commit. Finish non-stop. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
   "Neo moves an order that grows (more than a few files or lines, or a second service) or touches auth, money, migrations, secrets, deploy/CI or prod up a size and tells you; follow its rules then.\n\n";
 
 /** The QUICK header for one rules variant. */
@@ -384,7 +387,7 @@ export const QUICK_HEAD =
   "the standard way; reuse what exists; never reformat untouched files.\n" +
   "  CHECK — a test only when you change logic (failing first); run the typecheck and the tests near the change. A UI change: " +
   "one screenshot in Arabic (RTL) and one in English; numbers stay LTR.\n" +
-  `  COMMIT — one commit. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
+  `  COMMIT — one commit; finish non-stop. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
   "  SIZE — Neo moves this order up a size, and tells you, when it grows (more than a few files or lines, or a second service) " +
   "or touches auth, money, migrations, secrets, deploy/CI or prod; then follow its rules.\n" +
   "  RESULT — end with 2–3 lines: the cause, the fix (files), the commit.\n\n";
@@ -407,10 +410,10 @@ function leanStandardHead(o?: RuleOpts): string {
 export function standardHead(o?: RuleOpts): string {
   if (isLean(o)) return leanStandardHead(o);
   return (
-    "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first, commit in checkpoints.\n" +
+    "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first.\n" +
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches); follow them with CLAUDE.md.\n\n" +
     "Plan briefly, then build:\n" +
-    "  PLAN — a short plan (the steps and their tests) in your task list (TodoWrite): no plan file, no spec, no planner subagent. " +
+    "  PLAN — a short plan (the steps and their tests) in your task list (TodoWrite): no plan file, spec or planner subagent. " +
     "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
     "real decision between sound options, with the rejected ones.\n" +
     "  BUILD — `superpowers:test-driven-development`: a failing test first for each behaviour you change, then the code; " +
@@ -460,11 +463,11 @@ const LEAN_QUICK_ASK_PARAGRAPH =
 function leanQuickAliveParagraph(o?: RuleOpts): string {
   if (o?.wait === "claude") {
     return (
-      "Stay alive: run long commands with `run_in_background` (or a subagent) and keep working; " +
+      "Stay alive: never wrap a real test in `timeout`; run long commands with `run_in_background` (or a subagent) and keep working; " +
       "when only a background task is left, end your turn: the session wakes when it ends. Check by reading its result, not with `sleep`; read each result before you end.\n\n"
     );
   }
-  return "Stay alive: run long commands with `run_in_background` (or a subagent), poll, and read each result before you end.\n\n";
+  return "Stay alive: never wrap a real test in `timeout`; run long commands with `run_in_background` (or a subagent), poll, and read each result before you end.\n\n";
 }
 
 /** QUICK order's shared paragraphs after its head (baseline to stay-alive), for one rules variant. */

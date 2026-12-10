@@ -1433,7 +1433,7 @@ test("the dispatch preamble tells every worker to write decisions for a non-tech
   for (const part of ["non-technical", "operator's language", "one decision per card", "no jargon"]) expect(out).toContain(part);
 });
 
-test("the preamble keeps the operator's standing wording: the planner on the highest effort, long commands with run_in_background", () => {
+test("the preamble keeps the operator's standing wording: the planner on the strongest model, long commands with run_in_background", () => {
   const out = briefWithProjectDocs("");
   expect(out).toContain("`planner` subagent (strongest model)");
   expect(out).toContain("with `run_in_background` (or a subagent)");
