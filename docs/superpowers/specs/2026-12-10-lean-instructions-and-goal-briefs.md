@@ -161,5 +161,5 @@ files; a per-model text matrix; a new evaluator; raising any ceiling.
 5. [x] **Instruction files (G, AC 10).** Owner: `CLAUDE.md`, `AGENTS.md`. Parallel with 1-4.
 6. [x] **Docs.** Owner: `docs/adr/0126-*.md` (decisions A-G with rejected options), `CONTEXT.md` terms "Lean rules",
    "Instructions review". Parallel with 1-5.
-7. [ ] **Verify and review.** Typecheck, the near tests, `scan.sh scope`, one final `planner` review, local commit,
+7. [x] **Verify and review.** Typecheck, the near tests, `scan.sh scope`, one final `planner` review, local commit,
    `report`. No push, no restart, no golden run (D1-D3 are separate cards).
