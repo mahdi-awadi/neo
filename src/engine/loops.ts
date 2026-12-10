@@ -801,7 +801,7 @@ export function loopPreambleBody(prompt: string, o?: RuleOpts): string {
 }
 
 /** The brief builder of a loop run: the carrier decides whether the rules ride in the brief or in the system prompt. */
-function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: string, o?: RuleOpts): (p: string) => string {
+export function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: string, o?: RuleOpts): (p: string) => string {
   if (systemRules) return loop.preamble ? (p) => loopPreambleBody(p, o) : (p) => p;
   return loop.preamble
     ? (p) => loopPreambleBrief(p, o)
@@ -809,13 +809,16 @@ function loopBriefBuilder(loop: LoopDef, systemRules: boolean, silentToken?: str
 }
 
 /** The rule variants a loop run's brief carries (plan P2): the searcher sentence only when the run gets the helper. */
-function loopRuleOpts(loop: LoopDef, cfg?: NeoConfig): RuleOpts | undefined {
+export function loopRuleOpts(loop: LoopDef, cfg?: NeoConfig): RuleOpts | undefined {
   if (!cfg) return undefined;
   const provider = cfg.providers?.ownWork === "codex" ? "codex" : "claude";
   const o: RuleOpts = {
     ...(searcherOn(cfg, loop.secretary ? "secretary" : "loop", provider) ? { searcher: true } : {}),
     // Plan P2 2.1: only a `preamble` loop carries the stay-alive paragraph; the loop rules block has no waiting sentence.
     ...(loop.preamble && cfg.briefs?.waitRule === "per-provider" ? { wait: provider } : {}),
+    // ADR-0126 C/D: set where `wait` is set, Claude only (a Codex loop keeps today's text).
+    ...(loop.preamble && provider === "claude" && cfg.briefs?.rules === "lean" ? { rules: "lean" as const } : {}),
+    ...(loop.preamble && provider === "claude" && cfg.briefs?.finalReview === false ? { finalReview: false as const } : {}),
   };
   return Object.keys(o).length > 0 ? o : undefined;
 }

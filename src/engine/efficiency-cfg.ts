@@ -60,6 +60,10 @@ export type BriefCarrier = (typeof BRIEF_CARRIERS)[number];
 export const WAIT_RULES = ["poll", "per-provider"] as const;
 export type WaitRule = (typeof WAIT_RULES)[number];
 
+/** ADR-0126 C: `full` = today's rules text; `lean` = the goal-first text (Claude own-work dispatch and loop briefs only). */
+export const RULES_MODES = ["full", "lean"] as const;
+export type RulesMode = (typeof RULES_MODES)[number];
+
 export interface BriefsCfg {
   carrier: BriefCarrier;
   /** Used with `carrier: "system"` only. */
@@ -68,11 +72,15 @@ export interface BriefsCfg {
   waitRule?: WaitRule;
   /** With `waitRule: "per-provider"`, a Claude worker gets a hint on every Nth `sleep` poll in a row; 0 = never. */
   sleepPollHintAfter?: number;
+  /** ADR-0126 C. Optional so a caller may omit it (absent = `"full"`); `readBriefsCfg` always fills it. */
+  rules?: RulesMode;
+  /** ADR-0126 D. `false` drops the "one final planner review" clause from the big head. Absent = true. */
+  finalReview?: boolean;
 }
 
 /** Plan P2 2.1: the default hint threshold (used only with `waitRule: "per-provider"`). */
 const SLEEP_POLL_HINT_AFTER = 3;
-export const BRIEFS_DEFAULTS: Readonly<BriefsCfg> = { carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: SLEEP_POLL_HINT_AFTER };
+export const BRIEFS_DEFAULTS: Readonly<BriefsCfg> = { carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: SLEEP_POLL_HINT_AFTER, rules: "full", finalReview: true };
 
 export function readBriefsCfg(raw: unknown): BriefsCfg {
   const r = obj(raw);
@@ -81,6 +89,8 @@ export function readBriefsCfg(raw: unknown): BriefsCfg {
     excludeDynamicSections: bool(r.excludeDynamicSections, BRIEFS_DEFAULTS.excludeDynamicSections),
     waitRule: oneOf(r.waitRule, WAIT_RULES, "poll"),
     sleepPollHintAfter: nonNegCount(r.sleepPollHintAfter, SLEEP_POLL_HINT_AFTER),
+    rules: oneOf(r.rules, RULES_MODES, "full"),
+    finalReview: bool(r.finalReview, true),
   };
 }
 

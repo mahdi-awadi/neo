@@ -626,7 +626,10 @@ export function briefWithProjectDocs(task: string): string {
 
 /** The first 12 hex of the rules block's sha256: a run's record of which rules text it started with (spec §5.3). */
 export function rulesHash(o?: RuleOpts): string {
-  return createHash("sha256").update(standingRulesBlock(o)).digest("hex").slice(0, 12);
+  // ADR-0126: the knob values are part of the hash, so a run records them even where the text does not differ yet.
+  // Both absent = the block alone = today's value, byte for byte.
+  const knobs = `${o?.rules ? `\nrules:${o.rules}` : ""}${o?.finalReview === false ? "\nfinalReview:false" : ""}`;
+  return createHash("sha256").update(standingRulesBlock(o) + knobs).digest("hex").slice(0, 12);
 }
 
 /** True when a Codex thread was given the standing rules block at the current rules hash (the `codex_rules_in_thread` event). */
@@ -1285,6 +1288,9 @@ export async function dispatchToProject(
   const ruleOpts: RuleOpts = {
     ...(searcherOn(providerCfg, "dispatch", briefProvider) ? { searcher: true } : {}),
     ...(!customer && briefsCfg.waitRule === "per-provider" ? { wait: briefProvider } : {}),
+    // ADR-0126 C/D: Claude own-work briefs only; Codex and customer briefs keep today's text.
+    ...(!customer && briefProvider === "claude" && briefsCfg.rules === "lean" ? { rules: "lean" as const } : {}),
+    ...(!customer && briefProvider === "claude" && briefsCfg.finalReview === false ? { finalReview: false as const } : {}),
   };
   /** The parts of the brief. The size is the order's; `runBig` swaps it (and so only the workflow part) if the guard cannot be made (fail closed). */
   const parts: BriefParts = { size, task: workerTask };

@@ -13,9 +13,9 @@ import { profileDeps } from "../src/engine/worker-profile";
 import { buildGovernorHook } from "../src/engine/session-runner";
 
 test("config: waitRule defaults to poll, sleepPollHintAfter to 3; bad values keep the defaults", () => {
-  expect(readBriefsCfg(undefined)).toEqual({ carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: 3 });
+  expect(readBriefsCfg(undefined)).toEqual({ carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: 3, rules: "full", finalReview: true });
   expect(readBriefsCfg({ waitRule: "per-provider", sleepPollHintAfter: 0 })).toMatchObject({ waitRule: "per-provider", sleepPollHintAfter: 0 });
-  expect(readBriefsCfg({ waitRule: "wake", sleepPollHintAfter: -2 })).toMatchObject({ waitRule: "poll", sleepPollHintAfter: 3 });
+  expect(readBriefsCfg({ waitRule: "wake", sleepPollHintAfter: -2 })).toMatchObject({ waitRule: "poll", sleepPollHintAfter: 3, rules: "full", finalReview: true });
 });
 
 test("knob off: every rules text is today's, byte for byte", () => {

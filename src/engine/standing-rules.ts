@@ -52,6 +52,11 @@ export interface RuleOpts {
   /** Plan P2 2.1 (`briefs.waitRule: "per-provider"`): the run's SDK. The shared block then holds no waiting sentence,
    *  and the body carries this SDK's waiting line. Absent = today's one sentence for both. */
   wait?: "claude" | "codex";
+  /** ADR-0126 C (`briefs.rules: "lean"`): the lean rules text. Set only for Claude own-work dispatch and loop briefs.
+   *  Absent = today's text, byte for byte. */
+  rules?: "lean";
+  /** ADR-0126 D (`briefs.finalReview: false`): the big head drops the final `planner` review clause. Absent = today's text. */
+  finalReview?: false;
 }
 
 /** The lead rule's search sentence today, and with the searcher helper (plan P2 2.3, v2 M.2). */
@@ -246,8 +251,8 @@ export function bigHead(o?: RuleOpts): string {
     `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
     "only for a trivial edit; say so.)\n" +
     "  BUILD — against that spec: `superpowers:test-driven-development` (failing test first, " +
-    "per changed behaviour), `superpowers:verification-before-completion` once, one final `planner` " +
-    `review before claiming done. Run only the tests near the change, never the full suite; add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
+    "per changed behaviour), `superpowers:verification-before-completion` once" +
+    `${o?.finalReview === false ? "" : ", one final `planner` review before claiming done"}. Run only the tests near the change, never the full suite; add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
   );
 }
 export const BIG_HEAD = bigHead();

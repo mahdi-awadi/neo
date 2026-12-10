@@ -14,7 +14,7 @@ const junk: unknown[] = [undefined, null, "x", 7, [], true];
 test("defaults for undefined and non-objects", () => {
   for (const j of junk) {
     expect(readSpendCfg(j)).toEqual({ keepDays: 0, rateLimitSampleEveryMs: 900_000, windowGuard: "off", viewDays: 7, sinkFailureHold: 5, paceGuard: "off", paceSlack: 0.05 });
-    expect(readBriefsCfg(j)).toEqual({ carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: 3 });
+    expect(readBriefsCfg(j)).toEqual({ carrier: "brief", excludeDynamicSections: true, waitRule: "poll", sleepPollHintAfter: 3, rules: "full", finalReview: true });
     expect(readContextCfg(j)).toEqual({ live: false, compactFacts: false });
     expect(readTranscriptsCfg(j, NEO).cfg).toEqual({
       archive: { enabled: false, dir: "/neo/data/transcripts", keepDays: 30 }, localGc: false, factsDirtySample: 10, factsMaxChars: 1500,
@@ -49,7 +49,7 @@ test("spend: good values kept, bad values keep the default", () => {
 });
 
 test("briefs: carrier enum and flag", () => {
-  expect(readBriefsCfg({ carrier: "system", excludeDynamicSections: false })).toEqual({ carrier: "system", excludeDynamicSections: false, waitRule: "poll", sleepPollHintAfter: 3 });
+  expect(readBriefsCfg({ carrier: "system", excludeDynamicSections: false })).toEqual({ carrier: "system", excludeDynamicSections: false, waitRule: "poll", sleepPollHintAfter: 3, rules: "full", finalReview: true });
   for (const bad of ["SYSTEM", "x", 1, null]) expect(readBriefsCfg({ carrier: bad }).carrier).toBe("brief");
   for (const bad of ["false", 0, null]) expect(readBriefsCfg({ excludeDynamicSections: bad }).excludeDynamicSections).toBe(true);
 });
