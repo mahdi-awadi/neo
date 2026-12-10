@@ -531,6 +531,11 @@ function decideChecked(tool: string, input: Record<string, unknown>, ctx: Govern
   // "security/scan.sh"` loops held the project's slot for 1.5 h). Deterministic and strict: denied, with the fix.
   if (tool === "Bash" && selfMatchingWaiter(typeof input.command === "string" ? input.command : "")) return { deny: SELF_WAIT_DENY };
 
+  // Worker rules the prompt used to carry as prose (spec 2026-12-10 Design A): deterministic, strict, each with the fix.
+  if (tool === "Monitor") return { deny: MONITOR_DENY };
+  if (tool === "Bash" && input.timeout !== undefined && input.timeout !== null) return { deny: BASH_TIMEOUT_DENY };
+  if (tool === "Bash" && skipsHooks(typeof input.command === "string" ? input.command : "", startOf(ctx))) return { deny: NO_VERIFY_DENY };
+
   // The cause gate (ADR-0086): a bug order edits no code before a suspected cause is recorded. Only
   // for a run that carries the gate; it only ever denies, so it can make a decision stricter.
   if (ctx.causeGate) {
@@ -703,4 +708,39 @@ export const SELF_WAIT_DENY = "This wait loop can never end: `pgrep -f \"<text>\
 /** A `while`/`until` loop whose condition is `pgrep -f` / `pgrep -af` on text: the loop's own shell matches it. */
 export function selfMatchingWaiter(command: string): boolean {
   return /\b(?:while|until)\b[^;\n]*\bpgrep\s+(?:-[A-Za-z]*f[A-Za-z]*\s+)\S/.test(command);
+}
+
+export const MONITOR_DENY = "Monitor is not available here. Run the long command in the background (run_in_background) and end the turn, or poll its output in short foreground steps.";
+export const BASH_TIMEOUT_DENY = "Drop the timeout parameter. Run a long command with run_in_background and read its output when it ends, or poll in short foreground steps.";
+export const NO_VERIFY_DENY = "Git hooks stay on. Fix the finding the hook reports; if you can show it is a false positive, say why in your report and let the operator decide.";
+
+/** Options of `git commit` / `git push` whose next word is a value, so a `-n` or `--no-verify` there is text, not a flag. */
+const VALUE_LONG = new Set(["--message", "--file", "--author", "--date", "--template", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--cleanup", "--push-option", "--receive-pack", "--exec", "--repo"]);
+/** Short letters that take a value (the rest of the cluster, or the next word). */
+const VALUE_SHORT = new Set(["m", "F", "C", "c", "t", "o"]);
+
+/** True when a `git commit`/`git push` call in the shell command skips hooks: `--no-verify`, or `commit -n`.
+ *  Found with the shell reader, so the same words in a message, a file or an `echo` never count. */
+export function skipsHooks(command: string, start: string): boolean {
+  if (!/git/.test(command)) return false;
+  return walkBash(command, start, (seg) => {
+    const git = gitCall(seg);
+    if (!git || (git.sub !== "commit" && git.sub !== "push")) return undefined;
+    for (let i = 0; i < git.args.length; i++) {
+      const a = git.args[i]!;
+      if (a === "--") break;
+      if (a === "--no-verify") return true;
+      if (a.startsWith("--")) {
+        if (!a.includes("=") && VALUE_LONG.has(a)) i++;
+        continue;
+      }
+      if (!/^-[A-Za-z]/.test(a)) continue;
+      for (let k = 1; k < a.length; k++) {
+        const ch = a[k]!;
+        if (VALUE_SHORT.has(ch)) { if (k === a.length - 1) i++; break; }
+        if (ch === "n" && git.sub === "commit") return true;
+      }
+    }
+    return undefined;
+  }) === true;
 }

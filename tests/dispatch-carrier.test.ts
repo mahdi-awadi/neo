@@ -68,7 +68,7 @@ test("P.4 system mode: the run carries the rules append, the prompt holds no rul
   const t = r.seen[0]!;
   expect(t.deps?.systemPrompt).toEqual({ append: standingRulesBlock(), excludeDynamicSections: true });
   expect(t.task).toBe(`${orderBody("big", TASK)}\n\n${NOTES.trimEnd()}`);
-  expect(t.task).not.toContain("REQUIRED — engineering baseline");
+  expect(t.task).not.toContain("Engineering baseline");
   expect(t.task.startsWith(BIG_HEAD)).toBe(true);
   expect(d.ledger.listRecent(5).find((o) => o.task.includes(TASK))!.task).toBe(t.task);
 });
@@ -97,7 +97,7 @@ test("P.5 Codex, resumed thread that holds the rules: the body only", async () =
   await r.go();
   const t = r.seen[0]!;
   expect(t.deps?.resume).toBe("sdk-existing");
-  expect(t.task).not.toContain("REQUIRED — engineering baseline");
+  expect(t.task).not.toContain("Engineering baseline");
   expect(t.task).toContain(TASK);
 });
 
@@ -133,7 +133,7 @@ test("W4 review 11: a customer dispatch never takes the carrier change", async (
   if (!seen.length) throw new Error(said);
   await new Promise((r) => setTimeout(r, 0));
   expect(seen[0]!.deps?.systemPrompt).toBeUndefined();
-  expect(seen[0]!.task).toContain("REQUIRED — engineering baseline");
+  expect(seen[0]!.task).toContain("Engineering baseline");
   expect(d.ledger.listEvents({ kind: "dispatch_start" })[0]!.data).toMatchObject({ carrier: "brief" });
   const labels = (seen[0]!.deps as { spend?: { labels?: { source?: string } } }).spend?.labels;
   expect(labels?.source).toBe("ingress");

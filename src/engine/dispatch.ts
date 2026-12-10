@@ -604,10 +604,9 @@ export function codebaseMemoryLine(index: { project?: string }): string {
     return "codebase-memory: no index is available for this project right now — read the files directly; do not try to index it yourself.";
   }
   return (
-    `REQUIRED — use the \`codebase-memory\` MCP FIRST. The engine has indexed this project as \`${index.project}\` (fresh at its HEAD). ` +
-    `Pass it as \`project\` to get_architecture, then search_code / query_graph for the code that matters. ` +
-    "Do NOT call `list_projects`, `index_status` or `index_repository`. A worktree uses the same index; " +
-    "read the files you changed directly. Read other source ONLY where the map doesn't cover — never as your default way in."
+    `REQUIRED — use the \`codebase-memory\` MCP FIRST. This project is indexed as \`${index.project}\` (fresh at HEAD): ` +
+    "pass it as `project` to get_architecture, then search_code / query_graph; never call `list_projects`, `index_status` or `index_repository`. " +
+    "Read files directly only for what the map misses (a worktree shares the index)."
   );
 }
 

@@ -1366,13 +1366,13 @@ test("dispatch prepends a read-the-project-docs preamble to the brief", async ()
 test("briefWithProjectDocs preamble requires superpowers and the rest, then the task verbatim; the codebase-memory line names the index", () => {
   const out = briefWithProjectDocs("DO THE WORK");
   expect(out.toLowerCase()).toContain("agents.md"); // read project docs (existing)
-  expect(out).toContain("REQUIRED"); // MANDATORY, not optional
+  expect(out).toContain("Approve & build resumes you."); // the big preamble anchor the history extract strips to
   // ADR-0028: the codebase-memory instruction is its own line, built once the engine indexed the
   // folder — REQUIRED, the map FIRST, the EXACT name handed over (no list_projects, no guessing).
   const cm = codebaseMemoryLine({ project: "home-p" });
   expect(cm).toContain("REQUIRED");
   expect(cm.toLowerCase()).toContain("codebase-memory");
-  expect(cm).toContain("indexed this project as `home-p`");
+  expect(cm).toContain("indexed as `home-p`");
   expect(out.toLowerCase()).not.toContain("list_projects"); // the old "list, then guess" step is gone
   expect(out.toLowerCase()).toContain("superpowers"); // use the skills
   // Challenge-yourself-first mandate (2026-09-03): no shallow patch-menu decisions — the worker
@@ -1380,7 +1380,7 @@ test("briefWithProjectDocs preamble requires superpowers and the rest, then the 
   const low = out.toLowerCase();
   expect(low).toContain("root cause"); // trace the real cause, not the symptom
   expect(low).toContain("industry-standard"); // the correct standard fix...
-  expect(low).toContain("patch"); // ...not the quickest patch
+  expect(low).toContain("workaround"); // ...not the quickest patch or workaround
   // Liveness contract (2026-09-13 engine-bug fix): the stall detector sees only streamed activity, so
   // a worker that parks on a background wait/Monitor (or one long silent step) is killed though not
   // hung. The preamble must forbid background waits and require short foreground polling.
@@ -1395,7 +1395,7 @@ test("briefWithProjectDocs preamble requires superpowers and the rest, then the 
   expect(low).toContain("keep working"); // the worker does not sit and wait
   expect(low).toContain("never end your turn while a check"); // ...but reads every result first
   expect(out).toContain("`timeout`"); // the ban on timeout wrappers around real tests stays
-  expect(low).toContain("monitor"); // never a Monitor or one long silent wait
+  expect(low).not.toContain("no monitor"); // 2026-12-10: the governor denies Monitor on Claude; the text no longer says it
   expect(low).toContain("poll"); // with nothing else to do: poll...
   expect(low).toContain("foreground"); // ...in short FOREGROUND steps
   expect(low).toContain("single-shot"); // finish within this run — not re-invoked later
@@ -1409,7 +1409,7 @@ test("briefWithProjectDocs preamble requires superpowers and the rest, then the 
 
 test("briefWithProjectDocs carries the engineering baseline: i18n · env/dev · Docker · no hardcoding · reuse", () => {
   const low = briefWithProjectDocs("DO THE WORK").toLowerCase();
-  expect(low).toContain("not industry-standard"); // framed as a no-go, not a preference
+  expect(low).toContain("non-industry-standard code is a failure"); // framed as a no-go, not a preference
   expect(low).toContain("i18n"); // 1. standard per-locale catalogues...
   expect(low).toContain("ar+en"); // ...complete in both languages
   expect(low).toContain(".env"); // 2. env + environments...
@@ -1424,18 +1424,18 @@ test("briefWithProjectDocs carries the engineering baseline: i18n · env/dev · 
 test("briefWithProjectDocs states the plan approval rule", () => {
   const out = briefWithProjectDocs("");
   expect(out).toContain("BIG plan");
-  expect(out).toContain("`approval: required`");
+  // The hold list (migrations, auth, money, `approval: required`) left the text 2026-12-10: the plan gate enforces it.
   expect(out).toContain("STOP, end your turn — Approve & build resumes you");
 });
 
 test("the dispatch preamble tells every worker to write decisions for a non-technical reader (ADR-0049)", () => {
   const out = briefWithProjectDocs("");
-  for (const part of ["non-technical", "operator's language", "One decision per card", "no jargon"]) expect(out).toContain(part);
+  for (const part of ["non-technical", "operator's language", "one decision per card", "no jargon"]) expect(out).toContain(part);
 });
 
 test("the preamble keeps the operator's standing wording: the planner on the highest effort, long commands with run_in_background", () => {
   const out = briefWithProjectDocs("");
-  expect(out).toContain("`planner` subagent (strongest model, highest effort)");
+  expect(out).toContain("`planner` subagent (strongest model)");
   expect(out).toContain("with `run_in_background` (or a subagent)");
 });
 
@@ -1450,7 +1450,7 @@ test("the preamble names project_notes ask and tools_for for a missing fact, too
 test("the codebase-memory line names the exact project and forbids listing, checking or indexing", () => {
   const line = codebaseMemoryLine({ project: "home-eticket-v3" });
   expect(line).toContain("`home-eticket-v3`");
-  expect(line).toContain("Do NOT call `list_projects`, `index_status` or `index_repository`");
+  expect(line).toContain("never call `list_projects`, `index_status` or `index_repository`");
   expect(line.toLowerCase()).toContain("worktree");
   const none = codebaseMemoryLine({});
   expect(none).toContain("no index");
@@ -1471,7 +1471,7 @@ test("dispatch injects the codebase-memory + superpowers instruction into every 
   await new Promise((r) => setTimeout(r, 0));
   expect(seenTask).toContain("fix the partner leak"); // the original brief survives verbatim
   expect(seenTask.toLowerCase()).toContain("codebase-memory"); // map before cold-reading files
-  expect(seenTask).toContain("indexed this project as `home-eticket-v3`"); // the exact name: no list, no guess
+  expect(seenTask).toContain("indexed as `home-eticket-v3`"); // the exact name: no list, no guess
   expect(seenTask).not.toContain("Call `list_projects` FIRST");
   expect(seenTask.toLowerCase()).toContain("superpowers"); // use the skills
 });

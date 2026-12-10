@@ -8,7 +8,7 @@ import type { BriefCarrier } from "./efficiency-cfg";
 import type { LegRole } from "./changeset-types";
 import type { OrderSize } from "./order-size";
 import {
-  BIG_TAIL, DELIVERY_PARAGRAPH, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
+  BIG_TAIL, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
   QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, bigHead, quickAliveParagraph, standardHead, standingRulesBlock, waitLine,
   type RuleOpts,
 } from "./standing-rules";
@@ -154,7 +154,7 @@ export function orderBody(size: OrderSize, task: string, o?: RuleOpts): string {
 export function sizedBrief(size: OrderSize, task: string, o?: RuleOpts): string {
   if (size === "quick") {
     return (
-      QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
+      QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
       QUICK_ASK_PARAGRAPH + quickAliveParagraph(o) + `The order:\n${task}`
     );
   }

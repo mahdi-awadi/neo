@@ -121,7 +121,18 @@ The rules every worker gets in every project, from one text (`standing-rules.ts`
 then finish non-stop; rich, complete plans; production-grade code; the best technology, recorded in an ADR.
 The dispatch preamble, loop briefs and consult runs carry them. A big order gets all of them. A quick or
 standard order gets the short set of its size, with the same push, security and fence rules (ADR-0072).
+A lean variant exists (see **Lean rules**).
 _Avoid_: preamble rules (the preamble is one carrier), guidelines
+
+**Lean rules**:
+The `briefs.rules: "lean"` variant of the standing-rules text (ADR-0126): a goal and a "done when" in place of
+numbered steps, and each file reference says why to read it. Claude own-work and loop briefs only. Default off.
+_Avoid_: short rules, light preamble
+
+**Instructions review**:
+The quarterly report loop (ADR-0126) that lists each instruction to keep, reword or delete, with a reason. It
+edits no rule; the operator decides each change.
+_Avoid_: instructions audit, rules cleanup
 
 **Planner**:
 The SDK subagent every dispatch, project and loop run gets for its DESIGN phase and final review, on the

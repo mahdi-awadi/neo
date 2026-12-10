@@ -8,7 +8,7 @@ over a channel (Telegram first). No `cd`, no terminal, no tmux.
 picking a lane, a judge (Claude, Jev or ScaleDown; provider in config). The engine *acts, governs and
 enforces* every decision deterministically, failing closed. Customer-tainted input never reaches Claude.
 
-Neo succeeds **operant** (`/home/operant`) on the Agent SDK, dropping the tmux/socket/scraper spine.
+Neo replaced operant, which drove the interactive CLI; that tmux/socket/scraper spine was deleted by design.
 
 ## Architecture (three layers)
 
@@ -66,11 +66,6 @@ Phase 4 (finance/board). Keep building **phase by phase, TDD**, per `MVP-PLAN.md
   console header show how far `dev` is ahead. Never report it as fixed before then.
 - **Follow `MVP-PLAN.md`** in order. Write the failing test first, then the minimal code (TDD).
   `bunx tsc --noEmit` + `bun test` must be green before any task is "done." Commit per logical piece.
-- **Port the proven code from `/home/operant`** — don't rebuild it: `store.ts` → `ledger.ts`,
-  `finance.ts`, `/home/operant/frontends/telegram.ts`, the `config.ts` precedence pattern, risk keywords from
-  `autopilot-risk.ts`. **Do NOT port** `screen-manager.ts`, `shim.ts`, `socket-server.ts`,
-  `autopilot.ts`, `autopilot-parser.ts` — they exist only to puppet the interactive CLI and are
-  deleted by design.
 - **Verified Agent SDK surface:** `@anthropic-ai/claude-agent-sdk`, `query({ prompt, options })`.
   Load user/project settings and all skills; use the Claude Code system preset, `canUseTool`,
   MCP servers and resume. User settings load `~/.claude` plugins/skills; project settings load its
@@ -124,7 +119,6 @@ pre-push, and a nightly sweep (`docs/loops/security-sweep.json`). Only NEW high 
 block; a project's existing findings are its baseline (`.security/baseline.json`). Every scanner
 runs in a digest-pinned Docker image; a missing Docker only warns.
 
-- The host is a dev server but public, so the bar is a public server's, not a laptop's.
 - Install for all sessions: `bun tools/security/install.ts`. Turn on for a repo:
   `bun ~/.claude/security/init.ts <repo>`. Full reference: `docs/security-checks.md`.
 - The rules for every session live in `~/.claude/CLAUDE.md` and, for workers, in the dispatch
@@ -159,8 +153,8 @@ runs in a digest-pinned Docker image; a missing Docker only warns.
 
 ## Why these decisions (so you don't relitigate them)
 
-- **New project:** build clean on the SDK and port only proven, model-agnostic operant modules;
-  its socket-server/shim/tmux/scraper spine would carry dead abstractions.
+- **New project:** Neo was built clean on the SDK, reusing only proven, model-agnostic operant modules;
+  operant's socket-server/shim/tmux/scraper spine would have carried dead abstractions.
 - **Agent SDK, not Managed Agents:** the SDK runs on *your* server against *your* `/home` folders,
   on *your* subscription. Managed Agents runs in a remote sandbox that can't see your files.
 - **Gemini for customers:** customer-facing usage must not draw on the personal Claude subscription.
@@ -177,7 +171,6 @@ runs in a digest-pinned Docker image; a missing Docker only warns.
 
 - `MVP-PLAN.md` — the phased build plan; Phases 0–3 and the loop runtime are complete.
 - `src/` — engine modules; each file header states its responsibility + its Phase 1 TODO.
-- `/home/operant` — the predecessor. Mine it for proven code to port.
 - `docs/loops.md` — loops & automations (trigger → action → goal); the scheduler autonomy model.
 - `tools/create-loop.ts` — author or edit a loop from the CLI through the engine's own validated path
   (the web CRUD is admin-session-gated, so an agent in this repo cannot use it). Never write

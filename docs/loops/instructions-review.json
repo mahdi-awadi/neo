@@ -1,0 +1,15 @@
+{
+  "name": "instructions-review",
+  "summary": "Quarterly review of the standing instructions: writes one report listing each rule to keep, reword or delete; edits no rule",
+  "folder": "/home/neo",
+  "promptFile": "instructions-review.prompt.md",
+  "goalKind": "command",
+  "goalCommand": "bun tools/instructions/review.ts check",
+  "goalTimeoutMs": 60000,
+  "triggerKind": "cron",
+  "cronExpr": "0 6 1 1,4,7,10 *",
+  "maxIterations": 1,
+  "budgetUsd": 3,
+  "enabledByDefault": true,
+  "freshSession": true
+}

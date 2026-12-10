@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { consultPrompt } from "../src/engine/consult";
-import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, GITHUB_PROTECTION_RULE, LEAD_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, implementerPrompt, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
+import { COMPLETE_THEN_ACT_RULE, FINISH_RULE, LEAD_RULE, LOOP_PUSH_RULE, PLAN_RULE, PUBLICATION_RULE, PUBLICATION_REVOCATION_RULE, PUSH_RULE, QUALITY_RULE, TECH_RULE, implementerPrompt, loopBrief, plannerPrompt } from "../src/engine/standing-rules";
 import { profileDeps } from "../src/engine/worker-profile";
 import { DEFAULT_IMPLEMENTER, DEFAULT_MODELS, DEFAULT_PLANNER } from "../src/config";
 
@@ -17,9 +17,10 @@ test("all briefs require fresh publication approval despite old permissions and 
     consultPrompt({ asker: "eticket-v3", need: "info", question: "Can I reuse launch permission?", matches: [], answerMaxChars: 2000 }),
   ];
   for (const brief of briefs) {
-    expect(brief.split(PUBLICATION_REVOCATION_RULE)).toHaveLength(2);
-    expect(brief.split("Fresh explicit operator approval is required")).toHaveLength(2);
-    for (const requirement of ["Git push/merge", "workflow launch/retry", "image/artifact publication", "deployment/CI-CD", "supersedes ALL prior standing", "including eticket-v3", "Automatic main-release", "Local edits/tests/commits are allowed"]) {
+    expect(brief.split(PUBLICATION_RULE)).toHaveLength(2);
+    expect(PUBLICATION_REVOCATION_RULE).toBe(PUBLICATION_RULE);
+    expect(brief.split("fresh explicit operator approval")).toHaveLength(2);
+    for (const requirement of ["Git push/merge", "workflow launch/retry", "image/artifact publication", "deployment/CI-CD", "supersedes ALL prior standing", "eticket-v3", "automatic main-release", "Local edits/tests/commits are allowed"]) {
       expect(brief).toContain(requirement);
     }
   }
@@ -32,12 +33,11 @@ test("all worker and advisory briefs treat native GitHub protection as optional 
     consultPrompt({ asker: "gold", need: "info", question: "May a private repo publish?", matches: [], answerMaxChars: 2000 }),
   ];
   for (const brief of briefs) {
-    expect(brief.split(GITHUB_PROTECTION_RULE)).toHaveLength(2);
     const policy = "GitHub branch protection/rulesets are optional hardening";
     expect(brief.split(policy)).toHaveLength(2);
-    expect(brief).toContain("including private repos");
-    expect(brief).toContain("never require paid upgrades or native protection for publication/deployment");
-    expect(brief).toContain("Preserve configured protection");
+    expect(brief).toContain("private repos too");
+    expect(brief).toContain("never require paid upgrades or native protection to publish or deploy");
+    expect(brief).toContain("preserve configured protection");
     for (const check of ["CI/tests/security gates", "least-privilege secrets", "source/image identity", "backups/migrations", "release concurrency", "health checks", "rollback"]) expect(brief).toContain(check);
     expect(brief).toContain("grants no deployment authority");
   }
@@ -63,11 +63,11 @@ test("the dispatch preamble carries all five standing rules once, merged into it
 test("the dispatch preamble carries the push rule once, in BUILD, beside the checkpoint rule", () => {
   const pre = briefWithProjectDocs("TASK");
   expect(PUSH_RULE).toBe(
-    "Commit locally in checkpoints. Do NOT publish or execute CI/CD without fresh explicit operator approval (ask_operator) for the specific action and its downstream effects.",
+    "Commit locally in checkpoints; publish only under the publication rule.",
   );
   expect(pre.split(PUSH_RULE).length).toBe(2);
   expect(pre.indexOf(PUSH_RULE)).toBeGreaterThan(pre.indexOf("  BUILD —"));
-  expect(pre.indexOf(PUSH_RULE)).toBeLessThan(pre.indexOf("REQUIRED — engineering baseline"));
+  expect(pre.indexOf(PUSH_RULE)).toBeLessThan(pre.indexOf("Engineering baseline"));
 });
 
 // ADR-0101 (operator, 2026-11-07): "if complete, release" means complete first; open work is no reason to stop.

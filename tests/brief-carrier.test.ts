@@ -41,7 +41,7 @@ test("P.1 the rules block is one text, equal to the slice of today's big brief",
   expect(block).toBe(standingRulesBlock());
   expect(block).toBe(sliceOfBig());
   expect(briefForSize("standard", TASK)).toContain(block);
-  expect(block.startsWith("REQUIRED — engineering baseline")).toBe(true);
+  expect(block.startsWith("Engineering baseline")).toBe(true);
   expect(block.endsWith("unread.")).toBe(true);
 });
 
@@ -77,7 +77,7 @@ test("P.2 quick: the workflow text is in the body, the push and finish rules exa
   expect(body.split(PUSH_RULE).length).toBe(2);
   expect(body.split(COMPLETE_THEN_ACT_RULE).length).toBe(2);
   const block = standingRulesBlock();
-  for (const key of ["REQUIRED — security", "REQUIRED — delivery policy", "REQUIRED — publication permission", "REQUIRED — stay in this project"]) {
+  for (const key of ["Security:", "Publication needs", "Stay in this project:"]) {
     expect(block).toContain(key);
   }
 });
@@ -175,5 +175,5 @@ test("system mode, Codex: a new thread starts with the block; a resumed thread g
   expect(fresh.prompt).toBe(`${standingRulesBlock()}\n\n${assembleBrief(parts, "system", "claude").prompt}`);
   const resumed = assembleBrief({ ...parts, resumedCodexThread: true }, "system", "codex");
   expect(resumed.prompt).toBe(assembleBrief(parts, "system", "claude").prompt);
-  expect(resumed.prompt).not.toContain("REQUIRED — engineering baseline");
+  expect(resumed.prompt).not.toContain("Engineering baseline");
 });

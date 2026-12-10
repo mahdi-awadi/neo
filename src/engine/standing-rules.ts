@@ -9,11 +9,11 @@ export const FINISH_RULE =
 
 /** ADR-0101, operator order 2026-11-07: "if complete, release" means complete first; open work never ends a turn as a report. */
 export const COMPLETE_THEN_ACT_RULE =
-  "An order \"if complete, do X\" means: finish the open work first, then do X (its approval rule applies). Open work is never a reason to stop and report.";
+  "An order \"if complete, do X\" means: finish the open work first, then do X (its approval rule applies).";
 
-/** ADR-0069 amended by ADR-0081: local checkpoints do not authorize publication. */
-export const PUSH_RULE =
-  "Commit locally in checkpoints. Do NOT publish or execute CI/CD without fresh explicit operator approval (ask_operator) for the specific action and its downstream effects.";
+/** ADR-0069 amended by ADR-0081: local checkpoints do not authorize publication. `loops.ts` swaps this exact text for
+ *  LOOP_PUSH_RULE, so it must stay verbatim in the dispatch brief. */
+export const PUSH_RULE = "Commit locally in checkpoints; publish only under the publication rule.";
 
 /** The same rule for a loop iteration: it cannot ask the operator, and Neo denies its escalations. */
 export const LOOP_PUSH_RULE = "Commit locally; never `git push`, publish or execute CI/CD (a loop cannot ask for fresh operator approval).";
@@ -21,7 +21,7 @@ export const LOOP_PUSH_RULE = "Commit locally; never `git push`, publish or exec
 /** Rules 2 and 3 (amended 2026-11-20, operator: no scope or test inflation): plans made (and reviewed) with the
  *  strongest model, but only for what the order asks. */
 export const PLAN_RULE =
-  "Plan only what the order asks, completely: its goal, acceptance criteria and real edge cases. Extras are follow-ups, never built. Keep the spec short (about 150 lines, at most 10 acceptance criteria); tests cover the behaviour you change, not extra layers.";
+  "Plan only what the order asks, completely: its goal, acceptance criteria and real edge cases. Extras are follow-ups, never built. Keep the spec short (about 150 lines, at most 10 acceptance criteria); no extra test layers.";
 
 /** Rule 4: high-standard code always (it joins the engineering baseline). */
 export const QUALITY_RULE = "Code is production-grade; tests cover the behaviour you change.";
@@ -30,13 +30,20 @@ export const QUALITY_RULE = "Code is production-grade; tests cover the behaviour
 export const TECH_RULE =
   "Pick the best technology (a real queue, search or time-series store) for correctness, scale and quality, never the quickest hack; record it and the rejected alternatives in an ADR.";
 
-/** Shared delivery policy: optional host hardening (ADR-0079) and Actions cost control (ADR-0080). */
-export const GITHUB_PROTECTION_RULE =
-  "GitHub branch protection/rulesets are optional hardening, including private repos; never require paid upgrades or native protection for publication/deployment. Preserve configured protection. Keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. This rule grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI. Reuse passing checks; rerun only failed jobs. Launches/reruns need operator approval; loops must not launch them.";
+/** The one publication text (ADR-0079 protection is optional hardening, ADR-0080 Actions cost control, ADR-0081 fresh
+ *  approval, operator 2026-11-03), shared by every brief, loop, planner and consult path. */
+export const PUBLICATION_RULE =
+  "Publication needs fresh explicit operator approval (ask_operator) for the specific action and its downstream effects: Git push/merge (including pull), " +
+  "workflow launch/retry, image/artifact publication, deployment/CI-CD, eticket-v3 too. This supersedes ALL prior standing publication permissions " +
+  "(#1113, WIP/branch-cleanup/policy pushes); automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; remote CI config changes need approval. " +
+  "Safely stop pending publication, never abruptly interrupt DB migrations; report running workflows and ask what next. " +
+  "GitHub branch protection/rulesets are optional hardening, private repos too: never require paid upgrades or native protection to publish or deploy; preserve configured protection; " +
+  "keep CI/tests/security gates, least-privilege secrets, verified source/image identity, safe backups/migrations, release concurrency, health checks and rollback. " +
+  "This grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI; " +
+  "reuse passing checks, rerun only failed jobs; launches/reruns need operator approval, and loops must not launch them.";
 
-/** Immediate operator revocation, 2026-11-03 (ADR-0081), shared by all brief/advice paths. */
-export const PUBLICATION_REVOCATION_RULE =
-  "Fresh explicit operator approval is required for Git push/merge (including pull), workflow launch/retry, image/artifact publication and deployment/CI-CD, including eticket-v3. This supersedes ALL prior standing publication/deploy permissions (#1113, WIP/branch-cleanup/policy pushes). Automatic main-release automation is NOT permission. Local edits/tests/commits are allowed; remote CI config changes need approval too. Safely stop pending publication; never abruptly interrupt DB migrations. Report running workflows and ask for the next action.";
+/** Kept for callers that import the ADR-0081 name; it is the same text as PUBLICATION_RULE. */
+export const PUBLICATION_REVOCATION_RULE = PUBLICATION_RULE;
 
 /** Variants of the rules text that config switches on (plan P2). Absent = today's text, byte for byte. */
 export interface RuleOpts {
@@ -57,7 +64,9 @@ export const SEARCHER_SENTENCE =
 export function leadRule(o?: RuleOpts): string {
   return (
     "Lead: plan, decide, verify and commit yourself; keep your context small. Hand each build step to the `implementer` " +
-    "subagent as a small brief (files, change, tests to pass; paths, not pasted files); you write no code yourself. Split the plan into steps and run the steps that touch different files at the same time: several `implementer` calls in ONE message, one owner per file; steps that share a file or need an earlier result run in order. Check each diff and its reported tests; do not rerun them. " +
+    "subagent as a small brief (files, change, tests; paths, not pasted files); you write no code yourself. Run steps on different files " +
+    "together (several `implementer` calls in ONE message, one owner per file); steps that share a file or need an earlier result run in order. " +
+    "Check each diff and its reported tests; do not rerun them. " +
     (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
   );
 }
@@ -70,7 +79,7 @@ export const STOP_RULE = "Stop only for such a decision or a hard blocker, and s
  *  added only when one is configured, so the text is stable for one config (WCCA W4, spec §5.1). */
 export function loopRulesBlock(opts?: { silentToken?: string } & RuleOpts): string {
   const silent = opts?.silentToken ? ` If there is nothing to report, reply with exactly ${opts.silentToken} and nothing else.` : "";
-  return `Standing rules (Neo): plan the iteration fully. ${leadRule(opts)} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${GITHUB_PROTECTION_RULE} ${PUBLICATION_REVOCATION_RULE}${silent}`;
+  return `Standing rules (Neo): plan the iteration fully. ${leadRule(opts)} ${FINISH_RULE} Stop only for a real operator decision or a hard blocker, and say what remains. ${LOOP_PUSH_RULE} ${QUALITY_RULE} ${TECH_RULE} ${PUBLICATION_RULE}${silent}`;
 }
 
 /** A loop iteration's brief: the standing rules, then the loop's own standing prompt (ADR-0004 amended by
@@ -86,8 +95,7 @@ export function plannerPrompt(): string {
     "Read the project's rule files and the code first (the codebase-memory map when there is one).",
     PLAN_RULE,
     TECH_RULE,
-    GITHUB_PROTECTION_RULE,
-    PUBLICATION_REVOCATION_RULE,
+    PUBLICATION_RULE,
     "Follow the project's design discipline: CONTEXT.md terms, an ADR per real decision with the rejected alternatives, acceptance criteria and edge cases, one clean seam.",
     "Write a spec or plan under docs/superpowers/specs/ or docs/superpowers/plans/. For a review, check the change against its spec and report findings, most severe first, with file:line.",
     "Return a short summary of what you wrote or found.",
@@ -145,74 +153,66 @@ export function implementerPrompt(opts?: { maxTurns?: number; noSkills?: boolean
 
 /** The operator's engineering baseline (2026-09-18) with the quality and technology rules (big and standard). */
 export const BASELINE_PARAGRAPH =
-  "REQUIRED — engineering baseline (operator hard rule): code that is not industry-standard is a " +
-  `failure. ${QUALITY_RULE} (1) i18n via standard per-locale catalogues (react-i18next or ` +
-  "equivalent), namespaced keys, AR+EN complete — never literal UI strings or a bespoke " +
-  "mechanism; numbers stay LTR in RTL (+964 left of the phone). (2) `.env` + environments, " +
-  "dev by default, failing closed to dev-safe behaviour and never to prod. (3) Everything runs in Docker. (4) No " +
-  "hardcoding — values live in env/DB/config. (5) Read the existing code FIRST and REUSE it, never " +
+  "Engineering baseline (operator hard rule; non-industry-standard code is a failure). " +
+  `${QUALITY_RULE} (1) i18n via per-locale catalogues (react-i18next or equivalent), namespaced keys, AR+EN complete; ` +
+  "no literal UI strings or bespoke mechanism; numbers stay LTR in RTL (+964 left of the phone). (2) `.env` + environments, " +
+  "dev by default, failing closed to dev-safe behaviour, never to prod. (3) Everything runs in Docker. (4) No " +
+  "hardcoding: values live in env/DB/config. (5) Read the existing code FIRST and REUSE it, never " +
   `a second implementation. (6) ${TECH_RULE} A change that misses one is not done.\n\n`;
 
 /** Scale the scan to the change (ADR-0024 amendment 2026-11-26). */
 export const SCAN_SCOPE_RULE =
-  "Scale the scan to the change: commit your work first, then run " +
-  "`bash ~/.claude/security/scan.sh scope \"$(git rev-parse --show-toplevel)\"`; it prints quick or deep. " +
-  "On quick, `/security-scan` is not required, except for auth, payment, upload, secrets or input-handling work. " +
-  "On deep, or if the command fails, run `/security-scan`.";
+  "Scan scope: commit first, then run `bash ~/.claude/security/scan.sh scope \"$(git rev-parse --show-toplevel)\"` (quick or deep). " +
+  "On quick, `/security-scan` is needed only for that work or secrets; " +
+  "on deep, or if the command fails, run `/security-scan`.";
 
 /** The security kit's rules (ADR-0024; every size). */
 export const SECURITY_PARAGRAPH =
-  "REQUIRED — security: a NEW high or critical scan finding (edit/commit/push) blocks; fix " +
-  "the code. Never `--no-verify`, edit `.security/baseline.json` or disable a hook; report a false " +
-  "positive instead. Never read or print secret files; you may write an operator-supplied dev secret into " +
-  "`.env` (chmod 600). `/security-review` before finishing auth, " +
+  "Security: a NEW high or critical scan finding (edit/commit/push) blocks; fix the code. Never `--no-verify`, edit " +
+  "`.security/baseline.json` or disable a hook; report a false positive instead. Never read or print secret files; you may " +
+  "write an operator-supplied dev secret into `.env` (chmod 600). Run `/security-review` before finishing auth, " +
   `payment, upload or input-handling work. ${SCAN_SCOPE_RULE}\n\n`;
 
-/** The delivery policy (ADR-0079, ADR-0080; every size). */
-export const DELIVERY_PARAGRAPH = `REQUIRED — delivery policy: ${GITHUB_PROTECTION_RULE}\n\n`;
-
-/** The publication permission (ADR-0081; every size). */
-export const PUBLICATION_PARAGRAPH = `REQUIRED — publication permission: ${PUBLICATION_REVOCATION_RULE}\n\n`;
+/** The publication rule as a paragraph (ADR-0079, ADR-0080, ADR-0081; every size). */
+export const PUBLICATION_PARAGRAPH = `${PUBLICATION_RULE}\n\n`;
 
 /** The project fence (ADR-0030), the notes, the tools and the task history (every size). */
 export const FENCE_PARAGRAPH =
-  "REQUIRED — stay in this project: never write, branch or commit in another project under /home, nor " +
-  "may your helper agents. Work for another project: send it there with `project_notes`. " +
-  "Missing a fact, tool or key? `project_notes ask` and `tools_for` (`neo-tool-*` skills, `tool_api`) — never wait silently, never paste keys. " +
-  "Done before? `history_search` first.\n\n";
+  "Stay in this project: never write, branch or commit in another project under /home, nor may your helper agents; " +
+  "send that work there with `project_notes`. Missing a fact, tool or key? `project_notes ask` and `tools_for` " +
+  "(`neo-tool-*` skills, `tool_api`); never wait silently, never paste keys. Done before? `history_search` first.\n\n";
 
 /** Challenge yourself before an operator question (big and standard). */
 export const CHALLENGE_PARAGRAPH =
-  "REQUIRED — challenge yourself BEFORE you ask the operator anything. Find the root cause " +
-  "in the code, not the symptom; choose the standard fix, not a patch or workaround. Escalate ONLY what is genuinely the operator's: " +
-  "product/UX policy, cost, an irreversible, prod or external action, or a real trade-off between two sound " +
-  `options. If one standard fix exists, do it and report it. ${STOP_RULE} ` +
-  "To ask (ask_operator): write for a non-technical reader in the operator's language — the situation, " +
-  "each option and its effect, your pick and why; One decision per card; no jargon.\n\n";
+  "Challenge yourself BEFORE you ask the operator. Find the root cause in the code, not the symptom; choose the standard fix, " +
+  "not a workaround. Escalate ONLY what is the operator's: product/UX policy, cost, an irreversible, prod or external action, " +
+  `or a real trade-off between sound options; with one standard fix, do it and report it. ${STOP_RULE} ` +
+  "To ask (ask_operator): write for a non-technical reader in the operator's language: the situation, " +
+  "each option and its effect, your pick and why; one decision per card; no jargon.\n\n";
 
 /** The stall monitor's facts, said once (every size's stay-alive paragraph). */
-export const NO_TIMEOUT = "Never pass `timeout` to a shell call, and never wrap a real test in `timeout`.";
+export const NO_TIMEOUT = "Never pass `timeout` to a shell call or wrap a real test in `timeout`.";
 
 /** Stay alive (big and standard), with plan P2 2.1 off: the one waiting sentence for both SDKs. */
 export const ALIVE_PARAGRAPH =
-  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
+  `Stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
   "with `run_in_background` (or a subagent), each its own log; keep working, then POLL in FOREGROUND steps under 90 s. " +
-  "No Monitor. Single-shot: never end your turn while a check runs or its result is unread.\n\n";
+  "Single-shot: never end your turn while a check runs or its result is unread.\n\n";
 
 /** Stay alive with plan P2 2.1 on: no waiting sentence (it is per SDK, see `waitLine`), so the block is one text. */
 export const ALIVE_NEUTRAL_PARAGRAPH =
-  `REQUIRED — stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
+  `Stay alive. ${NO_TIMEOUT} Run long commands (pushes, scans, test or lint loops, builds, CI waits) ` +
   "with `run_in_background` (or a subagent), each its own log, and keep working.\n\n";
 
 /** Claude's waiting line (plan P2 2.1, ADR-0055 amended): the SDK wakes a parked session when a background task ends
  *  (docs/sdk-notes.md K.3) and the engine keeps the run open while one lives. */
 export const WAIT_LINE_CLAUDE =
-  "REQUIRED — waiting: when only a background task is left, end your turn. Neo keeps the run open while it runs, and the " +
-  "session wakes by itself when it ends; then read its result. Never poll with `sleep`, and no Monitor.";
+  "Waiting: when only a background task is left, end your turn. Neo keeps the run open while it runs, and the " +
+  "session wakes by itself when it ends; then read its result. Never poll with `sleep`.";
 
 /** Codex's waiting line: Codex has no wake, so it keeps today's bounded poll. */
 export const WAIT_LINE_CODEX =
-  "REQUIRED — waiting: when nothing else is left, POLL in FOREGROUND steps under 90 s. No Monitor. Single-shot: never end " +
+  "Waiting: when nothing else is left, POLL in FOREGROUND steps under 90 s. Single-shot: never end " +
   "your turn while a check runs or its result is unread.";
 
 /** The waiting line of one SDK (plan P2 2.1). */
@@ -226,7 +226,7 @@ export function waitLine(provider: "claude" | "codex"): string {
 export function standingRulesBlock(o?: RuleOpts): string {
   const alive = o?.wait ? ALIVE_NEUTRAL_PARAGRAPH : ALIVE_PARAGRAPH;
   return (
-    BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + DELIVERY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + CHALLENGE_PARAGRAPH + alive
+    BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + CHALLENGE_PARAGRAPH + alive
   ).trimEnd();
 }
 
@@ -239,16 +239,15 @@ export function bigHead(o?: RuleOpts): string {
   return (
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, " +
     "docs this task touches); follow them with CLAUDE.md.\n\n" +
-    "REQUIRED — work in two phases: DESIGN, then BUILD.\n" +
-    "  DESIGN — think deeply; hand it to the `planner` subagent (strongest model, highest effort). With the " +
-    "`domain-modeling` and `codebase-design` skills: the real terms in `CONTEXT.md`, a short ADR per genuine " +
-    "decision (with rejected options); a spec (acceptance criteria, edge cases) as one clean seam " +
-    "behind a small, testable interface; a plan via `superpowers:brainstorming` → `writing-plans`. " +
+    "Work in two phases: DESIGN, then BUILD.\n" +
+    "  DESIGN — think deeply; hand it to the `planner` subagent (strongest model). Use `domain-modeling` and " +
+    "`codebase-design`: the real terms in `CONTEXT.md`, a short ADR per decision, a spec as one clean seam behind a small, " +
+    "testable interface, a plan via `superpowers:brainstorming` → `writing-plans`. " +
     `${PLAN_RULE} For a bug, \`superpowers:systematic-debugging\` to root-cause first. (Skip CONTEXT.md/ADR ` +
     "only for a trivial edit; say so.)\n" +
-    "  BUILD — implement against that spec with `superpowers:test-driven-development` (failing test first, " +
-    "per changed behaviour), then `superpowers:verification-before-completion` once, and one final `planner` " +
-    `review before claiming done. Run only the tests near the change, never the full suite, and add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
+    "  BUILD — against that spec: `superpowers:test-driven-development` (failing test first, " +
+    "per changed behaviour), `superpowers:verification-before-completion` once, one final `planner` " +
+    `review before claiming done. Run only the tests near the change, never the full suite; add no golden, performance or evidence work unless the order asks. ${leadRule(o)} ${FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
   );
 }
 export const BIG_HEAD = bigHead();
@@ -256,15 +255,14 @@ export const BIG_HEAD = bigHead();
 /** BIG order, after the shared rules: where plans and specs go, and the plan hold. */
 export const BIG_TAIL =
   "Write any plan or spec under `docs/superpowers/plans/` or `docs/superpowers/specs/`; Neo " +
-  "sends it to the operator. A small plan: build on. A BIG plan (many tasks; migrations, auth, " +
-  "money, deploy, deletes; or `approval: required`) waits: when a call is denied with " +
+  "sends it to the operator. A small plan: build on. A BIG plan waits: when a call is denied with " +
   "STOP, end your turn — Approve & build resumes you.\n\n";
 
 /** QUICK order: the header and FIND/CHECK/COMMIT/SIZE/RESULT (no shared rules). */
 export const QUICK_HEAD =
   "QUICK order — Neo's rules for a small fix: read, fix, check, commit once. No planner, spec, ADR or plan file: just fix.\n" +
   "First read the rule .md files of this project that the fix touches (AGENTS.md, DESIGN.md); follow them with CLAUDE.md.\n\n" +
-  "REQUIRED — fix it:\n" +
+  "Fix it:\n" +
   "  FIND — the root cause in the code, not the symptom (`superpowers:systematic-debugging` for a bug). Change the fewest lines, " +
   "the standard way; reuse what exists; never reformat untouched files.\n" +
   "  CHECK — a test only when you change logic (failing first); run the typecheck and the tests near the change. A UI change: " +
@@ -279,7 +277,7 @@ export function standardHead(o?: RuleOpts): string {
   return (
     "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first, commit in checkpoints.\n" +
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches); follow them with CLAUDE.md.\n\n" +
-    "REQUIRED — plan briefly, then build:\n" +
+    "Plan briefly, then build:\n" +
     "  PLAN — a short plan (the steps and their tests) in your task list (TodoWrite): no plan file, no spec, no planner subagent. " +
     "For a bug, `superpowers:systematic-debugging` to root-cause first. New domain words go in CONTEXT.md; an ADR only for a " +
     "real decision between sound options, with the rejected ones.\n" +
@@ -294,26 +292,26 @@ export const STANDARD_HEAD = standardHead();
 
 /** QUICK order: its short baseline (the shared one is for big and standard). */
 export const QUICK_BASELINE_PARAGRAPH =
-  `REQUIRED — engineering baseline: ${QUALITY_RULE} (1) i18n through the project's per-locale catalogues, AR+EN complete — ` +
+  `Engineering baseline: ${QUALITY_RULE} (1) i18n through the project's per-locale catalogues, AR+EN complete — ` +
   "never literal UI strings; numbers stay LTR in RTL. (2) `.env`, dev by default. (3) Docker. (4) No hardcoding. " +
   "(5) Reuse existing code.\n\n";
 
 /** QUICK order: when to ask the operator. */
 export const QUICK_ASK_PARAGRAPH =
-  "REQUIRED — ask the operator (ask_operator) only for a real decision (product/UX policy, cost, an irreversible, prod or " +
+  "Ask the operator (ask_operator) only for a real decision (product/UX policy, cost, an irreversible, prod or " +
   "external action): for a non-technical reader, in the operator's language, one decision per card. Otherwise do the " +
   "standard fix and report it.\n\n";
 
 /** QUICK order: its short stay-alive paragraph. */
 export const QUICK_ALIVE_PARAGRAPH =
-  `REQUIRED — stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent), poll, and read ` +
+  `Stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent), poll, and read ` +
   "each result before you end.\n\n";
 
 /** QUICK order's stay-alive paragraph for one SDK (plan P2 2.1): Claude ends the turn and is woken; Codex polls. */
 export function quickAliveParagraph(o?: RuleOpts): string {
   if (o?.wait !== "claude") return QUICK_ALIVE_PARAGRAPH;
   return (
-    `REQUIRED — stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent) and keep working; ` +
+    `Stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent) and keep working; ` +
     "when only a background task is left, end your turn: the session wakes when it ends. Never poll with `sleep`. Read each result before you end.\n\n"
   );
 }
