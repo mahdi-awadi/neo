@@ -745,7 +745,6 @@ function gitGlobals(words: string[]): { config: Map<string, string>; sub: string
  *  abbreviation), `commit -n`, or `-c core.hooksPath`. Found with the shell reader, so the same words in a message,
  *  a file or an `echo` never count. */
 export function skipsHooks(command: string, start: string): boolean {
-  if (!/git/.test(command)) return false;
   return walkBash(command, start, (seg) => {
     if (!gitCall(seg)) return undefined;
     const g = gitGlobals(seg.words);

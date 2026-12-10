@@ -45,7 +45,8 @@ test("hook skips hidden behind -o, abbreviations, values or aliases are denied",
     "git -c alias.ci=commit ci --no-verify", "git -c alias.ci=commit ci -n -m x", "git -c alias.ci='commit -n' ci -m x",
     "git -c alias.ci=!true ci -n", "git -C /p -c alias.p='push --force' p --no-verify",
     "git -c core.hooksPath=/tmp/h commit -m x", "git -c core.hookspath=/tmp/h push",
-    "git commit -nm x", "git commit --amend -n", "git commit --no-verify -m x", "git push --no-verify",
+    "git commit -nm x", "git commit --amend -n",
+    "g''it commit --no-verify -m x", `"g"it commit -n`, `gi"t" commit -n`, "git commit --no-verify -m x", "git push --no-verify",
   ]) expect([c, skipsHooks(c, "/p")]).toEqual([c, true]);
 });
 
@@ -53,6 +54,7 @@ test("values of options, ambiguous abbreviations and push -n are not hook skips"
   for (const c of [
     "git commit -uno -m x", "git commit -Sn -m x", "git commit --trailer -n -m x", "git commit --no-ver -m x", "git commit --no-verbose -m x",
     `git commit -m "-n"`, "git commit -m-n", "git push -n", "git push -o -n", "timeout 5 ls", "echo --no-verify",
+    "grep git README.md", `echo "git commit -n"`,
     "git -c alias.ci=commit ci -m x", "git -c user.name=x commit -m x",
   ]) expect([c, skipsHooks(c, "/p")]).toEqual([c, false]);
 });
