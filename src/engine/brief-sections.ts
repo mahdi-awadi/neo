@@ -8,8 +8,7 @@ import type { BriefCarrier } from "./efficiency-cfg";
 import type { LegRole } from "./changeset-types";
 import type { OrderSize } from "./order-size";
 import {
-  BIG_TAIL, FENCE_PARAGRAPH, PUBLICATION_PARAGRAPH, QUICK_ALIVE_PARAGRAPH, QUICK_ASK_PARAGRAPH,
-  QUICK_BASELINE_PARAGRAPH, QUICK_HEAD, SECURITY_PARAGRAPH, bigHead, quickAliveParagraph, standardHead, standingRulesBlock, waitLine,
+  bigHead, bigTail, quickHead, quickRules, standardHead, standingRulesBlock, waitLine,
   type RuleOpts,
 } from "./standing-rules";
 import type { OrderVerdict, RequiredKind, WorkKind } from "./verdict";
@@ -144,24 +143,21 @@ export type Carrier = BriefCarrier;
 export function orderBody(size: OrderSize, task: string, o?: RuleOpts): string {
   // Plan P2 2.1: with a per-SDK waiting line, it rides in the body (the shared block holds none).
   const wait = o?.wait ? `${waitLine(o.wait)}\n\n` : "";
-  if (size === "quick") return `${QUICK_HEAD}${wait}The order:\n${task}`;
+  if (size === "quick") return `${quickHead(o)}${wait}The order:\n${task}`;
   if (size === "standard") return `${standardHead(o)}${wait}The order:\n${task}`;
-  return bigHead(o) + wait + BIG_TAIL + task;
+  return bigHead(o) + wait + bigTail(o) + task;
 }
 
 /** The dispatch preamble of an order's size with its task, as the `brief` carrier sends it (ADR-0072): byte for byte
  *  what `briefForSize` always returned. The shared paragraphs are one block; quick keeps its own short ones. */
 export function sizedBrief(size: OrderSize, task: string, o?: RuleOpts): string {
   if (size === "quick") {
-    return (
-      QUICK_HEAD + QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
-      QUICK_ASK_PARAGRAPH + quickAliveParagraph(o) + `The order:\n${task}`
-    );
+    return quickHead(o) + quickRules(o) + `The order:\n${task}`;
   }
   // Plan P2 2.1: with a per-SDK waiting line, it follows the block (which then holds none).
   const wait = o?.wait ? `${waitLine(o.wait)}\n\n` : "";
   if (size === "standard") return `${standardHead(o)}${standingRulesBlock(o)}\n\n${wait}The order:\n${task}`;
-  return `${bigHead(o)}${standingRulesBlock(o)}\n\n${wait}${BIG_TAIL}${task}`;
+  return `${bigHead(o)}${standingRulesBlock(o)}\n\n${wait}${bigTail(o)}${task}`;
 }
 
 export interface BriefParts {

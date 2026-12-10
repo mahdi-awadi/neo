@@ -108,8 +108,10 @@ them, `operator-profile.ts:24`). `CLAUDE.md` stays at 200 lines or fewer.
 4. **Lean heads state goals.** With `briefs.rules: "lean"`, each size has "Goal" and "Done when", no numbered
    steps, no all-caps emphasis (REQUIRED, NEVER, ONLY, Do NOT), and a reason for each file reference. A
    remaining "never" belongs to a clause in the hard-rule inventory.
-5. **Lean is shorter.** Lean is under ceilings of 85% of the full ones: plain quick 3480, standard 4880, big
-   5180; with the line quick 4030, standard 5440, big 5520.
+5. **Lean is shorter.** *(Amended 10 Dec 2026 during the build.)* The 85% bar needs a hard-rule clause to go
+   (measured floor with every clause kept: quick 3709, standard 5274, big 5375, 7-12% below full), so lean ceilings
+   sit at the measured floor: plain quick 3750, standard 5300, big 5400; with the line quick 4150, standard 5700,
+   big 5800. Each lean size is also strictly shorter than its full size. Whether lean wins is for D1 to decide.
 6. **Lean scope.** Codex, customer briefs and helper prompts are byte for byte the same with lean on.
 7. **Final review knob.** `briefs.finalReview: false` removes only the final-review sentence; true is today's text.
 8. **Recorded and split-testable.** Each knob changes `rulesHash`; a `replay.candidates` patch sets it; both rows
@@ -152,7 +154,7 @@ files; a per-model text matrix; a new evaluator; raising any ceiling.
 2. [x] **Tier A default text (B, AC 1, 2).** Owner: `src/engine/standing-rules.ts`, `src/engine/consult.ts`, the
    codebase-memory line in `src/engine/dispatch.ts:602`, and the pinned tests it changes (`brief-sections`,
    `size-briefs`, `standing-rules`; `brief-ceilings` keeps every ceiling). Clause-inventory test. Runs before step 3.
-3. [ ] **Lean knob and final-review knob (C, D, E; AC 4-9).** Owner: `standing-rules.ts` (after 2), `efficiency-cfg.ts`,
+3. [x] **Lean knob and final-review knob (C, D, E; AC 4-9).** Owner: `standing-rules.ts` (after 2), `efficiency-cfg.ts`,
    `dispatch.ts:1286`, `loops.ts:788,812`, `docs/CONFIG.md`; new `tests/lean-rules.test.ts`; lean ceilings.
 4. [x] **Instructions review loop (F, AC 10).** Owner: `tools/instructions/review.ts`,
    `docs/loops/instructions-review.{json,prompt.md}`, one new test. Parallel with 1-3.

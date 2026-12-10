@@ -157,3 +157,104 @@ test("loop: with the knobs on a loop brief keeps LOOP_PUSH_RULE and never the di
   expect(sys).toContain(LOOP_PUSH_RULE);
   expect(sys).not.toContain(PUSH_RULE);
 });
+
+// ---- ADR-0126 step 3b: the lean TEXT (AC 4, 5 via brief-ceilings, 6, 9) ----
+import { orderBody } from "../src/engine/brief-sections";
+import { loopRulesBlock, standingRulesBlock } from "../src/engine/standing-rules";
+import { stripEngineBlocks } from "../src/engine/history/extract";
+import { codebaseMemoryLine } from "../src/engine/dispatch";
+
+
+const LEAN: RuleOpts = { rules: "lean" };
+const SIZES = ["quick", "standard", "big"] as const;
+
+test("lean AC4: each size states a Goal and a Done-when line, and the full text does not", () => {
+  for (const size of SIZES) {
+    const lean = sizedBrief(size, "", LEAN);
+    expect(lean).toMatch(/^Goal: /m);
+    expect(lean).toMatch(/^Done when: /m);
+    expect(lean).toContain("typecheck");
+    expect(lean).toMatch(/commit/);
+    expect(sizedBrief(size, "")).not.toMatch(/^Done when: /m);
+  }
+});
+
+test("lean AC4: no numbered or lettered step markers, and no verification-before-completion step", () => {
+  for (const size of SIZES) {
+    for (const t of [sizedBrief(size, "", LEAN), `${standingRulesBlock(LEAN)}\n\n${orderBody(size, "", LEAN)}`]) {
+      expect(t).not.toMatch(/^\s*\(?\d+[.)]/m);
+      expect(t).not.toMatch(/^\s*[A-Z]+ —/m);
+      expect(t).not.toContain("verification-before-completion");
+      expect(t).not.toContain("`timeout`");
+    }
+    // The full text has the step labels this test would catch.
+    expect(sizedBrief(size, "")).toMatch(/^\s*[A-Z]+ —/m);
+  }
+});
+
+/** All-caps words a lean text may hold: acronyms and names, and the history anchors. Emphasis words are not here. */
+const ALLOWED_CAPS = new Set(["ADR", "AR", "EN", "LTR", "RTL", "UI", "UX", "CI", "CD", "DB", "AGENTS", "CLAUDE", "DESIGN", "CONTEXT", "STOP", "QUICK", "STANDARD", "REQUIRED", "WIP"]);
+
+test("lean AC4: no all-caps emphasis words outside the acronyms, the history anchors and the publication rule", () => {
+  for (const size of SIZES) {
+    const text = sizedBrief(size, "", LEAN).replace(/`[^`]*`/g, "");
+    const caps = (text.match(/\b[A-Z]{2,}\b/g) ?? []).filter((w) => !ALLOWED_CAPS.has(w));
+    expect(caps).toEqual([]);
+    for (const w of ["REQUIRED", "NEVER", "ONLY", "MUST", "Do NOT"]) expect(text.replace(/codebase-memory/g, "")).not.toContain(w);
+  }
+});
+
+test("lean AC4: each file or doc reference says why it is read", () => {
+  expect(sizedBrief("big", "", LEAN)).toContain("they hold its rules");
+  expect(sizedBrief("standard", "", LEAN)).toContain("they hold its rules");
+  expect(sizedBrief("quick", "", LEAN)).toContain("they hold its rules");
+  expect(sizedBrief("standard", "", LEAN)).toContain("(the project's glossary)");
+});
+
+test("lean: the size-move rules are one sentence each and the roles stay", () => {
+  expect(sizedBrief("quick", "", LEAN)).toMatch(/up a size and tells you/);
+  expect(sizedBrief("standard", "", LEAN)).toMatch(/up to big and tells you/);
+  expect(sizedBrief("big", "", LEAN)).toContain("`planner` subagent");
+  expect(sizedBrief("standard", "", LEAN)).toContain("no plan file, spec or planner subagent");
+  expect(sizedBrief("quick", "", LEAN)).toContain("no planner, spec, ADR or plan file");
+});
+
+test("lean: finalReview false drops only the review clause from the lean big head", () => {
+  const withReview = sizedBrief("big", "", LEAN);
+  const without = sizedBrief("big", "", { ...LEAN, finalReview: false });
+  expect(withReview).toContain(FINAL_REVIEW);
+  expect(without).not.toContain("final `planner`");
+  expect(without.length).toBe(withReview.length - " after one final `planner` review before claiming done".length);
+});
+
+test("lean AC9: history extract strips an old, a full and a lean brief of each size, with and without the codebase line", () => {
+  const T = "Fix the seat release.";
+  for (const size of SIZES) {
+    for (const o of [undefined, LEAN]) {
+      const brief = sizedBrief(size, T, o);
+      expect(stripEngineBlocks(brief)).toBe(T);
+      expect(stripEngineBlocks(`${codebaseMemoryLine({ project: "p" })}\n\n${brief}`)).toBe(T);
+      expect(stripEngineBlocks(orderBody(size, T, o))).toBe(T);
+    }
+  }
+});
+
+test("lean AC6: a non-preamble loop's rules block ignores the lean option; a preamble loop on Claude is lean", () => {
+  expect(loopRulesBlock(LEAN)).toBe(loopRulesBlock());
+  const lean = loopBriefBuilder({ id: "l1", preamble: true } as never, false, undefined, LEAN)("go");
+  expect(lean).toMatch(/^Done when: /m);
+  expect(lean).toContain(LOOP_PUSH_RULE);
+  expect(lean).not.toContain(PUSH_RULE);
+  const full = loopBriefBuilder({ id: "l1", preamble: true } as never, false, undefined, undefined)("go");
+  expect(full).not.toMatch(/^Done when: /m);
+});
+
+test("lean AC6: a Claude own-work dispatch is lean; Codex and customer briefs equal the knobs-off output", async () => {
+  const LEAN_ONLY: BriefsCfg = { carrier: "brief", excludeDynamicSections: true, rules: "lean" };
+  const claude = await dispatch(makeDeps({ briefs: LEAN_ONLY }));
+  expect(claude.task).toMatch(/^Done when: /m);
+  expect(claude.task).toContain(FINAL_REVIEW);
+  const mk = (briefs: BriefsCfg) => makeDeps({ briefs, providers: { ownWork: "codex" } as never });
+  expect((await dispatch(mk(LEAN_ONLY))).task).toBe((await dispatch(mk(OFF))).task);
+  expect((await dispatch(makeDeps({ briefs: LEAN_ONLY }), true)).task).toBe((await dispatch(makeDeps({ briefs: OFF }), true)).task);
+});

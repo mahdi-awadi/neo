@@ -5,14 +5,30 @@ import { orderBody } from "../src/engine/brief-sections";
 import { briefForSize, briefWithProjectDocs, codebaseMemoryLine } from "../src/engine/dispatch";
 import { stripEngineBlocks } from "../src/engine/history/extract";
 import { consultPrompt } from "../src/engine/consult";
-import { LOOP_PUSH_RULE, PUSH_RULE, loopRulesBlock, plannerPrompt, standingRulesBlock } from "../src/engine/standing-rules";
+import { LOOP_PUSH_RULE, PUSH_RULE, loopRulesBlock, plannerPrompt, standingRulesBlock, type RuleOpts } from "../src/engine/standing-rules";
+import { sizedBrief } from "../src/engine/brief-sections";
 import { loopPreambleBrief } from "../src/engine/loops";
 
 const SIZES = ["quick", "standard", "big"] as const;
-/** What a worker reads per size: the brief carrier text, and the system carrier's rules block plus body. */
-const texts = (size: (typeof SIZES)[number]): string[] => [briefForSize(size, ""), `${standingRulesBlock()}\n\n${orderBody(size, "")}`];
+const LEAN: RuleOpts = { rules: "lean" };
+/** What a worker reads per size: the brief carrier text, and the system carrier's rules block plus body. Lean (ADR-0126 C) is
+ *  the same two carriers with `rules: "lean"`. */
+const texts = (size: (typeof SIZES)[number], o?: RuleOpts): string[] => [sizedBrief(size, "", o), `${standingRulesBlock(o)}\n\n${orderBody(size, "", o)}`];
+/** Phrases the lean text drops on purpose: the governor denies a Bash `timeout` on Claude (ADR-0126 A). */
+const LEAN_DROPPED = ["Never pass `timeout` to a shell call", "wrap a real test in `timeout`"];
+/** Full text: exact match. Lean text: the same words, case-insensitive (lean writes "reuse it", not "REUSE it"). */
+const holds = (t: string, p: string, lean: boolean): boolean => (lean ? t.toLowerCase().includes(p.toLowerCase()) : t.includes(p));
 const rulesHold = (phrases: readonly string[], sizes: readonly (typeof SIZES)[number][] = SIZES): void => {
-  for (const size of sizes) for (const t of texts(size)) for (const p of phrases) expect(`${size}: ${t.includes(p) ? p : "MISSING " + p}`).toBe(`${size}: ${p}`);
+  for (const lean of [false, true]) {
+    for (const size of sizes) {
+      for (const t of texts(size, lean ? LEAN : undefined)) {
+        for (const p of phrases) {
+          if (lean && LEAN_DROPPED.includes(p)) continue;
+          expect(`${size}${lean ? " lean" : ""}: ${holds(t, p, lean) ? p : "MISSING " + p}`).toBe(`${size}${lean ? " lean" : ""}: ${p}`);
+        }
+      }
+    }
+  }
 };
 
 // ADR-0079 (protection optional), ADR-0080 (Actions cost), ADR-0081 (fresh approval): every size, one text.
@@ -30,7 +46,7 @@ const PUBLICATION_PHRASES = [
 
 test("ADR-0079/0080/0081: every publication clause is in every size, once", () => {
   rulesHold(PUBLICATION_PHRASES);
-  for (const size of SIZES) for (const t of texts(size)) expect(t.split("fresh explicit operator approval").length).toBe(2);
+  for (const size of SIZES) for (const o of [undefined, LEAN]) for (const t of texts(size, o)) expect(t.split("fresh explicit operator approval").length).toBe(2);
 });
 
 test("ADR-0081 reaches the planner prompt, the consult prompt and the loop rules (one text)", () => {
@@ -42,10 +58,13 @@ test("the push rule points at the publication rule, and a loop brief swaps it fo
   expect(PUSH_RULE).toBe("Commit locally in checkpoints; publish only under the publication rule.");
   for (const size of SIZES) expect(briefForSize(size, "").split(PUSH_RULE).length).toBe(2);
   expect(briefWithProjectDocs("T").split(PUSH_RULE).length).toBe(2);
-  const loop = loopPreambleBrief("go");
-  expect(loop).toContain(LOOP_PUSH_RULE);
-  expect(loop).not.toContain(PUSH_RULE);
-  expect(loop.endsWith("go")).toBe(true);
+  for (const o of [undefined, LEAN]) {
+    for (const size of SIZES) expect(sizedBrief(size, "", o).split(PUSH_RULE).length).toBe(2);
+    const loop = loopPreambleBrief("go", o);
+    expect(loop).toContain(LOOP_PUSH_RULE);
+    expect(loop).not.toContain(PUSH_RULE);
+    expect(loop.endsWith("go")).toBe(true);
+  }
 });
 
 // ADR-0024 (security kit) and its scan-scope amendment.
@@ -73,11 +92,21 @@ test("the engineering baseline: all six items (big and standard in full, quick i
 
 test("rules the governor does not see stay in the text: no timeout on shell calls, background long commands", () => {
   rulesHold(["Never pass `timeout` to a shell call", "wrap a real test in `timeout`", "`run_in_background`"]);
+  // Lean drops the timeout clause on purpose: the governor denies a Bash `timeout` on Claude (ADR-0126 A). Full keeps it.
+  for (const size of SIZES) expect(sizedBrief(size, "", LEAN)).not.toContain("`timeout`");
+});
+
+test("the finish, complete-then-act and plan-gate clauses are in every size (lean too)", () => {
+  for (const size of SIZES) for (const o of [undefined, LEAN]) {
+    expect(sizedBrief(size, "", o)).toContain("finish the open work first, then do X (its approval rule applies)");
+  }
+  for (const size of ["standard", "big"] as const) for (const o of [undefined, LEAN]) expect(sizedBrief(size, "", o)).toContain("non-stop");
+  for (const o of [undefined, LEAN]) expect(sizedBrief("big", "", o)).toContain("Approve & build resumes you.");
 });
 
 test("challenge-yourself and ask-card rules are kept (big and standard; quick has its own ask paragraph)", () => {
   rulesHold(["root cause", "standard fix", "operator's", "non-technical reader", "decision per card"], ["standard", "big"]);
-  rulesHold(["ask_operator", "decision per card", "non-technical reader"], ["quick"]);
+  rulesHold(["ask_operator", "decision per card", "non-technical reader", "operator's language"], ["quick"]);
 });
 
 // history/extract.ts strips a brief by its anchor lines. Old forms keep "REQUIRED —" labels and the old wording.
@@ -92,13 +121,20 @@ test("history extract strips an OLD-form brief and the new one to the operator's
   const oldLine = "REQUIRED — use the `codebase-memory` MCP FIRST. The engine has indexed this project as `p`. Do NOT call `list_projects`.";
   for (const old of [oldBig + TASK, oldQuick + TASK, oldStandard + TASK, `${oldLine}\n\n${oldBig}${TASK}`]) expect(stripEngineBlocks(old)).toBe(TASK);
   for (const size of SIZES) {
+    for (const o of [undefined, LEAN]) {
+      const brief = sizedBrief(size, TASK, o);
+      expect(stripEngineBlocks(brief)).toBe(TASK);
+      expect(stripEngineBlocks(`${codebaseMemoryLine({ project: "p" })}\n\n${brief}`)).toBe(TASK);
+      expect(stripEngineBlocks(`${codebaseMemoryLine({})}\n\n${brief}`)).toBe(TASK);
+      // The system carrier's body (no rules block): quick and standard end at "The order:", big at the plan-gate sentence.
+      expect(stripEngineBlocks(orderBody(size, TASK, o))).toBe(TASK);
+    }
     expect(stripEngineBlocks(briefForSize(size, TASK))).toBe(TASK);
-    expect(stripEngineBlocks(`${codebaseMemoryLine({ project: "p" })}\n\n${briefForSize(size, TASK)}`)).toBe(TASK);
-    expect(stripEngineBlocks(`${codebaseMemoryLine({})}\n\n${briefForSize(size, TASK)}`)).toBe(TASK);
   }
 });
 
 test("big keeps the plan hold anchor the history extract and the plan gate rely on", () => {
   expect(briefWithProjectDocs("")).toContain("Approve & build resumes you.");
+  expect(sizedBrief("big", "", LEAN)).toContain("Approve & build resumes you.");
   expect(codebaseMemoryLine({ project: "p" }).startsWith("REQUIRED — use the `codebase-memory` MCP FIRST.")).toBe(true);
 });

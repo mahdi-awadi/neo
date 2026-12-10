@@ -225,10 +225,73 @@ export function waitLine(provider: "claude" | "codex"): string {
   return provider === "claude" ? WAIT_LINE_CLAUDE : WAIT_LINE_CODEX;
 }
 
+/** ADR-0126 C: true for the lean rules text (Claude own-work dispatch and preamble-loop briefs only). */
+const isLean = (o?: RuleOpts): boolean => o?.rules === "lean";
+
+// ---- The lean rules text (ADR-0126 C, `briefs.rules: "lean"`) ---------------------------------------------------------
+// Same hard rules as the full text, said as goals and positive steps, each file reference with its reason. It drops the
+// `NO_TIMEOUT` clause (the governor denies a Bash `timeout` on Claude, ADR-0126 A) and the verification-before-completion
+// skill step (the "Done when" line names the evidence). tests/clause-inventory.test.ts proves no hard-rule clause is lost.
+
+const LEAN_TECH_RULE =
+  "Pick the best technology for correctness, scale and quality, not the quickest hack; record it and the rejected alternatives in an ADR.";
+
+const LEAN_BASELINE_PARAGRAPH =
+  "Engineering baseline (operator rule; non-standard code is a failure). " +
+  `${QUALITY_RULE} (1) i18n: per-locale catalogues (react-i18next or equivalent), namespaced keys, AR+EN complete, ` +
+  "no literal UI strings or bespoke mechanism; numbers stay LTR in RTL (+964 left of the phone). (2) `.env` + environments, " +
+  "dev by default, failing closed to dev-safe behaviour, never to prod. (3) Docker for everything. (4) No " +
+  "hardcoding: values live in env/DB/config. (5) Read existing code first and reuse it, never " +
+  `a second implementation. (6) ${LEAN_TECH_RULE} A change that misses one is not done.\n\n`;
+
+const LEAN_SCAN_SCOPE =
+  "Scan scope: commit first, then `bash ~/.claude/security/scan.sh scope \"$(git rev-parse --show-toplevel)\"` (quick or deep); " +
+  "`/security-scan` is needed on quick only for that work or secrets, and on deep or if the command fails.";
+
+const LEAN_SECURITY_PARAGRAPH =
+  "Security: a new high or critical scan finding (edit/commit/push) blocks, so fix the code and report a false positive. " +
+  "Never `--no-verify`, edit `.security/baseline.json` or disable a hook. Never read or print secret files; you may " +
+  "write an operator-supplied dev secret into `.env` (chmod 600). Run `/security-review` before finishing auth, " +
+  `payment, upload or input-handling work. ${LEAN_SCAN_SCOPE}\n\n`;
+
+/** The publication rule, lean (ADR-0126 C): every clause of ADR-0079/0080/0081, fewer words. The full text is PUBLICATION_RULE. */
+export const LEAN_PUBLICATION_RULE =
+  "Publication needs fresh explicit operator approval (ask_operator) per action and its downstream effects: Git push/merge (including pull), " +
+  "workflow launch/retry, image/artifact publication, deployment/CI-CD, eticket-v3 too. This supersedes all prior standing publication permissions " +
+  "(#1113, WIP/branch-cleanup/policy pushes); automatic main-release automation is not permission. Local edits/tests/commits are allowed; remote CI config changes need approval. " +
+  "Safely stop pending publication, never abruptly interrupt DB migrations; report running workflows and ask what next. " +
+  "Branch protection is optional hardening, private repos too: never require paid upgrades or native protection to publish or deploy; preserve configured protection, " +
+  "CI/tests/security gates, least-privilege secrets, verified source/image identity, backups/migrations, release concurrency, health checks, rollback. " +
+  "This grants no deployment authority. Actions: verify locally before the final push; inspect runs for the same commit before launching CI; " +
+  "reuse passing checks, rerun only failed jobs; launches/reruns need operator approval; loops must not launch them.";
+
+const LEAN_PUBLICATION_PARAGRAPH = `${LEAN_PUBLICATION_RULE}\n\n`;
+
+const LEAN_CHALLENGE_PARAGRAPH =
+  "Before asking the operator, find the root cause in the code, not the symptom, and take the standard fix, not a workaround. " +
+  "Escalate what is the operator's: product/UX policy, cost, an irreversible, prod or external action, " +
+  `or a real trade-off between sound options; with one standard fix, do it and report it. ${STOP_RULE} ` +
+  "To ask (ask_operator), write for a non-technical reader in the operator's language: the situation, " +
+  "each option and its effect, your pick and why; one decision per card, no jargon.\n\n";
+
+const LEAN_ALIVE_PARAGRAPH =
+  "Stay alive: run long commands (scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
+  "each its own log; keep working, poll in foreground steps under 90 s, and end your turn when every check has finished and its result is read.\n\n";
+
+const LEAN_ALIVE_NEUTRAL_PARAGRAPH =
+  "Stay alive: run long commands (pushes, scans, tests, builds, CI waits) with `run_in_background` (or a subagent), " +
+  "each its own log, and keep working.\n\n";
+
 /** The shared rules block (WCCA W4 spec §5.1, ADR-0091): from the engineering baseline to the end of the stay-alive
  *  paragraph, as the big and standard preambles hold it. One text for every size and every call: no folder, project,
  *  date, id or size word. With the `system` carrier it rides in the cached system prompt. No trailing blank line. */
 export function standingRulesBlock(o?: RuleOpts): string {
+  if (isLean(o)) {
+    const alive = o?.wait ? LEAN_ALIVE_NEUTRAL_PARAGRAPH : LEAN_ALIVE_PARAGRAPH;
+    return (
+      LEAN_BASELINE_PARAGRAPH + LEAN_SECURITY_PARAGRAPH + LEAN_PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + LEAN_CHALLENGE_PARAGRAPH + alive
+    ).trimEnd();
+  }
   const alive = o?.wait ? ALIVE_NEUTRAL_PARAGRAPH : ALIVE_PARAGRAPH;
   return (
     BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + CHALLENGE_PARAGRAPH + alive
@@ -239,8 +302,38 @@ export function standingRulesBlock(o?: RuleOpts): string {
 export const RETURN_CONTRACT =
   "End with a short report: what you found or changed as `path:line` items, the commands you ran and their result, and what is still open. Never paste whole files.";
 
+/** The lean lead rule: the same roles and helper rules in fewer words. Used by the lean heads only. */
+function leanLeadRule(o?: RuleOpts): string {
+  return (
+    "Lead (keep your context small): you plan, verify and commit; the `implementer` subagent builds each step from a small brief " +
+    "(files, change, tests, as paths), so you write no code. Steps on different files go in one message, one owner per file; " +
+    "steps that share a file run in order. Trust each diff and its reported tests. " +
+    (o?.searcher ? SEARCHER_SENTENCE : EXPLORE_SENTENCE)
+  );
+}
+
+const LEAN_FINISH_RULE = "Run the plan to the end, non-stop; end a turn only when no work you could still do remains.";
+const LEAN_PLAN_RULE =
+  "Plan only what the order asks (goal, acceptance criteria, real edge cases); extras are follow-ups. " +
+  "Spec about 150 lines, at most 10 acceptance criteria, no extra test layers.";
+
+/** BIG order, lean: a goal and a done-when line, then the roles (design by the planner, then build). */
+function leanBigHead(o?: RuleOpts): string {
+  return (
+    "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, docs this task touches): " +
+    "they hold its rules; follow them with CLAUDE.md.\n\n" +
+    "Goal: the order's result, designed first by the `planner` subagent (strongest model; it holds the design discipline: " +
+    "`CONTEXT.md` terms, an ADR per decision, one clean seam), then built against its spec with `superpowers:test-driven-development`, " +
+    `a failing test first per changed behaviour (for a bug, \`superpowers:systematic-debugging\` first). ${LEAN_PLAN_RULE}\n` +
+    "Done when: typecheck and near tests are green, the work is committed locally" +
+    `${o?.finalReview === false ? "" : " after one final `planner` review before claiming done"}, and a short result names what changed, the tests and the commits.\n` +
+    `${leanLeadRule(o)} ${LEAN_FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n\n`
+  );
+}
+
 /** BIG order, the workflow before the shared rules. */
 export function bigHead(o?: RuleOpts): string {
+  if (isLean(o)) return leanBigHead(o);
   return (
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, other root .md files, " +
     "docs this task touches); follow them with CLAUDE.md.\n\n" +
@@ -263,6 +356,25 @@ export const BIG_TAIL =
   "sends it to the operator. A small plan: build on. A BIG plan waits: when a call is denied with " +
   "STOP, end your turn — Approve & build resumes you.\n\n";
 
+/** BIG order's tail for one rules variant: lean says "big" in lower case; the plan-gate anchor stays. */
+export function bigTail(o?: RuleOpts): string {
+  return isLean(o) ? BIG_TAIL.replace("A BIG plan waits", "A big plan waits") : BIG_TAIL;
+}
+
+/** QUICK order, lean: a goal and a done-when line; the size move is one sentence. */
+const LEAN_QUICK_HEAD =
+  "QUICK order — Neo's rules for a small fix: fix, check, commit once; no planner, spec, ADR or plan file.\n" +
+  "First read the rule .md files this fix touches (AGENTS.md, DESIGN.md): they hold its rules; follow them with CLAUDE.md.\n\n" +
+  "Goal: the root cause fixed the standard way in the fewest lines, reusing what exists (`superpowers:systematic-debugging` for a bug); " +
+  "a logic change gets a failing test first, a UI change one Arabic (RTL) and one English screenshot, numbers LTR.\n" +
+  `Done when: typecheck and near tests are green, one commit exists, and 2–3 lines name the cause, the fix (files) and the commit. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
+  "Neo moves an order that grows (more than a few files or lines, or a second service) or touches auth, money, migrations, secrets, deploy/CI or prod up a size and tells you; follow its rules then.\n\n";
+
+/** The QUICK header for one rules variant. */
+export function quickHead(o?: RuleOpts): string {
+  return isLean(o) ? LEAN_QUICK_HEAD : QUICK_HEAD;
+}
+
 /** QUICK order: the header and FIND/CHECK/COMMIT/SIZE/RESULT (no shared rules). */
 export const QUICK_HEAD =
   "QUICK order — Neo's rules for a small fix: read, fix, check, commit once. No planner, spec, ADR or plan file: just fix.\n" +
@@ -277,8 +389,23 @@ export const QUICK_HEAD =
   "or touches auth, money, migrations, secrets, deploy/CI or prod; then follow its rules.\n" +
   "  RESULT — end with 2–3 lines: the cause, the fix (files), the commit.\n\n";
 
+/** STANDARD order, lean: a goal and a done-when line; the size move is one sentence. */
+function leanStandardHead(o?: RuleOpts): string {
+  return (
+    "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first.\n" +
+    "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches): they hold its rules; follow them with CLAUDE.md.\n\n" +
+    "Goal: the change, planned briefly in your task list (TodoWrite: steps and tests; no plan file, spec or planner subagent), then built with " +
+    "`superpowers:test-driven-development`, a failing test first per changed behaviour (for a bug, `superpowers:systematic-debugging` first). " +
+    "New domain words go in CONTEXT.md (the project's glossary); an ADR records a real decision between sound options and the rejected ones.\n" +
+    "Done when: typecheck and near tests are green, the work is committed locally in checkpoints, and a short result names what changed (files), the tests and the commits.\n" +
+    `${leanLeadRule(o)} ${LEAN_FINISH_RULE} ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
+    "Neo moves an order that grows (many files, lines or services) or touches auth, money, migrations, secrets, deploy/CI or prod up to big and tells you; it then needs a plan the operator approves.\n\n"
+  );
+}
+
 /** STANDARD order: the header and PLAN/BUILD/SIZE/RESULT (no shared rules). */
 export function standardHead(o?: RuleOpts): string {
+  if (isLean(o)) return leanStandardHead(o);
   return (
     "STANDARD order — Neo's rules for a change of a few files: plan briefly, build test-first, commit in checkpoints.\n" +
     "First read this project's rule and doc .md files (AGENTS.md, DESIGN.md, docs this change touches); follow them with CLAUDE.md.\n\n" +
@@ -318,5 +445,37 @@ export function quickAliveParagraph(o?: RuleOpts): string {
   return (
     `Stay alive: ${NO_TIMEOUT} Run long commands with \`run_in_background\` (or a subagent) and keep working; ` +
     "when only a background task is left, end your turn: the session wakes when it ends. Never poll with `sleep`. Read each result before you end.\n\n"
+  );
+}
+
+const LEAN_QUICK_BASELINE_PARAGRAPH =
+  `Engineering baseline: ${QUALITY_RULE} (1) i18n through the project's per-locale catalogues, AR+EN complete, ` +
+  "no literal UI strings; numbers stay LTR in RTL. (2) `.env`, dev by default. (3) Docker. (4) No hardcoding. " +
+  "(5) Reuse existing code.\n\n";
+
+const LEAN_QUICK_ASK_PARAGRAPH =
+  "Ask the operator (ask_operator) for a real decision (product/UX policy, cost, an irreversible, prod or " +
+  "external action), for a non-technical reader, in the operator's language, one decision per card; otherwise do the standard fix and report it.\n\n";
+
+function leanQuickAliveParagraph(o?: RuleOpts): string {
+  if (o?.wait === "claude") {
+    return (
+      "Stay alive: run long commands with `run_in_background` (or a subagent) and keep working; " +
+      "when only a background task is left, end your turn: the session wakes when it ends. Check by reading its result, not with `sleep`; read each result before you end.\n\n"
+    );
+  }
+  return "Stay alive: run long commands with `run_in_background` (or a subagent), poll, and read each result before you end.\n\n";
+}
+
+/** QUICK order's shared paragraphs after its head (baseline to stay-alive), for one rules variant. */
+export function quickRules(o?: RuleOpts): string {
+  if (isLean(o)) {
+    return (
+      LEAN_QUICK_BASELINE_PARAGRAPH + LEAN_SECURITY_PARAGRAPH + LEAN_PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH +
+      LEAN_QUICK_ASK_PARAGRAPH + leanQuickAliveParagraph(o)
+    );
+  }
+  return (
+    QUICK_BASELINE_PARAGRAPH + SECURITY_PARAGRAPH + PUBLICATION_PARAGRAPH + FENCE_PARAGRAPH + QUICK_ASK_PARAGRAPH + quickAliveParagraph(o)
   );
 }
