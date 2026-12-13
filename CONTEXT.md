@@ -1106,6 +1106,14 @@ in the "Pinned — needs you" strip at the top of every console tab, or keeps a 
 it (unpinned). Stored in the ledger, so every device shows the same strip.
 _Avoid_: favourite, star, bookmark
 
+**Pinned answer**:
+The company's answer to a question the operator asked, given through the `answer` tool (ADR-0127). The engine
+pins the first Telegram message of it silently, keeps at most `answers.pinMax` of Neo's own pins per chat, and
+lists them in the console's "Pinned answers" strip. Only a turn that traces back to a message the operator
+wrote qualifies; loops, the scheduler and customer work never do. Not a **Pin**: that one is the needs-you mark
+and raises the badge.
+_Avoid_: pinned message, saved answer
+
 **Opened item**:
 What a pin's Open (or Review) shows in the console: the item itself, in one sheet, with its full text and
 the actions it needs. For a decision: its options and a reply box. For a plan: the plan rendered (the version
