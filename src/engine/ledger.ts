@@ -106,6 +106,8 @@ export interface Cause {
 
 export type MessageKind =
   | "text" | "ack" | "progress" | "digest" | "result" | "decision" | "alert" | "approval" | "file" | "plan" | "notice"
+  /** The reply that answers an operator question, pinned in the chat (ADR-0127). */
+  | "answer"
   /** The chief of staff spoke to a project's session (ADR-0061). */
   | "agent_message";
 export type MessageSurface = "telegram" | "web" | "engine";

@@ -83,7 +83,7 @@ export interface ThreadChange {
 export function refSuffix(kind: MessageKind, firstOfTurn: boolean, ref: string, mode: "auto" | "off"): string {
   if (mode === "off") return "";
   const show =
-    kind === "ack" || kind === "result" || kind === "decision" || kind === "alert" || kind === "digest" || kind === "plan" ||
+    kind === "ack" || kind === "result" || kind === "decision" || kind === "alert" || kind === "digest" || kind === "plan" || kind === "answer" ||
     (kind === "text" && firstOfTurn);
   return show ? ` · \`${ref}\`` : "";
 }

@@ -45,11 +45,13 @@ export interface CardChange {
 export interface LineIds {
   msgId?: number;
   threadId?: number;
+  /** The id of the operator message this line answers (ADR-0127). */
+  answerTo?: number;
 }
 
 /** Only the ids that are known — an untraced line carries neither key. */
 export function knownIds(ids: LineIds): LineIds {
-  return { ...(ids.msgId !== undefined ? { msgId: ids.msgId } : {}), ...(ids.threadId !== undefined ? { threadId: ids.threadId } : {}) };
+  return { ...(ids.msgId !== undefined ? { msgId: ids.msgId } : {}), ...(ids.threadId !== undefined ? { threadId: ids.threadId } : {}), ...(ids.answerTo !== undefined ? { answerTo: ids.answerTo } : {}) };
 }
 
 /** A connected operator surface. `id` is the origin tag ("telegram" | "web"); `deliver` renders the
