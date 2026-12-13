@@ -180,6 +180,7 @@ import { advisorLine, asksLongContext, LEADS_DEFAULTS, longCheckpointCfg, planne
 import { DEFAULT_SIZES_CFG, ORDER_SIZES, PLAN_WAITS_TEXT, SIZE_GUIDE, operatorUpLine, parseSizeOverride, resolveSize, sizeReason, sizeTag, type OrderSize, type SizesCfg, type SizeUp } from "./order-size";
 import { createSizeGuard, type SizeEnd, type SizeGuard } from "./size-guard";
 import { SUB_CHAT, CUSTOMER_CHAT, SIDE_CHAT, REPLAY_CHAT } from "./chats";
+import { ANSWER_TOOL, ANSWER_DESCRIPTION, answerTarget, createAnswerPins, type AnswersCfg } from "./answer-pins";
 import { autonomousSandbox, autonomousSandboxRefusal, inAutonomousScope, type SandboxCfg } from "./autonomous-sandbox";
 
 /** Real backoff wait (tests inject opts.sleep instead). */
@@ -208,6 +209,8 @@ export interface ReplyMeta {
   msgId?: number;
   /** The project folder the line worked in (default: the named project's live session's folder). */
   folder?: string;
+  /** An `answer` line: the operator message it answers (ADR-0127). The recorder files it, Telegram pins it. */
+  answerTo?: number;
 }
 
 /** Everything dispatch needs — a structural subset of the pipeline's deps. */
@@ -220,6 +223,8 @@ export interface DispatchMainWorkspaceRuntimeProducer {
   assertVerificationSource(input: { runtime: MainWorkspaceRuntime; ref: WorkspaceVerificationRef; order: Order; canonicalFolder: string; project: string; mode: 'observe' | 'enforce' }): Promise<void>;
 }
 export interface DispatchDeps {
+  /** Pinned answers (ADR-0127): absent or `pin: false` = no `answer` tool. */
+  answers?: AnswersCfg;
   mainWorkspaceRuntime?: DispatchMainWorkspaceRuntimeProducer;
   ledger: Ledger;
   registry: Registry;
@@ -3340,6 +3345,8 @@ function bugHubOf(hub: VerifyHub | undefined): (VerifyHub & BugHub) | undefined 
  *  work class, cause) and which extra servers attach. */
 export interface NeoToolOpts {
   dispatch: boolean;
+  /** Attach the `answer` tool (ADR-0127): operator sessions only (the company session and `/open`). */
+  answer?: boolean;
   /** `consult` (ADR-0050 §6, ruling R4): a read-only consult run gets ONLY `tools_for`
    *  (and `history_search` when history is on) — no send_file, ask_operator, project_notes, tool_api, dispatch or
    *  todo, and no stitch/playwright/codebase-memory. Absent = the full operator tool set. */
@@ -3545,6 +3552,36 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
       },
     ),
   ];
+  // `answer` (ADR-0127): the operator's question gets its final answer through this tool; the line is filed as
+  // kind `answer` under the question, so Telegram pins it. Operator sessions only; a loop or scheduler cause gets a
+  // plain line and the result says why. The cause is read at CALL time.
+  if (opts.answer && !consult && replyChat !== CUSTOMER_CHAT && replyChat !== REPLAY_CHAT && deps.answers?.pin) {
+    const answersCfg = deps.answers;
+    tools.push(
+      tool(
+        ANSWER_TOOL,
+        ANSWER_DESCRIPTION,
+        { text: z.string().describe("the full answer text for the operator") },
+        async (args: { text: string }) => {
+          const text = typeof args.text === "string" ? args.text.trim() : "";
+          if (!text) return { isError: true, content: [{ type: "text" as const, text: "answer needs a non-empty text; nothing was sent." }] };
+          const project = opts.projectName ?? basename(opts.folder);
+          const cause = opts.cause?.();
+          const target = answerTarget(deps.ledger, cause, replyChat);
+          const pins = createAnswerPins({ ledger: deps.ledger, cfg: () => answersCfg, now: () => Date.now() });
+
+          if ("asked" in target && pins.claim(target.asked)) {
+            await deps.reply(replyChat, text, project, "done", { kind: "answer", answerTo: target.asked, ...(cause ? { cause } : {}) });
+            return { content: [{ type: "text" as const, text: "Answer sent and pinned." }] };
+          }
+          const note = "asked" in target ? "Answer sent, not pinned: you already pinned an answer to this question." : `Answer sent, not pinned: ${target.noPin}.`;
+          await deps.reply(replyChat, text, project, "done", cause ? { cause } : undefined);
+          return { content: [{ type: "text" as const, text: note }] };
+        },
+        { alwaysLoad: true },
+      ),
+    );
+  }
   // `ask_operator` — the ONE structured way a worker raises a BLOCKING question/decision to the
   // operator. Attached to ALL operator project workers (regardless of the dispatch flag), gated
   // ONLY on `deps.postDecision` being wired: that closure exists only on the operator surfaces
