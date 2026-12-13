@@ -19,6 +19,7 @@ import { noteProjectStart, type TrustStore } from "./trust";
 import { parseOrder } from "./orders";
 import { route } from "./provider-router";
 import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./session-runner";
+import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
 import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, uncommittedIn, type DispatcherLink } from "./dispatch-report";
@@ -286,6 +287,9 @@ function recorded(deps: PipelineDeps, inbound: Cause | undefined, target: () => 
           // The folder the line worked in: named by the caller, else the project's live session's.
           const folder = meta?.folder ?? (project !== undefined ? registry.findByName(project)?.order.folder : undefined);
           msgId = trace.outbound({ chatId: c, text: t, cause, kind, project, folder, priority, at: now() });
+          if (kind === "answer" && meta?.answerTo !== undefined) {
+            createAnswerPins({ ledger, cfg: () => deps.cfg.answers ?? readAnswersCfg(undefined), now }).recorded(meta.answerTo, msgId);
+          }
           if (!cause) return "";
           const ref = trace.ref(THREAD_REF_KINDS.has(kind) ? cause.threadId : cause.msgId);
           return refSuffix(kind, kind === "text" && firstOfTurn(session, cause), ref, mode);
@@ -591,7 +595,7 @@ export async function handleMessage(
       resume: resume || undefined,
       codexDockerSocket: deps.cfg.projects?.[session.name]?.codexDockerSocket,
       codexNetworkDomains: parsed.source === "customer" ? undefined : deps.cfg.projects?.[session.name]?.codexNetworkDomains,
-      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true }),
+      mcpServers: neoMcpServers(dispatchDepsFrom(deps), chatId, { dispatch: false, workClass: "interactive", folder: parsed.folder, projectName: session.name, sessionId: session.id, orderId: parsed.id, cause: turnCause(registry, session.id), workCause: () => registry.causeOf(session.id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true }),
     },
     gate.idleMs,
     gate.preLines,
@@ -898,6 +902,7 @@ export function dispatchDepsFrom(deps: PipelineDeps, chatId?: number): DispatchD
     telemetry: deps.cfg.observability?.enabled ? grafanaTelemetry(deps.cfg) : undefined, // W2 T31 (ADR-0087): off unless `observability.enabled`
     consult: deps.consult, // W1 §6.7 diagnosis consult (operator surfaces only)
     noProgress: deps.cfg.noProgress,
+    answers: deps.cfg.answers, // ADR-0127: absent/`pin:false` = no `answer` tool
     corrections: deps.cfg.corrections, // W7 T30: recording of the operator's denials
     subagents: deps.cfg.subagents, // W4 §7: team agents' caps; absent = none
     leads: deps.cfg.leads, // ADR-0122: the lead knobs (1M flag, context pack, planner effort, advisor, ladder); absent = off
@@ -988,7 +993,7 @@ function runConfigFor(
     restrictedWorkerNetwork: info?.customerDriven === true || info?.lane?.customer === true || info?.order.source === "customer",
     codexDockerSocket: isCompany ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexDockerSocket,
     codexNetworkDomains: isCompany || info?.customerDriven || info?.order.source === "customer" ? undefined : deps.cfg.projects?.[info?.name ?? ""]?.codexNetworkDomains,
-    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
+    mcpServers: neoMcpServers(dispatchDepsFrom(deps, chatId), chatId, { dispatch: isCompany, workClass: "interactive", folder, projectName: info?.name, sessionId: id, orderId: orderId ?? info?.order.id, cause: turnCause(registry, id), workCause: () => registry.causeOf(id), stitch: true, stitchKey: deps.cfg.stitchApiKey, codebaseMemoryBin: deps.cfg.codebaseMemoryBin, playwright: true, answer: true, ...(neoToolsAlwaysLoad(deps.cfg.workers, isCompany) ? { alwaysLoad: true } : {}) }),
   };
   return profileDeps(deps.cfg, isCompany ? "company" : "project", base);
 }
