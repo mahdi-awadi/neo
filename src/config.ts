@@ -8,6 +8,7 @@ import type { Provider } from "./types";
 import { DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, type WorkerToolOutputCfg } from "./engine/worker-tool-output";
 import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
+import { type AnswersCfg, readAnswersCfg } from "./engine/answer-pins";
 import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./engine/liveness";
 import { CLAUDE_TIER_MODELS, DEFAULT_MODELS } from "./engine/model-resolver";
 export { DEFAULT_MODELS } from "./engine/model-resolver";
@@ -434,6 +435,8 @@ export interface NeoConfig {
   /** Quiet hours (plan v2 T.2): inside the window only alerts go out at once; listed priorities wait for the
    *  next digest. Off by default. Optional like `plans`; `loadConfig` always fills it. */
   quietHours?: QuietHoursCfg;
+  /** Pin the answer to an operator question in Telegram (ADR-0127). */
+  answers?: AnswersCfg;
   /** The daily brief (plan v2 T.3): the attention digest carries old decisions, notes triage, pace, overnight
    *  runs and the race line. Off by default. Optional like `plans`; `loadConfig` always fills it. */
   brief?: BriefCfg;
@@ -992,6 +995,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     backup: readBackupCfg(fileCfg.backup),
     waitingSweep: readWaitingSweepCfg(fileCfg.waitingSweep),
     quietHours: readQuietHoursCfg(fileCfg.quietHours),
+    answers: readAnswersCfg(fileCfg.answers),
     brief: readBriefCfg(fileCfg.brief),
     goalMode: readGoalModeCfg(fileCfg.goalMode),
     triggers: readTriggersCfg(fileCfg.triggers),
