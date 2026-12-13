@@ -1,7 +1,7 @@
 # Pin the answers to the operator's questions: implementation plan (todo #2011)
 
 > **For agentic workers:** use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans.
-> Each step has a checkbox (`- [ ]`). Write the failing test first.
+> Each step has a checkbox (`- [x]`). Write the failing test first.
 
 **Goal:** the company's answer to an operator question is pinned silently in Telegram and listed in the console.
 Nothing else is pinned, and customer work never is.
@@ -28,7 +28,7 @@ S1 and S2 run in parallel. Then S3, S4, S6 and S7 run in parallel (they need S1 
 
 Files: `src/engine/answer-pins.ts` (new), `tests/answer-pins.test.ts` (new).
 
-- [ ] Failing tests first, against an in-memory ledger (`createLedger(":memory:")`, as in other tests):
+- [x] Failing tests first, against an in-memory ledger (`createLedger(":memory:")`, as in other tests):
   - `readAnswersCfg`: `undefined` → `{ pin: true, pinMax: 1 }`. `pinMax` 0, 11, 2.5 or `"3"` → 1. `pin: "yes"` →
     true (the default). `{ pin: false, pinMax: 3 }` is kept.
   - `answerTarget`: the customer chat (`CUSTOMER_CHAT`) and the replay chat (`REPLAY_CHAT`) → `noPin`. No cause →
@@ -44,47 +44,47 @@ Files: `src/engine/answer-pins.ts` (new), `tests/answer-pins.test.ts` (new).
   - Restart: a second `createAnswerPins` on the same ledger unpins the first instance's pin.
   - `list`: newest first, at most `pinMax`, and skips an `answer` row id that `messageById` cannot find.
   - Pruning: after 5 answers with `pinMax` 1, the meta record holds at most 1 entry plus the still-pinned ones.
-- [ ] Implement it as specified in the spec's seam section (`ANSWER_TOOL`, `ANSWER_DESCRIPTION`, `answerTarget`
+- [x] Implement it as specified in the spec's seam section (`ANSWER_TOOL`, `ANSWER_DESCRIPTION`, `answerTarget`
   reusing `operatorTurnMessage` / `operatorMessageAmong` from `dispatch.ts`, `createAnswerPins` over meta key
   `answers:pins`). Note on the import cycle: if importing from `dispatch.ts` makes a cycle, move the two helpers
   to a new leaf module only with S4's owner agreeing. Otherwise import them; do not copy them.
-- [ ] `ANSWER_DESCRIPTION` says, in plain words: use it when the operator's message asks a question (status,
+- [x] `ANSWER_DESCRIPTION` says, in plain words: use it when the operator's message asks a question (status,
   progress, how/what/why/when), once, as the final answer; do not repeat the text afterwards; never use it for an
   ack, a plan or progress.
-- [ ] Commit: `feat(answers): answer-pins seam (ADR-0127, todo #2011)`.
+- [x] Commit: `feat(answers): answer-pins seam (ADR-0127, todo #2011)`.
 
 ## S2 — the kind and the identity on the line (owner B)
 
 Files: `src/engine/ledger.ts` (`MessageKind` only), `src/engine/trace.ts` (`refSuffix` only),
 `src/engine/operator-bus.ts` (`LineIds`, `knownIds`), `tests/answer-kind.test.ts` (new).
 
-- [ ] Failing tests: `refSuffix("answer", false, "m12", "auto")` shows the ref (like `result`), and `"off"` hides
+- [x] Failing tests: `refSuffix("answer", false, "m12", "auto")` shows the ref (like `result`), and `"off"` hides
   it. `knownIds({ msgId: 1, answerTo: 7 })` keeps `answerTo`. `knownIds({})` adds no key.
-- [ ] Add `"answer"` to `MessageKind` (`ledger.ts:107`). Add it to `refSuffix`'s list (`trace.ts:83`). Add
+- [x] Add `"answer"` to `MessageKind` (`ledger.ts:107`). Add it to `refSuffix`'s list (`trace.ts:83`). Add
   `answerTo?: number` to `LineIds` (`operator-bus.ts:45`) and keep it in `knownIds`.
-- [ ] Run `tests/answer-kind.test.ts tests/trace.test.ts tests/operator-bus.test.ts tests/ledger-trace.test.ts`
+- [x] Run `tests/answer-kind.test.ts tests/trace.test.ts tests/operator-bus.test.ts tests/ledger-trace.test.ts`
   and `bunx tsc --noEmit`. Fix any exhaustive switch over `MessageKind` that tsc names, in your files only. If
   another owner's file breaks, report it.
-- [ ] Commit: `feat(answers): answer kind and answerTo on lines (ADR-0127)`.
+- [x] Commit: `feat(answers): answer kind and answerTo on lines (ADR-0127)`.
 
 ## S3 — config (owner C; needs S1)
 
 Files: `src/config.ts`, `docs/CONFIG.md`, `tests/config-answers.test.ts` (new).
 
-- [ ] Failing test: `loadConfig` with no `answers` → `cfg.answers` equals `{ pin: true, pinMax: 1 }`, and a
+- [x] Failing test: `loadConfig` with no `answers` → `cfg.answers` equals `{ pin: true, pinMax: 1 }`, and a
   `config.json` value is read through `readAnswersCfg`.
-- [ ] Add `answers?: AnswersCfg` next to `quietHours` (`config.ts:436`) and `answers: readAnswersCfg(fileCfg.answers)`
+- [x] Add `answers?: AnswersCfg` next to `quietHours` (`config.ts:436`) and `answers: readAnswersCfg(fileCfg.answers)`
   (next to `config.ts:994`).
-- [ ] `docs/CONFIG.md` row (next to `quietHours`): key `answers`, default `{ pin: true, pinMax: 1 }`, ADR-0127.
+- [x] `docs/CONFIG.md` row (next to `quietHours`): key `answers`, default `{ pin: true, pinMax: 1 }`, ADR-0127.
   The row says that `pin: false` is today's behaviour, that `pinMax` is 1-10 Neo-pinned answers per Telegram chat
   (the oldest is unpinned), that a bad value keeps the default, and that it is restart-gated.
-- [ ] Commit: `feat(answers): answers config knob (ADR-0127)`.
+- [x] Commit: `feat(answers): answers config knob (ADR-0127)`.
 
 ## S4 — the `answer` tool (owner D; needs S1, S2)
 
 Files: `src/engine/dispatch.ts`, `tests/answer-tool.test.ts` (new).
 
-- [ ] Failing tests (build tools with `neoMcpServers` and call the handler, as the `send_file` and `ask_operator`
+- [x] Failing tests (build tools with `neoMcpServers` and call the handler, as the `send_file` and `ask_operator`
   tests do):
   - With `answer: true` and `deps.answers.pin` on, the tool is listed and marked always-loaded. It is absent when
     `answer` is unset, with `profile: "consult"`, for `CUSTOMER_CHAT` and for `REPLAY_CHAT`, or with `pin: false`.
@@ -94,34 +94,34 @@ Files: `src/engine/dispatch.ts`, `tests/answer-tool.test.ts` (new).
     result names the reason (AC4).
   - A second call for the same operator message → plain line, result "already pinned an answer" (AC5).
   - An empty `text` → an error, and nothing is sent.
-- [ ] Add `answerTo?: number` to `ReplyMeta` (`dispatch.ts:199`), `answer?: boolean` to `NeoToolOpts`
+- [x] Add `answerTo?: number` to `ReplyMeta` (`dispatch.ts:199`), `answer?: boolean` to `NeoToolOpts`
   (`:3341`), and `answers?: AnswersCfg` to `DispatchDeps`. Push the tool into `tools` only when
   `opts.answer && !consult && replyChat !== CUSTOMER_CHAT && replyChat !== REPLAY_CHAT && deps.answers?.pin`. Use
   `tool(ANSWER_TOOL, ANSWER_DESCRIPTION, { text }, handler, { alwaysLoad: true })`. The handler reads
   `opts.cause?.()` at call time.
-- [ ] Commit: `feat(answers): the answer tool for operator sessions (ADR-0127)`.
+- [x] Commit: `feat(answers): the answer tool for operator sessions (ADR-0127)`.
 
 ## S5 — wire the pipeline (owner E; needs S1-S4)
 
 Files: `src/engine/pipeline.ts`, `tests/pipeline-answer.test.ts` (new).
 
-- [ ] Failing tests (in the style of `tests/trace-pipeline.test.ts`):
+- [x] Failing tests (in the style of `tests/trace-pipeline.test.ts`):
   - The company session's and an `/open` session's `neoMcpServers` opts carry `answer: true` (`pipeline.ts:594`,
     `:991`). A dispatch built by `dispatchDepsFrom` gets `answers` from `cfg.answers`.
   - A reply with `{ kind: "answer", answerTo: 5 }` through `recorded` writes a row with kind `answer`, calls
     `pins.recorded(5, rowId)`, and passes `answerTo` to the raw reply meta.
   - A recording fault still delivers the line.
-- [ ] Set `answer: true` at both call sites. Put `answers: deps.cfg.answers` in `dispatchDepsFrom`. In `recorded`,
+- [x] Set `answer: true` at both call sites. Put `answers: deps.cfg.answers` in `dispatchDepsFrom`. In `recorded`,
   after `trace.outbound`, call `createAnswerPins(...).recorded(meta.answerTo, msgId)` inside the existing guard when
   `kind === "answer"`.
-- [ ] Run `tests/pipeline-answer.test.ts tests/trace-pipeline.test.ts tests/pipeline.test.ts`.
-- [ ] Commit: `feat(answers): operator sessions get the answer tool; answers are recorded (ADR-0127)`.
+- [x] Run `tests/pipeline-answer.test.ts tests/trace-pipeline.test.ts tests/pipeline.test.ts`.
+- [x] Commit: `feat(answers): operator sessions get the answer tool; answers are recorded (ADR-0127)`.
 
 ## S6 — Telegram pins (owner F; needs S1, S2)
 
 Files: `src/frontends/telegram.ts`, `tests/telegram-answer-pin.test.ts` (new).
 
-- [ ] Failing tests (build the bot with a fake `api` that records `sendMessage`, `pinChatMessage` and
+- [x] Failing tests (build the bot with a fake `api` that records `sendMessage`, `pinChatMessage` and
   `unpinChatMessage`):
   - A pipeline `reply` with `meta.answerTo` → `pinChatMessage(dm, firstId, { disable_notification: true })` (AC1).
   - A 9000-character answer → three sends, and only the first id is pinned (AC2).
@@ -129,24 +129,26 @@ Files: `src/frontends/telegram.ts`, `tests/telegram-answer-pin.test.ts` (new).
   - A line without `answerTo` → no pin call (AC3).
   - `pinChatMessage` rejects → the message is still sent and a `telegram.answerPin` fault is logged (AC7).
   - Quiet hours hold the line → no pin (AC9).
-- [ ] In `send()` (`telegram.ts:416`), after `messageId` is known and when `ids.answerTo !== undefined`, call
+- [x] In `send()` (`telegram.ts:416`), after `messageId` is known and when `ids.answerTo !== undefined`, call
   `faults.contain("telegram.answerPin", () => pins.posted(ids.answerTo, chatId, messageId, port))`. Build
   `port` over `bot.api` (`pin` passes `{ disable_notification: true }`). Pass `answerTo` from `ReplyMeta` into the
   ids at `telegram.ts:595`.
-- [ ] Commit: `feat(answers): pin an answer's first Telegram message (ADR-0127)`.
+- [x] Commit: `feat(answers): pin an answer's first Telegram message (ADR-0127)`.
 
 ## S7 — console API and the web mirror (owner G; needs S1, S2)
 
 Files: `src/engine/web-channel.ts`, `src/frontends/web.ts`, `tests/web-answers.test.ts` (new).
 
-- [ ] Failing tests: a web `reply` with `meta.answerTo` mirrors `{ kind: "reply", …, answerTo }` on the bus.
+- [x] Failing tests: a web `reply` with `meta.answerTo` mirrors `{ kind: "reply", …, answerTo }` on the bus.
   `GET /api/answers` (session-gated like `/api/pin`) returns `[{ id, text, at, project }]`, newest first, from
   `pins.list()`. An unauthenticated call → 401, as for the other routes.
-- [ ] Pass `answerTo` into the mirror ids (`web-channel.ts:322`). Add `channel.answers()`. Add the route next to
+- [x] Pass `answerTo` into the mirror ids (`web-channel.ts:322`). Add `channel.answers()`. Add the route next to
   `/api/pin` (`web.ts:454`).
-- [ ] Commit: `feat(answers): console answers endpoint and mirror flag (ADR-0127)`.
+- [x] Commit: `feat(answers): console answers endpoint and mirror flag (ADR-0127)`.
 
-## S8 — console strip (owner H; GATED until the other job commits `src/frontends/web/*`)
+## S8 — console strip (owner H; GATED until the other job commits `src/frontends/web/*`) — DEFERRED, follow-up
+
+> Not built in todo #2011: on 13 Dec `git status` still showed the other job's uncommitted `src/frontends/web/*` and `tests/console-*` files, so the gate did not lift. `GET /api/answers` (S7) is ready for it.
 
 Files: `src/frontends/web/app.ts`, `src/frontends/web/locales/en/console.json`,
 `src/frontends/web/locales/ar/console.json`, `tests/console-answers.test.ts` (new).
@@ -162,5 +164,5 @@ Files: `src/frontends/web/app.ts`, `src/frontends/web/locales/en/console.json`,
 
 ## Finish
 
-- [ ] `bunx tsc --noEmit` and every test file named above are green. Tick the boxes here.
-- [ ] Final review by `planner` against the spec's AC1-AC10. Report "built on dev, not live" (ADR-0054).
+- [x] `bunx tsc --noEmit` and every test file named above (S1-S7) are green. Review fixes: a0529bd, 2fdde04.
+- [x] Final review by `planner` against the spec's AC1-AC10 (defects 1-5 fixed; the config import weight left as a follow-up). Report "built on dev, not live" (ADR-0054).
