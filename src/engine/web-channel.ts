@@ -57,6 +57,7 @@ import { answerable, DEFAULT_KEEP_PATTERNS } from "./decision-settle";
 import { needsYou, pin, type NeedsYouItem } from "./needs-you";
 import { itemDetail, type ItemDetail } from "./needs-you-detail";
 import type { PinState } from "./ledger";
+import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 
 /** Engine dependencies shared with the Telegram frontend (everything but the channel I/O). */
 export type EngineDeps = Omit<PipelineDeps, "reply" | "askApproval">;
@@ -172,6 +173,8 @@ export interface WebChannel {
   projects(): { rows: ProjectSummary[]; total: number };
   /** ADR-0065: everything that needs the operator (the pinned strip). */
   needsYou(): NeedsYouItem[];
+  /** ADR-0127: the pinned answers, newest first. */
+  answers(): Array<{ id: number; text: string; at: number; project?: string }>;
   /** ADR-0065: pin, unpin or clear one item; refused for a closed or unknown one. */
   pin(ref: string, state: PinState | null): { ok: true; text: string } | { ok: false; error: string };
   /** ADR-0065: one todo's detail, or undefined. */
@@ -186,6 +189,11 @@ export interface WebChannel {
   getFile(token: string): string | undefined;
   /** Test/seam hook: deliver a file as if a worker called send_file. Returns the token. */
   _testSendFile(path: string, caption?: string): string;
+}
+
+/** The ids a reply line carries: its row, its thread, and the operator message it answers (ADR-0127). */
+export function replyLineIds(meta?: { msgId?: number; cause?: { threadId?: number }; answerTo?: number }): LineIds {
+  return knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId, answerTo: meta?.answerTo });
 }
 
 export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
@@ -312,12 +320,15 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
     return { ok: true };
   };
 
+  // Stateless over the ledger meta, so this view agrees with the daemon's own instance (ADR-0127).
+  const answerPins = createAnswerPins({ ledger: opts.engine.ledger, cfg: () => opts.engine.cfg.answers ?? readAnswersCfg(undefined), now: Date.now });
+
   const deps: PipelineDeps = {
     ...opts.engine,
     usage: opts.usage,
     codebaseMemory: sharedCodebaseMemoryIndexer(opts.engine.cfg, ledgerIndexStore(opts.engine.ledger)),
     reply: (_chatId, text, project, priority, meta) => {
-      const ids = { msgId: meta?.msgId, threadId: meta?.cause?.threadId };
+      const ids = replyLineIds(meta);
       message(styleLine(text, priority), project, ids); // local delivery, styled by priority (Feature 2)
       opts.bus?.mirror("web", { kind: "reply", text, project, priority, ...knownIds(ids) }); // + mirror to Telegram
     },
@@ -624,6 +635,9 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
       const { ledger, trace } = opts.engine;
       if (!trace || !ledger.threadById(id)) return undefined;
       return { ok: true as const, ...trace.close(id) };
+    },
+    answers() {
+      return answerPins.list().map((m) => ({ id: m.id, text: m.content, at: m.at, ...(m.project ? { project: m.project } : {}) }));
     },
     needsYou() {
       const { ledger, cfg } = opts.engine;

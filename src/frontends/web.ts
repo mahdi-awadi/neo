@@ -451,6 +451,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     if (req.method === "GET" && path === "/api/needs-you") {
       return Response.json({ items: channel.needsYou() }, NO_STORE);
     }
+    if (req.method === "GET" && path === "/api/answers") return Response.json(channel.answers(), NO_STORE);
     if (req.method === "POST" && path === "/api/pin") {
       const body = (await req.json().catch(() => ({}))) as { ref?: unknown; state?: unknown };
       const state = body.state === "pinned" || body.state === "unpinned" || body.state === null ? body.state : undefined;
