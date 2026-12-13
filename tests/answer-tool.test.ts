@@ -6,7 +6,7 @@ import { createRegistry } from "../src/engine/registry";
 import { openLedger } from "../src/engine/ledger";
 import { createMeter } from "../src/engine/budget";
 import { openTrustStore } from "../src/engine/trust";
-import { ANSWER_TOOL, type AnswersCfg } from "../src/engine/answer-pins";
+import { ANSWER_TOOL, createAnswerPins, type AnswersCfg } from "../src/engine/answer-pins";
 
 interface Tool { alwaysLoad?: boolean; _meta?: Record<string, unknown>; handler: (a: unknown, e: unknown) => Promise<{ isError?: boolean; content: Array<{ text?: string }> }> }
 const regOf = (servers: Record<string, unknown> | undefined) =>
@@ -94,4 +94,26 @@ describe("answer tool: a call", () => {
     expect(r.isError).toBe(true);
     expect(s.sent).toHaveLength(0);
   });
+});
+
+describe("answer tool: customer-driven sessions", () => {
+  const driven = (how: "marked" | "source") => {
+    const s = setup();
+    const m = s.user();
+    const order = { id: "s1", source: how === "source" ? "customer" : "neo", folder: "/work/proj", task: "t", chatId: CHAT, createdAt: 0 } as never;
+    s.deps.registry!.add(order, 0);
+    if (how === "marked") s.deps.registry!.markCustomerDriven("s1");
+    return { s, m };
+  };
+  for (const how of ["marked", "source"] as const) {
+    test(`${how}: refused, nothing sent, nothing pinned`, async () => {
+      const { s, m } = driven(how);
+      const t = tools(s.deps, CHAT, { cause: () => ({ msgId: m, threadId: m }) })[ANSWER_TOOL]!;
+      const r = await call(t, "secret operator answer");
+      expect(r.isError).toBe(true);
+      expect(r.content[0]!.text).toMatch(/customer/i);
+      expect(s.sent).toHaveLength(0);
+      expect(createAnswerPins({ ledger: s.ledger, cfg: () => ({ pin: true, pinMax: 1 }), now: () => Date.now() }).claim(m)).toBe(true);
+    });
+  }
 });

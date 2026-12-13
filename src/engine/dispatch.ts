@@ -3565,6 +3565,11 @@ export function neoMcpServers(given: DispatchDeps | ConsultToolDeps, replyChat: 
         async (args: { text: string }) => {
           const text = typeof args.text === "string" ? args.text.trim() : "";
           if (!text) return { isError: true, content: [{ type: "text" as const, text: "answer needs a non-empty text; nothing was sent." }] };
+          // Customer work never gets this (spec): checked at CALL time, as the history tools do. Nothing is sent or pinned.
+          const live = opts.sessionId !== undefined ? deps.registry?.get(opts.sessionId) : undefined;
+          if (live?.customerDriven === true || live?.order.source === "customer") {
+            return { isError: true, content: [{ type: "text" as const, text: "answer is not available in a customer-driven session; nothing was sent or pinned." }] };
+          }
           const project = opts.projectName ?? basename(opts.folder);
           const cause = opts.cause?.();
           const target = answerTarget(deps.ledger, cause, replyChat);
