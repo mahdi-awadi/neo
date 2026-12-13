@@ -36,7 +36,7 @@ export function answerTarget(
   if (chat === CUSTOMER_CHAT) return { noPin: "the customer chat is never pinned" };
   if (chat === REPLAY_CHAT) return { noPin: "a replay is never pinned" };
   if (!live) return { noPin: "no operator message behind this turn" };
-  const m = live.engine ? operatorMessageAmong(ledger, [live.threadId]) : operatorTurnMessage(ledger, live);
+  const m = live.engine ? operatorMessageAmong(ledger, [live.msgId, live.threadId]) : operatorTurnMessage(ledger, live);
   return m ? { asked: m.id } : { noPin: "this turn was not started by an operator message" };
 }
 
@@ -56,23 +56,37 @@ export interface AnswerPins {
 interface Entry { asked: number; answer?: number; at: number; tg?: { chat: number; msg: number } }
 interface State { entries: Entry[] }
 
+const DONE_KEY = "answers:done";
+const DONE_MAX = 200;
+
 export function createAnswerPins(d: {
   ledger: Pick<Ledger, "getMeta" | "setMeta" | "messageById">; cfg: () => AnswersCfg; now: () => number;
 }): AnswerPins {
+  /** Asked ids whose pin call is in flight: never pruned, so the result always finds its entry. */
+  const pinning = new Set<number>();
   const read = (): State => {
     const v = d.ledger.getMeta(META_KEY)?.value as Partial<State> | undefined;
     return { entries: Array.isArray(v?.entries) ? v.entries.filter((e) => e && typeof e.asked === "number") : [] };
   };
-  /** Keep the newest `pinMax` entries and every entry still pinned. */
+  const readDone = (): number[] => {
+    const v = d.ledger.getMeta(DONE_KEY)?.value;
+    return Array.isArray(v) ? v.filter((n): n is number => typeof n === "number") : [];
+  };
+  /** Keep the newest `pinMax` entries, every entry still pinned and every entry whose pin is in flight. */
   const prune = (s: State): State => {
     const keepFrom = s.entries.length - d.cfg().pinMax;
-    return { entries: s.entries.filter((e, i) => i >= keepFrom || e.tg) };
+    return { entries: s.entries.filter((e, i) => i >= keepFrom || e.tg || pinning.has(e.asked)) };
   };
-  const write = (s: State): void => d.ledger.setMeta(META_KEY, prune(s), d.now());
-  /** Read, change one entry, write: synchronous, so two answers in flight cannot interleave. */
-  const update = (asked: number, change: (e: Entry) => void): Entry | undefined => {
+  const write = (s: State): void => {
+    s.entries.sort((a, b) => a.at - b.at);
+    d.ledger.setMeta(META_KEY, prune(s), d.now());
+  };
+  /** Read, change one entry, write: synchronous, so two answers in flight cannot interleave. A missing entry
+   *  (pruned meanwhile) is put back from `fallback` when given, so a settled pin or line is never lost. */
+  const update = (asked: number, change: (e: Entry) => void, fallback?: Entry): Entry | undefined => {
     const s = read();
-    const e = s.entries.find((x) => x.asked === asked);
+    let e = s.entries.find((x) => x.asked === asked);
+    if (!e && fallback) { e = { ...fallback }; s.entries.push(e); }
     if (e) { change(e); write(s); }
     return e;
   };
@@ -81,25 +95,31 @@ export function createAnswerPins(d: {
     claim(asked) {
       if (!d.cfg().pin) return false;
       const s = read();
-      if (s.entries.some((e) => e.asked === asked)) return false;
+      const done = readDone();
+      if (done.includes(asked) || s.entries.some((e) => e.asked === asked)) return false;
+      d.ledger.setMeta(DONE_KEY, [...done, asked].slice(-DONE_MAX), d.now());
       s.entries.push({ asked, at: d.now() });
       write(s);
       return true;
     },
     recorded(asked, answer) {
-      update(asked, (e) => { e.answer = answer; });
+      update(asked, (e) => { e.answer = answer; }, { asked, at: d.now() });
     },
     async posted(asked, chat, messageId, port) {
       if (!d.cfg().pin) return;
-      const claimed = read().entries.find((e) => e.asked === asked);
+      // A claim pruned before its message posted is older than every survivor: put it back as the oldest (`at: 0`).
+      const claimed = read().entries.find((e) => e.asked === asked) ?? (readDone().includes(asked) ? { asked, at: 0 } : undefined);
       if (!claimed || claimed.tg) return;
+      pinning.add(asked);
       try {
         await port.pin(chat, messageId);
       } catch (err) {
         faults.report("telegram.answerPin", err, { chat, messageId });
         return;
+      } finally {
+        pinning.delete(asked);
       }
-      update(asked, (e) => { e.tg = { chat, msg: messageId }; });
+      update(asked, (e) => { e.tg = { chat, msg: messageId }; }, claimed);
       const pinned = read().entries.filter((e) => e.tg?.chat === chat);
       const stale = pinned.slice(0, Math.max(0, pinned.length - d.cfg().pinMax));
       for (const e of stale) {

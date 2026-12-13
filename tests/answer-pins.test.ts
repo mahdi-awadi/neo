@@ -183,3 +183,56 @@ describe("list and pruning", () => {
     expect(v.entries.length).toBeLessThanOrEqual(2);
   });
 });
+
+describe("review defects (ADR-0127)", () => {
+  const gate = () => { let open!: () => void; const p = new Promise<void>((r) => { open = r; }); return { p, open }; };
+  test("overlapping claims at pinMax 1 end with one pin held and the older unpinned", async () => {
+    const s = setup();
+    const p = s.mk();
+    const g = gate();
+    p.claim(1); p.claim(2);
+    const a = p.posted(1, CHAT, 10, s.port({ pin: async (c, i) => { await g.p; s.calls.push(`pin ${c} ${i}`); } }));
+    const b = p.posted(2, CHAT, 20, s.port());
+    await b; g.open(); await a;
+    expect(s.calls.filter((c) => c.startsWith("unpin"))).toEqual([`unpin ${CHAT} 10`]);
+    const v = s.ledger.getMeta("answers:pins")?.value as { entries: { asked: number; tg?: unknown }[] };
+    expect(v.entries.filter((e) => e.tg).map((e) => e.asked)).toEqual([2]);
+  });
+  test("a claim made while an older pin is in flight does not lose that pin", async () => {
+    const s = setup();
+    const p = s.mk();
+    const g = gate();
+    p.claim(1);
+    const a = p.posted(1, CHAT, 10, s.port({ pin: async () => { await g.p; } }));
+    p.claim(2);
+    g.open(); await a;
+    await p.posted(2, CHAT, 20, s.port());
+    expect(s.calls).toEqual([`pin ${CHAT} 20`, `unpin ${CHAT} 10`]);
+  });
+  test("recorded after the entry was pruned still records the answer", () => {
+    const s = setup();
+    const p = s.mk();
+    p.claim(1); p.claim(2);
+    const a1 = s.answer(1);
+    p.recorded(1, a1);
+    p.recorded(2, s.answer(2));
+    expect(p.list().map((r) => r.id).length).toBe(1);
+  });
+  test("a pruned question stays answered", async () => {
+    const s = setup();
+    const p = s.mk();
+    p.claim(1); await p.posted(1, CHAT, 10, s.port());
+    p.claim(2); await p.posted(2, CHAT, 20, s.port());
+    expect(p.claim(1)).toBe(false);
+    expect(s.mk().claim(1)).toBe(false);
+    expect(p.claim(3)).toBe(true);
+  });
+  test("a follow-up question in a thread is matched by its own message", () => {
+    const s = setup();
+    const root = s.user();
+    const follow = s.user();
+    const eng = s.ledger.insertMessage({ chatId: CHAT, role: "user", content: "r", at: 9, surface: "engine", threadId: root });
+    expect(answerTarget(s.ledger, { msgId: follow, threadId: root, engine: true }, CHAT)).toEqual({ asked: follow });
+    expect(answerTarget(s.ledger, { msgId: eng, threadId: root, engine: true }, CHAT)).toEqual({ asked: root });
+  });
+});
