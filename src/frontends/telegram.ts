@@ -56,6 +56,7 @@ import { knownIds, type CardChange, type LineIds, type OperatorBus, type Operato
 import { refSuffix, type Cause, type Trace } from "../engine/trace";
 import type { ReplyMeta } from "../engine/pipeline";
 import { surfaceFor, routeChat, priorityBadge, accentPrefix, type Priority } from "../engine/priority";
+import { createAnswerPins, readAnswersCfg, type PinPort } from "../engine/answer-pins";
 import { quietHolder } from "../engine/quiet-hours";
 import { createEscalationDesk, type EscalationDesk, type EscalationDeskDeps } from "../engine/escalation";
 import { DEFAULT_GOVERNOR_CFG } from "../engine/governor";
@@ -182,7 +183,7 @@ export function makeTelegramSink(deps: {
         // Two-surface routing: DECISION/ALERT → the notified Decisions chat (fall back to the DM
         // when it isn't configured); PROGRESS/DONE → the muted DM firehose. Deterministic (surfaceFor).
         const target = surfaceFor(line.priority ?? "progress") === "decisions" ? (deps.decisionsChatId?.() ?? dm) : dm;
-        deps.reply(target, line.text, line.project, line.priority, { msgId: line.msgId, threadId: line.threadId });
+        deps.reply(target, line.text, line.project, line.priority, { msgId: line.msgId, threadId: line.threadId, answerTo: line.answerTo });
       } else if (line.kind === "echo") deps.plain(dm, `🌐 you (web): ${line.text}`);
       else deps.plain(dm, line.text);
     },
@@ -413,11 +414,19 @@ export function createTelegramBot(
   // so a reply to it joins the thread (spec §4.1 rule 1). The bind is best-effort (ADR-0010).
   // Quiet hours (plan v2 T.2): a listed priority inside the window waits for the next digest; alerts always go.
   const quietHold = quietHolder({ cfg: () => cfg.quietHours, store: ledger });
+  // ADR-0127: an answer's first message is pinned in the chat it landed in, silently. The state lives in the
+  // ledger, so this instance and the answer tool's agree on which questions are claimed.
+  const answerPins = createAnswerPins({ ledger, cfg: () => readAnswersCfg(cfg.answers), now: Date.now });
+  const pinPort: PinPort = {
+    pin: async (chat, id) => void (await bot.api.pinChatMessage(chat, id, { disable_notification: true })),
+    unpin: async (chat, id) => void (await bot.api.unpinChatMessage(chat, id)),
+  };
   async function send(chatId: number, text: string, project?: string, priority?: Priority, ids: LineIds = {}): Promise<void> {
     if (quietHold(text, project, priority)) return;
     const messageId = await sendWorkerLine(chatId, text, { project, priority });
     if (messageId === undefined) return;
-    const { msgId, threadId } = ids;
+    const { msgId, threadId, answerTo } = ids;
+    if (answerTo !== undefined) faults.contain("telegram.answerPin", () => answerPins.posted(answerTo, chatId, messageId, pinPort), { chatId });
     if (trace && msgId !== undefined) faults.guard("telegram.bind", () => trace.bindChannel(msgId, chatId, messageId), { chatId });
     if (project) {
       const session = registry.findByName(project);
@@ -590,7 +599,7 @@ export function createTelegramBot(
     admission:reload?.admission,
     trace,
     reply: (cid, text, project, priority, meta?: ReplyMeta) => {
-      const ids = knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId });
+      const ids = knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId, answerTo: meta?.answerTo });
       faults.contain("telegram.send", () => send(surfaceChat(cid, priority), text, project, priority, ids), { project }); // routed + styled by priority
       bus?.mirror("telegram", { kind: "reply", text, project, priority, ...ids }); // + mirror to the web console
     },
