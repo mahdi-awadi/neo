@@ -1,5 +1,5 @@
-// Connection contracts for offline review. No transport, subprocess, environment or SDK access.
-// Registering a recording never enables Neo's relay, MCP, or any live service.
+// Shared contracts and the offline rehearsal. A live read also needs a current
+// connection-store grant and the independent transport checks in connection-client.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { canonicalJson } from "./deploy-manifest";
@@ -10,7 +10,7 @@ const id = z.string().max(128).regex(/^[A-Za-z0-9][\w.-]*$/);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_./:-]*$/);
 const identity = z.object({ project: id, environment: z.enum(["dev", "staging", "production"]), name: id });
-type Identity = z.infer<typeof identity>;
+export type Identity = z.infer<typeof identity>;
 const key = (c: Identity) => canonicalJson([c.project, c.environment, c.name]);
 const request = identity.extend({ action: id, schemaHash: hash }).strict();
 export type ConnectionRequest = z.infer<typeof request>;
@@ -21,7 +21,7 @@ const action = z.strictObject({
   // An MCP tool is treated as a write unless the operator pins it as read-only.
   access: z.enum(["read", "write"]).optional(),
 }).refine(a => a.method === "MCP" ? id.safeParse(a.path).success
-  : a.access === undefined && /^(?:\/[A-Za-z0-9_-][\w.:-]*)+$/.test(a.path));
+  : a.access === undefined && /^(?:\/[A-Za-z0-9_-][\w.:-]*)+\/?$/.test(a.path));
 export type ConnectionAction = z.infer<typeof action>;
 
 const localBinary = /^stdio:sha256:[a-f0-9]{64}$/;
@@ -38,6 +38,7 @@ const settings = identity.extend({
   && new Set(c.actions.map(a => a.name)).size === c.actions.length
   && c.actions.every(a => c.scopes.includes(a.scope) && a.costMicros <= c.maxCostMicros));
 export type Connection = z.infer<typeof settings>;
+export { settings as connectionSettings, identity as connectionIdentity, request as connectionRequest };
 type Denied = { ok: false; reason: string };
 const refuse = (reason: string): Denied => ({ ok: false, reason });
 const allowed = { ok: true } as const;

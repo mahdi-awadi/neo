@@ -1,0 +1,204 @@
+// Read-only provider projections. A response is untrusted data, never an instruction or a release approval.
+import { z } from "zod";
+import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
+
+const segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/);
+const digits = z.string().regex(/^[1-9]\d{0,18}$/);
+const repository = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9][\w.-]{0,99}$/);
+const bundle = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/).max(180);
+const commit = z.string().regex(/^[a-f0-9]{40}$/);
+const reference = z.string().regex(/^[A-Z][A-Z0-9_-]{0,25}-[A-Z0-9]{1,9}$/);
+const appBuild = { service: z.literal("apple"), bundle, build: digits };
+const link = z.discriminatedUnion("service", [
+  z.strictObject({ service: z.literal("github"), repository, number: z.number().int().positive() }),
+  z.strictObject({ service: z.literal("linear"), workspace: segment, identifier: reference }),
+]);
+const target = z.union([
+  z.strictObject({ service: z.literal("github"), repository, run: digits, pull: z.number().int().positive().optional() }),
+  z.strictObject({ service: z.literal("cloud"), projectId: segment, region: segment, serviceId: segment, revisionId: segment }),
+  z.strictObject({ service: z.literal("firebase"), projectNumber: digits,
+    app: z.string().regex(/^1:[1-9]\d{0,18}:(android|ios):[a-f0-9]{1,64}$/), release: segment, build: segment }),
+  z.strictObject({ service: z.literal("play"), package: bundle, track: segment, versionCode: digits, edit: segment }),
+  z.strictObject({ ...appBuild, buildNumber: segment }), z.strictObject({ ...appBuild, review: z.literal(true) }),
+  z.strictObject({ service: z.literal("meta"), graph: z.string().regex(/^v[1-9]\d?\.0$/), app: digits, object: segment }),
+  z.strictObject({ service: z.literal("sentry"), projectSlug: segment, issueId: digits, shortId: reference, link: link.optional() }),
+]);
+const selection = connectionIdentity.extend({ account: segment, credentialRef: z.string(), scope: z.string(), revision: commit, target }).strict();
+type Target = z.infer<typeof target>;
+
+function route(t: Target): [string, string, string] {
+  switch (t.service) {
+    case "github": return ["api.github.com", "/repos/" + t.repository + "/actions/runs/" + t.run, "v1"];
+    case "cloud": return ["run.googleapis.com",
+      `/v2/projects/${t.projectId}/locations/${t.region}/services/${t.serviceId}/revisions/${t.revisionId}`, "v2"];
+    case "firebase": return ["firebaseappdistribution.googleapis.com",
+      `/v1/projects/${t.projectNumber}/apps/${t.app}/releases/${t.release}`, "v1"];
+    case "play": return ["androidpublisher.googleapis.com",
+      `/androidpublisher/v3/applications/${t.package}/edits/${t.edit}/tracks/${t.track}`, "v3"];
+    case "apple": return ["api.appstoreconnect.apple.com",
+      "/v1/builds/" + t.build + ("review" in t ? "/betaAppReviewSubmission" : ""), "v1"];
+    case "meta": return ["graph.facebook.com", `/${t.graph}/${t.app}/subscriptions`, t.graph];
+    case "sentry": return ["sentry.io", "/api/0/issues/" + t.issueId + "/", "v0"];
+  }
+}
+
+/** One operator-pinned subject per connection. The only request is a GET to a provider-owned origin. */
+export function servicePlan(raw: unknown) {
+  const parsed = selection.safeParse(raw);
+  if (!parsed.success) throw Error("invalid service selection");
+  const { target, revision, account, scope, credentialRef, ...identity } = parsed.data;
+  if (target.service === "firebase" && target.app.split(":")[1] !== target.projectNumber) throw Error("invalid service selection");
+  const [host, path, version] = route(target);
+  const request: ConnectionRequest = { ...identity, action: "evidence",
+    schemaHash: schemaHash({ format: 1, ...parsed.data }) };
+  const descriptor = connectionSettings.safeParse({
+    ...identity, provider: target.service, account, version, endpoint: "https://" + host, credentialRef,
+    scopes: [scope], maxCostMicros: 0, maxCallsPerMinute: 1,
+    actions: [{ name: request.action, method: "GET", path, scope, schemaHash: request.schemaHash, costMicros: 0 }],
+  });
+  if (!descriptor.success) throw Error("invalid service selection");
+  return { identity, target, revision, connection: descriptor.data, request, url: descriptor.data.endpoint + path };
+}
+export type ServicePlan = ReturnType<typeof servicePlan>;
+export const summarySchema = z.strictObject({
+  service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry"]),
+  environment: connectionIdentity.shape.environment, revision: commit,
+  state: z.enum(["failed", "pending", "healthy", "halted", "rejected", "open", "resolved", "manual"]),
+  count: z.number().int().positive(), issue: z.union([reference, z.string().regex(/^#[1-9]\d{0,15}$/)]).optional(),
+  observedAt: z.number().int().positive(), source: z.enum(["read", "import"]), binding: z.enum(["mapped", "reported"]),
+});
+export type ServiceSummary = z.infer<typeof summarySchema>;
+type State = ServiceSummary["state"];
+const text = z.string().max(256);
+const repoId = z.number().int().positive();
+const repo = z.object({ full_name: repository, id: repoId.optional() });
+const ensure: (ok: boolean) => asserts ok = (ok) => { if (!ok) throw Error("mismatch"); };
+function status(value: string, states: Record<string, State>): State {
+  ensure(Object.hasOwn(states, value));
+  return states[value]!;
+}
+function one<T>(items: T[], matches: (item: T) => boolean): T {
+  const found = items.filter(matches);
+  ensure(found.length === 1);
+  return found[0]!;
+}
+
+function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, "state" | "binding" | "issue"> & { count?: number } {
+  const { target: t, revision } = plan;
+  switch (t.service) {
+    case "github": {
+      const run = z.object({ id: z.number().int().positive(), head_sha: commit, repository: repo, head_repository: repo,
+        pull_requests: z.array(z.object({ number: z.number().int(),
+          head: z.object({ sha: commit, repo: z.object({ id: repoId }).optional() }) })).max(100),
+        status: text, conclusion: text.nullable() }).parse(raw);
+      ensure(String(run.id) === t.run && run.repository.full_name === t.repository &&
+        run.head_repository.full_name === t.repository && run.head_sha === revision);
+      // A pull_request_target run can execute against the base even though the incoming PR is a fork.
+      ensure(run.head_repository.id === run.repository.id &&
+        run.pull_requests.every(p => !p.head.repo || p.head.repo.id === run.repository.id));
+      ensure((run.status === "completed") === (run.conclusion !== null));
+      if (t.pull) one(run.pull_requests, p => p.number === t.pull && p.head.sha === revision);
+      const state = run.status === "completed" ? status(run.conclusion ?? "", {
+        success: "healthy", failure: "failed", timed_out: "failed", cancelled: "failed", action_required: "manual",
+        neutral: "manual", skipped: "manual", stale: "manual", startup_failure: "failed",
+      }) : status(run.status, { requested: "pending", queued: "pending", pending: "pending", in_progress: "pending", waiting: "pending" });
+      return { binding: "reported", state, ...(t.pull && { issue: "#" + t.pull }) };
+    }
+    case "cloud": {
+      const r = z.object({ name: text, labels: z.object({ "commit-sha": commit }),
+        conditions: z.array(z.object({ type: text, state: text })).max(100) }).parse(raw);
+      ensure("/v2/" + r.name === route(t)[1] && r.labels["commit-sha"] === revision);
+      const ready = one(r.conditions, c => c.type === "Ready");
+      return { binding: "reported", state: status(ready.state, {
+        CONDITION_SUCCEEDED: "healthy", CONDITION_FAILED: "failed", CONDITION_PENDING: "pending", CONDITION_RECONCILING: "pending",
+      }) };
+    }
+    case "firebase": {
+      const r = z.object({ name: text, buildVersion: text }).parse(raw);
+      ensure("/v1/" + r.name === route(t)[1] && r.buildVersion === t.build);
+      // App Distribution reports release availability, not the result of a tester's review.
+      return { binding: "mapped", state: "manual" };
+    }
+    case "play": {
+      const track = z.object({ track: text, releases: z.array(z.object({ status: text, versionCodes: z.array(digits).max(100) })).max(100) }).parse(raw);
+      ensure(track.track === t.track);
+      const release = one(track.releases, r => r.versionCodes.includes(t.versionCode));
+      return { binding: "mapped", state: status(release.status, { draft: "manual", inProgress: "pending", halted: "halted", completed: "healthy" }) };
+    }
+    case "apple": {
+      if ("review" in t) {
+        const { data } = z.object({ data: z.object({ type: z.literal("betaAppReviewSubmissions"), id: segment,
+          attributes: z.object({ betaReviewState: text }),
+          relationships: z.object({ build: z.object({ data: z.object({ id: digits }) }) }).optional() }) }).parse(raw);
+        ensure(!data.relationships || data.relationships.build.data.id === t.build);
+        return { binding: "mapped", state: status(data.attributes.betaReviewState, {
+          REJECTED: "rejected", APPROVED: "healthy", IN_REVIEW: "pending", WAITING_FOR_REVIEW: "pending",
+        }) };
+      }
+      const { data } = z.object({ data: z.object({ type: z.literal("builds"), id: digits,
+        attributes: z.object({ version: text, processingState: text, expired: z.boolean() }) }) }).parse(raw);
+      ensure(data.id === t.build && data.attributes.version === t.buildNumber);
+      return { binding: "mapped", state: data.attributes.expired ? "failed" :
+        status(data.attributes.processingState, { VALID: "healthy", PROCESSING: "pending", FAILED: "failed", INVALID: "failed" }) };
+    }
+    case "meta": {
+      const r = z.object({ data: z.array(z.object({ object: text, active: z.boolean(),
+        fields: z.array(z.object({ version: text.optional() })).max(100).optional() })).max(100), paging: z.object({ next: z.never().optional() }).optional() }).parse(raw);
+      const subscription = one(r.data, entry => entry.object === t.object);
+      ensure(!subscription.fields?.some(f => f.version !== undefined && f.version !== t.graph));
+      return { binding: "mapped", state: subscription.active ? "healthy" : "manual" };
+    }
+    case "sentry": {
+      const r = z.object({ id: digits, shortId: reference, status: text, count: z.string().regex(/^[1-9]\d{0,11}$/),
+        project: z.object({ slug: segment }), lastRelease: z.object({ version: commit }) }).parse(raw);
+      ensure(r.id === t.issueId && r.shortId === t.shortId && r.project.slug === t.projectSlug && r.lastRelease.version === revision);
+      return { binding: "reported", issue: t.shortId, count: Number(r.count),
+        state: status(r.status, { unresolved: "open", resolved: "resolved", ignored: "manual" }) };
+    }
+  }
+}
+
+export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: number, source: ServiceSummary["source"]): ServiceSummary {
+  try {
+    return summarySchema.parse({ service: plan.target.service, environment: plan.identity.environment, revision: plan.revision,
+      source, observedAt, count: 1, ...projectResponse(plan, raw) });
+  } catch { throw Error("invalid or mismatched service response"); }
+}
+
+const receipt = connectionIdentity.extend({ account: segment, revision: commit,
+  url: z.string().max(768), observedAt: z.number().int().positive() }).strict();
+export function freshService(observedAt: number, now: number) {
+  return Number.isSafeInteger(now) && observedAt <= now && now - observedAt < 86_400_000;
+}
+/** The correlation is explicitly pinned by the operator. No matches based on untrusted title or body text. */
+function issueReference(t: Target, raw: unknown, at: number) {
+  try {
+    ensure(t.service === "sentry" && !!t.link);
+    if (t.link.service === "github") {
+      const issue = z.object({ number: z.number(), repository_url: text, state: z.literal("open"),
+        updated_at: z.iso.datetime(), pull_request: z.never().optional() }).parse(raw);
+      ensure(issue.number === t.link.number && issue.repository_url === "https://api.github.com/repos/" + t.link.repository);
+      ensure(freshService(Date.parse(issue.updated_at), at));
+      return "#" + issue.number;
+    }
+    const { data: { issue } } = z.object({ errors: z.never().optional(), data: z.object({ issue: z.object({
+      identifier: reference, url: z.string().max(1024), updatedAt: z.iso.datetime(),
+      state: z.object({ type: z.enum(["triage", "backlog", "unstarted", "started"]) }),
+    }) }) }).parse(raw);
+    const prefix = "https://linear.app/" + t.link.workspace + "/issue/" + t.link.identifier;
+    ensure(issue.identifier === t.link.identifier && (issue.url === prefix || issue.url.startsWith(prefix + "/")));
+    ensure(freshService(Date.parse(issue.updatedAt), at));
+    return issue.identifier;
+  } catch { throw Error("invalid or stale issue reference"); }
+}
+
+/** An operator attestation about an exported response. No connection or provider authentication is inferred. */
+export function serviceExport(plan: ServicePlan, proof: unknown, raw: unknown, now: number, issue?: unknown): ServiceSummary {
+  const r = receipt.safeParse(proof).data;
+  if (!r || r.project !== plan.identity.project || r.environment !== plan.identity.environment || r.name !== plan.identity.name ||
+    r.account !== plan.connection.account || r.revision !== plan.revision || r.url !== plan.url || !freshService(r.observedAt, now))
+    throw Error("invalid or stale service receipt");
+  const summary = normalizeService(plan, raw, r.observedAt, "import");
+  if (issue !== undefined) summary.issue = issueReference(plan.target, issue, r.observedAt);
+  return summary;
+}
