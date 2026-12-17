@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { record, report, type Journal } from "../tools/pilot/trial";
+import { record, report, comparisonSheet, type Journal } from "../tools/pilot/trial";
 
 const start = Date.parse("2026-01-01T12:00:00Z");
 const iso = (n: number) => new Date(n).toISOString();
@@ -56,7 +56,7 @@ function fixture() {
     review: "outliers-" + size, nextScope: size === 10 ? "experiment" : "scope-" + (size === 1 ? 3 : 10),
   });
   const all = () => { stage(1); decide(1); stage(3); decide(3); stage(10); };
-  return { status, push, tick, arms, stage, decide, all, now: () => time };
+  return { status, push, tick, arms, stage, decide, all, now: () => time, worksheet: () => comparisonSheet(journal,time) };
 }
 
 test("consent is specific, staged, dated and blocks uncertain, paid or inherited API routes", () => {
@@ -217,4 +217,24 @@ test("CLI records in a private directory, rejects symlinked inputs, hides aliase
   const journal = join(dir, "observations.json");
   writeFileSync(journal, readFileSync(journal, "utf8").replace("acct1", "acct2"));
   expect(command("status", dir).exitCode).toBe(2);
+});
+
+test("private worksheet includes complete pairs only with no customer, account or task identifiers", () => {
+  const f = fixture();
+  f.push(consent());
+  const { plan, begin, end } = f.arms();
+  f.push(plan);
+  f.push(begin());
+  f.tick(120_000);
+  f.push(end());
+  expect(f.worksheet().trim().split("\n")).toHaveLength(1);
+  f.push(begin("neo"));
+  f.tick(60_000);
+  f.push({ ...end("neo"), tokens:null });
+  const sheet = f.worksheet();
+  expect(sheet).toContain("1,P01,subscription,failed-build,direct,2,1,2,1,true,true,100,,0,0,0,0");
+  expect(sheet).not.toMatch(/acct1|case-|proof-|model1|repo|op1/);
+  const full = fixture();
+  full.all();
+  expect(full.worksheet().trim().split("\n")).toHaveLength(31);
 });

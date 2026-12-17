@@ -118,3 +118,18 @@ The release summary reports a cash reduction only when comparable verified outpu
 Exit code 0 means the command succeeded, even for a pending observation. Check the separate pilot and release decisions. A hold or revert returns 1. Invalid or refused input returns 2. Private directories require mode 0700 and files 0600. If the process crashes while writing, preserve the directory, verify that no writer remains and remove only the stale `writer.lock` before retrying.
 
 See [local schema and correction reviews](solo-learning.md) for the separate, opt-in learning commands.
+
+## Private comparison exports
+
+After recording real observations, run either export under the same private directory policy as the recorder.
+
+```sh
+bun --no-env-file tools/pilot/trial.ts sheet "$trial_dir"
+bun --no-env-file tools/pilot/trial.ts snapshot "$trial_dir"
+```
+
+The first command writes `pairs.csv`, a private spreadsheet with one row per completed pair. It includes provider, project alias, scenario, order, both active and elapsed times, verified outcomes, token observations if available, extra spend and incident counts. A blank token cell means unknown. Only completed pairs appear, including failed outcomes. The output does not contain account names, task text, repository paths, copy identifiers, individual evidence or access tokens. Keep the original journal for reconciliation.
+
+The second command writes `summary.json` for the [Operations panel](workspace.md#operations). Set `NEO_TRIAL_SUMMARY` to its absolute path on the operator console only. The read model contains provider-level aggregate medians, paired counts, review status and observed savings if established. A stale, missing or unsafe file displays no figures. Recreate the snapshot and reopen Operations to refresh it. The five-minute display interval is independent of account authorization, canary health and spending rules.
+
+Neither command starts a worker, reads a project, contacts billing, records consent or changes your account.

@@ -41,10 +41,12 @@ export function readPrivate(path: string): unknown {
   return JSON.parse(boundedRead(privateInput(path), 4_194_304));
 }
 export function savePrivate(path: string, value: unknown) {
+  savePrivateText(path, JSON.stringify(value, null, 2) + "\n");
+}
+export function savePrivateText(path: string, data: string) {
   privateDir(dirname(resolve(path)));
   if (existsSync(path)) privateInput(path);
   const tmp = path + "." + randomUUID() + ".tmp";
-  const data = JSON.stringify(value, null, 2) + "\n";
   requireFact(Buffer.byteLength(data) <= 4_194_304, "Private state size limit reached.");
   const fd = openSync(tmp, "wx", 0o600);
   try {

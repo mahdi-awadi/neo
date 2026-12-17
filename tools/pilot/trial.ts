@@ -1,12 +1,13 @@
 // N13–16 and N44. Operator-owned stopwatch and evidence journal. Never opens
 // projects, launches workers, changes accounts or performs a downstream action.
+import { pilotSnapshot } from "../../src/engine/pilot-summary";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import { soloDeniedKeys } from "../../src/engine/solo-worker";
 import { assessPilot, type Pair, type Pilot, type Provider, type Size } from "./review";
 import { inputs, parseEvent, type Event, type Kind } from "./events";
-import { digest, fail, locked, privateDir, readPrivate, requireFact, savePrivate } from "./private";
+import { digest, fail, locked, privateDir, readPrivate, requireFact, savePrivate, savePrivateText } from "./private";
 import { fresh, ReleaseReview } from "./release";
 
 export type Journal = Array<{ at: number; event: Event; hash: string }>;
@@ -194,6 +195,19 @@ class Trial {
     return { type: "plan", project: project ?? "", task: "", provider: s.routes[0]!.provider, account: s.routes[0]!.account,
       scenario: "", model: "", baseline: "", contract: "" };
   }
+  worksheet() {
+    const rows = ["pair,project,provider,scenario,first,directActiveMin,neoActiveMin,directElapsedMin,neoElapsedMin,directVerified,neoVerified,directTokens,neoTokens,directExtraUsd,neoExtraUsd,directIncidents,neoIncidents"];
+    for (const {pair,plan,tokens} of this.tasks.values()) {
+      const a = pair.direct, b = pair.neo;
+      if (!a.evidence || !b.evidence) continue;
+      // Only enums, generated P01–P10 aliases, numbers and booleans. Never export
+      // free text to a spreadsheet or disclose an unfinished arm to its peer.
+      rows.push([rows.length,plan.project,plan.provider,plan.scenario,pair.first,
+        a.activeMinutes,b.activeMinutes,a.elapsedMinutes,b.elapsedMinutes,a.verified,b.verified,
+        tokens.direct,tokens.neo,a.extraUsd,b.extraUsd,a.incidents,b.incidents].join(","));
+    }
+    return rows.join("\r\n") + "\r\n";
+  }
   private summary(now: number) {
     const s = this.scope!;
     const pilot: Pilot = {
@@ -248,6 +262,7 @@ function replay(journal: Journal, now: number) {
   }
   return trial;
 }
+export function comparisonSheet(journal: Journal, now: number) { return replay(journal, now).worksheet(); }
 export function report(journal: Journal, now: number) { return replay(journal, now).status(now); }
 
 export function record(journal: Journal, raw: unknown, at: number, env: string[] = []): Journal {
@@ -265,8 +280,8 @@ if (import.meta.main) {
     if (action === "schema") {
       console.log(JSON.stringify(z.toJSONSchema(inputs[path as keyof typeof inputs]), null, 2));
     } else {
-      requireFact(path && ["init", "status", "draft", "record", "pause", "resume", "stop"].includes(action!),
-        "Use init DIR, status DIR, draft DIR, record DIR [EVENT.json], pause DIR REASON, resume DIR, stop DIR REASON or schema TYPE.");
+      requireFact(path && ["init", "status", "sheet", "snapshot", "draft", "record", "pause", "resume", "stop"].includes(action!),
+        "Use init DIR, status DIR, sheet DIR, snapshot DIR, draft DIR, record DIR [EVENT.json], pause DIR REASON, resume DIR, stop DIR REASON or schema TYPE.");
       const dir = privateDir(path, action === "init");
       const file = join(dir, "observations.json");
       const status = locked(dir, () => {
@@ -274,6 +289,19 @@ if (import.meta.main) {
         let journal = action === "init" ? [] : readPrivate(file) as Journal;
         const draft = "draft-" + (journal.length + 1) + ".json";
         const target = join(dir, draft);
+        if (action === "sheet") {
+          savePrivateText(join(dir,"pairs.csv"), comparisonSheet(journal,now));
+          return report(journal,now);
+        }
+        if (action === "snapshot") {
+          const stats = report(journal, now);
+          // Explicit projection. No arm detail, timing or quota for incomplete pairs.
+          const summary = pilotSnapshot.parse({ v: 1, at: now, pairs: stats.pairs, decision: stats.decision,
+            release: stats.release.decision, savings: stats.release.cashSavingsUsd,
+            byProvider: "byProvider" in stats ? stats.byProvider : null });
+          savePrivate(join(dir,"summary.json"), summary);
+          return stats;
+        }
         if (action === "draft") {
           const event = replay(journal, now).draft(now);
           if (!existsSync(target)) savePrivate(target, event);
