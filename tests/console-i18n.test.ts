@@ -140,7 +140,7 @@ test("Arabic pages are right-to-left; English pages left-to-right", () => {
 
 test("refs, paths, ids and times render as isolated LTR runs (<bdi dir=\"ltr\">)", () => {
   expect(APP).toMatch(/function ltr\(s: unknown\): string \{\n\s+return `<bdi dir="ltr" class="ref">\$\{esc\(s\)\}<\/bdi>`;/);
-  for (const use of ["ltr(r.ref)", "ltr(th.ref)", "ltr(p.folder)", "ltr(clock(m.at))", 'ltr("#" + x.id)', "ltr(resumeAt(x.limitResumesAt))"]) expect(APP).toContain(use);
+  for (const use of ["ltr(r.ref)", "ltr(th.ref)", "ltr(p.folder)", "ltr(stamp(m.at))", 'ltr("#" + x.id)', "ltr(resumeAt(x.limitResumesAt))"]) expect(APP).toContain(use);
   // Dates and times keep Latin digits, like every other number on the page.
   expect(APP).toContain("-u-nu-latn");
 });
@@ -290,7 +290,7 @@ test("T28: the loop form has LTR gate, at-time and number inputs; rows isolate t
   for (const id of ["lc-gate", "lc-at", "lc-df", "lc-dt", "lc-mt"]) expect(APP).toMatch(new RegExp(`id="${id}"[^>]*dir="ltr"`));
   expect(APP).toMatch(/id="lc-at" type="datetime-local"/);
   expect(APP).toContain("loops.triggerAt");
-  expect(APP).toContain("ltr(clock(l.lastFire.at))");
+  expect(APP).toContain("ltr(stamp(l.lastFire.at))");
   expect(APP).toContain("ltr(l.lastFire.tokens)");
   expect(APP).toContain('"/api/loop/observe"');
   expect(APP).toContain("loopsObserveDefault");
@@ -431,4 +431,10 @@ test("ADR-0102: the card families exist in EN and AR; the removed keys are gone;
   // The who line isolates the age and the answer; the command block of an approval stays LTR.
   expect(CARD).toContain('<bdi dir="ltr" class="ref">');
   expect(SHELL).toContain(".sheet .escr pre{direction:ltr");
+});
+
+test("every feed row ends with a stamp: feedMsg appends stampOf(at), the stream passes the event's own time", () => {
+  expect(APP).toContain("d.innerHTML = html + stampOf(at);");
+  expect(APP).toContain('"me", filterProject, undefined, e.at)');
+  expect(APP).toContain('tx("time.at", { when })');
 });

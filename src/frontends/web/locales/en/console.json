@@ -379,6 +379,7 @@
       "dropped": "dropped"
     }
   },
+  "time": { "at": "at {{when}}" },
   "age": {
     "s": "{{n}}s",
     "m": "{{n}}m",

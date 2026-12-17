@@ -4,6 +4,7 @@
 // through i18next (./i18n.ts) — `t()` for markup (interpolated values escaped), `tx()` for plain text.
 // Live data: /api/state (polled), /stream (SSE, the bounded feed window — ADR-0014), and the paged
 // history endpoints (/api/threads, /api/threads/:id, /api/search — ADR-0017).
+import { formatStamp, stampHtml } from "./time-format";
 import { createConsoleI18n, isLang } from "./i18n";
 import { scorecardHtml } from "./scorecard-render";
 import { takeShare } from "./share";
@@ -199,6 +200,9 @@ const LOCALE = `${root.lang}-u-nu-latn`;
 function clock(at: number): string {
   return new Date(at).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 }
+/** An item's time (operator, 2026-11-20): the time today, the date and time on an older day, the year too in another year. */
+const stamp = (at: number): string => formatStamp(at, Date.now(), root.lang);
+const stampOf = (at: number): string => stampHtml(at, Date.now(), root.lang, (when) => tx("time.at", { when }));
 /** A resume time: the clock today, with the date when it is another day (a weekly limit, ADR-0047). */
 function resumeAt(at: number): string {
   if (new Date(at).toDateString() === new Date().toDateString()) return clock(at);
@@ -537,7 +541,7 @@ function renderLoops(): void {
     row.className = "lrow";
     const badge = " · " + tx(l.custom ? "loops.custom" : "loops.builtin");
     const fire = l.lastFire
-      ? `<div class="ls">${tx("loops.lastFire", { at: ltr(clock(l.lastFire.at)), outcome: iso(tx(`loops.fire.${l.lastFire.outcome}`, { defaultValue: String(l.lastFire.outcome) })), tokens: ltr(l.lastFire.tokens) })}</div>`
+      ? `<div class="ls">${tx("loops.lastFire", { at: ltr(stamp(l.lastFire.at)), outcome: iso(tx(`loops.fire.${l.lastFire.outcome}`, { defaultValue: String(l.lastFire.outcome) })), tokens: ltr(l.lastFire.tokens) })}</div>`
       : "";
     row.innerHTML = `<div class="lm"><div class="lt">${esc(l.name)}</div><div class="ls">${esc(l.summary)} · ${esc(l.triggerDesc || "")}${esc(badge)}</div>${fire}</div>`;
     const chip = (key: string): void => {
@@ -1079,10 +1083,10 @@ function pushFeed(node: FeedNode, kind: string, project: string | null | undefin
   if (v) scheduleTail();
 }
 /** A feed row. `html` is safe markup (escaped here, or rendered by the server); `tone` colours it. */
-function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string): HTMLElement {
+function feedMsg(html: string, kind: string, project: string | null | undefined, tone?: string, at: number = Date.now()): HTMLElement {
   const d = document.createElement("div") as FeedNode;
   d.className = "row " + (kind === "me" ? "me" : "out") + (tone ? ` tone-${tone}` : "");
-  d.innerHTML = html;
+  d.innerHTML = html + stampOf(at);
   enhanceCode(d);
   pushFeed(d, kind, project);
   return d;
@@ -1344,11 +1348,11 @@ function openThreads(): void {
   fillSelect("torigin", ["", ...THREAD_ORIGINS], (v) => `threads.origin.${v || "all"}`);
   fillSelect("tsince", ["", "day", "week", "month"], (v) => `threads.since.${v || "all"}`);
   ["tstate", "torigin", "tsince"].forEach((id) => ($(id).onchange = () => loadThreads(true)));
+  $("tstate").addEventListener("change", loadThreadProjects); // the rail counts follow the state filter
   let timer: ReturnType<typeof setTimeout> | undefined;
   $("tq").oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(() => loadThreads(true), 300);
-  $("tstate").addEventListener("change", loadThreadProjects); // the rail counts follow the state filter
   };
   loadThreadProjects();
   loadThreads(true);
@@ -1434,7 +1438,7 @@ function loadHits(q: string, seq: number): void {
           rows
             .map((h) => {
               const open = h.threadId === undefined ? "" : ` data-act="thread-open" data-id="${h.threadId}"`;
-              return `<div class="thit"${open}><div class="tm">${h.threadRef ? ltr(h.threadRef) + " · " : ""}${h.project ? iso(h.project) + " · " : ""}${ltr(clock(h.at))}</div><div dir="auto">${h.snippet}</div></div>`;
+              return `<div class="thit"${open}><div class="tm">${h.threadRef ? ltr(h.threadRef) + " · " : ""}${h.project ? iso(h.project) + " · " : ""}${ltr(stamp(h.at))}</div><div dir="auto">${h.snippet}</div></div>`;
             })
             .join("")
         : "";
@@ -1462,7 +1466,7 @@ function messageHtml(m: Any, html?: string): string {
   // Message text has no fixed direction (an English line in the Arabic console, or the reverse).
   // An assistant row arrives rendered by the server (m.html, ADR-0025); the operator's own text is escaped.
   const tone = m.tone ? ` tone-${esc(m.tone)}` : "";
-  return `<div class="tmsg ${m.role === "user" ? "user" : ""}${tone}"><div class="tw">${who} · ${ltr(clock(m.at))}</div><div dir="auto" class="tx">${html ?? m.html ?? linesHtml(m.content)}</div></div>`;
+  return `<div class="tmsg ${m.role === "user" ? "user" : ""}${tone}"><div class="tw">${who} · ${ltr(stamp(m.at))}</div><div dir="auto" class="tx">${html ?? m.html ?? linesHtml(m.content)}</div></div>`;
 }
 /** A decision card's body (ADR-0049): the context, then each question's numbered options with what
  *  each one does, the recommended one marked, and the recommendation. Worker text runs in its own
@@ -1603,7 +1607,7 @@ function attentionButtons(it: Any, snoozeHours: number, box: HTMLElement, row: H
 /** `/attention` (ADR-0018): the list, then one row of buttons per item — → todo, snooze, dismiss. A
  *  snoozed or dismissed item's row goes; → todo stays (a second tap shows the todo). */
 function renderAttention(e: Any): void {
-  const d = feedMsg(`<div dir="auto" style="white-space:pre-wrap">${esc(e.text)}</div>`, "out", null);
+  const d = feedMsg(`<div dir="auto" style="white-space:pre-wrap">${esc(e.text)}</div>`, "out", null, undefined, e.at);
   for (const it of e.items as Any[]) {
     const row = document.createElement("div");
     row.className = "acts";
@@ -2494,7 +2498,7 @@ function verificationHtml(v: Any): string {
 }
 function renderTodoSheet(d: Any): void {
   const now = Date.now();
-  const when = (at?: number): string => (at ? `${ltr(clock(at))} · ${tx("todoDetail.ago", { age: ltr(age(now - at)) })}` : "");
+  const when = (at?: number): string => (at ? `${ltr(stamp(at))} · ${tx("todoDetail.ago", { age: ltr(age(now - at)) })}` : "");
   $("tdhead").innerHTML = `${ltr("#" + d.id)} <span class="tchip">${esc(tx(`todoDetail.status.${d.status}`))}</span>`;
   const rows: Array<[string, string]> = [
     ["todoDetail.project", iso(d.project)],
@@ -2789,19 +2793,19 @@ es.onmessage = (ev) => {
   const e = JSON.parse(ev.data);
   if (e.type === "message") {
     // The body takes its direction from its own text (an English line in the Arabic UI stays LTR).
-    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${e.text}</div>`, "out", e.project, e.tone);
-    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: Date.now(), tone: e.tone }, e.text);
+    feedMsg((e.project ? `<span class="ptag">${esc(e.project)}</span>` : "") + `<div class="tx" dir="auto">${e.text}</div>`, "out", e.project, e.tone, e.at);
+    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "assistant", project: e.project, at: e.at ?? Date.now(), tone: e.tone }, e.text);
   } else if (e.type === "echo") {
-    feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject);
-    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "user", content: e.text, at: Date.now() });
-  } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject);
+    feedMsg(ownRow(ownLine(e.text, [])), "me", filterProject, undefined, e.at);
+    if (e.threadId !== undefined && e.threadId === TH.open) appendThreadLine({ role: "user", content: e.text, at: e.at ?? Date.now() });
+  } else if (e.type === "notice") feedMsg("⋯ " + esc(e.text), "me", filterProject, undefined, e.at);
   else if (e.type === "projects") void loadState();
   else if (e.type === "attention") renderAttention(e);
   else if (e.type === "card") onCardChange(e.change);
   else if (e.type === "history_forget") {
     // `/forget` typed here (ADR-0067): the entry, then a link to it in the History tab, whose Forget button
     // asks for the reason and confirms.
-    feedMsg(`<div class="tx" dir="auto">${e.text}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null);
+    feedMsg(`<div class="tx" dir="auto">${e.text}</div><div class="rfo">${esc(tx("history.forgetInTab"))} <a href="#history=${encodeURIComponent(e.ref)}">${ltr(e.ref)}</a></div>`, "out", null, undefined, e.at);
   }
   else if (e.type === "sdk") {
     S.sdk = e.sdk;
@@ -2811,7 +2815,7 @@ es.onmessage = (ev) => {
     const c = document.createElement("div") as FeedNode;
     c.className = "escc";
     // The server renders the reason (a shell command as a code block); an older daemon sends text only.
-    c.innerHTML = "⚠ " + (e.html ?? esc(e.reason));
+    c.innerHTML = "⚠ " + (e.html ?? esc(e.reason)) + stampOf(e.at ?? Date.now());
     enhanceCode(c);
     c.dataset.subject = `dec:${e.id}`;
     // The engine answered (decided, or already gone): the buttons become the who line. Else the card stays for another tap.
@@ -2825,7 +2829,7 @@ es.onmessage = (ev) => {
   } else if (e.type === "file") {
     const d = document.createElement("div") as FeedNode;
     d.className = "row out";
-    d.innerHTML = `📎 <a href="${esc(e.url)}">${esc(e.name)}</a>`;
+    d.innerHTML = `📎 <a href="${esc(e.url)}">${esc(e.name)}</a>` + stampOf(e.at ?? Date.now());
     pushFeed(d, "out", e.project);
   }
 };
