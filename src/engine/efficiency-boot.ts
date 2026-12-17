@@ -79,7 +79,7 @@ export function bootSpend(d: {
   const meter = createLedgerMeter({
     costUsdIn: book.costUsdIn,
     windowBudgetUsd: cfg.budgetWindowUsd,
-    reservePct: cfg.subscriptionInteractiveReservePct,
+    reservePct: () => d.cfg().subscriptionInteractiveReservePct,
     windowMs: cfg.budgetWindowMs,
     guard: () => d.cfg().spend?.windowGuard ?? "off",
     solo: () => {

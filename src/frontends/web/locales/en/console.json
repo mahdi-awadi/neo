@@ -142,6 +142,10 @@
     }
   },
   "usage": {
+    "reserveLabel": "Interactive reserve",
+    "reserveSave": "Save",
+    "reserveSaved": "Reserve saved",
+    "reserveHelp": "Keep 1–99% of your subscription quota for interactive work. The next background check uses this setting.",
     "pace": "{{name}} {{pct}} used ({{days}} days left)",
     "gained24h": "{{pct}} in 24 h",
     "projected": "{{pct}} at reset if the last 24 h repeat",

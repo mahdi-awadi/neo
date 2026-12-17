@@ -796,3 +796,30 @@ test("T28: POST /api/loop/observe is admin-gated and flips the observe override"
   expect(await (await post("/api/loop/observe", { name: "nope", on: false })).json()).toMatchObject({ ok: false });
   expect((await post("/api/loop/observe", { on: false })).status).toBe(400);
 });
+
+test("Usage reserve is authenticated, bounded, live and durable", async () => {
+  const a = app();
+  const cookie = cookieFrom(await a.instance.fetch(new Request(loginUrl(555))));
+  const save = (percent: unknown, headers: HeadersInit = a.h(cookie)) =>
+    a.instance.fetch(new Request("http://neo.test/api/usage/reserve", {
+      method: "POST", headers, body: JSON.stringify({ percent }),
+    }));
+  const state = async () => (await a.instance.fetch(new Request("http://neo.test/api/state", { headers: { cookie } }))).json() as Promise<{ reservePercent: number }>;
+  expect((await state()).reservePercent).toBe(20);
+  expect((await save(35, {})).status).toBe(401);
+  expect((await save(35, { cookie, "content-type": "application/json" })).status).toBe(403);
+  for (const bad of [0, 100, -1, 1.5, "25", null, undefined]) expect((await save(bad)).status).toBe(400);
+  expect(a.cfg.subscriptionInteractiveReservePct).toBe(0.2);
+  for (const percent of [1, 99, 35]) {
+    expect((await save(percent)).status).toBe(200);
+    expect(a.cfg.subscriptionInteractiveReservePct).toBe(percent / 100);
+    expect((await state()).reservePercent).toBe(percent);
+  }
+  const fresh = cfg();
+  const { restoreInteractiveReserve } = await import("../src/engine/interactive-reserve");
+  restoreInteractiveReserve(fresh, a.ledger);
+  expect(fresh.subscriptionInteractiveReservePct).toBe(0.35);
+  a.ledger.setMeta = () => { throw new Error("storage unavailable"); };
+  expect((await save(10)).status).toBe(503);
+  expect(a.cfg.subscriptionInteractiveReservePct).toBe(0.35);
+});

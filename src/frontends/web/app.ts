@@ -255,6 +255,10 @@ function renderAll(): void {
   renderRunning(); // clock-dependent ages: always
   renderTodos(); // clock-dependent ("running 4m"): always
   if (changed("loops", S.loops)) renderLoops();
+  if (Number.isFinite(S.reservePercent)) {
+    $("reserve-form").hidden = false;
+    if (!reserveEdited) reserveInput.value = String(S.reservePercent);
+  }
   if (changed("usage", [S.usage, S.spend ?? null])) renderUsage();
   if (changed("recent", [S.recent, S.contextEvents])) renderRecent();
 }
@@ -612,8 +616,21 @@ function submitLoop(btn: Element | null): void {
   });
 }
 
+const reserveInput = $("reserve-percent") as HTMLInputElement;
+let reserveEdited = false;
+reserveInput.oninput = () => { reserveEdited = true; };
+($("reserve-form") as HTMLFormElement).onsubmit = async (ev) => {
+  ev.preventDefault();
+  const percent = reserveInput.valueAsNumber;
+  const result = await act($("reserve-save"), "/api/usage/reserve", { percent }, tx("usage.reserveSaved"));
+  if (result.ok) {
+    if (reserveInput.valueAsNumber === percent) reserveEdited = false;
+    await loadState();
+  }
+};
+
 function renderUsage(): void {
-  const v = $("vusage");
+  const v = $("usage-details");
   const u = S.usage;
   let h = spendCardsHtml(S.spend, u?.rateLimits ?? [], FMT, fmt, root.lang);
   $("ftl").textContent = paceFooter(S.spend, FMT) || tx("usage.title");

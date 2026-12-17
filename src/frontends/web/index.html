@@ -575,7 +575,18 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
   </div>
   <div class="view" id="vtodos"></div>
   <div class="view" id="vloops"></div>
-  <div class="view" id="vusage"></div>
+  <div class="view" id="vusage">
+   <form class="card" id="reserve-form" hidden>
+    <h3><label for="reserve-percent" data-i18n="usage.reserveLabel"></label></h3>
+    <div class="hsearch">
+     <input id="reserve-percent" type="number" dir="ltr" min="1" max="99" step="1" required aria-describedby="reserve-help">
+     <span>%</span>
+     <button class="run" id="reserve-save" type="submit" data-i18n="usage.reserveSave"></button>
+    </div>
+    <p class="ls" id="reserve-help" data-i18n="usage.reserveHelp"></p>
+   </form>
+   <div id="usage-details"></div>
+  </div>
   <div class="view" id="vrecent"></div>
   <div class="view" id="vinbox"></div>
  </main>

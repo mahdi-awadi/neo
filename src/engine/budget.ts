@@ -203,7 +203,7 @@ export function soloWindowHold(o: SoloPolicy & WorkTarget & {
 export function createLedgerMeter(o: {
   costUsdIn: (since: number, until: number) => number;
   windowBudgetUsd: number;
-  reservePct: number;
+  reservePct: number | (() => number);
   windowMs: number;
   guard: () => WindowGuardSetting;
   limits: () => RateLimitInfo[];
@@ -220,18 +220,29 @@ export function createLedgerMeter(o: {
   bookingFailing?: () => boolean;
   now?: () => number;
 }): LedgerMeter {
-  const available = o.windowBudgetUsd * (1 - o.reservePct);
   const clock = o.now ?? Date.now;
-  const lineShare = 1 - o.reservePct;
   const reported = new Set<string>();
   let failing = false;
 
-  /** USD in the window; when the journal cannot be read, the allowance (fail closed: nothing left). */
-  function read(now: number): { usd: number; failed: boolean } {
+  /** Reserve the whole window if the live setting is unavailable or invalid. */
+  function reservePct(): number {
+    try {
+      const value = typeof o.reservePct === "function" ? o.reservePct() : o.reservePct;
+      return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  function allowance(reserve = reservePct()): number {
+    return o.windowBudgetUsd * (1 - reserve);
+  }
+
+  function read(now: number): number | undefined {
     try {
       const usd = o.costUsdIn(now - o.windowMs, now);
       failing = false;
-      return { usd, failed: false };
+      return usd;
     } catch (e) {
       if (!failing) {
         failing = true;
@@ -241,7 +252,7 @@ export function createLedgerMeter(o: {
           // reporting must never break the guard
         }
       }
-      return { usd: available, failed: true };
+      return undefined;
     }
   }
 
@@ -255,12 +266,12 @@ export function createLedgerMeter(o: {
     }
   }
 
-  function windowHold(now: number, work?: WorkTarget): Hold | undefined {
+  function windowHold(now: number, reserve: number, work?: WorkTarget): Hold | undefined {
     if (o.solo) {
       try {
         const profile = o.solo();
         if (profile) return soloWindowHold({
-          ...profile, model: work?.model, now, limits: o.limits(), reservePct: o.reservePct, workClass: "background",
+          ...profile, model: work?.model, now, limits: o.limits(), reservePct: reserve, workClass: "background",
         });
       } catch {
         return { kind: "solo", reason: "unknown" };
@@ -274,7 +285,7 @@ export function createLedgerMeter(o: {
       if (l.resetsAt * 1000 <= now) continue;
       if (!windowAppliesTo(l.rateLimitType, work)) continue;
       const share = utilizationShare(l.utilization);
-      if (share < lineShare) continue;
+      if (share < 1 - reserve) continue;
       if (!worst || share > worst.share) worst = { kind: "window", type: l.rateLimitType, share, resetsAt: l.resetsAt };
     }
     if (!worst) return undefined;
@@ -348,17 +359,22 @@ export function createLedgerMeter(o: {
   }
 
   function hold(now: number = clock(), work?: WorkTarget): Hold | undefined {
-    const { usd, failed } = read(now);
-    if (failed) return { kind: "journal", failure: "read" };
+    const usd = read(now);
+    if (usd === undefined) return { kind: "journal", failure: "read" };
     if (safely(o.bookingFailing)) return { kind: "journal", failure: "write" };
-    if (usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
-    return windowHold(now, work) ?? paceHold(now, work);
+    const reserve = reservePct();
+    const available = allowance(reserve);
+    if (reserve === 1 || usd >= available) return { kind: "budget", spentUsd: usd, allowanceUsd: available };
+    return windowHold(now, reserve, work) ?? paceHold(now, work);
   }
 
   return {
-    spent: (now = clock()) => read(now).usd,
-    allowance: () => available,
-    remaining: (now = clock()) => Math.max(0, available - read(now).usd),
+    spent: (now = clock()) => read(now) ?? allowance(),
+    allowance: () => allowance(),
+    remaining: (now = clock()) => {
+      const usd = read(now);
+      return usd === undefined ? 0 : Math.max(0, allowance() - usd);
+    },
     hold,
     shouldThrottleBackground: (now = clock(), work) => hold(now, work) !== undefined,
   };

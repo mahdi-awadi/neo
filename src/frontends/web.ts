@@ -12,6 +12,7 @@ import type { PrWiring } from "../engine/attention-actions";
 import { inboxStamp, parseCardAction, type Outcome } from "../engine/card-actions";
 import { resultText, translator } from "../engine/card-text";
 import EN from "./web/locales/en/console.json";
+import { saveInteractiveReserve } from "../engine/interactive-reserve";
 import type { DeployRow, Ledger } from "../engine/ledger";
 import type { CardAction as DeployCardAction, DeployRunner } from "../engine/deploy-runner";
 import { cardView } from "../engine/deploy-card";
@@ -687,7 +688,16 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // MUST be uncacheable: Cloudflare was caching this GET (max-age=14400) and serving the
       // dashboard a stale, empty snapshot — projects never appeared even while live. The client
       // also appends a cache-buster query. (Telegram /list was unaffected — it bypasses the web.)
-      return Response.json(channel.state(), { headers: { "cache-control": "no-store, must-revalidate" } });
+      const reservePercent = Math.round(deps.engine.cfg.subscriptionInteractiveReservePct * 100);
+      return Response.json({ ...channel.state(), reservePercent }, { headers: { "cache-control": "no-store, must-revalidate" } });
+    }
+
+    if (req.method === "POST" && path === "/api/usage/reserve") {
+      const body = await req.json().catch(() => null) as { percent?: unknown } | null;
+      if (!deps.admin.isAdmin(uid0) || deps.sessions.verify(token, now()) !== uid0) return refuse(req, path, 403, "not_admin");
+      const result = saveInteractiveReserve(deps.engine.cfg, deps.engine.ledger, body?.percent);
+      const status = result === "saved" ? 200 : result === "invalid" ? 400 : 503;
+      return Response.json({ ok: result === "saved" }, { status, ...NO_STORE });
     }
 
     if (req.method === "POST" && path === "/api/sdk") {

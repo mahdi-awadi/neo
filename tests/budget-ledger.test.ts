@@ -74,6 +74,70 @@ describe("ledger meter: spent and allowance (A.9)", () => {
   });
 });
 
+describe("ledger meter: live interactive reserve", () => {
+  test("changing the reserve updates allowance, remaining and dollar holds immediately", () => {
+    let reserve = 0.2;
+    const m = make({ reservePct: () => reserve, costUsdIn: () => 6 });
+    expect(m.allowance()).toBe(8);
+    expect(m.remaining(NOW)).toBe(2);
+    expect(m.hold(NOW)).toBeUndefined();
+    reserve = 0.5;
+    expect(m.allowance()).toBe(5);
+    expect(m.remaining(NOW)).toBe(0);
+    expect(m.hold(NOW)).toEqual({ kind: "budget", spentUsd: 6, allowanceUsd: 5 });
+    reserve = 0;
+    expect(m.remaining(NOW)).toBe(4);
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+  });
+
+  for (const solo of [false, true]) {
+    test(`${solo ? "Solo" : "enforced"} windows use one current reserve per check`, () => {
+      let reserve = 0.2;
+      let calls = 0;
+      const m = make({
+        reservePct: () => { calls++; return reserve; },
+        guard: () => solo ? "off" : "enforce",
+        solo: () => solo ? { provider: "subscription", maxSampleAgeMs: HOUR } : undefined,
+        limits: () => ["five_hour", "seven_day"].map((rateLimitType) => ({
+          rateLimitType, utilization: 0.75, resetsAt: FUTURE_S, sampledAt: NOW,
+        })),
+      });
+      expect(m.hold(NOW)).toBeUndefined();
+      reserve = 0.25;
+      expect(m.hold(NOW)).toMatchObject({ kind: "window", share: 0.75 });
+      reserve = 0.2;
+      expect(m.shouldThrottleBackground(NOW)).toBe(false);
+      expect(calls).toBe(3);
+    });
+  }
+
+  test("invalid or throwing getters reserve everything until recovery", () => {
+    let reserve: number | undefined;
+    const m = make({ reservePct: () => {
+      if (reserve === undefined) throw new Error("config unavailable");
+      return reserve;
+    } });
+    for (reserve of [undefined, NaN, Infinity, -0.1, 1.1, 1]) {
+      expect(m.allowance()).toBe(0);
+      expect(m.remaining(NOW)).toBe(0);
+      expect(m.shouldThrottleBackground(NOW)).toBe(true);
+      expect(heldByReserve("interactive", m, NOW)).toBe(false);
+    }
+    reserve = 0.2;
+    expect(m.shouldThrottleBackground(NOW)).toBe(false);
+  });
+
+  test("a failed journal read falls back to the current allowance", () => {
+    let reserve = 0.2;
+    const m = make({ reservePct: () => reserve, costUsdIn: () => { throw new Error("offline"); } });
+    expect(m.spent(NOW)).toBe(8);
+    reserve = 0.5;
+    expect(m.spent(NOW)).toBe(5);
+    expect(m.remaining(NOW)).toBe(0);
+    expect(m.hold(NOW)).toEqual({ kind: "journal", failure: "read" });
+  });
+});
+
 describe("ledger meter: booking failures (review 18)", () => {
   test("a journal that cannot be booked holds background work, never interactive; a recovery lifts it", () => {
     let failing = true;

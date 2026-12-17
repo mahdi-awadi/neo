@@ -6,6 +6,7 @@ import { bootReason, noteShutdown } from "./engine/boot-reason";
 import { bootLaunchAdmission } from "./engine/launch-admission";
 import { configureSoloWorkers, soloDeniedKeys } from "./engine/solo-worker";
 import { createWorkerSdkSelection } from "./engine/sdk-choice";
+import { restoreInteractiveReserve } from "./engine/interactive-reserve";
 import { configureClaudeAuth } from "./engine/claude-auth";
 import { inboxSecretOf } from "./engine/bearer";
 import { createToolNotices, DEFAULT_TOOL_CONTROL_CFG } from "./engine/tool-control";
@@ -179,6 +180,7 @@ async function main(): Promise<void> {
   const ledger = openLedger(LEDGER_PATH, { routeKeep: cfg.routeKeep, eventsKeep: cfg.eventsKeep, decisionsKeep: cfg.decisionsKeep, toolActionsKeep: cfg.toolActionsKeep, busyTimeoutMs });
   configureNativeHandoffs(ledger);
   createWorkerSdkSelection(cfg, ledger); // restore the operator's last selected SDK before wiring workers
+  restoreInteractiveReserve(cfg, ledger);
   configureClaudeAuth(cfg.claudeAuth);
   configureSoloWorkers({ cfg, limits: () => usage.rateLimits(), noteRateLimit: info => usage.noteRateLimit(info) });
   // A dispatch the previous daemon started but never finished (reload or crash) is reported to the

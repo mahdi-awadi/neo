@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import type { WorkerSdkState } from "../src/engine/sdk-choice";
-import { startSoloDemo } from "../tools/console-demo/demo";
+import { startConsoleDemo, startSoloDemo } from "../tools/console-demo/demo";
 
 const exe = chromium.executablePath();
 const shots = process.env.NEO_SHOTS_DIR;
@@ -183,3 +183,33 @@ test("manual CLI selects ten localized projects, stays on loopback and removes t
     expect(() => serveDemo(invalid)).toThrow(/Usage/);
   }
 });
+
+test.skipIf(!existsSync(exe))("Usage defaults to English and saves the interactive reserve across languages", async () => {
+  const demo = startConsoleDemo();
+  const page = await browser.newPage({ ...sizes.phone, locale: "ar", serviceWorkers: "block" });
+  page.setDefaultTimeout(8_000);
+  try {
+    await page.goto(demo.loginUrl);
+    const usage = page.locator('.tab[data-v="usage"]');
+    await usage.click();
+    const input = page.locator("#reserve-percent");
+    await input.waitFor();
+    expect(await page.locator('label[for="reserve-percent"]').textContent()).toBe("Interactive reserve");
+    expect(await input.inputValue()).toBe("20");
+    await input.fill("100");
+    expect(await input.evaluate((el: HTMLInputElement) => el.checkValidity())).toBe(false);
+    await input.fill("35");
+    const saved = page.waitForResponse(r => r.url().endsWith("/api/usage/reserve"));
+    await page.locator("#reserve-save").click();
+    expect((await saved).ok()).toBe(true);
+    await page.evaluate(() => { document.cookie = "neo_lang=ar; path=/"; });
+    await page.reload();
+    await usage.click();
+    await input.waitFor();
+    expect(await page.locator("html").getAttribute("lang")).toBe("ar");
+    expect(await input.inputValue()).toBe("35");
+  } finally {
+    await page.close();
+    demo.stop();
+  }
+}, 30_000);
