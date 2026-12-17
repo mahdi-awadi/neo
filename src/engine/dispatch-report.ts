@@ -10,7 +10,7 @@
 //     Whatever is still pending rides along with the next delivery, or is prepended to the
 //     operator's next message to the company (pipeline.ts).
 import { splitCommands } from "./bash-walk";
-import { git, uncommittedFrom } from "./git-read";
+import { git, uncommittedFrom, type GitRunner } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import { checkSignature, firstErrorLine } from "./verify";
@@ -50,11 +50,27 @@ export { git } from "./git-read";
  *  undefined = not under version control: not a repo, a folder its repo ignores (a desk under the
  *  gitignored /home/neo/agent, ADR-0048), or git failed. */
 export function uncommittedIn(folder: string): string[] | undefined {
+  const state = gitState(folder);
+  return state.kind === "repo" ? state.files : undefined;
+}
+
+/** What git says about a folder (ADR-0128): `repo` (with its uncommitted paths, `[]` = clean), `unversioned`
+ *  (not a repo, or a folder its repo ignores: nothing to commit, so nothing can be lost) or `unreadable`
+ *  (git did not run or failed: unknown, so callers fail closed). `run` is the seam tests inject. */
+export type GitState = { kind: "repo"; files: string[] } | { kind: "unversioned" } | { kind: "unreadable" };
+
+export function gitState(folder: string, run: GitRunner = git): GitState {
+  const inside = run(folder, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside === undefined) {
+    // rev-parse also fails outside a repo. `git --version` succeeds wherever git runs and the folder exists.
+    return run(folder, ["--version"]) !== undefined ? { kind: "unversioned" } : { kind: "unreadable" };
+  }
+  if (inside.trim() !== "true") return { kind: "unversioned" };
   // check-ignore exits 0 (git returns "") when the folder is ignored; 1 (undefined) when it is not.
-  if (git(folder, ["check-ignore", "-q", "."]) !== undefined) return undefined;
-  const out = git(folder, ["status", "--porcelain", "--untracked-files=all"]);
-  if (out === undefined) return undefined;
-  return uncommittedFrom(out, git(folder, ["rev-parse", "--show-prefix"])?.trim() ?? "");
+  if (run(folder, ["check-ignore", "-q", "."]) !== undefined) return { kind: "unversioned" };
+  const out = run(folder, ["status", "--porcelain", "--untracked-files=all"]);
+  if (out === undefined) return { kind: "unreadable" };
+  return { kind: "repo", files: uncommittedFrom(out, run(folder, ["rev-parse", "--show-prefix"])?.trim() ?? "") };
 }
 
 /** Branch, HEAD (`<sha> <subject>`) and uncommitted paths, read from git — the facts a handoff note

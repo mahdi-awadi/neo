@@ -81,7 +81,7 @@ import { engineTimeouts, stopHookTimeoutS } from "./limits";
 import { runOrder, startOrder, type RunDeps, type RunResult, type RunTokens } from "./session-runner";
 import { createHash } from "node:crypto";
 import {
-  uncommittedIn,
+  gitState,
   dispatchResultText,
   formatStopPoint,
   lastCommitIn,
@@ -1154,13 +1154,16 @@ export async function dispatchToProject(
           hooks.onRefused?.("worker_transition");
           return "Not started: legacy large context requires verified continuity.";
         }
-        const dirty = uncommittedIn(folder);
+        // `unversioned` (git ignores the folder or it is no repo) has nothing to lose: safe, no file list (ADR-0128).
+        // `unreadable` (git failed) stays unsafe, fail closed.
+        const gs = gitState(folder);
+        const gitReadable = gs.kind !== "unreadable";
         // The old session is idle here (a running one waits as "active"), so no later boundary will come: a dirty
         // tree must not hold the todo for ever (eticket-v3 #1423, prod-ops #1420, 2026-11-18). Git must be readable;
         // the handoff note lists the uncommitted files for the next worker (ADR-0021 amendment).
         const transition = decideWorkerTransition({ previous, target: workerSelection(selectedRunDeps),
           measuredContextTokens: sig.contextTokens, active: wasRunning,
-          safe: dirty !== undefined, canResumeOldForHandoff: previous !== undefined });
+          safe: gitReadable, canResumeOldForHandoff: previous !== undefined });
         if (transition.kind === "wait" || (transition.kind === "handoff" && !deps.contextPolicy)) {
           if (transition.kind === "wait" && transition.reason === "active" && existing) deps.registry.getControl(existing.id)?.switchProvider?.();
           hooks.onRefused?.("worker_transition");
@@ -1172,7 +1175,7 @@ export async function dispatchToProject(
           ? decideContext(sig, deps.contextPolicy, effectiveCacheTtlMs(deps.ledger.listCacheObservations(deps.contextPolicy.cacheObsWindow ?? CACHE_OBS_WINDOW), deps.contextPolicy), { boundary: "resume" })
           : undefined;
         const absolute = checkpointDecision?.reason === "absolute-checkpoint";
-        if (absolute && (wasRunning || dirty === undefined || !previous)) {
+        if (absolute && (wasRunning || !gitReadable || !previous)) {
           hooks.onRefused?.("worker_transition");
           return "Not started: the absolute context checkpoint is waiting for a safe continuity note.";
         }
