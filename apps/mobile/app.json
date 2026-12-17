@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "Neo Companion",
+    "slug": "neo-companion",
+    "version": "0.1.0",
+    "scheme": "neo-companion",
+    "icon": "./assets/neo.png",
+    "platforms": ["ios", "android"],
+    "backgroundColor": "#080b10",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "dev.neo.companion",
+      "supportsTablet": true,
+      "infoPlist": { "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": false } }
+    },
+    "android": {
+      "package": "dev.neo.companion",
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.RECORD_AUDIO", "android.permission.SYSTEM_ALERT_WINDOW"]
+    },
+    "plugins": [
+      ["expo-localization", { "supportedLocales": ["en", "ar"], "supportsRTL": true }],
+      ["expo-secure-store", { "configureAndroidBackup": true, "faceIDPermission": false }],
+      ["expo-local-authentication", { "faceIDPermission": "Authenticate to confirm your selected Neo answer." }]
+    ],
+    "locales": {
+      "ar": "./src/locales/ar/native.json",
+      "en": "./src/locales/en/native.json"
+    },
+    "updates": { "enabled": false }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "brand": "Neo",
+  "language": "العربية",
+  "private": "Open Neo to continue.",
+  "protection": "Screen protection is unavailable. Use the web console.",
+  "status": {
+    "online": "Connected",
+    "offline": "Offline",
+    "readonly": "Read only",
+    "loading": "Checking…",
+    "sync": "Checked {{time}}",
+    "expires": "Session ends at {{time}}"
+  },
+  "pair": {
+    "title": "Pair your phone",
+    "description": "In Neo’s workspace on your computer, choose a project and select Pair phone.",
+    "server": "Neo server URL",
+    "example": "https://neo.example.com",
+    "code": "Pairing code",
+    "hint": "Use your own HTTPS server. Enter the 24-character code within 90 seconds.",
+    "submit": "Pair device",
+    "scope": "One project at a time. Sessions last up to 15 minutes."
+  },
+  "project": {
+    "evidence": "Project evidence",
+    "health": { "ok": "Healthy", "attention": "Needs attention", "down": "Down", "unknown": "Unknown" },
+    "passed": "Passed",
+    "failed": "Failed",
+    "queued": "Queued",
+    "revision": "Revision",
+    "unavailable": "Unavailable",
+    "clients": "Clients",
+    "inbox": "Questions",
+    "empty": "No questions are waiting for you.",
+    "refresh": "Refresh",
+    "disconnect": "Disconnect",
+    "forget": "Remove from phone",
+    "answer": "Review answer {{option}}",
+    "hint": "Opens a review screen. Nothing is sent yet.",
+    "scope": "Only routine questions appear here. Review sensitive requests on your computer."
+  },
+  "review": {
+    "title": "Review your answer",
+    "target": "Project",
+    "question": "Question",
+    "selected": "Your answer",
+    "scope": "Answer only",
+    "explanation": "This records your choice. It grants no access to change code, publish or deploy.",
+    "risk": "The phone shows check totals. Inspect the diff and individual failures in the web console.",
+    "expires": "Confirm by {{time}}",
+    "submit": "Authenticate and send",
+    "cancel": "Cancel",
+    "auth": "Confirm your answer in Neo"
+  },
+  "notice": {
+    "offline": "Offline. Answers are disabled and will never queue.",
+    "expired": "Session expired or revoked. Pair again to continue.",
+    "invalidPair": "Check the server address and use a fresh pairing code.",
+    "stale": "The question changed or expired. Refresh to review the latest version.",
+    "auth": "Authentication did not complete. Review your answer again or use the web console.",
+    "storage": "Secure storage is unavailable. Revoke this device in the web console.",
+    "unavailable": "Neo could not verify the latest data. Check the connection and refresh.",
+    "unknownResult": "Delivery is uncertain. Refresh or check the web console before answering again.",
+    "sent": "Answer recorded.",
+    "removed": "Removed from this phone. Revoke the session on your computer.",
+    "disconnected": "Device disconnected."
+  }
+}

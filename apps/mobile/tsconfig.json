@@ -1,0 +1,10 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "allowImportingTsExtensions": true,
+    "types": ["jest", "node"]
+  },
+  "include": ["index.ts", "App.tsx", "src", "checks/*.screen.tsx", "checks/*.check.mts"]
+}

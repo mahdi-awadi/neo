@@ -1,0 +1,64 @@
+import { render, screen, fireEvent } from "@testing-library/react-native";
+import { I18nextProvider } from "react-i18next";
+import { CompanionScreen } from "../src/CompanionScreen";
+import { language } from "../src/language";
+import type { Phone, Screen } from "../src/phone";
+
+const item = { id: "fixture", stamp: "a".repeat(64), question: "Which branch?", options: ["Sandbox", "Default"] };
+const project = { name: "library", health: "ok" as const, queued: 2, passed: 8, failed: 1, clients: ["web"], revision: "a".repeat(40) };
+const screenData: Screen = {
+  paired: true, fresh: true, online: true, busy: false, review: null, notice: null, syncedAt: 1,
+  inbox: { v: 1, expiresAt: Date.now() + 60_000, decisions: [item], project },
+};
+const phone = { review: jest.fn(), confirm: jest.fn(), pair: jest.fn(), disconnect: jest.fn(), cancel: jest.fn(), refresh: jest.fn() };
+afterEach(() => jest.clearAllMocks());
+
+function ui(locale: "en" | "ar", state: Screen, active = true) {
+  return <I18nextProvider i18n={language(locale)}>
+    <CompanionScreen active={active} phone={phone as unknown as Phone} state={state} now={Date.now()} />
+  </I18nextProvider>;
+}
+
+for (const locale of ["en", "ar"] as const) {
+  const ar = locale === "ar";
+  test(locale + " pairs from labeled fields with a masked one-time code", async () => {
+    await render(ui(locale, { ...screenData, paired: false, inbox: null }));
+    const code = screen.getByLabelText(ar ? "رمز الاقتران" : "Pairing code");
+    expect(code.props.secureTextEntry).toBe(true);
+    expect(screen.getByLabelText(ar ? "عنوان خادم نيو" : "Neo server URL")).toBeTruthy();
+    expect(screen.getByRole("button", { name: ar ? "اقتران" : "Pair device" })).toBeDisabled();
+  });
+
+  test(locale + " has the right direction, accessible labels and no one-tap submission", async () => {
+    const { rerender } = await render(ui(locale, screenData));
+    expect(screen.getByTestId("direction")).toHaveStyle({ direction: ar ? "rtl" : "ltr" });
+    expect(screen.getByText(project.revision)).toBeTruthy();
+    const review = screen.getByRole("button", { name: /Sandbox/ });
+    await fireEvent.press(review);
+    expect(phone.review).toHaveBeenCalledWith(item, 0);
+    expect(phone.confirm).not.toHaveBeenCalled();
+    const next = { ...screenData, review: { project: project.name, revision: project.revision,
+      question: item.question, answer: "Sandbox", failed: 1, expiresAt: Date.now() + 40_000 } };
+    await rerender(ui(locale, next));
+    expect(screen.getByText("Sandbox")).toBeTruthy();
+    expect(screen.getByText(ar ? "إجابة فقط" : "Answer only")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: ar ? "تحقق وأرسل" : "Authenticate and send" }));
+    expect(phone.confirm).toHaveBeenCalledTimes(1);
+    await rerender(ui(locale, next, false));
+    expect(screen.queryByText("Which branch?")).toBeNull();
+    expect(screen.queryByText("Sandbox")).toBeNull();
+  });
+
+  test(locale + " disables every answer when offline while retaining evidence", async () => {
+    await render(ui(locale, { ...screenData, online: false, fresh: false }));
+    expect(screen.getByText(project.revision)).toBeTruthy();
+    for (const option of item.options) expect(screen.getByRole("button", { name: new RegExp(option) })).toBeDisabled();
+  });
+}
+
+test("a stale view cannot reveal the expired project before credentials finish clearing", async () => {
+  const inbox = { ...screenData.inbox!, expiresAt: Date.now() - 1 };
+  await render(ui("en", { ...screenData, inbox }));
+  expect(screen.queryByText(project.name)).toBeNull();
+  expect(screen.queryByText(item.question)).toBeNull();
+});
