@@ -27,6 +27,15 @@ export interface Share {
   files: File[];
 }
 
+function isMeta(value: unknown): value is Meta {
+  if (!value || typeof value !== "object") return false;
+  const { at, title, text, url, files } = value as Partial<Meta>;
+  return Number.isFinite(at) && typeof title === "string" && typeof text === "string" &&
+    typeof url === "string" && Array.isArray(files) &&
+    files.every(f => f !== null && typeof f === "object" &&
+      typeof f.name === "string" && typeof f.type === "string");
+}
+
 const field = (form: FormData, k: string): string => {
   const v = form.get(k);
   return typeof v === "string" ? v : "";
@@ -63,9 +72,15 @@ export function takeShare(caches: CacheStorage, now: number): Promise<Share | nu
     if (!(await caches.has(SHARE_CACHE))) return null;
     const cache = await caches.open(SHARE_CACHE);
     const hit = await cache.match(META);
-    if (!hit || !(await cache.delete(META))) return null;
+    if (!hit) {
+      await caches.delete(SHARE_CACHE);
+      return null;
+    }
+    // Only the reader that claims the metadata owns cleanup.
+    if (!(await cache.delete(META))) return null;
     try {
-      const meta = (await hit.json()) as Meta;
+      const meta: unknown = await hit.json().catch(() => null);
+      if (!isMeta(meta)) return null;
       const age = now - meta.at;
       if (!(age >= 0 && age <= SHARE_TTL_MS)) return null;
       const files: File[] = [];

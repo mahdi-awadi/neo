@@ -139,9 +139,54 @@ test("a share that cannot be read falls back to the unsupported note, never a bl
 
 test("two console tabs cannot both retrieve the same share", async () => {
   const { caches } = fakeCaches();
-  await stashShare(caches, form({ text: "once" }), 1);
+  await stashShare(caches, form({ text: "once", files: png() }), 1);
   const tabs = await Promise.all([takeShare(caches, 2), takeShare(caches, 2)]);
   expect(tabs.filter(Boolean)).toHaveLength(1);
+  expect(tabs.find(Boolean)?.files[0]?.name).toBe("photo 1.png");
+  expect(await caches.has(SHARE_CACHE)).toBe(false);
+});
+
+const validMeta = { at: 1, title: "", text: "shared", url: "", files: [{ name: "photo 1.png", type: "image/png" }] };
+for (const [damage, body] of Object.entries({
+  missing: undefined,
+  "malformed JSON": "{",
+  "null metadata": "null",
+  "string timestamp": JSON.stringify({ ...validMeta, at: "1" }),
+  "null timestamp": JSON.stringify({ ...validMeta, at: null }),
+  "invalid title": JSON.stringify({ ...validMeta, title: false }),
+  "invalid text": JSON.stringify({ ...validMeta, text: 42 }),
+  "invalid url": JSON.stringify({ ...validMeta, url: null }),
+  "invalid file list": JSON.stringify({ ...validMeta, files: {} }),
+  "null descriptor": JSON.stringify({ ...validMeta, files: [null] }),
+  "invalid name": JSON.stringify({ ...validMeta, files: [{ name: 7, type: "" }] }),
+  "missing type": JSON.stringify({ ...validMeta, files: [{ name: "photo.png" }] }),
+})) {
+  test(`damaged share metadata (${damage}) discards the entire cache`, async () => {
+    const { caches } = fakeCaches();
+    await stashShare(caches, form({ files: png() }), 1);
+    const cache = await caches.open(SHARE_CACHE);
+    const meta = "https://share.invalid/meta";
+    if (body === undefined) await cache.delete(meta);
+    else await cache.put(meta, new Response(body));
+    expect(await takeShare(caches, 2)).toBeNull();
+    expect(await caches.has(SHARE_CACHE)).toBe(false);
+  });
+}
+
+test("a failed metadata write removes files already stored and propagates the error", async () => {
+  const { caches } = fakeCaches();
+  const open = caches.open;
+  caches.open = async (name) => {
+    const cache = await open(name);
+    const put = cache.put;
+    cache.put = async (key, response) => {
+      if (key === "https://share.invalid/meta") throw new Error("quota exceeded");
+      await put(key, response);
+    };
+    return cache;
+  };
+  await expect(stashShare(caches, form({ files: png() }), 1)).rejects.toThrow("quota exceeded");
+  expect(await caches.has(SHARE_CACHE)).toBe(false);
 });
 
 test("incomplete shares are cleared without presenting partial content", async () => {
