@@ -163,10 +163,14 @@ test.skipIf(!run)(
     const { id, verdict } = await demo.escalate(REASON);
     const page = await open("en", DESKTOP);
     const sheet = await openApproval(page, id);
-    // A synchronous click in the page, so the Telegram tap lands while the request is in flight (a real click would retry on the redrawn sheet).
+    // Wait for the browser to actually send the POST. Starting a locator lookup
+    // concurrently with the tap lets Telegram remove the button before the click.
+    const pending = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === "/api/card-action");
     const click = sheet.locator(".acts button", { hasText: "Deny" }).evaluate((b) => (b as HTMLButtonElement).click());
+    const request = await pending;
     const tap = demo.answerOnTelegram({ kind: "escalation", id, verdict: "allow" });
-    const [, tg] = await Promise.all([click, tap]);
+    const [, tg, web] = await Promise.all([click, tap, request.response()]);
+    expect(web?.status()).toBe(tg.outcome === "applied" ? 409 : 200);
     const row = demo.ledger.decisionById(id)!;
     expect(row.status).toBe("answered");
     // The row holds one winner and the call got exactly that verdict.

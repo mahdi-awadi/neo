@@ -1,0 +1,124 @@
+import { expect, test } from "bun:test";
+import { manifestHash } from "../src/engine/deploy-manifest";
+import type { DeployManifest } from "../src/engine/deploy-types";
+import { revision, workspaceFixture } from "./workspace-fixture";
+
+test("workspace pages and assets require the feature flag and a current admin session", async () => {
+  for (const enabled of [false, true]) {
+    const f = workspaceFixture("en", enabled);
+    try {
+      expect((await (await f.request("/")).text()).includes('href="/workspace"')).toBe(enabled);
+      if (enabled) expect(await (await f.request("/", { cookie: "neo_session=" + f.token + "; neo_lang=ar" })).text()).toContain(">مساحة العمل</a>");
+      for (const path of ["/workspace", "/workspace/app.js", "/workspace/style.css", "/api/workspace"]) {
+        expect((await f.request(path, { cookie: "" })).status).toBe(401);
+        const stranger = f.deps.sessions.issue(991, Math.floor(f.now / 1000));
+        expect((await f.request(path, { cookie: "neo_session=" + stranger })).status).toBe(403);
+        const res = await f.request(path);
+        expect(res.status).toBe(enabled ? 200 : 404);
+        if (enabled) expect(res.headers.get("cache-control")).toContain("no-store");
+      }
+      expect((await f.request("/api/workspace", {}, "POST")).status).toBe(403);
+      if (enabled) {
+        expect((await f.request("/api/workspace", { "sec-fetch-site": "same-site" })).status).toBe(403);
+        const page = await f.request("/workspace");
+        expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+        expect(await page.text()).toContain(f.deps.sessions.csrf(f.token));
+      }
+    } finally { f.stop(); }
+  }
+});
+
+test("latest exact revision, accepted API consumers and safe decision options are linked without private content", async () => {
+  const f = workspaceFixture();
+  try {
+    const res = await f.request("/api/workspace");
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).not.toContain("private raw");
+    expect(raw).not.toContain("internal-runner");
+    expect(raw).not.toContain(f.folder("shop-api"));
+    const result = JSON.parse(raw);
+    expect(result).toMatchObject({ version: 1, companion: false });
+    expect(result.projects).toHaveLength(10);
+    const api = result.projects.find((p: { name: string }) => p.name === "shop-api");
+    expect(api).toMatchObject({ product: "storefront", passed: 4, failed: 1, revision: revision("shop-api"), clients: ["shop-android", "shop-ios", "shop-web"] });
+    expect(api.decisions[0]).toMatchObject({ id: f.id, options: ["Keep both fields", "Defer the change"] });
+    expect(api.impacts).toContainEqual(expect.objectContaining({ client: "shop-ios", api: "checkout", result: "fail" }));
+    expect(api.tests).toContainEqual(expect.objectContaining({ name: "Legacy price field", ok: false }));
+  } finally { f.stop(); }
+});
+
+test("never borrow evidence from another order, revision, project, private card or old contract", async () => {
+  const f = workspaceFixture();
+  try {
+    f.ledger.setOrderEnd("shop-api", { verdict: "failed", headSha: revision("new"), verificationId: 2 });
+    f.ledger.openDecision({ project: "shop-api", folder: f.folder("shop-api"), question: "private customer", kind: "decision", tainted: true });
+    f.ledger.openDecision({ project: "shop-api", folder: f.folder("shop-api"), question: "password=shouldNeverAppear", kind: "decision" });
+    const raw = await (await f.request("/api/workspace")).text();
+    expect(raw).not.toMatch(/private customer|shouldNeverAppear/);
+    const api = JSON.parse(raw).projects.find((p: { name: string }) => p.name === "shop-api");
+    expect(api).toMatchObject({ revision: revision("new"), tests: [], failed: 0, passed: 0 });
+    expect(api.impacts.map((i: { result: string }) => i.result)).toEqual(["unknown", "unknown", "unknown"]);
+  } finally { f.stop(); }
+});
+
+test("deploy proof is tied to the manifest, pinned images, exact passing verification and selected environment", async () => {
+  const f = workspaceFixture();
+  try {
+    const project = "shop-web";
+    const sha = revision(project);
+    const images = { web: "private.example/web@sha256:" + "a".repeat(64) };
+    const manifest: DeployManifest = {
+      v: 1, kind: "deploy", project, env: "dev", host: "internal-dev", services: ["web"], images,
+      sha, migrations: [], compat: "none", backup: false, autoRollback: true, evidence: { verificationId: 2, policyHash: "policy" },
+      verify: { windows: 2, windowMs: 300000, sampleMs: 30000 }, prodConfigChanged: [], firstNeoDeploy: false, reason: "fixture",
+    };
+    const inserted = f.ledger.insertProposal({
+      manifest, manifestHash: manifestHash(manifest), project, folder: f.folder(project), env: "dev", host: manifest.host,
+      kind: "deploy", proposalKey: "fixture", sha, digests: images, migrationCompat: "none", breakGlass: false,
+      proposedBy: "operator", policyHash: "policy", evidenceId: 2,
+    }, f.now);
+    if (!("row" in inserted)) throw Error("expected new proposal");
+    const read = async (env = "dev") => {
+      const raw = await (await f.request("/api/workspace?environment=" + env)).text();
+      expect(raw).not.toMatch(/private.example|internal-dev/);
+      return JSON.parse(raw).projects.find((p: { name: string }) => p.name === project).deploy;
+    };
+    expect(await read()).toMatchObject({ pinned: true, verificationId: 2, sameRevision: true });
+    expect(await read("staging")).toBeUndefined();
+    f.ledger.transitionDeploy(inserted.row.id, ["checking"], "proposed", { evidenceId: 1, digests: { web: "mutable" } }, f.now + 1);
+    expect(await read()).toEqual(expect.objectContaining({ pinned: false }));
+    expect((await read()).verificationId).toBeUndefined();
+    f.ledger.transitionDeploy(inserted.row.id, ["proposed"], "approved", { manifestHash: "changed" }, f.now + 2);
+    expect(await read()).toBeUndefined();
+  } finally { f.stop(); }
+});
+
+test("equally named checkouts cannot share service reports, decisions or companion eligibility", async () => {
+  const f = workspaceFixture();
+  try {
+    f.ledger.recordOrder({ id: "other", folder: f.folder("other/shop-api"), source: "neo", task: "private", chatId: 1, createdAt: f.now });
+    const { projects, graph } = await (await f.request("/api/workspace")).json();
+    expect(projects.map((p: { name: string }) => p.name)).not.toContain("shop-api");
+    expect(graph).toBe("invalid");
+  } finally { f.stop(); }
+});
+
+test("both static browser bundles transfer fewer bytes with gzip, without compressing private pages", async () => {
+  const f = workspaceFixture("en", true);
+  try {
+    const headers = { "accept-encoding": "br, gzip, deflate" };
+    for (const path of ["/workspace/app.js", "/app.js"]) {
+      const plain = await (await f.request(path)).bytes();
+      const res = await f.request(path, headers);
+      expect(res.headers.get("vary")).toContain("Accept-Encoding");
+      expect(res.headers.get("content-encoding")).toBe("gzip");
+      const encoded = await res.bytes();
+      expect(encoded.length).toBeLessThan(plain.length / 2);
+      expect(Buffer.from(Bun.gunzipSync(encoded)).equals(Buffer.from(plain))).toBe(true);
+      expect((await f.request(path, { "accept-encoding": "br, gzip;q=0" })).headers.has("content-encoding")).toBe(false);
+      expect((await f.request(path, { ...headers, cookie:"" })).status).toBe(401);
+    }
+    for (const path of ["/workspace", "/", "/api/workspace"]) expect((await f.request(path, headers)).headers.has("content-encoding")).toBe(false);
+  } finally { f.stop(); }
+});

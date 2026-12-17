@@ -31,8 +31,8 @@ export function seedSolo(ledger: Ledger, work: string, now: number, lang: "en" |
     if (name === "P01" || name === "P02") {
       const first = name === "P01";
       const since = now - (first ? 26 : 2) * hour;
-      const question = first ? sample("#42 · Which layout should we use?", "ما التخطيط المناسب للطلب \u2066#42\u2069؟")
-        : sample("#42 · Which file format should we export?", "ما صيغة التصدير للطلب \u2066#42\u2069؟");
+      const question = first ? sample("#42 · Which layout should we use?", "ما التخطيط المناسب للطلب #42؟")
+        : sample("#42 · Which file format should we export?", "ما صيغة التصدير للطلب #42؟");
       const options = first ? [sample("List", "قائمة"), sample("Grid", "شبكة")] : ["CSV", "PDF"];
       // Project-only question. No folder is attached to a response, so nothing resumes.
       decisionId = ledger.openDecision({ kind: "decision", project: name, orderId, question, options }, since);

@@ -31,6 +31,8 @@ aside{width:300px;min-width:300px;background:linear-gradient(180deg,var(--panel)
 .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--glow);animation:pulse 2.4s infinite}
 .sub{font-family:var(--mono);font-size:9.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-top:7px}
 .sec{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--faint);padding:15px 18px 7px;display:flex;justify-content:space-between}
+.workspace-link{display:block;margin:0 16px;padding:10px;color:var(--accent);border:1px solid var(--accent-dim);border-radius:9px;text-align:center;text-decoration:none;font-size:13px;font-weight:600}
+.workspace-link:hover{background:var(--glow)}
 .np{padding:0 16px 8px}
 .np select,.np textarea{width:100%;background:var(--ink);border:1px solid var(--border);color:var(--fg);border-radius:9px;padding:9px 11px;font-size:12.5px;margin-bottom:7px;outline:none}
 .np select{font-family:var(--mono)}.np textarea{min-height:52px;font-family:var(--sans);line-height:1.45}
@@ -491,6 +493,7 @@ details.hk>summary{cursor:pointer;min-height:44px;display:flex;align-items:cente
         <circle cx="83" cy="29" r="11"/>
       </g>
       <circle cx="83" cy="29" r="3.6" style="fill:var(--accent)"/></svg><span class="vh">neo</span></div><div class="ver" id="ver" dir="ltr" hidden></div><div class="sub" data-i18n="brand.sub"></div></div>
+  %WORKSPACE_LINK%
   <div class="sec" data-i18n="newProject.section"></div>
   <div class="np">
    <select id="repo"></select>

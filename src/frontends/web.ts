@@ -49,6 +49,13 @@ import { BRAND, ICONS, iconType } from "./web/brand";
 import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
+import { createCompanion } from "../engine/companion";
+import { workspaceView } from "../engine/workspace";
+import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
+import { readServiceSummary } from "../engine/service-evidence";
+import { registryCfgOf } from "../engine/deploy-cfg";
+import { isDeployKeyPath } from "../engine/deploy-boot";
+import { acceptedCatalogsOf, createProjectRegistry } from "../engine/project-registry";
 
 const COOKIE = "neo_session";
 /** Over https the cookie is `__Host-` prefixed: the browser then refuses one set by a sibling or parent domain. */
@@ -62,6 +69,12 @@ const CARD_STATUS: Record<Outcome, 200 | 400 | 404 | 409 | 503> = { applied: 200
 const EN_TEXT = translator(EN);
 
 export interface WebAppDeps {
+  /** Separate opt-ins. Neither feature grants a general console session. */
+  workspaceEnabled?: boolean;
+  companionEnabled?: boolean;
+  companionReadOnly?: boolean;
+  serviceDirectory?: string;
+  workspaceConfig?: string;
   /** The daemon's one escalation desk (ADR-0102); absent → the channel keeps its own, for the console only. */
   desk?: import("../engine/escalation").EscalationDesk;
   /** The daemon's one action path (ADR-0102); absent → the channel keeps its own. */
@@ -137,6 +150,29 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     : undefined;
   const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
+  const workspace = deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1";
+  const devices = deps.companionEnabled ?? process.env.NEO_COMPANION === "1";
+  const settings = loadWorkspaceSettings(deps.workspaceConfig ?? process.env.NEO_WORKSPACE_CONFIG);
+  const registry = workspace || devices ? createProjectRegistry(registryCfgOf(deps.engine.cfg), {
+    workRoot: deps.engine.cfg.workRoot, isSecretPath: isDeployKeyPath, catalogs: () => acceptedCatalogsOf(deps.engine.ledger),
+  }) : undefined;
+  const view = (environment: Environment = "dev", includeServices = false, list = channel.projects()) => workspaceView({
+    ledger: deps.engine.ledger, registry: registry!, list, companion: devices, now: now() * 1000,
+    activeFolders: deps.engine.registry.list().map(s => s.order.folder),
+    ...settings,
+    ...(includeServices ? { services: (project: string) => readServiceSummary(deps.neoFolder ?? process.cwd(), project, now() * 1000, deps.serviceDirectory) } : {}),
+  }, environment);
+  const companion = devices ? createCompanion({
+    ledger: deps.engine.ledger, cards: channel.cards, admin: deps.admin, sessions: deps.sessions,
+    now: () => now() * 1000, projects: () => {
+      // Bind a grant to the checkout that produced this exact snapshot. Keep paths off the wire.
+      const list = channel.projects();
+      const folders = new Map(list.rows.map(r => [r.name, r.folder]));
+      return view("dev", false, list).projects.map(p => ({ ...p, folder: folders.get(p.name) ?? "" }));
+    },
+    readOnly: () => deps.companionReadOnly ?? process.env.NEO_COMPANION_READ_ONLY === "1",
+  }) : undefined;
+
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
   deps.engine.todo?.setCustomerLauncher(
@@ -171,6 +207,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     startLoop: (name) => channel.triggerLoop(name),
     record: (kind, data) => deps.engine.ledger.recordEvent(kind, { data }),
   };
+  const triggersFor = goalTriggers(triggerDeps, deps.engine.ledger, settings.goals);
 
   /** The session token: every cookie of the name is tried, so a planted one (a bad `%` value, a well-formed fake sorted
    *  first) cannot lock the operator out. The first that verifies wins; none = undefined. */
@@ -300,7 +337,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       // The console loads its bundle by content version (ADR-0023); a failed build still serves the page.
       const html = uid === undefined
         ? loginPage(deps.botUsername, lang)
-        : consolePage({ feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
+        : consolePage({ workspace, feedWindow: deps.engine.cfg.webFeedWindow, lang, csrf: deps.sessions.csrf(sessionToken(req)!), appJs: await consoleAppJsVersion().then((v) => `/app.js?v=${v}`, () => "/app.js") });
       // never cache: the login page embeds the bot username, and a stale copy (e.g. an old
       // bot handle behind Cloudflare/browser cache) silently breaks Telegram login.
       return new Response(html, {
@@ -380,7 +417,12 @@ export function createWebApp(deps: WebAppDeps): WebApp {
 
     // --- machine-to-machine: POST /hooks/<name> (plan v2 T.1, ADR-0118). Each trigger authenticates itself (GitHub
     //     HMAC or a hashed bearer token); off, unknown or wrong method = one 404. The payload is data only. ---
-    if (path.startsWith("/hooks/")) return handleTrigger(req, path.slice("/hooks/".length), triggerDeps);
+    if (path.startsWith("/hooks/")) {
+      const name = path.slice("/hooks/".length);
+      return handleTrigger(req, name, triggersFor(name));
+    }
+
+    if (path.startsWith("/companion/")) return companion?.device(req) ?? new Response(null, { status: 404 });
 
     // --- everything below requires a valid session of the admin, and a state change must prove it came from the
     //     console itself (ADR-0102, spec §7). The checks have no switch. ---
@@ -400,12 +442,26 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       }
     }
 
+    if (path.startsWith("/api/companion/")) return companion?.admin(req, uid0, token) ?? new Response(null, { status: 404 });
+    if (workspace && req.method === "GET") {
+      if (path === "/api/workspace") {
+        const site = req.headers.get("sec-fetch-site");
+        if (site && site !== "same-origin" && site !== "none") return refuse(req, path, 403, "cross_site");
+        const env = url.searchParams.get("environment") ?? "dev";
+        if (!ENVIRONMENTS.includes(env as Environment)) return new Response(null, { status: 400, ...NO_STORE });
+        return Response.json(view(env as Environment, true), NO_STORE);
+      }
+      if (path === "/workspace" || path === "/workspace/app.js" || path === "/workspace/style.css") {
+        const lang = pageLang(req, deps.engine.cfg.consoleLang ?? "en");
+        return workspacePage(req, path, lang, deps.sessions.csrf(token));
+      }
+    }
     if (req.method === "GET" && path === "/app.js") {
       // Only the current versioned URL may be kept, and only by the browser (`private`: never a CDN,
       // the bundle is behind the session). A CDN rewrote plain `no-cache` to hours (ADR-0023).
       const js = await consoleAppJs();
       const current = url.searchParams.get("v") === (await consoleAppJsVersion());
-      return new Response(js, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" } });
+      return staticScript(req, js, { "cache-control": current ? "private, max-age=31536000, immutable" : "private, no-cache" });
     }
 
     // Inbox list for the dashboard (operator-only).
@@ -836,6 +892,7 @@ export function startWeb(
   // Build the console bundle at start, so the first page load does not wait for it.
   faults.contain("web.bundle", () => consoleAppJs());
   faults.contain("web.bundle", () => consoleSwJs());
+  if (deps.workspaceEnabled ?? process.env.NEO_WORKSPACE === "1") faults.contain("web.bundle", () => bundle(WORKSPACE_ENTRY));
   // idleTimeout 0 = no per-request idle drop; the SSE /stream is long-lived (kept warm by its
   // own 15s keepalive). Without this Bun closed connections after 10s, stalling live updates.
   return keepBinding(() => Bun.serve({ port, hostname, idleTimeout: 0, fetch: (req) => appHandler.fetch(req) }), bindOpts);
@@ -884,6 +941,46 @@ export function keepBinding<T>(
 // The console page shell and the login page (ADR-0017): HTML templates in ./web, the browser bundle
 // built once from ./web/app.ts, every string from ./web/locales through i18next.
 const WEB_DIR = join(import.meta.dir, "web");
+const WORKSPACE_DIR = join(import.meta.dir, "../../apps/web");
+
+const WORKSPACE_ENTRY = "../../../apps/web/app.tsx";
+// Only these two immutable bundles are safe to compress. HTML contains a
+// per-session CSRF token and the JSON endpoints contain operator data.
+const compressedScripts = new Map<string, Uint8Array<ArrayBuffer>>();
+function staticScript(req: Request, js: string, policy: Record<string, string>) {
+  const headers = new Headers({ ...policy, "content-type": "text/javascript; charset=utf-8", vary: "Accept-Encoding" });
+  const gzip = req.headers.get("accept-encoding")?.split(",").some(raw => {
+    const m = /^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(raw.trim());
+    return m && Number(m[1] ?? 1) > 0;
+  });
+  if (!gzip) return new Response(js, { headers });
+  let data = compressedScripts.get(js);
+  if (!data) {
+    data = Bun.gzipSync(Buffer.from(js), { level: 6 });
+    compressedScripts.set(js, data);
+  }
+  headers.set("content-encoding", "gzip");
+  return new Response(data, { headers });
+}
+
+/** All three assets are behind the same admin gate. No reflected paths or inline script. */
+async function workspacePage(req: Request, path: string, lang: Lang, csrf: string): Promise<Response> {
+  const headers = {
+    "cache-control": "private, no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
+    "x-frame-options": "DENY", "cross-origin-resource-policy": "same-origin",
+    "content-security-policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+  };
+  if (path === "/workspace/app.js") {
+    return staticScript(req, await bundle(WORKSPACE_ENTRY), headers);
+  }
+  if (path === "/workspace/style.css") {
+    return new Response(Bun.file(join(WORKSPACE_DIR, "style.css")), { headers: { ...headers, "content-type": "text/css; charset=utf-8" } });
+  }
+  const html = fill(readFileSync(join(WORKSPACE_DIR, "index.html"), "utf8"), {
+    LANG: lang, DIR: createConsoleI18n(lang).dir(lang), CSRF: escHtml(csrf),
+  });
+  return new Response(html, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+}
 const CONSOLE_HTML = readFileSync(join(WEB_DIR, "index.html"), "utf8");
 const LOGIN_HTML = readFileSync(join(WEB_DIR, "login.html"), "utf8");
 const OFFLINE_HTML = readFileSync(join(WEB_DIR, "offline.html"), "utf8");
@@ -910,9 +1007,12 @@ export function loginPage(botUsername: string, lang: Lang = "en"): string {
   return fill(LOGIN_HTML, { ...THEME_SLOTS, LANG: lang, DIR: i18n.dir(lang), TITLE: escHtml(i18n.t("meta.loginTitle")), SUB: escHtml(i18n.t("login.sub")), BOT: escHtml(botUsername) });
 }
 
-export function consolePage(opts: { feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
+export function consolePage(opts: { workspace?: boolean; feedWindow?: number; lang?: Lang; appJs?: string; csrf?: string } = {}): string {
   const lang = opts.lang ?? "en";
-  return fill(CONSOLE_HTML, { ...THEME_SLOTS, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? "") });
+  const link = opts.workspace
+    ? `<a class="workspace-link" href="/workspace">${escHtml(JSON.parse(readFileSync(join(WORKSPACE_DIR, `${lang}.json`), "utf8")).workspace)}</a>`
+    : "";
+  return fill(CONSOLE_HTML, { ...THEME_SLOTS, WORKSPACE_LINK: link, LANG: lang, DIR: createConsoleI18n(lang).dir(lang), FEED_WINDOW: String(opts.feedWindow ?? DEFAULT_WEB_FEED_WINDOW), APP_JS: escHtml(opts.appJs ?? "/app.js"), CSRF: escHtml(opts.csrf ?? "") });
 }
 
 /** The offline page the service worker shows when a navigation fails (localized, public). */
@@ -949,7 +1049,9 @@ const bundles = new Map<string, Promise<string>>();
 function bundle(entry: string): Promise<string> {
   let built = bundles.get(entry);
   if (!built) {
-    const build = Bun.build({ entrypoints: [join(WEB_DIR, entry)], target: "browser", format: "esm", minify: true }).then((r) => {
+    const build = Bun.build({ entrypoints: [join(WEB_DIR, entry)], target: "browser", format: "esm", minify: true,
+      ...(entry.endsWith(".tsx") ? { define: { "process.env.NODE_ENV": JSON.stringify("production") } } : {}),
+    }).then((r) => {
       if (!r.success || !r.outputs[0]) throw new AggregateError(r.logs, `${entry} bundle failed`);
       return r.outputs[0].text();
     });
