@@ -52,131 +52,131 @@
     },
     "N13": {
       "status": "Blocked",
-      "note": "No private project, account scope, current overage confirmation or trial evidence was supplied. tools/pilot/review.ts checks anonymous records. Its empty 1, 3 and 10 project templates all return pending."
+      "note": "The private journal refuses incomplete scope, unsupported routes and ambient paid keys. No eligible account or project consent was recorded. See docs/solo-pilot.md."
     },
     "N14": {
       "status": "",
-      "note": "Three real matched pairs on one approved project are still required. There is no observed user or provider data in the local fixtures."
+      "note": "The paired stopwatch and evidence journal are available. The blank trial has zero observations. Three matched pairs on one approved project remain."
     },
     "N15": {
       "status": "",
-      "note": "Nine cumulative pairs on three approved projects remain uncollected. The review tool checks uniqueness, coverage, costs, incidents and provider-specific outcomes."
+      "note": "The review checks cohort continuity, uniqueness, comparable tasks and safety. Nine cumulative real pairs on three approved projects remain."
     },
     "N16": {
       "status": "",
-      "note": "No real 30-pair sample, invoices or proceed decision exists. The offline evaluator requires 20 joint successes, a 30% active-time reduction, no quality regression, and zero extra spend or incidents."
+      "note": "Thirty pairs on ten projects, at least twenty joint successes, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and an operator decision remain outstanding."
     },
     "N17": {
       "status": "",
-      "note": "Runtime decision pending N16. The local queue results isolate scheduling only. Bun and SQLite remain the existing runtime. No permanent database or server was added."
+      "note": "ADR 0133 records the runtime and failure boundaries. Keep the existing Bun scheduler active while a real bottleneck and cost case remain unproven."
     },
     "N18": {
       "status": "",
-      "note": "Conditional on a Go decision at N17. No PostgreSQL instance or migration was introduced."
+      "note": "The Go queue passed race tests, process termination at four boundaries and a PostgreSQL dump, fresh restore and migration replay. No daemon connects to the lab."
     },
     "N19": {
       "status": "",
-      "note": "The current TypeScript adapters have additional admission checks. A separate Go worker protocol depends on N18."
+      "note": "Both scripted SDK transports emitted validated success and cancellation traces. TypeScript and Go reject malformed frames. Provider credentials and real model calls were excluded."
     },
     "N20": {
       "status": "",
-      "note": "Existing worker firewall tests are included. Cross-process isolation of a replacement scheduler remains unproved."
+      "note": "The container refused a foreign project, API billing, write access and an expired epoch for both adapters. The PostgreSQL lab rejects replayed grants. Resource limits and independent live isolation review remain unverified."
     },
     "N21": {
       "status": "",
-      "note": "A second scheduler has no dispatch authority. Shadow comparison requires an independently tested candidate."
+      "note": "At ten projects the p90 was 23.52 ms for Bun to a scripted worker, 7.86 ms for Go to a lease and 9.37 ms for a Go lease after reconnect. Different endpoints preclude an end-to-end speed claim."
     },
     "N22": {
       "status": "",
-      "note": "The local recovery drill covers the current ledger only. Runtime cutover and reversal require the N21 decision."
+      "note": "Reversal completed 42 generated jobs across three cohorts with 14 simulated receipts and zero unresolved effects. Shared-database fencing does not establish a safe cross-database transfer."
     },
     "N23": {
       "status": "",
-      "note": "No runtime transfer. Neo retains its current owner. A new owner needs comparative evidence."
+      "note": "Bun stays the only scheduler. No pilot migration, operator selection or live rollback window has occurred."
     },
     "N24": {
       "status": "",
-      "note": "Prepared an offline product graph in tools/rehearsal/product.ts. Synthetic targets separate dev, staging and production. See product.json. Real mapping and the N16 decision remain pending."
+      "note": "The accepted product graph maps exact identities and affected consumers. Ambiguous checkout names, unknown targets and cross-environment identities fail closed. See docs/workspace.md."
     },
     "N25": {
       "status": "",
-      "note": "The local Git harness checks each consumer at its own revision. An old client blocks removal and keeps the compatible API. See compatibility.json. Real client adoption remains unknown."
+      "note": "Six local change-set tests exercised temporary repositories, a failing Android check, scoped replay and an iOS compatibility hold. No user repositories were used."
     },
     "N26": {
       "status": "",
-      "note": "The promotion rehearsal binds artifact, environment, tests and recovery evidence. A failed migration was repaired forward and a health failure rolled back. Signing, approvals and scan evidence in this rehearsal are synthetic."
+      "note": "The workspace checks manifest identity, image digests and revision-bound verification. Promotion and rollback use synthetic artifacts. Production isolation remains unverified."
     },
     "N27": {
       "status": "",
-      "note": "Signed event tests cover replay, changed headers, stale deliveries, budget holds, manual pauses and one alert on repeat failure. See ADR 0132. Live responsibilities and named owners have not been assigned."
+      "note": "Recurring CI goals narrow an existing signed trigger. They deduplicate failed runs, enforce daily limits and emit holds. Specialist routing and independent outcome grading are outside this flow."
     },
     "N28": {
       "status": "",
-      "note": "The existing responsive console has a localized project overview and checked actions. A shared product evidence route and React comparison remain gated on N25 and N27."
+      "note": "The authenticated React workspace passed English and Arabic phone and desktop browser tests, stale answers, keyboard navigation and automated accessibility checks. Both static JS bundles support gzip."
     },
     "N29": {
       "status": "",
-      "note": "Local source records pin version, evidence digest, scope and expiry. Stale facts become unknown. See tests/source-record.test.ts. A real refresh transport is disabled."
+      "note": "The local schema checker records source identity, expiry and uncertainty. Repeating an unchanged schema batch required zero schema reads. No remote crawler or continuous model use is enabled."
     },
     "N30": {
       "status": "",
-      "note": "Isolated correction trials test held-out separation, expiry, safety constraints and rollback. No skill has been promoted. See tests/correction-trial.test.ts."
+      "note": "Correction trials compare distinct training and evaluation data, record scoped receipts, reject protected changes and support expiry and reversal. They do not modify live agent policy automatically."
     },
     "N31": {
       "status": "",
-      "note": "Offline connection settings validate scopes, credential references, revocation and cost limits. No credentials or accounts were added. See docs/connection-rehearsal.md."
+      "note": "The connection CLI supports configuration, protected credential input, scoped revisions, rotation and revocation. Grants are owner-only plaintext. Workers need a separate filesystem boundary. See docs/connection-rehearsal.md."
     },
     "N32": {
       "status": "",
-      "note": "Both simulated adapters reject unpinned tools or schema changes. Live MCP transport, binary trust and network isolation remain pending."
+      "note": "The shared broker permits pinned zero-argument read-only HTTPS MCP tools. Loopback TLS checks passed. No stdio servers, streaming tools, writes or live SDK tool injection were enabled."
     },
     "N33": {
       "status": "",
-      "note": "Signed events and the connection rehearsal exercise replay, typed actions, pagination, throttling and uncertain writes. Real OAuth, durable reconciliation and transports remain pending."
+      "note": "Typed GET responses and signed-event checks enforce scope, replay protection and bounded output. Live requests are disabled in Solo. No external account was contacted."
     },
     "N34": {
       "status": "",
-      "note": "A synthetic GitHub check is matched to the expected revision. Foreign and stale evidence is refused. No GitHub App was installed."
+      "note": "Imported GitHub Actions evidence is associated with a revision and deduplicated. No pipeline was started. Live provider and broader pull request coverage remain unverified."
     },
     "N35": {
       "status": "",
-      "note": "Synthetic Cloud Run and Firebase failures are scoped to the expected project and revision. No cloud account, polling or logs were accessed."
+      "note": "Read-only Cloud Run and Firebase App Distribution projections separate the target and environment. No billable polling or cloud connection was tested."
     },
     "N36": {
       "status": "",
-      "note": "The recording distinguishes Play tracks and identifies a halted release. No Play account, key or submission was used."
+      "note": "Play projections distinguish tracks and rollout state on an existing edit. No edit creation, signing, promotion or store access occurred."
     },
     "N37": {
       "status": "",
-      "note": "Synthetic Apple evidence shows review and release blockers for the expected app. No registration, signing or submission was attempted."
+      "note": "App Store Connect and TestFlight projections show release and beta review status. The revision mapping is operator-supplied. No submission or signing occurred."
     },
     "N38": {
       "status": "",
-      "note": "Signed Meta examples reject wrong applications and invalid signatures. Synthetic deprecations are deduplicated. No app was connected."
+      "note": "Meta subscription observations and signature refusal paths use local fixtures. App-to-revision mapping needs operator review. No posting or messaging was enabled."
     },
     "N39": {
       "status": "",
-      "note": "Recorded Sentry events are grouped locally and associated with issue evidence. No issue, comment or message was created."
+      "note": "Incident evidence supports Sentry and issue export correlation, scoped deduplication and revocation. No live issue or comment was created. See docs/service-evidence.md."
     },
     "N40": {
       "status": "",
-      "note": "Phone web scenarios pass in English and Arabic. Native iOS and Android apps, device pairing and secure storage require the approved shared API and device tests."
+      "note": "Expo exported both Hermes bundles. The iOS and Android presets, English and Arabic screens and five in-memory server cases passed. Native builds, physical devices, assistive technology and OS controls remain unverified."
     },
     "N41": {
       "status": "",
-      "note": "The web decision test rejects a second answer. Device-bound step-up authentication and release authority are separate and remain disabled."
+      "note": "A short-lived grant permits a single answer to an ordinary non-resuming question. Checkout, revision, proof, expiry, read-only mode and revocation are enforced. Sensitive and release approvals remain unavailable from the phone."
     },
     "N42": {
       "status": "",
-      "note": "The local encrypted restore recovered all three synthetic tasks, rejected tampering and started one scheduler for a repeated slot. See operations.json. The 30-second fixture target is provisional. Real-host recovery remains unmeasured."
+      "note": "A fresh restore recovered all ten generated queue items. Tampering, incorrect scope, unrelated SQLite schemas and existing destinations were refused. Host recovery targets and cost require a real host. See docs/solo-operations.md."
     },
     "N43": {
       "status": "",
-      "note": "The staged channel rehearsal uses synthetic app builds, rollback and mobile forward fixes. The separate loopback Docker integration suite uses a temporary host and synthetic registry. No real stores, cloud release, or signing."
+      "note": "Six local Docker deployment checks passed, including a severe breach rollback and a forward-only migration hold. Mobile exports are unsigned. Real channel credentials, artifact signing and store rehearsals remain outstanding."
     },
     "N44": {
       "status": "",
-      "note": "No release approval, real invoices or complete billing cycle. There is no evidence of a cash saving and neither subscription was changed."
+      "note": "The rollout evaluator reports pending with no measured savings. There is no live cohort, billing cycle, release approval or invoice comparison. Both subscriptions remain unchanged."
     }
   }
 }
