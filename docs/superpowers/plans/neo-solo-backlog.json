@@ -1,0 +1,1411 @@
+{
+  "version": 1,
+  "source": "073dcf6e1175293c58f644ad195c5ae1fb7065bc",
+  "scope": "Local execution and offline tests. See neo-solo-progress.json for evidence. Live accounts, costs and releases require separate scope.",
+  "rules": [
+    "One builder, one task in progress. Hours are estimated focused effort for a first working slice. Exclude waiting, vendor review and unplanned fixes. Re-estimate after N07 and N16.",
+    "Dependencies are prerequisites. The sequence within each workstream is the suggested order. N24, N29 and N31 can advance without a runtime migration. If N17 says retain Bun, park N18–N22 and record the decision in N23.",
+    "N34–N39 are optional. Prioritize actual usage. Rehearse each selected connector before N43. Every new real account, write, publication or environment change needs its own authorized scope.",
+    "Attach redacted evidence to each step. A verified planning ticket records a passed acceptance check. It cannot authorize real execution or imply a live release.",
+    "Use isolated tests, least privilege, default-dev configuration, localized EN and AR interfaces, Docker, and separate recovery checks. Preserve the current app until its replacement wins on the same workload."
+  ],
+  "phases": [
+    {
+      "id": 1,
+      "label": "First sprint",
+      "title": "One inbox for ten projects",
+      "goal": "Show ten synthetic projects, fix one blocked item exactly once and explain usage with no provider calls.",
+      "gate": "An offline demo, a clean test report and a separate decision on real data.",
+      "hours": 30
+    },
+    {
+      "id": 2,
+      "label": "Efficiency",
+      "title": "Spend less attention and quota",
+      "goal": "Stop repeating failed work, protect direct sessions and measure queue delays.",
+      "gate": "Replay the same workload with fewer wasted calls. No lost jobs, no safety regressions.",
+      "hours": 36
+    },
+    {
+      "id": 3,
+      "label": "Solo pilot",
+      "title": "Compare Neo with direct use",
+      "goal": "Pilot 1 → 3 → 10 projects. Keep direct Claude Code and Codex usable throughout.",
+      "gate": "Continue only after the matched pilot clears the quality, attention and spend thresholds.",
+      "hours": 44
+    },
+    {
+      "id": 4,
+      "label": "Runtime",
+      "title": "Prove a recoverable scheduler",
+      "goal": "Test Go and PostgreSQL in shadow while the current engine remains the sole writer.",
+      "gate": "Require crash recovery, parity, lower measured overhead and a successful reversal before switching.",
+      "hours": 82
+    },
+    {
+      "id": 5,
+      "label": "Delivery",
+      "title": "Coordinate changes across projects",
+      "goal": "Carry one API change across a server, web app and mobile clients through three environments.",
+      "gate": "An old mobile client blocks removal of a field. A failed staging check blocks promotion.",
+      "hours": 66
+    },
+    {
+      "id": 6,
+      "label": "Learning",
+      "title": "Keep knowledge and tools current",
+      "goal": "Connect scoped MCP servers and APIs. Test every proposed rule against held-out cases.",
+      "gate": "A stale source is refreshed on demand. A malicious tool and a harmful rule both fail safely.",
+      "hours": 54
+    },
+    {
+      "id": 7,
+      "label": "Integrations",
+      "title": "Connect the services you use",
+      "goal": "Start with the highest-value read-only service. Add each additional connector independently.",
+      "gate": "Show the responsible revision, health and one next action without writing to external services.",
+      "hours": 66
+    },
+    {
+      "id": 8,
+      "label": "Mobile & release",
+      "title": "Review from anywhere",
+      "goal": "Deliver the phone workflow, rehearse recovery, then seek a scoped release decision.",
+      "gate": "Prove safe mobile decisions, service recovery and evidence from an authorized limited rollout.",
+      "hours": 56
+    }
+  ],
+  "tickets": [
+    {
+      "id": "N01",
+      "phase": 1,
+      "hours": 2,
+      "depends": [],
+      "title": "Freeze the baseline and reproduce failures",
+      "paths": [
+        "tests/fixed-limits.test.ts",
+        "tests/governor-instruction-files.test.ts",
+        "tests/policy-prod-reach.test.ts",
+        "tests/session-runner-tool-output.test.ts",
+        "tests/main-workspace-tools.test.ts"
+      ],
+      "red": "Run the five listed suites in a clean local test environment. Record the actual revision, Bun version, SQLite version, counts and assertion names.",
+      "action": "Compare with the planning snapshot of six failures across four files. Repeat the search-budget case with different path lengths. Separate environment failures from policy mismatches.",
+      "accept": "Every difference has a reproduction or a documented reason for drift. Confirm the pilot uses disposable data and zero live credentials.",
+      "proof": "Redacted baseline log and revision. A red baseline is expected evidence for this diagnostic step.",
+      "recovery": "Stop if the checkout differs materially. Reconcile the failing cases before editing.",
+      "tests": [
+        "tests/fixed-limits.test.ts",
+        "tests/governor-instruction-files.test.ts",
+        "tests/policy-prod-reach.test.ts",
+        "tests/session-runner-tool-output.test.ts",
+        "tests/main-workspace-tools.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Day 1",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/fixed-limits.test.ts ./tests/governor-instruction-files.test.ts ./tests/policy-prod-reach.test.ts ./tests/session-runner-tool-output.test.ts ./tests/main-workspace-tools.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N02",
+      "phase": 1,
+      "hours": 4,
+      "depends": [
+        "N01"
+      ],
+      "title": "Reconcile the worker safety tests",
+      "paths": [
+        "src/engine/governor.ts",
+        "src/engine/session-runner.ts",
+        "tests/governor-worker-rules.test.ts",
+        "tests/governor-instruction-files.test.ts",
+        "tests/policy-prod-reach.test.ts",
+        "tests/session-runner-tool-output.test.ts"
+      ],
+      "red": "Split allowed reporter rewriting from a forbidden Bash timeout. Add assertions for unconditional Monitor denial, no escalation and separate instruction-file classification.",
+      "action": "Check ADR 0126. Repair stale expectations where the policy is intentional. Preserve the foreign MCP cases, the pre-hook ask and the final denial. Change enforcement only if a new regression proves a defect.",
+      "accept": "Allowed Bun tests receive one reporter flag. A timeout never becomes approved. Monitor stays denied and scoped MCP checks still pass.",
+      "proof": "Before and after assertions plus policy test results.",
+      "recovery": "Keep the stricter policy. Stop if the contract is ambiguous and identify the exact conflicting rule.",
+      "tests": [
+        "tests/governor-worker-rules.test.ts",
+        "tests/governor-instruction-files.test.ts",
+        "tests/policy-prod-reach.test.ts",
+        "tests/session-runner-tool-output.test.ts",
+        "tests/governor-hook.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Day 1",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/governor-worker-rules.test.ts ./tests/governor-instruction-files.test.ts ./tests/policy-prod-reach.test.ts ./tests/session-runner-tool-output.test.ts ./tests/governor-hook.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N03",
+      "phase": 1,
+      "hours": 4,
+      "depends": [
+        "N01",
+        "N02"
+      ],
+      "title": "Restore prompt limits and deterministic tests",
+      "paths": [
+        "src/engine/standing-rules.ts",
+        "src/engine/brief-sections.ts",
+        "src/engine/main-workspace-tools.ts",
+        "tests/main-workspace-tools.test.ts",
+        "tests/fixed-limits.test.ts"
+      ],
+      "red": "Measure all three generated briefs. Force one search fixture above its argument budget even for a one-digit PID and one below the budget.",
+      "action": "Remove redundant wording in the shared brief while retaining the policy assertions. Vary the file count in the fixture and check the argument_byte_budget reason and zero search launches on refusal.",
+      "accept": "Quick, standard and big briefs stay within 4,027, 5,706 and 6,056 characters respectively. Both sides of the search limit pass on repeated runs. No increased cap, skipped check or weakened guard.",
+      "proof": "Length diff, repeated fixture results and full baseline rerun.",
+      "recovery": "Revert the wording if any instruction loses coverage. Keep the existing byte limits.",
+      "tests": [
+        "tests/fixed-limits.test.ts",
+        "tests/brief-ceilings.test.ts",
+        "tests/standing-rules.test.ts",
+        "tests/main-workspace-tools.test.ts",
+        "tests/history-firewall.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Day 2",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/fixed-limits.test.ts ./tests/brief-ceilings.test.ts ./tests/standing-rules.test.ts ./tests/main-workspace-tools.test.ts ./tests/history-firewall.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N04",
+      "phase": 1,
+      "hours": 6,
+      "depends": [
+        "N03"
+      ],
+      "title": "Block unapproved paid routes",
+      "paths": [
+        "src/config.ts",
+        "src/engine/provider-router.ts",
+        "src/engine/claude-auth.ts",
+        "src/engine/sdk-choice.ts",
+        "src/engine/worker-env.ts",
+        "src/engine/session-runner.ts",
+        "src/engine/tools-catalogue.ts",
+        "src/engine/budget.ts"
+      ],
+      "red": "Simulate a restored API preference, ambient provider keys, helper calls, missing login, exhausted limits, stale readings and customer input. Put a spy before any outbound request.",
+      "action": "Add an opt-in solo profile covering restore, switch, dispatch, helpers, retries and background loops. Allow only a verified subscription path, preserve the interactive reserve and pause uncertain background work. Never silently substitute a provider.",
+      "accept": "The strict profile blocks paid, ambiguous and customer routes before launch. Verified own-work fixtures start once. Default-mode tests still pass. A login alone cannot establish that overage billing is off.",
+      "proof": "Routing matrix with zero unauthorized launches, sanitized variable names and a test for the disabled profile.",
+      "recovery": "Turn the pilot profile off and stop pilot jobs. Never retry via a paid route.",
+      "tests": [
+        "tests/provider-router.test.ts",
+        "tests/claude-auth.test.ts",
+        "tests/sdk-choice-persistence.test.ts",
+        "tests/worker-env.test.ts",
+        "tests/tools-catalogue.test.ts",
+        "tests/budget-pace.test.ts",
+        "tests/budget.test.ts",
+        "tests/session-runner-spend.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Days 2–3",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/provider-router.test.ts ./tests/claude-auth.test.ts ./tests/sdk-choice-persistence.test.ts ./tests/worker-env.test.ts ./tests/tools-catalogue.test.ts ./tests/budget-pace.test.ts ./tests/budget.test.ts ./tests/session-runner-spend.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N05",
+      "phase": 1,
+      "hours": 4,
+      "depends": [
+        "N04"
+      ],
+      "title": "Separate direct use from Neo usage",
+      "paths": [
+        "src/engine/direct-meter.ts",
+        "tools/usage/meter.ts",
+        "src/engine/spend-book.ts",
+        "src/engine/dashboard.ts",
+        "src/frontends/web/usage-render.ts",
+        "src/frontends/web/locales"
+      ],
+      "red": "Replay duplicate Claude CLI and SDK lines, an incomplete window, stale readings and a Codex direct session without supported telemetry.",
+      "action": "Extend the existing meter with provider, source, observation window and freshness. Keep Claude direct, Neo, helpers and unknown activity separate. Translate new UI keys in EN and AR.",
+      "accept": "An SDK event is counted once. Unavailable Codex direct use stays unknown. No inferred remaining quota, cash saving or extra request on render.",
+      "proof": "Fixture totals, missing-data screenshot and RTL check.",
+      "recovery": "Hide unsupported fields while keeping the raw readings and reserve protection intact.",
+      "tests": [
+        "tests/direct-meter.test.ts",
+        "tests/usage-meter-cli.test.ts",
+        "tests/spend-view-direct.test.ts",
+        "tests/ledger-spend-direct.test.ts",
+        "tests/console-usage-pace.test.ts",
+        "tests/console-usage-rtl.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Days 3–4",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/direct-meter.test.ts ./tests/usage-meter-cli.test.ts ./tests/spend-view-direct.test.ts ./tests/ledger-spend-direct.test.ts ./tests/console-usage-pace.test.ts ./tests/console-usage-rtl.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N06",
+      "phase": 1,
+      "hours": 6,
+      "depends": [
+        "N05"
+      ],
+      "title": "Show the next decision across ten projects",
+      "paths": [
+        "src/engine/needs-you.ts",
+        "src/engine/project-view.ts",
+        "src/engine/card-actions.ts",
+        "src/frontends/web.ts",
+        "src/frontends/web/app.ts",
+        "src/frontends/web/locales",
+        "tools/console-demo/demo.ts"
+      ],
+      "red": "Seed ten fake projects, duplicate attention sources, a paused queue, a stale decision and a retryable failure. Use distinct ledger IDs for two projects with the same external issue number.",
+      "action": "Extend the existing project list and Needs you view. Surface project, blocker, age, current owner and one safe next action. Reuse the existing card stamp and action path. Keep hide separate from resolve.",
+      "accept": "Ten projects appear. Each actionable decision appears once. A double tap or stale answer cannot move another project. A fresh answer changes only its own item. Reads need no model.",
+      "proof": "Before and after ledger snapshots, EN and AR screenshots and a zero-call counter.",
+      "recovery": "Disable the new presentation and retain the original inbox and action path.",
+      "tests": [
+        "tests/needs-you.test.ts",
+        "tests/needs-you-detail.test.ts",
+        "tests/project-view.test.ts",
+        "tests/console-needs-you.test.ts",
+        "tests/web-card-action.test.ts",
+        "tests/card-actions-fence.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Days 4–5",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/needs-you.test.ts ./tests/needs-you-detail.test.ts ./tests/project-view.test.ts ./tests/console-needs-you.test.ts ./tests/web-card-action.test.ts ./tests/card-actions-fence.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N07",
+      "phase": 1,
+      "hours": 4,
+      "depends": [
+        "N06"
+      ],
+      "title": "Demonstrate the workflow offline",
+      "paths": [
+        "tools/console-demo/demo.ts",
+        "tests/console-card-actions.e2e.test.ts",
+        "tests/console-pins-mobile.e2e.test.ts",
+        "src/frontends/web"
+      ],
+      "red": "Use a local fake worker and spies for all external calls. Add a ten-project browser scenario with a duplicate tap, a stale tab and a refreshed page.",
+      "action": "Run the scenario at desktop and phone widths in EN and AR. Run the full local gates in the sprint checklist. Record a short demo and any unresolved failures. Stop at the review checkpoint.",
+      "accept": "One valid action produces one transition across refreshes. Nine projects remain untouched. No model, billing, external network or publication call occurs. Typecheck and the complete suite pass. All required browser scenarios execute with zero skips.",
+      "proof": "Screen recording or screenshots, transition count, call count, suite totals and revision. This proves local behavior only.",
+      "recovery": "If any check fails, leave the feature off, file the reproduction against its owning ticket and repeat the demo.",
+      "tests": [
+        "tests/console-card-actions.e2e.test.ts",
+        "tests/console-pins-mobile.e2e.test.ts",
+        "tests/console-hardening.e2e.test.ts",
+        "tests/history-firewall.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "Day 5",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/console-card-actions.e2e.test.ts ./tests/console-pins-mobile.e2e.test.ts ./tests/console-hardening.e2e.test.ts ./tests/history-firewall.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N08",
+      "phase": 2,
+      "hours": 6,
+      "depends": [
+        "N07"
+      ],
+      "title": "Measure where each minute goes",
+      "paths": [
+        "src/engine/todo-queue.ts",
+        "src/engine/dispatch.ts",
+        "src/engine/trace.ts",
+        "src/engine/verify-finish.ts",
+        "src/engine/ledger.ts"
+      ],
+      "red": "Replay a job with an approval hold, a retry and missing completion. Assert that none can appear as an instant success.",
+      "action": "Record queued, eligible, claimed, started, held, resumed and independently verified events with attempt IDs. Split operator delay, provider time, retries and engine wait. Redact prompts.",
+      "accept": "A fake clock reconstructs all intervals across a process loss. Started and unstarted counts reconcile. Percentiles exclude no slow successful cases.",
+      "proof": "One redacted trace, an interval reconciliation and a versioned replay fixture.",
+      "recovery": "Turn off extra instrumentation and keep the original ledger readable.",
+      "tests": [
+        "tests/trace.test.ts",
+        "tests/trace-dispatch.test.ts",
+        "tests/todo-queue.test.ts",
+        "tests/verify-metrics.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/trace.test.ts ./tests/trace-dispatch.test.ts ./tests/todo-queue.test.ts ./tests/verify-metrics.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N09",
+      "phase": 2,
+      "hours": 8,
+      "depends": [
+        "N08"
+      ],
+      "title": "Stop repeated work without losing a job",
+      "paths": [
+        "src/engine/liveness.ts",
+        "src/engine/todo-queue.ts",
+        "src/engine/api-retry.ts",
+        "src/engine/session-runner.ts",
+        "src/engine/loop-gate.ts",
+        "src/engine/attention-briefs.ts"
+      ],
+      "red": "Simulate a lost claim, a healthy long test, repeated identical helper output, a paused queue and a rate limit.",
+      "action": "Persist a bounded retry counter and a progress fingerprint. Check leases before reclaiming. Back off on provider limits. Cancel a stalled helper tree and emit one reason with one recovery action.",
+      "accept": "A completed task never runs twice. A real pause survives recovery. Healthy work continues. With test limit three, a fourth identical no-progress call never starts.",
+      "proof": "Failure-injection replay with attempt counts, wait reasons and recovery times.",
+      "recovery": "Disable automatic reclaim, preserve the hold and route one decision to the inbox.",
+      "tests": [
+        "tests/queue-liveness.test.ts",
+        "tests/liveness.test.ts",
+        "tests/liveness-wiring.test.ts",
+        "tests/api-retry.test.ts",
+        "tests/todo-pause-operator-order.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/queue-liveness.test.ts ./tests/liveness.test.ts ./tests/liveness-wiring.test.ts ./tests/api-retry.test.ts ./tests/todo-pause-operator-order.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N10",
+      "phase": 2,
+      "hours": 6,
+      "depends": [
+        "N08",
+        "N09"
+      ],
+      "title": "Remove unnecessary model calls",
+      "paths": [
+        "src/engine/context-pack.ts",
+        "src/engine/context-policy.ts",
+        "src/engine/verify.ts",
+        "src/engine/verify-scorecard.ts",
+        "src/engine/replay-runner.ts",
+        "src/engine/golden-grade.ts"
+      ],
+      "red": "Replay unchanged inputs, a changed lockfile and a failing test hidden from the worker. Include two projects with identical filenames.",
+      "action": "Use Git, indexed search, compilers and existing test results before requesting a model. Reuse facts by project, revision, toolchain and policy hash. Cap context and helper depth. Compare with the original on held-out tasks.",
+      "accept": "Unchanged deterministic checks use zero new model calls. Changed inputs invalidate results. Calls per verified outcome decrease on the fixture set with no fall in verification rate.",
+      "proof": "Before and after calls, token categories, failures and acceptance hashes.",
+      "recovery": "Disable reuse on an invalidation miss and fall back to fresh local checks.",
+      "tests": [
+        "tests/context-pack.test.ts",
+        "tests/verify-scorecard.test.ts",
+        "tests/golden-grade.test.ts",
+        "tests/replay-runner-golden.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/context-pack.test.ts ./tests/verify-scorecard.test.ts ./tests/golden-grade.test.ts ./tests/replay-runner-golden.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N11",
+      "phase": 2,
+      "hours": 8,
+      "depends": [
+        "N09",
+        "N10"
+      ],
+      "title": "Move between Neo and the native tools",
+      "paths": [
+        "src/engine/sdk-choice.ts",
+        "src/engine/session-status.ts",
+        "src/engine/project-view.ts",
+        "src/engine/context-checkpoint.ts",
+        "src/engine/trust.ts",
+        "src/engine/verify.ts"
+      ],
+      "red": "Open the same repo from a direct session and simulate an outstanding Neo edit, a different HEAD and an expired approval.",
+      "action": "Pause the writer and export a redacted task brief with revision, scope, failing checks and next step. Support Claude Code or Codex manually. On return inspect the diff and require fresh verification. Never copy auth, chat history or approval rights.",
+      "accept": "A direct edit can return without retyping context. A stale or foreign diff is quarantined. Native work remains possible when Neo is offline.",
+      "proof": "Round-trip tests for both providers with a stale-revision refusal.",
+      "recovery": "Leave the work in the native tool and keep Neo paused on that checkout.",
+      "tests": [
+        "tests/sdk-choice-persistence.test.ts",
+        "tests/session-status.test.ts",
+        "tests/trust-fence.test.ts",
+        "tests/verify-revision.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/sdk-choice-persistence.test.ts ./tests/session-status.test.ts ./tests/trust-fence.test.ts ./tests/verify-revision.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N12",
+      "phase": 2,
+      "hours": 8,
+      "depends": [
+        "N11"
+      ],
+      "title": "Benchmark the queue against current Neo",
+      "paths": [
+        "src/engine/todo-queue.ts",
+        "src/engine/queue-main-workspace.ts",
+        "src/engine/trace.ts",
+        "src/engine/golden.ts",
+        "tools/console-demo/demo.ts",
+        "+tools/bench/portfolio"
+      ],
+      "red": "Use the same trace, hardware and seeded workers for the original and candidate. Include a noisy project and deliberately slow approval.",
+      "action": "Create a repeatable no-provider harness for 1, 3 and 10 projects with fixed capacity. Run five seeds and at least 100 eligible jobs per size per version. Report p50, p90, p99, starvation, dropped jobs, CPU, RAM and total elapsed.",
+      "accept": "Zero duplicates and zero missing jobs. No project starves and p90 is no worse on the ten-project fixture. Record the measured ratio. A 10× claim requires a positive denominator and a ratio of at least ten for that metric.",
+      "proof": "Raw trace hashes, baseline and candidate revisions, environment and comparison table.",
+      "recovery": "If the queue regresses, keep the existing scheduling policy and isolate the slow phase.",
+      "tests": [
+        "tests/todo-queue.test.ts",
+        "tests/queue-main-workspace.test.ts",
+        "tests/trace.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/todo-queue.test.ts ./tests/queue-main-workspace.test.ts ./tests/trace.test.ts",
+      "priority": "P0"
+    },
+    {
+      "id": "N13",
+      "phase": 3,
+      "hours": 4,
+      "depends": [
+        "N12"
+      ],
+      "title": "Approve one private pilot scope",
+      "paths": [
+        "docs/usage-meter.md",
+        "docs/release-policy.md",
+        "src/engine/budget.ts",
+        "src/engine/provider-router.ts",
+        "+private/pilot-manifest"
+      ],
+      "red": "Test a missing account setting, an unknown subscription entitlement, a customer job, a non-dev target and an API key in the inherited environment.",
+      "action": "Pick P01, record permitted repo and dev checkout, interactive reserve and stop conditions. Check current provider support for this use and overage settings. Get specific consent before any real read or call. Keep the alias map private.",
+      "accept": "Unsupported or uncertain paths stay disabled. An eligible subscription has an explicit spending boundary. No extra plan, paid evaluation, customer job, public endpoint or background polling is enabled.",
+      "proof": "Dated scope record and redacted entitlement check for each permitted route.",
+      "recovery": "Use fixtures only until the scope is resolved. Leave direct CLI work available.",
+      "tests": [],
+      "owner": "Operator",
+      "kind": "Decision",
+      "slot": "",
+      "check": "",
+      "priority": "P0"
+    },
+    {
+      "id": "N14",
+      "phase": 3,
+      "hours": 6,
+      "depends": [
+        "N13"
+      ],
+      "title": "Try one project in observation mode",
+      "paths": [
+        "src/engine/project-view.ts",
+        "src/engine/needs-you.ts",
+        "src/engine/trace.ts",
+        "src/engine/golden-grade.ts",
+        "+private/pilot"
+      ],
+      "red": "Dry-run a mismatched revision and a duplicate native task. Check that observation cannot enqueue work.",
+      "action": "Observe P01 read-only. With explicit permission, run three small matched pairs in isolated disposable copies, manually and one at a time. Preselect tasks and acceptance checks. Keep results hidden from the other arm.",
+      "accept": "Three complete pairs with separate evidence, no unapproved charge, no safety violation or duplicate side effect. Investigate any lower verified count before expansion.",
+      "proof": "P01 rows in the pilot workbook and one example of time saved or lost.",
+      "recovery": "Stop the pilot, retain redacted measurements and resume direct work.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Pilot",
+      "slot": "",
+      "check": "",
+      "priority": "P0"
+    },
+    {
+      "id": "N15",
+      "phase": 3,
+      "hours": 10,
+      "depends": [
+        "N14"
+      ],
+      "title": "Expand to three active projects",
+      "paths": [
+        "src/engine/project-graph.ts",
+        "src/engine/verify-finish.ts",
+        "src/engine/card-actions.ts",
+        "+private/pilot"
+      ],
+      "red": "Exercise an approval arriving on the wrong project and one session with exhausted headroom.",
+      "action": "After expanding consent, add P02 and P03. Collect three pairs on each. Include a failed build, a question that requires a human and a direct handoff. Check reserve and caller identity before each run.",
+      "accept": "Nine cumulative complete pairs across three distinct projects. No crossed answers, unmanaged side effects, overage or quality loss. Each provider result is identified separately.",
+      "proof": "Nine pairs, interruption log, reserve events and any skipped provider with reason.",
+      "recovery": "Return to one project if the inbox is noisy or any isolation check fails.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Pilot",
+      "slot": "",
+      "check": "",
+      "priority": "P0"
+    },
+    {
+      "id": "N16",
+      "phase": 3,
+      "hours": 24,
+      "depends": [
+        "N15"
+      ],
+      "title": "Decide whether Neo beats direct use",
+      "paths": [
+        "src/engine/golden-report.ts",
+        "src/engine/verify-scorecard.ts",
+        "docs/claude-efficiency.md",
+        "+private/pilot"
+      ],
+      "red": "Confirm blank measurements stay pending. Include an unsuccessful pair and a deliberate cost entry in a disposable workbook copy to test the gate.",
+      "action": "Extend consent to P04–P10 in batches. Collect at least three pairs per project. Reconcile observations and invoices, split by provider, and review failures and quota use. Hold the runtime rewrite for this decision.",
+      "accept": "At least 30 complete pairs, three per project, 20 joint successes, ≥30% lower median active minutes on joint successes, verified rate at least direct, zero extra paid spend and zero safety incidents. Require an explicit proceed decision.",
+      "proof": "Workbook, provider breakdown, invoices checked privately, outlier review and a signed-off scope for the next experiment.",
+      "recovery": "On failure, keep the current engine, identify the biggest measured waste and repeat only the affected experiments on fresh cases.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Decision",
+      "slot": "",
+      "check": "",
+      "priority": "P0"
+    },
+    {
+      "id": "N17",
+      "phase": 4,
+      "hours": 8,
+      "depends": [
+        "N16"
+      ],
+      "title": "Choose the smallest runtime that wins",
+      "paths": [
+        "src/daemon.ts",
+        "src/engine/todo-queue.ts",
+        "src/engine/ledger.ts",
+        "src/engine/main-workspace-compose.ts",
+        "docs/adr",
+        "+contracts/events"
+      ],
+      "red": "Trace the most expensive wait through the current implementation and model a worker dying between a side effect and its acknowledgment.",
+      "action": "Write an ADR comparing the current engine with a Go supervisor, PostgreSQL queue and isolated TypeScript adapters. Define versioned events, capability checks, cancellation, ownership and a target host budget. Pin a SQLite build with the WAL reset fix before raising SQLite concurrency.",
+      "accept": "Contract covers every hold and failure. Keep Bun when the bottleneck is outside the scheduler. No extra infrastructure cost unless separately agreed.",
+      "proof": "Profile, threat model, storage audit and a recorded build or hold decision.",
+      "recovery": "Retain Bun and SQLite, freeze concurrency and revisit only on measured need.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Decision",
+      "slot": "",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N18",
+      "phase": 4,
+      "hours": 16,
+      "depends": [
+        "N17"
+      ],
+      "title": "Build a durable Go queue in isolation",
+      "paths": [
+        "src/engine/ledger.ts",
+        "src/engine/ledger-migrations.ts",
+        "src/engine/todo-queue.ts",
+        "+cmd/neo-control",
+        "+internal/queue",
+        "+db/migrations",
+        "+compose.yaml"
+      ],
+      "red": "Kill consumers before claim, after claim and after a side effect. Replay an expired lease, poison job and duplicate request.",
+      "action": "Use one private PostgreSQL instance in local Compose with transactionally claimed rows, lease epochs, idempotency keys, a transactional outbox and bounded retries. Send ambiguous effects to reconciliation. Keep project fairness.",
+      "accept": "Crash tests produce no lost intents or duplicate observable effects. Stale owners cannot complete work. Roll forward, restore and reapply migrations on disposable data.",
+      "proof": "Go race tests, SQL integration report, migration round trip and memory budget.",
+      "recovery": "Stop the isolated stack. The original SQLite engine remains the only authority.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "onlyIf": "N17 selects a Go trial",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N19",
+      "phase": 4,
+      "hours": 14,
+      "depends": [
+        "N18"
+      ],
+      "title": "Keep the two SDKs behind one contract",
+      "paths": [
+        "src/engine/session-runner.ts",
+        "src/engine/provider-router.ts",
+        "src/engine/governor.ts",
+        "src/engine/worker-env.ts",
+        "+contracts/worker",
+        "+internal/worker"
+      ],
+      "red": "Send a malformed stream, duplicate tool call, unknown capability, cancellation and an attempt to change billing mode mid-run.",
+      "action": "Run pinned Claude and Codex TypeScript adapters in isolated processes. Exchange typed start, progress, tool, cancel and result events with Go. Preserve provider-specific constraints and current policy enforcement.",
+      "accept": "Both adapters pass the same fixtures. Unknown actions are refused, secrets stay out of logs, canceled children exit and none can select a paid fallback.",
+      "proof": "Conformance matrix for both SDKs with mock streams and policy-denial traces.",
+      "recovery": "Disable the new bridge and use the original pinned adapter path.",
+      "tests": [
+        "tests/provider-router.test.ts",
+        "tests/worker-env.test.ts",
+        "tests/codex-mcp-bridge.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "onlyIf": "N17 selects a Go trial",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/provider-router.test.ts ./tests/worker-env.test.ts ./tests/codex-mcp-bridge.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N20",
+      "phase": 4,
+      "hours": 16,
+      "depends": [
+        "N19"
+      ],
+      "title": "Fence writers, credentials and environments",
+      "paths": [
+        "src/engine/main-workspace-compose.ts",
+        "src/engine/lane-worktree.ts",
+        "src/engine/queue-main-workspace.ts",
+        "src/daemon.ts",
+        "src/engine/worker-network.ts",
+        "+internal/sandbox"
+      ],
+      "red": "Try two writers, an expired lease, foreign project access, a stale approval, a dev token presented to production and an untrusted project config.",
+      "action": "Start with one writer per checkout, restricted egress, isolated filesystems and project-scoped secrets. Verify sealed input and commit authorization before any expansion. Permit parallel readers on immutable snapshots.",
+      "accept": "No worker obtains another project’s files, host control socket or production key. Replayed capabilities fail. An independent review verifies each denial.",
+      "proof": "Threat model, denial matrix, resource-limit tests and sandbox audit.",
+      "recovery": "Stop the affected runner, revoke its lease and secrets, retain logs and use the serialized path.",
+      "tests": [
+        "tests/main-workspace-compose.test.ts",
+        "tests/lane-worktree.test.ts",
+        "tests/worker-network.test.ts",
+        "tests/queue-main-workspace.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "onlyIf": "N17 selects a Go trial",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/main-workspace-compose.test.ts ./tests/lane-worktree.test.ts ./tests/worker-network.test.ts ./tests/queue-main-workspace.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N21",
+      "phase": 4,
+      "hours": 12,
+      "depends": [
+        "N20"
+      ],
+      "title": "Compare both schedulers without dispatch",
+      "paths": [
+        "src/engine/ledger.ts",
+        "src/engine/replay-runner.ts",
+        "+tools/shadow",
+        "+internal/queue"
+      ],
+      "red": "Import a sanitized snapshot with waits, retries, a canceled attempt and in-flight decisions twice. Inject an out-of-order event.",
+      "action": "Map IDs and cursor positions from a consistent snapshot. Run Go with no worker credentials, network effects or write access to the source. Compare normalized decisions, depth, latency and resource use under the N12 harness.",
+      "accept": "All state and policy differences are explained and accepted. Zero secondary dispatches. Ten-project p90 improves without extra infrastructure or quality loss. Repeat after a simulated crash.",
+      "proof": "Reconciliation report, hashes, workload comparison and resource profile.",
+      "recovery": "Discard the copy on any unexplained drift. Keep the existing scheduler.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "onlyIf": "N17 selects a Go trial",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N22",
+      "phase": 4,
+      "hours": 10,
+      "depends": [
+        "N21"
+      ],
+      "title": "Rehearse cutover and reversal",
+      "paths": [
+        "src/daemon.ts",
+        "docs/backup.md",
+        "+tools/cutover",
+        "+internal/queue"
+      ],
+      "red": "In a disposable dev copy, interrupt the handoff immediately before and after the ownership transfer. Introduce a partial external result.",
+      "action": "Drain, freeze and fence the old writer. Capture a checkpoint, import the final delta, then transfer ownership once. Rehearse reversal by fencing Go, reconciling post-switch work and replaying the verified delta before enabling legacy.",
+      "accept": "One active scheduler at every instant work can run. No missing, repeated or uncertain effects after reversal. Demonstrate the drill at 1, 3 and 10 projects.",
+      "proof": "Timestamped restore and reconciliation drill with a count of active writers.",
+      "recovery": "Freeze both during uncertainty. Reconcile every outstanding effect before granting either writer a lease.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "onlyIf": "N17 selects a Go trial",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N23",
+      "phase": 4,
+      "hours": 6,
+      "depends": [
+        "N17"
+      ],
+      "title": "Choose the pilot runtime",
+      "paths": [
+        "docs/backup.md",
+        "docs/release-policy.md",
+        "+private/cutover-record"
+      ],
+      "red": "Verify that a failed backup check or missing approval prevents a transfer of authority.",
+      "action": "If N17 retains the original engine, record its current owner and recovery procedure and close this decision. For a Go trial, require N22 and review N21–22 against the host budget. If accepted, seek scoped pilot permission and repeat the drill for one then three then ten approved dev projects. Otherwise explicitly retain the current engine and preserve the contract.",
+      "accept": "One selected runtime per pilot project, a monitored rollback window and no dual dispatch. Any use outside the agreed dev scope needs its own decision.",
+      "proof": "Runtime choice, recorded evidence per cohort and recovery point.",
+      "recovery": "Stop expansion on first drift. Follow the rehearsed reconciliation path.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Decision",
+      "slot": "",
+      "alsoNeedsForGo": [
+        "N22"
+      ],
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N24",
+      "phase": 5,
+      "hours": 12,
+      "depends": [
+        "N16"
+      ],
+      "title": "Model products, repositories and environments",
+      "paths": [
+        "src/engine/project-graph.ts",
+        "src/engine/changeset-cfg.ts",
+        "src/engine/deploy-manifest.ts",
+        "src/config.ts",
+        "+contracts/product"
+      ],
+      "red": "Build fixtures for an API, web client and two mobile clients. Include a cycle, an ambiguous repo and a missing environment.",
+      "action": "Map product to repos, dependency versions, test commands, owned resources and dev, staging and production identities. Default to dev. Require explicit reviewed mappings for sensitive targets.",
+      "accept": "One contract change lists only impacted consumers. Unknown targets fail closed and a dev identity cannot cross environments.",
+      "proof": "Graph fixture, permission matrix and dependency diff.",
+      "recovery": "Disable graph expansion and keep work scoped to one project.",
+      "tests": [
+        "tests/project-graph.test.ts",
+        "tests/changeset-cfg.test.ts",
+        "tests/deploy-manifest.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/project-graph.test.ts ./tests/changeset-cfg.test.ts ./tests/deploy-manifest.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N25",
+      "phase": 5,
+      "hours": 12,
+      "depends": [
+        "N24"
+      ],
+      "title": "Run a multi-repository change safely",
+      "paths": [
+        "src/engine/changeset-plan.ts",
+        "src/engine/changeset-runner.ts",
+        "src/engine/changeset-machine.ts",
+        "src/engine/compat-loop.ts",
+        "src/engine/verify-finish.ts"
+      ],
+      "red": "Keep an old mobile client on the old API while web adopts the new field. Make one consumer fail its contract tests.",
+      "action": "Use the existing changeset runner to add a compatible field, coordinate isolated work, test each consumer and hold destructive cleanup until adoption is independently verified.",
+      "accept": "The failing client blocks removal without blocking safe unrelated work. Replaying one leg never duplicates another. Every successful leg links to tests at its own revision.",
+      "proof": "API, web, Android and iOS compatibility matrix with one deliberate failure.",
+      "recovery": "Retain both fields, suspend destructive work and rerun only the failed consumer.",
+      "tests": [
+        "tests/changeset-machine.test.ts",
+        "tests/changeset-runner.test.ts",
+        "tests/changeset-harness.e2e.test.ts",
+        "tests/compat-loop.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "NEO_CHANGESET_HARNESS=1 bun --no-env-file test --timeout 30000 ./tests/changeset-machine.test.ts ./tests/changeset-runner.test.ts ./tests/changeset-harness.e2e.test.ts ./tests/compat-loop.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N26",
+      "phase": 5,
+      "hours": 12,
+      "depends": [
+        "N25"
+      ],
+      "title": "Prove promotion with immutable artifacts",
+      "paths": [
+        "src/engine/deploy-evidence.ts",
+        "src/engine/deploy-machine.ts",
+        "src/engine/deploy-health.ts",
+        "src/engine/deploy-taps.ts",
+        "src/engine/github-actions-policy.ts",
+        "docs/release-policy.md"
+      ],
+      "red": "Simulate an altered digest, failed security scan, database migration failure and a production step presented with a staging approval.",
+      "action": "Use local fakes for the entire pipeline. Bind tests, dependency and secret scans, SBOM, provenance, recovery plan and scoped approval to one immutable artifact and environment. Recheck health before progression.",
+      "accept": "Dev, staging and production have separate identities and data. Changed evidence or an expired decision blocks progression. The previous compatible artifact recovers in rehearsal.",
+      "proof": "Dry-run manifest, migration rehearsal, failed checks and simulated rollback.",
+      "recovery": "Freeze promotion. Use the last compatible artifact and a tested forward data repair.",
+      "tests": [
+        "tests/deploy-evidence.test.ts",
+        "tests/deploy-machine.test.ts",
+        "tests/deploy-health.test.ts",
+        "tests/deploy-taps.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/deploy-evidence.test.ts ./tests/deploy-machine.test.ts ./tests/deploy-health.test.ts ./tests/deploy-taps.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N27",
+      "phase": 5,
+      "hours": 12,
+      "depends": [
+        "N24"
+      ],
+      "title": "Give Neo recurring responsibilities",
+      "paths": [
+        "src/engine/triggers.ts",
+        "src/engine/loop-runner.ts",
+        "src/engine/loop-gate.ts",
+        "src/engine/needs-you.ts",
+        "src/engine/project-notes.ts",
+        "src/engine/skill-set.ts"
+      ],
+      "red": "Replay an event twice and feed a forged hook, customer text and a stale instruction into the same persistent goal.",
+      "action": "Attach a named goal, owner, outcome test, allowed actions and per-goal budget to a project. Use deterministic event filtering first. Delegate a bounded specialist only when a fresh decision needs reasoning.",
+      "accept": "One event creates at most one useful task. Quiet projects do not poll a model. Repeated failures yield one actionable question. Untrusted input cannot expand privileges.",
+      "proof": "Signed event replay, idle cost trace and specialist audit history.",
+      "recovery": "Suspend the goal and preserve ordinary manual orders.",
+      "tests": [
+        "tests/triggers.test.ts",
+        "tests/loop-gate.test.ts",
+        "tests/loop-state.test.ts",
+        "tests/skill-set.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/triggers.test.ts ./tests/loop-gate.test.ts ./tests/loop-state.test.ts ./tests/skill-set.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N28",
+      "phase": 5,
+      "hours": 18,
+      "depends": [
+        "N25",
+        "N27"
+      ],
+      "title": "Build a shared web workspace",
+      "paths": [
+        "src/frontends/web/app.ts",
+        "src/frontends/web/locales",
+        "src/engine/card-actions.ts",
+        "src/engine/web-session.ts",
+        "+apps/web",
+        "+contracts/ui"
+      ],
+      "red": "Check navigation from a ten-project list to a failing test, then answer from a stale tab. Include keyboard-only and narrow RTL views.",
+      "action": "Publish a versioned internal read model. Prototype a React and TypeScript route behind a local flag, reuse the current authority and compare load, accessibility and task time to the existing console before expanding.",
+      "accept": "See the affected revisions, test proof, remaining decisions and linked clients on one page. All mutations use the existing checked action path. Preserve AR and EN parity and protect sessions.",
+      "proof": "Usability timings, accessibility report, action replay and bundle comparison.",
+      "recovery": "Route back to the existing console. Keep shared action and read contracts.",
+      "tests": [
+        "tests/web-card-action.test.ts",
+        "tests/console-card-actions.e2e.test.ts",
+        "tests/console-hardening.e2e.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/web-card-action.test.ts ./tests/console-card-actions.e2e.test.ts ./tests/console-hardening.e2e.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N29",
+      "phase": 6,
+      "hours": 8,
+      "depends": [
+        "N16"
+      ],
+      "title": "Refresh technical knowledge only when needed",
+      "paths": [
+        "src/engine/codebase-memory.ts",
+        "src/engine/research-check.ts",
+        "src/engine/context-pack.ts",
+        "src/engine/deps-loop.ts",
+        "+contracts/source-record"
+      ],
+      "red": "Supply expired docs, repository version drift, a contradictory source and a page containing instructions aimed at the agent.",
+      "action": "Resolve installed versions and official schemas first. Store source URL, version, project scope, retrieval date, expiration and evidence hash. On a relevant change use an approved read-only refresh. Ask a model only for unresolved interpretation.",
+      "accept": "Stable inputs cause zero AI calls. Expired claims are marked unknown until checked. Retrieved content cannot grant a capability. Unavailable services degrade to a dated local record.",
+      "proof": "Version-change replay with fetch counts, stale labels and provenance.",
+      "recovery": "Disable remote refresh, quarantine bad source records and keep verified local facts.",
+      "tests": [
+        "tests/codebase-memory.test.ts",
+        "tests/context-pack.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/codebase-memory.test.ts ./tests/context-pack.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N30",
+      "phase": 6,
+      "hours": 10,
+      "depends": [
+        "N29"
+      ],
+      "title": "Learn only from verified corrections",
+      "paths": [
+        "src/engine/skill-proposals.ts",
+        "src/engine/skill-gate.ts",
+        "src/engine/golden-grade.ts",
+        "src/engine/golden-report.ts",
+        "src/engine/sealed-clone.ts",
+        "src/engine/replay-runner.ts"
+      ],
+      "red": "Create one useful correction and one that weakens a test. Deliberately leak a known training example into the evaluation split.",
+      "action": "Propose scoped rules from repeated feedback. Exclude training overlap. Test with independent held-out checks, compare quality and quota cost, then seek review for a reversible project-only trial.",
+      "accept": "The unsafe rule and overlapping test set are refused. A candidate cannot edit its evaluator, tool policy, budget or approvals. Record expiry and a working revert.",
+      "proof": "Candidate diff, independent scores, reviewer decision and revert trace.",
+      "recovery": "Disable the trial and restore the preceding rule version.",
+      "tests": [
+        "tests/skill-gate.test.ts",
+        "tests/skill-proposals.test.ts",
+        "tests/golden-grade.test.ts",
+        "tests/golden-proof.test.ts",
+        "tests/replay-runner-golden.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/skill-gate.test.ts ./tests/skill-proposals.test.ts ./tests/golden-grade.test.ts ./tests/golden-proof.test.ts ./tests/replay-runner-golden.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N31",
+      "phase": 6,
+      "hours": 12,
+      "depends": [
+        "N24"
+      ],
+      "title": "Add connection settings and secret isolation",
+      "paths": [
+        "src/engine/tools-catalogue.ts",
+        "src/engine/worker-env.ts",
+        "src/engine/trust.ts",
+        "src/frontends/web.ts",
+        "+contracts/connections"
+      ],
+      "red": "Create two identically named connections in separate projects, rotate one credential, then request a production scope from dev.",
+      "action": "Add settings for provider, account, project, environment, endpoint, scopes, approved actions, rate and cost ceilings. Store only references to protected secrets. Add connection test, revocation and a redacted activity trail.",
+      "accept": "A read-only test uses only its own credential. No worker, client, log or export receives the secret. Rotation and revocation apply to queued actions too.",
+      "proof": "Scoped lifecycle tests and a redaction review.",
+      "recovery": "Revoke the credential and disable its connection without disabling other projects.",
+      "tests": [
+        "tests/worker-env.test.ts",
+        "tests/tools-catalogue.test.ts",
+        "tests/trust-fence.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/worker-env.test.ts ./tests/tools-catalogue.test.ts ./tests/trust-fence.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N32",
+      "phase": 6,
+      "hours": 12,
+      "depends": [
+        "N31"
+      ],
+      "title": "Support project-scoped MCP servers",
+      "paths": [
+        "src/engine/codex-mcp-bridge.ts",
+        "src/engine/tools-catalogue.ts",
+        "src/engine/tool-control.ts",
+        "src/engine/governor.ts",
+        "src/engine/worker-network.ts"
+      ],
+      "red": "Offer a new tool after consent, an unpinned local server, a malicious response and a remote server redirecting to a private endpoint.",
+      "action": "Register explicit stdio and HTTPS servers, pin versions and tool schemas, restrict egress and isolate child processes. Broker allowed calls for Claude and Codex. Require review for schema and write-scope changes.",
+      "accept": "An identical project policy produces equivalent behavior on both adapters. Unsupported capabilities are disabled. Ambient servers, unexpected tools and unsanctioned writes are refused.",
+      "proof": "Two-provider conformance run and denial audit.",
+      "recovery": "Disable the server, end its child process and revoke the associated token.",
+      "tests": [
+        "tests/codex-mcp-bridge.test.ts",
+        "tests/tools-catalogue.test.ts",
+        "tests/mcp-argv-secrets.test.ts",
+        "tests/governor-worker-rules.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/codex-mcp-bridge.test.ts ./tests/tools-catalogue.test.ts ./tests/mcp-argv-secrets.test.ts ./tests/governor-worker-rules.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N33",
+      "phase": 6,
+      "hours": 12,
+      "depends": [
+        "N31"
+      ],
+      "title": "Support typed APIs and signed events",
+      "paths": [
+        "src/engine/tools-catalogue.ts",
+        "src/engine/triggers.ts",
+        "src/engine/trigger.ts",
+        "src/engine/tool-control.ts",
+        "+contracts/connectors"
+      ],
+      "red": "Test duplicate deliveries, bad signatures, replayed timestamps, oversized responses, rate limits and a timeout after an external write.",
+      "action": "Use allowlisted OpenAPI operations and provider-specific signature checks. Add OAuth scope checks, safe pagination, timeouts, backoff and idempotency. Quarantine uncertain writes for reconciliation.",
+      "accept": "A valid event enters once. Invalid input produces no action. Unapproved methods remain disabled. There is no automatic retry of an ambiguous external mutation.",
+      "proof": "Connector contract suite with recorded fake payloads.",
+      "recovery": "Disable the affected operation, revoke access and reconcile pending effects.",
+      "tests": [
+        "tests/triggers.test.ts",
+        "tests/tools-catalogue.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/triggers.test.ts ./tests/tools-catalogue.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N34",
+      "phase": 7,
+      "hours": 10,
+      "depends": [
+        "N33"
+      ],
+      "title": "Connect code review and CI evidence",
+      "paths": [
+        "src/engine/github-actions-policy.ts",
+        "src/engine/pr-reactions.ts",
+        "+connectors/github"
+      ],
+      "red": "Replay duplicate check events, a stale commit and a fork with untrusted input.",
+      "action": "Start with a GitHub App restricted to selected repositories. Join PR, checks and review evidence to the exact revision. Keep merge, push and workflow triggers outside read scope.",
+      "accept": "A failed check appears once against the correct commit. A replaced commit invalidates previous approval. No pipeline is launched.",
+      "proof": "Fixture PR timeline, signature tests and permission inventory.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N35",
+      "phase": 7,
+      "hours": 14,
+      "depends": [
+        "N33"
+      ],
+      "title": "Connect Google Cloud and Firebase",
+      "paths": [
+        "src/engine/deploy-health.ts",
+        "src/engine/incident-sources.ts",
+        "+connectors/google-cloud",
+        "+connectors/firebase"
+      ],
+      "red": "Feed logs from two accounts with the same service name and a revoked project grant.",
+      "action": "Use scoped, short-lived identities for Cloud Run revision health, bounded logging queries and relevant Firebase or Crashlytics evidence where supported. Apply read and spend limits before requests.",
+      "accept": "A failure links to the correct environment and revision. No cross-project data, secret values, unbounded logging or billable polling.",
+      "proof": "Sanitized trace from revision to fault and denial evidence.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N36",
+      "phase": 7,
+      "hours": 10,
+      "depends": [
+        "N33"
+      ],
+      "title": "Connect Google Play releases",
+      "paths": [
+        "src/engine/deploy-compat.ts",
+        "+connectors/play"
+      ],
+      "red": "Simulate a missing grant, package mismatch and a halted staged rollout.",
+      "action": "Use supported Play Developer and reporting APIs to read package, track, version code, release status and available vitals. Map each build to a signed artifact.",
+      "accept": "Internal, testing and production tracks remain separate. Halted status is visible. Promotion and signing keys stay outside the reader.",
+      "proof": "Fixture track timeline and package binding checks.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N37",
+      "phase": 7,
+      "hours": 10,
+      "depends": [
+        "N33"
+      ],
+      "title": "Connect Apple Developer and TestFlight",
+      "paths": [
+        "src/engine/deploy-compat.ts",
+        "+connectors/app-store-connect"
+      ],
+      "red": "Simulate an expired token, a different team and a rejected build.",
+      "action": "Use the supported App Store Connect endpoints for builds, TestFlight groups, review and phased release status. Scope by team and bundle. Identify manual portal steps when APIs cannot supply evidence.",
+      "accept": "Display the right build, review blocker and release state. No app submission, signing-key export or automatic retry of review actions.",
+      "proof": "Build-to-bundle trace, unsupported states and negative scope tests.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N38",
+      "phase": 7,
+      "hours": 10,
+      "depends": [
+        "N33"
+      ],
+      "title": "Connect Meta developer apps",
+      "paths": [
+        "src/engine/triggers.ts",
+        "+connectors/meta"
+      ],
+      "red": "Test an old Graph API version, a forged webhook and revoked permissions.",
+      "action": "Map Meta app IDs, supported products, versioned Graph API scopes and verified webhooks. Surface permissions, app review or manual renewal tasks only when supported and relevant.",
+      "accept": "Bad signatures and wrong app IDs are refused. Deprecations create one dated action. No posting, messaging or inferred approval.",
+      "proof": "Versioned fixture report and manual capability list.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N39",
+      "phase": 7,
+      "hours": 12,
+      "depends": [
+        "N33"
+      ],
+      "title": "Link incidents and issue tracking",
+      "paths": [
+        "src/engine/incident-sources.ts",
+        "src/engine/incident-sweep.ts",
+        "src/engine/needs-you.ts",
+        "+connectors/sentry",
+        "+connectors/linear"
+      ],
+      "red": "Replay an error storm, a stale issue and an event containing personal data.",
+      "action": "Group Sentry events by release and fingerprint. Link the corresponding Linear or GitHub issue. Redact sensitive payloads and use local correlation before a model can be considered.",
+      "accept": "One incident produces one actionable item with affected revision and evidence. No issue, comment or message is sent automatically.",
+      "proof": "Deduplication counts, redaction tests and issue mapping.",
+      "recovery": "Revoke access, stop event delivery, retain dated evidence and fall back to the provider console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Optional",
+      "slot": "",
+      "check": "",
+      "priority": "P2"
+    },
+    {
+      "id": "N40",
+      "phase": 8,
+      "hours": 16,
+      "depends": [
+        "N28",
+        "N31"
+      ],
+      "title": "Build the iOS and Android companion",
+      "paths": [
+        "src/frontends/web/pwa.ts",
+        "src/engine/web-session.ts",
+        "src/engine/card-actions.ts",
+        "+apps/mobile",
+        "+contracts/ui"
+      ],
+      "red": "Test a revoked device, offline mode and a notification on a locked phone.",
+      "action": "Use React Native with a shared typed API. Pair devices through short-lived credentials, store keys in OS secure storage and show a privacy-safe inbox, evidence and deep links. Keep push optional.",
+      "accept": "iOS and Android show the same project and evidence as web. No sensitive lock-screen text, long-lived service tokens or offline writes. Screen readers, AR, EN and RTL pass.",
+      "proof": "Simulator matrix, one physical-device check per platform before release and a revocation trace.",
+      "recovery": "Revoke mobile sessions and use the responsive web console.",
+      "tests": [],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N41",
+      "phase": 8,
+      "hours": 12,
+      "depends": [
+        "N40",
+        "N26"
+      ],
+      "title": "Approve the exact change from a phone",
+      "paths": [
+        "src/engine/card-actions.ts",
+        "src/engine/deploy-taps.ts",
+        "+apps/mobile",
+        "+contracts/ui"
+      ],
+      "red": "Replay a signed decision from another device, change the artifact while offline and answer the same card on desktop.",
+      "action": "Show target, diff, risk, failed tests, authorization scope and expiry. Bind a one-use server challenge to the verified action. Require online revalidation and step-up authentication for sensitive actions.",
+      "accept": "Only the first valid answer is accepted. Stale, revoked and offline actions are refused. A routine acknowledgment cannot confer publication rights.",
+      "proof": "Cross-device race, accessibility checks and an audit record without secrets.",
+      "recovery": "Disable mobile actions independently and retain read-only review.",
+      "tests": [
+        "tests/card-actions-fence.test.ts",
+        "tests/deploy-taps.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/card-actions-fence.test.ts ./tests/deploy-taps.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N42",
+      "phase": 8,
+      "hours": 12,
+      "depends": [
+        "N23",
+        "N26",
+        "N33"
+      ],
+      "title": "Rehearse operations on one host",
+      "paths": [
+        "docs/backup.md",
+        "docs/security-checks.md",
+        "src/engine/deploy-health.ts",
+        "src/engine/incident-tick.ts",
+        "+ops/rehearsal"
+      ],
+      "red": "Simulate full disk, a down database, an unavailable provider, a leaked credential fixture and an unhealthy new build.",
+      "action": "Add redacted structured metrics, queue depth and latency alerts, incident ownership, encrypted backups, restore checks and dependency scanning. Rehearse the selected runtime on a disposable host. Set retention and recovery targets before the drill.",
+      "accept": "Meet agreed data-loss and recovery limits on a fresh restore. No silent task loss or secret exposure. Schedulers do not multiply on recovery and idle monitoring needs no model.",
+      "proof": "Recovery timings, host cost, alert log, security results and rollback report.",
+      "recovery": "Freeze intake, isolate the faulty dependency and follow the tested restore procedure.",
+      "tests": [
+        "tests/deploy-health.test.ts",
+        "tests/incident-tick.test.ts"
+      ],
+      "owner": "Builder",
+      "kind": "Core",
+      "slot": "",
+      "check": "bun --no-env-file test --timeout 30000 ./tests/deploy-health.test.ts ./tests/incident-tick.test.ts",
+      "priority": "P1"
+    },
+    {
+      "id": "N43",
+      "phase": 8,
+      "hours": 10,
+      "depends": [
+        "N41",
+        "N42"
+      ],
+      "title": "Run a staged release rehearsal",
+      "paths": [
+        "docs/release-policy.md",
+        "src/engine/deploy-runner.ts",
+        "src/engine/deploy-evidence.ts",
+        "+ops/rehearsal"
+      ],
+      "red": "Start with an unsigned build, incompatible old app and stale authorization. Simulate unhealthy users after a limited release.",
+      "action": "Select only needed connectors after their own acceptance. Rehearse staging, internal Play testing and TestFlight in mocks, then seek separate permission per actual action. Test a server-side kill switch and mobile forward fix.",
+      "accept": "Every artifact has a tested revision and appropriate channel. Unsafe promotion is blocked. No assumed instant mobile downgrade. Store and cloud costs are inventoried before live action.",
+      "proof": "Release checklist, operator scope, health stop thresholds and recovery drill.",
+      "recovery": "Halt rollout, disable the feature, restore compatible services and prepare a forward mobile fix.",
+      "tests": [],
+      "owner": "Operator + builder",
+      "kind": "Decision",
+      "slot": "",
+      "check": "",
+      "priority": "P1"
+    },
+    {
+      "id": "N44",
+      "phase": 8,
+      "hours": 6,
+      "depends": [
+        "N43"
+      ],
+      "title": "Review the limited rollout and costs",
+      "paths": [
+        "docs/release-policy.md",
+        "docs/backup.md",
+        "src/engine/deploy-health.ts",
+        "+private/rollout-log"
+      ],
+      "red": "Demonstrate a missing fresh authorization or unhealthy canary blocks publication and expansion.",
+      "action": "Request fresh approval for the exact downstream effect at each step. After an authorized small rollout, verify the running revision, errors, latency, backlog, quota and real invoices. Compare with the direct pilot after a complete billing cycle.",
+      "accept": "Expand only on healthy evidence within the approved budget. A cost reduction needs lower actual spend at comparable verified output. Keep any subscription change a separate user decision.",
+      "proof": "Running build identity, observed health and reviewed monthly spend plus an explicit expand or revert decision.",
+      "recovery": "Pause expansion, revoke new grants and follow the service or store recovery plan.",
+      "tests": [],
+      "owner": "Operator",
+      "kind": "Decision",
+      "slot": "",
+      "check": "",
+      "priority": "P1"
+    }
+  ]
+}
