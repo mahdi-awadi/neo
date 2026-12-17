@@ -93,16 +93,18 @@ export function runCommitsEnv(history: HistoryCfg | undefined, project: string, 
 /** The turn that made the commits (the run's cause at that point). */
 export interface RunCommitsCause { threadId: number; msgId: number }
 
+import type { HeadObservation } from "./run-heads";
+
 export interface RunCommitsRecorder {
   /** Record commits since the last mark. Safe to ignore; finalization should await mark/drain. */
-  mark(cause?: RunCommitsCause): Promise<void>;
+  mark(cause?: RunCommitsCause, observed?: HeadObservation): Promise<void>;
   /** Wait for every observation and ledger append already accepted. Repeated calls are safe. */
   drain(): Promise<void>;
   /** Cancel pending observations, then settle them before retiring their source. */
   dispose(): Promise<void>;
 }
 
-export interface RunCommitsRun { orderId: string; folder: string; todoId?: number }
+export interface RunCommitsRun { orderId: string; folder: string; todoId?: number; observed?: HeadObservation }
 
 /** Created at the run's start. Everything inside is contained: a fault is reported, never thrown. */
 export function createRunCommitsRecorder(
@@ -134,7 +136,11 @@ export function createRunCommitsRecorder(
     } catch (error) { faults.report("runCommits.source", error, ctx); return Promise.resolve(undefined); }
   };
   // Invoke before returning: canonical HEAD is still captured at creation, not a microtask later.
-  const startHead = observe(() => source.head(run.folder));
+  // A sealed workspace always supplies its own authority. A shared observation is
+  // the freshly read SHA, never the earlier base that the ledger may retain.
+  const capture = (sample?: HeadObservation) => observe(() =>
+    !env.source && sample?.folder === run.folder ? sample.sha : source.head(run.folder));
+  const startHead = capture(run.observed);
   const repoKey = observe(() => source.repoKey(run.folder));
   let since = env.now() - env.cfg.clockSkewMs;
   let last = startHead;
@@ -146,9 +152,9 @@ export function createRunCommitsRecorder(
     do { tail = pending; await tail; } while (tail !== pending);
   }
   return {
-    mark(cause) {
+    mark(cause, observed) {
       if (!current()) return Promise.resolve();
-      const endHead = observe(() => source.head(run.folder));
+      const endHead = capture(observed);
       const start = last, from = since;
       last = endHead;
       since = env.now() - env.cfg.clockSkewMs;

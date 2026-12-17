@@ -13,21 +13,26 @@ import type { Ledger } from "./ledger";
 
 type HeadsLedger = Pick<Ledger, "orderFacts" | "setOrderStart" | "setOrderEnd">;
 
+/** Shared only between synchronous observers of one launch or completion. */
+export interface HeadObservation { folder: string; sha: string | undefined }
+
 export const recordRunHeads = {
   /** Right after `recordOrder`: the start HEAD, unless the order already has a base (W1's earlier-base rule wins). */
-  start(ledger: HeadsLedger, orderId: string, folder: string): void {
-    faults.guard("runHeads.start", () => {
+  start(ledger: HeadsLedger, orderId: string, folder: string): HeadObservation | undefined {
+    return faults.guard("runHeads.start", () => {
       if (ledger.orderFacts(orderId).baseSha !== undefined) return;
       const head = headOf(folder);
       if (head) ledger.setOrderStart(orderId, { baseSha: head });
+      return { folder, sha: head };
     }, { folder, orderId });
   },
   /** Right after `recordOutcome` (it is `INSERT OR REPLACE` and would wipe the column): the end HEAD, unless set. */
-  end(ledger: HeadsLedger, orderId: string, folder: string): void {
-    faults.guard("runHeads.end", () => {
+  end(ledger: HeadsLedger, orderId: string, folder: string): HeadObservation | undefined {
+    return faults.guard("runHeads.end", () => {
       if (ledger.orderFacts(orderId).headSha !== undefined) return;
       const head = headOf(folder);
       if (head) ledger.setOrderEnd(orderId, { headSha: head });
+      return { folder, sha: head };
     }, { folder, orderId });
   },
 };

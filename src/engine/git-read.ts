@@ -3,6 +3,8 @@
  *  no prompts, no pager, never throws) and the small sync `git` (for the few reads inside sync code
  *  paths — a digest line, a stop point — bounded by a short constant). Undefined / ok:false means
  *  "could not read", never "nothing there". */
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { engineTimeouts, limitMs } from "./limits";
 import { exec as defaultExec } from "./update-sys";
@@ -34,9 +36,30 @@ export function gitRun(folder: string, args: string[], timeoutMs: number = engin
   }
 }
 
+/** Cheap negative for optional discovery reads only. No cached absence across calls.
+ * Preserve gitRun's exit statuses for authority checks, including gitState. Fall through
+ * to Git for a worktree marker, a possible bare repo, explicit routing or any ambiguity. */
+export function unversionedFolder(folder: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!folder || env.GIT_DIR !== undefined || env.GIT_WORK_TREE !== undefined || env.GIT_COMMON_DIR !== undefined) return false;
+  try {
+    let here = realpathSync.native(folder);
+    for (;;) {
+      const marker = lstatSync(join(here, ".git"), { throwIfNoEntry: false });
+      if ((marker && (!marker.isDirectory() || lstatSync(join(here, ".git", "HEAD"), { throwIfNoEntry: false }))) ||
+          lstatSync(join(here, "HEAD"), { throwIfNoEntry: false })) return false;
+      const parent = dirname(here);
+      if (parent === here) return true;
+      here = parent;
+    }
+  } catch { return false; }
+}
+
 /** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
  *  heartbeat: bounded by `engineTimeouts().gitReadMs` (default 5 s; 0 = no bound). */
 export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): string | undefined {
+  if (args[0] === "rev-parse" && ((args.length === 2 && (args[1] === "HEAD" || args[1] === "--show-toplevel"))
+      || (args.length === 3 && args[1] === "--path-format=absolute" && args[2] === "--git-common-dir"))
+      && unversionedFolder(folder)) return undefined;
   const r = gitRun(folder, args, timeoutMs, maxBuffer);
   return r.status === 0 ? r.stdout : undefined;
 }
