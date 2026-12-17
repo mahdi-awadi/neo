@@ -105,6 +105,8 @@ export const WAIT_REASONS: Readonly<Record<string, WaitGuide>> = {
   customer_fence: g("never: the customer fence refused it", "cancel the todo; it cannot run as written"),
   customer_wait: g("the customer lane is free"),
   guard_mismatch: g("never on its own: the guard settings do not match", "cancel and dispatch it again"),
+  ci_session_open: g("the running session ends and a fresh CI order can start", "let the current session finish"),
+  goal_stale: g("the expired or changed CI assignment is cancelled", "review the current failure before creating a new assignment"),
   lane_unsupported: g("never: this lane cannot run here", "cancel, or dispatch it without the lane"),
   lane_worktree: g("the side-lane worktree can be made"),
   pr_worktree: g("the PR worktree can be made"),

@@ -49,7 +49,29 @@ One goal narrows an existing signed GitHub trigger. It accepts only failed CI ru
 }
 ```
 
-The budget counts tasks per UTC day, from 1 through 20. In-flight submissions reserve capacity. Accepted runs and unconfirmed reservations retain replay protection for 24 hours. Repeated queue rejection raises a high-priority operator alert. The outcome is supplied as a trusted instruction for the ordinary worker. This layer does no idle polling, autonomous expert routing or independent outcome grading. Existing admission and verification rules still apply.
+The budget counts tasks per UTC day, from 1 through 20. In-flight submissions reserve capacity. Accepted runs and unconfirmed reservations retain replay protection for 24 hours. Repeated queue rejection raises a high-priority operator alert. By default the outcome is a trusted instruction for the ordinary worker. To grade the result independently, attach a specialist as described below. Neither mode polls a model while idle. The queue continues to enforce normal provider selection, billing, interactive reserves and approval rules.
+
+#### Optional verified specialist
+
+Set the following field inside the goal after reviewing the repository, workflow and accepted verification policy. This illustrative digest will fail closed. Use the full hash of the accepted policy on the intended checkout. Work kinds are `bug`, `contract` or `ui`. Each selects the engine's existing work profile and its verification requirements. A specialist runs as one ordinary background task. It has no extra tools, billing mode, approval bypass or independent publication rights. The daily task budget counts accepted tasks, not tokens, retries or follow-ups. The specialist does not enable goal-mode continuation.
+
+```json
+{
+  "specialist": {
+    "repo": "example/shop",
+    "workflowId": 1234,
+    "workKind": "contract",
+    "policyHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "checks": ["checkout", "legacy"]
+  }
+}
+```
+
+Use named top-level checks from the accepted policy and set verification to `enforce` for the project. The workflow ID, repository, signed run SHA and checkout must match. The webhook cannot supply commands or select a work kind. Pending work holds further specialist submissions. Repeated deliveries or new run IDs against the same workflow and revision do not consume a second slot during the 24-hour replay window. Dispatch rechecks the goal, expiry, trigger, project, verification mode, accepted policy and Git HEAD. A queued specialist whose authorization went stale is cancelled and recorded as `workspace_goal_stale`. Existing manual work is unaffected. Suspension is checked on launch. It does not interrupt work already in flight.
+
+The workspace displays up to two recent tasks under the current specialist configuration, with the CI run, work kind, task number and checked revision when available. A passing grade requires a completed operator-owned task, matching order and verification under the selected policy, the reported failure as the base revision, a successful verdict, and exactly one successful public engine check for every selected name. A matching failed verification shows failure. Missing evidence, a worker's own claims or a policy change cannot produce a pass. The result describes the local verification at that revision. It does not prove remote CI has rerun.
+
+Two consecutive failed or unverified outcomes hold new attempts. The workspace asks for review, and the next eligible delivery records one operator alert for that pair. Review the affected tasks and their verification records. Reverify under the approved policy where appropriate. Accepted checks and stale launches are auditable through the ledger's `workspace_goal` and `workspace_goal_stale` events, without raw webhook or check output.
 
 To stop a goal, keep its entry with `suspended` set to true and restart. Removing the entry restores the underlying trigger's ordinary behavior. To remove the view, unset `NEO_WORKSPACE` and restart. These switches are independent.
 
@@ -57,8 +79,18 @@ To stop a goal, keep its entry with `suspended` set to true and restart. Removin
 
 ```sh
 (cd apps/web && bun run typecheck)
-bun --no-env-file test ./tests/workspace.test.ts ./tests/workspace-goals.test.ts ./tests/product-rehearsal.test.ts ./tests/promotion-rehearsal.test.ts ./tests/service-evidence-workspace.test.ts
+bun --no-env-file test ./tests/workspace.test.ts ./tests/workspace-goals.test.ts ./tests/workspace-specialist.test.ts ./tests/product-rehearsal.test.ts ./tests/promotion-rehearsal.test.ts ./tests/service-evidence-workspace.test.ts
 NEO_SHOTS_DIR=/tmp/neo-workspace-proof bun --no-env-file test ./tests/workspace-browser.test.ts
 ```
 
 The browser checks require installed Playwright Chromium and the nested development dependencies. Point `PLAYWRIGHT_BROWSERS_PATH` at the browser cache if needed. They use an isolated ten-project fixture, exercise English and Arabic desktop and mobile layouts, check selected WCAG rules, replay competing answers and record local navigation times and bundle sizes. These timings measure browser automation, with different landing views and warm-up costs. They cannot establish human time savings or production latency.
+
+## Operations
+
+Open **Operations** in the project toolbar. The queue and subscription safeguards apply across Neo. The connection list follows the selected project and environment. Opening the panel runs a local query and makes no provider request. It reports queue depth, the age of the oldest queued or retry item, and flags more than ten items or a wait over fifteen minutes. These display thresholds do not schedule work. The [recovery CLI](solo-operations.md) accepts your own limits.
+
+To configure a connection, explicitly enable `NEO_WORKSPACE_CONNECTIONS=1` on a console with `NEO_WORKSPACE=1`. Choose Development, open Operations, and choose **Add connection**. Enter an account alias, an uppercase reference name, an HTTPS origin without a path, a reviewed scope, a version, a lowercase SHA-256 schema digest, and the exact GET path or MCP tool name. A definition permits one declared free read with a rate limit from 1 to 60 requests per minute. Creation never calls the endpoint. The CLI handles credential installation and explicit reads. See [connection settings](connection-rehearsal.md) for instructions and access boundaries.
+
+Use the operator's default connection store from both commands and the web process. A deployed store must be inaccessible to workers. Keep credential-bearing stores separate from the optional SDK broker. The browser shows a minimal inventory and a two-step revocation action. If another session rotates the credential, the old revision cannot revoke the new grant. Use the CLI for other environments. The loopback demo keeps its own disposable settings and ignores the private trial file.
+
+The **Direct use vs Neo** section can display a [private trial snapshot](solo-pilot.md#private-comparison-exports). It never reads the journal. The console's subscription safeguard reflects operator-entered expiration dates, not an independent check of a provider account.

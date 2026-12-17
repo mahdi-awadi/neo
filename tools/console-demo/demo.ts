@@ -173,6 +173,7 @@ function startDemo<Ids>(port: number, seed: (ledger: ConsoleDemo["ledger"], work
   });
   const app = createWebApp({
     engine,
+    serviceDirectory: join(configDir, "connections"), trialSummary: "",
     ...(lang ? { neoFolder: join(work, "P01"), ...demoUsage(ledger, now) } : {}),
     desk,
     cards,

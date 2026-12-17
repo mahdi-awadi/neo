@@ -16,6 +16,7 @@ afterAll(async () => { await browser?.close(); });
 
 test("workspace language keys match", () => {
   expect(Object.keys(en).sort()).toEqual(Object.keys(ar).sort());
+  expect(Object.keys(en.ops).sort()).toEqual(Object.keys(ar.ops).sort());
 });
 
 for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
@@ -105,5 +106,51 @@ for (const lang of ["en", "ar"] as const) for (const phone of [false, true]) {
       server.stop(true);
       fixture.stop();
     }
+  }, 60_000);
+}
+
+for (const lang of ["en","ar"] as const) {
+  test.skipIf(!available)("operator creates and withdraws a dev descriptor without provider traffic " + lang, async () => {
+    const f = workspaceFixture(lang, true, true);
+    f.deps.workspaceConnections = true;
+    f.deps.serviceDirectory = f.folder("private-connections");
+    const server = Bun.serve({ hostname:"127.0.0.1",port:0,fetch:req=>f.app.fetch(req) });
+    const url = "http://127.0.0.1:" + server.port;
+    const context = await browser.newContext({ locale:lang, viewport:lang === "en" ? {width:1440,height:940} : {width:390,height:844} });
+    try {
+      await context.addCookies([{name:"neo_session",value:f.token,url,httpOnly:true}]);
+      let outbound = 0;
+      await context.route("**/*", route => {
+        if (new URL(route.request().url()).origin === url) return route.continue();
+        outbound++;return route.abort();
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.goto(url+"/workspace");
+      await page.locator("#operations").click();
+      const modal = page.locator("dialog[open]");
+      await modal.locator("[data-add-connection]").click();
+      const values = {name:"checks",provider:"github",account:"sandbox",endpoint:"https://api.example.com",
+        credentialRef:"SHOP_CHECKS",version:"1",scope:"checks:read",action:"status",path:"/checks",schemaHash:"a".repeat(64)};
+      for (const [field,value] of Object.entries(values)) await modal.locator('[name="'+field+'"]').fill(value);
+      await modal.locator('button[type="submit"]').click();
+      await modal.locator('[data-connection="checks"]').waitFor();
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+      if (out) await page.screenshot({path:join(out,"operations-"+lang+".png")});
+      await modal.locator("[data-revoke]").click();
+      await modal.locator("[data-confirm-revoke]").click();
+      await modal.locator('[data-connection="checks"]').waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");
+      await page.locator("#operations:focus").waitFor();
+      // A past pilot decision cannot override a later failed rollout.
+      f.deps.trialSummary = f.folder("snapshot.json");
+      writeFileSync(f.deps.trialSummary, JSON.stringify({v:1, at:f.now, pairs:0, decision:"proceed",
+        release:"revert", savings:null, byProvider:null}), {mode:0o600});
+      await page.locator("#operations").click();
+      await modal.locator('[data-rollout="revert"][role="alert"]').waitFor();
+      expect(await modal.innerText()).not.toMatch(/\/ (30|٣٠)/);
+      expect(outbound).toBe(0);
+    } finally { await context.close();server.stop(true);f.stop(); }
   }, 60_000);
 }

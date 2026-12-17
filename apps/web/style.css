@@ -140,3 +140,28 @@ h2{font-weight:640;font-size:1.02rem}
 .secondary{margin-bottom:18px}
 .secondary .check{flex-wrap:wrap}
 .secondary .check small{white-space:normal}
+
+.opsToggle{gap:6px}
+.opsDialog{color:var(--ink);background:#f6f8f7;border:1px solid var(--line);border-radius:18px;padding:0;width:min(620px,96vw);max-height:92svh}
+.opsDialog::backdrop{background:#092b22a8}
+.opsHead,.opsRow,.opsButtons,.opsDialog h3{display:flex;align-items:center;gap:10px}
+.opsHead,.opsRow{justify-content:space-between}
+.opsHead{border-bottom:1px solid var(--line);padding:16px 22px;background:white;position:sticky;top:0}
+.opsHead h2{font-size:1.3rem}
+.opsBody{padding:14px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.opsBody section{padding:16px 18px;background:white;border:1px solid var(--line);border-radius:12px}
+.opsDialog h3{font-size:1rem;margin:0 0 8px}
+.opsDialog h3 svg{color:var(--green)}
+.opsDialog p{padding:3px 0}
+.opsDialog button{padding:9px 12px;min-height:40px;gap:6px;border-radius:8px;border:1px solid var(--line);font-weight:600;font-size:.9rem}
+.opsDialog .opsPrimary{color:white;background:var(--green);margin-block-start:8px}
+.opsRow{padding-block:5px;font-size:.93rem}
+.opsRow small{display:block}
+.opsRow strong{text-align:end}
+.opsButtons{flex-wrap:wrap;justify-content:flex-end}
+.opsButtons .opsPrimary{margin-block-start:0}
+.opsDialog fieldset{border:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px 0;margin:0;min-width:0}
+.opsDialog label{display:grid;gap:4px;font-weight:570;font-size:.88rem}
+.opsDialog :is(input,select){border:1px solid #bdcdc7;border-radius:7px;background:white;padding:8px;width:100%;min-width:0;font-weight:400}
+.opsDialog .opsFeedback{background:#def4eb;color:#0b4737;border-radius:8px;padding:12px}
+@media(max-width:760px){.opsToggle span{display:none}.opsDialog fieldset{grid-template-columns:minmax(0,1fr)}.opsRow{flex-wrap:wrap}.opsHead{padding:12px 14px}.opsBody{padding:8px}.opsDialog button{min-height:44px}.opsDialog .opsRow strong{text-align:start}}

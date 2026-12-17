@@ -16,6 +16,7 @@
 //   - Records name the trigger, the event and the ids — never a secret, a token or payload text.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { Ledger } from "./ledger";
+import type { CiTask } from "./ci-admission";
 
 export type TriggerKind = "github" | "email";
 export const GITHUB_EVENTS = ["ci_failed", "pr_comment", "issue_label"] as const;
@@ -123,6 +124,10 @@ export function readTriggersCfg(raw: unknown): TriggersCfg {
   };
 }
 
+export type CiFailure = { repo: string; run: number; workflowId?: number; head?: string; expiresAt?: number };
+export type CiWorkKind = "bug" | "contract" | "ui";
+type Submission = Promise<{ ok: boolean; text: string; todoId?: number }>;
+
 export interface TriggerDeps {
   cfg: () => TriggersCfg | undefined;
   /** Reads a secret from the environment by name (the daemon's env loader). */
@@ -131,7 +136,9 @@ export interface TriggerDeps {
   store: Pick<Ledger, "getMeta" | "setMeta">;
   now?: () => number;
   /** File a background todo in `project` (the trigger's own config). `ok: false` = nothing was queued. */
-  fileTodo: (project: string, brief: string, title: string) => Promise<{ ok: boolean; text: string }>;
+  fileTodo: (project: string, brief: string, title: string, specialist?: CiTask) => Submission;
+  /** Only called after signed CI failure validation. No work kind comes from the webhook. */
+  fileCi?: (project: string, brief: string, title: string, ci: CiFailure) => Submission;
   /** Admission happens before remembering the delivery. A hold can be retried. */
   startLoop: (name: string) => boolean | { refused: string };
   /** An engine event (no secret, no payload text). */
@@ -139,7 +146,7 @@ export interface TriggerDeps {
 }
 
 /** What an event is, from validated fields only. */
-interface Fired { event: GithubEvent | "email"; id: string; title: string; brief: string; facts: Record<string, string | number> }
+interface Fired { ci?: CiFailure; event: GithubEvent | "email"; id: string; title: string; brief: string; facts: Record<string, string | number> }
 
 const json = (status: number, body: Record<string, unknown>): Response =>
   Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -205,7 +212,10 @@ function githubEvent(def: TriggerDef, kind: string, p: Record<string, unknown>):
     if (obj(run.head_repository).full_name !== repo) return { ignored: "run of a fork" };
     if (!on("ci_failed")) return { ignored: "event not enabled" };
     const url = `https://github.com/${repo}/actions/runs/${id}`;
-    return { event: "ci_failed", id: `${repo}#run${id}`, title: `CI failed in ${repo}`, facts: { repo, run: id },
+    const workflowId = int(run.workflow_id);
+    const head = typeof run.head_sha === "string" && /^[a-f0-9]{40}$/.test(run.head_sha) ? run.head_sha : undefined;
+    const ci = { repo, run: id, ...(workflowId ? { workflowId } : {}), ...(head ? { head } : {}) };
+    return { event: "ci_failed", ci, id: `${repo}#run${id}`, title: `CI failed in ${repo}`, facts: { repo, run: id },
       brief: `A GitHub Actions run failed in ${repo}: ${url}\nFind why the checks fail and fix the cause in this project so they pass. ${RULE}` };
   }
   if (kind === "issue_comment") {
@@ -326,6 +336,7 @@ export async function handleTrigger(req: Request, name: string, d: TriggerDeps):
     const stamp = fired.event === "ci_failed" ? obj(payload.workflow_run).updated_at
       : fired.event === "pr_comment" ? obj(payload.comment).created_at : obj(payload.issue).updated_at;
     const at = typeof stamp === "string" ? Date.parse(stamp) : NaN;
+    if (fired.ci) fired.ci.expiresAt = at + def.maxAgeMs;
     if (!Number.isFinite(at) || now < at || now - at >= def.maxAgeMs) {
       d.record("trigger_ignored", { trigger: def.name, event: fired.event, ...fired.facts, why: "no fresh event timestamp" });
       return json(202, { ok: true, ignored: "no fresh event timestamp" });
@@ -346,7 +357,9 @@ export async function handleTrigger(req: Request, name: string, d: TriggerDeps):
   let done: { ok: boolean; text: string };
   try {
     if ("todo" in def.action) {
-      done = await d.fileTodo(def.action.todo.project, fired.brief, fired.title);
+      done = fired.ci && d.fileCi
+        ? await d.fileCi(def.action.todo.project, fired.brief, fired.title, fired.ci)
+        : await d.fileTodo(def.action.todo.project, fired.brief, fired.title);
     } else {
       const started = d.startLoop(def.action.loop);
       done = typeof started === "object" ? { ok: false, text: started.refused }

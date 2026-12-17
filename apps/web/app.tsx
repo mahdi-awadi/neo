@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { OperationsPanel } from "./operations";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, Box, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleX, GitBranch,
   GitCommitHorizontal, Layers, ListChecks, MessageCircleQuestion, PanelLeft, RefreshCw, Search, Smartphone, X } from "lucide-react";
@@ -157,6 +158,7 @@ function Workspace() {
         {p && view ? <>
           <div className="toolbar">
             <div className="breadcrumbs"><Layers/><bdi>{p.product ?? t.projects}</bdi><ChevronRight/><bdi>{p.name}</bdi></div>
+            <OperationsPanel key={JSON.stringify([p.name,view.environment])} project={p.name} environment={view.environment} csrf={csrf} lang={lang} t={t}/>
             <button className="refresh" disabled={busy} aria-label={t.refresh} title={t.refresh} onClick={() => { setNotice(undefined); void load(view.environment); }}><RefreshCw/></button>
             <select aria-label={t.environment} disabled={busy} value={view.environment}
               onChange={e => void load(e.target.value as WorkspaceView["environment"])}>
@@ -198,6 +200,17 @@ function Workspace() {
               <strong><bdi>{s.service}</bdi></strong>
               <span>{s.state === "open" ? t.openStatus : t[s.state]} · {s.count}</span>
               {s.issue && <bdi>{s.issue}</bdi>}
+              {s.review && <span>{t.pullReview[s.review]}</span>}
+              {s.checks !== undefined && <span>{t.failedChecks} {s.failedChecks}/{s.checks}</span>}
+              {s.events !== undefined && <span>{t.eventCount} {s.events}</span>}
+              {s.groups !== undefined && <span>{t.fingerprintGroups} {s.groups}</span>}
+              {s.errors !== undefined && <span>{t.errorCount} {s.errors}</span>}
+              {s.track && <span>{t.playTrack} <bdi>{s.track}</bdi></span>}
+              {s.bundleMatched && <span>{t.bundleMatched}</span>}
+              {s.betaGroups !== undefined && <span>{t.betaGroups} {s.betaGroups}</span>}
+              {s.phasedDay !== undefined && <span>{t.releaseDay} {s.phasedDay}</span>}
+              {s.graph && <bdi>{s.graph}</bdi>}
+              {s.renewAt && <span>{t.graphRenewal} {stamp(s.renewAt)}</span>}
               {revision(s.revision)}
               <small>{s.binding === "mapped" ? t.mapped : t.observed} · {t[s.source]} · {stamp(s.observedAt)}</small>
             </div>)}
@@ -210,6 +223,13 @@ function Workspace() {
               <span>{t.owner} · <bdi>{g.owner}</bdi></span>
               <span>{t.outcome} · <bdi>{g.outcome}</bdi></span>
               <small>{t.dailyTasks} {g.tasks}/{g.limit} · {t.expires} {stamp(g.expiresAt)}</small>
+              {g.recent.map(item => <span key={item.todoId} data-goal-grade={item.grade}>
+                {t.goalRoles[item.workKind]} · {t.goalRun} <bdi>#{item.run}</bdi> · {t.goalTask} <bdi>#{item.todoId}</bdi>
+                {" · "}{t[item.grade]}
+                {item.verificationId && <> · {t.result} <bdi>#{item.verificationId}</bdi></>}
+                {item.revision && <> · {revision(item.revision)}</>}
+              </span>)}
+              {g.needsReview && <strong>{t.goalReview}</strong>}
             </div>)}
           </section>}
           {p.changes.length > 0 && <section className="card secondary"><div className="cardHead"><h2>{t.changes}</h2></div>

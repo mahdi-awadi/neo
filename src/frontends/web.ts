@@ -50,6 +50,7 @@ import type { ThreadFilter, ThreadOrigin, ThreadState } from "../engine/ledger";
 import { THREAD_ORIGINS as ORIGIN_LIST } from "../engine/thread-origins";
 import { WEB_CHAT } from "../engine/chats";
 import { createCompanion } from "../engine/companion";
+import { workspaceOperations } from "../engine/workspace-operations";
 import { workspaceView } from "../engine/workspace";
 import { goalTriggers, loadWorkspaceSettings } from "../engine/workspace-goals";
 import { readServiceSummary } from "../engine/service-evidence";
@@ -71,6 +72,8 @@ const EN_TEXT = translator(EN);
 export interface WebAppDeps {
   /** Separate opt-ins. Neither feature grants a general console session. */
   workspaceEnabled?: boolean;
+  workspaceConnections?: boolean;
+  trialSummary?: string;
   companionEnabled?: boolean;
   companionReadOnly?: boolean;
   serviceDirectory?: string;
@@ -186,7 +189,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
     cfg: () => deps.engine.cfg.triggers,
     env: (name) => process.env[name],
     store: deps.engine.ledger,
-    fileTodo: async (project, brief, title) => {
+    fileTodo: async (project, brief, title, ciTask) => {
       const todo = deps.engine.todo, launcher = todo?.launcher();
       if (!todo || !launcher) return { ok: false, text: "not queued: the todo queue is not ready" };
       const folder = launcher.deps.workRoot ? resolveProject(project, launcher.deps.workRoot) : undefined;
@@ -194,7 +197,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       const cause = deps.engine.trace?.root({ origin: "dispatcher", title, project });
       let accepted: number | undefined;
       try {
-        await todo.submit({ project, brief, workClass: "background", ...(cause ? { cause } : {}),
+        await todo.submit({ project, brief, workClass: "background", ...(ciTask ? { ciTask, workKind: ciTask.workKind } : {}), ...(cause ? { cause } : {}),
           onMainAccepted: (id) => { accepted = id; } }, launcher.deps, launcher.replyChat);
       } catch (error) {
         // The operator notification can fail after queueing. Redelivery must not
@@ -202,12 +205,16 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         faults.report("web.trigger.submit", error, { project });
       }
       return accepted === undefined ? { ok: false, text: "queue did not accept the todo" }
-        : { ok: true, text: `accepted todo #${accepted}` };
+        : { ok: true, text: `accepted todo #${accepted}`, todoId: accepted };
     },
     startLoop: (name) => channel.triggerLoop(name),
     record: (kind, data) => deps.engine.ledger.recordEvent(kind, { data }),
   };
-  const triggersFor = goalTriggers(triggerDeps, deps.engine.ledger, settings.goals);
+  const triggersFor = goalTriggers(triggerDeps, deps.engine.ledger, settings.goals, (project) => {
+    const launcher = deps.engine.todo?.launcher();
+    if (!launcher?.deps.workRoot || launcher.deps.verify?.modeFor(project) !== "enforce") return;
+    return resolveProject(project, launcher.deps.workRoot);
+  });
 
   /** The session token: every cookie of the name is tried, so a planted one (a bad `%` value, a well-formed fake sorted
    *  first) cannot lock the operator out. The first that verifies wins; none = undefined. */
@@ -442,6 +449,15 @@ export function createWebApp(deps: WebAppDeps): WebApp {
       }
     }
 
+    if (workspace && path === "/api/workspace/operations") {
+      return workspaceOperations(req, {
+        enabled: deps.workspaceConnections ?? process.env.NEO_WORKSPACE_CONNECTIONS === "1",
+        directory: deps.serviceDirectory, trial: deps.trialSummary ?? process.env.NEO_TRIAL_SUMMARY,
+        ledger: deps.engine.ledger, now: () => Date.now(), solo: deps.engine.cfg.solo,
+        hasProject: name => view().projects.filter(p => p.name === name).length === 1,
+        authorized: () => deps.admin.isAdmin(uid0) && deps.sessions.verify(token, now()) === uid0,
+      });
+    }
     if (path.startsWith("/api/companion/")) return companion?.admin(req, uid0, token) ?? new Response(null, { status: 404 });
     if (workspace && req.method === "GET") {
       if (path === "/api/workspace") {

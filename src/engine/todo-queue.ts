@@ -24,6 +24,7 @@ import type { Registry } from "./registry";
 import { heldByReserve, type WorkClass } from "./budget";
 import { acceptanceState, type AcceptanceItem } from "./acceptance";
 import { todoEndFor, type TodoVerdictEnd, type WorkKind } from "./verdict";
+import { bindCiTask, ciAdmission, type CiTask } from "./ci-admission";
 import { normalizeTodoSubmission } from "./todo-admission";
 import { DEFAULT_GOAL_MODE_CFG, goalBrief, goalStep, type GoalModeCfg } from "./goal-mode";
 import { totalTokens } from "./session-runner";
@@ -158,6 +159,8 @@ export interface TodoQueue {
       /** Optional receipt for a new, retained main-queue todo. The hook does not
        *  parse a human reply to decide whether to acknowledge the delivery. */
       onMainAccepted?: (id: number) => void;
+      /** Internal. A signed CI failure narrowed by the operator's project policy. */
+      ciTask?: CiTask;
       /** Plan P2 2.2 (ADR-0122): "1M for this order", from the company's `long_context` or the operator's phrase. Stored
        *  in the `todo_size_set` provenance, so a queued start, a retry and a continuation keep it. */
       longContext?: boolean;
@@ -826,6 +829,17 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       ledger.recordEvent("todo_launch_refused", { folder: t.folder, data: { project: t.project, id: t.id, reason: "launcher_origin" }, cause: t.cause });
       return { kind: "refused", reason: "launcher_origin", text: "Not started: this todo's origin does not match the launcher." };
     }
+    const ci = ciAdmission(ledger, t, now());
+    const cancelStaleCi = (): LaunchOutcome => {
+      const text = "The CI assignment expired or changed. Review the current failure before starting another task.";
+      ledger.updateTodo(t.id, { status: "cancelled", endedAt: now(), result: text });
+      ledger.recordEvent("workspace_goal_stale", { folder: t.folder, data: { project: t.project, id: t.id } });
+      settleWait(t);
+      return { kind: "refused", reason: "goal_stale", text };
+    };
+    if (ci === "stale") return cancelStaleCi();
+    if (ci === "current" && registry.findByFolder(t.folder)?.status === "running")
+      return { kind: "refused", reason: "ci_session_open", text: "The CI task needs its own verified order. It waits for this session." };
     // A change-set leg is never delivered into an open session: a delivered brief ends `done` with no verdict Neo can
     // check (W6 review). It stays queued until the session is gone and a fresh run can take it.
     if (t.changesetLegId !== undefined && registry.findByFolder(t.folder)?.status === "running") {
@@ -875,6 +889,10 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     if(pre && q.mainWorkspace && claim) {
       const held=holdReason(l.deps,t.workClass,now())??q.mainWorkspace.recheck(claim)?.wait;
       if(held) { await q.mainWorkspace.refused(claim);return refusedWait(t,held,`Not started: ${held}.`); }
+    }
+    if (claim && ci === "current" && ciAdmission(ledger, t, now()) !== "current") {
+      await q.mainWorkspace!.refused(claim);
+      return cancelStaleCi();
     }
     if (!claim) timing(t.id, ["eligible", "claimed"]);
     waitsNoted.delete(t.id);
@@ -1031,7 +1049,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         refresh(l.deps, next.cause);
         continue;
       }
-      if (r.reason === "best_of_n_orphan") continue;
+      if (r.reason === "best_of_n_orphan" || r.reason === "goal_stale") continue;
       if (r.reason === "not_found") {
         ledger.updateTodo(next.id, { status: "failed", endedAt: now(), result: "the project folder was not found at release" });
         settleWait(next);
@@ -1733,6 +1751,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       if (p.prLinkId !== undefined && deps.providers?.ownWork === "codex") return `PR round not queued: a round needs the Claude worker's governor, and the worker SDK is Codex.`;
       const normalized = normalizeTodoSubmission(p, { ...deps, workRoot: deps.workRoot ?? q.dispatchOpts?.root, desks: q.dispatchOpts?.desks }, replyChat === CUSTOMER_CHAT);
       const { folder } = normalized;
+      if (p.ciTask && (!folder || replyChat === CUSTOMER_CHAT || p.lane === "side" || p.workClass !== "background"))
+        return "CI assignment refused by the project queue.";
       // Unknown project: dispatch reports it exactly as before, and no todo is created.
       const traced = { cause: p.cause, parentOrderId: p.parentOrderId };
       if (!folder) return dispatchToProject(p.project, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced });
@@ -1823,10 +1843,18 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         if (lifted) recordResumedByOrder(folder, project, p.operatorMessageId, undefined, lifted.ahead, p.cause);
         return liftNote + (await dispatchToProject(folder, p.brief, deps, replyChat, { ...q.dispatchOpts, root: deps.workRoot ?? q.dispatchOpts?.root, workClass: p.workClass, ...traced }));
       }
-      const t = addTodo(
+      const enqueue = (after?: Array<() => void>) => addTodo(
         { project, folder, brief: p.brief, team: p.team, workClass: p.workClass, createdBy: p.workClass === "interactive" ? "operator" : "company", cause: p.cause, planId: p.planId, ...sizeFields, ...verifyFields },
-        now(),
+        now(), after,
       );
+      // A restart can never expose a queued specialist without its release check.
+      const after: Array<() => void> = [];
+      const t = p.ciTask ? ledger.transaction(() => {
+        const row = enqueue(after);
+        bindCiTask(ledger, p.ciTask!, row);
+        return row;
+      }) : enqueue();
+      for (const fn of after) fn();
       sizeSet(t);
       if (p.parentOrderId) parents.set(t.id, p.parentOrderId);
       refresh(deps, p.cause); // a queued todo is the thread's open work
@@ -1863,7 +1891,8 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       }
       const r = await launch(t, { deps, replyChat }, false);
       if (r.kind === "refused") {
-        if (q.mainWorkspace) {
+        if (r.reason === "goal_stale") return r.text;
+        if (r.reason === "ci_session_open" || q.mainWorkspace) {
           p.onMainAccepted?.(t.id);
           return `queued as #${t.id} for ${project} — ${readTodoWait(ledger, t.id)?.text ?? waitWords(r.reason)}`;
         }
