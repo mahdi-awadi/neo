@@ -4,7 +4,7 @@
 
 ## Local continuation on 2026-12-17
 
-Local `dev` now follows `origin/work`. The previous local `dev` is `version-1`. The running service was stopped at the operator’s request. Check its current state independently before any operational work.
+Local `dev` now follows `origin/work`. The previous local `dev` is `version-1`. The operator subsequently started the service on `3a588f2` and enabled the authenticated Workspace at `/workspace`. The console remains at `/`. Check its current state independently before any operational work.
 
 The first-session mobile export fix is in `c39dabb`. Run `bun --no-env-file tools/ops/check-mobile-repro.ts` after the frozen installs. See [the recorded hashes](mobile.md#linux-verification-on-2026-12-17). The development inventory matched that regression run. Both native channels and staging remain blocked. The local checks covered 52 focused tests, seven workspace browser tests, the ten-project demo in English and Arabic, ten network-blocked mobile renders, both scripted SDK adapters, 21 Go race tests, six multi-repository scenarios, six mock deployment scenarios and a 1,000-task encrypted recovery. No provider traffic was needed.
 
@@ -12,7 +12,7 @@ A separate fix in `96341d9` removes the inbox-first import cycle. The shared too
 
 ### Verification scope
 
-Both `bun --no-env-file run typecheck` commands passed at the root and in `apps/web`. The combined Bun run stalled during browser teardown. The remaining files ran in groups with separate reruns for failures and opt-in fixtures. Across 677 tracked non-live files the final per-file results covered 10,147 passing tests, counting the six panel browser cases once through their wrapper. The 11 authenticated SDK probes stayed off. This total combines revisions and reruns. The working tree also had two failing tests added by the unfinished Web Share changes. They expect a manifest target and a fallback redirect for `POST /share`. Those edits remain outside the handoff commits.
+Both `bun --no-env-file run typecheck` commands passed at the root and in `apps/web`. The combined Bun run stalled during browser teardown. The remaining files ran in groups with separate reruns for failures and opt-in fixtures. Across 677 tracked non-live files the final per-file results covered 10,147 passing tests, counting the six panel browser cases once through their wrapper. The 11 authenticated SDK probes stayed off. This total combines revisions and reruns. The working tree also had two failing tests added by the unfinished Web Share changes. They expect a manifest target and a fallback redirect for `POST /share`. Web Share commit `a0027fb` resolves both failures. The 177 focused checks include a Chromium test with a real service worker, simulated share submission and intercepted upload. A physical phone share sheet remains unverified.
 
 On clean `96341d9`, 254 targeted tests and all seven workspace browser tests passed. The second `tools/ops/check-build.sh` inventory matched both mobile receipts from `c39dabb`. The optional comparison kit was unavailable. The local check read the Hermes v99 header, length, source hash and footer checksum and compared exact SHA-256 receipts using the repository inventory.
 
@@ -20,7 +20,7 @@ The scheduler lab confirmed result parity across 4,500 scripted executions at on
 
 The console review reproduced 73 `neo-js-raw-html` matches on committed `src/frontends/web/app.ts`. The repository baseline recognized 33 and left 40 medium findings for review. The installed rule pack also reported two overlapping medium warnings on decision and escalation markup. Those paths use formatted answer helpers or escape the reply text. Server-rendered fragments still depend on the upstream renderer. The local timestamp edits changed four fingerprints. No high or critical findings appeared in this file scan. Keep the existing baseline and review the remaining rendering paths before any broader HTML trust change.
 
-**Next decision for N13.** Keep the trial on hold until the operator supplies the exact owned P01 dev checkout, approved subscription routes and evidence references, interactive reserve, UTC expiry and stop conditions. Use the private recorder described below. An empty draft is pending and carries no consent. Stop on any unexpected charge, safety incident or crossed answer. Pause on missing headroom or expired authorization. No paired observations or cost savings were established here.
+**N13–N14 update.** The private journal has a time-limited scope for one development checkout. One Codex pair passed the same independent budget checks and TypeScript checks on both sides. The operator reported subscription-only billing. No invoice review was performed. Assistant-supervised timings include unrelated work and cannot demonstrate human time savings. Two further comparisons and review remain before any expansion. Resume with `status` on the existing journal. Check consent, expiry, reserve and live headroom first. The web reserve control affects the daemon and does not change the recorded trial scope.
 
 ## 1. Locate the right code
 
@@ -70,7 +70,7 @@ NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_O
 
 ## 4. Unblock the real pilot
 
-`docs/superpowers/plans/neo-solo-backlog.json` has all 44 acceptance criteria and dependencies. `docs/superpowers/plans/neo-solo-progress.json` records N01–N12 verified and N13 blocked. Later tickets have local implementation and rehearsal evidence. Real paired observations are **0 of 30** at handoff.
+`docs/superpowers/plans/neo-solo-backlog.json` has all 44 acceptance criteria and dependencies. `docs/superpowers/plans/neo-solo-progress.json` records the local checks and the first limited pilot scope. Later tickets have local implementation and rehearsal evidence. Real paired observations are **1 of 30** as of this update.
 
 **N13.** Before reading the first private project, checking an account or starting a provider task, ask Neo to approve one exact, owned development checkout as P01, permitted provider routes, interactive reserve, expiry and stop conditions. Confirm current account eligibility, disabled overages and no paid fallback. Keep customer work off personal subscriptions. The Solo profile is opt-in. See `docs/solo-pilot.md` and ADR 0130 for protected local settings and expiry. The demo flag does not activate the daemon.
 

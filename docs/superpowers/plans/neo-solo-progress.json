@@ -51,16 +51,16 @@
       "note": "Ten projects, p90 wait in the local queue. git 110.68 to 98.79 ms (1.120×), folder 49.35 to 18.85 ms (2.618×). No missing, duplicate or starved tasks. Scripted workers, five paired traces per project count. See the benchmark reports."
     },
     "N13": {
-      "status": "Blocked",
-      "note": "The private recorder and blank draft block missing scope, unsupported routes and ambient paid keys. The operator still needs to confirm one dev checkout, current account eligibility, reserve, overages and consent. See docs/solo-pilot.md."
+      "status": "Scope recorded",
+      "note": "The private journal records one development scope, the Codex subscription route, operator-confirmed spending controls, reserve and expiry. Check validity and live headroom before each run. See docs/solo-pilot.md."
     },
     "N14": {
-      "status": "",
-      "note": "The stopwatch, evidence journal, private summary and anonymized CSV are available. Zero real pairs were recorded. Three matched pairs on one approved project remain."
+      "status": "In progress",
+      "note": "One of three P01 pairs is complete. Both implementations passed the independent checks. Assistant-supervised timing included other work and cannot establish human time savings. Two more matched pairs and operator review remain."
     },
     "N15": {
       "status": "",
-      "note": "The review checks cohort continuity, uniqueness, comparable tasks and safety. Nine cumulative pairs on three approved projects remain. The web summary separates results by provider."
+      "note": "Expansion requires a separate decision and nine cumulative pairs across three approved projects. Only the first project has observations."
     },
     "N16": {
       "status": "",
@@ -176,7 +176,7 @@
     },
     "N44": {
       "status": "",
-      "note": "The rollout evaluator reports pending with zero real pairs. No savings are measured. There is no authorized live cohort, billing cycle, release approval or invoice comparison. Both subscriptions remain unchanged."
+      "note": "One pair provides no evidence of savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged."
     }
   }
 }
