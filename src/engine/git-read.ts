@@ -12,15 +12,33 @@ import type { ExecResult } from "./updater";
 /** Runs one read-only git command in a folder; the seam tests inject. */
 export type GitRunner = (folder: string, args: string[]) => string | undefined;
 
-/** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
- *  heartbeat: bounded by `engineTimeouts.gitReadMs` (default 5 s; 0 = no bound). */
-export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): string | undefined {
+/** What one bounded git run did, with the exit status visible. `status` is null when git did not exit
+ *  normally (timeout, signal, spawn error): callers that must tell "git said no" from "git did not answer"
+ *  (ADR-0128) read it; everyone else uses `git` below. */
+export interface GitRun {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs one read-only git command and returns its outcome with the exit status; the seam gitState tests inject. */
+export type GitRunWithStatus = (folder: string, args: string[]) => GitRun;
+
+export function gitRun(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): GitRun {
   try {
     const r = spawnSync("git", ["-C", folder, ...args], { encoding: "utf8", timeout: limitMs(timeoutMs), ...(maxBuffer ? { maxBuffer } : {}), env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } });
-    return r.status === 0 ? r.stdout : undefined;
+    // A timeout or a signal leaves `status` null; a spawn error sets `error`. Both count as "did not answer".
+    return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   } catch {
-    return undefined;
+    return { status: null, stdout: "", stderr: "" };
   }
+}
+
+/** One bounded, read-only git query in `folder`; undefined on any failure. It must never hold up a report or a
+ *  heartbeat: bounded by `engineTimeouts().gitReadMs` (default 5 s; 0 = no bound). */
+export function git(folder: string, args: string[], timeoutMs: number = engineTimeouts().gitReadMs, maxBuffer?: number): string | undefined {
+  const r = gitRun(folder, args, timeoutMs, maxBuffer);
+  return r.status === 0 ? r.stdout : undefined;
 }
 
 /** The full HEAD sha. */

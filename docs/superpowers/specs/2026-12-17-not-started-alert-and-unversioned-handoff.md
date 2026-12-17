@@ -20,9 +20,10 @@ not alert. #2046 (research) can never start. See ADR-0128 for causes A, B, C.
 - **AC3.** A todo waiting on a holder that is **not** live (dead or missing session) still alerts once. The
   existing `tests/queue-liveness.test.ts` cases stay green.
 - **AC4.** The card's "Held by … (running)" line and the quiet rule use the same check (`liveHolderIn`).
-- **AC5.** For a folder that git ignores or that is not a repo, the git read returns `unversioned`; the handoff
+- **AC5.** For a folder inside a working git repo that the repo ignores, the git read returns `unversioned`; the handoff
   treats it as safe (no file list, no "git could not be read" wait).
-- **AC6.** When git fails to run or errors, the read returns `unreadable`, and the handoff is still refused as
+- **AC6.** When the folder is not in any repo (git exit 128), is missing, or git times out, is killed, fails to spawn
+  or errors, the read returns `unreadable`, and the handoff is still refused as
   today (fail closed).
 - **AC7.** A repo with uncommitted files still lists them and still blocks the handoff as today.
 

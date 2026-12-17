@@ -744,3 +744,28 @@ test("absolute safety fails closed on missing or failed git reads while historic
     expect(handoffDeferred("/fixture-unavailable", { verdict: "handoff", band: "healthy", reason: "above-sweet-spot" }, { ledger, boundary: "settled", occupancy: .7, uncommitted })).toBe(false);
   }
 });
+
+test("the absolute-checkpoint hold: an ignored folder in a repo lets through; unreadable and dirty hold (ADR-0128)", async () => {
+  const { handoffDeferred, absoluteHeld } = await import("../src/engine/context-policy");
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const repo = mkdtempSync(join(tmpdir(), "neo-hold-"));
+  spawnSync("git", ["-C", repo, "init", "-q"]);
+  writeFileSync(join(repo, ".gitignore"), "/desk/\n");
+  const desk = join(repo, "desk");
+  mkdirSync(desk);
+  const ledger = openLedger(":memory:");
+  const decision = { verdict: "handoff", band: "healthy", reason: "absolute-checkpoint" } as const;
+  const ctx = { ledger, boundary: "settled", occupancy: .2 } as const;
+  expect(handoffDeferred(desk, decision, ctx)).toBe(false);
+  expect(handoffDeferred(join(repo, "gone"), decision, ctx)).toBe(true);
+  expect(handoffDeferred(mkdtempSync(join(tmpdir(), "neo-nogit-")), decision, ctx)).toBe(true);
+  writeFileSync(join(repo, "w.ts"), "x");
+  expect(handoffDeferred(repo, decision, ctx)).toBe(true);
+  const deps = { allowUncommitted: true } as never;
+  expect(absoluteHeld(desk, deps, 0, undefined)).toBe(false);
+  expect(absoluteHeld(join(repo, "gone"), deps, 0, undefined)).toBe(true);
+  expect(absoluteHeld(repo, deps, 0, undefined)).toBe(false);
+});

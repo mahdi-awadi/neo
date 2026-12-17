@@ -10,7 +10,7 @@
 //     Whatever is still pending rides along with the next delivery, or is prepended to the
 //     operator's next message to the company (pipeline.ts).
 import { splitCommands } from "./bash-walk";
-import { git, uncommittedFrom, type GitRunner } from "./git-read";
+import { git, gitRun, uncommittedFrom, type GitRunner, type GitRunWithStatus } from "./git-read";
 import type { Cause, Ledger } from "./ledger";
 import type { Registry } from "./registry";
 import { checkSignature, firstErrorLine } from "./verify";
@@ -55,19 +55,19 @@ export function uncommittedIn(folder: string): string[] | undefined {
 }
 
 /** What git says about a folder (ADR-0128): `repo` (with its uncommitted paths, `[]` = clean), `unversioned`
- *  (not a repo, or a folder its repo ignores: nothing to commit, so nothing can be lost) or `unreadable`
+ *  (inside a working repo that ignores it, e.g. a desk under a gitignored folder: nothing to commit, nothing to lose) or `unreadable`
  *  (git did not run or failed: unknown, so callers fail closed). `run` is the seam tests inject. */
 export type GitState = { kind: "repo"; files: string[] } | { kind: "unversioned" } | { kind: "unreadable" };
 
-export function gitState(folder: string, run: GitRunner = git): GitState {
-  const inside = run(folder, ["rev-parse", "--is-inside-work-tree"]);
-  if (inside === undefined) {
-    // rev-parse also fails outside a repo. `git --version` succeeds wherever git runs and the folder exists.
-    return run(folder, ["--version"]) !== undefined ? { kind: "unversioned" } : { kind: "unreadable" };
-  }
-  if (inside.trim() !== "true") return { kind: "unversioned" };
-  // check-ignore exits 0 (git returns "") when the folder is ignored; 1 (undefined) when it is not.
-  if (run(folder, ["check-ignore", "-q", "."]) !== undefined) return { kind: "unversioned" };
+export function gitState(folder: string, probe: GitRunWithStatus = gitRun, run: GitRunner = git): GitState {
+  const inside = probe(folder, ["rev-parse", "--is-inside-work-tree"]);
+  // Only a folder inside a working repo that the repo ignores is unversioned. Not in any repo (exit 128), a missing
+  // folder, a timeout, a signal, a spawn error or any other failure proves nothing: unreadable (fail closed).
+  if (inside.status !== 0 || inside.stdout.trim() !== "true") return { kind: "unreadable" };
+  // check-ignore exits 0 when the folder is ignored, 1 when it is not; any other outcome is a failure.
+  const ignored = probe(folder, ["check-ignore", "-q", "."]);
+  if (ignored.status === 0) return { kind: "unversioned" };
+  if (ignored.status !== 1) return { kind: "unreadable" };
   const out = run(folder, ["status", "--porcelain", "--untracked-files=all"]);
   if (out === undefined) return { kind: "unreadable" };
   return { kind: "repo", files: uncommittedFrom(out, run(folder, ["rev-parse", "--show-prefix"])?.trim() ?? "") };

@@ -23,8 +23,9 @@ Investigation (read-only ledger queries and code, 17 Dec) found three causes:
 1. **One liveness check.** A single `liveHolderIn(folder)` (a running main-lane todo in the ledger **and** the
    folder's session `running`, found by folder, not by order id) answers both "is the card's holder live" and
    "may the alert stay quiet". `finishing a commit` joins `HOLDER_WAITS`.
-2. **A three-state git read** next to `uncommittedIn`: `repo`, `unversioned` (ignored or not a repo) or
-   `unreadable` (git failed). A handoff treats `unversioned` as safe with no file list. `unreadable` still blocks.
+2. **A three-state git read** next to `uncommittedIn`: `repo`, `unversioned` (a folder inside a working repo
+   that the repo ignores) or `unreadable` (not in any repo, a missing folder, a timeout, a signal or any other git
+   failure: fail closed). A handoff treats `unversioned` as safe with no file list. `unreadable` still blocks.
 
 ## Rejected
 

@@ -20,6 +20,7 @@ import {
   takeDispatcherInbox,
   type DispatcherLink,
 } from "../src/engine/dispatch-report";
+import { gitRun } from "../src/engine/git-read";
 
 /** Queue one result, then deliver the inbox — what dispatch does at the end of a run. */
 async function reportToDispatcher(ledger: ReturnType<typeof openLedger>, link: DispatcherLink, project: string, text: string, now: number) {
@@ -229,14 +230,14 @@ test("uncommittedIn: a folder its repo ignores is not under version control → 
   expect(gitFacts(desk)).toEqual({});
 });
 
-test("gitState: a folder its repo ignores, and a non-repo folder, are unversioned (ADR-0128)", () => {
+test("gitState: a folder its repo ignores is unversioned; a non-repo folder is unreadable (ADR-0128)", () => {
   const d = gitRepo();
   writeFileSync(join(d, ".gitignore"), "/agent/\n");
   const desk = join(d, "agent", "desks", "research");
   mkdirSync(desk, { recursive: true });
   expect(gitState(desk)).toEqual({ kind: "unversioned" });
   const plain = mkdtempSync(join(tmpdir(), "neo-nogit-"));
-  expect(gitState(plain)).toEqual({ kind: "unversioned" });
+  expect(gitState(plain)).toEqual({ kind: "unreadable" });
 });
 
 test("gitState: a repo lists its uncommitted files; a clean one is []", () => {
@@ -248,9 +249,19 @@ test("gitState: a repo lists its uncommitted files; a clean one is []", () => {
 
 test("gitState: git that fails to run or errors is unreadable, never unversioned (fail closed)", () => {
   const d = gitRepo();
-  expect(gitState(d, () => undefined)).toEqual({ kind: "unreadable" });
+  expect(gitState(d, () => ({ status: null, stdout: "", stderr: "" }))).toEqual({ kind: "unreadable" });
   // A repo whose status fails (the rest works) is unreadable too.
   const real = (f: string, a: string[]): string | undefined => git(f, a);
-  expect(gitState(d, (f: string, a: string[]) => (a[0] === "status" ? undefined : real(f, a)))).toEqual({ kind: "unreadable" });
+  expect(gitState(d, undefined, (f: string, a: string[]) => (a[0] === "status" ? undefined : real(f, a)))).toEqual({ kind: "unreadable" });
   expect(gitState(join(d, "no-such-folder"))).toEqual({ kind: "unreadable" });
+});
+
+test("gitState: a timeout, a signal or a spawn error inside a repo is unreadable, not unversioned (ADR-0128)", () => {
+  const d = gitRepo();
+  for (const status of [null, 124, 1, 129]) {
+    expect(gitState(d, () => ({ status, stdout: "", stderr: "" }))).toEqual({ kind: "unreadable" });
+  }
+  // rev-parse works, check-ignore times out: still unreadable.
+  const probe = (f: string, a: string[]) => (a[0] === "check-ignore" ? { status: null, stdout: "", stderr: "" } : gitRun(f, a));
+  expect(gitState(d, probe)).toEqual({ kind: "unreadable" });
 });

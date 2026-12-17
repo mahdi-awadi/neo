@@ -16,7 +16,7 @@ import type { WorkClass } from "./budget";
 import { measureContext, type ContextFacts } from "./context-meter";
 import { instructionEventSink } from "./instruction-files";
 import { runOrder, startOrder, type RunResult, type RunDeps, type EffortLevel } from "./session-runner";
-import { gitFacts, uncommittedIn } from "./dispatch-report";
+import { gitFacts, gitState, type GitState } from "./dispatch-report";
 import { humanAge } from "./liveness";
 // The first sentence every continuation brief starts with (the leaf todo-title.ts defines it, ADR-0059).
 import { CONTINUATION_MARK } from "./todo-title";
@@ -825,6 +825,10 @@ const DEFERRED_SEEN_MAX = 1_000;
  *  the folder has uncommitted changes (HANDOFF.md aside) — except in the emergency band, which goes
  *  ahead anyway. A non-git folder never blocks a boundary. Records one `deferred` per session and
  *  boundary. Never throws; absolute checkpoints also defer when safety cannot be read. */
+function stateOf(files: string[] | undefined): GitState {
+  return files === undefined ? { kind: "unreadable" } : { kind: "repo", files };
+}
+
 export function handoffDeferred(
   folder: string,
   decision: ContextDecision,
@@ -838,8 +842,12 @@ export function handoffDeferred(
 ): boolean {
   try {
     if (decision.band === "emergency") return false;
-    const dirty = (ctx.uncommitted ?? uncommittedIn)(folder);
-    if (dirty === undefined) return decision.reason === "absolute-checkpoint";
+    // ADR-0128: an injected reader that returns undefined is "unreadable"; the real one tells an unversioned
+    // folder (nothing to lose) from git that did not answer (unknown: hold at the absolute checkpoint).
+    const state: GitState = ctx.uncommitted ? stateOf(ctx.uncommitted(folder)) : gitState(folder);
+    if (state.kind === "unreadable") return decision.reason === "absolute-checkpoint";
+    if (state.kind === "unversioned") return false;
+    const dirty = state.files;
     if (dirty.length === 0) return false;
     const key = `${folder}\0${ctx.sessionId ?? ""}\0${ctx.boundary}`;
     if (!deferredSeen.has(key)) {
@@ -1041,8 +1049,8 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
 
 /** Whether an absolute-checkpoint handoff must wait. An idle session at a todo start (`allowUncommitted`) needs only a
  *  readable git tree; otherwise ADR-0021 rule 4 defers it on uncommitted work. */
-function absoluteHeld(folder: string, deps: HandoffDeps, occupancy: number, sessionId: string | undefined): boolean {
-  if (deps.allowUncommitted) return uncommittedIn(folder) === undefined;
+export function absoluteHeld(folder: string, deps: HandoffDeps, occupancy: number, sessionId: string | undefined): boolean {
+  if (deps.allowUncommitted) return gitState(folder).kind === "unreadable";
   return handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy, ...(sessionId ? { sessionId } : {}) });
 }
 

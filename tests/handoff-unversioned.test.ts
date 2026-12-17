@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { dispatchToProject, type DispatchDeps } from "../src/engine/dispatch";
@@ -10,9 +11,12 @@ import { openTrustStore } from "../src/engine/trust";
 import type { Order } from "../src/types";
 import type { RunHandlers, RunResult } from "../src/engine/session-runner";
 
-/** A root with one project `proj` that git does not version (a desk under a gitignored folder, ADR-0128). */
+/** A root with one project `proj` that git does not version: a folder inside a working repo that ignores it
+ *  (a desk under a gitignored folder, ADR-0128). */
 function unversionedProject(): { root: string; dir: string } {
   const root = mkdtempSync(join(tmpdir(), "neo-unv-"));
+  spawnSync("git", ["-C", root, "init", "-q"]);
+  writeFileSync(join(root, ".gitignore"), "/proj/\n");
   const dir = join(root, "proj");
   mkdirSync(dir);
   writeFileSync(join(dir, "a.ts"), "a\n");
