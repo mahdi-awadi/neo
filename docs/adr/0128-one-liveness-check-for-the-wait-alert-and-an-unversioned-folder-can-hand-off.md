@@ -30,7 +30,9 @@ Investigation (read-only ledger queries and code, 17 Dec) found three causes:
 ## Rejected
 
 - Raising `todoWaitAlertMs`: hides the symptom; a real stall would alert late.
-- Un-ignoring `/agent/`: the ignore is intended; the engine must not depend on a repo's ignore rules.
+- Un-ignoring `/agent/`: the ignore is intended (desks hold working files, not source). A handoff must not need the
+  repo to track the desk, so the engine reads the ignore as "nothing versioned to lose". A desk in no repo at all
+  stays `unreadable`: that is a real git problem, not an ignore.
 - Treating `undefined` as safe everywhere: `unreadable` (a broken repo) must still fail closed.
 
 ## Consequences
