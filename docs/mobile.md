@@ -55,6 +55,12 @@ CHROMIUM_PATH=/usr/bin/chromium npm run screenshots
 
 The export writes iOS and Android Hermes bundles under `dist/`. The last command needs local Chromium and creates ten network-blocked React Native Web fixture renders under `dist/screens/`, in English and Arabic. These previews exercise the presentation component with synthetic data.
 
+### Reproducible development exports
+
+Run `bun --no-env-file tools/ops/check-mobile-repro.ts` from the repository root with the frozen dependencies installed. The check reverses the platform order in two fresh exports and compares the SHA-256 receipts for both bundles and their assets. Use Linux or macOS with the same toolchain for both builds.
+
+The export script selects Metro’s path-based module IDs so the platform that finishes first cannot change the other platform’s IDs. The Hermes wrapper compiles from Expo’s temporary directory using the relative name `index.js`. This keeps the random directory out of the bytecode. The original bundle bytes are hashed without rewriting them. Both exports remain unsigned and blocked for release.
+
 ### Isolated Docker check
 
 On Linux with a local Docker engine, a glibc-compatible Node binary, an npm cache populated by the install above and the repository's pinned Bun base image already present, run `npm run docker` in `apps/mobile`. The script fails if the local base or dependency cache is missing. It stages an allowlist of mobile sources, the shared wire types, the host Node executable and a clean offline installation from the lockfile. The base image provides the same Debian environment as Neo's other checks. The mobile verifier runs Node.

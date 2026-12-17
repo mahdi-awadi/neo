@@ -7,4 +7,4 @@ WORKDIR /opt/neo/apps/mobile
 COPY --chown=1000:1000 apps/mobile/ ./
 USER 1000:1000
 ENTRYPOINT []
-CMD ["sh", "-ec", "node --test checks/*.check.mts && node node_modules/jest/bin/jest.js --runInBand && node node_modules/typescript/bin/tsc --noEmit && node node_modules/expo/bin/cli export --platform ios --platform android --max-workers 2 --output-dir /tmp/mobile-dist"]
+CMD ["sh", "-ec", "node --test checks/*.check.mts && node node_modules/jest/bin/jest.js --runInBand && node node_modules/typescript/bin/tsc --noEmit && sh checks/export.sh --platform ios --platform android --output-dir /tmp/mobile-dist"]

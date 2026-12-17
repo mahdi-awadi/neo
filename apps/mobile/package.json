@@ -9,7 +9,7 @@
     "integration": "bun --no-env-file checks/integration.ts",
     "docker": "sh checks/docker.sh",
     "check": "node --test checks/*.check.mts",
-    "export": "expo export --platform ios --platform android --max-workers 2",
+    "export": "sh checks/export.sh --platform ios --platform android",
     "screens": "jest --runInBand",
     "verify": "npm run check && npm run screens && npm run typecheck",
     "screenshots": "node checks/screenshots.mjs"

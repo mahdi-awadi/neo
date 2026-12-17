@@ -44,7 +44,7 @@ bun --no-env-file build apps/web/app.tsx --target browser --minify --define 'pro
 (
   cd apps/mobile
   env -i PATH="$PATH" HOME="$HOME" CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 EXPO_NO_DOTENV=1 \
-    node node_modules/expo/bin/cli export --platform ios --platform android --max-workers 2 --output-dir "$out/mobile" >&2
+    sh checks/export.sh --platform ios --platform android --output-dir "$out/mobile" >&2
 )
 check_tree
 bun --no-env-file tools/ops/build-evidence.ts "$out" "$revision" "$tree" > "$out/development.json"

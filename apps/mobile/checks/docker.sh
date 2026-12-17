@@ -16,7 +16,7 @@ cp package.json package-lock.json "$app/"
 (cd "$app" && npm ci --offline --ignore-scripts --no-audit --no-fund)
 tar -cf - app.json App.tsx index.ts tsconfig.json jest.config.cjs assets/neo.png \
   src/*.ts src/*.tsx src/locales/en/*.json src/locales/ar/*.json \
-  checks/*.check.mts checks/*.screen.tsx | tar -xf - -C "$app"
+  checks/export.sh checks/hermes/build/bin/hermesc checks/*.check.mts checks/*.screen.tsx | tar -xf - -C "$app"
 docker build --pull=false --network=none --iidfile "$context/image-id" "$context"
 docker run --rm --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges \
   --read-only --tmpfs /tmp:rw,exec,mode=1777 --tmpfs /opt/neo/apps/mobile/.expo:rw,mode=1777 \
