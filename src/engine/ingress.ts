@@ -5,6 +5,7 @@ import type { Order } from "../types";
 import { runOrder, type RunResult } from "./session-runner";
 import { CUSTOMER_CHAT, neoMcpServers, type DispatchDeps } from "./dispatch";
 import type { TrustStore } from "./trust";
+import { TAINTED_DISALLOWED_TOOLS } from "./tainted-tools";
 import { profileDeps } from "./worker-profile";
 import type { SpendLabels } from "./spend-sink";
 import { faults } from "./fault";
@@ -32,21 +33,7 @@ export function denyAllTrust(): TrustStore {
   return { isTrusted: () => false, setTrust: () => {}, list: () => [], noteProject: () => false };
 }
 
-/** Tools stripped from a TAINTED brief (one that embeds untrusted customer content, e.g. an
- *  inbox draft). The worker can only read project context and produce text. Defense in depth:
- *  the hardened governor default-escalates anything missed here, and this path auto-denies. */
-export const TAINTED_DISALLOWED_TOOLS = [
-  "Bash",
-  "Write",
-  "Edit",
-  "NotebookEdit",
-  "WebFetch",
-  "WebSearch",
-  "Task",
-  "Agent",
-  "SlashCommand",
-  "KillShell",
-];
+export { TAINTED_DISALLOWED_TOOLS };
 
 /** Env for a TAINTED brief (an alias of the customer env, ADR-0093: one source): Claude Code auto-memory OFF (ADR-0020). The company folder sits in
  *  the /home/neo repo, so auto-memory would load the operator's own MEMORY.md (prod hosts, open

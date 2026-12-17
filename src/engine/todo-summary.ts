@@ -7,7 +7,7 @@ import type { Order } from "../types";
 import type { TodoRow } from "./ledger";
 import { runOrder } from "./session-runner";
 import { findSecret } from "./secret-patterns";
-import { TAINTED_DISALLOWED_TOOLS } from "./ingress";
+import { TAINTED_DISALLOWED_TOOLS } from "./tainted-tools";
 import type { TodoSummaryCfg } from "./todo-summary-cfg";
 
 /** The chat a summary run is filed under: no operator chat, no thread. */
