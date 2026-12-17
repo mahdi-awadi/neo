@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test";
+import { writeFileSync, readFileSync, mkdtempSync, readdirSync, rmSync, statSync, chmodSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { openLedger } from "../src/engine/ledger";
+import { vault, queueHealth } from "../tools/ops/vault";
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), "neo-vault-"));
+  const path = (name: string) => join(root, name);
+  const source = path("fixture.db"), key = path("key"), bundle = path("bundle"), copy = path("restored.db");
+  const ledger = openLedger(source);
+  const task = ledger.addTodo({ project: "P01", folder: "/fixture", brief: "sensitive marker", createdBy: "operator", workClass: "interactive" }, 10);
+  return { root, path, key, source, ledger, task, bundle, copy, scope: "solo.dev", stop: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("an authenticated dev snapshot restores on a second process with a private key and never overwrites", async () => {
+  const f = setup();
+  try {
+    const { key, source, bundle, copy, scope } = f;
+    await vault(["keygen",key]);
+    const report = await vault(["seal",scope,key,source,bundle]);
+    expect(report).toMatchObject({ ok: true, verified: true });
+    for (const file of [bundle,key]) expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(bundle).includes("sensitive marker")).toBe(false);
+    expect(JSON.stringify(report)).not.toContain(f.root);
+    const proc = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir,"../tools/ops/vault.ts"), "restore",scope,key,bundle,copy], { timeout: 15000 });
+    expect(proc.exitCode).toBe(0);
+    expect(openLedger(copy, { readonly: true }).todoById(f.task.id)?.brief).toBe("sensitive marker");
+    expect(statSync(copy).mode & 0o777).toBe(0o600);
+    for (const bad of [["keygen",key],["seal",scope,key,source,bundle],["restore",scope,key,bundle,source],["restore",scope,key,bundle,copy]]) {
+      await expect(vault(bad)).rejects.toThrow();
+    }
+  } finally { f.stop(); }
+}, 30000);
+
+test("detects wrong scope, tampering, bad keys, unsafe destinations and stale SQLite sidecars", async () => {
+  const f = setup();
+  try {
+    const { key, source, bundle, copy, scope, path } = f;
+    await vault(["keygen",key]);
+    await vault(["keygen",path("other")]);
+    await vault(["seal",scope,key,source,bundle]);
+    const restore = (k = key, s = scope) => vault(["restore",s,k,bundle,copy]);
+    await expect(restore(key,"solo.prod")).rejects.toThrow();
+    await expect(restore(path("other"))).rejects.toThrow();
+    symlinkSync(key,path("alias"));
+    await expect(restore(path("alias"))).rejects.toThrow();
+    chmodSync(key,0o644);
+    await expect(restore()).rejects.toThrow();
+    chmodSync(key,0o600);
+    writeFileSync(copy+"-wal","stale");
+    await expect(restore()).rejects.toThrow();
+    rmSync(copy+"-wal");
+    const bytes = readFileSync(bundle);
+    for (const at of [0,8,22,bytes.length-1]) {
+      const altered = Buffer.from(bytes);
+      altered[at] ^= 1;
+      writeFileSync(bundle,altered);
+      await expect(restore()).rejects.toThrow();
+    }
+    expect(readdirSync(f.root).some(p => p.startsWith(".neo-") || p.startsWith("restored"))).toBe(false);
+  } finally { f.stop(); }
+});
+
+test("queue health reports only counts and ages, with bounded thresholds and a clear owner", () => {
+  const f = setup();
+  try {
+    const summary = queueHealth(f.source, { now: 1000, maxQueued: 0, maxAgeMs: 900 });
+    expect(summary).toMatchObject({ owner: "operator", queued: 1, oldestMs: 990, alerts: ["depth","wait"] });
+    expect(JSON.stringify(summary)).not.toMatch(/sensitive|P01|fixture/);
+    expect(() => queueHealth(f.source, { now: 1000, maxQueued: NaN, maxAgeMs: 1 })).toThrow();
+  } finally { f.stop(); }
+});
+
+test("unrelated SQLite files are refused and archive storage sees no plaintext staging files", async () => {
+  const f = setup();
+  try {
+    const { Database } = await import("bun:sqlite");
+    const { watch, mkdirSync } = await import("node:fs");
+    const other = f.path("other.db");
+    const db = new Database(other, { create:true });
+    db.run("CREATE TABLE unrelated (v TEXT)");
+    db.close();
+    await vault(["keygen", f.key]);
+    await expect(vault(["seal",f.scope,f.key,other,f.bundle])).rejects.toThrow();
+    const dir = f.path("sync");
+    mkdirSync(dir, { mode: 0o700 });
+    const observed = new Set<string>();
+    const watcher = watch(dir, { recursive:true }, (_event, file) => { if (file) observed.add(file.toString()); });
+    try {
+      await vault(["seal",f.scope,f.key,f.source,join(dir,"out")]);
+      expect([...observed].some(path => /snapshot|restored/.test(path))).toBe(false);
+    } finally { watcher.close(); }
+  } finally { f.stop(); }
+});
