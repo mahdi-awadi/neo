@@ -1490,10 +1490,17 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
 
   /** Waits caused by another run holding the folder (strict FIFO): not stuck while that run is live. */
-  const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity"]);
-  /** A main-lane todo in the folder is running AND its order is live (just starting, or a running session). */
-  const liveRunIn = (folder: string): boolean =>
-    ledger.listTodos({ folder, statuses: ["running"] }).some((t) => t.lane !== "side" && (!t.orderId || q.registry.get(t.orderId)?.status === "running"));
+  const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "finishing a commit"]);
+  /** The ONE liveness check (ADR-0128): a main-lane todo runs in the folder AND a live run backs it. A session is
+   *  keyed by the order that first created it and later todos reuse the folder's session, so the folder's open
+   *  main session counts, not only the todo's own order. A todo with no order yet is just starting. */
+  const liveHolderIn = (folder: string): boolean => {
+    const running = ledger.listTodos({ folder, statuses: ["running"] }).filter((t) => t.lane !== "side");
+    if (!running.length) return false;
+    if (q.registry.findByFolder(folder)?.status === "running") return true;
+    return running.some((t) => !t.orderId || q.registry.get(t.orderId)?.status === "running");
+  };
+  const liveRunIn = liveHolderIn;
   /** A running todo in the folder (main lane): the queue is busy, not stuck. */
   const runningIn = (folder: string): boolean => ledger.listTodos({ folder, statuses: ["running"] }).length > 0;
   /** R.4: for a wait on another run in the folder, which run holds it and whether that run is live in this process.
@@ -1506,7 +1513,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
       return owners.map((o) => {
         const orderId = o.key.startsWith("order:") ? o.key.slice(6) : undefined;
         const todo = orderId ? ledger.listTodos({ folder: t.folder, limit: 50 }).find((x) => x.orderId === orderId) : undefined;
-        const live = orderId ? q.registry.get(orderId)?.status === "running" || ledger.todoById(todo?.id ?? -1)?.status === "running" : false;
+        const live = orderId ? q.registry.get(orderId)?.status === "running" || (ledger.todoById(todo?.id ?? -1)?.status === "running" && liveHolderIn(t.folder)) : false;
         const who = todo ? `#${todo.id} (${todo.status})` : o.key;
         return `${who}, ${live ? "running now" : "not running in this process: a leftover, waiting will not clear it"}`;
       }).join("; ");

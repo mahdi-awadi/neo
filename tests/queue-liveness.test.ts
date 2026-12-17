@@ -38,8 +38,9 @@ test("every wait reason in the source says what ends it (a new reason without a 
 function rig(limitMs: number) {
   const ledger = openLedger(":memory:");
   const clock = { t: 1_000_000 };
-  const queue = createTodoQueue({ ledger, registry: createRegistry(), now: () => clock.t, waitAlertMs: () => limitMs, onFailure: () => "continue" });
-  return { ledger, queue, clock };
+  const registry = createRegistry();
+  const queue = createTodoQueue({ ledger, registry, now: () => clock.t, waitAlertMs: () => limitMs, onFailure: () => "continue" });
+  return { ledger, queue, clock, registry };
 }
 const openAlerts = (ledger: ReturnType<typeof openLedger>, id: number) =>
   ledger.attentionRows("p", "verify").filter((r) => r.kind === "todo_wait" && r.key === `todo:${id}` && r.resolvedAt === undefined);
@@ -127,6 +128,32 @@ test("a holder-type wait whose running todo has no live session is a leftover an
 
 test("a non-holder wait still alerts while a todo runs in the folder", async () => {
   const { ledger, queue, clock, t } = waitBehindRunning("host_capacity", "unset");
+  clock.t += 61_000;
+  await queue.pump(); await queue.pump();
+  expect(openAlerts(ledger, t.id)).toHaveLength(1);
+});
+
+// ADR-0128: the folder's session was created by an earlier order (A); a later todo (order B) reuses it. The
+// registry has no entry for B, so the old lookup by B's order missed and a live run looked dead.
+test("a wait behind a live run whose session belongs to an earlier order never alerts (exclusive_run and a commit wait)", async () => {
+  for (const reason of ["exclusive_run", "finishing a commit"]) {
+    const { ledger, queue, clock, registry } = rig(60_000);
+    const folder = "/nonexistent/p";
+    const s = registry.add({ id: "order-a", source: "neo", folder, task: "first", chatId: 1, createdAt: clock.t }, clock.t);
+    registry.setStatus(s.id, "running");
+    const run = ledger.addTodo({ project: "p", folder, brief: "running", workClass: "interactive", createdBy: "operator" }, clock.t);
+    ledger.recordOrder({ id: "order-b", folder, task: "running", source: "neo", chatId: 1, createdAt: clock.t });
+    ledger.updateTodo(run.id, { orderId: "order-b", status: "running", startedAt: clock.t });
+    const t = ledger.addTodo({ project: "p", folder, brief: "next", workClass: "interactive", createdBy: "operator" }, clock.t);
+    noteTodoWait(ledger, t.id, reason, `Waiting: ${reason}.`, clock.t);
+    clock.t += 61_000;
+    await queue.pump(); await queue.pump();
+    expect(openAlerts(ledger, t.id)).toHaveLength(0);
+  }
+});
+
+test("a commit wait with no live holder still alerts once", async () => {
+  const { ledger, queue, clock, t } = waitBehindRunning("finishing a commit", "dead");
   clock.t += 61_000;
   await queue.pump(); await queue.pump();
   expect(openAlerts(ledger, t.id)).toHaveLength(1);
