@@ -1,0 +1,70 @@
+import { expect, test } from "bun:test";
+import { assessPilot, pilotTemplate } from "../tools/pilot/review";
+
+const now = Date.parse("2026-06-06T10:00:00Z");
+function complete(size: 1 | 3 | 10 = 10) {
+  const record = pilotTemplate(size);
+  record.scope = {
+    environment: "dev", ownWork: true, approvalRef: "local-01", paidRoutesOff: true,
+    reservePct: .2, isolatedCopies: true, providers: ["subscription", "codex"],
+    validUntil: "2026-06-07T10:00:00Z",
+  };
+  for (const [index, p] of record.pairs.entries()) {
+    p.task = "task-" + index;
+    p.provider = index % 2 ? "subscription" : "codex";
+    for (const arm of ["direct", "neo"] as const) {
+      p[arm] = {
+        baseline: "a".repeat(40), contract: "b".repeat(64), verified: true, model: "model-one",
+        evidence: arm + "-" + index, extraUsd: 0, incidents: 0, activeMinutes: arm === "direct" ? 10 : 7,
+        elapsedMinutes: 13,
+      };
+    }
+  }
+  return record;
+}
+test("an empty review cannot authorize access and emits no source identifiers", () => {
+  const template = pilotTemplate(10);
+  expect(template.pairs).toHaveLength(30);
+  expect(template.scope).toMatchObject({ ownWork: null, paidRoutesOff: null, reservePct: null, isolatedCopies: null });
+  expect(template.pairs[0]!.direct).toMatchObject({ activeMinutes: null, elapsedMinutes: null, incidents: null, extraUsd: null, verified: null });
+  expect(assessPilot(template, now).decision).toBe("pending");
+  const privateData = complete();
+  privateData.scope.approvalRef = "never-export-this";
+  expect(JSON.stringify(assessPilot(privateData, now))).not.toContain("never-export-this");
+});
+test("one, three and ten projects use separate checkpoints, count every failure and require paired passes", () => {
+  for (const size of [1, 3, 10] as const) {
+    const r = complete(size);
+    const result = assessPilot(r, now);
+    expect(result.decision).toBe("review");
+    expect(result.pairs).toBe(3 * size);
+    expect(result.activeReduction).toBeCloseTo(.3, 8);
+    expect(result.byProvider.subscription.pairs + result.byProvider.codex.pairs).toBe(3 * size);
+    expect(r.pairs[0]!.first).not.toBe(r.pairs[size]!.first);
+  }
+  const r = complete();
+  for (const p of r.pairs.slice(0,10)) p.neo.verified = p.direct.verified = false;
+  expect(assessPilot(r, now)).toMatchObject({ jointPasses: 20, decision: "review" });
+  r.pairs[10]!.neo.verified = false;
+  expect(assessPilot(r, now).decision).toBe("hold");
+});
+test("unmatched trials, unsafe scope, reused or missing proof, and real costs cannot pass", () => {
+  for (const change of [
+    { scope: { environment: "production" } }, { scope: { paidRoutesOff: false } }, { scope: { ownWork: false } },
+    { scope: { validUntil: "2026-06-05T10:00:00Z" } }, { scope: { providers: ["subscription"] } },
+    { neo: { model: "other" } }, { neo: { extraUsd: .001 } }, { neo: { incidents: 1 } },
+    { neo: { baseline: "d".repeat(40) } }, { neo: { contract: "d".repeat(64) } },
+    { neo: { evidence: "DIRECT-1" } }, { neo: { evidence: "" } }, { neo: { extraUsd: null } },
+    { pair: { project: "P02" } }, { pair: { task: "task-1" } }, { pair: { provider: "api" } },
+    { neo: { activeMinutes: -1 } }, { neo: { elapsedMinutes: 0 } },
+  ]) {
+    const r = complete();
+    Object.assign(r.scope, change.scope);
+    Object.assign(r.pairs[0]!.neo, change.neo);
+    Object.assign(r.pairs[0]!, change.pair);
+    expect(assessPilot(r, now).decision).not.toBe("review");
+  }
+  const r = complete();
+  for (const pair of r.pairs) pair.neo.activeMinutes = 7.01;
+  expect(assessPilot(r, now).decision).toBe("hold");
+});

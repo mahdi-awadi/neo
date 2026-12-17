@@ -14,7 +14,7 @@ import type { NeoConfig } from "../src/config";
 import type { CatalogEntry } from "../src/engine/catalog";
 import { bootChangesets, hubContractsOf } from "../src/engine/changeset-boot";
 import { DEFAULT_CATALOG_CFG, DEFAULT_CHANGESETS_CFG } from "../src/engine/changeset-cfg";
-import { approvalRef, legDecisionRef, type ChangesetRunnerWithIdle } from "../src/engine/changeset-runner";
+import { approvalRef, contractText, legDecisionRef, type ChangesetRunnerWithIdle } from "../src/engine/changeset-runner";
 import { raiseOperatorDecision } from "../src/engine/dispatch";
 import type { Environment } from "../src/engine/deploy-types";
 import { answerEngineDecision, openEngineDecision, type EngineDecisionDeps } from "../src/engine/engine-decisions";
@@ -26,6 +26,7 @@ import { runCommand } from "../src/engine/run-command";
 import { DEFAULT_CONTRACTS_CFG, DEFAULT_VERIFY_CFG } from "../src/engine/verify-cfg";
 import { createVerifyHub, type VerifyHub } from "../src/engine/verify-hub";
 import { clearVerifyCache } from "../src/engine/verify";
+import { writeProof } from "./helpers/shop-rehearsal";
 
 const ENABLED = process.env.NEO_CHANGESET_HARNESS === "1";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -61,11 +62,12 @@ const breaking = () => ({
 interface World {
   root: string; ledger: Ledger; hub: VerifyHub; runner: ChangesetRunnerWithIdle; decisions: EngineDecisionDeps;
   folders: Record<string, string>; said: Array<{ text: string; priority?: string }>; clock: { t: number };
-  calls: string[][];
+  calls: string[][]; envs: Environment[];
 }
 let w: World;
 
-function build(o: { library?: boolean } = {}): World {
+function build(o: { library?: boolean; mobile?: boolean } = {}): World {
+  const envs: Environment[] = o.mobile ? ["dev", ...ENVS] : ENVS;
   const root = mkdtempSync(join(tmpdir(), "neo-cs-e2e-"));
   const work = join(root, "work");
   const tools = join(root, "tools");
@@ -110,18 +112,19 @@ function build(o: { library?: boolean } = {}): World {
     git(folders.shop!, "push", "-q", "origin", "main", "--tags");
   }
   repo("shop-web", { "usage.txt": OLD, ".neo/checks.json": consumerChecks });
-  repo("shop-admin", { "usage.txt": OLD, ".neo/checks.json": consumerChecks });
+  const others = o.mobile ? ["shop-android", "shop-ios"] : ["shop-admin"];
+  for (const project of others) repo(project, { "usage.txt": OLD, ".neo/checks.json": consumerChecks });
 
   const accepted: AcceptedCatalog[] = [
     { project: "shop", folder: folders.shop!, hash: "h-shop", acceptedAt: 1, entry: entry("shop", o.library ? "library" : "service", { provides: [API] }) },
     { project: "shop-web", folder: folders["shop-web"]!, hash: "h-web", acceptedAt: 1, entry: entry("shop-web", "website", { consumes: ["shop-api"] }) },
-    { project: "shop-admin", folder: folders["shop-admin"]!, hash: "h-admin", acceptedAt: 1, entry: entry("shop-admin", "website", { consumes: ["shop-api"] }) },
+    ...others.map(project => ({ project, folder: folders[project]!, hash: "h-" + project, acceptedAt: 1, entry: entry(project, o.mobile ? "app" : "website", { consumes: ["shop-api"] }) })),
   ];
   const targetOf = (project: string, env: Environment) => ({ project, env, owner: "external" as const, deployedVersionUrl: "https://x/version", fromBranch: "main" });
   const registry = {
     graph: () => buildGraph(accepted, { projectExists: () => true }),
     target: (p: string, e: Environment) => targetOf(p, e),
-    targets: (p: string) => ENVS.map((e) => targetOf(p, e)),
+    targets: (p: string) => envs.map((e) => targetOf(p, e)),
     primaryEnv: () => "prod" as Environment,
   } as unknown as ProjectRegistry;
 
@@ -144,7 +147,7 @@ function build(o: { library?: boolean } = {}): World {
     const f = hub.freeze(folders[p]!, git(folders[p]!, "rev-parse", "HEAD"), p) as { resolvedHash: string };
     ledger.acceptPolicy(folders[p]!, f.resolvedHash, "operator");
   }
-  for (const p of Object.keys(folders)) markLive(ledger, clock, p, git(folders[p]!, "rev-parse", "HEAD"));
+  for (const p of Object.keys(folders)) markLive(ledger, clock, p, git(folders[p]!, "rev-parse", "HEAD"), envs);
 
   const said: World["said"] = [];
   const decisions: EngineDecisionDeps = { ledger, chatId: 7, now: () => clock.t, raise: (p) => raiseOperatorDecision({ ledger }, p), say: () => undefined };
@@ -165,7 +168,7 @@ function build(o: { library?: boolean } = {}): World {
     now: () => clock.t, git: gitRead, contracts: contractsCfg, log: () => undefined,
   });
   if (!boot.runner) throw new Error("the change-set runner was not built");
-  return { root, ledger, hub, runner: boot.runner, decisions, folders, said, clock, calls };
+  return { root, ledger, hub, runner: boot.runner, decisions, folders, said, clock, calls, envs };
 }
 
 function markLive(ledger: Ledger, clock: { t: number }, project: string, sha: string, envs: Environment[] = ENVS): void {
@@ -201,36 +204,40 @@ let orderSeq = 0;
  * The scripted worker: when the leg's todo is open it commits `files` in the leg's folder (none = no commit), the REAL hub verifies the
  * leg as a leg (the contract checks run for real), and the todo ends with the order verdict that follows. `fail` reports a failed leg.
  */
-async function worker(key: string, o: { files?: Record<string, string>; fail?: boolean } = {}): Promise<{ head: string; verdict: string }> {
+async function worker(key: string, o: { files?: Record<string, string>; fail?: boolean; expectContractFailure?: boolean } = {}) {
   const l = L(key);
   const todo = w.ledger.openTodoForLeg(l.id) ?? w.ledger.todoById(l.todoId!)!;
   const base = git(l.folder, "rev-parse", "HEAD");
   const head = o.fail || !o.files ? base : commit(l.folder, o.files);
   let verdict = "failed";
+  const oid = `o-${l.id}-${++orderSeq}`;
+  let verificationId: number | undefined;
   if (!o.fail) {
     const frozen = w.hub.freeze(l.folder, head, l.project);
     const v = await w.hub.verify({
-      orderId: `order-${++orderSeq}`, project: l.project, folder: l.folder, repoFolder: l.folder, workKind: "feature", size: "standard", brief: TASK,
+      orderId: oid, project: l.project, folder: l.folder, repoFolder: l.folder, workKind: "feature", size: "standard", brief: TASK,
       baseSha: base, endHead: head, endClean: true, frozen, acceptance: [], trigger: "settle",
-      leg: true, legInfo: { changesetId: l.changesetId, role: l.role }, envs: ENVS,
+      leg: true, legInfo: { changesetId: l.changesetId, role: l.role }, envs: w.envs,
     });
-    if (v.result === "pass") verdict = "ready";
+    verificationId = v.id;
+    if (o.expectContractFailure) expect(v.result).toBe("fail");
+    else if (v.result === "pass") verdict = "ready";
     else throw new Error(`leg ${key} did not verify: ${v.result}: ${v.reason}`);
   }
-  const oid = `o-${l.id}-${++orderSeq}`;
   w.ledger.recordOrder({ id: oid, source: "neo", folder: l.folder, task: "t", chatId: -2, createdAt: T0 });
   w.ledger.setOrderStart(oid, { todoId: todo.id, baseSha: base });
   w.ledger.recordOutcome(oid, "done", "s", T0);
-  w.ledger.setOrderEnd(oid, { verdict: verdict as "ready" | "failed", headSha: head });
+  w.ledger.setOrderEnd(oid, { verdict: verdict as "ready" | "failed", headSha: head, verificationId });
   w.ledger.updateTodo(todo.id, { status: verdict === "failed" ? "failed" : "done", orderId: oid });
-  return { head, verdict };
+  return { head, verdict, verificationId };
 }
 /** A leg's worker is done, the engine takes the leg to ready, then the project goes live with the commit (the probe sees it). */
 async function goLive(key: string, files: Record<string, string>): Promise<string> {
   await ticks(2); // queued -> running
   const { head } = await worker(key, { files });
   await ticks(6); // settled -> gate -> ready
-  markLive(w.ledger, w.clock, L(key).project, head);
+  expect(state(key)).toBe("ready");
+  markLive(w.ledger, w.clock, L(key).project, head, w.envs);
   await ticks(3);
   return head;
 }
@@ -390,5 +397,104 @@ d("W6 T24 change-set end to end (AC E.1)", () => {
     await ticks(3);
     expect(cs().state).toBe("done");
     expect(legs().map((l) => l.state)).toEqual(Array(4).fill("live"));
+  });
+});
+
+d("N25 shop with web and two mobile clients", () => {
+  beforeEach(() => { clearVerifyCache(); w = build({ mobile: true }); });
+  afterEach(() => { rmSync(w.root, { recursive: true, force: true }); });
+
+  test("retry only a failed Android check, then refuse removal while iOS still reads price", async () => {
+    const web = "consumer:shop-web", android = "consumer:shop-android", ios = "consumer:shop-ios";
+    // Apps have no reliable live probe. Independently check specific client revisions and keep
+    // the engine's unknown adoption state separate from these compatibility results.
+    async function checkClients(sha: string) {
+      const text = git(w.folders.shop!, "show", `${sha}:openapi.yaml`) + "\n";
+      const contract = contractText(API.name, API.type, "shop", sha, API.contract, text);
+      const cells = [];
+      for (const consumer of ["shop-android", "shop-ios", "shop-web"]) {
+        const folder = w.folders[consumer]!;
+        const head = git(folder, "rev-parse", "HEAD");
+        for (const env of w.envs) {
+          const r = await w.hub.verifyCell({ consumer, folder, sha: head, env, api: API.name, contract });
+          expect(w.ledger.verificationById(r.verificationId!)!).toMatchObject({ project: consumer, headSha: head, result: r.result });
+          cells.push({ consumer, env, sha: head, result: r.result, verificationId: r.verificationId });
+        }
+      }
+      return cells;
+    }
+    async function confirmApp(key: string, files: Record<string, string>) {
+      const { head } = await worker(key, { files });
+      await ticks(6);
+      for (const env of w.envs) {
+        expect(state(key)).toBe("ready");
+        expect(w.runner.confirmLeg(1, key, env, "fixture-operator").ok).toBe(true);
+        await ticks(2);
+      }
+      expect(state(key)).toBe("live");
+      return head;
+    }
+    const plan = { ...breaking(), envs: w.envs, legs: [
+      leg("shop", "expand"), ...["shop-web", "shop-android", "shop-ios"].map(p => leg(p, "consumer")), leg("shop", "contract"),
+    ] };
+    const created = await w.runner.create(plan, COMPANY);
+    if (!created.ok) throw new Error(created.text);
+    await answer("changeset", approvalRef(cs()), "approve");
+    const expanded = await goLive("expand", { "openapi.yaml": BOTH });
+    const expand = await checkClients(expanded);
+    expect(expand).toHaveLength(9);
+    expect(expand.filter(c => c.result !== "pass")).toEqual([]);
+
+    // A real failing check on a new Android revision, with the other clients still using price.
+    const broken = await worker(android, { files: { "usage.txt": "amount: string\n" }, expectContractFailure: true });
+    const failure = w.ledger.verificationById(broken.verificationId!)!;
+    expect(failure).toMatchObject({ project: "shop-android", headSha: broken.head, result: "fail" });
+    expect(failure.evidence.some(e => e.kind === "contract" && !e.ok)).toBe(true);
+    await ticks(4);
+    expect([android, web, ios, "contract"].map(state)).toEqual(["failed", "queued", "queued", "paused"]);
+    const webHead = await goLive(web, { "usage.txt": NEW });
+    const iosHead = await confirmApp(ios, { "release.txt": "old field still required\n" });
+    expect([web, ios, "contract"].map(state)).toEqual(["live", "live", "paused"]);
+    expect(w.ledger.openTodoForLeg(L("contract").id)).toBeUndefined();
+
+    const unchanged = () => ["expand", web, ios].map(key => {
+      const { todoId, orderId, verificationId, attempts, headSha } = L(key);
+      return { key, todoId, orderId, verificationId, attempts, headSha };
+    });
+    const before = unchanged();
+    expect((await w.runner.retryLeg(1, android, "operator")).ok).toBe(true);
+    expect((await w.runner.retryLeg(1, android, "operator")).ok).toBe(false);
+    const androidHead = await confirmApp(android, { "usage.txt": NEW });
+    await ticks(3);
+    expect(unchanged()).toEqual(before);
+    expect(state("contract")).toBe("queued");
+    const passed = legs().filter(l => l.state === "live").map(l => {
+      const v = w.ledger.verificationById(l.verificationId!)!;
+      expect(v).toMatchObject({ project: l.project, orderId: l.orderId, headSha: l.headSha, result: "pass" });
+      expect(v.evidence.some(e => e.kind === "contract" && e.ok)).toBe(true);
+      return { project: l.project, sha: l.headSha, id: l.verificationId, attempts: l.attempts, tests: v.evidence.map(e => e.name) };
+    });
+    expect(passed).toHaveLength(4);
+
+    // The candidate revision can be checked in isolation, but the live API must keep both fields.
+    const candidate = await worker("contract", { files: { "openapi.yaml": NEW } });
+    await ticks(6);
+    const removal = await checkClients(candidate.head);
+    expect(state("contract")).toBe("checking");
+    const adoption = L("contract").gate!;
+    expect(adoption.cells.filter(c => c.result === "unchecked")).toHaveLength(6);
+    expect(adoption.confirmed).toEqual([]);
+    expect(removal).toHaveLength(9);
+    for (const env of w.envs) {
+      const cells = removal.filter(c => c.env === env);
+      expect(cells).toContainEqual(expect.objectContaining({ consumer: "shop-ios", sha: iosHead, result: "fail" }));
+      expect(cells).toContainEqual(expect.objectContaining({ consumer: "shop-web", sha: webHead, result: "pass" }));
+      expect(cells).toContainEqual(expect.objectContaining({ consumer: "shop-android", sha: androidHead, result: "pass" }));
+      expect(w.ledger.getMeta(`deploy:shop:${env}`)?.value).toMatchObject({ sha: expanded });
+    }
+    expect(git(w.folders.shop!, "show", `${expanded}:openapi.yaml`)).toBe(BOTH.trim());
+    await answer("changeset-leg", legDecisionRef(1, "contract", "coverage"), "keepBoth");
+    expect(state("contract")).toBe("skipped");
+    writeProof("compatibility", { expand, failure: { ...broken, result: failure.result }, passed, candidate, removal, adoption, action: "keepBoth", retained: expanded });
   });
 });
