@@ -80,6 +80,10 @@ export const summarySchema = z.strictObject({
   review: z.enum(["approved", "changes", "missing", "stale"]).optional(), checks: bounded.optional(), failedChecks: bounded.optional(),
   events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
   graph: graph.optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
+  vitals: z.strictObject({
+    through: z.number().int().positive(), versionCode: digits,
+    crashRate: z.number().min(0).max(1).optional(), anrRate: z.number().min(0).max(1).optional(),
+  }).refine(v => v.crashRate !== undefined || v.anrRate !== undefined).optional(),
   bundleMatched: z.literal(true).optional(), phasedDay: z.number().int().min(0).max(7).optional(), betaGroups: bounded.optional(),
   observedAt: z.number().int().positive(), source: z.enum(["read", "import", "webhook"]), binding: z.enum(["mapped", "reported"]),
 });

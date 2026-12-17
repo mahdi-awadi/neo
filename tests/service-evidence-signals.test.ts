@@ -222,3 +222,28 @@ test("GitHub App signed run pins installation and revision, with no duplicate or
     writeProof("service-github-event", { synthetic: true, first: summaries, afterRetry: readServiceSummary(root, "shop", now, root) });
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test("Play vitals require complete recent samples for the pinned package, version and bundle", () => {
+  const bundleSha256 = "c".repeat(64);
+  const { report } = sample({service:"play",package:"example.shop",track:"beta",edit:"45",versionCode:"42",bundleSha256});
+  const track = {track:"beta",releases:[{versionCodes:["42"],status:"halted"}]};
+  const supplement = {url:"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/example.shop/edits/45/bundles",
+    bundles:[{versionCode:42,sha256:bundleSha256}]};
+  const sampleRow = {resource:"apps/example.shop/crashRateMetricSet", versionCode:"42", periodEnd:date,
+    metric:"userPerceivedCrashRate", fraction:"0.0123", complete:true};
+  const anr = {...sampleRow,resource:"apps/example.shop/anrRateMetricSet",metric:"userPerceivedAnrRate",fraction:"0"};
+  const withRows = (...vitals:unknown[]) => report(track,{...supplement,vitals});
+  const result = withRows(sampleRow,anr);
+  expect(result).toMatchObject({bundleMatched:true, state:"halted",
+    vitals:{through:Date.parse(date),versionCode:"42",crashRate:0.0123,anrRate:0}});
+  expect(withRows(anr).vitals?.crashRate).toBeUndefined();
+  expect(report(track,supplement).vitals).toBeUndefined();
+  for (const patch of [{resource:"apps/wrong.app/crashRateMetricSet"},{resource:anr.resource},{versionCode:"41"},
+    {metric:"localRate"},{periodEnd:new Date(now+1).toISOString()},{periodEnd:new Date(now-8*86400000).toISOString()},
+    {fraction:"1.1"},{fraction:"-0.1"},{fraction:"0.1%"},{fraction:"NaN"},{fraction:""},{complete:false},{message:privateText}])
+    expect(() => withRows({...sampleRow,...patch})).toThrow();
+  expect(() => withRows(sampleRow,sampleRow)).toThrow();
+  expect(() => withRows(sampleRow,{...anr,periodEnd:new Date(now-5000).toISOString()})).toThrow();
+  expect(() => withRows()).toThrow();
+  writeProof("service-vitals",{synthetic:true,summaries:[result]});
+});

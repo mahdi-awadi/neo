@@ -144,7 +144,7 @@
     },
     "N36": {
       "status": "",
-      "note": "Track, rollout, version and optional bundle digest checks use an existing Play edit. Vitals, store signing and live access remain unverified. No edit was created or promoted."
+      "note": "Track, rollout, version and bundle checks use an existing Play edit. Daily crash and ANR rates require a matching package, version, digest and reporting day. Live reporting and store signing remain unverified. No edit was created or promoted."
     },
     "N37": {
       "status": "",

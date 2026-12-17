@@ -83,7 +83,20 @@ bun --no-env-file tools/services/index.ts import selection.json 1 receipt.json r
 | Play | Add `bundleSha256` to the target using the expected lowercase SHA-256 of the signed upload. Supply `url` and the `bundles` array from `.../applications/{package}/edits/{edit}/bundles`. | Exactly one bundle must match both the track's version code and the expected digest. This verifies correspondence with an export. It cannot authenticate the signing identity. The bundle pin requires local evidence. |
 | Sentry | Add the decimal string `projectId` to the target. Provide `events` and, optionally, the GitHub or Linear `issue` export above. | Up to 200 event records must have `eventID`, `projectID`, `groupID`, `dateCreated`, `release.version` and a `fingerprints` array. Neo checks the project, Sentry group, commit and age, collapses repeated IDs and counts fingerprint groups within this sample. The provider's total count stays separate. No event text, user, fingerprint or stack trace is saved. |
 
-The stock Google Cloud and Play reads cover only the scoped resources listed above. Crashlytics, Play vitals and store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+The stock Google Cloud and Play reads cover only the scoped resources listed above. Crashlytics and store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+
+### Add daily Android vitals to a verified bundle
+
+Use an existing authorized Play Developer Reporting export. On the Play supplement above, optionally add a `vitals` array with one or both rows below. This example shows the local import format. Copy the complete daily fractions for a single version code from the user-perceived crash and ANR reports. Preserve the actual end of the reporting day as a UTC instant. Supply rates as fractions between zero and one, with up to eight decimal places. Omit a missing metric. Zero means an observed zero.
+
+```json
+[
+  {"resource":"apps/example.shop/crashRateMetricSet","versionCode":"42","periodEnd":"2026-01-12T08:00:00Z","metric":"userPerceivedCrashRate","fraction":"0.0123","complete":true},
+  {"resource":"apps/example.shop/anrRateMetricSet","versionCode":"42","periodEnd":"2026-01-12T08:00:00Z","metric":"userPerceivedAnrRate","fraction":"0","complete":true}
+]
+```
+
+Replace the sample date. The reporting period must have ended less than seven days before capture. Both metrics must cover the same day. The operator attests that the export covers the whole version across tracks and includes every page. The reader checks the metric set, app, version, bundle digest, date and rate bounds. It rejects duplicate or partial records. The daily figures cannot change the track's rollout state. Neo never initiates a reporting query.
 
 ## Verify a captured GitHub or Meta delivery
 

@@ -185,5 +185,8 @@
       "revert": "Stop the rollout and revert to the last verified version.",
       "expand": "Rollout criteria met. Release approval is separate."
     }
-  }
+  },
+  "playVersion": "Daily vitals for version",
+  "crashRate": "User-perceived crashes",
+  "anrRate": "User-perceived ANRs"
 }

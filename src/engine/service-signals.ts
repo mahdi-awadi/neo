@@ -122,7 +122,14 @@ export function joinLogs(plan: ServicePlan, record: unknown, summary: ServiceSum
   if (summary.errors) summary.state = "failed";
 }
 
-const bundles = z.object({ url: string, bundles: z.array(z.object({ versionCode: id,
+// A manual projection of one complete day of Android vitals for the whole
+// version. Track membership cannot identify a reporting cohort.
+const dailyRate = z.strictObject({
+  resource: string, versionCode: string, periodEnd: instant, complete: z.literal(true),
+  metric: z.enum(["userPerceivedCrashRate", "userPerceivedAnrRate"]),
+  fraction: z.string().regex(/^(?:0(?:\.\d{1,8})?|1(?:\.0{1,8})?)$/),
+});
+const bundles = z.object({ url: string, vitals: z.array(dailyRate).min(1).max(2).optional(), bundles: z.array(z.object({ versionCode: id,
   sha256: z.string().regex(/^[0-9a-f]{64}$/) })).min(1).max(100) });
 export function joinBundle(plan: ServicePlan, record: unknown, summary: ServiceSummary) {
   const t = plan.target;
@@ -132,6 +139,19 @@ export function joinBundle(plan: ServicePlan, record: unknown, summary: ServiceS
   const versions = list.bundles.filter(item => String(item.versionCode) === t.versionCode);
   same(versions.length === 1 && versions[0]?.sha256 === t.bundleSha256);
   summary.bundleMatched = true;
+  if (!list.vitals) return;
+  const through = Date.parse(list.vitals[0]!.periodEnd);
+  const age = summary.observedAt - through;
+  same(age >= 0 && age < 7 * 86_400_000);
+  const rates: NonNullable<ServiceSummary["vitals"]> = { through, versionCode: t.versionCode };
+  for (const row of list.vitals) {
+    const key = row.metric === "userPerceivedCrashRate" ? "crashRate" : "anrRate";
+    same(row.resource === "apps/" + t.package + "/" + key + "MetricSet");
+    same(row.versionCode === t.versionCode && Date.parse(row.periodEnd) === through);
+    same(rates[key] === undefined);
+    rates[key] = Number(row.fraction);
+  }
+  summary.vitals = rates;
 }
 
 // Meta signs the unmodified bytes of the POST, not the parsed JSON or its HTTP

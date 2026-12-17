@@ -11,6 +11,7 @@ const lang = document.documentElement.lang === "ar" ? "ar" : "en";
 const t: typeof en = lang === "ar" ? ar : en;
 const csrf = document.querySelector<HTMLMetaElement>('meta[name="neo-csrf"]')!.content;
 const time = (at: number) => new Date(at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+const percent = new Intl.NumberFormat(lang, { style:"percent", maximumFractionDigits:6 });
 const stamp = (at: number) => new Date(at).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const revision = (sha: string) => <code dir="ltr" title={sha}>{sha.slice(0, 9)}</code>;
 const language = () => {
@@ -207,6 +208,11 @@ function Workspace() {
               {s.errors !== undefined && <span>{t.errorCount} {s.errors}</span>}
               {s.track && <span>{t.playTrack} <bdi>{s.track}</bdi></span>}
               {s.bundleMatched && <span>{t.bundleMatched}</span>}
+              {s.vitals && <>
+                <span>{t.playVersion} <bdi>{s.vitals.versionCode}</bdi> · {stamp(s.vitals.through)}</span>
+                {s.vitals.crashRate !== undefined && <span>{t.crashRate} <bdi>{percent.format(s.vitals.crashRate)}</bdi></span>}
+                {s.vitals.anrRate !== undefined && <span>{t.anrRate} <bdi>{percent.format(s.vitals.anrRate)}</bdi></span>}
+              </>}
               {s.betaGroups !== undefined && <span>{t.betaGroups} {s.betaGroups}</span>}
               {s.phasedDay !== undefined && <span>{t.releaseDay} {s.phasedDay}</span>}
               {s.graph && <bdi>{s.graph}</bdi>}
