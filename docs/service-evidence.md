@@ -55,16 +55,57 @@ Replace `target` with one row's object. String IDs keep provider precision. The 
 
 | Target object | What the status means |
 | --- | --- |
-| `{"service":"github","repository":"demo/shop","run":"24","pull":17}` | Workflow result. Repository, head repository and SHA must agree. An optional PR must be present with that head. |
+| `{"service":"github","repository":"demo/shop","run":"24","pull":17}` | Workflow result. Repository, head repository and SHA must agree. An optional PR must be present with that head. The workspace hides GitHub evidence if the latest recorded Neo revision changes or becomes unknown. |
 | `{"service":"cloud","projectId":"checkout","region":"us-central1","serviceId":"api","revisionId":"api-00002"}` | Cloud Run v2 revision readiness. Requires a matching `commit-sha` label. |
 | `{"service":"firebase","projectNumber":"123","app":"1:123:android:ab12","release":"r17","build":"42"}` | Firebase App Distribution release and build match. Testing remains manual. |
 | `{"service":"play","package":"example.shop","edit":"6917","track":"production","versionCode":"42"}` | Play track status from one existing edit. Neo never creates or commits an edit. This may describe a draft. |
 | `{"service":"apple","bundle":"example.shop","build":"299","buildNumber":"42"}` | App Store Connect build processing and expiration. The team and bundle mapping is operator supplied. |
 | `{"service":"apple","bundle":"example.shop","build":"299","review":true}` | TestFlight beta review state for the selected build. |
+| `{"service":"apple","bundle":"example.shop","build":"299","groups":true}` | Number of TestFlight groups on one complete page for the selected build. Names and public links stay private. |
+| `{"service":"apple","bundle":"example.shop","versionId":"234","phased":true}` | App Store version phased release state and day. A paused release appears as halted. Team, version and bundle are operator-mapped. |
 | `{"service":"meta","app":"1472","graph":"v23.0","object":"page"}` | Active Graph subscription for a named object. The illustrative version must be supported by the app. App review and renewal stay manual. |
 | `{"service":"sentry","projectSlug":"checkout","issueId":"74","shortId":"SHOP-7"}` | Sentry issue status and provider occurrence count. The last release version must equal the commit SHA. |
 
 For a Sentry issue, optionally pin `link` inside its target as `{"service":"github","repository":"demo/shop","number":34}` or `{"service":"linear","workspace":"demo","identifier":"OPS-14"}`. Append a separate issue export filename to the import command. The reader requires a recent open GitHub issue from that repository or a Linear GraphQL response with `data.issue` containing `identifier`, `url`, `state.type` and `updatedAt`. Otherwise omit the extra file to see the native Sentry reference. Neo never opens or comments on an issue.
+
+## Add related evidence to one import
+
+Append one optional file after the response file to join additional exports. Each file is limited to 256 KiB. Use one account and capture all inputs for the same selection and time. Neo stores counts and status. The supplemental file is an operator attestation, including completeness and origin. Do not give the service reader extra permissions to fetch supplemental data.
+
+```sh
+bun --no-env-file tools/services/index.ts import selection.json 1 receipt.json response.json supplement.json
+```
+
+| Service | Contents of `supplement.json` | What Neo checks |
+| --- | --- | --- |
+| GitHub | An object with `pull` from the PR endpoint, a `reviews` array, `reviewsComplete` set to true, and `checks` from the head commit check-runs endpoint. | Pin `pull` in the target. The open PR, workflow run and every check must agree on the repository and exact head. Collect at most 100 reviews and 100 checks. Include all pages before attesting completeness. Neo keeps the latest substantive review per reviewer. Old approvals are stale, dismissed approvals do not count and a failed check cannot be overridden by approval. These records confer no merge or release permission. |
+| Cloud Run | A Cloud Logging `entries.list` result for one revision with up to 200 entries and no continuation token. | The monitored resource must match project, location, service and revision. Each record needs an insert ID, timestamp and severity. Neo deduplicates insert ID and timestamp pairs and marks errors or worse as failed. Export only the needed fields from an already authorized log view. Neo never queries logs or stores message bodies. |
+| Play | Add `bundleSha256` to the target using the expected lowercase SHA-256 of the signed upload. Supply `url` and the `bundles` array from `.../applications/{package}/edits/{edit}/bundles`. | Exactly one bundle must match both the track's version code and the expected digest. This verifies correspondence with an export. It cannot authenticate the signing identity. The bundle pin requires local evidence. |
+| Sentry | Add the decimal string `projectId` to the target. Provide `events` and, optionally, the GitHub or Linear `issue` export above. | Up to 200 event records must have `eventID`, `projectID`, `groupID`, `dateCreated`, `release.version` and a `fingerprints` array. Neo checks the project, Sentry group, commit and age, collapses repeated IDs and counts fingerprint groups within this sample. The provider's total count stays separate. No event text, user, fingerprint or stack trace is saved. |
+
+The stock Google Cloud and Play reads cover only the scoped resources listed above. Crashlytics, Play vitals and store signing checks still require separate evidence. App Store team membership and Firebase tester outcomes remain operator checks.
+
+## Verify a captured GitHub or Meta delivery
+
+This is an offline verifier for an existing receiver's export. It opens no listener and performs no action on an external service. Use a distinct webhook secret for each installation or app. Protect the operator's selection, settings directory and secret separately from workers and the project. Keep the secret outside version control. Pass a JSON object containing the single `value` field through protected standard input. Use a high-entropy secret of 32 to 256 ASCII letters, digits or the characters `._~+/-`.
+
+```sh
+bun --no-env-file tools/services/index.ts webhook-key < /private/secret.json
+```
+
+Copy the resulting `keySha256` into the target's `webhook` object. This pins the secret fingerprint in the reviewed configuration. Configure the selection with `plan` and `configure` as above, using a dedicated connection name. Never replace the secret with its fingerprint on the issuing service. A webhook selection is separate from a subscription status or API read. The services CLI refuses unsigned imports and connected reads for that selection.
+
+- For GitHub, add `webhook` with `installationId` as a decimal string and `keySha256` to the existing run target. Pin an installation on the selected repository and use read-only Actions access. A PR export also needs read access to pull requests and checks. A captured delivery must have `body` and `signature`. Neo requires a completed workflow run for the pinned installation, repository, run ID, revision and optional PR. Redelivery is idempotent. Older attempts and conflicting results for the same attempt are refused.
+- For Meta, add `webhook` with `entryId`, `field` and `keySha256` to the existing subscription target. Use the ID of the subscribed object, such as the page ID, for `entryId`. Include `app` as a decimal string alongside `body` and `signature` in the captured delivery. The app label comes from the receiver, so use the correct app's dedicated secret. If the signed payload also declares `app_id` it must match. Only change notifications for the selected object, entry and field are accepted. For a known retirement date, set the target's `renewAt` to a reviewed UTC instant, for example `2027-01-31T00:00:00Z`. One manual review date appears for that selection while its evidence is current. No deprecation date is inferred from a Graph version. Check product permissions and app review in the developer console.
+
+In both cases `body` must round-trip to the exact original UTF-8 bytes of the delivery. Keep the original whitespace, escaping and line endings. Copy the `X-Hub-Signature-256` header into `signature`. Neo validates the HMAC before parsing the inner JSON. Deliveries may be at most 32 KiB and five minutes old. Metadata from unsigned headers cannot refresh an old observation.
+
+```sh
+bun --no-env-file tools/services/index.ts event selection.json 1 /private/delivery.json < /private/secret.json
+bun --no-env-file tools/services/index.ts summary shop
+```
+
+On rotation, revoke the old connection and configure a new pin. Archive or remove the local inputs according to the operator's retention policy.
 
 ## Connected reads and removal
 
@@ -74,7 +115,7 @@ The workspace shows a maximum of 64 current facts per project and filters by env
 
 Neo keeps normalized status, count, issue reference and provenance in private `services.sqlite` alongside the settings store. Each input file is limited to 256 KiB. The importer never sends provider bodies to a model. The automated tests use provider-shaped fixtures and a simulated transport. Live account access, permissions and API compatibility still need provider-specific verification.
 
-To reproduce the offline checks and save a synthetic `service-evidence.json` showing duplicate imports and revocation, run the following from the Neo root.
+Run the following from the Neo root to save synthetic reports for duplicate imports, revocation, PR review, signed delivery replay and incident grouping.
 
 ```sh
 export NEO_REHEARSAL_DIR="$(mktemp -d)"

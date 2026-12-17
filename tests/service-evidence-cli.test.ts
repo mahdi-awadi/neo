@@ -42,3 +42,40 @@ test("CLI imports an unchanged Actions response using approved settings and no c
     expect(invoke("services", "summary", "shop").value).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30_000);
+
+test("CLI reads Meta secrets on stdin and emits only the dated action for a verified delivery", async () => {
+  const { createHmac, randomBytes } = await import("node:crypto");
+  const root = mkdtempSync(join(tmpdir(), "service-hook-")), dir = join(root, "settings");
+  const value = randomBytes(32).toString("hex");
+  const signature = (body: string) => "sha256=" + createHmac("sha256", value).update(body).digest("hex");
+  const json = (name: string, data: unknown) => writeFileSync(join(root, name), JSON.stringify(data));
+  function invoke(tool: "services" | "connections", ...args: string[]) {
+    const proc = Bun.spawnSync([process.execPath, "--no-env-file", resolve("tools", tool, "index.ts"), "--store-dir", dir, ...args],
+      { cwd: root, stdout: "pipe", stderr: "pipe", env: { HOME: root, PATH: process.env.PATH },
+        stdin: Buffer.from(JSON.stringify({ value })) });
+    const text = proc.stdout.toString();
+    expect(text + proc.stderr.toString()).not.toContain(value);
+    expect(text + proc.stderr.toString()).not.toContain("private event");
+    return { exit: proc.exitCode, result: JSON.parse(text) };
+  }
+  try {
+    const key = invoke("services", "webhook-key");
+    expect(key.exit).toBe(0);
+    json("config.json", { solo: { enabled: true } });
+    const renewAt = new Date(Date.now() + 10000).toISOString();
+    const selection = { project: "shop", environment: "dev", name: "webhook", account: "demo", credentialRef: "SHOP_HOOK",
+      scope: "feed.read", revision: "d".repeat(40), target: { service: "meta", app: "47", object: "page", graph: "v23.0", renewAt,
+        webhook: { ...key.result, entryId: "72", field: "feed" } } };
+    json("selection.json", selection);
+    const plan = invoke("services", "plan", "selection.json");
+    json("descriptor.json", plan.result);
+    expect(invoke("connections", "configure", "descriptor.json").exit).toBe(0);
+    const body = JSON.stringify({ object: "page", entry: [{ id: "72", time: Date.now(), changes: [{ field: "feed", value: "private event" }] }] });
+    json("event.json", { app: "47", body, signature: signature(body) });
+    const importEvent = () => invoke("services", "event", "selection.json", "1", "event.json");
+    expect(importEvent().result).toMatchObject({ source: "webhook", renewAt: Date.parse(renewAt), state: "manual", service: "meta" });
+    json("event.json", { app: "47", body, signature: signature(body + " ") });
+    expect(importEvent().exit).toBe(1);
+    expect(invoke("services", "summary", "shop").result).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

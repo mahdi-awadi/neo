@@ -137,7 +137,10 @@ export function workspaceView(d: WorkspaceDeps, environment: Environment = "dev"
   });
   const status = invalid ? "invalid" : graph.projects().length ? "accepted" : "unavailable";
   for (const p of projects) {
-    p.services = d.services?.(p.name).filter(s => s.environment === (environment === "prod" ? "production" : environment)) ?? [];
+    // A review and its checks belong to one exact head. Never carry them
+    // forward when the operator switches revisions or the latest SHA is unknown.
+    p.services = d.services?.(p.name).filter(s => s.environment === (environment === "prod" ? "production" : environment)
+      && (s.service !== "github" || (!!p.revision && s.revision === p.revision))) ?? [];
     p.goals = d.goals?.filter(g => g.project === p.name).map(g => goalView(d.ledger, g, d.now)) ?? [];
     const entry = graph.entry(p.name)?.entry;
     if (!entry || invalid) continue;

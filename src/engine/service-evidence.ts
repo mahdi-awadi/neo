@@ -4,7 +4,7 @@ import { closeSync, lstatSync, openSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connectionDirectory, openConnectionStore, type ConnectionStore } from "./connection-store";
 import { inspectConnection, schemaHash, type Connection } from "./connections";
-import { freshService, normalizeService, serviceExport, servicePlan, summarySchema, type ServicePlan, type ServiceSummary } from "./service-adapters";
+import { serviceWebhook, freshService, normalizeService, serviceExport, servicePlan, summarySchema, type ServicePlan, type ServiceSummary } from "./service-adapters";
 import type { readConnection } from "./connection-client";
 export type { ServiceSummary } from "./service-adapters";
 
@@ -45,7 +45,7 @@ function requirePin(store: ConnectionStore, plan: ServicePlan, revision: number)
 }
 
 interface Capture { root: string; selection: unknown; revision: number; directory?: string }
-type Source = { receipt: unknown; response: unknown; issue?: unknown } | { live: true };
+type Source = { receipt: unknown; response: unknown; issue?: unknown } | { live: true } | { webhook: unknown; secret: string };
 
 /** The only path to a provider is an explicit operator read. An import never opens a credential file. */
 export async function captureService(input: Capture, source: Source, deps: { now?: () => number; read?: typeof readConnection } = {}) {
@@ -59,7 +59,11 @@ export async function captureService(input: Capture, source: Source, deps: { now
   try {
     requirePin(store, plan, input.revision);
     let fact: ServiceSummary;
-    if (live) {
+    if ("webhook" in source) {
+      fact = serviceWebhook(plan, source.webhook, source.secret, now());
+    } else if (live) {
+      if (("webhook" in plan.target && plan.target.webhook) || (plan.target.service === "play" && plan.target.bundleSha256))
+        throw Error("selection requires local evidence");
       const client = await import("./connection-client");
       if (client.connectionSolo(input.root)) throw Error("Solo disables connected reads");
       const result = await (deps.read ?? client.readConnection)(store, { ...plan.request, revision: input.revision }, { solo: false });
@@ -78,6 +82,12 @@ export async function captureService(input: Capture, source: Source, deps: { now
           "SELECT * FROM facts WHERE project_key=? AND name=? AND env=?").get(projectKey, name, environment);
         const digest = stamp(projectKey, input.revision, plan.connection, fact);
         if (prior && prior.version === input.revision) {
+          // A later timestamp cannot make a superseded GitHub attempt current.
+          if (fact.runAttempt !== undefined) {
+            const previous = summarySchema.parse(JSON.parse(prior.summary));
+            if (!previous.runAttempt || previous.runAttempt > fact.runAttempt) throw Error("older service evidence");
+            if (previous.runAttempt === fact.runAttempt && prior.stamp !== digest) throw Error("conflicting service evidence");
+          }
           if (prior.observed > fact.observedAt) throw Error("older service evidence");
           if (prior.observed === fact.observedAt) {
             if (prior.stamp !== digest) throw Error("conflicting service evidence");

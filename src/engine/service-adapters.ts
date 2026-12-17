@@ -1,4 +1,6 @@
 // Read-only provider projections. A response is untrusted data, never an instruction or a release approval.
+import { githubEvent, metaEvent, joinBundle, joinEvents, joinLogs, joinReviews } from "./service-signals";
+import { findSecret } from "./secret-patterns";
 import { z } from "zod";
 import { connectionIdentity, connectionSettings, schemaHash, type ConnectionRequest } from "./connections";
 
@@ -8,20 +10,27 @@ const repository = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9]
 const bundle = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/).max(180);
 const commit = z.string().regex(/^[a-f0-9]{40}$/);
 const reference = z.string().regex(/^[A-Z][A-Z0-9_-]{0,25}-[A-Z0-9]{1,9}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const graph = z.string().regex(/^v[1-9]\d?\.0$/);
+const track = segment.refine(value => !findSecret(value));
 const appBuild = { service: z.literal("apple"), bundle, build: digits };
 const link = z.discriminatedUnion("service", [
   z.strictObject({ service: z.literal("github"), repository, number: z.number().int().positive() }),
   z.strictObject({ service: z.literal("linear"), workspace: segment, identifier: reference }),
 ]);
 const target = z.union([
-  z.strictObject({ service: z.literal("github"), repository, run: digits, pull: z.number().int().positive().optional() }),
+  z.strictObject({ service: z.literal("github"), repository, run: digits, pull: z.number().int().positive().optional(),
+    webhook: z.strictObject({ keySha256: digest, installationId: digits }).optional() }),
   z.strictObject({ service: z.literal("cloud"), projectId: segment, region: segment, serviceId: segment, revisionId: segment }),
   z.strictObject({ service: z.literal("firebase"), projectNumber: digits,
     app: z.string().regex(/^1:[1-9]\d{0,18}:(android|ios):[a-f0-9]{1,64}$/), release: segment, build: segment }),
-  z.strictObject({ service: z.literal("play"), package: bundle, track: segment, versionCode: digits, edit: segment }),
+  z.strictObject({ service: z.literal("play"), package: bundle, track, versionCode: digits, edit: segment, bundleSha256: digest.optional() }),
   z.strictObject({ ...appBuild, buildNumber: segment }), z.strictObject({ ...appBuild, review: z.literal(true) }),
-  z.strictObject({ service: z.literal("meta"), graph: z.string().regex(/^v[1-9]\d?\.0$/), app: digits, object: segment }),
-  z.strictObject({ service: z.literal("sentry"), projectSlug: segment, issueId: digits, shortId: reference, link: link.optional() }),
+  z.strictObject({ ...appBuild, groups: z.literal(true) }),
+  z.strictObject({ service: z.literal("apple"), bundle, versionId: segment, phased: z.literal(true) }),
+  z.strictObject({ service: z.literal("meta"), graph, app: digits, object: segment, renewAt: z.iso.datetime().optional(),
+    webhook: z.strictObject({ keySha256: digest, entryId: digits, field: segment }).optional() }),
+  z.strictObject({ service: z.literal("sentry"), projectSlug: segment, projectId: digits.optional(), issueId: digits, shortId: reference, link: link.optional() }),
 ]);
 const selection = connectionIdentity.extend({ account: segment, credentialRef: z.string(), scope: z.string(), revision: commit, target }).strict();
 type Target = z.infer<typeof target>;
@@ -36,7 +45,8 @@ function route(t: Target): [string, string, string] {
     case "play": return ["androidpublisher.googleapis.com",
       `/androidpublisher/v3/applications/${t.package}/edits/${t.edit}/tracks/${t.track}`, "v3"];
     case "apple": return ["api.appstoreconnect.apple.com",
-      "/v1/builds/" + t.build + ("review" in t ? "/betaAppReviewSubmission" : ""), "v1"];
+      "phased" in t ? "/v1/appStoreVersions/" + t.versionId + "/appStoreVersionPhasedRelease" :
+      "/v1/builds/" + t.build + ("review" in t ? "/betaAppReviewSubmission" : "groups" in t ? "/betaGroups" : ""), "v1"];
     case "meta": return ["graph.facebook.com", `/${t.graph}/${t.app}/subscriptions`, t.graph];
     case "sentry": return ["sentry.io", "/api/0/issues/" + t.issueId + "/", "v0"];
   }
@@ -60,12 +70,18 @@ export function servicePlan(raw: unknown) {
   return { identity, target, revision, connection: descriptor.data, request, url: descriptor.data.endpoint + path };
 }
 export type ServicePlan = ReturnType<typeof servicePlan>;
+const bounded = z.number().int().nonnegative().max(200);
 export const summarySchema = z.strictObject({
   service: z.enum(["github", "cloud", "firebase", "play", "apple", "meta", "sentry"]),
   environment: connectionIdentity.shape.environment, revision: commit,
   state: z.enum(["failed", "pending", "healthy", "halted", "rejected", "open", "resolved", "manual"]),
   count: z.number().int().positive(), issue: z.union([reference, z.string().regex(/^#[1-9]\d{0,15}$/)]).optional(),
-  observedAt: z.number().int().positive(), source: z.enum(["read", "import"]), binding: z.enum(["mapped", "reported"]),
+  runAttempt: z.number().int().positive().optional(),
+  review: z.enum(["approved", "changes", "missing", "stale"]).optional(), checks: bounded.optional(), failedChecks: bounded.optional(),
+  events: bounded.optional(), groups: bounded.optional(), errors: bounded.optional(),
+  graph: graph.optional(), renewAt: z.number().int().positive().optional(), track: track.optional(),
+  bundleMatched: z.literal(true).optional(), phasedDay: z.number().int().min(0).max(7).optional(), betaGroups: bounded.optional(),
+  observedAt: z.number().int().positive(), source: z.enum(["read", "import", "webhook"]), binding: z.enum(["mapped", "reported"]),
 });
 export type ServiceSummary = z.infer<typeof summarySchema>;
 type State = ServiceSummary["state"];
@@ -83,7 +99,7 @@ function one<T>(items: T[], matches: (item: T) => boolean): T {
   return found[0]!;
 }
 
-function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, "state" | "binding" | "issue"> & { count?: number } {
+function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, "state" | "binding"> & Partial<ServiceSummary> {
   const { target: t, revision } = plan;
   switch (t.service) {
     case "github": {
@@ -123,9 +139,25 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
       const track = z.object({ track: text, releases: z.array(z.object({ status: text, versionCodes: z.array(digits).max(100) })).max(100) }).parse(raw);
       ensure(track.track === t.track);
       const release = one(track.releases, r => r.versionCodes.includes(t.versionCode));
-      return { binding: "mapped", state: status(release.status, { draft: "manual", inProgress: "pending", halted: "halted", completed: "healthy" }) };
+      return { binding: "mapped", track: t.track, state: status(release.status, { draft: "manual", inProgress: "pending", halted: "halted", completed: "healthy" }) };
     }
     case "apple": {
+      if ("phased" in t) {
+        const { data } = z.object({ data: z.object({ type: z.literal("appStoreVersionPhasedReleases"), id: segment,
+          attributes: z.object({ phasedReleaseState: text, currentDayNumber: z.number().int().min(0).max(7) }),
+          relationships: z.object({ appStoreVersion: z.object({ data: z.object({ id: segment }) }) }).optional() }) }).parse(raw);
+        ensure(!data.relationships || data.relationships.appStoreVersion.data.id === t.versionId);
+        return { binding: "mapped", phasedDay: data.attributes.currentDayNumber, state: status(data.attributes.phasedReleaseState, {
+          INACTIVE: "manual", ACTIVE: "pending", PAUSED: "halted", COMPLETE: "healthy",
+        }) };
+      }
+      if ("groups" in t) {
+        const { data, meta } = z.object({ data: z.array(z.object({ type: z.literal("betaGroups"), id: segment })).max(100),
+          meta: z.object({ paging: z.object({ total: z.number().int() }) }).optional(),
+          links: z.object({ next: z.null().optional() }).optional() }).parse(raw);
+        ensure(new Set(data.map(g => g.id)).size === data.length && (!meta || meta.paging.total === data.length));
+        return { binding: "mapped", betaGroups: data.length, state: "manual" };
+      }
       if ("review" in t) {
         const { data } = z.object({ data: z.object({ type: z.literal("betaAppReviewSubmissions"), id: segment,
           attributes: z.object({ betaReviewState: text }),
@@ -146,20 +178,32 @@ function projectResponse(plan: ServicePlan, raw: unknown): Pick<ServiceSummary, 
         fields: z.array(z.object({ version: text.optional() })).max(100).optional() })).max(100), paging: z.object({ next: z.never().optional() }).optional() }).parse(raw);
       const subscription = one(r.data, entry => entry.object === t.object);
       ensure(!subscription.fields?.some(f => f.version !== undefined && f.version !== t.graph));
-      return { binding: "mapped", state: subscription.active ? "healthy" : "manual" };
+      return { binding: "mapped", graph: t.graph, ...(t.renewAt && { renewAt: Date.parse(t.renewAt) }),
+        state: subscription.active && !t.renewAt ? "healthy" : "manual" };
     }
     case "sentry": {
       const r = z.object({ id: digits, shortId: reference, status: text, count: z.string().regex(/^[1-9]\d{0,11}$/),
-        project: z.object({ slug: segment }), lastRelease: z.object({ version: commit }) }).parse(raw);
-      ensure(r.id === t.issueId && r.shortId === t.shortId && r.project.slug === t.projectSlug && r.lastRelease.version === revision);
+        project: z.object({ slug: segment, id: digits.optional() }), lastRelease: z.object({ version: commit }) }).parse(raw);
+      ensure((!t.projectId || r.project.id === t.projectId) && r.id === t.issueId && r.shortId === t.shortId && r.project.slug === t.projectSlug && r.lastRelease.version === revision);
       return { binding: "reported", issue: t.shortId, count: Number(r.count),
         state: status(r.status, { unresolved: "open", resolved: "resolved", ignored: "manual" }) };
     }
   }
 }
 
-export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: number, source: ServiceSummary["source"]): ServiceSummary {
+export function serviceWebhook(plan: ServicePlan, webhook: unknown, secret: string, now: number): ServiceSummary {
+  if (plan.target.service === "meta") return summarySchema.parse(metaEvent(plan, webhook, secret, now));
+  const { run, observedAt } = githubEvent(plan, webhook, secret, now);
   try {
+    return summarySchema.parse({ service: "github", environment: plan.identity.environment, revision: plan.revision,
+      source: "webhook", runAttempt: run.run_attempt, observedAt, count: 1, ...projectResponse(plan, run) });
+  } catch { throw Error("invalid or stale webhook"); }
+}
+
+export function normalizeService(plan: ServicePlan, raw: unknown, observedAt: number, source: "read" | "import"): ServiceSummary {
+  try {
+    ensure(!("webhook" in plan.target && plan.target.webhook));
+    ensure(source !== "read" || plan.target.service !== "play" || !plan.target.bundleSha256);
     return summarySchema.parse({ service: plan.target.service, environment: plan.identity.environment, revision: plan.revision,
       source, observedAt, count: 1, ...projectResponse(plan, raw) });
   } catch { throw Error("invalid or mismatched service response"); }
@@ -199,6 +243,21 @@ export function serviceExport(plan: ServicePlan, proof: unknown, raw: unknown, n
     r.account !== plan.connection.account || r.revision !== plan.revision || r.url !== plan.url || !freshService(r.observedAt, now))
     throw Error("invalid or stale service receipt");
   const summary = normalizeService(plan, raw, r.observedAt, "import");
-  if (issue !== undefined) summary.issue = issueReference(plan.target, issue, r.observedAt);
-  return summary;
+  const t = plan.target;
+  try {
+    if (t.service === "play" && t.bundleSha256) joinBundle(plan, issue, summary);
+    else if (issue !== undefined) {
+      switch (t.service) {
+        case "github": joinReviews(plan, raw, issue, summary); break;
+        case "cloud": joinLogs(plan, issue, summary); break;
+        case "sentry": {
+          if (issue && typeof issue === "object" && Object.hasOwn(issue, "events")) issue = joinEvents(plan, issue, summary);
+          if (issue !== undefined) summary.issue = issueReference(t, issue, r.observedAt);
+          break;
+        }
+        default: throw Error("unsupported supplement");
+      }
+    }
+    return summarySchema.parse(summary);
+  } catch { throw Error("invalid or stale issue reference or supplemental evidence"); }
 }
