@@ -1924,6 +1924,26 @@ test("absolute resume of an oversized old-build session hands off once at its pr
   expect(handoffContextDeps(h.ledger, "legacy-absolute-id")).toMatchObject({ orderSize: "big", contextTokens: 1000000 });
 });
 
+for (const kind of ["ignored", "unreadable", "dirty"] as const) test(`absolute resume of an old-build session: a ${kind} folder ${kind === "ignored" ? "hands off" : kind === "dirty" ? "defers like handoffDeferred" : "is held"} (ADR-0128)`, async () => {
+  let folder: string;
+  if (kind === "unreadable") folder = scratch();
+  else {
+    const repo = gitScratch();
+    if (kind === "ignored") { writeFileSync(join(repo, ".gitignore"), "desk/\n"); mkdirSync(join(repo, "desk")); folder = join(repo, "desk"); }
+    else { writeFileSync(join(repo, "wip.ts"), "half done"); folder = repo; }
+  }
+  let handoffs = 0;
+  const f = fakeStart(); const h = harness({ start: f.start });
+  h.base.cfg.contextPolicy.checkpointTokens = 200000;
+  const s = h.registry.add({ id: "abs-adr128", source: "neo", folder, task: "unfinished legacy work", chatId: 9, createdAt: 0 }, 0);
+  h.registry.setSdkSessionId(s.id, "abs-adr128-id"); h.registry.setStatus(s.id, "idle"); h.registry.setFocus(9, s.id, "once");
+  await handleMessage("/full finish legacy work", 9, { ...h.base,
+    signals: () => ({ occupancy: .25, contextTokens: 250000, windowTokens: 1000000, turns: 1, ageMs: 0, idleMs: 0 }),
+    handoff: async () => { handoffs++; },
+  });
+  expect(handoffs).toBe(kind === "ignored" ? 1 : 0);
+});
+
 import {createQueueMainWorkspace,type QueueAdmissionFacts} from '../src/engine/queue-main-workspace';
 import {readParallelCfg} from '../src/engine/parallel-cfg';
 const admissionClear:QueueAdmissionFacts={paused:false,conflict:false,draining:false,cooldown:false,reserve:false,handoff:false,commitFinish:false};

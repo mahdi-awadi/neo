@@ -821,14 +821,14 @@ export async function awaitHandoff(folder: string): Promise<"clear" | "timed-out
 const deferredSeen = new Set<string>();
 const DEFERRED_SEEN_MAX = 1_000;
 
-/** "Never with uncommitted work" (ADR-0021): true when a handoff the policy wants must wait because
- *  the folder has uncommitted changes (HANDOFF.md aside) — except in the emergency band, which goes
- *  ahead anyway. A non-git folder never blocks a boundary. Records one `deferred` per session and
- *  boundary. Never throws; absolute checkpoints also defer when safety cannot be read. */
 function stateOf(files: string[] | undefined): GitState {
   return files === undefined ? { kind: "unreadable" } : { kind: "repo", files };
 }
 
+/** "Never with uncommitted work" (ADR-0021): true when a handoff the policy wants must wait because
+ *  the folder has uncommitted changes (HANDOFF.md aside) — except in the emergency band, which goes
+ *  ahead anyway. A non-git folder never blocks a boundary. Records one `deferred` per session and
+ *  boundary. Never throws; absolute checkpoints also defer when safety cannot be read. */
 export function handoffDeferred(
   folder: string,
   decision: ContextDecision,
@@ -1047,10 +1047,17 @@ export function journalFacts(ledger: Pick<Ledger, "sessionFacts">): (sessionId: 
   };
 }
 
+/** True only when git did not answer for the folder (ADR-0128, AC6: no repo and a failed read both count). A folder git
+ *  ignores is `unversioned`: nothing to lose, so it is not unreadable. A dirty repo is not unreadable either; the
+ *  caller's `handoffDeferred` decides that. The one check the absolute-checkpoint holds share. */
+export function gitUnreadable(folder: string): boolean {
+  return gitState(folder).kind === "unreadable";
+}
+
 /** Whether an absolute-checkpoint handoff must wait. An idle session at a todo start (`allowUncommitted`) needs only a
  *  readable git tree; otherwise ADR-0021 rule 4 defers it on uncommitted work. */
 export function absoluteHeld(folder: string, deps: HandoffDeps, occupancy: number, sessionId: string | undefined): boolean {
-  if (deps.allowUncommitted) return gitState(folder).kind === "unreadable";
+  if (deps.allowUncommitted) return gitUnreadable(folder);
   return handoffDeferred(folder, deps.decision!, { ledger: deps.ledger, boundary: deps.boundary ?? "resume", occupancy, ...(sessionId ? { sessionId } : {}) });
 }
 

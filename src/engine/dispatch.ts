@@ -1154,8 +1154,8 @@ export async function dispatchToProject(
           hooks.onRefused?.("worker_transition");
           return "Not started: legacy large context requires verified continuity.";
         }
-        // `unversioned` (git ignores the folder or it is no repo) has nothing to lose: safe, no file list (ADR-0128).
-        // `unreadable` (git failed) stays unsafe, fail closed.
+        // `unversioned` (a working repo ignores the folder) has nothing to lose: safe, no file list (ADR-0128).
+        // `unreadable` (git failed, or no repo at all: AC6) stays unsafe, fail closed.
         const gs = gitState(folder);
         const gitReadable = gs.kind !== "unreadable";
         // The old session is idle here (a running one waits as "active"), so no later boundary will come: a dirty

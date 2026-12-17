@@ -22,7 +22,7 @@ import { startOrder, type RunHandlers, type SessionRun, type RunDeps } from "./s
 import { createAnswerPins, readAnswersCfg } from "./answer-pins";
 import { neoMcpServers, operatorTurnMessage, withLiveNotes, type DispatchDeps, type ReplyMeta } from "./dispatch";
 import type { TodoQueue } from "./todo-queue";
-import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, uncommittedIn, type DispatcherLink } from "./dispatch-report";
+import { flushDispatcherInbox, liveCompanyLink, takeDispatcherInbox, type DispatcherLink } from "./dispatch-report";
 import type { CodebaseMemoryIndexer } from "./codebase-memory";
 import {
   sessionContext,
@@ -44,6 +44,7 @@ import {
   handoffInFlight,
   handoffPreamble,
   handoffDeferred,
+  gitUnreadable,
   continuationBrief,
   describeContextReset,
   noteStamp,
@@ -351,7 +352,7 @@ async function applyContextPolicy(
     const decision: ContextDecision = transition.kind === "handoff"
       ? { verdict: "handoff", band: "healthy", reason: transition.reason }
       : decideContext(sig, policy, ttlMs, { boundary: "resume" });
-    if (decision.reason === "absolute-checkpoint" && (!previous || uncommittedIn(folder) === undefined)) return { resumeId, idleMs: sig.idleMs, held: true };
+    if (decision.reason === "absolute-checkpoint" && (!previous || gitUnreadable(folder))) return { resumeId, idleMs: sig.idleMs, held: true };
     const deferred = decision.verdict !== "keep" && handoffDeferred(folder, decision, { ledger: deps.ledger, boundary: "resume", occupancy: sig.occupancy, sessionId: resumeId });
     if (deferred && (transition.kind === "handoff" || decision.reason === "absolute-checkpoint")) return { resumeId, idleMs: sig.idleMs, held: true };
     if (decision.verdict === "keep" || deferred) {

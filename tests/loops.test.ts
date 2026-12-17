@@ -787,22 +787,25 @@ for (const dirty of [false, true]) test(`oversized loop iteration ${dirty ? "hol
   expect(out.reason).toBe(dirty ? "stopped" : "goal-met");
 });
 
-for (const state of ["clean", "dirty", "unknown-git"] as const) test(`absolute loop checkpoint ${state === "clean" ? "rereads its standing brief" : "holds unfinished context"} (${state})`, async () => {
+for (const state of ["clean", "dirty", "unknown-git", "ignored"] as const) test(`absolute loop checkpoint ${state === "clean" || state === "ignored" ? "rereads its standing brief" : "holds unfinished context"} (${state})`, async () => {
   const folder = mkdtempSync(join(tmpdir(), "neo-loop-absolute-"));
+  let loopFolder = folder;
   if (state !== "unknown-git") {
     const git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args]);
     git("init", "-q"); writeFileSync(join(folder, "base.txt"), "clean"); git("add", "."); git("commit", "-qm", "fixture");
     if (state === "dirty") writeFileSync(join(folder, "owned.txt"), "unfinished owned edits");
+    if (state === "ignored") { writeFileSync(join(folder, ".gitignore"), "desk/\n"); mkdirSync(join(folder, "desk")); loopFolder = join(folder, "desk"); }
   }
   const store = openLedger(":memory:"); const resumed: Array<string | undefined> = []; let checks = 0;
   const cfg = loopCfg(); cfg.contextPolicy.checkpointTokens = 100000;
-  const out = await startScheduledLoop({ ...remLoop(folder), bounds: { maxIterations: 3 } }, {
+  const out = await startScheduledLoop({ ...remLoop(loopFolder), bounds: { maxIterations: 3 } }, {
     chatId: 1, reply: () => {}, store, cfg,
     spendBook: { sessionFacts: () => ({ contextTokens: 150000, responses: 1, firstAt: Date.now(), lastAt: Date.now(), model: "unknown-capacity" }) },
     check: async () => ({ met: ++checks >= 3, detail: "unfinished" }),
     run: async (_order, handlers, selected) => { resumed.push(selected?.resume); handlers.onEvent?.("worker_context_launch", { sdkSessionId: "absolute-loop", provider: selected?.provider, model: selected?.model, effort: selected?.effort, orderSize: selected?.orderSize, contextTokens: selected?.contextTokens }); return okRun("absolute-loop"); },
   });
-  expect(resumed).toEqual(state === "clean" ? [undefined, undefined] : [undefined]);
-  expect(out.reason).toBe(state === "clean" ? "goal-met" : "stopped");
-  if (state === "clean") expect(store.listContextEvents({ folder })[0]?.reason).toBe("absolute-checkpoint");
+  const rereads = state === "clean" || state === "ignored";
+  expect(resumed).toEqual(rereads ? [undefined, undefined] : [undefined]);
+  expect(out.reason).toBe(rereads ? "goal-met" : "stopped");
+  if (rereads) expect(store.listContextEvents({ folder: loopFolder })[0]?.reason).toBe("absolute-checkpoint");
 });
