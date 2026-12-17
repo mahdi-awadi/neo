@@ -1,6 +1,6 @@
 # Neo Solo implementation and evidence
 
-The tracker has 44 tickets. N01–N12 passed their local acceptance checks. N13 has a time-limited private scope for one development checkout. N14 has one matched comparison. Check the private journal before any further runs. Later software and local rehearsals can be inspected now. They do not grant authority to launch a trial or change production.
+The tracker has 44 tickets. N01–N12 passed their local acceptance checks. N13 has a time-limited private scope for one development checkout. N14 has three matched comparisons ready for operator review. Check the private journal before any further runs. Later software and local rehearsals can be inspected now. They do not grant authority to launch a trial or change production.
 
 The goal is to save active developer time while preserving the existing Claude and ChatGPT subscriptions. The current reference is $200 plus $100 per month, based on the operator's report. No additional subscription was purchased or changed. A faster local benchmark cannot establish lower spend or a tenfold improvement.
 
@@ -21,7 +21,7 @@ Follow the [README](../README.md#try-the-multi-project-workspace) for a temporar
 | Ticket | Local state | Result and remaining evidence |
 | --- | --- | --- |
 | N13 · Approve one private pilot scope | Scope recorded | The private journal records one development scope, the Codex subscription route, operator-confirmed spending controls, reserve and expiry. Check validity and live headroom before each run. See docs/solo-pilot.md. |
-| N14 · Try one project in observation mode | Needs observations | One of three P01 pairs is complete. Both implementations passed the independent checks. Assistant-supervised timing included other work and cannot establish human time savings. Two more matched pairs and operator review remain. |
+| N14 · Try one project in observation mode | Ready for review | Three P01 comparisons passed on both sides. Median elapsed times were 68 seconds direct and 69 seconds through Neo. Assistant-supervised timing cannot establish human time savings. The journal awaits operator review. |
 | N15 · Expand to three active projects | Needs observations | Expansion requires a separate decision and nine cumulative pairs across three approved projects. Only the first project has observations. |
 | N16 · Decide whether Neo beats direct use | Needs a decision | The ten-project decision needs 30 pairs, 20 joint passes, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Current results are unknown. |
 | N17 · Choose the smallest runtime that wins | Design | ADR 0133 records the runtime and failure boundaries. Keep the existing Bun scheduler active while a real bottleneck and cost case remain unproven. |
@@ -51,4 +51,4 @@ Follow the [README](../README.md#try-the-multi-project-workspace) for a temporar
 | N41 · Approve the exact change from a phone | Local integration | One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable. |
 | N42 · Rehearse operations on one host | Local recovery | A fresh restore recovered all 1,000 generated tasks across ten projects. In two isolated runs warm median queue health time fell from 4.38 to 0.11 ms and 7.13 to 0.13 ms. Real host recovery limits, storage and costs remain open. |
 | N43 · Run a staged release rehearsal | Rehearsal | Six deployment checks cover rollback and migration holds. The development inventory binds web and mobile file hashes, a dependency scan and a bill of materials to a clean revision. The clean c39dabb inventory covered four manifests and 960 SBOM components with no high or critical findings on 2026-12-17. Channel credentials, signing and live drills remain outstanding. |
-| N44 · Review the limited rollout and costs | Needs billing evidence | One pair provides no evidence of savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged. |
+| N44 · Review the limited rollout and costs | Needs billing evidence | Three pairs provide no evidence of cash savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged. |

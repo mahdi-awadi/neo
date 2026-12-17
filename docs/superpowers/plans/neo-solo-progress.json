@@ -55,8 +55,8 @@
       "note": "The private journal records one development scope, the Codex subscription route, operator-confirmed spending controls, reserve and expiry. Check validity and live headroom before each run. See docs/solo-pilot.md."
     },
     "N14": {
-      "status": "In progress",
-      "note": "One of three P01 pairs is complete. Both implementations passed the independent checks. Assistant-supervised timing included other work and cannot establish human time savings. Two more matched pairs and operator review remain."
+      "status": "Ready for review",
+      "note": "Three P01 comparisons passed on both sides. Median elapsed times were 68 seconds direct and 69 seconds through Neo. Assistant-supervised timing cannot establish human time savings. The journal awaits operator review."
     },
     "N15": {
       "status": "",
@@ -176,7 +176,7 @@
     },
     "N44": {
       "status": "",
-      "note": "One pair provides no evidence of savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged."
+      "note": "Three pairs provide no evidence of cash savings. No authorized rollout cohort or before-and-after invoice comparison exists. Both subscriptions remain unchanged."
     }
   }
 }

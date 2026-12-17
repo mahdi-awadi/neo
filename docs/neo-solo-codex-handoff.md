@@ -4,7 +4,7 @@
 
 ## Local continuation on 2026-12-17
 
-Local `dev` now follows `origin/work`. The previous local `dev` is `version-1`. The operator subsequently started the service on `3a588f2` and enabled the authenticated Workspace at `/workspace`. The console remains at `/`. Check its current state independently before any operational work.
+Local `dev` now follows `origin/work`. The previous local `dev` is `version-1`. The operator enabled the authenticated Workspace at `/workspace`. Boot `cc2131b` also served the share manifest, service worker and fallback redirect. The restart interrupted one session at the drain deadline. The console remains at `/`. Check its current state independently before any operational work.
 
 The first-session mobile export fix is in `c39dabb`. Run `bun --no-env-file tools/ops/check-mobile-repro.ts` after the frozen installs. See [the recorded hashes](mobile.md#linux-verification-on-2026-12-17). The development inventory matched that regression run. Both native channels and staging remain blocked. The local checks covered 52 focused tests, seven workspace browser tests, the ten-project demo in English and Arabic, ten network-blocked mobile renders, both scripted SDK adapters, 21 Go race tests, six multi-repository scenarios, six mock deployment scenarios and a 1,000-task encrypted recovery. No provider traffic was needed.
 
@@ -20,7 +20,9 @@ The scheduler lab confirmed result parity across 4,500 scripted executions at on
 
 The console review reproduced 73 `neo-js-raw-html` matches on committed `src/frontends/web/app.ts`. The repository baseline recognized 33 and left 40 medium findings for review. The installed rule pack also reported two overlapping medium warnings on decision and escalation markup. Those paths use formatted answer helpers or escape the reply text. Server-rendered fragments still depend on the upstream renderer. The local timestamp edits changed four fingerprints. No high or critical findings appeared in this file scan. Keep the existing baseline and review the remaining rendering paths before any broader HTML trust change.
 
-**N13–N14 update.** The private journal has a time-limited scope for one development checkout. One Codex pair passed the same independent budget checks and TypeScript checks on both sides. The operator reported subscription-only billing. No invoice review was performed. Assistant-supervised timings include unrelated work and cannot demonstrate human time savings. Two further comparisons and review remain before any expansion. Resume with `status` on the existing journal. Check consent, expiry, reserve and live headroom first. The web reserve control affects the daemon and does not change the recorded trial scope.
+**N13–N14 update.** Both sides passed all three Codex comparisons. The private journal returned `review`. Median elapsed time was approximately 68 seconds direct and 69 seconds through Neo. The supervisor handled other work during the trial, including an independently authorized daemon restart. Active timing cannot measure human savings. No paid fallback was observed. Billing controls came from the operator and invoices were not reconciled.
+
+Use `status` on the existing journal. Keep the scope at one project until operator review and a separate expansion decision. Check expiry, reserve and headroom before any future run. The web reserve control affects the daemon and does not change the recorded trial scope.
 
 ## 1. Locate the right code
 
@@ -70,7 +72,7 @@ NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_O
 
 ## 4. Unblock the real pilot
 
-`docs/superpowers/plans/neo-solo-backlog.json` has all 44 acceptance criteria and dependencies. `docs/superpowers/plans/neo-solo-progress.json` records the local checks and the first limited pilot scope. Later tickets have local implementation and rehearsal evidence. Real paired observations are **1 of 30** as of this update.
+`docs/superpowers/plans/neo-solo-backlog.json` has all 44 acceptance criteria and dependencies. `docs/superpowers/plans/neo-solo-progress.json` records the local checks and the first limited pilot scope. Later tickets have local implementation and rehearsal evidence. Real paired observations are **3 of 30** as of this update.
 
 **N13.** Before reading the first private project, checking an account or starting a provider task, ask Neo to approve one exact, owned development checkout as P01, permitted provider routes, interactive reserve, expiry and stop conditions. Confirm current account eligibility, disabled overages and no paid fallback. Keep customer work off personal subscriptions. The Solo profile is opt-in. See `docs/solo-pilot.md` and ADR 0130 for protected local settings and expiry. The demo flag does not activate the daemon.
 
