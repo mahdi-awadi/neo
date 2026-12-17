@@ -10,6 +10,9 @@ const stamp = "a".repeat(64);
 const row = { id: "decision-1", question: "Which storage?", options: ["Local", "Remote"], stamp };
 const project = { name: "api", health: "attention", revision: "e".repeat(40), queued: 2, passed: 8, failed: 1, clients: ["android", "ios"] };
 
+const evidence = { target: "dev", result: "fail", verification: 12, checkedAt: 1_799_999_000_000,
+  failedChecks: ["Currency rounding"], diff: { base: "b".repeat(40), files: 2, added: 18, removed: 4, binary: 0 } };
+
 function rig() {
   let now = 1_800_000_000_000;
   const expiresAt = now + 900_000;
@@ -17,8 +20,8 @@ function rig() {
   const log: Array<{ path: string, body: unknown, bearer?: string }> = [];
   const api = {
     pair: { token, expiresAt },
-    view: { v: 1, project, decisions: [row], expiresAt },
-    challenge: { project: "api", revision: project.revision, question: row.question, answer: "Remote", failed: 1, expiresAt: now + 60_000, challenge },
+    view: { v: 2, evidence, project, decisions: [row], expiresAt },
+    challenge: { scope: "answer", stamp, id: row.id, option: 1, evidence, project: "api", revision: project.revision, question: row.question, answer: "Remote", failed: 1, expiresAt: now + 60_000, challenge },
     answer: { ok: true }, disconnect: { ok: true },
   };
   const sim = {
@@ -118,7 +121,7 @@ test("malformed views and a mismatched or expired server challenge fail closed",
     assert.equal(sim.authCount, 0);
     assert(!sim.log.some(r => r.path === "answer"));
   }
-  for (const patch of [{v: 2}, {decisions:[{...row, kind:"release"}]}, {decisions:[{...row, stamp:""}]}, { decisions: [row,row] }]) {
+  for (const patch of [{v: 1}, {decisions:[{...row, kind:"release"}]}, {decisions:[{...row, stamp:""}]}, { decisions: [row,row] }]) {
     const { sim, phone, start } = rig();
     Object.assign(sim.api.view, patch);
     await start();
@@ -201,4 +204,45 @@ test("losing the network during secure storage restore preserves the session but
   assert.equal(sim.log.length, 2);
   await next.network(true);
   assert.equal(next.state().inbox?.project.name, project.name);
+});
+
+
+test("a challenge binds scope, option, stamp and every evidence field, even when counts match", async () => {
+  for (const patch of [{ scope: "deploy" }, { option: 0 }, { id: "other" }, { stamp: "b".repeat(64) },
+    { evidence: { ...evidence, target: "production" } }, { evidence: { ...evidence, verification: 13 } },
+    { evidence: { ...evidence, failedChecks: ["New title"] } },
+    { evidence: { ...evidence, diff: { ...evidence.diff, added: 20 } } }]) {
+    const { sim, start, phone } = rig();
+    await start();
+    Object.assign(sim.api.challenge, patch);
+    await phone.review(row, 1);
+    assert.equal(phone.state().review, null);
+    assert.equal(phone.state().notice, "stale");
+    assert.equal(sim.authCount, 0);
+    assert(!sim.log.some(r => r.path === "answer"));
+  }
+});
+
+test("private fields, untrusted failures and inconsistent proof cannot open the inbox", async () => {
+  for (const patch of [{ target: "prod" }, { action: "run" }, { verification: -1 }, { result: "ok" },
+    { failedChecks: ["one", "two"] }, { failedChecks: ["/secrets"] }, { failedChecks: ["unsafe\u2066"] },
+    { diff: { ...evidence.diff, path: "private" } }, { diff: { ...evidence.diff, binary: 3 } },
+    { diff: { ...evidence.diff, added: -2 } }]) {
+    const { sim, start, phone } = rig();
+    sim.api.view.evidence = { ...evidence, ...patch };
+    await start();
+    assert.equal(phone.state().inbox, null);
+    assert.equal(phone.state().notice, "unavailable");
+  }
+});
+
+test("a changed check after device authentication prevents the answer even if a server repeats the prior stamp", async () => {
+  const { sim, start, phone } = rig();
+  await start();
+  await phone.review(row, 1);
+  assert.deepEqual(phone.state().review?.evidence, evidence);
+  sim.api.view.evidence = { ...evidence, failedChecks: ["Replaced check"] };
+  await phone.confirm();
+  assert.equal(phone.state().notice, "stale");
+  assert(!sim.log.some(r => r.path === "answer"));
 });

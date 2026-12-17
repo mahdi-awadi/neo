@@ -18,6 +18,8 @@ function fixture(ttlSec = 3600) {
   const project: MobileProject = { name: "P01", revision: "a".repeat(40), health: "attention", failed: 1, passed: 5, queued: 2, clients: ["web"] };
   const source = { project: "P01", kind: "decision" as const, orderId: "own", question: "Pick a layout", options: ["List", "Grid"] };
   ledger.recordOrder({ id: "own", task: "task", folder: "/tmp/P01", source: "neo", createdAt: 1, chatId: 1 });
+  ledger.recordOutcome("own", "done", "fixture", clock - 1);
+  ledger.setOrderEnd("own", { verdict: "failed", headSha: project.revision });
   const id = ledger.openDecision(source, clock);
   const other = ledger.openDecision({ ...source, project: "P02", question: "private" }, clock);
   for (const extra of [{ kind: "alert" as const }, { folder: "/tmp/P01" }, { orderId: undefined }, { tainted: true },
@@ -54,6 +56,8 @@ test("one project, one code, one ordinary answer through the existing claim", as
   const { token } = await results.find(r => r.ok)!.json() as any;
   const view = await f.view(token);
   expect(view.project).toEqual(f.project);
+  expect(view.v).toBe(2);
+  expect(view.evidence).toEqual({ target: "dev", result: "unavailable", failedChecks: [] });
   expect(view.decisions).toHaveLength(1);
   expect(JSON.stringify(view)).not.toMatch(/P02|private|sensitive|tmp|own/);
   const c = await f.challenge(token);
@@ -63,6 +67,11 @@ test("one project, one code, one ordinary answer through the existing claim", as
   expect(f.ledger.decisionById(f.id)).toMatchObject({ answer: "List", answeredBy: 27 });
   expect(f.ledger.decisionById(f.other)?.status).toBe("open");
   expect((await f.view(token)).decisions).toEqual([]);
+  const audit = f.ledger.listEvents({kind: "companion", limit:1})[0]!.data;
+  expect(audit).toMatchObject({ event:"answered", scope:"answer", decisionHash:expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(JSON.stringify(audit)).not.toContain(c.challenge);
+  expect(JSON.stringify(audit)).not.toContain(token);
+  expect(JSON.stringify(audit)).not.toContain("List");
 });
 
 test("an approval cannot survive stale evidence, expiry, revocation, restart or a second surface", async () => {
@@ -132,6 +141,7 @@ test("web CSRF, project boundaries and operator revocation also apply at the HTT
     const { token } = await (await device("pair", undefined, { code })).json() as any;
     const view = await (await device("view", token)).json() as any;
     expect(view.project).toMatchObject({ name: "shop-api", failed: 1, revision: revision("shop-api") });
+    expect(view.evidence).toMatchObject({ target: "dev", result: "fail", failedChecks: ["Legacy price field"] });
     expect(view.decisions).toEqual([]); // this answer would otherwise resume a worker
     expect(JSON.stringify(view)).not.toMatch(/private raw|neo-workspace-|market-api/);
     expect((await f.app.fetch(new Request("https://console.invalid/api/workspace", { headers: {authorization: "Bearer " + token} }))).status).toBe(401);
@@ -175,4 +185,102 @@ test("a grant never transfers to a different checkout with the same name", async
   expect((await f.send("answer", token, { challenge })).ok).toBe(false);
   expect((await f.send("pair", undefined, { code: pending })).ok).toBe(false);
   expect(f.ledger.decisionById(f.id)?.status).toBe("open");
+});
+
+test("a different order or missing checkout head cannot obtain an answer challenge", async () => {
+  const f = fixture();
+  const token = await f.pair();
+  const { challenge } = await f.challenge(token);
+  f.ledger.setOrderEnd("own", { verdict:"stale", headSha:"f".repeat(40) });
+  expect((await f.view(token)).decisions).toHaveLength(0);
+  expect((await f.send("answer", token, { challenge })).status).toBe(409);
+  delete f.project.revision;
+  expect((await f.view(token)).decisions).toHaveLength(0);
+});
+
+test("only projected check names and exact ledger-bound diff counts survive revalidation", async () => {
+  const f = fixture();
+  const base = "b".repeat(40);
+  const record = {
+    project:"P01", orderId:"own", folder:"/tmp/P01", baseSha:base, headSha:f.project.revision!,
+    workKind:"feature" as const, trigger:"settle" as const, required:[], result:"fail" as const,
+    reason:"internal", envId:"dev", findings:[], startedAt:100, endedAt:500,
+    evidence: [
+      ...["Legacy totals", "password=" + crypto.randomUUID(), "/private/checkout.ts", "hint\u2066", "https://example.invalid"].map(name => ({
+        kind:"check" as const, source:"engine" as const, name, ok:false, excerpt:"internal" })),
+      { kind:"check" as const, source:"engine" as const, name:"private test", ok:false, private:true as const },
+    ],
+  };
+  const id=f.ledger.recordVerification(record);
+  f.ledger.setOrderEnd("own", { verdict: "failed", headSha:f.project.revision, verificationId:id });
+  Object.assign(f.project, { verification:{id}, failed:5, passed:0 });
+  const token = await f.pair();
+  const view = await f.view(token);
+  expect(view.evidence).toEqual({ target:"dev", result:"fail", failedChecks:["Legacy totals"], verification:id, checkedAt:500 });
+  expect(JSON.stringify(view)).not.toMatch(/private test|password=|internal|checkout.ts|https:|hint/);
+  const c = await f.challenge(token);
+  expect(c).toMatchObject({ scope:"answer", evidence: view.evidence, stamp:view.decisions[0].stamp, id:f.id, option:0 });
+  const diff={ files:3, added:56, removed:2, binary:1, base };
+  f.ledger.recordEvent("companion_diff",{ orderId:"own",data:{verification:id, head:f.project.revision, ...diff} });
+  expect((await f.view(token)).evidence.diff).toEqual(diff);
+  expect((await f.send("answer",token, { challenge:c.challenge })).status).toBe(409);
+  const next=await f.challenge(token);
+  expect(next.evidence.diff).toEqual(diff);
+  const replacement = f.ledger.recordVerification({...record, result:"blocked"});
+  f.ledger.setOrderEnd("own", { verdict:"blocked", headSha:f.project.revision, verificationId:replacement });
+  expect((await f.send("answer", token, {challenge:next.challenge})).status).toBe(409);
+  expect(f.ledger.decisionById(f.id)?.status).toBe("open");
+});
+
+test("operator diff collection binds local Git counts to the exact checked revision and omits filenames", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, chmodSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "neo-companion-"));
+  const folder = join(root, "dev"), db = join(root, "ledger.db");
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: folder });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  try {
+    mkdirSync(folder);
+    git("init", "-q");
+    writeFileSync(join(folder, "internal"), "before\n");
+    git("add", "internal"); git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(folder, "internal"), "after\nsecond\n");
+    writeFileSync(join(folder, "private-name"), Buffer.from([0, 0, 1]));
+    git("add", "."); git("commit", "-qm", "head");
+    const head = git("rev-parse", "HEAD");
+    const ledger = openLedger(db);
+    chmodSync(db, 0o600);
+    ledger.recordOrder({ id: "order", task:"private", source:"neo", folder, chatId:1, createdAt:1 });
+    ledger.setOrderStart("order", { baseSha:base });
+    ledger.recordOutcome("order", "done", "private", 123);
+    const id = ledger.recordVerification({
+      orderId:"order", project:"dev", folder, baseSha:base, headSha:head,
+      trigger:"settle", workKind:"feature", required:[], result:"pass", reason:"private",
+      envId:"trial", evidence:[], findings:[], startedAt:100, endedAt:120,
+    });
+    ledger.setOrderEnd("order", { headSha:head, verificationId:id });
+    const collect = (path:string, target:string, verification:number) => {
+      const cli = join(import.meta.dir, "../tools/companion/diff.ts");
+      return Bun.spawnSync([process.execPath, "--no-env-file", cli, path, target, String(verification)], { timeout: 12_000 });
+    };
+    const result = collect(db, folder, id);
+    expect(result.exitCode).toBe(0);
+    const expected = { base, head, verification:id, files:2, binary:1, added:2, removed:1 };
+    expect(result.stdout.toString()).not.toMatch(/internal|private|tmp|ledger\.db/);
+    expect(ledger.listEvents({kind:"companion_diff",orderId:"order"}).map(e => e.data)).toEqual([expected]);
+    expect(collect(db,folder,id+1).exitCode).toBe(2);
+    symlinkSync(folder,join(root,"alias"));
+    expect(collect(db,join(root,"alias"),id).exitCode).toBe(2);
+    git("commit","--allow-empty","-qm","new revision");
+    const stale=collect(db,folder,id);
+    expect(stale.exitCode).toBe(2);
+    expect(stale.stderr.toString()).not.toContain(folder);
+    expect(ledger.countEvents({kind:"companion_diff",since:0})).toBe(1);
+  } finally { rmSync(root,{recursive:true,force:true}); }
 });

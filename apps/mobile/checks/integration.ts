@@ -8,7 +8,7 @@ import { createSessionStore } from "../../../src/engine/web-session";
 import { Phone } from "../src/phone.ts";
 
 // Bun only. All requests are in memory, with a fresh disposable ledger for each case.
-for (const scenario of ["approve", "revoked", "race", "stale", "offline"]) {
+for (const scenario of ["approve", "revoked", "race", "stale", "offline", "changedDiff", "readOnly"]) {
   const now = () => 2_000_000;
   const sessions = createSessionStore({ secret: crypto.randomUUID(), ttlSec: 3600 });
   const cookie = sessions.issue(27, now()/1000);
@@ -18,9 +18,26 @@ for (const scenario of ["approve", "revoked", "race", "stale", "offline"]) {
   const project = { name: "P01", revision: "a".repeat(40), health: "attention" as const, failed: 1, passed: 5, queued: 2, clients: ["web"] };
   const source = { project: "P01", kind: "decision" as const, orderId: "own", question: "Pick a layout", options: ["List", "Grid"] };
   ledger.recordOrder({ id: "own", task: "task", folder: "/tmp/P01", source: "neo", createdAt: 1, chatId: 1 });
+  ledger.recordOutcome("own", "done", "fixture", now());
+  const baseSha = "0".repeat(40);
+  const verification = ledger.recordVerification({
+    folder:"/tmp/P01", project:"P01", orderId:"own", headSha:project.revision, baseSha,
+    trigger:"settle", workKind:"feature", required:["checks"], envId:"fixture", reason:"private",
+    result:"fail", findings:[], startedAt:1_850_000, endedAt:1_970_000,
+    evidence: [
+      ...Array.from({length:5}, () => ({ kind:"check" as const, name:"Passing check", source:"engine" as const, ok:true })),
+      { kind:"check", name:"Currency rounding", source:"engine", ok:false, excerpt:"private" },
+      { kind:"check", private:true, name:"Secret test", source:"engine", ok:false },
+    ],
+  });
+  ledger.setOrderEnd("own", { verdict:"failed", headSha:project.revision, verificationId:verification });
+  const diff = (added:number) => ledger.recordEvent("companion_diff", { orderId:"own",
+    data:{ verification, head:project.revision, base:baseSha, files:3, added, removed:1, binary:0 } });
+  diff(22);
+  let readOnly = false;
   const id = ledger.openDecision(source, now());
   const api = createCompanion({ ledger, cards, admin: { isAdmin: id => id === 27 }, sessions, now,
-      projects: () => [{ ...project, folder: "/tmp/P01", decisions: ledger.listOpenDecisions() }] });
+      readOnly: () => readOnly, projects: () => [{ ...project, verification:{id:verification}, folder: "/tmp/P01", decisions: ledger.listOpenDecisions() }] });
   const base = "https://neo.invalid";
   const admin = (op: string, body: object) => api.admin(new Request(base + "/api/companion/" + op, { method: "POST",
       headers: { "content-type": "application/json", "x-neo-csrf": sessions.csrf(cookie) }, body: JSON.stringify(body) }), 27, cookie);
@@ -38,6 +55,8 @@ for (const scenario of ["approve", "revoked", "race", "stale", "offline"]) {
           if (scenario === "race") ledger.claimDecision(id, "Grid", { via: "web", operatorId: 27 });
           if (scenario === "stale") project.revision = "f".repeat(40);
           if (scenario === "offline") await phone.network(false);
+          if (scenario === "changedDiff") diff(23);
+          if (scenario === "readOnly") readOnly = true;
           return true;
       },
   });
@@ -48,6 +67,10 @@ for (const scenario of ["approve", "revoked", "race", "stale", "offline"]) {
   assert.ok(row);
   await phone.review(row, 0);
   assert.equal(phone.state().review?.answer, "List");
+  assert.equal(phone.state().review?.scope, "answer");
+  assert.equal(phone.state().review?.evidence.diff?.added, 22);
+  assert.deepEqual(phone.state().review?.evidence.failedChecks, ["Currency rounding"]);
+  assert(!/private|Secret test|\/tmp\//.test(JSON.stringify(phone.state())));
   await phone.confirm();
   await phone.confirm();
   assert.equal(trace.filter(item => item.startsWith("/companion/answer")).length, scenario === "approve" ? 1 : 0);

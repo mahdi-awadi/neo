@@ -22,8 +22,11 @@ const project = {
   name: "storefront", health: "attention", revision: "9ab4b5f878e1f0b8c134b62c3c172d332fcfb31e",
   queued: 2, passed: 26, failed: 1, clients: ["Web", "Android", "iOS"],
 };
-const inbox = {v:1, expiresAt: now + 600000, project, decisions: [{ id: "example", question, options }]};
-const review = {project: project.name, revision: project.revision, failed: project.failed,
+const evidence = {target:"dev", result:"fail", checkedAt: now - 10_000, verification: 42,
+  failedChecks:[rtl ? "توافق العملات" : "Currency compatibility"],
+  diff:{base:"acb94a5a889e510706c8897ce85e90fd6588fcfd",files:3,added:37,removed:9,binary:0}};
+const inbox = {v:2, evidence, expiresAt: now + 600000, project, decisions: [{ id: "example", question, options }]};
+const review = {scope:"answer", evidence, project: project.name, revision: project.revision, failed: project.failed,
   answer: options[0], question, expiresAt: now + 60000};
 const active = mode !== "locked";
 const state = { paired: mode !== "pair", online: mode !== "offline", busy: false, fresh: mode !== "offline",
@@ -53,6 +56,7 @@ try {
     assert(await page.locator("#root").innerText());
     const body = await page.locator("body").innerText();
     assert.equal(body.includes("storefront"), !["locked", "pair"].includes(mode));
+    assert.equal(body.includes(locale === "ar" ? "توافق العملات" : "Currency compatibility"), !["locked", "pair"].includes(mode));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (mode !== "locked") {
       assert.equal(await page.getByTestId("direction").evaluate(el => getComputedStyle(el).direction), locale === "ar" ? "rtl" : "ltr");

@@ -29,6 +29,8 @@ export function seedSolo(ledger: Ledger, work: string, now: number, lang: "en" |
     }
     let decisionId: string | undefined;
     if (name === "P01" || name === "P02") {
+      // The phone requires a full order revision. These IDs belong only to this fixture.
+      ledger.setOrderEnd(orderId, { verdict: "unreported", headSha: (index + 1).toString(16).padStart(40, "0") });
       const first = name === "P01";
       const since = now - (first ? 26 : 2) * hour;
       const question = first ? sample("#42 · Which layout should we use?", "ما التخطيط المناسب للطلب #42؟")

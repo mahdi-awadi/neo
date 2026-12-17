@@ -6,9 +6,11 @@ import type { Phone, Screen } from "../src/phone";
 
 const item = { id: "fixture", stamp: "a".repeat(64), question: "Which branch?", options: ["Sandbox", "Default"] };
 const project = { name: "library", health: "ok" as const, queued: 2, passed: 8, failed: 1, clients: ["web"], revision: "a".repeat(40) };
+const evidence = { target: "dev" as const, result: "fail" as const, verification: 12, checkedAt: Date.now() - 15_000,
+  failedChecks: ["Currency rounding"], diff: { base: "b".repeat(40), files: 2, added: 18, removed: 4, binary: 0 } };
 const screenData: Screen = {
   paired: true, fresh: true, online: true, busy: false, review: null, notice: null, syncedAt: 1,
-  inbox: { v: 1, expiresAt: Date.now() + 60_000, decisions: [item], project },
+  inbox: { v: 2, evidence, expiresAt: Date.now() + 60_000, decisions: [item], project },
 };
 const phone = { review: jest.fn(), confirm: jest.fn(), pair: jest.fn(), disconnect: jest.fn(), cancel: jest.fn(), refresh: jest.fn() };
 afterEach(() => jest.clearAllMocks());
@@ -37,15 +39,21 @@ for (const locale of ["en", "ar"] as const) {
     await fireEvent.press(review);
     expect(phone.review).toHaveBeenCalledWith(item, 0);
     expect(phone.confirm).not.toHaveBeenCalled();
-    const next = { ...screenData, review: { project: project.name, revision: project.revision,
+    const next = { ...screenData, review: { evidence, scope: "answer" as const, stamp: item.stamp, id: item.id, option: 0, project: project.name, revision: project.revision,
       question: item.question, answer: "Sandbox", failed: 1, expiresAt: Date.now() + 40_000 } };
     await rerender(ui(locale, next));
     expect(screen.getByText("Sandbox")).toBeTruthy();
+    expect(screen.getByText("Currency rounding")).toBeTruthy();
+    expect(screen.getByText(ar ? "بيئة التطوير" : "Development")).toBeTruthy();
+    expect(screen.getByText(ar ? "تغييرات الشفرة" : "Code changes")).toBeTruthy();
+    expect(screen.getByText(ar ? "فشل التحقق" : "Verification failed")).toBeTruthy();
+    expect(screen.getByText(evidence.diff.base)).toBeTruthy();
     expect(screen.getByText(ar ? "إجابة فقط" : "Answer only")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: ar ? "تحقق وأرسل" : "Authenticate and send" }));
     expect(phone.confirm).toHaveBeenCalledTimes(1);
     await rerender(ui(locale, next, false));
     expect(screen.queryByText("Which branch?")).toBeNull();
+    expect(screen.queryByText("Currency rounding")).toBeNull();
     expect(screen.queryByText("Sandbox")).toBeNull();
   });
 

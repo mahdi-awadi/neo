@@ -39,6 +39,28 @@
     "hint": "Opens a review screen. Nothing is sent yet.",
     "scope": "Only routine questions appear here. Review sensitive requests on your computer."
   },
+  "proof": {
+    "target": "Development",
+    "base": "Compared with",
+    "diff": "Code changes",
+    "stats": "Files {{files}} · Lines added {{added}} · Removed {{removed}}",
+    "binary": "Binary files {{countText}}",
+    "noDiff": "No verified change summary. Check the diff on your computer.",
+    "failures": "Failed checks",
+    "hidden": "Additional checks without displayed names · {{number}}",
+    "result": {
+      "pass": "Verification passed",
+      "fail": "Verification failed",
+      "blocked": "Verification blocked",
+      "unavailable": "Verification unavailable"
+    },
+    "risk": {
+      "check": "Check the failures before answering. A choice does not resolve failed tests.",
+      "unknown": "The verification or change summary is incomplete. Review the project on your computer before relying on this result.",
+      "answer": "The review covers the recorded revision only. A passing check does not authorize release."
+    },
+    "stamp": "Check {{id}} · {{time}}"
+  },
   "review": {
     "title": "Review your answer",
     "target": "Project",
@@ -46,7 +68,6 @@
     "selected": "Your answer",
     "scope": "Answer only",
     "explanation": "This records your choice. It grants no access to change code, publish or deploy.",
-    "risk": "The phone shows check totals. Inspect the diff and individual failures in the web console.",
     "expires": "Confirm by {{time}}",
     "submit": "Authenticate and send",
     "cancel": "Cancel",

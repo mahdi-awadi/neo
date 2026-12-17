@@ -20,7 +20,7 @@
     },
     "plugins": [
       ["expo-localization", { "supportedLocales": ["en", "ar"], "supportsRTL": true }],
-      ["expo-secure-store", { "configureAndroidBackup": true, "faceIDPermission": false }],
+      ["expo-secure-store", { "configureAndroidBackup": true, "faceIDPermission": "Authenticate to confirm your selected Neo answer." }],
       ["expo-local-authentication", { "faceIDPermission": "Authenticate to confirm your selected Neo answer." }]
     ],
     "locales": {

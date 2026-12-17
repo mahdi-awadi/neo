@@ -2,7 +2,7 @@
 // challenges. No persistent token, SDK, general console session or deploy endpoint.
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { Challenge, MobileDecision, MobileProject, MobileView, Paired } from "../../contracts/ui";
+import type { Challenge, MobileDecision, MobileEvidence, MobileProject, MobileView, Paired } from "../../contracts/ui";
 import type { Ledger, DecisionRow } from "./ledger";
 import type { SessionStore } from "./web-session";
 import type { AdminStore } from "./admin";
@@ -27,11 +27,12 @@ interface Grant { binding: string; owner: number; project: string; expiresAt: nu
 interface Pending { id: string; stamp: string; option: number; hash: string; expiresAt: number }
 interface Device extends Grant { pending?: Pending }
 
+const sha = /^[a-f0-9]{40}$/;
 const name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/).refine(v => !findSecret(v));
 const count = z.number().int().nonnegative();
 const shape = z.object({
   name, health: z.enum(["ok", "attention", "down", "unknown"]),
-  revision: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
+  revision: z.string().regex(sha).optional(),
   queued: count, passed: count, failed: count, clients: z.array(name).max(100),
 });
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -43,6 +44,41 @@ const key = (s: string) => createHash("sha256").update(s).digest("hex");
 const secret = (bytes = 32) => randomBytes(bytes).toString("base64url");
 const reply = (status: number, body: object = { ok: status === 200 }) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } });
+
+// The operator may publish counts from a separate bounded Git read. Never run
+// commands on the basis of a phone request, or forward paths, logs or excerpts.
+const diffRecord = z.strictObject({
+  verification: count, head: z.string().regex(sha), base: z.string().regex(sha),
+  files: count, added: count, removed: count, binary: count,
+}).refine(v => v.binary <= v.files);
+const checkName = (s: string) => /^[\p{L}\p{N}][\p{L}\p{M}\p{N} _()-]{0,119}$/u.test(s) && !findSecret(s);
+
+function evidenceFor(ledger: Ledger, source: Source, p: MobileProject) {
+  const id = source.verification?.id;
+  const evidence: MobileEvidence = { target: "dev", result: "unavailable", failedChecks: [] };
+  if (id === undefined) return { evidence, orderId: undefined };
+  const v = ledger.verificationById(id);
+  if (!p.revision || !v || v.project !== p.name || v.headSha !== p.revision || v.folder !== source.folder ||
+      !["pass", "fail", "blocked", "unavailable"].includes(v.result)) return;
+  const order = ledger.orderById(v.orderId), facts = ledger.orderFacts(v.orderId);
+  if (!order || order.source !== "neo" || order.folder !== source.folder ||
+      facts.headSha !== p.revision || facts.verificationId !== v.id) return;
+  const checks = v.evidence.filter(e => !e.private && ["check", "contract", "migration", "acceptance"].includes(e.kind));
+  const failed = checks.filter(e => e.ok !== true);
+  if (failed.length !== p.failed || checks.length - failed.length !== p.passed) return;
+  evidence.verification = v.id;
+  evidence.checkedAt = v.endedAt;
+  evidence.result = v.result;
+  evidence.failedChecks = failed.slice(0, 40).map(e => e.name).filter(checkName).slice(0, 8);
+  const latest = ledger.listEvents({ kind: "companion_diff", orderId: v.orderId, limit: 1 })[0];
+  const data = diffRecord.safeParse(latest?.data).data;
+  if (data && data.verification === v.id && data.head === p.revision && data.base === v.baseSha &&
+      (!facts.baseSha || facts.baseSha === data.base)) {
+    const { base, files, added, removed, binary } = data;
+    evidence.diff = { base, files, added, removed, binary };
+  }
+  return { evidence, orderId: v.orderId };
+}
 
 async function body(req: Request): Promise<unknown> {
   if (req.method !== "POST" || !req.body) throw 400;
@@ -67,8 +103,9 @@ export function createCompanion(d: Dependencies) {
   const codes = new Map<string, Grant & { sessionEnd: number }>();
   const devices = new Map<string, Device>();
   const valid = (g?: Grant): g is Grant => !!g && g.expiresAt > d.now() && d.admin.isAdmin(g.owner);
-  const audit = (event: "paired" | "revoked" | "answered" | "disconnected") =>
-    d.ledger.recordEvent("companion", { at: d.now(), data: { event } });
+  const audit = (event: "paired" | "revoked" | "answered" | "disconnected", decision?: string) =>
+    d.ledger.recordEvent("companion", { at: d.now(), data: { event,
+      ...(decision ? { scope: "answer", decisionHash: key(decision) } : {}) } });
   function prune() {
     for (const [k, g] of codes) if (!valid(g)) codes.delete(k);
     for (const [k, g] of devices) if (!valid(g)) devices.delete(k);
@@ -79,17 +116,22 @@ export function createCompanion(d: Dependencies) {
     const source = rows[0]!;
     const summary = shape.safeParse(source).data;
     if (!summary || !source.folder?.startsWith("/") || !Array.isArray(source.decisions)) return;
-    return { summary, binding: key(source.folder), visible: new Set(source.decisions.map(x => x.id)), proof: source.verification?.id };
+    const proof = evidenceFor(d.ledger, source, summary);
+    if (!proof) return;
+    return { summary, binding: key(source.folder), visible: new Set(source.decisions.map(x => x.id)), proof };
   }
   // Never forward engine, plan, loop, customer, resume or parked-work questions.
-  function eligible(row: DecisionRow, p: MobileProject, proof?: number): MobileDecision | undefined {
+  function eligible(row: DecisionRow, p: MobileProject, proof: NonNullable<ReturnType<typeof evidenceFor>>, binding: string): MobileDecision | undefined {
     if (row.status !== "open" || row.kind !== "decision" || row.tainted || row.project !== p.name ||
         row.folder !== undefined || row.sessionId || row.spec || isLoopDecision(row) || !row.orderId || parseEngineMarker(row.orderId) ||
         !row.options || row.options.length < 2 || row.options.length > 10 ||
         !id.safeParse(row.id).success || hasOwnCardEditor(row.question) || textAnswerRefusal(row, d.ledger) ||
         d.ledger.todosWaitingOn(row.id).length) return;
     const order = d.ledger.orderById(row.orderId);
-    if (!order || order.source !== "neo") return;
+    if (!p.revision || !order || order.source !== "neo" || key(order.folder) !== binding ||
+        (proof.orderId && proof.orderId !== order.id)) return;
+    const facts = d.ledger.orderFacts(order.id);
+    if (facts.headSha !== p.revision || facts.verificationId !== proof.evidence.verification) return;
     if (new Set(row.options.map(s => s.trim().normalize("NFC"))).size !== row.options.length) return;
     const strings = [row.question, ...row.options];
     if (strings.some(t => typeof t !== "string" || !t.trim() || t.length > 512 || findSecret(t) || /[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(t))) return;
@@ -178,26 +220,27 @@ export function createCompanion(d: Dependencies) {
     const readOnly = d.readOnly?.() ?? false;
     if (!view && readOnly) return reply(403);
     if (view) {
-      const decisions = readOnly ? [] : d.ledger.openDecisionsFor(p.name, "", 100).flatMap(row => visible.has(row.id) ? eligible(row, p, proof) ?? [] : []).slice(0, 20);
-      return reply(200, { v: 1, project: p, decisions, expiresAt: grant.expiresAt } satisfies MobileView);
+      const decisions = readOnly ? [] : d.ledger.openDecisionsFor(p.name, "", 100).flatMap(row => visible.has(row.id) ? eligible(row, p, proof, grant.binding) ?? [] : []).slice(0, 20);
+      return reply(200, { v: 2, evidence: proof.evidence, project: p, decisions, expiresAt: grant.expiresAt } satisfies MobileView);
     }
     const selected = submitted ? saved : choice.safeParse(data).data;
     if (!selected) return reply(400);
     const row = d.ledger.decisionById(selected.id);
-    const dec = row && visible.has(row.id) && eligible(row, p, proof);
-    if (!dec || selected.stamp !== dec.stamp || selected.option >= dec.options.length) return reply(409);
+    const dec = row && visible.has(row.id) && eligible(row, p, proof, grant.binding);
+    if (!p.revision || !dec || selected.stamp !== dec.stamp || selected.option >= dec.options.length) return reply(409);
     if (!submitted) {
       const challenge = secret();
       const expiresAt = Math.min(grant.expiresAt, d.now() + 60_000);
       grant.pending = { ...selected, hash: key(challenge), expiresAt };
-      return reply(200, { challenge, expiresAt, project: p.name, revision: p.revision, question: dec.question,
+      return reply(200, { challenge, expiresAt, scope: "answer", id: dec.id, stamp: dec.stamp,
+        option: selected.option, evidence: proof.evidence, project: p.name, revision: p.revision, question: dec.question,
         answer: dec.options[selected.option]!, failed: p.failed } satisfies Challenge);
     }
     if (!saved || saved.expiresAt <= d.now()) return reply(409);
     const result = await d.cards.apply({ kind: "decision", id: dec.id, answer: { option: selected.option } },
       { surface: "web", operatorId: grant.owner, chatId: WEB_CHAT });
     if (!result.ok) return reply(409);
-    audit("answered");
+    audit("answered", dec.id);
     return reply(200);
   }
 

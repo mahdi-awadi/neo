@@ -4,6 +4,7 @@ import {
   ScrollView, StyleSheet, Text, TextInput, View, type StyleProp, type TextStyle,
 } from "react-native";
 import { useTranslation } from "react-i18next";
+import type { MobileEvidence } from "../../../contracts/ui";
 import type { Phone, Screen } from "./phone";
 import { serverOrigin, visibleInbox } from "./privacy";
 
@@ -71,6 +72,39 @@ function Field({ label, value, code }: { label: string; value: string; code?: bo
   </View>;
 }
 
+function Proof({ evidence, failed, review = false }: { evidence: MobileEvidence; failed: number; review?: boolean }) {
+  const { t, i18n } = useTranslation();
+  const count = useMemo(() => new Intl.NumberFormat(i18n.language), [i18n.language]);
+  const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }), [i18n.language]);
+  const { diff, result, checkedAt, verification, failedChecks } = evidence;
+  const risk = failed || result === "fail" ? "check" : result !== "pass" || !diff ? "unknown" : "answer";
+  return <View style={s.panel}>
+    <View style={s.row}>
+      <Label title style={[s.strong, risk === "check" ? s.bad : result === "pass" ? s.good : s.warning]}>{t("proof.result." + result)}</Label>
+      <Label style={s.note}>{t("proof.target")}</Label>
+    </View>
+    {checkedAt !== undefined && verification !== undefined &&
+      <Label style={s.note}>{t("proof.stamp", { id: count.format(verification), time: time.format(checkedAt) })}</Label>}
+    {failed > 0 && <View style={s.field}>
+      <Label style={s.note}>{t("proof.failures")} · {count.format(failed)}</Label>
+      {failedChecks.map((name, i) => <Label key={i} style={s.bad}>{name}</Label>)}
+      {failed > failedChecks.length && <Label style={s.note}>
+        {t("proof.hidden", { number: count.format(failed - failedChecks.length) })}
+      </Label>}
+    </View>}
+    <View style={s.field}>
+      <Label title style={s.strong}>{t("proof.diff")}</Label>
+      {diff ? <>
+        <Label style={s.muted}>{t("proof.stats", { files: count.format(diff.files), added: count.format(diff.added),
+          removed: count.format(diff.removed) })}</Label>
+        {diff.binary > 0 && <Label style={s.note}>{t("proof.binary", { countText: count.format(diff.binary) })}</Label>}
+        <Field code label={t("proof.base")} value={diff.base} />
+      </> : <Label style={s.note}>{t("proof.noDiff")}</Label>}
+    </View>
+    {review && <Label style={risk === "answer" ? s.muted : s.warning}>{t("proof.risk." + risk)}</Label>}
+  </View>;
+}
+
 interface Props { phone: Phone; state: Screen; active: boolean; now: number }
 export function CompanionScreen({ phone, state, active, now }: Props) {
   const { t, i18n } = useTranslation();
@@ -129,6 +163,7 @@ export function CompanionScreen({ phone, state, active, now }: Props) {
             {inbox.project.clients.length > 0 &&
               <Field label={t("project.clients")} value={inbox.project.clients.join(" · ")} />}
           </View>
+          <Proof evidence={inbox.evidence} failed={inbox.project.failed} />
           <View style={s.intro}>
             <Label title style={s.subtitle}>{t("project.inbox")} · {count.format(inbox.decisions.length)}</Label>
             <Label style={s.note}>{t("project.scope")}</Label>
@@ -146,14 +181,13 @@ export function CompanionScreen({ phone, state, active, now }: Props) {
           <View style={s.panel}>
             <Field label={t("review.target")} value={review.project} />
             <Field code label={t("project.revision")} value={review.revision ?? t("project.unavailable")} />
-            <Field label={t("project.failed")} value={count.format(review.failed)} />
             <Field label={t("review.question")} value={review.question} />
             <View style={s.selection}><Field label={t("review.selected")} value={review.answer} /></View>
           </View>
+          <Proof evidence={review.evidence} failed={review.failed} review />
           <View style={s.intro}>
             <Label title style={s.subtitle}>{t("review.scope")}</Label>
             <Label style={s.muted}>{t("review.explanation")}</Label>
-            <Label style={s.note}>{t("review.risk")}</Label>
             <Label style={s.warning}>{t("review.expires", { time: formatTime.format(review.expiresAt) })}</Label>
           </View>
           <Button primary text={t("review.submit")} disabled={locked || review.expiresAt <= now} onPress={() => { void phone.confirm(); }} />

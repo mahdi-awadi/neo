@@ -34,6 +34,8 @@ const read: GitRunner = (folder, args) => {
   return !result.error && result.status === 0 ? result.stdout : undefined;
 };
 
+export { read as readIsolatedGit };
+
 function checkout(folder: string) {
   const ref = lstatSync(join(folder, ".git"));
   const head = headOf(folder, read), branch = branchOf(folder, read);
