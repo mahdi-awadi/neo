@@ -84,7 +84,7 @@
     },
     "N21": {
       "status": "",
-      "note": "All 4,500 scripted tasks matched expected stored results. At ten projects, p90 from ready to completion was 167.53 ms on Bun, 17.88 ms on Go and 17.92 ms after Go reconnect. Work and host load vary. A real performance and cost advantage remains unproven."
+      "note": "All 4,500 scripted tasks matched expected stored results. A local repeat on 2026-12-17 confirmed all three cohorts with no secondary dispatches or duplicate results. The repeat used a 240-second process timeout because a standalone Bun fixture took 70 seconds. The following timings are from the earlier run. At ten projects, p90 from ready to completion was 167.53 ms on Bun, 17.88 ms on Go and 17.92 ms after Go reconnect. Work and host load vary. A real performance and cost advantage remains unproven."
     },
     "N22": {
       "status": "",
@@ -160,7 +160,7 @@
     },
     "N40": {
       "status": "",
-      "note": "Expo exported both Hermes bundles and generated iOS and Android projects. Nineteen Node checks, 18 screen tests and seven in-memory API scenarios passed. Signed native apps, devices, OS safeguards and screen readers need verification."
+      "note": "Expo exported both Hermes bundles and generated iOS and Android projects. At c39dabb, both export orders and standalone builds produced identical bytes per platform. See docs/mobile.md for hashes. Nineteen Node checks, 18 screen tests and seven in-memory API scenarios passed. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
@@ -172,7 +172,7 @@
     },
     "N43": {
       "status": "",
-      "note": "Six deployment checks cover rollback and migration holds. The development inventory binds web and mobile file hashes, a dependency scan and a bill of materials to a clean revision. Channel credentials, signing and live drills remain outstanding."
+      "note": "Six deployment checks cover rollback and migration holds. The development inventory binds web and mobile file hashes, a dependency scan and a bill of materials to a clean revision. The clean c39dabb inventory covered four manifests and 960 SBOM components with no high or critical findings on 2026-12-17. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",

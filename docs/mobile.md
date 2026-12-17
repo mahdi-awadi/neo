@@ -61,6 +61,15 @@ Run `bun --no-env-file tools/ops/check-mobile-repro.ts` from the repository root
 
 The export script selects Metro’s path-based module IDs so the platform that finishes first cannot change the other platform’s IDs. The Hermes wrapper compiles from Expo’s temporary directory using the relative name `index.js`. This keeps the random directory out of the bytecode. The original bundle bytes are hashed without rewriting them. Both exports remain unsigned and blocked for release.
 
+#### Linux verification on 2026-12-17
+
+At `c39dabb` with Node 24.22.3 and Bun 1.3.11, the two original export orders changed both Hermes source hashes. Each single-platform build matched the source hash for the run where that platform finished first. Absolute compiler input names added separate variation even for identical source. The new exports matched byte for byte per platform in both orders, in standalone exports and in the clean development inventory. Each platform referenced one PNG. The checks verified the Hermes v99 length and footer checksum separately from the SHA-256 receipts.
+
+| Platform | Bytes | Bundle SHA-256 | Bundle and assets digest |
+| --- | ---: | --- | --- |
+| iOS | 1,799,935 | `705616b563d8d0f246e586fad88470a84ee9a16b4175a740c2dba9f7dd33d8f9` | `ca24b8625c1a5f424e5faa3f984f9b37602c571b750850a16802987caac061bb` |
+| Android | 1,804,838 | `14683a024c583193c6dbd316104a8b7b86da15c601e8583bcdcbd754a934dafa` | `ba979c31d1f22e31f69f0750c540eeb77e059d068dc93d5ba7bfb63e8c56576b` |
+
 ### Isolated Docker check
 
 On Linux with a local Docker engine, a glibc-compatible Node binary, an npm cache populated by the install above and the repository's pinned Bun base image already present, run `npm run docker` in `apps/mobile`. The script fails if the local base or dependency cache is missing. It stages an allowlist of mobile sources, the shared wire types, the host Node executable and a clean offline installation from the lockfile. The base image provides the same Debian environment as Neo's other checks. The mobile verifier runs Node.

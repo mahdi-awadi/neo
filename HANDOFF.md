@@ -8,10 +8,7 @@ strength of an old handoff or automatic main-release workflow. Preserve work and
 
 ## Neo Solo · local Codex continuation
 
-Start with the [machine handoff](docs/neo-solo-codex-handoff.md). The published
-implementation is on `work` at `9785f029`. Verify that revision before continuing.
-N13 needs one approved development checkout and subscription evidence. The
-mobile export regression and isolated checks can proceed independently.
+Start with the [machine handoff](docs/neo-solo-codex-handoff.md). Local `dev` contains the published Solo implementation, the mobile export fix at `c39dabb` and the inbox import fix at `96341d9`. The operator stopped the daemon. N13 still needs one approved development checkout, an explicit provider scope and current subscription evidence.
 The historical restart notes below grant no current operational authority.
 
 # HANDOFF — 2026-11-20: what the next restart makes live, what is not verified, and the host CPU limit
