@@ -94,35 +94,71 @@ tool does not establish which library the running ledger uses.
 ## Local evidence
 
 The [runner](../../tools/scheduler-lab/run.sh) uses PostgreSQL 17.12,
-Go 1.26.12 and Bun 1.3.11 on Linux for this observation. It tests real
-transactions and process death with synthetic identities, an in-memory
-SQLite source, fake approvals and synthetic receipts. Each arm replays
-five seeds of 100 jobs per cohort. Jobs arrive together. The first P01
-job waits until half of all jobs finish. The Go restart arm drops the
-database connection pool after a third of the jobs complete.
+Go 1.26.12 and Bun 1.3.11 on Linux. Report version 2 supersedes the
+lease-to-worker timing comparison. Both arms now process the same scripted
+request, persist a job-specific SHA-256 result and read it back with the
+terminal state before stopping the job clock. Every digest is independently
+checked against the input. Bun uses a fresh SQLite WAL file. PostgreSQL
+commits on a disposable Docker volume. The initial source snapshot and the
+reverse projection use separate in-memory ledgers outside the timer.
 
-| Projects | Bun p90 ready, ms | Go p90 ready, ms | Go after reconnect p90 ready, ms |
+Each cohort runs five seeds of 100 preloaded jobs. The first arm rotates by
+seed. A separate 24-job burst warms each process. The first P01 job waits
+until a whole wave has finished with at least half the jobs complete.
+The reconnect arm drops its database connection pool after a third of the
+jobs finish. The cost of reconnecting is included. A reconnect cannot
+silently adopt a new owner or generation.
+
+### Time from writer availability to committed result
+
+Values are nearest-rank p90 in milliseconds across 500 jobs per arm. The
+start is the later of the previous same-project completion and approval
+release. Initially free slots become available at the first queue pump.
+
+| Projects | Bun | Go | Go with reconnect |
 | ---: | ---: | ---: | ---: |
-| 1 | 5.19 | 1.97 | 2.50 |
-| 3 | 10.71 | 3.36 | 5.03 |
-| 10 | 23.52 | 7.86 | 9.37 |
+| 1 | 97.93 | 12.92 | 9.87 |
+| 3 | 71.03 | 8.15 | 9.61 |
+| 10 | 167.53 | 17.88 | 17.92 |
 
-Per-project dispatch order, including the approval position, matched across
-all three arms. There were no missing jobs, duplicate starts, early starts,
-overlapping writers or first-wave starvation. The shadow arm produced zero
-secondary dispatches. The independent SQLite snapshot projection preserved
-four source IDs, the approval, retry timestamp, cancelled attempt and cursor.
+### Time from release to committed result
 
-Go replay RSS reached 9,176 KiB. PostgreSQL proportional set size reached
-36,370 KiB across 152 samples. Sampling can miss peaks. The container saw a
-shared cgroup with 32 GiB, four CPUs and no process limit. This host did
-not demonstrate the requested per-container caps. Treat resource isolation
-as unverified. Go CPU figures exclude the database.
+The same clock now includes time behind earlier jobs in the same project.
+This p90, also in milliseconds, excludes the job's own wait for approval.
+Admission and fixture setup are outside both measurements.
 
-Bun includes normal dispatch through scripted worker start. Go stops at
-the committed lease. The test omits provider launch, repository checks
-on real Git projects, operator latency and output quality. These durations
-cannot establish a product speedup or justify a pilot switch.
+| Projects | Bun | Go | Go with reconnect |
+| ---: | ---: | ---: | ---: |
+| 1 | 5094.84 | 654.90 | 580.32 |
+| 3 | 3197.41 | 796.54 | 527.53 |
+| 10 | 2563.89 | 190.46 | 191.79 |
+
+These are observations from the final integrated run at 2026-12-17T17:19:23.562Z.
+The shared host was also running unrelated checks. Earlier in development,
+the same completion measurement at ten projects returned
+478.92 ms for Bun, 35.29 ms for Go and 29.90 ms for Go with reconnect.
+Use the per-seed results to assess variability. The timing ratios apply
+only to these scripted jobs.
+
+All 4,500 scripted jobs produced the expected stored result. Per-project
+dispatch order, including the approval position, matched. No jobs were
+missing, started twice, started early, overlapped a writer or missed the
+first available wave. There were zero secondary dispatches. The independent
+SQLite snapshot projection preserved four source IDs, approval, retry
+timestamp, cancellation and cursor.
+
+Go replay RSS reached 9,312 KiB. PostgreSQL proportional set size reached
+37,710 KiB across 425 samples. Sampling can miss peaks. The container saw a
+shared cgroup with 32 GiB, four CPUs and no process limit. Per-container
+limits remain unverified. Go CPU figures exclude the database.
+
+The completion boundary is the same. The work leading to it differs. Bun
+runs the normal project queue and dispatch code against empty folders and
+a scripted worker. Go uses batched lease decisions and an in-process
+scripted response without equivalent dispatch, policy and SDK machinery.
+Different storage paths can affect synchronization costs. No real model
+latency, repository checks, human waiting, output quality or host costs
+were measured. Keep the existing single scheduler.
 
 ## Reversal and recovery
 
@@ -135,20 +171,31 @@ both sides around a partial effect. Block reversal until reconciliation,
 refresh the checkpoint, then transfer back once. A missing backup check
 or approval must refuse the transfer. Flags in the lab are simulated facts.
 The SQL backup test separately restores a v1 dump in a new database and
-checks the projection before and after applying v2 and v3 twice.
+checks the projection before and after applying v2 through v4 twice. The
+v4 migration adds the result digest used by the replay.
 
-All 18 top-level Go tests passed with race detection, including the four
-child-process kill points. The three reversals completed 3, 9 and 30 jobs
-and recorded 1, 3 and 10 distinct simulated receipts respectively. The
-observed writer count was 1 → 0 → 1 → 0 → 0 → 1 in each cohort.
+All 21 top-level Go tests passed with race detection. Four worker death
+windows and twelve additional child process deaths cover the queue and
+both sides of transfer and reversal for each cohort. The three reversals
+completed 3, 9 and 30 jobs and recorded 1, 3 and 10 distinct simulated
+receipts respectively. The observed writer count was 1 → 0 → 1 → 0 → 0 → 1 in each cohort.
 No unresolved effect remained after reversal. The raw JSON report includes
 UTC timestamps, cursor positions and snapshot hashes for each checkpoint.
 
-This is a shared-database protocol rehearsal. Moving authority between a
-live SQLite process and a separate PostgreSQL database would require a
-common external fence, a reviewed translation of all policies and a
-tested reverse import. None is enabled. No real pilot cohort was selected
-and no rollback monitoring window has begun.
+After the PostgreSQL drill, a fresh Bun ledger per cohort reconstructs the
+frozen, reconciled checkpoint. The verifier checks the earlier snapshot
+hash, the unchanged history prefix, identities, attempts, state transitions,
+cursor and receipt count. Applying the terminal delta moves the remaining
+1, 3 and 10 jobs to done. A repeated delta changes zero jobs. All 42 jobs
+are represented with 14 receipt markers. Each copy stays paused and
+disconnected from dispatch.
+
+The two scheduler identities share one PostgreSQL authority. The SQLite
+projection is retrospective and limited to the drill's synthetic states.
+Moving authority between a live SQLite process and a separate PostgreSQL
+database would require a common external fence, a reviewed translation
+of all policies and a verified pre-switch restore of all live fields. No
+real pilot cohort was selected and no rollback monitoring window has begun.
 
 To abandon the experiment, tear down its isolated Compose project and
 discard the copy. Leave the existing daemon as the only owner. For a real

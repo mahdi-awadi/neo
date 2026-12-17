@@ -310,6 +310,7 @@ func begin(q Queue, l Lease) error {
 }
 
 func TestRoundTrip(t *testing.T) {
+	setup(t)
 	for _, projects := range []int{1, 3, 10} {
 		r, e := Drill(projects)
 		must(t, e)
@@ -345,6 +346,7 @@ func TestShadowSnapshot(t *testing.T) {
 	}
 }
 func TestShadowReplay(t *testing.T) {
+	setup(t)
 	var input []Input
 	for i := 0; i < 24; i++ {
 		input = append(input, Input{Project: fmt.Sprintf("P%02d", i%3+1), Rank: uint32(i), Approval: i == 0})
@@ -434,4 +436,38 @@ func TestExpiredGrant(t *testing.T) {
 	if depth(t, q, "running") != 1 {
 		t.Fatal("failed authorization left an execution intent")
 	}
+}
+
+func TestReplayObservesCommittedResult(t *testing.T) {
+	setup(t)
+	for _, restart := range []bool{false, true} {
+		input := []Input{{"P01", true, 2}, {"P02", false, 7}, {"P01", false, 1}, {"P01", false, 9}}
+		replay, err := Replay(input, restart)
+		must(t, err)
+		if replay.Events[1].Result != "2538fa61c7ebd612fa70c5d3b95187efc58d8726f8d3b912d1047beee35bdaa4" {
+			t.Fatal("missing committed shadow result")
+		}
+		if (replay.ReconnectMs > 0) != restart || replay.ReconnectMs > replay.Elapsed {
+			t.Fatal("reconnect cost lost")
+		}
+		for _, e := range replay.Events {
+			if e.Done < e.Starts[0] || len(e.Result) != 64 {
+				t.Fatal("missing terminal result")
+			}
+		}
+	}
+}
+
+func TestReconnectNeverInheritsTransferredOwnership(t *testing.T) {
+	q := setup(t)
+	must(t, q.Freeze())
+	snapshot, e := q.Snapshot()
+	must(t, e)
+	must(t, q.Import("legacy", snapshot, 0))
+	_, e = q.Transfer("legacy", snapshot.Hash(), true, true)
+	must(t, e)
+	stale, e := reopen(q)
+	defer stale.db.Close()
+	denied(t, e)
+	denied(t, stale.Submit(simple("stolen", "P01")))
 }

@@ -28,13 +28,15 @@ volume on exit. If the host dies, identify the exact project name in stderr
 before removing any leftover container or volume. Never point these commands
 at a shared database. The lab role owns its disposable instance.
 
-The runner verifies dependencies, runs `go vet`, builds the CLI, then seeds
+The runner verifies dependencies, runs `go vet` and the local Bun checks, builds the CLI, then seeds
 schema v1 and streams a custom dump through `pg_restore` into a second empty
-database in the same disposable instance. Both databases roll forward to v3
+database in the same disposable instance. Both databases roll forward to v4
 twice. The queue and outbox hash must match the original at each step. It runs
 `go test -race -count=1 ./...` against that real database before the replay.
-The crash test kills its own child test process before claim, after claim,
-after intent and after a simulated effect. A missing receipt stays blocked.
+The crash tests kill child processes before claim, after claim, after intent
+and after a simulated effect. A missing receipt stays blocked. An additional
+12 child processes die just before or after both ownership transfers at 1,
+3 and 10 projects. Reconnect refuses to inherit a different owner's authority.
 
 ## Read the report
 
@@ -43,26 +45,47 @@ after intent and after a simulated effect. A missing receipt stays blocked.
   decision becomes held for approval. Retry times use microseconds in the
   resulting rows. Unrecognized waits and active work are rejected. Full
   snapshot import runs twice. A separate scrambled import must roll back.
-* `portfolios` reuses [N12](../bench/portfolio/README.md) fixtures and scoring.
-  Each cohort has five measured 100-job bursts with a separate 24-job warmup
-  per process. The Bun arm runs first with temporary non-repository folders and
-  scripted workers. Go reserves up to ten eligible projects per transaction.
-  The restart arm drops and reopens the database client at a wave boundary
-  after one third of jobs finish. Process death during work is tested separately.
-* `readyMs` and `backlogMs` are nearest-rank percentiles across 500 jobs.
-  Bun records scripted worker start. Go records a committed lease, with zero
-  secondary worker launches. The paths do different work. Neither includes a
-  real SDK. Compare quality and order before interpreting latency. `differences`
-  records mismatches in the order of decisions within each project. Independent
-  checkouts can start in any order. `clean` tests the N12 safety counters only.
-* `cpuMs` and `elapsedMs` are percentiles across five measured bursts. RSS
-  includes process warmup. Go process metrics exclude PostgreSQL. Database
-  proportional set size is sampled separately and may miss short spikes.
-  Check `pgResource.limitsVisible` before relying on the Compose resource caps.
-* `reversal` shows two simulated scheduler identities sharing a single authority
-  row. `Writers` counts enabled authorities, either zero when frozen or one.
-  Receipt counts refer to a separate transaction in the disposable database.
-  No Neo process receives a lease. A successful report cannot authorize a pilot.
+* `portfolios` reuses [N12](../bench/portfolio/README.md) generated inputs,
+  queue harness and safety scoring. Each cohort has five measured 100-job
+  bursts and a fresh 24-job warmup per process. The first arm rotates by seed.
+  A temporary file-backed SQLite ledger under a disposable home is used for
+  this comparison. The standard N12 command retains its in-memory default.
+* Both arms compute SHA-256 of the same ASCII string
+  `job-v1:<id>:<project>:<rank>` for each job. Bun routes the scripted response
+  through Neo's normal completion callback. Go computes it in the shadow loop
+  and stores it with its leased update. A sample ends only after reading back
+  the committed result and status. The controller checks every digest, order
+  within each project, name, job ID, hold, writer and event count. No prompts,
+  SDK launches or external calls are included.
+* `readyToDoneMs` starts when the previous writer for the same project finished
+  or the job was released, whichever is later. Initially free slots are ready
+  at the first queue pump. `releasedToDoneMs` includes the wait behind the
+  project's other jobs. Both exclude admission, setup and that job's own
+  approval wait. The first P01 job is parked until a wave ends with at least
+  half of the jobs complete. An early approval invalidates the run.
+* `p90Comparison` uses nearest-rank percentiles across 500 jobs per cohort and
+  arm. A ratio above 1 means Bun's p90 took longer. Mismatched per-project
+  order, divergent outputs or safety violations suppress the comparison and
+  fail the command. Malformed traces also stop the run. `perSeed` records
+  individual percentiles and trace hashes. `readyMs` and `backlogMs` remain
+  diagnostic only, ending at different dispatch stages.
+* The restart arm drops and reopens its PostgreSQL client at a wave boundary
+  after one third of jobs complete. `reconnectMs` reports that cost. Abrupt
+  process death is tested separately. CPU, RSS and jobs per second count the
+  replay process. Go CPU and RSS exclude the database. PostgreSQL proportional
+  set size is sampled separately and can miss peaks. Check
+  `pgResource.limitsVisible` before relying on container resource caps.
+* `reversal` records the ownership drill in a disposable PostgreSQL instance.
+  `Writers` is one for an active authority and zero while frozen. Receipts are
+  simulated in separate database transactions. For `reverseProjection`, Bun
+  validates the frozen checkpoint and final delta against their recorded
+  SHA-256 values, checks the history and loads a new paused, in-memory SQLite
+  ledger. Replaying the final delta a second time must change zero tasks and
+  leave every receipt unique. This verification happens after the drill. The
+  copy cannot dispatch, unlock production, or recover arbitrary real projects.
 
-The proof contains hashes, synthetic IDs, aggregate measurements and test names.
-It does not require any account, prompt, token, project file or external effect.
+Timing comparisons are limited to the scripted workload. Go omits real
+policy evaluation and provider adapters. SQLite WAL and PostgreSQL use their
+respective defaults on different storage paths. Extra database costs, real
+output quality and human waiting time remain unmeasured. A passing report
+cannot authorize a scheduler change.

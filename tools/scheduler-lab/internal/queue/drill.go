@@ -15,6 +15,7 @@ type Milestone struct {
 	Hash       string
 }
 type Reversal struct {
+	FrozenProof, TerminalProof                        Snapshot
 	Projects, Completed, Receipts, Uncertain, Writers int
 	Generation                                        int64
 	OldOwnerRejected, BlockedDuringUncertainty        bool
@@ -159,6 +160,7 @@ func Drill(projects int) (Reversal, error) {
 		return r, e
 	}
 	r.record(final)
+	r.FrozenProof = final
 	if e = q.Import("legacy", final, uncertain.Cursor); e != nil {
 		return r, e
 	}
@@ -179,6 +181,7 @@ func Drill(projects int) (Reversal, error) {
 		return r, e
 	}
 	r.record(s)
+	r.TerminalProof = s
 	r.Completed = s.Depth["done"]
 	r.Uncertain = s.Depth["reconcile"]
 	r.Generation = s.Generation

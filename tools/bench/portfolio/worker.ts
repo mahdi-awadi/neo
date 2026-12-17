@@ -24,13 +24,15 @@ function cleanHead(folder: string) {
   return git(folder, "rev-parse", "--verify", "HEAD^{commit}");
 }
 
+type Probe = { onDisk: boolean; script(id: number, project: string, rank: number): string };
+
 /** Exercise the real queue, ledger, registry and dispatch. Only worker completion is scripted. */
-export async function exercise(input: ReturnType<typeof fixture>, mode = fixtureMode()) {
+export async function exercise(input: ReturnType<typeof fixture>, mode = fixtureMode(), probe?: Probe) {
   if (input.some(r => !/^P\d{2}$/.test(r.project))) throw Error("invalid fixture project");
   const root = mkdtempSync(join(tmpdir(), "portfolio-"));
   try {
-    const ledger = openLedger(":memory:"), registry = createRegistry();
-    const events = new Map<number, Event>(), pending: Array<{ rank: number; finish(): void }> = [];
+    const ledger = openLedger(probe?.onDisk ? join(root, "fixture.db") : ":memory:"), registry = createRegistry();
+    const events = new Map<number, Event & { result?: string }>(), pending: Array<{ rank: number; finish(): void }> = [];
     const held = "fixture-decision";
     const folders = new Set(input.map(j => join(root, j.project)));
     const heads = new Map<string, string>();
@@ -56,24 +58,26 @@ export async function exercise(input: ReturnType<typeof fixture>, mode = fixture
           const { id } = ledger.todoByOrder(order.id)!;
           const row = events.get(id)!;
           row.starts.push(at);
-          const { promise, resolve } = Promise.withResolvers<void>();
+          const { promise, resolve } = Promise.withResolvers<string>();
           const sessionId = "fake-" + id;
           pending.push({ rank: input[id - 1]!.rank, finish() {
             handlers.onEvent?.("worker_context_launch", {
               sdkSessionId: sessionId, provider: deps?.provider ?? "subscription", model: deps?.model,
               effort: deps?.effort, orderSize: deps?.orderSize, contextTokens: deps?.contextTokens,
             });
-            resolve();
+            resolve(probe?.script(id, row.project, input[id - 1]!.rank) ?? "fixture completed");
           } });
           peakWorkers = Math.max(peakWorkers, pending.length);
           return {
-            done: promise.then(() => ({ ok: true, sessionId, summary: "fixture completed", costUsd: 0 })),
+            done: promise.then(summary => ({ ok: true, sessionId, summary, costUsd: 0 })),
             followUp() {}, interrupt: async () => {}, close() {}, active: () => true, closed: () => false, queued: () => 0,
           };
         },
       },
       onDone(todo) {
-        events.get(todo.id)!.done = elapsed();
+        const row = events.get(todo.id)!;
+        row.done = elapsed();
+        if (probe && todo.status === "done" && todo.project === row.project) row.result = todo.result;
         completed++;
       },
     });

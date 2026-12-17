@@ -26,6 +26,9 @@ trap cleanup EXIT
 export GOTOOLCHAIN=local
 go mod verify >&2
 go vet ./...
+env -i HOME="$work/home" TMPDIR="$work/home" PATH="$PATH" GIT_ALLOW_PROTOCOL="" \
+  GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES="$work/home" \
+  bun --no-env-file test --timeout 30000 ./completion.test.ts ./reverse.test.ts >&2
 go build -buildvcs=false -o "$work/neo-control" ./cmd/neo-control
 compose up -d --wait --wait-timeout 100 db >&2
 lab() { env -i NEO_LAB_SOCKET="$NEO_LAB_SOCKET" GOMAXPROCS=2 "$work/neo-control" "$@"; }
@@ -71,12 +74,17 @@ wait "$sampler"
 env -i HOME="$work/home" PATH="$PATH" LAB_RESULTS="$work" bun --no-env-file -e '
  const read = name => require("node:fs").readFileSync(process.env.LAB_RESULTS+"/"+name, "utf8").trim();
  const lines = read("results").split("\n").filter(s => s.startsWith("--- PASS:"));
+ const killPoints = read("results").split("\n").flatMap(s => {
+   const match = /^\s*--- PASS: TestTransferCrash\/(\d+-projects\/(forward|reverse)-(before|after)) /.exec(s);
+   return match ? [match[1]] : [];
+ });
+ if (new Set(killPoints).size!==12) throw Error("Missing ownership transfer crash evidence");
  const pg = read("pss").split("\n").map(Number).filter(n => n > 0);
  const observed = {memory:read("memory"),cpu:read("cpu"),pids:read("pids")};
  const limitsVisible = observed.memory==="402653184" && observed.cpu==="100000 100000" && observed.pids==="80";
  const report = { ...JSON.parse(read("measured.json")), go: read("go"), postgres:read("pg"),
-   raceTests: lines.map(s => s.split(" ")[2]), vet: "pass",
-   migration: {dump:"1", restore:"1", reapplied:"3", verifiedSha256:JSON.parse(read("after.json"))},
+   transferKillPoints: killPoints, raceTests: lines.map(s => s.split(" ")[2]), vet: "pass",
+   migration: {dump:"1", restore:"1", reapplied:"4", verifiedSha256:JSON.parse(read("after.json"))},
    pgResource: {observed, limitsVisible, samples: pg.length, maxSampledPssKiB: pg.length ? Math.max(...pg) : null} };
  console.log(JSON.stringify(report));
  if (!report.portfolios.every(p => p.clean)) process.exit(1);

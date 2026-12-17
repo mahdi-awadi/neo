@@ -57,6 +57,9 @@ var authorization string
 //go:embed 003.sql
 var sourceSnapshots string
 
+//go:embed 004.sql
+var shadowResults string
+
 func transact(db *sql.DB, fn func(*sql.Tx) error) error {
 	tx, e := db.Begin()
 	if e != nil {
@@ -107,7 +110,7 @@ func migrate(db *sql.DB, version int) error {
 		return nil
 	})
 }
-func migrations() []string { return []string{initial, authorization, sourceSnapshots} }
+func migrations() []string { return []string{initial, authorization, sourceSnapshots, shadowResults} }
 
 type Queue struct {
 	db         *sql.DB

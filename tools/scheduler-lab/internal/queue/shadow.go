@@ -107,14 +107,16 @@ type Timing struct {
 	Released float64   `json:"released"`
 	Starts   []float64 `json:"starts"`
 	Done     float64   `json:"done"`
+	Result   string    `json:"result"`
 }
 type Metrics struct {
-	Events    []Timing `json:"events"`
-	Completed int      `json:"completed"`
-	Effects   int      `json:"effects"`
-	Elapsed   float64  `json:"elapsedMs"`
-	CPU       float64  `json:"cpuMs"`
-	Peak      int64    `json:"peakRssKiB"`
+	Events      []Timing `json:"events"`
+	Completed   int      `json:"completed"`
+	ReconnectMs float64  `json:"reconnectMs"`
+	Effects     int      `json:"effects"`
+	Elapsed     float64  `json:"elapsedMs"`
+	CPU         float64  `json:"cpuMs"`
+	Peak        int64    `json:"peakRssKiB"`
 }
 
 func usage() (float64, int64) {
@@ -132,7 +134,13 @@ func reopen(q Queue) (Queue, error) {
 		return q, e
 	}
 	q.db = db
-	e = db.QueryRow("SELECT owner,generation FROM lab.authority WHERE run=$1", q.Run).Scan(&q.Owner, &q.Generation)
+	// Never inherit another scheduler's authority just by reconnecting.
+	var owner string
+	var generation int64
+	e = db.QueryRow("SELECT owner,generation FROM lab.authority WHERE run=$1", q.Run).Scan(&owner, &generation)
+	if e == nil && (owner != q.Owner || generation != q.Generation) {
+		return q, ErrDenied
+	}
 	return q, e
 }
 
@@ -189,7 +197,7 @@ func Replay(input []Input, restart bool) (Metrics, error) {
 		return m, e
 	}
 	for m.Completed < len(input) {
-		if m.Events[0].Released == 0 && m.Completed >= len(input)/2 {
+		if m.Events[0].Released == 0 && m.Completed*2 >= len(input) {
 			m.Events[0].Released = elapsed()
 			if e = q.Release("1", "approval"); e != nil {
 				return m, e
@@ -203,18 +211,30 @@ func Replay(input []Input, restart bool) (Metrics, error) {
 		}
 		sort.SliceStable(pending, func(i, j int) bool { return input[index(pending[i])].Rank < input[index(pending[j])].Rank })
 		for _, l := range pending {
-			if e = q.Complete(l); e != nil {
+			// Compute the same scripted response as the TypeScript fixture,
+			// commit it with the state change, then observe both after commit.
+			result := hash([]byte(fmt.Sprintf("job-v1:%s:%s:%d", l.Key, l.Project, input[index(l)].Rank)))
+			if e = q.leased(l, "running", "state='done',result_sha256=$7,"+clearLease, result); e != nil {
 				return m, e
 			}
-			m.Events[index(l)].Done = elapsed()
+			row := &m.Events[index(l)]
+			if e = q.db.QueryRow("SELECT result_sha256 FROM lab.jobs WHERE run=$1 AND key=$2 AND project=$3 AND state='done' AND epoch=$4", q.Run, l.Key, row.Project, l.Epoch).Scan(&row.Result); e != nil {
+				return m, e
+			}
+			row.Done = elapsed()
+			if row.Result != result {
+				return m, ErrDenied
+			}
 			m.Completed++
 		}
 		pending = pending[:0]
-		if restart && m.Completed >= len(input)/3 {
+		if restart && m.Completed*3 >= len(input) {
+			before := elapsed()
 			q, e = reopen(q)
 			if e != nil {
 				return m, e
 			}
+			m.ReconnectMs = elapsed() - before
 			restart = false
 		}
 		if e = fill(); e != nil {
