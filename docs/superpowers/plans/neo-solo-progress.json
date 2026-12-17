@@ -52,19 +52,19 @@
     },
     "N13": {
       "status": "Blocked",
-      "note": "The private journal refuses incomplete scope, unsupported routes and ambient paid keys. No eligible account or project consent was recorded. See docs/solo-pilot.md."
+      "note": "The private recorder and blank draft block missing scope, unsupported routes and ambient paid keys. The operator still needs to confirm one dev checkout, current account eligibility, reserve, overages and consent. See docs/solo-pilot.md."
     },
     "N14": {
       "status": "",
-      "note": "The paired stopwatch and evidence journal are available. The blank trial has zero observations. Three matched pairs on one approved project remain."
+      "note": "The stopwatch, evidence journal, private summary and anonymized CSV are available. Zero real pairs were recorded. Three matched pairs on one approved project remain."
     },
     "N15": {
       "status": "",
-      "note": "The review checks cohort continuity, uniqueness, comparable tasks and safety. Nine cumulative real pairs on three approved projects remain."
+      "note": "The review checks cohort continuity, uniqueness, comparable tasks and safety. Nine cumulative pairs on three approved projects remain. The web summary separates results by provider."
     },
     "N16": {
       "status": "",
-      "note": "Thirty pairs on ten projects, at least twenty joint successes, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and an operator decision remain outstanding."
+      "note": "The ten-project decision needs 30 pairs, 20 joint passes, at least 30% lower median active time, comparable verification, no extra spend or safety incidents and operator review. Current results are unknown."
     },
     "N17": {
       "status": "",
@@ -72,27 +72,27 @@
     },
     "N18": {
       "status": "",
-      "note": "The Go queue passed race tests, process termination at four boundaries and a PostgreSQL dump, fresh restore and migration replay. No daemon connects to the lab."
+      "note": "PostgreSQL restore, migration replay, stale leases and four process termination windows passed in the disposable Go lab. The lab has 21 Go race tests. No daemon uses it."
     },
     "N19": {
       "status": "",
-      "note": "Both scripted SDK transports emitted validated success and cancellation traces. TypeScript and Go reject malformed frames. Provider credentials and real model calls were excluded."
+      "note": "Both scripted SDK transports passed success and cancellation checks. TypeScript and Go reject malformed frames. No provider credentials, real model calls or paid fallback were used."
     },
     "N20": {
       "status": "",
-      "note": "The container refused a foreign project, API billing, write access and an expired epoch for both adapters. The PostgreSQL lab rejects replayed grants. Resource limits and independent live isolation review remain unverified."
+      "note": "A network-disabled worker refused a foreign project, API billing, writes and an expired epoch on both adapters. Replayed grants failed. Deployment needs independent verification of filesystem, socket and identity isolation."
     },
     "N21": {
       "status": "",
-      "note": "At ten projects the p90 was 23.52 ms for Bun to a scripted worker, 7.86 ms for Go to a lease and 9.37 ms for a Go lease after reconnect. Different endpoints preclude an end-to-end speed claim."
+      "note": "All 4,500 scripted tasks matched expected stored results. At ten projects, p90 from ready to completion was 167.53 ms on Bun, 17.88 ms on Go and 17.92 ms after Go reconnect. Work and host load vary. A real performance and cost advantage remains unproven."
     },
     "N22": {
       "status": "",
-      "note": "Reversal completed 42 generated jobs across three cohorts with 14 simulated receipts and zero unresolved effects. Shared-database fencing does not establish a safe cross-database transfer."
+      "note": "Reversal covered 1, 3 and 10 projects, 42 generated jobs and 14 simulated receipts. Twelve transfer interruption cases and restoration into paused SQLite copies passed. Live ownership transfer and mapping every policy remain unverified."
     },
     "N23": {
       "status": "",
-      "note": "Bun stays the only scheduler. No pilot migration, operator selection or live rollback window has occurred."
+      "note": "Bun remains the only active scheduler. No project migration or live rollback window has been approved. See ADR 0133."
     },
     "N24": {
       "status": "",
@@ -108,11 +108,11 @@
     },
     "N27": {
       "status": "",
-      "note": "Recurring CI goals narrow an existing signed trigger. They deduplicate failed runs, enforce daily limits and emit holds. Specialist routing and independent outcome grading are outside this flow."
+      "note": "Signed CI goals bind the specific project, revision, task and specialist profile. Tests cover redelivery, limits, stale claims, matching verification and a hold after repeated failure. No provider pipeline was started."
     },
     "N28": {
       "status": "",
-      "note": "The authenticated React workspace passed English and Arabic phone and desktop browser tests, stale answers, keyboard navigation and automated accessibility checks. Both static JS bundles support gzip."
+      "note": "The authenticated workspace passed English and Arabic phone and desktop browser checks, stale answers, keyboard navigation and automated accessibility checks. Operations shows queue health, plan settings, rollback warnings and scoped connections."
     },
     "N29": {
       "status": "",
@@ -124,59 +124,59 @@
     },
     "N31": {
       "status": "",
-      "note": "The connection CLI supports configuration, protected credential input, scoped revisions, rotation and revocation. Grants are owner-only plaintext. Workers need a separate filesystem boundary. See docs/connection-rehearsal.md."
+      "note": "Operator-only development settings create and revoke versioned read descriptors without browser secrets. Credentials and rotation stay in the CLI. The private plaintext grant store needs isolation from workers."
     },
     "N32": {
       "status": "",
-      "note": "The shared broker permits pinned zero-argument read-only HTTPS MCP tools. Loopback TLS checks passed. No stdio servers, streaming tools, writes or live SDK tool injection were enabled."
+      "note": "Claude and Codex accept a shared status tool for pinned, network-disabled, credential-free Docker images. Tests include revocation, scope, replay and cancellation. HTTPS stays operator-only. Real sessions and host isolation remain unverified."
     },
     "N33": {
       "status": "",
-      "note": "Typed GET responses and signed-event checks enforce scope, replay protection and bounded output. Live requests are disabled in Solo. No external account was contacted."
+      "note": "Typed GETs and captured signed events enforce scope, bounded output and replay checks. The event importer opens no listener. Live requests are disabled in Solo."
     },
     "N34": {
       "status": "",
-      "note": "Imported GitHub Actions evidence is associated with a revision and deduplicated. No pipeline was started. Live provider and broader pull request coverage remain unverified."
+      "note": "Actions, checks, PR reviews and signed deliveries are checked against repository and head. A changed head invalidates old results. No live review or pipeline was requested."
     },
     "N35": {
       "status": "",
-      "note": "Read-only Cloud Run and Firebase App Distribution projections separate the target and environment. No billable polling or cloud connection was tested."
+      "note": "Cloud Run log counts require an exact project, service, location and revision. Firebase App Distribution checks release and build. Crashlytics, tester outcomes and live account permissions remain separate."
     },
     "N36": {
       "status": "",
-      "note": "Play projections distinguish tracks and rollout state on an existing edit. No edit creation, signing, promotion or store access occurred."
+      "note": "Track, rollout, version and optional bundle digest checks use an existing Play edit. Vitals, store signing and live access remain unverified. No edit was created or promoted."
     },
     "N37": {
       "status": "",
-      "note": "App Store Connect and TestFlight projections show release and beta review status. The revision mapping is operator-supplied. No submission or signing occurred."
+      "note": "App Store Connect and TestFlight show processing, review, beta group counts and phased release state. Bundle, team and revision mapping need operator review. No live submission or signing occurred."
     },
     "N38": {
       "status": "",
-      "note": "Meta subscription observations and signature refusal paths use local fixtures. App-to-revision mapping needs operator review. No posting or messaging was enabled."
+      "note": "Meta subscriptions, signed captures, replay checks and a pinned review date use local fixtures. App and revision mapping need operator review. No posting, messaging or live listener was enabled."
     },
     "N39": {
       "status": "",
-      "note": "Incident evidence supports Sentry and issue export correlation, scoped deduplication and revocation. No live issue or comment was created. See docs/service-evidence.md."
+      "note": "Scoped incident imports group Sentry events, discard payloads and correlate GitHub or Linear issues. No live issue or comment was created. See docs/service-evidence.md."
     },
     "N40": {
       "status": "",
-      "note": "Expo exported both Hermes bundles. The iOS and Android presets, English and Arabic screens and five in-memory server cases passed. Native builds, physical devices, assistive technology and OS controls remain unverified."
+      "note": "Expo exported both Hermes bundles and generated iOS and Android projects. Nineteen Node checks, 18 screen tests and seven in-memory API scenarios passed. Signed native apps, devices, OS safeguards and screen readers need verification."
     },
     "N41": {
       "status": "",
-      "note": "A short-lived grant permits a single answer to an ordinary non-resuming question. Checkout, revision, proof, expiry, read-only mode and revocation are enforced. Sensitive and release approvals remain unavailable from the phone."
+      "note": "One-time answers recheck the recorded order, revision, test proof, risk and diff counts. Stale, offline, read-only, revoked and competing answers fail. Unrecorded edits are outside that guarantee. Sensitive actions remain unavailable."
     },
     "N42": {
       "status": "",
-      "note": "A fresh restore recovered all ten generated queue items. Tampering, incorrect scope, unrelated SQLite schemas and existing destinations were refused. Host recovery targets and cost require a real host. See docs/solo-operations.md."
+      "note": "A fresh restore recovered all 1,000 generated tasks across ten projects. In two isolated runs warm median queue health time fell from 4.38 to 0.11 ms and 7.13 to 0.13 ms. Real host recovery limits, storage and costs remain open."
     },
     "N43": {
       "status": "",
-      "note": "Six local Docker deployment checks passed, including a severe breach rollback and a forward-only migration hold. Mobile exports are unsigned. Real channel credentials, artifact signing and store rehearsals remain outstanding."
+      "note": "Six deployment checks cover rollback and migration holds. The development inventory binds web and mobile file hashes, a dependency scan and a bill of materials to a clean revision. Channel credentials, signing and live drills remain outstanding."
     },
     "N44": {
       "status": "",
-      "note": "The rollout evaluator reports pending with no measured savings. There is no live cohort, billing cycle, release approval or invoice comparison. Both subscriptions remain unchanged."
+      "note": "The rollout evaluator reports pending with zero real pairs. No savings are measured. There is no authorized live cohort, billing cycle, release approval or invoice comparison. Both subscriptions remain unchanged."
     }
   }
 }

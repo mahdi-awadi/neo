@@ -20,10 +20,10 @@ Run from a development checkout with Bun 1.3.11. This loopback demo uses ten syn
 ```sh
 bun install --frozen-lockfile
 (cd apps/web && bun install --frozen-lockfile --ignore-scripts)
-NEO_WORKSPACE=1 NEO_COMPANION=1 NEO_COMPANION_READ_ONLY=1 bun --no-env-file tools/console-demo/serve.ts --solo en
+NEO_WORKSPACE=1 NEO_WORKSPACE_CONNECTIONS=1 NEO_COMPANION=1 NEO_COMPANION_READ_ONLY=1 bun --no-env-file tools/console-demo/serve.ts --solo en
 ```
 
-Open the printed login locally, choose **Workspace**, and select a project. Use `--solo ar` for Arabic. Keep the login URL private. Stop with Ctrl+C. For a network-disabled check using a local Docker engine, run `tools/console-demo/check-container.sh`.
+Open the printed login locally, choose **Workspace**, and select a project. Open **Operations** to inspect queue delays or try adding a disposable development connection with no credentials. Use `--solo ar` for Arabic. Keep the login URL private. Stop with Ctrl+C. For a network-disabled check using a local Docker engine, run `tools/console-demo/check-container.sh`.
 
 [Workspace settings](docs/workspace.md) · [Mobile companion](docs/mobile.md) · [Service evidence](docs/service-evidence.md) · [API and MCP connections](docs/connection-rehearsal.md) · [Private trial](docs/solo-pilot.md) · [Implementation status](docs/solo-implementation.md)
 
