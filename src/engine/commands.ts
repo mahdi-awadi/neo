@@ -106,6 +106,9 @@ export interface CommandDeps {
   contextPolicy?: BandCfg;
   /** Graceful reload (/reload): the daemon injects drain-then-exit; channels without it can't reload. */
   requestReload?: () => void;
+  /** Reload once running work ends (the queue starts nothing new meanwhile). Returns the work it waits
+   *  for; [] = nothing runs, so the reload already started. */
+  requestReloadWhenIdle?: () => string[];
   /** Live config object; `/sdk` mutates providers.ownWork for new worker starts. `publicUrl` is the
    *  console base the /trace link points at. */
   cfg?: Pick<NeoConfig, "providers"> & Partial<Pick<NeoConfig, "claudeAuth" | "workerEnv" | "spend" | "publicUrl" | "attention" | "github" | "projects" | "history" | "verify" | "workRoot" | "autoMemory" | "corrections" | "usage">>;
@@ -439,10 +442,22 @@ const COMMANDS: Command[] = [
   },
   {
     name: "reload",
-    usage: "/reload",
-    summary: "gracefully restart the engine (drains running sessions, resumes them after)",
-    run: ({ deps }) => {
+    usage: "/reload · /reload now",
+    summary: "restart the engine once running tasks finish (/reload now: drain and restart at once)",
+    run: ({ deps, args }) => {
       if (!deps.requestReload) return { text: "Reload is unavailable on this channel." };
+      const now = args.trim().toLowerCase() === "now";
+      if (!now && deps.requestReloadWhenIdle) {
+        const waiting = deps.requestReloadWhenIdle();
+        if (waiting.length > 0) {
+          return {
+            text:
+              `♻️ reload waits for ${waiting.length} running task${waiting.length === 1 ? "" : "s"} to finish: ${waiting.join(", ")}. ` +
+              `No new task starts meanwhile. Send /reload now to cut them and reload at once.`,
+          };
+        }
+        return { text: "♻️ reloading: nothing is running, saving open sessions, then restarting…" };
+      }
       deps.requestReload(); // drain + exit happens in the background; the supervisor restarts us
       return { text: "♻️ reloading: asking running sessions to wrap up, saving open sessions, then restarting…" };
     },

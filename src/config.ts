@@ -9,7 +9,7 @@ import { DEFAULT_WORKER_TOOL_OUTPUT, parseWorkerToolOutputCfg, type WorkerToolOu
 import { DEFAULT_CLAUDE_AUTH, readClaudeAuthCfg } from "./engine/claude-auth";
 import { type ContextPolicyCfg, CACHE_OBS_WINDOW } from "./engine/context-policy";
 import { type AnswersCfg, readAnswersCfg } from "./engine/answer-pins";
-import { DEFAULT_LIVENESS_THRESHOLDS, type LivenessThresholds } from "./engine/liveness";
+import { DEFAULT_LIVENESS_THRESHOLDS, TURN_IDLE_GRACE_MS_DEFAULT, type LivenessThresholds } from "./engine/liveness";
 import { CLAUDE_TIER_MODELS, DEFAULT_MODELS } from "./engine/model-resolver";
 export { DEFAULT_MODELS } from "./engine/model-resolver";
 import type { UpdatesCfg } from "./engine/updater";
@@ -150,6 +150,10 @@ export interface WorkerShellCfg {
   defaultTimeoutMs: number;
   maxTimeoutMs: number;
   bgWaitCeilingMs: number;
+  /** After a turn's `result` with no live tool call, no live task and no queued input, how long the engine
+   *  waits for the CLI's `idle` before it treats the turn as ended itself (eticket-v3 #1850, 3 Dec 2026:
+   *  a lost idle held a finished session "in turn" for 16 h). 0 = off. Absent = 180000. */
+  turnIdleGraceMs?: number;
 }
 
 /** No limit for either Claude Code shell timeout, and no ceiling on waiting for background tasks. */
@@ -530,6 +534,8 @@ export interface NeoConfig {
   stuckAfterMs: number;
   /** Alert when one activity label has run this long (ms). Default 20 min. */
   longTurnAlertMs: number;
+  /** How long a /reload waits for running tasks before it drains anyway (ms). Absent = 30 min. */
+  reloadWaitMaxMs?: number;
   /** Re-alert about the same session only after this long (ms). Default 15 min. */
   alertRepeatMs: number;
   /** Graceful reload: bounded wait (ms) for running turns to wrap up before the hard interrupt.
@@ -921,6 +927,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
       defaultTimeoutMs: nonNegInt(fileCfg.workerShell?.defaultTimeoutMs, DEFAULTS.workerShell.defaultTimeoutMs),
       maxTimeoutMs: nonNegInt(fileCfg.workerShell?.maxTimeoutMs, DEFAULTS.workerShell.maxTimeoutMs),
       bgWaitCeilingMs: nonNegInt(fileCfg.workerShell?.bgWaitCeilingMs, DEFAULTS.workerShell.bgWaitCeilingMs),
+      turnIdleGraceMs: nonNegInt(fileCfg.workerShell?.turnIdleGraceMs, TURN_IDLE_GRACE_MS_DEFAULT),
     },
     ingress: {
       workerShell: {
@@ -1040,6 +1047,7 @@ export function loadConfig(dir: string = process.cwd()): NeoConfig {
     consoleLang: isLang(fileCfg.consoleLang) ? fileCfg.consoleLang : "en",
     stuckAfterMs: fileCfg.stuckAfterMs ?? DEFAULTS.stuckAfterMs,
     longTurnAlertMs: fileCfg.longTurnAlertMs ?? DEFAULTS.longTurnAlertMs,
+    ...(typeof fileCfg.reloadWaitMaxMs === "number" && fileCfg.reloadWaitMaxMs >= 0 ? { reloadWaitMaxMs: fileCfg.reloadWaitMaxMs } : {}),
     alertRepeatMs: fileCfg.alertRepeatMs ?? DEFAULTS.alertRepeatMs,
     drainWindowMs: fileCfg.drainWindowMs ?? DEFAULTS.drainWindowMs,
     contextPolicy: contextPolicyFrom(fileCfg.contextPolicy),

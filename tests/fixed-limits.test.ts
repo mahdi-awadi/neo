@@ -23,7 +23,7 @@ const MAX = 2_147_483_647;
 test("config: dispatchStallMs defaults to 0 (off) and workerShell to no limit", () => {
   const c = config.loadConfig("/nonexistent-dir");
   expect(c.dispatchStallMs).toBe(0);
-  expect(c.workerShell).toEqual({ defaultTimeoutMs: 0, maxTimeoutMs: 0, bgWaitCeilingMs: 0 });
+  expect(c.workerShell).toEqual({ defaultTimeoutMs: 0, maxTimeoutMs: 0, bgWaitCeilingMs: 0, turnIdleGraceMs: 180_000 }); // ADR-0129: the lost-idle grace is on by default
   // the customer/ingress path keeps the CLI's stock bounds and a 5 min stall bound (not the operator's choice)
   expect(c.ingress).toEqual({ workerShell: { defaultTimeoutMs: 120_000, maxTimeoutMs: 600_000, bgWaitCeilingMs: 600_000 }, stallMs: 300_000 });
 });

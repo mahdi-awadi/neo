@@ -3,6 +3,8 @@ import { neoNotePath } from "../src/engine/context-policy";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { DEFAULT_COMMIT_FINISH_CFG } from "../src/engine/commit-finish";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
 import { createMeter } from "../src/engine/budget";
@@ -32,9 +34,20 @@ function fakeRuns() {
   return { runs, start };
 }
 
-function setup(opts: { onFailure?: "continue" | "pause"; uncommitted?: (folder: string) => string[] | undefined; onDone?: (t: { id: number; status: string }) => void } = {}) {
+function gitProject(dir: string): void {
+  const sh = (...args: string[]) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  sh("init", "-q", "-b", "main");
+  sh("config", "user.email", "t@t");
+  sh("config", "user.name", "t");
+  writeFileSync(join(dir, "a.ts"), "a\n");
+  sh("add", ".");
+  sh("commit", "-qm", "init");
+}
+
+function setup(opts: { onFailure?: "continue" | "pause"; uncommitted?: (folder: string) => string[] | undefined; onDone?: (t: { id: number; status: string }) => void; git?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "neo-todo-"));
   mkdirSync(join(root, "eticket-v3"));
+  if (opts.git) gitProject(join(root, "eticket-v3"));
   mkdirSync(join(root, "waselni"));
   const replies: Array<{ text: string; project?: string; priority?: string }> = [];
   const ledger = openLedger(":memory:");
@@ -47,6 +60,7 @@ function setup(opts: { onFailure?: "continue" | "pause"; uncommitted?: (folder: 
     reply: (_c, text, project, priority) => void replies.push({ text, project, priority }),
     askApproval: async () => "deny",
     workRoot: root,
+    ...(opts.git ? { commitFinish: DEFAULT_COMMIT_FINISH_CFG } : {}),
   };
   const { runs, start } = fakeRuns();
   const queue = createTodoQueue({
@@ -188,6 +202,30 @@ test("a todo that leaves uncommitted files says so in its line and raises a high
   const [item] = listOpen(ledger, { now: 2_000 });
   expect(item).toMatchObject({ project: "eticket-v3", folder: join(root, "eticket-v3"), source: "git", kind: "dirty", key: join(root, "eticket-v3"), severity: "high" });
   expect(item!.detail).toContain("src/a.ts");
+});
+
+// eticket-v3 #1850 (3 Dec 2026): "left 56 uncommitted files" counted older untracked folders the run never
+// touched. When the run knows its own changes (the commit finish's baseline), only those count.
+test("the run's own uncommitted files decide the count, not every dirty file in the folder", async () => {
+  const { queue, runs, replies, root } = setup({ git: true, uncommitted: () => Array.from({ length: 56 }, (_, i) => `old/evidence-${i}.txt`) });
+  writeFileSync(join(root, "eticket-v3", "old-evidence.txt"), "from an earlier task\n"); // dirty before the run
+  await queue.submit({ project: "eticket-v3", brief: "only", workClass: "interactive" }, queue.launcher()!.deps, 1);
+  await settle();
+  runs[0].finish(ok());
+  await settle();
+  expect(replies.some((r) => r.text.includes("uncommitted"))).toBe(false);
+});
+
+test("own uncommitted files are counted and listed", async () => {
+  const { queue, runs, replies, ledger, root } = setup({ git: true, uncommitted: () => ["old-evidence.txt", "a2.ts"] });
+  writeFileSync(join(root, "eticket-v3", "old-evidence.txt"), "from an earlier task\n");
+  await queue.submit({ project: "eticket-v3", brief: "only", workClass: "interactive" }, queue.launcher()!.deps, 1);
+  await settle();
+  writeFileSync(join(root, "eticket-v3", "a2.ts"), "the run's own work\n");
+  runs[0].finish(ok());
+  await settle();
+  expect(replies.some((r) => r.text === "eticket-v3: done #1 — left 1 uncommitted file")).toBe(true);
+  expect(listOpen(ledger, { now: 2_000 })[0]!.detail).not.toContain("old-evidence.txt");
 });
 
 test("a clean end or an unreadable git raises nothing", async () => {
@@ -784,4 +822,18 @@ test("required worker transition leaves the identical queued todo unstarted", as
   expect(ledger.todoById(todo.id)).toEqual(todo);
   expect(runs).toHaveLength(0);
   expect(registry.get(old.id)?.sdkSessionId).toBe("old-big");
+});
+
+// 3 Dec 2026: a waiting /reload holds new todos (nothing new starts, nothing is cut); they start after it.
+test("a pending reload holds a queued todo as 'engine reloading' until it clears", async () => {
+  const { queue, runs, deps } = setup();
+  const pending = { on: true };
+  deps.lifecycle = { draining: () => false, reloadPending: () => pending.on };
+  await queue.submit({ project: "eticket-v3", brief: "only", workClass: "interactive" }, deps, 1);
+  await settle();
+  expect(runs).toHaveLength(0);
+  pending.on = false;
+  await queue.pump();
+  await settle();
+  expect(runs).toHaveLength(1);
 });

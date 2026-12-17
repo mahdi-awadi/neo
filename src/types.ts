@@ -110,6 +110,8 @@ export interface ToolCalls {
   logOf?(toolUseId: string): string | undefined;
   /** The backgrounded calls whose task has not ended (they are no longer in `running()`). */
   liveBackground?(): Array<{ toolUseId: string; taskId: string; log?: string }>;
+  /** How many SDK tasks (background shells, async subagents) have started and not yet notified. */
+  liveTasks?(): number;
 }
 
 /** A live worker session the engine is driving (an in-process SDK handle). */

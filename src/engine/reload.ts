@@ -16,14 +16,33 @@ import { FACTS_LINE, WIP_NOTE_LINE } from "./context-policy";
 export interface Lifecycle {
   draining(): boolean;
   beginDrain(): void;
+  /** A reload is waiting for running work to finish: the todo queue starts nothing new, nothing is cut. */
+  reloadPending?(): boolean;
+  /** When the waiting reload was asked for (ms), or undefined when none waits. */
+  reloadPendingSince?(): number | undefined;
+  setReloadPending?(at: number): void;
 }
 
-export function createLifecycle(): Lifecycle {
+export function createLifecycle(): Required<Lifecycle> {
   let draining = false;
+  let pendingSince: number | undefined;
   return {
     draining: () => draining,
     beginDrain: () => void (draining = true),
+    reloadPending: () => pendingSince !== undefined,
+    reloadPendingSince: () => pendingSince,
+    setReloadPending: (at) => void (pendingSince ??= at),
   };
+}
+
+/** Default bound on how long a waiting /reload waits for running work before it drains anyway (30 min). */
+export const RELOAD_WAIT_MAX_MS_DEFAULT = 30 * 60_000;
+
+/** A waiting reload goes now when no work runs, or once it has waited `maxWaitMs` (3 Dec 2026: ~15 reloads
+ *  in a day each cut 2–4 running tasks). `busy` = running todos plus sessions in a turn. */
+export function reloadDue(p: { since: number | undefined; busy: number; now: number; maxWaitMs: number }): boolean {
+  if (p.since === undefined) return false;
+  return p.busy === 0 || p.now - p.since >= p.maxWaitMs;
 }
 
 /** Default bounded drain window before running turns are hard-interrupted. */

@@ -57,6 +57,7 @@ import {
   type WebSearchMode as CodexWebSearchMode,
 } from "@openai/codex-sdk";
 import type { Order, OrderSource, Provider, SessionControl } from "../types";
+import { TURN_IDLE_GRACE_MS_DEFAULT } from "./liveness";
 import type { RateLimitInfo } from "./usage";
 import { decide, type GovernorCtx, type OutOfFolderWrites, ProjectFence } from "./governor";
 import type { CauseGateCtx } from "./cause";
@@ -328,7 +329,7 @@ export interface RunDeps {
   /** Removes engine-held keys from the worker env (ADR-0050 §7). Absent = the daemon's default. */
   envScrub?: EnvScrubOptions;
   /** Worker shell timeouts (config `workerShell`), ms; 0 = no limit. Absent = no limit. */
-  workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number; bgWaitCeilingMs?: number };
+  workerShell?: { defaultTimeoutMs: number; maxTimeoutMs: number; bgWaitCeilingMs?: number; turnIdleGraceMs?: number };
   /** Model-facing tool output policy; preserves full private artifacts before bounded replacement. */
   workerToolOutput?: WorkerToolOutputCfg;
   /** `governor.outOfFolderWrites` for this run (ADR-0012). Engine-side only — never sent to the
@@ -2148,7 +2149,12 @@ function startClaudeOrder(
   // events keeps the per-`result` rule — `stateEvents` stays false.
   let inTurn = false;
   let stateEvents = false;
-  const onDeliver = () => void (inTurn = true);
+  // A turn the engine closed itself (idle grace, below): a late CLI `idle` for it must not settle twice.
+  let inferredIdle = false;
+  const onDeliver = () => {
+    inTurn = true;
+    inferredIdle = false;
+  };
   // Wraps (never replaces) the caller's own handlers.
   // The running tool calls and their SDK tasks (ADR-0058): /stop, /bg and the console strip act on them.
   const toolCalls = createToolCalls();
@@ -2176,9 +2182,41 @@ function startClaudeOrder(
       bgWait.unref?.();
     }
   };
+  // Lost-idle guard (3 Dec 2026, eticket-v3 #1850): with session-state events only the CLI's `idle` ends a
+  // turn. When the turn's `result` came, nothing runs (no tool call, no SDK task) and no input is queued, a
+  // missing `idle` must not hold the session "in turn" for ever: after `turnIdleGraceMs` the engine ends the
+  // turn itself, from those facts. Any later state change or delivery cancels the wait.
+  let idleGrace: ReturnType<typeof setTimeout> | undefined;
+  const clearIdleGrace = () => {
+    if (idleGrace) clearTimeout(idleGrace);
+    idleGrace = undefined;
+  };
+  const nothingRunning = () => toolCalls.running().length === 0 && toolCalls.liveTasks() === 0 && channel.queued() === 0;
+  const startIdleGrace = () => {
+    clearIdleGrace();
+    const graceMs = deps.workerShell?.turnIdleGraceMs ?? TURN_IDLE_GRACE_MS_DEFAULT;
+    if (!(graceMs > 0) || !nothingRunning()) return;
+    idleGrace = setTimeout(() => {
+      idleGrace = undefined;
+      if (!inTurn || ended || !nothingRunning()) return;
+      observe(() => handlers.onEvent?.("session_idle_inferred", { graceMs }));
+      inTurn = false;
+      inferredIdle = true;
+      observe(() => handlers.onTurnEnd?.());
+      settleUnlessBackground();
+    }, Math.min(graceMs, 2_147_483_647));
+    idleGrace.unref?.();
+  };
   const tracked: RunHandlers = {
     ...handlers,
+    // New turn content after a `result` (a queued message the CLI ran with no state change) is work: it
+    // cancels the idle grace; that turn's own `result` starts a new one. Stream pulses never cancel it.
+    onMessage: (text, kind) => {
+      clearIdleGrace();
+      handlers.onMessage(text, kind);
+    },
     onToolUse: (id, name, input, _shellFolder, mainThread) => {
+      clearIdleGrace();
       toolCalls.onToolUse(id, name, input);
       handlers.onToolUse?.(id, name, input, shells.of(id) ?? order.folder, mainThread);
     },
@@ -2197,17 +2235,26 @@ function startClaudeOrder(
       if (!stateEvents) {
         observe(() => handlers.onTurnEnd?.());
         settleUnlessBackground();
+      } else if (inTurn) {
+        startIdleGrace();
       }
     },
     onSessionState: (state) => {
       stateEvents = true;
+      clearIdleGrace();
+      observe(() => handlers.onEvent?.("session_state", { state }));
       handlers.onSessionState?.(state);
       if (state === "idle") {
+        if (inferredIdle && !inTurn) {
+          inferredIdle = false; // the engine already ended this turn; the CLI's late idle only confirms it
+          return;
+        }
         inTurn = false;
         observe(() => handlers.onTurnEnd?.());
         settleUnlessBackground();
       } else {
         clearBgWait(); // a woken turn: the task's notification arrived
+        inferredIdle = false;
         inTurn = true; // running, or requires_action (mid-turn, waiting on a permission)
       }
     },
@@ -2248,6 +2295,7 @@ function startClaudeOrder(
   })().finally(() => {
     inTurn = false; // the run is over — it cannot still be processing a turn
     clearBgWait();
+    clearIdleGrace();
     ended = true;
     observe(() => handlers.onTurnEnd?.());
   });
@@ -2322,6 +2370,7 @@ function startClaudeOrder(
       },
       logOf: (toolUseId) => toolCalls.logOf(toolUseId),
       liveBackground: () => toolCalls.liveBackground(),
+      liveTasks: () => toolCalls.liveTasks(),
     },
     done,
   };

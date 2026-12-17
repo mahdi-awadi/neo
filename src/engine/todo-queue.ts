@@ -266,7 +266,7 @@ function heldPlanOf(registry: Registry, folder: string): string | undefined {
 /** A dispatch hold that would refuse a release right now (checked first, so a held queue writes no
  *  refusal event on every tick). */
 function holdReason(deps: DispatchDeps, workClass: WorkClass, now: number): string | undefined {
-  if (deps.lifecycle?.draining()) return "engine reloading";
+  if (deps.lifecycle?.draining() || deps.lifecycle?.reloadPending?.()) return "engine reloading";
   if (deps.cooldown?.activeAt(now)) return "API cooldown";
   if (heldByReserve(workClass, deps.meter, now)) return "interactive reserve";
   return undefined;
@@ -326,7 +326,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   const releasing = new Set<string>();
   const admissionHolds = (t: TodoRow, l: TodoLauncher): QueueAdmissionFacts => ({
     paused: !!ledger.todoPaused(t.folder), conflict: heldConflictTodo(t.folder)!==undefined,
-    draining: l.deps.lifecycle?.draining()===true, cooldown: l.deps.cooldown?.activeAt(now())===true,
+    draining: l.deps.lifecycle?.draining()===true || l.deps.lifecycle?.reloadPending?.()===true, cooldown: l.deps.cooldown?.activeAt(now())===true,
     reserve: heldByReserve(t.workClass,l.deps.meter,now()), handoff: handoffInFlight(t.folder), commitFinish: commitFinishInFlight(t.folder),
   });
   const attempts = new Map<string, TodoAttempt>();
@@ -993,9 +993,11 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
    *  resolve once it is committed, and the count for the todo's line. A handoff is not an end: its
    *  continuation goes on with the same files. Contained: a git or ledger fault costs the line its
    *  suffix, never the queue. */
-  const leftUncommitted = (t: TodoRow): number | undefined =>
+  /** `own`: the run's own uncommitted files when dispatch knows them (eticket-v3 #1850: the folder's whole
+   *  status counted older untracked folders as "left by" a todo that never touched them). */
+  const leftUncommitted = (t: TodoRow, own?: string[]): number | undefined =>
     faults.guard("todo.uncommitted", () => {
-      const files = (q.uncommitted ?? uncommittedIn)(t.folder);
+      const files = own ?? (q.uncommitted ?? uncommittedIn)(t.folder);
       if (!files?.length) return undefined;
       const shown = files.slice(0, 10).join(", ") + (files.length > 10 ? ` (+${files.length - 10} more)` : "");
       raise(ledger, {
@@ -1142,7 +1144,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
     // lane reports its own worktree instead, and its commits become a main-lane merge todo (ADR-0057).
     if (t.lane === "side") return finishSide(t, end, again, l);
     const privateAttempt=attempts.get(raw.orderId)?.workspace;
-    const left = cont || goalCont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t);
+    const left = cont || goalCont ? undefined : privateAttempt ? raw.workspace?.dirty?.length : leftUncommitted(t, raw.ownDirty);
     const head =
       (cont
         ? `${t.project}: #${t.id} handed off at a safe checkpoint, continuing as #${cont.id}`
@@ -1677,7 +1679,9 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
         }
         if (!lifted && !conflictShown) liftNote += `Ask the operator whether to resume it now (/todo resume ${project}); until then it waits. `;
       }
-      const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder);
+      // A waiting /reload (3 Dec 2026): new work is queued, not started and not refused; it starts after the reload.
+      const reloadHeld = deps.lifecycle?.reloadPending?.() === true;
+      const mustWait = busy(folder) || queued(folder).length > 0 || !!paused || commitHeld(folder) || reloadHeld;
       const sizeSet = (t: TodoRow) =>
         ledger.recordEvent("todo_size_set", { folder, data: { project, id: t.id, size: sized.size, by: sized.by, chosen: p.size, override: p.operatorSize, engine: p.engineSize, why: sized.why, forced, ...(p.longContext === true && sized.size === "big" ? { long: true } : {}) }, cause: p.cause });
       const said = ` ${sizeNote(sized)}`;

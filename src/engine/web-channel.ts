@@ -196,7 +196,7 @@ export function replyLineIds(meta?: { msgId?: number; cause?: { threadId?: numbe
   return knownIds({ msgId: meta?.msgId, threadId: meta?.cause?.threadId, answerTo: meta?.answerTo });
 }
 
-export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
+export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActions; cardInbox?: CardInboxDeps; engine: EngineDeps; chatId: number; usage?: UsageMeter; requestReload?: () => void; requestReloadWhenIdle?: () => string[]; bus?: OperatorBus; updates?: CommandDeps["updates"]; gated?: CommandDeps["gated"]; deployGap?: CommandDeps["deployGap"]; build?: RunningBuild; neoFolder?: string; pr?: PrWiring; memory?: CommandDeps["memory"]; efficiency?: EfficiencyWiring; deployFront?: DeployFrontendDeps }): WebChannel {
   // The replay window (ADR-0014): only the newest cfg.webFeedWindow feed events are kept. The
   // feed is a live view — the ledger and Telegram keep the record — so older events just drop out.
   const replay: Array<{ id: number; e: WebEvent }> = [];
@@ -390,6 +390,7 @@ export function createWebChannel(opts: { desk?: EscalationDesk; cards?: CardActi
         usage: opts.usage,
         trust: opts.engine.trust,
         requestReload: opts.requestReload,
+        requestReloadWhenIdle: opts.requestReloadWhenIdle,
         updates: opts.updates,
         gated: opts.gated,
         deployGap: opts.deployGap,

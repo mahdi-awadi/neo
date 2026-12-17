@@ -141,3 +141,20 @@ test("never alerts on closed sessions or after errors in the alert callback", ()
   // alert throws -> caught, still counted as alerted (no crash, no throw out of sweepStuck)
   expect(() => sweepStuck(r, { ...OPTS, now: 10_000_000, alert: () => { throw new Error("boom"); } })).not.toThrow();
 });
+
+// 3 Dec 2026 (eticket-v3 #1850): the worker's turn ended ("waiting" is the label a `result` sets), but the
+// session stayed in turn for 16 h while stream pulses kept it looking alive. That is a fault, not an FYI.
+test("in turn on the turn-end label past stuckAfterMs is a lost idle, alerted as stuck and repeated", () => {
+  const { r, s } = mk(0);
+  r.setStatus(s.id, "running");
+  r.attachControl(s.id, control());
+  r.noteActivity(s.id, "waiting", 0);
+  for (let t = 0; t <= 2_000_000; t += 100_000) r.noteHeartbeat(s.id, t); // pulses keep coming
+  const alerts: string[] = [];
+  const alert = (_s: SessionInfo, reason: string) => void alerts.push(reason);
+  expect(sweepStuck(r, { ...OPTS, now: 500_000, alert })).toHaveLength(0); // under stuckAfterMs
+  expect(sweepStuck(r, { ...OPTS, now: 700_000, alert })).toHaveLength(1);
+  expect(alerts[0]).toContain("finished its turn");
+  expect(alerts[0]).not.toContain("FYI");
+  expect(sweepStuck(r, { ...OPTS, now: 1_700_000, alert })).toHaveLength(1); // repeats after alertRepeatMs
+});

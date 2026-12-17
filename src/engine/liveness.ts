@@ -216,3 +216,7 @@ export function looksLikeStdinWait(label: string | undefined): boolean {
   const cmd = m[1] ?? "";
   return INTERACTIVE_COMMANDS.some((re) => re.test(cmd));
 }
+
+/** Default for `workerShell.turnIdleGraceMs`: after a turn's `result` with nothing running, how long the
+ *  engine waits for the CLI's `idle` before it ends the turn itself. 3 min — far past the normal gap. */
+export const TURN_IDLE_GRACE_MS_DEFAULT = 180_000;

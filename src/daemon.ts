@@ -73,7 +73,7 @@ import { openTrustStore } from "./engine/trust";
 import { openInbox } from "./engine/inbox";
 import { createSessionStore } from "./engine/web-session";
 import { sweepIdle } from "./engine/idle";
-import { createLifecycle, drainAndPersist, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
+import { createLifecycle, drainAndPersist, reloadDue, RELOAD_WAIT_MAX_MS_DEFAULT, shutdownFailsafeMs, stopFrontends } from "./engine/reload";
 import { flushDispatcherInbox, liveCompanyLink, recoverInterruptedDispatches } from "./engine/dispatch-report";
 import { nextRetry } from "./engine/todo-retry";
 import { setDeployFacts, setNeoNotesDir } from "./engine/context-policy";
@@ -671,6 +671,28 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
   const requestReload = (): void => shutdown("/reload");
+  /** The work a waiting /reload waits for: running todos, and sessions in a turn that no todo covers. */
+  const busyWork = (): string[] => {
+    const todos = ledger.listTodos({ statuses: ["running"] });
+    const covered = new Set(todos.map((t) => t.folder));
+    const inTurn = registry
+      .list()
+      .filter((s) => s.status === "running" && !covered.has(s.order.folder) && registry.getControl(s.id)?.active?.() === true)
+      .map((s) => s.name);
+    return [...todos.map((t) => `${t.project} #${t.id}`), ...inTurn];
+  };
+  /** /reload (3 Dec 2026): wait for running work instead of cutting it; the queue starts nothing new meanwhile.
+   *  The heartbeat step "reloadPending" reloads once nothing runs, or after reloadWaitMaxMs. */
+  const requestReloadWhenIdle = (): string[] => {
+    const busy = busyWork();
+    if (busy.length === 0) {
+      requestReload();
+      return [];
+    }
+    lifecycle.setReloadPending(Date.now());
+    console.log(`[reload] waiting for running work: ${busy.join(", ")}`);
+    return busy;
+  };
 
   const toolNotices = createToolNotices();
   const toolCfg = cfg.toolControl ?? DEFAULT_TOOL_CONTROL_CFG;
@@ -1041,6 +1063,10 @@ async function main(): Promise<void> {
           // release their own project at once; this tick is the backstop.
           ["mainFinalization", () => launchAdmission.recover()],
           ["todo", () => todo.pump()],
+          // A waiting /reload goes once nothing runs, or at its maximum wait (3 Dec 2026).
+          ["reloadPending", () => {
+            if (reloadDue({ since: lifecycle.reloadPendingSince(), busy: busyWork().length, now: Date.now(), maxWaitMs: cfg.reloadWaitMaxMs ?? RELOAD_WAIT_MAX_MS_DEFAULT })) requestReload();
+          }],
           // The action journal and the posted-card records are kept for their configured days; the prune runs once a day.
           ["cardsPrune", () => void pruneCards(ledger, cfg.cards ?? DEFAULT_CARDS_CFG, Date.now())],
           // A tool call running past toolControl.noticeAfterMs gets ONE Telegram notice with Stop /
@@ -1230,7 +1256,7 @@ async function main(): Promise<void> {
   });
   if (cfg.telegramToken) {
     const botUsername = await resolveBotUsername(cfg.telegramToken, cfg.botUsername);
-    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, cards, lifecycle, requestReload, cooldown, apiWaits, todo, admission, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
+    const bot = startTelegram(cfg, ledger, admin, registry, meter, trust, usage, inbox, gatewaySendUrl, { desk, cards, lifecycle, requestReload, requestReloadWhenIdle, cooldown, apiWaits, todo, admission, updates: updater, gated, deployGap, trace, postPlan, editPlan, neoFolder, notes, tools, toolNotices, history, memory: memoryView, verify: verifyHub, consult: consultRunner, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, ...(deployBoot.cards ? { cards: deployBoot.cards } : {}) }, deployTools: deployBoot.tools } : {}), pr: prWiring, efficiency }, bus);
     // bot.stop() confirms the last handled update's offset with Telegram — without it a /reload
     // update is redelivered after the restart and reloads again (an endless restart loop).
     stopHooks.push(() => bot.stop());
@@ -1240,7 +1266,7 @@ async function main(): Promise<void> {
     const sessions = createSessionStore({
       secret: createHash("sha256").update(`${cfg.telegramToken}:web-session`).digest("hex"),
     });
-    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
+    const webDeps: WebAppDeps = { desk, cards, engine: { cfg, ledger, registry, meter, trust, lifecycle, cooldown, apiWaits, todo, trace, admission, ...(postDecision ? { postDecision } : {}), postPlan, editPlan, notes, tools, history, verify: verifyHub, consult: consultRunner, ...(deployBoot ? { deploy: deployBoot.tools } : {}), ...changesetBoot.front.pipeline, archive, spendBook: spend.book, contextCfg }, requestReload, requestReloadWhenIdle, updates: updater, gated, deployGap, ...(build ? { build } : {}), usage, botToken: cfg.telegramToken, botUsername, sessions, admin, ingressSecret: cfg.agentIngressSecret, inboxSecret: inboxSecretOf(cfg), inbox, gatewaySendUrl, bus, neoFolder, deployFront, ...(deployBoot ? { deploy: { runner: deployBoot.runner, hosts: deployBoot.heartbeat } } : {}), ...(changesetBoot.web ? { changesets: changesetBoot.web } : {}), pr: prWiring, memory: memoryView, efficiency };
     const publicHint = cfg.publicUrl ? ` · ${cfg.publicUrl}` : "";
     const webAt = `http://${cfg.webHost}:${cfg.webPort}`;
     // A failed bind (e.g. the WEB_HOST bridge IP missing until Docker is up) must not take the daemon

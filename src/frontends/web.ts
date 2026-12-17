@@ -85,6 +85,7 @@ export interface WebAppDeps {
   gatewaySendUrl?: string;
   /** Graceful reload trigger (daemon-injected drain-then-exit) — enables /reload on the web too. */
   requestReload?: () => void;
+  requestReloadWhenIdle?: () => string[];
   /** The toolchain updater (for /updates, ADR-0009). */
   updates?: CommandDeps["updates"];
   /** The restart-gated list for /gated (spec §8.4). */
@@ -135,7 +136,7 @@ export function createWebApp(deps: WebAppDeps): WebApp {
         operatorChat: () => deps.engine.cfg.decisionsChatId ?? deps.admin.adminId(),
       })
     : undefined;
-  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
+  const channel: WebChannel = createWebChannel({ ...(cardInbox ? { cardInbox } : {}), ...(deps.desk ? { desk: deps.desk } : {}), ...(deps.cards ? { cards: deps.cards } : {}), engine: deps.engine, chatId: WEB_CHAT, usage: deps.usage, requestReload: deps.requestReload, requestReloadWhenIdle: deps.requestReloadWhenIdle, bus: deps.bus, updates: deps.updates, gated: deps.gated, deployGap: deps.deployGap, ...(deps.build ? { build: deps.build } : {}), neoFolder: deps.neoFolder, ...(deps.pr ? { pr: deps.pr } : {}), ...(deps.memory ? { memory: deps.memory } : {}), ...(deps.efficiency ? { efficiency: deps.efficiency } : {}), ...(deps.deployFront ? { deployFront: deps.deployFront } : {}) });
 
   // Customer todos start only with the customer launcher (ADR-0093). Telegram sets it when it runs; an engine
   // without Telegram gets the console's own, with lines going to the console. Never replaces another's.
