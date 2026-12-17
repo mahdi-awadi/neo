@@ -1474,7 +1474,7 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
           // A head todo with no recorded reason is a silent wait (plan v2 R.3): it alerts too.
           const w = readTodoWait(ledger, t.id) ?? (t === list[0] && !runningIn(folder) ? { reason: "no_reason", text: "Waiting: the queue recorded no reason.", since: t.createdAt, at: t.createdAt } : undefined);
           if (!w || waitAlertExempt(w.reason) || t0 - w.since < limit) continue;
-          if (HOLDER_WAITS.has(w.reason) && liveRunIn(folder)) continue;
+          if (holderIsLive(folder, w.reason)) continue;
           const mins = Math.round((t0 - w.since) / 60_000);
           const guide = waitGuide(w.reason);
           const held = waitHolder(t, w.reason);
@@ -1490,30 +1490,40 @@ export function createTodoQueue(q: TodoQueueDeps): TodoQueue {
   };
 
   /** Waits caused by another run holding the folder (strict FIFO): not stuck while that run is live. */
-  const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "finishing a commit"]);
+  const HOLDER_WAITS: ReadonlySet<string> = new Set(["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy", "finishing a commit"]);
   /** The ONE liveness check (ADR-0128): a main-lane todo runs in the folder AND a live run backs it. A session is
    *  keyed by the order that first created it and later todos reuse the folder's session, so the folder's open
    *  main session counts, not only the todo's own order. A todo with no order yet is just starting. */
   const liveHolderIn = (folder: string): boolean => {
     const running = ledger.listTodos({ folder, statuses: ["running"] }).filter((t) => t.lane !== "side");
     if (!running.length) return false;
-    if (q.registry.findByFolder(folder)?.status === "running") return true;
+    // Any running main-lane session counts: findByFolder returns only the newest open one, and a newer idle
+    // session would hide an older running one.
+    if (q.registry.list().some((s) => s.order.folder === folder && !s.lane && !s.mainWorkspace && s.status === "running")) return true;
     return running.some((t) => !t.orderId || q.registry.get(t.orderId)?.status === "running");
   };
-  const liveRunIn = liveHolderIn;
+  /** The ONE decision for the alert's quiet rule and the card's "running now" line (ADR-0128 AC4): a holder-type
+   *  wait is live while a live run holds the folder, or, for a commit wait, while the commit finish holds the
+   *  folder's repository (it holds every folder in the repo, in memory, capped at 30 min). */
+  const holderIsLive = (folder: string, reason: string): boolean => {
+    if (!HOLDER_WAITS.has(reason)) return false;
+    if (reason === "finishing a commit" && commitFinishInFlight(folder)) return true;
+    return liveHolderIn(folder);
+  };
   /** A running todo in the folder (main lane): the queue is busy, not stuck. */
   const runningIn = (folder: string): boolean => ledger.listTodos({ folder, statuses: ["running"] }).length > 0;
   /** R.4: for a wait on another run in the folder, which run holds it and whether that run is live in this process.
    *  A holder that no live session runs is a leftover: waiting will not clear it. */
   const waitHolder = (t: TodoRow, reason: string): string | undefined => {
-    if (!["exclusive_run", "exclusive_drain", "canonical_session", "canonical_pool_active", "project_capacity", "busy"].includes(reason)) return undefined;
+    if (!HOLDER_WAITS.has(reason)) return undefined;
     try {
+      const live = holderIsLive(t.folder, reason);
+      if (reason === "finishing a commit" && live) return "a commit finish is running in this repository, running now";
       const owners = ledger.mainAdmissionOwners().filter((o) => o.folder === t.folder);
       if (!owners.length) return "no run is recorded in this folder now; tap retry now";
       return owners.map((o) => {
         const orderId = o.key.startsWith("order:") ? o.key.slice(6) : undefined;
         const todo = orderId ? ledger.listTodos({ folder: t.folder, limit: 50 }).find((x) => x.orderId === orderId) : undefined;
-        const live = orderId ? q.registry.get(orderId)?.status === "running" || (ledger.todoById(todo?.id ?? -1)?.status === "running" && liveHolderIn(t.folder)) : false;
         const who = todo ? `#${todo.id} (${todo.status})` : o.key;
         return `${who}, ${live ? "running now" : "not running in this process: a leftover, waiting will not clear it"}`;
       }).join("; ");

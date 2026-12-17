@@ -3,7 +3,11 @@
 // wait that is not the queue working as designed raises exactly one alert after the limit, which closes when
 // the todo starts. A queued head todo with no recorded reason alerts too.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createCommitFinish, DEFAULT_COMMIT_FINISH_CFG } from "../src/engine/commit-finish";
 import { createTodoQueue } from "../src/engine/todo-queue";
 import { openLedger } from "../src/engine/ledger";
 import { createRegistry } from "../src/engine/registry";
@@ -157,4 +161,61 @@ test("a commit wait with no live holder still alerts once", async () => {
   clock.t += 61_000;
   await queue.pump(); await queue.pump();
   expect(openAlerts(ledger, t.id)).toHaveLength(1);
+});
+
+// ADR-0128 defect 2: a commit finish holds every folder of its repo, so a todo in ANOTHER folder of the repo
+// waiting on it is not stuck while the commit finish is in flight.
+test("a commit wait in another folder of the repo stays quiet while the commit finish is in flight", async () => {
+  const sh = (cwd: string, ...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const repo = mkdtempSync(join(tmpdir(), "neo-ql-"));
+  sh(repo, "init", "-q", "-b", "main"); sh(repo, "config", "user.email", "t@t"); sh(repo, "config", "user.name", "t");
+  mkdirSync(join(repo, "a")); mkdirSync(join(repo, "b"));
+  writeFileSync(join(repo, "a", "x.ts"), "x\n"); sh(repo, "add", "."); sh(repo, "commit", "-qm", "init");
+  const { ledger, queue, clock } = rig(60_000);
+  const t = ledger.addTodo({ project: "p", folder: join(repo, "b"), brief: "next", workClass: "interactive", createdBy: "operator" }, clock.t);
+  noteTodoWait(ledger, t.id, "finishing a commit", "Waiting: finishing a commit.", clock.t);
+  const cf = createCommitFinish(join(repo, "a"), DEFAULT_COMMIT_FINISH_CFG);
+  writeFileSync(join(repo, "a", "y.ts"), "y\n");
+  cf.atSettle();
+  try {
+    clock.t += 61_000;
+    await queue.pump(); await queue.pump();
+    expect(openAlerts(ledger, t.id)).toHaveLength(0);
+  } finally { cf.end(); }
+});
+
+// ADR-0128 defect 3: the card line and the alert share one liveness decision.
+test("a holder order running in the registry without a running todo: the card never says running now and the alert fires", async () => {
+  const { ledger, queue, clock, registry } = rig(60_000);
+  const folder = "/nonexistent/p";
+  const ghost = ledger.addTodo({ project: "p", folder, brief: "cut short", workClass: "interactive", createdBy: "operator" }, clock.t);
+  ledger.recordOrder({ id: "ghost-order", folder, task: "cut short", source: "neo", chatId: 1, createdAt: clock.t });
+  ledger.updateTodo(ghost.id, { orderId: "ghost-order" });
+  ledger.requireTodoFinalization({ todoId: ghost.id, orderId: "ghost-order" }, clock.t);
+  registry.setStatus(registry.add({ id: "ghost-order", source: "neo", folder, task: "cut short", chatId: 1, createdAt: clock.t }, clock.t).id, "running");
+  const t = ledger.addTodo({ project: "p", folder, brief: "next", workClass: "interactive", createdBy: "operator" }, clock.t);
+  noteTodoWait(ledger, t.id, "exclusive_run", "Waiting: exclusive run.", clock.t);
+  clock.t += 61_000;
+  await queue.pump(); await queue.pump();
+  const rows = openAlerts(ledger, t.id);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.detail).not.toContain("running now");
+});
+
+// ADR-0128 defect 4: findByFolder returns only the newest open session; an older running one must still count.
+test("an older running session hidden by a newer idle session in the same folder keeps the wait quiet", async () => {
+  const { ledger, queue, clock, registry } = rig(60_000);
+  const folder = "/nonexistent/p";
+  registry.setStatus(registry.add({ id: "old", source: "neo", folder, task: "old", chatId: 1, createdAt: clock.t }, clock.t).id, "running");
+  const idle = registry.add({ id: "new", source: "neo", folder, task: "new", chatId: 1, createdAt: clock.t + 10 }, clock.t + 10);
+  registry.setStatus(idle.id, "idle");
+  expect(registry.findByFolder(folder)?.id).toBe("new"); // the newer idle one hides the running one
+  const run = ledger.addTodo({ project: "p", folder, brief: "running", workClass: "interactive", createdBy: "operator" }, clock.t);
+  ledger.recordOrder({ id: "order-c", folder, task: "running", source: "neo", chatId: 1, createdAt: clock.t });
+  ledger.updateTodo(run.id, { orderId: "order-c", status: "running", startedAt: clock.t });
+  const t = ledger.addTodo({ project: "p", folder, brief: "next", workClass: "interactive", createdBy: "operator" }, clock.t);
+  noteTodoWait(ledger, t.id, "exclusive_run", "Waiting: exclusive run.", clock.t);
+  clock.t += 61_000;
+  await queue.pump(); await queue.pump();
+  expect(openAlerts(ledger, t.id)).toHaveLength(0);
 });
