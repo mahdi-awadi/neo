@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 control=${1:?Pass the path of the locally built neo-control validator}
 [[ -x "$control" ]] || exit 2
-case "${DOCKER_HOST:-unix:///var/run/docker.sock}" in unix://*) ;; *) echo 'Use a local Docker socket.' >&2; exit 2;; esac
+source tools/ops/local-docker.sh
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 image=oven/bun:1.3.11@sha256:0733e50325078969732ebe3b15ce4c4be5082f18c4ac1a0f0ca4839c2e4e42a7
@@ -14,7 +14,7 @@ printf 'P01\n' > "$root/work/evidence"
 chmod 755 "$root/work"
 chmod 444 "$root/run.js" "$root/work/evidence"
 invoke() {
-  timeout 15 docker run --rm -i --init --network none --read-only --user 65534:65534 \
+  timeout 15 "${isolated_image[@]}" --rm -i --init --read-only --user 65534:65534 \
     --pids-limit 64 --cpus 1 --memory 256m --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,source=$root/work,target=/work,readonly" \
     --mount "type=bind,source=$root/run.js,target=/run.js,readonly" \

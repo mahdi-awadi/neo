@@ -24,6 +24,16 @@ test("offline operations pin a local socket and reject remote Docker overrides",
     expect(result.exitCode).toBe(2);
     expect(result.stdout.length).toBe(0);
   }
+  for (const script of ["tools/worker-lab/check.sh","tools/console-demo/check-container.sh"]) {
+    const denied = Bun.spawnSync(["bash","-c",`
+      docker() { exit 97; }
+      timeout() { exit 97; }
+      export -f docker timeout
+      bash "$1" /bin/true
+    `,"check",script], {env:{PATH:process.env.PATH,DOCKER_CONTEXT:"remote"}});
+    expect(denied.exitCode).toBe(2);
+    expect(denied.stderr.toString()).toContain("DOCKER_CONTEXT");
+  }
   const result = Bun.spawnSync(["bash","-c",`
     docker() { echo "$@"; }
     source tools/ops/local-docker.sh && run_local_image --rm test

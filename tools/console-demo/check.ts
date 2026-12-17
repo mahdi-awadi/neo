@@ -21,6 +21,11 @@ async function checkWorkspace(lang: "ar" | "en") {
     check(app.ok && (await app.text()).length > 1000, "bundle");
     const projects = (await (await get("/api/workspace")).json() as { projects:{ name:string }[] }).projects;
     check(projects.length === 10 && projects.some(p => p.name === "P01"), "roster");
+    const operations = await get("/api/workspace/operations?project=P01&environment=dev");
+    const state = await operations.json() as {connections:{status:string;rows:unknown[]};trial:unknown;solo:boolean};
+    const enabled = process.env.NEO_WORKSPACE_CONNECTIONS === "1";
+    check(operations.ok && state.solo && state.trial === null && !state.connections.rows.length &&
+      state.connections.status === (enabled ? "configured" : "disabled"), "isolated operations");
     const admin = (op:string, data:object) => fetch(origin + "/api/companion/" + op, { method:"POST",
       headers:{cookie, "x-neo-csrf": csrf, "content-type":"application/json"}, body:JSON.stringify(data) });
     const response = await admin("code", { project:"P01" });
@@ -33,7 +38,7 @@ async function checkWorkspace(lang: "ar" | "en") {
     const phone = await (await view()).json() as { project:{ name:string }; decisions:unknown[] };
     check(phone.project.name === "P01" && phone.decisions.length === 0, "read-only");
     check((await admin("revoke", {})).ok && (await view()).status === 401, "revoke");
-    console.log(JSON.stringify({lang, projects:projects.length, bundle:true, pairedReadOnly:true, revoked:true}));
+    console.log(JSON.stringify({lang, projects:projects.length, bundle:true, operations:state.connections.status, pairedReadOnly:true, revoked:true}));
   } finally { await demo.stop(); }
 }
 if (import.meta.main) {
