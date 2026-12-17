@@ -5,7 +5,7 @@
 
 /** Rule 1: plan fully, then finish non-stop; stop only for a real operator decision or a hard blocker. */
 export const FINISH_RULE =
-  "Then execute the plan to the end, non-stop, in committed checkpoints: never stop halfway or end a turn with work you could still do.";
+  "Execute the plan non-stop. Commit at checkpoints. End a turn only when you can do no more.";
 
 /** ADR-0101, operator order 2026-11-07: "if complete, release" means complete first; open work never ends a turn as a report. */
 export const COMPLETE_THEN_ACT_RULE =
@@ -380,12 +380,11 @@ export function quickHead(o?: RuleOpts): string {
 
 /** QUICK order: the header and FIND/CHECK/COMMIT/SIZE/RESULT (no shared rules). */
 export const QUICK_HEAD =
-  "QUICK order — Neo's rules for a small fix: read, fix, check, commit once. No planner, spec, ADR or plan file: just fix.\n" +
-  "First read the rule .md files of this project that the fix touches (AGENTS.md, DESIGN.md); follow them with CLAUDE.md.\n\n" +
-  "Fix it:\n" +
+  "QUICK order — Neo's rules for a small fix: just fix, check and commit once. No planner, spec, ADR or plan file.\n" +
+  "Read the relevant .md rules first (AGENTS.md, DESIGN.md). Follow them and CLAUDE.md.\n\n" +
   "  FIND — the root cause in the code, not the symptom (`superpowers:systematic-debugging` for a bug). Change the fewest lines, " +
   "the standard way; reuse what exists; never reformat untouched files.\n" +
-  "  CHECK — a test only when you change logic (failing first); run the typecheck and the tests near the change. A UI change: " +
+  "  CHECK — only logic changes need a test (failing first). Run typecheck and nearby tests. For UI changes, take " +
   "one screenshot in Arabic (RTL) and one in English; numbers stay LTR.\n" +
   `  COMMIT — one commit; finish non-stop. ${COMPLETE_THEN_ACT_RULE} ${PUSH_RULE}\n` +
   "  SIZE — Neo moves this order up a size, and tells you, when it grows (more than a few files or lines, or a second service) " +

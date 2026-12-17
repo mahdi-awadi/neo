@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeMainWorkspaceTools } from '../src/engine/main-workspace-tools';
 import { createWorkspaceOperationLock } from '../src/engine/main-workspace-resources';
+import { runCommand } from '../src/engine/run-command';
 
 test('strict calls bind identity, scan edits, serialize leased checks and refuse stale results', async () => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-tools-'));
@@ -228,13 +229,12 @@ test('mixed source tree skips discovered unsafe assets and caches while explicit
   } finally {await facade.abortAndDrain();f.cleanup();}
 });
 
-test('no-match search bounds the whole walk, byte inputs, argv and process count',async()=>{
-  for (const limit of ['maxSearchEntries','maxSearchBytes','maxSearchArgBytes'] as const) {
+test('no-match search bounds the whole walk, byte inputs and process count',async()=>{
+  for (const limit of ['maxSearchEntries','maxSearchBytes'] as const) {
     const f=fixture();let processes=0;
     for(let i=0;i<12;i++) writeFileSync(join(f.root,`source-${i}.ts`),'ordinary content');
-    f.deps.limits={...f.deps.limits,[limit]:limit==='maxSearchArgBytes'?350:2};
-    const runner=f.deps.run;
-    f.deps.run=async(argv,opts)=>{processes++;return (runner??(await import('../src/engine/run-command')).runCommand)(argv,opts);};
+    f.deps.limits={...f.deps.limits,[limit]:2};
+    f.deps.run=async(argv,opts)=>{processes++;return runCommand(argv,opts);};
     const facade=makeMainWorkspaceTools(f.binding,f.deps);
     try {
       const result=await facade.invoke('workspace_search',{pattern:'absent'});
@@ -246,6 +246,29 @@ test('no-match search bounds the whole walk, byte inputs, argv and process count
       if(limit==='maxSearchBytes') expect(data.inputBytes).toBeLessThanOrEqual(2);
     } finally {await facade.abortAndDrain();f.cleanup();}
   }
+});
+
+// Even 32 shortest-form /proc/1/fd/1 arguments exceed 350 bytes. A single descriptor fits
+// with room for the trusted rg flags regardless of the host PID and descriptor numbers.
+for (const [count, overBudget] of [[1, false], [32, true]] as const) test(`no-match search respects the argument budget (files: ${count})`, async () => {
+  const f = fixture();
+  const budget = 350;
+  f.deps.limits = { ...f.deps.limits, maxSearchArgBytes: budget };
+  let launches = 0;
+  f.deps.run = (argv, opts) => { launches++; return runCommand(argv, opts); };
+  const facade = makeMainWorkspaceTools(f.binding, f.deps);
+  try {
+    for (let i = 0; i < count; i++) writeFileSync(join(f.root, `source-${i}.ts`), 'ordinary content');
+    const result = await facade.invoke('workspace_search', { pattern: 'absent' });
+    expect(result.isError).not.toBe(true);
+    const data = JSON.parse(result.content[0]!.text);
+    expect(data.hits).toEqual([]);
+    expect(data.visitedEntries).toBe(count);
+    expect(data.truncated).toBe(overBudget);
+    expect(data.omissions.argument_byte_budget).toBe(overBudget ? 1 : undefined);
+    expect(data.totalArgBytes).toBeLessThanOrEqual(budget);
+    expect(launches).toBe(overBudget ? 0 : 1);
+  } finally { await facade.abortAndDrain(); f.cleanup(); }
 });
 
 test('single search process receives overall deadline/output bound and parent cancellation is drained',async()=>{
@@ -368,7 +391,6 @@ test('real trusted rg searches a normal source tree spanning multiple descriptor
   const f=fixture();let batches=0;
   for(let n=0;n<140;n++) writeFileSync(join(f.root,`source-${n}.ts`),n===42?'uniqueNeedle':'ordinary');
   f.deps.limits={...f.deps.limits,maxOpenSearchFiles:8};
-  const {runCommand}=await import('../src/engine/run-command');
   f.deps.run=async(argv,options)=>{batches++;return runCommand(argv,options);};
   const facade=makeMainWorkspaceTools(f.binding,f.deps);
   try {

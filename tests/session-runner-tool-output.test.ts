@@ -3,11 +3,13 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { runOrder, startOrder, type RunDeps, type RunHandlers } from "../src/engine/session-runner";
+import { runOrder, startOrder, type buildCanUseTool, type RunDeps, type RunHandlers } from "../src/engine/session-runner";
+import { BASH_TIMEOUT_DENY } from "../src/engine/governor";
 import { DEFAULT_WORKER_TOOL_OUTPUT } from "../src/engine/worker-tool-output";
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
 
 interface CapturedOptions {
+  canUseTool: ReturnType<typeof buildCanUseTool>;
   settings: Record<string, unknown>;
   hooks: Record<string, Array<{ matcher?: string; hooks: HookCallback[] }>>;
   settingSources: string[];
@@ -73,13 +75,24 @@ test("actual SDK PostToolUse replacement bounds failure text and saves the compl
 
 test("governor-approved Bun tests get the native reporter flag before process marking, retaining fields", async () => {
   const { folder, options } = await capture();
-  const output = await pre(options, folder, "bun test tests/unit.test.ts", { description: "unit tests", timeout: 1000 });
+  const output = await pre(options, folder, "bun test tests/unit.test.ts", { description: "unit tests", run_in_background: true });
   expect(output).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {
-    command: "export NEO_TOOL_USE_ID=tool-output-id; bun test --only-failures tests/unit.test.ts", description: "unit tests", timeout: 1000,
+    command: "export NEO_TOOL_USE_ID=tool-output-id; bun test --only-failures tests/unit.test.ts", description: "unit tests", run_in_background: true,
   } } });
   expect((output as { hookSpecificOutput: { permissionDecision?: string } }).hookSpecificOutput.permissionDecision).toBeUndefined();
   const existing = await pre(options, folder, "bun test --only-failures tests/unit.test.ts");
   expect(JSON.stringify(existing).match(/--only-failures/g)).toHaveLength(1);
+});
+
+test("a Bun test with a Bash timeout reaches canUseTool without a reporter rewrite and is denied", async () => {
+  const { folder, options } = await capture();
+  const command = "bun test tests/unit.test.ts";
+  const output = await pre(options, folder, command, { timeout: 1000 });
+  const marked = { command: `export NEO_TOOL_USE_ID=tool-output-id; ${command}`, timeout: 1000 };
+  expect(output).toMatchObject({ hookSpecificOutput: {
+    permissionDecision: "ask", permissionDecisionReason: BASH_TIMEOUT_DENY, updatedInput: marked,
+  } });
+  expect(await options.canUseTool("Bash", marked)).toEqual({ behavior: "deny", message: BASH_TIMEOUT_DENY });
 });
 
 test("risky commands still ask, and armed checkpoint still denies without a reporter rewrite", async () => {

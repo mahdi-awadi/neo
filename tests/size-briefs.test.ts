@@ -8,7 +8,7 @@ import { FINISH_RULE, PLAN_RULE, PUSH_RULE, QUALITY_RULE, SCAN_SCOPE_RULE, STOP_
 import { ORDER_SIZES } from "../src/engine/order-size";
 
 const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
-const BIG_SHA = "133a350df0ff19d7f23a792fcef9c3ab151c8b8c5deb7e9db22ed2df128a2b35"; // 2026-12-10 review fixes (ADR-0101 sentence restored, quick non-stop, wording trims); was 2026-12-10: 2026-12-10: lean default text (one publication rule, merged security, no REQUIRED labels); was 2026-11-26: scan-scope step
+const BIG_SHA = "8746e3d1755b5a2d2a637fcec10242d4134c56f4d1bb972f61dc33c4a0fd01c9"; // ADR-0126, N03: shortened FINISH_RULE
 const TASK = "Fix the seat release: when a booking is cancelled the bus seats are not freed.\n\nSee todo #884.";
 const LONG_MEMORY_LINE = codebaseMemoryLine({ project: "home-" + "x".repeat(80) });
 
